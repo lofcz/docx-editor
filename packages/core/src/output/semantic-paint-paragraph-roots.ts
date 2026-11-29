@@ -5,7 +5,10 @@ import type {
 } from '../layout/semantic-records.ts';
 import { changedPageParts } from './semantic-paint-page-diff.ts';
 import { sameDataWithin } from './semantic-paint-record-equality.ts';
-import { reconcileParagraphChildren } from './semantic-paint-paragraph-children.ts';
+import {
+  planPlainParagraphTextPatch,
+  reconcileParagraphChildren,
+} from './semantic-paint-paragraph-children.ts';
 import { planStructuralRoots } from './semantic-paint-structural-roots.ts';
 
 /**
@@ -46,6 +49,7 @@ export interface RetainedPage {
 function planParagraphRootPaint(
   prior: RetainedPage,
   page: PageRecord,
+  scale: number,
   paint: (fragment: ParagraphFragmentRecord) => HTMLElement
 ) {
   const { content, blocks } = prior;
@@ -57,7 +61,7 @@ function planParagraphRootPaint(
   )
     return null;
   const nextBlocks = new Map<BlockFragmentRecord, HTMLElement>();
-  const updates = new Map<HTMLElement, HTMLElement>();
+  const updates = new Map<HTMLElement, HTMLElement | (() => void)>();
   let previous: HTMLElement | undefined;
   for (let i = 0; i < page.fragments.length; i++) {
     const from = prior.record.fragments[i]!;
@@ -81,21 +85,29 @@ function planParagraphRootPaint(
     )
       return null;
     if (from !== to && !sameDataWithin(from, to, 20000)) {
-      if (to.kind !== 'paragraph') return null;
-      const fresh = paint(to);
-      if (
-        root.attributes.length !== fresh.attributes.length ||
-        Array.from(fresh.attributes).some((attr) => root.getAttribute(attr.name) !== attr.value)
-      )
-        return null;
-      updates.set(root, fresh);
+      if (to.kind !== 'paragraph' || from.kind !== 'paragraph') return null;
+      const patch = planPlainParagraphTextPatch(root, from, to, scale);
+      if (patch) {
+        updates.set(root, patch);
+      } else {
+        const fresh = paint(to);
+        if (
+          root.attributes.length !== fresh.attributes.length ||
+          Array.from(fresh.attributes).some((attr) => root.getAttribute(attr.name) !== attr.value)
+        )
+          return null;
+        updates.set(root, fresh);
+      }
     }
     nextBlocks.set(to, root);
   }
   return {
     changedRoots: new Set(updates.keys()),
     apply() {
-      for (const [root, fresh] of updates) reconcileParagraphChildren(root, fresh);
+      for (const [root, update] of updates) {
+        if (typeof update === 'function') update();
+        else reconcileParagraphChildren(root, update);
+      }
       return nextBlocks;
     },
   };
@@ -155,7 +167,7 @@ export function prepareParagraphRootPaint(
       if (plan === undefined) {
         plan = delta.controls
           ? null
-          : planParagraphRootPaint(prior, page, (fragment) => paint(page, fragment));
+          : planParagraphRootPaint(prior, page, scale, (fragment) => paint(page, fragment));
         plans.set(index, plan);
       }
       if (!plan && homeOf) {

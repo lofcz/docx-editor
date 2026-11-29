@@ -2152,10 +2152,7 @@ function adoptPageBlocks(
             prior?.[0].kind === 'table' ? prior[1] : undefined,
             pageMoved
           )
-        : retainPaintedParagraph(
-            retainParagraphs && prior?.[0].kind === 'paragraph' && prior[1].parentNode === content
-              ? prior[1]
-              : undefined,
+        : retainOrPatchParagraph(prior, fragment, content, retainParagraphs, options.scale, () =>
             paintFragment(document, fragment, blockOptions)
           ));
     blocks.set(fragment, element);
@@ -2487,7 +2484,7 @@ import {
 } from './semantic-paint-paragraph-roots.ts';
 import {
   recordParagraphChildren,
-  retainPaintedParagraph,
+  retainOrPatchParagraph,
 } from './semantic-paint-paragraph-children.ts';
 import { orderPaintedPages } from './semantic-paint-page-order.ts';
 import { equalBlockElement } from './semantic-paint-block-reuse.ts';

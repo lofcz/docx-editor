@@ -1,7 +1,165 @@
+import { paragraphIsRtl } from '../layout/rtl-paragraph.ts';
+import type { ParagraphFragmentRecord, StyleSpanRecord } from '../layout/semantic-records.ts';
+import { plainLineForPaint } from './plain-line-paint.ts';
 import { PARAGRAPH_BOUNDARY_CLASS } from './semantic-paragraph-boundary.ts';
+import { lineTerminatorEdge } from './semantic-paragraph-marks.ts';
 
 // Only the painter owns the nodes recorded here. Hosts can attach controls to a paragraph.
 const ownedChildren = new WeakMap<HTMLElement, readonly HTMLElement[]>();
+
+const PLAIN_LATIN_SPAN = /^[\x20-\x7e\u00c0-\u017f]+$/;
+
+function sameBox(
+  a: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  b: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function isSimpleLiteralSpan(span: StyleSpanRecord): boolean {
+  const { style } = span;
+  return (
+    !span.projected &&
+    !span.unsupported &&
+    !span.noteSeparator &&
+    !span.equation &&
+    !span.inlineWidget &&
+    !span.fieldAtom &&
+    !span.link &&
+    !span.revisions?.length &&
+    !span.changeSites?.length &&
+    !span.syntheticBold &&
+    !span.lineEndWhitespace &&
+    !span.wrapAdvanceBefore &&
+    span.glyphOffsetPt === undefined &&
+    !style.underline &&
+    !style.strike &&
+    !style.doubleStrike &&
+    !style.shading &&
+    !style.highlight &&
+    !style.shaping &&
+    !style.border &&
+    !style.ligatures &&
+    style.horizontalScalePercent === 100 &&
+    style.characterSpacingPt === 0 &&
+    span.range.end > span.range.start &&
+    span.text.length === span.range.end - span.range.start &&
+    PLAIN_LATIN_SPAN.test(span.text)
+  );
+}
+
+/**
+ * Plan a zero-allocation in-place text update when only one plain literal line changed text
+ * without changing paragraph or line geometry. Returns null for any structural or styled change.
+ */
+export function planPlainParagraphTextPatch(
+  root: HTMLElement,
+  from: ParagraphFragmentRecord,
+  to: ParagraphFragmentRecord,
+  scale: number
+): (() => void) | null {
+  if (
+    from.id !== to.id ||
+    from.paragraphId !== to.paragraphId ||
+    from.fragmentIndex !== to.fragmentIndex ||
+    from.paragraphEnd !== to.paragraphEnd ||
+    from.localPlaceholder !== to.localPlaceholder ||
+    from.outOfFlow !== to.outOfFlow ||
+    from.clipToBox !== to.clipToBox ||
+    from.positionedFrame !== to.positionedFrame ||
+    !sameBox(from.box, to.box) ||
+    from.styleId !== to.styleId ||
+    from.props !== to.props ||
+    from.marker !== to.marker ||
+    from.shading !== to.shading ||
+    from.shadingBox !== to.shadingBox ||
+    from.borders !== to.borders ||
+    from.bottomBorder !== to.bottomBorder ||
+    from.markRevisions !== to.markRevisions ||
+    from.markFormatRevision !== to.markFormatRevision ||
+    from.markChangeSites !== to.markChangeSites ||
+    from.lines.length !== to.lines.length
+  ) {
+    return null;
+  }
+  let changedIndex = -1;
+  for (let i = 0; i < to.lines.length; i++) {
+    if (from.lines[i] === to.lines[i]) continue;
+    if (changedIndex !== -1) return null;
+    changedIndex = i;
+  }
+  if (changedIndex === -1) return null;
+  const oldLine = plainLineForPaint(from.lines[changedIndex]!);
+  const newLine = plainLineForPaint(to.lines[changedIndex]!);
+  if (
+    oldLine.id !== newLine.id ||
+    !sameBox(oldLine.box, newLine.box) ||
+    oldLine.contentX !== newLine.contentX ||
+    oldLine.baseline !== newLine.baseline ||
+    oldLine.leading !== newLine.leading ||
+    oldLine.drawings?.length ||
+    newLine.drawings?.length ||
+    oldLine.hangingMarkBlank ||
+    newLine.hangingMarkBlank ||
+    oldLine.deletedRanges?.length ||
+    newLine.deletedRanges?.length ||
+    oldLine.anchorRevisions?.length ||
+    newLine.anchorRevisions?.length ||
+    oldLine.changeSites?.length ||
+    newLine.changeSites?.length ||
+    oldLine.characterFillBand ||
+    newLine.characterFillBand ||
+    oldLine.spans.length !== 1 ||
+    newLine.spans.length !== 1
+  ) {
+    return null;
+  }
+  const oldSpan = oldLine.spans[0]!;
+  const newSpan = newLine.spans[0]!;
+  if (
+    oldSpan.range.paragraphId !== newSpan.range.paragraphId ||
+    oldSpan.range.start !== newSpan.range.start ||
+    oldSpan.style !== newSpan.style ||
+    oldSpan.fontSlot !== newSpan.fontSlot ||
+    oldSpan.box.x !== newSpan.box.x ||
+    oldSpan.box.y !== newSpan.box.y ||
+    oldSpan.box.height !== newSpan.box.height ||
+    !isSimpleLiteralSpan(oldSpan) ||
+    !isSimpleLiteralSpan(newSpan)
+  ) {
+    return null;
+  }
+  const children = ownedChildren.get(root);
+  if (!children) return null;
+  const lineEl = children.find((child) => child.dataset.lineId === newLine.id);
+  if (!lineEl || lineEl.parentNode !== root) return null;
+  const runs = ownedChildren.get(lineEl);
+  if (!runs || runs.length < 1 || runs.length > 2) return null;
+  const spanEl = runs[0]!;
+  if (
+    !plainRun(spanEl) ||
+    spanEl.parentNode !== lineEl ||
+    spanEl.dataset.paragraphId !== newSpan.range.paragraphId ||
+    spanEl.dataset.start !== String(newSpan.range.start)
+  ) {
+    return null;
+  }
+  const trailing = runs[1];
+  if (trailing && (!paragraphBoundary(trailing) || trailing.parentNode !== lineEl)) {
+    return null;
+  }
+  const nextEnd = String(newSpan.range.end);
+  const nextBoundaryLeft = trailing
+    ? `${(lineTerminatorEdge(newLine, paragraphIsRtl(to.props)).x - newLine.contentX) * scale}px`
+    : null;
+  return () => {
+    setRunText(spanEl.firstChild as Text, newSpan.text);
+    if (spanEl.dataset.end !== nextEnd) spanEl.dataset.end = nextEnd;
+    if (trailing && nextBoundaryLeft !== null && trailing.style.left !== nextBoundaryLeft) {
+      trailing.style.left = nextBoundaryLeft;
+    }
+  };
+}
 
 export function recordParagraphChildren(root: HTMLElement): HTMLElement {
   const children = Array.from(root.children) as HTMLElement[];
@@ -189,4 +347,34 @@ export function retainPaintedParagraph(
   if (root.style.cssText !== fresh.style.cssText) root.style.cssText = fresh.style.cssText;
   reconcileParagraphChildren(root, fresh);
   return root;
+}
+
+export function retainOrPatchParagraph(
+  prior: readonly [unknown, HTMLElement] | undefined,
+  fragment: ParagraphFragmentRecord,
+  content: HTMLElement,
+  retainParagraphs: boolean,
+  scale: number,
+  paintFresh: () => HTMLElement
+): HTMLElement {
+  const reusable =
+    retainParagraphs &&
+    prior &&
+    (prior[0] as ParagraphFragmentRecord).kind === 'paragraph' &&
+    prior[1].parentNode === content
+      ? prior
+      : undefined;
+  if (reusable) {
+    const patch = planPlainParagraphTextPatch(
+      reusable[1],
+      reusable[0] as ParagraphFragmentRecord,
+      fragment,
+      scale
+    );
+    if (patch) {
+      patch();
+      return reusable[1];
+    }
+  }
+  return retainPaintedParagraph(reusable?.[1], paintFresh());
 }

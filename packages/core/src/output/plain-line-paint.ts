@@ -17,7 +17,7 @@ function plainText(span: StyleSpanRecord, allowClippedSpace = false): boolean {
     !span.wrapAdvanceBefore &&
     span.glyphOffsetPt === undefined &&
     span.text.length === span.range.end - span.range.start &&
-    /^[\x20-\x7e]+$/.test(span.text)
+    /^[\x20-\x7e\u00c0-\u017f]+$/.test(span.text)
   );
 }
 
