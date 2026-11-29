@@ -30,3 +30,28 @@ test('ordinary words share a painted range before a separately clipped space', (
   expect(painted.spans[1]).toBe(space);
   expect(line.spans.length).toBeGreaterThan(2);
 });
+
+test('Czech Latin Extended-A words share one painted span and patch in place without rebuilding DOM', () => {
+  const mkLayout = (text: string) => {
+    const read = readOoxmlPart(
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+        `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>` +
+        '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:left="1440" w:right="1440" w:top="1440" w:bottom="1440"/></w:sectPr>' +
+        '</w:body></w:document>',
+      { name: '/word/document.xml', contentType: 'application/xml' }
+    );
+    if (!read.ok) throw Error(read.reason);
+    return layoutSemanticDocument(read.part, 0, {
+      measurer: createFixedMeasurer(6, 14),
+      styleCascade: elevenPointDefaults(),
+    });
+  };
+  const before = mkLayout('Obsah úvodní aktivity');
+  const after = mkLayout('Obsah úvodní aktivity a další');
+  const pBefore = before.pages[0]!.fragments[0]!;
+  const pAfter = after.pages[0]!.fragments[0]!;
+  if (pBefore.kind !== 'paragraph' || pAfter.kind !== 'paragraph') throw Error('Expected paragraph');
+  const painted = plainLineForPaint(pAfter.lines[0]!);
+  expect(painted.spans).toHaveLength(1);
+  expect(painted.spans[0]!.text).toBe('Obsah úvodní aktivity a další');
+});

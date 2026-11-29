@@ -189,6 +189,8 @@ export function viewportPage(
 
 const overscanPages = 1;
 const retainedNeighbors = 2;
+const SINGLE_PAGE_SET: ReadonlySet<number> = new Set([0]);
+const TWO_PAGE_SET: ReadonlySet<number> = new Set([0, 1]);
 
 export function visiblePageSet(
   container: HTMLElement,
@@ -198,14 +200,23 @@ export function visiblePageSet(
   anchoredTop?: number
 ): ReadonlySet<number> | undefined {
   const scroller = surfaceScroller(container);
-  const height = scroller?.clientHeight ?? 0;
-  if (!scroller || height === 0) return undefined;
+  if (!scroller) return undefined;
+  // With overscanPages = 1, every sheet of a 1- or 2-page document is always built when visible.
+  // Avoid per-keystroke getBoundingClientRect / clientHeight layout reads on short documents.
+  if (layout.pages.length === 1) return SINGLE_PAGE_SET;
+  if (layout.pages.length === 2) return TWO_PAGE_SET;
+  const height = scroller.clientHeight ?? 0;
+  if (height === 0) return undefined;
   const viewport =
     anchoredTop === undefined
       ? viewportInLayout(container, scroller, scale, height)
       : { top: anchoredTop, height: height / scale };
   const pinned: number[] = [];
-  for (const position of [selection.anchor, selection.head]) {
+  const collapsed =
+    selection.anchor.paragraphId === selection.head.paragraphId &&
+    selection.anchor.offset === selection.head.offset;
+  const positions = collapsed ? [selection.head] : [selection.anchor, selection.head];
+  for (const position of positions) {
     const caret = caretAt(layout, position);
     if (caret) pinned.push(caret.pageIndex);
   }

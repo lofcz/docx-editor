@@ -1,6 +1,7 @@
 import { paragraphIsRtl } from '../layout/rtl-paragraph.ts';
 import type { ParagraphFragmentRecord, StyleSpanRecord } from '../layout/semantic-records.ts';
 import { plainLineForPaint } from './plain-line-paint.ts';
+import { sameDataWithin } from './semantic-paint-record-equality.ts';
 import { PARAGRAPH_BOUNDARY_CLASS } from './semantic-paragraph-boundary.ts';
 import { lineTerminatorEdge } from './semantic-paragraph-marks.ts';
 
@@ -69,15 +70,15 @@ export function planPlainParagraphTextPatch(
     from.positionedFrame !== to.positionedFrame ||
     !sameBox(from.box, to.box) ||
     from.styleId !== to.styleId ||
-    from.props !== to.props ||
-    from.marker !== to.marker ||
+    !sameDataWithin(from.props, to.props, 2000) ||
+    !sameDataWithin(from.marker, to.marker, 2000) ||
     from.shading !== to.shading ||
-    from.shadingBox !== to.shadingBox ||
-    from.borders !== to.borders ||
-    from.bottomBorder !== to.bottomBorder ||
-    from.markRevisions !== to.markRevisions ||
-    from.markFormatRevision !== to.markFormatRevision ||
-    from.markChangeSites !== to.markChangeSites ||
+    !sameDataWithin(from.shadingBox, to.shadingBox, 200) ||
+    !sameDataWithin(from.borders, to.borders, 2000) ||
+    !sameDataWithin(from.bottomBorder, to.bottomBorder, 200) ||
+    !sameDataWithin(from.markRevisions, to.markRevisions, 200) ||
+    !sameDataWithin(from.markFormatRevision, to.markFormatRevision, 200) ||
+    !sameDataWithin(from.markChangeSites, to.markChangeSites, 200) ||
     from.lines.length !== to.lines.length
   ) {
     return null;
@@ -119,7 +120,7 @@ export function planPlainParagraphTextPatch(
   if (
     oldSpan.range.paragraphId !== newSpan.range.paragraphId ||
     oldSpan.range.start !== newSpan.range.start ||
-    oldSpan.style !== newSpan.style ||
+    !sameDataWithin(oldSpan.style, newSpan.style, 500) ||
     oldSpan.fontSlot !== newSpan.fontSlot ||
     oldSpan.box.x !== newSpan.box.x ||
     oldSpan.box.y !== newSpan.box.y ||
