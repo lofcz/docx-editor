@@ -439,7 +439,10 @@ export function paintBookmarkMarks(
   const { layer, layout, scale } = frame;
   const document = layer.ownerDocument;
   guardSheetPresses(layer);
-  layer.style.setProperty('--docx-bookmark-scale', String(scale));
+  const nextScale = String(scale);
+  if (layer.style.getPropertyValue('--docx-bookmark-scale') !== nextScale) {
+    layer.style.setProperty('--docx-bookmark-scale', nextScale);
+  }
   const painted: HTMLElement[] = [];
   const pageIndexes = frame.pages ? [...frame.pages] : layout.pages.map((_page, index) => index);
   let placements = placementCache.get(layout);

@@ -221,8 +221,10 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
     const top = (target.origin.y + target.table.box.y) * scale;
     const width = target.table.box.width * scale;
     const height = target.table.box.height * scale;
-    layer.style.width = host.pagesLayer.style.width;
-    layer.style.height = host.pagesLayer.style.height;
+    const nextWidth = host.pagesLayer.style.width;
+    const nextHeight = host.pagesLayer.style.height;
+    if (layer.style.width !== nextWidth) layer.style.width = nextWidth;
+    if (layer.style.height !== nextHeight) layer.style.height = nextHeight;
     for (const kind of ['row', 'column', 'both'] as const) {
       const control = button(kind);
       control.hidden = kind !== 'column' && target.pageIndex !== last.pageIndex;

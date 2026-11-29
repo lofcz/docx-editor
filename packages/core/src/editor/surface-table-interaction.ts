@@ -925,8 +925,10 @@ export function createSurfaceTableInteraction(
         }
         refreshRetainedInsertAfterRelayout(input);
       }
-      layer.style.width = host.pagesLayer.style.width;
-      layer.style.height = host.pagesLayer.style.height;
+      const nextWidth = host.pagesLayer.style.width;
+      const nextHeight = host.pagesLayer.style.height;
+      if (layer.style.width !== nextWidth) layer.style.width = nextWidth;
+      if (layer.style.height !== nextHeight) layer.style.height = nextHeight;
     },
     cancelDrag,
     refreshLabels() {
