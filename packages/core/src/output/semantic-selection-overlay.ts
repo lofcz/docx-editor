@@ -95,6 +95,7 @@ export function paintSelectionOverlay(
   rects: readonly OverlayRect[],
   options: SelectionOverlayOptions
 ): void {
+  if (rects.length === 0 && layer.childNodes.length === 0) return;
   const document = layer.ownerDocument;
   const scale = options.scale;
   // Bands are repainted on every commit while almost all of them stay put. Rebuilding them

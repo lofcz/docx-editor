@@ -2240,7 +2240,10 @@ export function paintSemanticLayoutWithAuthorSlots(
   ) => void
 ): void {
   captureUnsupportedElementFocus(container);
-  container.classList.toggle('docx-show-paragraph-marks', options.showParagraphMarks ?? false);
+  const showMarks = options.showParagraphMarks ?? false;
+  if (container.classList.contains('docx-show-paragraph-marks') !== showMarks) {
+    container.classList.toggle('docx-show-paragraph-marks', showMarks);
+  }
   const chrome = options.contentControlChrome;
   // `hoverIds` is absent ON PURPOSE — see its doc comment. Including it made a pointer
   // entering a TOC rebuild every page, which detached the node the gesture started on.

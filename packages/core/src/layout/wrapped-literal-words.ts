@@ -39,6 +39,7 @@ export function placeWrappedLiteralWords(
   >();
   const seams = new Map<string, number>();
   const measure = (text: string) => measurer.measure(displayText(text, face), face);
+  let asciiMetrics: ReturnType<TextMeasurer['lineMetrics']> | undefined;
   // Other styles can change individual spans when the paragraph closes a line.
   const recordGeometry =
     piece.style.verticalAlign === 'baseline' &&
@@ -59,7 +60,7 @@ export function placeWrappedLiteralWords(
       const width = at === first ? firstWidth : measure(text);
       if (!(width >= 0)) break;
       // Unique words need space only while the nearby repeated words are being placed.
-      if (words.size === 256) words.clear();
+      if (words.size === 4096) words.clear();
       words.set(text, (word = { width }));
     }
     let clipped: ReturnType<typeof clipWordEnd>;
@@ -86,7 +87,10 @@ export function placeWrappedLiteralWords(
       }
       line.width += adjustment;
     }
-    const metrics = (word.metrics ??= measurer.lineMetrics(face, displayText(text, face)));
+    const isAscii = !/[^\x20-\x7e]/.test(text);
+    const metrics = (word.metrics ??= isAscii
+      ? (asciiMetrics ??= measurer.lineMetrics(face, displayText(text, face)))
+      : measurer.lineMetrics(face, displayText(text, face)));
     const width = clipped?.width ?? word.width;
     const x = origin + line.width;
     if (recorded) {

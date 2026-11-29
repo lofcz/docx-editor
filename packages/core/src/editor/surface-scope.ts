@@ -474,8 +474,12 @@ export function setHeaderFooterEditingChrome(
   pagesLayer: HTMLElement,
   editing: boolean
 ): void {
-  container.classList.toggle('docx-paginated-surface--hf-editing', editing);
-  pagesLayer.classList.toggle('docx-pages--hf-editing', editing);
+  if (container.classList.contains('docx-paginated-surface--hf-editing') !== editing) {
+    container.classList.toggle('docx-paginated-surface--hf-editing', editing);
+  }
+  if (pagesLayer.classList.contains('docx-pages--hf-editing') !== editing) {
+    pagesLayer.classList.toggle('docx-pages--hf-editing', editing);
+  }
 }
 
 /**
@@ -488,7 +492,10 @@ export function setHeaderFooterEditingChrome(
  * until some unrelated edit repainted the pages.
  */
 export function setEditingModeChrome(container: HTMLElement, mode: SurfaceEditingMode): void {
-  container.classList.toggle('docx-paginated-surface--viewing', mode === 'view');
+  const viewing = mode === 'view';
+  if (container.classList.contains('docx-paginated-surface--viewing') !== viewing) {
+    container.classList.toggle('docx-paginated-surface--viewing', viewing);
+  }
 }
 
 /** Move the caret within body stops or an open furniture/note story's stops. */

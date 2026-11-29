@@ -374,13 +374,18 @@ export function applyPageOffsets(
     const element = pagesLayer.children.item(page.index) as HTMLElement | null;
     if (element?.dataset.pageIndex !== String(page.index)) continue;
     const offsetX = extent.pageOffsetX.get(page.index) ?? 0;
-    element.style.left = `${(page.box.x + offsetX) * scale}px`;
+    const nextLeft = `${(page.box.x + offsetX) * scale}px`;
+    if (element.style.left !== nextLeft) element.style.left = nextLeft;
     if (element.dataset.materialized !== 'true') continue;
     const { left, right } = tableSpill(page);
     if (left || right) {
-      element.style.setProperty('--docx-table-clip-left', `${-left * scale}px`);
-      element.style.setProperty('--docx-table-clip-right', `${-right * scale}px`);
-      element.dataset.tableOverflow = '';
+      const clipLeft = `${-left * scale}px`;
+      const clipRight = `${-right * scale}px`;
+      if (element.style.getPropertyValue('--docx-table-clip-left') !== clipLeft)
+        element.style.setProperty('--docx-table-clip-left', clipLeft);
+      if (element.style.getPropertyValue('--docx-table-clip-right') !== clipRight)
+        element.style.setProperty('--docx-table-clip-right', clipRight);
+      if (!element.hasAttribute('data-table-overflow')) element.dataset.tableOverflow = '';
     } else if (element.hasAttribute('data-table-overflow')) {
       delete element.dataset.tableOverflow;
       element.style.removeProperty('--docx-table-clip-left');

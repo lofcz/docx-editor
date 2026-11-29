@@ -81,8 +81,10 @@ export function syncActiveFieldShading(
   // engine-minted, but it is built from a PART NAME, and part names come out of the file — so
   // it is attacker-influenced text, and the only way to interpolate it safely into a selector
   // is not to.
-  const candidates = pagesLayer.querySelectorAll<HTMLElement>(`.${SHADABLE_CLASS}`);
-  for (const candidate of candidates) {
+  const candidates = pagesLayer.getElementsByClassName(SHADABLE_CLASS);
+  if (candidates.length === 0) return;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i] as HTMLElement;
     if (candidate.dataset.paragraphId !== caret.paragraphId) continue;
     // An editable saved result publishes the range of the whole result on each of its pieces.
     const start = Number(candidate.dataset.fieldResultStart ?? candidate.dataset.start);

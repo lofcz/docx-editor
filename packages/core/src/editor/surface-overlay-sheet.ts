@@ -26,8 +26,8 @@ export function overlaySheet(
 /** Size every sheet to the painted surface extent. */
 export function sizeOverlaySheets(sheets: readonly HTMLElement[], width: string, height: string) {
   for (const sheet of sheets) {
-    sheet.style.width = width;
-    sheet.style.height = height;
+    if (sheet.style.width !== width) sheet.style.width = width;
+    if (sheet.style.height !== height) sheet.style.height = height;
   }
 }
 

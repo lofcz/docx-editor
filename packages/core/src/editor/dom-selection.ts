@@ -790,8 +790,18 @@ export function applySelectionToDom(
   const collapsed = selectionsEqual(selection, { anchor: selection.head, head: selection.head });
   const preferredLineId = collapsed ? options?.preferredLineId : undefined;
   const anchor = domPointFromPosition(root, selection.anchor, preferredPageIndex, preferredLineId);
-  const head = domPointFromPosition(root, selection.head, preferredPageIndex, preferredLineId);
+  const head = collapsed
+    ? anchor
+    : domPointFromPosition(root, selection.head, preferredPageIndex, preferredLineId);
   if (!anchor || !head) return false;
+  if (
+    domSelection.anchorNode === anchor.node &&
+    domSelection.anchorOffset === anchor.offset &&
+    domSelection.focusNode === head.node &&
+    domSelection.focusOffset === head.offset
+  ) {
+    return true;
+  }
   const current = semanticSelectionFromDom(root, domSelection);
   // Already correct: re-setting it would collapse an in-progress drag and fight the user.
   // Same model offsets on a DIFFERENT sheet are not correct — a repeating header paints

@@ -2928,12 +2928,14 @@ export function mountPaginatedSurface(
     // Size it from the records, which is the only place the extent is known.
     materializedExtent = surfaceExtent(currentLayout, viewportSet);
     applyPageOffsets(pagesLayer, currentLayout, materializedExtent, scale);
-    pagesLayer.style.width = `${materializedExtent.width * scale}px`;
-    pagesLayer.style.height = `${materializedExtent.height * scale}px`;
-    container.style.width = `${materializedExtent.width * scale}px`;
-    container.style.height = `${materializedExtent.height * scale}px`;
     const { width, height } = materializedExtent;
-    sizeOverlaySheets(sheets, `${width * scale}px`, `${height * scale}px`);
+    const widthCss = `${width * scale}px`;
+    const heightCss = `${height * scale}px`;
+    if (pagesLayer.style.width !== widthCss) pagesLayer.style.width = widthCss;
+    if (pagesLayer.style.height !== heightCss) pagesLayer.style.height = heightCss;
+    if (container.style.width !== widthCss) container.style.width = widthCss;
+    if (container.style.height !== heightCss) container.style.height = heightCss;
+    sizeOverlaySheets(sheets, widthCss, heightCss);
     disclosureScroll?.restore();
     tableInteraction.update();
     // Sizing included: the style writes above invalidate layout, and the selection sync
@@ -4029,12 +4031,12 @@ export function mountPaginatedSurface(
   /** Draw ephemeral remote selections from semantic layout geometry. */
   function renderRemoteSelections(): void {
     if (!remoteSelectionRenderingReady) {
-      remoteSelectionLayer.replaceChildren();
+      if (remoteSelectionLayer.childNodes.length > 0) remoteSelectionLayer.replaceChildren();
       return;
     }
     const collaboration = collaborationSession;
     if (!collaboration) {
-      remoteSelectionLayer.replaceChildren();
+      if (remoteSelectionLayer.childNodes.length > 0) remoteSelectionLayer.replaceChildren();
       return;
     }
     // Drawn from `currentLayout`, which the held page does not show: the end paints it.
