@@ -106,27 +106,28 @@ export function paintContentControlChrome(
     const flags = [checked, isToc, readOnly].join(',');
     const old = byId.get(control.id);
     byId.delete(control.id);
-    if (old?.flags === flags && sameDataWithin(old.record, control, 20_000)) {
+    if (
+      old?.flags === flags &&
+      (sameDataWithin(old.record, control, 20_000) ||
+        moveBoundary(old, control, page, options.scale))
+    ) {
       setBoundaryState(old.element, active, hovered, visible);
       next.push({ record: control, flags, element: old.element });
       continue;
     }
-    next.push({
-      record: control,
-      flags,
-      element: paintContentControlBoundary(
-        document,
-        page,
-        control,
-        options.scale,
-        active,
-        hovered,
-        visible,
-        checked,
-        isToc,
-        readOnly
-      ),
-    });
+    const fresh = paintContentControlBoundary(
+      document,
+      page,
+      control,
+      options.scale,
+      active,
+      hovered,
+      visible,
+      checked,
+      isToc,
+      readOnly
+    );
+    next.push({ record: control, flags, element: fresh });
   }
   paintedControls.set(pageElement, next);
   const kept = new Set(next.map((item) => item.element));
@@ -197,6 +198,70 @@ export function contentControlWidgetBox(
   return { left, top, size };
 }
 
+type FragmentBox = ContentControlBoundaryRecord['fragments'][number]['box'];
+
+function positionBoundary(element: HTMLElement, box: FragmentBox, page: PageRecord, scale: number) {
+  element.style.left = `${(page.contentBox.x - page.box.x + box.x) * scale}px`;
+  element.style.top = `${(page.contentBox.y - page.box.y + box.y) * scale}px`;
+  element.style.width = `${Math.max(box.width, 1) * scale}px`;
+  element.style.height = `${Math.max(box.height, 1) * scale}px`;
+}
+
+function positionLabel(element: HTMLElement, box: FragmentBox, page: PageRecord, scale: number) {
+  element.style.left = `${(page.contentBox.x - page.box.x + box.x) * scale}px`;
+  // This label uses screen pixels at every document zoom.
+  element.style.top = `${Math.max(0, (page.contentBox.y - page.box.y + box.y) * scale - CONTROL_LABEL_HEIGHT)}px`;
+}
+
+function positionWidget(element: HTMLElement, box: ContentControlWidgetBox) {
+  element.style.left = `${box.left}px`;
+  element.style.top = `${box.top}px`;
+  element.style.width = `${box.size}px`;
+  element.style.height = `${box.size}px`;
+  // The stylesheet draws the glyph in em units.
+  element.style.fontSize = `${box.size}px`;
+}
+
+/** Move w:sdt chrome (CT_SdtBlock, ECMA-376 Part 1 §17.5.2.29) from its exact layout coordinates. */
+function moveBoundary(
+  old: PaintedControl,
+  control: ContentControlBoundaryRecord,
+  page: PageRecord,
+  scale: number
+): boolean {
+  const prior = old.record;
+  if (
+    prior.controlType !== control.controlType ||
+    prior.alias !== control.alias ||
+    prior.tag !== control.tag ||
+    prior.effectiveLock !== control.effectiveLock ||
+    prior.bound !== control.bound ||
+    prior.placeholder !== control.placeholder
+  )
+    return false;
+  const fragments = control.fragments.filter((fragment) => fragment.pageIndex === page.index);
+  const children = Array.from(old.element.children) as HTMLElement[];
+  const first = fragments[0];
+  const hasLabel = Boolean(first && control.alias);
+  const hasWidget = Boolean(first && WIDGET_TYPES.has(control.controlType));
+  const label = hasLabel ? children[fragments.length] : undefined;
+  const widget = hasWidget ? children.at(-1) : undefined;
+  if (
+    children.length !== fragments.length + Number(hasLabel) + Number(hasWidget) ||
+    fragments.some((_, index) => children[index]?.className !== 'docx-content-control-boundary') ||
+    (label && label.className !== 'docx-content-control-label') ||
+    (widget && widget.className !== 'docx-content-control-widget')
+  )
+    return false;
+  fragments.forEach((fragment, index) =>
+    positionBoundary(children[index]!, fragment.box, page, scale)
+  );
+  if (first && label) positionLabel(label, first.box, page, scale);
+  if (first && widget)
+    positionWidget(widget, contentControlWidgetBox(page, first.box, control.controlType, scale));
+  return true;
+}
+
 function paintContentControlBoundary(
   document: Document,
   page: PageRecord,
@@ -238,8 +303,6 @@ function paintContentControlBoundary(
   // content or DOM-selection child indices, therefore translate through the content-box
   // origin before painting. Omitting this offset puts every control in the page's top-left
   // margin (and is especially obvious for controls inside table cells).
-  const contentLeft = page.contentBox.x - page.box.x;
-  const contentTop = page.contentBox.y - page.box.y;
   for (const fragment of control.fragments) {
     if (fragment.pageIndex !== page.index) continue;
     const box = document.createElement('div');
@@ -248,10 +311,7 @@ function paintContentControlBoundary(
     box.setAttribute('contenteditable', 'false');
     box.setAttribute('aria-hidden', 'true');
     box.style.position = 'absolute';
-    box.style.left = `${(contentLeft + fragment.box.x) * scale}px`;
-    box.style.top = `${(contentTop + fragment.box.y) * scale}px`;
-    box.style.width = `${Math.max(fragment.box.width, 1) * scale}px`;
-    box.style.height = `${Math.max(fragment.box.height, 1) * scale}px`;
+    positionBoundary(box, fragment.box, page, scale);
     box.style.pointerEvents = 'none';
     layer.append(box);
   }
@@ -265,12 +325,7 @@ function paintContentControlBoundary(
     label.setAttribute('aria-hidden', 'true');
     label.textContent = control.alias;
     label.style.position = 'absolute';
-    label.style.left = `${(contentLeft + first.box.x) * scale}px`;
-    // The box position scales; the OFFSET does not, and that is deliberate. The label is
-    // chrome, not content: its font is a fixed 10px/14px, so the tab is `CONTROL_LABEL_HEIGHT`
-    // screen pixels tall at every zoom. Subtracting a scaled height would open a gap between
-    // the tab and the box it labels, widening as the reader zooms in.
-    label.style.top = `${Math.max(0, (contentTop + first.box.y) * scale - CONTROL_LABEL_HEIGHT)}px`;
+    positionLabel(label, first.box, page, scale);
     label.style.pointerEvents = 'none';
     layer.append(label);
   }
@@ -311,12 +366,7 @@ function paintContentControlBoundary(
     }
     const box = contentControlWidgetBox(page, first.box, control.controlType, scale);
     widget.style.position = 'absolute';
-    widget.style.left = `${box.left}px`;
-    widget.style.top = `${box.top}px`;
-    widget.style.width = `${box.size}px`;
-    widget.style.height = `${box.size}px`;
-    // The stylesheet draws the glyph in `em`, so one font-size carries the zoom into it.
-    widget.style.fontSize = `${box.size}px`;
+    positionWidget(widget, box);
     widget.style.pointerEvents = 'auto';
     widget.style.padding = '0';
     widget.style.margin = '0';

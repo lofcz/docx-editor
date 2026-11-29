@@ -1,4 +1,5 @@
 import { fragmentPageRoute, rememberFragmentPageRoute } from './fragment-page-routes.ts';
+import { placedLiteral } from './literal-line-geometry.ts';
 // Which paragraph a line's offsets count in.
 //
 // Two lanes need this and neither may import the other: the interaction lane resolves a
@@ -53,10 +54,33 @@ export function segmentOwnsAtomOffset(
 /** Cached per line: a mixed line is rare, and asking costs a walk of every span. */
 const lineSegmentsCache = new WeakMap<LineRecord, readonly LineSegment[]>();
 
+/** A line can name a paragraph through its range, a span, or a drawing. */
+export function lineNamesParagraph(line: LineRecord, paragraphId: string): boolean {
+  if (line.range.paragraphId === paragraphId) return true;
+  if (placedLiteral(line)) return false;
+  return (
+    line.spans.some((span) => span.range.paragraphId === paragraphId) ||
+    (line.drawings?.some((drawing) => drawing.paragraphId === paragraphId) ?? false)
+  );
+}
+
 /** Every paragraph a line carries, in visual order. One entry for an ordinary line. */
 export function lineSegments(line: LineRecord): readonly LineSegment[] {
   const cached = lineSegmentsCache.get(line);
   if (cached) return cached;
+  if (placedLiteral(line)) {
+    const segments = [
+      {
+        ...line.range,
+        get spans() {
+          return line.spans;
+        },
+        drawings: [],
+      },
+    ];
+    lineSegmentsCache.set(line, segments);
+    return segments;
+  }
   // Opaque blocks have geometry without editable model positions.
   if (
     line.spans.length > 0 &&
@@ -286,8 +310,9 @@ export function fragmentParagraphs(fragment: ParagraphFragmentRecord): readonly 
     (fragment.lines ?? []).every(
       (line) =>
         line.range.paragraphId === fragment.paragraphId &&
-        line.spans.every((span) => span.range.paragraphId === fragment.paragraphId) &&
-        (line.drawings ?? []).every((drawing) => drawing.paragraphId === fragment.paragraphId)
+        (placedLiteral(line) ||
+          (line.spans.every((span) => span.range.paragraphId === fragment.paragraphId) &&
+            (line.drawings ?? []).every((drawing) => drawing.paragraphId === fragment.paragraphId)))
     )
   ) {
     const members = [fragment.paragraphId];

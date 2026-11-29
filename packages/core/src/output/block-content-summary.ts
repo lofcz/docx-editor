@@ -1,4 +1,5 @@
 import { blockMetadataIdentity } from '../layout/block-metadata-identity.ts';
+import { placedLiteral } from '../layout/literal-line-geometry.ts';
 // What a block list holds that page-level consumers need without its geometry: the review
 // authors it names and whether it can paint a drawing at all.
 //
@@ -63,6 +64,12 @@ export function blockContentSummary(blocks: readonly BlockFragmentRecord[]): Blo
     }
     for (const line of fragment.lines) {
       if (line.changeSites) for (const revision of line.changeSites) see(revision.author);
+      const literal = placedLiteral(line);
+      if (literal) {
+        const format = formatChangeAuthor(literal.piece.props);
+        if (format !== null) see(format);
+        continue;
+      }
       for (const span of line.spans) {
         // Index loops with an explicit guard: `?? []` allocated a throwaway array and an
         // iterator for every untracked span, which is the overwhelming majority of them.

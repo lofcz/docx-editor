@@ -1,6 +1,7 @@
 import { automaticTextSpan } from './cjk-automatic-spacing.ts';
 import type { FieldAwarePiece } from './field-pieces.ts';
 import { appendWordEnd, clipWordEnd, spaceKern } from './line-end-whitespace.ts';
+import { LiteralLineGeometry } from './literal-line-geometry.ts';
 import { growLineMetricsForText, type PendingLine } from './pending-line.ts';
 import { displayText, type ResolvedRunStyle } from './run-style.ts';
 import type { TextMeasurer } from './text-measurer.ts';
@@ -38,6 +39,13 @@ export function placeWrappedLiteralWords(
   >();
   const seams = new Map<string, number>();
   const measure = (text: string) => measurer.measure(displayText(text, face), face);
+  // Other styles can change individual spans when the paragraph closes a line.
+  const recordGeometry =
+    piece.style.verticalAlign === 'baseline' &&
+    !piece.style.baselineShiftPt &&
+    !piece.style.border &&
+    !(face.bold && measurer.syntheticBold?.(face));
+  let recorded: LiteralLineGeometry | undefined;
   let at = first;
   let start = boundaries[at - 1]!;
   // The final word may carry special paragraph-end spacing. The paragraph breaker owns it.
@@ -59,7 +67,12 @@ export function placeWrappedLiteralWords(
       clipped = clipWordEnd(text, word.width, available - line.width, measure, tolerance);
       if (!clipped) {
         if (word.width > options.nextAvailable + tolerance || line.spans.length === 0) break;
+        const closed = line;
         line = options.nextLine();
+        recorded?.attach(closed, false);
+        recorded = recordGeometry
+          ? new LiteralLineGeometry(piece, options.paragraphId, start)
+          : undefined;
         origin = options.nextOrigin;
         available = options.nextAvailable;
       }
@@ -75,23 +88,43 @@ export function placeWrappedLiteralWords(
     }
     const metrics = (word.metrics ??= measurer.lineMetrics(face, displayText(text, face)));
     const width = clipped?.width ?? word.width;
-    const span = automaticTextSpan(
-      piece,
-      { paragraphId: options.paragraphId, start, end },
-      text,
-      piece.style,
-      origin + line.width,
-      width,
-      metrics.height,
-      0,
-      false
-    );
-    appendWordEnd(line.spans, span, clipped);
+    const x = origin + line.width;
+    if (recorded) {
+      if (clipped) {
+        recorded.append(start + clipped.length, x, clipped.visibleWidth, metrics.height);
+        recorded.append(
+          end,
+          x + clipped.visibleWidth,
+          Math.max(0, width - clipped.visibleWidth),
+          metrics.height
+        );
+      } else recorded.append(end, x, width, metrics.height);
+    }
+    // These lines have one style and no drawings or revisions. The first word supplies
+    // that style to finalization, while every word below contributes its actual font band.
+    if (!recorded || !line.spans.length) {
+      const span = automaticTextSpan(
+        piece,
+        { paragraphId: options.paragraphId, start, end },
+        text,
+        piece.style,
+        x,
+        width,
+        metrics.height,
+        0,
+        false
+      );
+      appendWordEnd(line.spans, span, clipped);
+    }
     line.width += width;
     line.end = end;
     line.hangingMarkBlank = undefined;
     growLineMetricsForText(line, metrics, text, face);
     start = end;
+  }
+  if (recorded) {
+    line.spans.length = 0;
+    for (const span of recorded.spans(options.paragraphId, 0, 0, false)) line.spans.push(span);
   }
   return at;
 }

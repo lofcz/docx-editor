@@ -1663,7 +1663,7 @@ export function breakParagraph(
   if (line.spans.length > 0 || line.drawings.length > 0 || lines.length === 0 || trailingLineBreak)
     closeLine();
   // A shared punctuation bearing holds only on one line: retry with natural advances.
-  const retry = lineLocalBearingRetry(lines, advances);
+  const retry = fitting ? null : lineLocalBearingRetry(lines, advances);
   if (retry)
     return breakParagraph(
       paragraph,

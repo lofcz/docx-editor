@@ -1,4 +1,4 @@
-import { fragmentParagraphs } from '../layout/line-segments.ts';
+import { fragmentParagraphs, lineNamesParagraph } from '../layout/line-segments.ts';
 import { tableFormattingMembers } from '../layout/table-fragment-facts.ts';
 import type {
   BlockFragmentRecord,
@@ -170,12 +170,7 @@ function completeEntries(index: PageIndex): ReadonlyMap<string, Entry> {
 function draws(fragment: ParagraphFragmentRecord, id: string): boolean {
   if (fragment.paragraphId === id) return true;
   for (const line of fragment.lines ?? []) {
-    if (
-      line.range.paragraphId === id ||
-      line.spans.some((span) => span.range.paragraphId === id) ||
-      (line.drawings ?? []).some((drawing) => drawing.paragraphId === id)
-    )
-      return fragmentParagraphs(fragment).includes(id);
+    if (lineNamesParagraph(line, id)) return fragmentParagraphs(fragment).includes(id);
   }
   return false;
 }

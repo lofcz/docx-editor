@@ -34,6 +34,12 @@
 
 import type { OoxmlProperty } from '@docx-editor.dev/core/store';
 import { bodyLineId } from './body-line-id.ts';
+import {
+  literalLineGeometry,
+  placedLiteral,
+  retainPlacedLiteral,
+} from './literal-line-geometry.ts';
+import { lineHangingPunctuationAdvance } from './line-hanging-punctuation.ts';
 import { shiftInlineDrawingRecord, type InlineDrawingRecord } from './drawing-layout.ts';
 import { alignLineWithPictures } from './line-picture-alignment.ts';
 import {
@@ -232,9 +238,11 @@ function comparedInputs(placement: BodyLinePlacement): Pick<BodyLinePlacement, C
  * line.
  */
 function shared(record: LineRecord): LineRecord {
-  for (const span of record.spans) {
-    Object.freeze(span.box);
-    Object.freeze(span);
+  if (!placedLiteral(record)) {
+    for (const span of record.spans) {
+      Object.freeze(span.box);
+      Object.freeze(span);
+    }
   }
   Object.freeze(record.box);
   return Object.freeze(record);
@@ -260,25 +268,27 @@ function atTop(record: LineRecord, y: number): LineRecord {
   };
 }
 
-function place(placement: BodyLinePlacement): PlacedBodyLine {
-  const { pendingLine, paragraphId, y, columnX, rtl, alignment } = placement;
-  const firstLineOffset = pendingLine.firstLineOffset ?? 0;
-  const lineIndent = columnX + placement.indentLeft + (rtl ? 0 : firstLineOffset);
-  const lineAvailableWidth = Math.max(1, placement.available - firstLineOffset);
-  // Spans and inline drawings come from one pen, so they share one origin.
-  const penX = columnX - (rtl ? firstLineOffset : 0);
-  const placedSpans = pendingLine.spans.map((span) => ({
-    ...span,
-    // The broken range already names this paragraph unless a shared break was reused.
-    range: span.range.paragraphId === paragraphId ? span.range : { ...span.range, paragraphId },
-    box: { ...span.box, x: span.box.x + penX, y },
-  }));
+function alignPlacedContent(
+  placement: BodyLinePlacement,
+  penX: number,
+  lineIndent: number,
+  lineAvailableWidth: number
+) {
+  const { pendingLine, paragraphId, y, rtl, alignment } = placement;
+  const placedSpans =
+    literalLineGeometry(pendingLine)?.spans(paragraphId, penX, y) ??
+    pendingLine.spans.map((span) => ({
+      ...span,
+      // The broken range already names this paragraph unless a shared break was reused.
+      range: span.range.paragraphId === paragraphId ? span.range : { ...span.range, paragraphId },
+      box: { ...span.box, x: span.box.x + penX, y },
+    }));
   // A line aligns inside the passage a float leaves it, not inside the page margins.
   const measure = lineAlignmentMeasure(pendingLine, penX, lineIndent, lineAvailableWidth);
   const placedDrawings = pendingLine.drawings.map((drawing) =>
     Object.freeze({ ...shiftInlineDrawingRecord(drawing, penX, y), paragraphId })
   );
-  const content = alignLineWithPictures(
+  return alignLineWithPictures(
     placedSpans,
     placedDrawings,
     rtl,
@@ -296,6 +306,28 @@ function place(placement: BodyLinePlacement): PlacedBodyLine {
       ),
     (aligned) => lineAlignOffset(placedSpans, aligned, alignment, measure.available, measure.used)
   );
+}
+
+function place(placement: BodyLinePlacement): PlacedBodyLine {
+  const { pendingLine, paragraphId, y, columnX, rtl, alignment } = placement;
+  const firstLineOffset = pendingLine.firstLineOffset ?? 0;
+  const lineIndent = columnX + placement.indentLeft + (rtl ? 0 : firstLineOffset);
+  const lineAvailableWidth = Math.max(1, placement.available - firstLineOffset);
+  // Spans and inline drawings come from one pen, so they share one origin.
+  const penX = columnX - (rtl ? firstLineOffset : 0);
+  const retained = literalLineGeometry(pendingLine);
+  // Left alignment preserves every natural box on an unshaped LTR line without justification.
+  const direct =
+    retained &&
+    !rtl &&
+    alignment === 'left' &&
+    !retained.piece.style.shaping &&
+    !pendingLine.compressesSpaces &&
+    !pendingLine.wrapPassages &&
+    !lineHangingPunctuationAdvance(pendingLine);
+  const content = direct
+    ? { spans: [], drawings: [], offset: 0 }
+    : alignPlacedContent(placement, penX, lineIndent, lineAvailableWidth);
   const { spans: alignedSpans, offset: alignOffset } = content;
   // Clip where alignment put each picture: paper or mid-gap sideways, the body band vertically.
   const alignedDrawings =
@@ -310,7 +342,9 @@ function place(placement: BodyLinePlacement): PlacedBodyLine {
       width: placement.available,
       height: pendingLine.height,
     },
-    contentX: lineContentX(alignedSpans, alignedDrawings, lineIndent + alignOffset),
+    contentX: direct
+      ? retained.left + penX
+      : lineContentX(alignedSpans, alignedDrawings, lineIndent + alignOffset),
     baseline: pendingLine.baseline,
     leading: pendingLine.leading,
     trailingSpacing: pendingLine.trailingSpacing,
@@ -323,6 +357,7 @@ function place(placement: BodyLinePlacement): PlacedBodyLine {
     ...(pendingLine.anchorRevisions ? { anchorRevisions: pendingLine.anchorRevisions } : {}),
     ...(pendingLine.changeSites ? { changeSites: pendingLine.changeSites } : {}),
   };
+  if (direct) retainPlacedLiteral(record, retained, penX);
   return { record, alignOffset };
 }
 
@@ -360,10 +395,10 @@ export function placeBodyLine(placement: BodyLinePlacement): PlacedBodyLine {
       source ??= record;
     }
     if (source) {
-      const record = shared(atTop(source, y));
-      const placement = verticalPlacements.get(source) ?? {};
-      verticalPlacements.set(source, placement);
-      verticalPlacements.set(record, placement);
+      const record = shared(placedLiteral(source) ? place(placement).record : atTop(source, y));
+      const identity = verticalPlacements.get(source) ?? {};
+      verticalPlacements.set(source, identity);
+      verticalPlacements.set(record, identity);
       if (kept.tops.length >= MAX_KEPT_TOPS) dropOneTop(kept.tops);
       kept.tops.unshift({ y, record: new WeakRef(record), reused: false });
       if (counts) counts.moved += 1;

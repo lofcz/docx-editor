@@ -519,14 +519,15 @@ describe('only the pages worth building are built (task 9.4)', () => {
 
   test('an unchanged virtual page shell survives a new layout revision', () => {
     const container = document.createElement('div');
-    paintSemanticLayout(container, layoutOf(long), { scale: 1, materialize: new Set([0]) });
+    const options = { scale: 96 / 72, materialize: new Set([0]) };
+    paintSemanticLayout(container, layoutOf(long), options);
     const built = container.querySelectorAll<HTMLElement>('.docx-page')[0]!;
     const shell = container.querySelectorAll<HTMLElement>('.docx-page')[1]!;
     expect(shell.dataset.materialized).toBe('false');
     const mutations = new MutationObserver(() => {});
     mutations.observe(container, { childList: true });
 
-    paintSemanticLayout(container, layoutOf(long), { scale: 1, materialize: new Set([0]) });
+    paintSemanticLayout(container, layoutOf(long), options);
 
     const pages = container.querySelectorAll<HTMLElement>('.docx-page');
     expect(pages[1]).toBe(shell as never);
@@ -535,6 +536,12 @@ describe('only the pages worth building are built (task 9.4)', () => {
     expect(pages[0]).toBe(built as never);
     expect(mutations.takeRecords()).toHaveLength(0);
     mutations.disconnect();
+
+    paintSemanticLayout(container, layoutOf(long), { ...options, scale: 1, ariaHidden: false });
+    const resized = container.querySelectorAll<HTMLElement>('.docx-page')[1]!;
+    expect(resized.style.height).not.toBe(shell.style.height);
+    expect(resized.hasAttribute('aria-hidden')).toBe(false);
+    expect(resized.hasAttribute('role')).toBe(false);
   });
 
   test('editing one paragraph updates its retained text and keeps the other block', () => {

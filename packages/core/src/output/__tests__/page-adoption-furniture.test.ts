@@ -194,12 +194,12 @@ describe('content-control chrome over a moved cell', () => {
 
   for (const kind of ['inline', 'block'] as const) {
     test(`an ${kind} control in a moved column matches a cold paint`, () => {
+      const properties = '<w:sdtPr><w:alias w:val="Field"/><w:dropDownList/></w:sdtPr>';
       const control = (text: string) =>
         kind === 'inline'
-          ? `<w:p><w:sdt><w:sdtPr><w:alias w:val="Field"/></w:sdtPr><w:sdtContent>` +
+          ? `<w:p><w:sdt>${properties}<w:sdtContent>` +
             `<w:r><w:t>${text}</w:t></w:r></w:sdtContent></w:sdt></w:p>`
-          : `<w:sdt><w:sdtPr><w:alias w:val="Field"/></w:sdtPr><w:sdtContent>` +
-            `${runs(text)}</w:sdtContent></w:sdt>`;
+          : `<w:sdt>${properties}<w:sdtContent>${runs(text)}</w:sdtContent></w:sdt>`;
       const part = load(
         autoTable(8, (r, c) => (c === 2 && r === 4 ? control(`R${r}C${c}`) : runs(`R${r}C${c}`)))
       );
@@ -213,7 +213,10 @@ describe('content-control chrome over a moved cell', () => {
         container.querySelector<HTMLElement>('.docx-content-control-boundary')!.style.left;
       const left = boundary();
       const sheet = container.querySelector('.docx-page');
-      const controlLayer = container.querySelector('.docx-content-control-chrome');
+      const controlLayer = container.querySelector<HTMLElement>('.docx-content-control-chrome')!;
+      const widget = container.querySelector<HTMLButtonElement>('.docx-content-control-widget')!;
+      const controlBox = container.querySelector('.docx-content-control-boundary');
+      const label = container.querySelector('.docx-content-control-label');
       const op = applyTreeOp(part, {
         op: 'insertText',
         paragraphId: cellParagraphId(part, 1, 0),
@@ -223,11 +226,23 @@ describe('content-control chrome over a moved cell', () => {
       if (!op.ok) throw new Error(op.reason);
       const after = lay(op.part, 15, { session, cache });
       expect(after.pages[0]!.contentControls).toHaveLength(1);
-      paintSemanticLayout(container, after, options);
+      document.body.append(container);
+      try {
+        controlLayer.dataset.open = '';
+        widget.focus();
+        paintSemanticLayout(container, after, options);
+        expect(document.activeElement).toBe(widget);
+        expect(controlLayer.hasAttribute('data-open')).toBe(true);
+        delete controlLayer.dataset.open;
+      } finally {
+        container.remove();
+      }
       expect(container.innerHTML).toBe(coldPaint(after, options));
       expect(boundary()).not.toBe(left);
       expect(container.querySelector('.docx-page')).toBe(sheet);
-      expect(container.querySelector('.docx-content-control-chrome')).not.toBe(controlLayer);
+      expect(container.querySelector('.docx-content-control-chrome')).toBe(controlLayer);
+      expect(container.querySelector('.docx-content-control-boundary')).toBe(controlBox);
+      expect(container.querySelector('.docx-content-control-label')).toBe(label);
     });
   }
 });

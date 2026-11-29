@@ -1,5 +1,6 @@
 import type { OoxmlProperty } from '@docx-editor.dev/core/store';
 import type { LineRecord, ParagraphFragmentRecord } from './semantic-records.ts';
+import { placedLiteral } from './literal-line-geometry.ts';
 import {
   DEFAULT_RUN_STYLE,
   resolveRunStyle,
@@ -20,7 +21,7 @@ export function emptyParagraphStyleFields(
   themeFonts?: ThemeFonts,
   paragraphEnd = false
 ): Pick<ParagraphFragmentRecord, 'emptyParagraphStyle' | 'paragraphMarkSizePt'> {
-  const empty = !lines.some((line) => line.spans.length > 0);
+  const empty = !lines.some((line) => placedLiteral(line) || line.spans.length > 0);
   if (!empty && !paragraphEnd) return {};
   const style = markStyleOf(properties, themeFonts);
   return {

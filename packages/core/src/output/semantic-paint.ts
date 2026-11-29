@@ -2051,6 +2051,7 @@ const PLACEHOLDER_DISTANCE_PT = 36;
 interface RetainedPaint {
   /** Paint parameters folded into reuse: a zoom or a11y change rebuilds every page. */
   readonly parameters: string;
+  readonly scale: number;
   readonly chromeKey: string;
   readonly additionalBoundaries?: readonly ContentControlBoundaryRecord[];
   readonly pages: readonly RetainedPage[];
@@ -2190,18 +2191,14 @@ function adoptPageBlocks(
 function virtualPageShellMatches(
   retained: RetainedPage,
   page: PageRecord,
-  scale: number,
   ariaHidden: boolean
 ): boolean {
-  const element = retained.element;
+  // Compare the w:pgSz geometry (CT_PageSz, ECMA-376 Part 1 §17.6.13) in layout
+  // points. Browser CSS serialization rounds fractional pixel sizes and positions.
   return (
     !retained.materialized &&
     sameBox(retained.record.box, page.box) &&
-    element.style.left === `${page.box.x * scale}px` &&
-    element.style.top === `${page.box.y * scale}px` &&
-    element.style.width === `${page.box.width * scale}px` &&
-    element.style.height === `${page.box.height * scale}px` &&
-    element.getAttribute('aria-hidden') === (ariaHidden ? 'true' : null)
+    retained.element.getAttribute('aria-hidden') === (ariaHidden ? 'true' : null)
   );
 }
 
@@ -2380,7 +2377,8 @@ export function paintSemanticLayoutWithAuthorSlots(
     if (
       !materialized &&
       prior &&
-      virtualPageShellMatches(prior, page, resolved.scale, resolved.ariaHidden)
+      previous?.scale === resolved.scale &&
+      virtualPageShellMatches(prior, page, resolved.ariaHidden)
     ) {
       return { record: page, materialized: false, element: prior.element };
     }
@@ -2450,6 +2448,7 @@ export function paintSemanticLayoutWithAuthorSlots(
   });
   retainedPaints.set(container, {
     parameters,
+    scale: resolved.scale,
     chromeKey,
     additionalBoundaries: chrome?.additionalBoundaries,
     pages,

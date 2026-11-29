@@ -1,4 +1,5 @@
 import { spanBesideSymbol } from './symbol-run.ts';
+import { placedLiteral } from './literal-line-geometry.ts';
 import { preferredLineCaret } from './semantic-caret-affinity.ts';
 import {
   lineEdgeTarget,
@@ -963,6 +964,12 @@ function caretSpan(layout: SemanticLayout, position: SemanticPosition): StyleSpa
   let rightward: StyleSpanRecord | null = null;
   let furniture: StyleSpanRecord | null = null;
   for (const { line } of paragraphLinesFor(layout, position.paragraphId) ?? []) {
+    // Every word of a retained literal is inside this range. Both lines at a wrap may contribute.
+    if (
+      placedLiteral(line) &&
+      (position.offset < line.range.start || position.offset > line.range.end)
+    )
+      continue;
     // This paragraph's spans only: on a merged line the other member's runs sit beside these
     // and would report their formatting for a caret that is not in them.
     for (const span of lineSegmentFor(line, position.paragraphId)?.spans ?? []) {

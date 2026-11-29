@@ -110,6 +110,7 @@ import { graphemeEndAfter, graphemeStartBefore } from './grapheme-step.ts';
 import { furnitureLaterSteps } from './surface-furniture-later.ts';
 import { createDisclosureViewport } from './disclosure-viewport.ts';
 import { createSurfaceBlockView } from './surface-block-view.ts';
+import { SurfaceHistoryLayout } from './surface-history-layout.ts';
 import {
   createContentControlWidgetSessions,
   contentControlValueOps,
@@ -707,6 +708,22 @@ export function mountPaginatedSurface(
     () => resolveSelectedDrawingRecord(surface)?.drawingNodeId ?? null,
     () => promptBoundary()
   );
+  function stepHistory(direction: 'undo' | 'redo', preserveDomSelection = false): void {
+    if (editingMode === 'view' || refreshWriteBlocked(container)) {
+      lastRejection = refuse(VIEWING_REFUSAL);
+      options.onChange?.(currentState());
+      return;
+    }
+    // Finish the typing group before either history operation moves the document.
+    flushTypeBuffer();
+    typingHistory.end();
+    collaborationSession?.flushPendingJournals();
+    caretFormatHistory.step(
+      direction,
+      (value) => restoreCaretFormat(value, preserveDomSelection),
+      () => historyLayout.step(() => moveDocumentHistory(direction, preserveDomSelection))
+    );
+  }
   function moveDocumentHistory(direction: 'undo' | 'redo', preserveDomSelection = false): void {
     let mark: ReturnType<TreeDocxSession['undo']> = null;
     // The remote caret takes the commit a collaboration step makes for history, not a peer's.
@@ -1192,6 +1209,12 @@ export function mountPaginatedSurface(
     passTimed: (ms) => options.onTiming?.('layout', ms),
   });
   let currentLayout = layoutOnce();
+  let publishedPackage = session.currentPackage();
+  const historyLayout = new SurfaceHistoryLayout(
+    layoutSession,
+    publishedPackage,
+    opening.limit === null
+  );
   // Declared before the first paint can run — `render` reads it.
   let revisionStyles = options.revisionStyles;
   const paragraphMarks = createParagraphMarkVisibility(
@@ -1808,6 +1831,14 @@ export function mountPaginatedSurface(
       const settled = opening.limit === null && !deferredLayout.pending();
       opening.abandonForEdit();
       deferredLayout.abandon();
+      historyLayout.beforeLayout(
+        layoutSession,
+        scope,
+        settled,
+        publishedPackage,
+        session.currentPackage(),
+        currentLayout.revision
+      );
       blockView.resumeDisclosureLayout(layoutSession, scope, settled);
       // An edit during an opening lays out the prefix so far; the opening slices go on after it.
       const steps = furnitureLaterSteps(
@@ -1845,6 +1876,7 @@ export function mountPaginatedSurface(
     publish: (layout) => publishLayout(layout),
   });
   function publishLayout(layout: SemanticLayout): void {
+    publishedPackage = session.currentPackage();
     // Release the previous layout BEFORE the new one replaces it: the roster cache held it by
     // strong reference, and a 200-page graph kept beside the live one is tens of megabytes.
     // `layout: null` means "recompute on the next read" while keeping the map, which that read
@@ -5484,43 +5516,8 @@ export function mountPaginatedSurface(
     setCellSelection,
     layoutSession: () => layoutSession,
 
-    undo: (historyOptions) => {
-      // Undo is a WRITE. It reached the session directly, so a document the toolbar called
-      // read-only silently rewound under the reader's hands — the one lane that walked past
-      // `applyOps`, `applyPmDoc` and `commitReviewOps` alike.
-      if (editingMode === 'view' || refreshWriteBlocked(container)) {
-        lastRejection = refuse(VIEWING_REFUSAL);
-        options.onChange?.(currentState());
-        return;
-      }
-      // Batched typing becomes its own undo step BEFORE the rewind, so undo
-      // first removes what was just typed rather than skipping past it.
-      flushTypeBuffer();
-      typingHistory.end();
-      collaborationSession?.flushPendingJournals();
-      const preserve = historyOptions?.preserveDomSelection;
-      caretFormatHistory.step(
-        'undo',
-        (value) => restoreCaretFormat(value, preserve),
-        () => moveDocumentHistory('undo', preserve)
-      );
-    },
-    redo: (historyOptions) => {
-      if (editingMode === 'view' || refreshWriteBlocked(container)) {
-        lastRejection = refuse(VIEWING_REFUSAL);
-        options.onChange?.(currentState());
-        return;
-      }
-      flushTypeBuffer();
-      typingHistory.end();
-      collaborationSession?.flushPendingJournals();
-      const preserve = historyOptions?.preserveDomSelection;
-      caretFormatHistory.step(
-        'redo',
-        (value) => restoreCaretFormat(value, preserve),
-        () => moveDocumentHistory('redo', preserve)
-      );
-    },
+    undo: (options) => stepHistory('undo', options?.preserveDomSelection),
+    redo: (options) => stepHistory('redo', options?.preserveDomSelection),
     sectionAtPage,
     activeScope: () => {
       const frame = textboxEditing?.active();

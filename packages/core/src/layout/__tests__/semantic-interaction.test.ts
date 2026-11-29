@@ -4,7 +4,8 @@ import { selectionMarkRects } from '../selection-rects.ts';
 // Every answer here comes from the layout records: no DOM ranges, no element rectangles.
 // That is what makes interaction testable headlessly and identical between adapters.
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { LiteralLineGeometry, placedLiteral } from '../literal-line-geometry.ts';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { documentOrder } from '../document-order.ts';
@@ -46,6 +47,28 @@ const P2 = '/word/document.xml#0.0.2';
 const at = (paragraphId: string, offset: number): SemanticPosition => ({ paragraphId, offset });
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+
+test('collapsed formatting at a literal wrap reads only the touching lines', () => {
+  const text = Array.from({ length: 400 }, (_, index) => `word ${index} next`).join(' ');
+  const layout = lay(load(paragraph(text)));
+  const lines = layout.pages.flatMap((page) =>
+    page.fragments.flatMap((fragment) =>
+      fragment.kind === 'paragraph' ? fragment.lines.filter((line) => placedLiteral(line)) : []
+    )
+  );
+  expect(lines.length).toBeGreaterThan(5);
+  const target = lines[Math.floor(lines.length / 2)]!;
+  const position = at(P0, target.range.start);
+  const reads = spyOn(LiteralLineGeometry.prototype, 'spans');
+  try {
+    const spans = spansInSelection(layout, { anchor: position, head: position }, [P0]);
+    expect(spans).toHaveLength(1);
+    expect(spans[0]!.range.end).toBe(position.offset);
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(2);
+  } finally {
+    reads.mockRestore();
+  }
+});
 
 describe('caret stops', () => {
   test('one per character boundary, including the end', () => {

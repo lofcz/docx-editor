@@ -1,4 +1,5 @@
 import { copyLineHangingPunctuation } from './line-hanging-punctuation.ts';
+import { freezeWithLiteralGeometry, literalLineGeometry } from './literal-line-geometry.ts';
 import { automaticTextSpacingBefore } from './cjk-automatic-spacing.ts';
 // The broken-but-unplaced line: the record breakParagraph accumulates and pagination
 // budgets, before placement publishes a LineRecord from it. Extracted from paragraph-flow
@@ -475,12 +476,13 @@ export function pendingLineFlowExtentAtPlacement(
  * quietly corrupt every subsequent reuse.
  */
 export function frozenLine(line: PendingLine): PendingLine {
+  const retained = literalLineGeometry(line);
   return copyLineHangingPunctuation(
     line,
-    Object.freeze({
-      spans: line.spans.map((span) =>
-        Object.freeze({ ...span, box: Object.freeze({ ...span.box }) })
-      ),
+    freezeWithLiteralGeometry(retained, {
+      spans: retained
+        ? []
+        : line.spans.map((span) => Object.freeze({ ...span, box: Object.freeze({ ...span.box }) })),
       drawings: line.drawings.map((drawing) =>
         Object.freeze({
           ...drawing,
@@ -519,7 +521,7 @@ export function frozenLine(line: PendingLine): PendingLine {
       ...(line.wrapMirrored ? { wrapMirrored: true } : {}),
       ...(line.anchorRevisions ? { anchorRevisions: Object.freeze(line.anchorRevisions) } : {}),
       ...(line.changeSites ? { changeSites: Object.freeze(line.changeSites) } : {}),
-    }) as PendingLine
+    })
   );
 }
 

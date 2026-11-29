@@ -11,6 +11,7 @@
 // (`field-projection` re-exports these so existing importers keep one import site), so the two
 // shared types live here rather than there.
 
+import { placedLiteral } from './literal-line-geometry.ts';
 import type {
   AllowlistedPageField,
   AllowlistedPageFieldMatch,
@@ -320,6 +321,7 @@ export function withPageFieldSources(
 
 /** True when any span on this line carries a body page-field or PAGEREF marker. */
 function lineHasBodyPageField(line: LineRecord): boolean {
+  if (placedLiteral(line)) return false;
   for (const span of line.spans) {
     if (span.fieldAtom?.pageField || span.fieldAtom?.pageRef) return true;
   }

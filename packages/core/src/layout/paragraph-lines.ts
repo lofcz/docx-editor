@@ -4,7 +4,8 @@
 // navigation built ON these: everything here is a pure read of one immutable layout,
 // memoized per revision, with no knowledge of stops or selections.
 
-import { lineSegments } from './line-segments.ts';
+import { lineNamesParagraph, lineSegments } from './line-segments.ts';
+import { placedLiteral } from './literal-line-geometry.ts';
 import { paragraphFragmentsOnPage } from './story-fragments.ts';
 import type { LayoutBox, LineRecord, PageRecord, SemanticLayout } from './semantic-records.ts';
 import { lineAtPosition, paragraphFragmentsOf } from './semantic-records.ts';
@@ -176,6 +177,7 @@ function pageNamedParagraphs(page: PageRecord): ReadonlySet<string> {
   for (const fragment of paragraphFragmentsOnPage(page)) {
     for (const line of fragment.lines) {
       named.add(line.range.paragraphId);
+      if (placedLiteral(line)) continue;
       for (const span of line.spans) named.add(span.range.paragraphId);
       for (const drawing of line.drawings ?? []) named.add(drawing.paragraphId);
     }
@@ -201,12 +203,7 @@ function pageLinesFor(page: PageRecord, paragraphId: string): readonly PlacedLin
     for (const line of fragment.lines) {
       // Merged paragraphs can draw a member whose id differs from the fragment and line.
       // Inspect ownership without building segment arrays for unrelated ordinary lines.
-      if (
-        line.range.paragraphId !== paragraphId &&
-        !line.spans.some((span) => span.range.paragraphId === paragraphId) &&
-        !line.drawings?.some((drawing) => drawing.paragraphId === paragraphId)
-      )
-        continue;
+      if (!lineNamesParagraph(line, paragraphId)) continue;
       if (!lineSegments(line).some((segment) => segment.paragraphId === paragraphId)) continue;
       (found ??= []).push({
         line,

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { caretAt } from '../../layout/semantic-interaction.ts';
 import { mount, paragraph } from './paginated-surface-fixtures.ts';
 
 const opened: ReturnType<typeof mount>[] = [];
@@ -7,6 +8,36 @@ afterEach(() => {
     surface.destroy();
     container.remove();
   }
+});
+
+test('undo and redo retain the verified page records for the document they restore', () => {
+  const host = mount(paragraph('Start') + paragraph('A following paragraph.').repeat(90));
+  opened.push(host);
+  const { surface } = host;
+  const first = surface.layout();
+  surface.pasteRich('More text. '.repeat(200), null);
+  const pasted = surface.layout();
+  expect(pasted.pages[0] === first.pages[0]).toBe(false);
+  surface.undo();
+  expect(surface.session.bodyText().startsWith('Start')).toBe(true);
+  expect(surface.layout().pages[0] === first.pages[0]).toBe(true);
+  surface.redo();
+  expect(surface.session.bodyText()).toContain('More text.');
+  expect(surface.layout().pages[0] === pasted.pages[0]).toBe(true);
+});
+
+test('undo keeps the current block reservation when the document returns to its earlier text', () => {
+  const host = mount(paragraph('First') + paragraph('Second'));
+  opened.push(host);
+  const { surface } = host;
+  const [first, second] = surface.session.paragraphIds();
+  const y = () => caretAt(surface.layout(), { paragraphId: second!, offset: 0 })!.y;
+  const originalY = y();
+  expect(surface.pasteRich('Several words. '.repeat(40), null)).toBe(true);
+  surface.setBlockReservations(new Map([[first!, 35]]));
+  surface.undo();
+  expect(surface.session.bodyText()).toBe('First\nSecond');
+  expect(y()).toBe(originalY + 35);
 });
 
 test('replacement undo restores the full selection across paragraphs', () => {

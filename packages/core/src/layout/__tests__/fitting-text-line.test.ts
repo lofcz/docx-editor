@@ -5,6 +5,16 @@ import { revisionAuthorFilter } from '../revision-projection.ts';
 import { literalParagraphPieces } from '../literal-paragraph-pieces.ts';
 import { unmergedPiecesOfParagraphForDisplay } from '../field-projection-walk.ts';
 import { breakParagraph } from '../paragraph-flow.ts';
+import { frozenLine } from '../pending-line.ts';
+import {
+  LiteralLineGeometry,
+  literalLineGeometry,
+  placedLiteral,
+} from '../literal-line-geometry.ts';
+import { placeBodyLine, type BodyLinePlacement } from '../body-line-placement.ts';
+import { emptyParagraphStyleFields } from '../empty-paragraph-style.ts';
+import { lineNamesParagraph, lineSegments } from '../line-segments.ts';
+import { estimatedParagraphCacheEntryBytes } from '../paragraph-cache-weight.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import type { ParagraphFlowOptions } from '../paragraph-flow-options.ts';
 import * as fitting from '../fitting-text-line.ts';
@@ -69,6 +79,81 @@ describe('literal text projection', () => {
 });
 
 describe('fitting words', () => {
+  test('places recorded words before reading spans and isolates later span edits', () => {
+    const fixed = createFixedMeasurer(5, 12);
+    const node = paragraph(run(Array.from({ length: 100 }, (_, i) => `word ${i} tail.`).join(' ')));
+    const lines = breakParagraph(
+      node,
+      node.id,
+      0,
+      90,
+      fixed,
+      undefined,
+      null,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      undefined
+    );
+    const source = lines.find((line) => literalLineGeometry(line))!;
+    expect(source).toBeDefined();
+    const frozen = frozenLine(source);
+    const estimatedBytes = estimatedParagraphCacheEntryBytes('test', [frozen]);
+    const placed = literalLineGeometry(frozen)!.spans('another-paragraph', 12.125, 48);
+    const placement: BodyLinePlacement = {
+      pendingLine: frozen,
+      paragraphId: 'another-paragraph',
+      lineIndex: 1,
+      isLastLine: false,
+      y: 48,
+      columnX: 12.125,
+      indentLeft: 0,
+      available: 90,
+      rtl: false,
+      alignment: 'left',
+      props: [],
+      styleCascade: undefined,
+      measurer: fixed,
+      clipDrawing: (drawing) => drawing,
+    };
+    const reads = spyOn(LiteralLineGeometry.prototype, 'spans');
+    try {
+      const record = placeBodyLine(placement).record;
+      const moved = placeBodyLine({ ...placement, y: 72 }).record;
+      expect(placedLiteral(record)).toBeDefined();
+      expect(placedLiteral(moved)).toBeDefined();
+      expect(lineNamesParagraph(record, 'another-paragraph')).toBe(true);
+      expect(lineNamesParagraph(record, 'unrelated-paragraph')).toBe(false);
+      expect(emptyParagraphStyleFields([record], [])).toEqual({});
+      const segments = lineSegments(record);
+      expect(segments[0]?.start).toBe(record.range.start);
+      expect(reads).toHaveBeenCalledTimes(0);
+      expect(segments[0]?.spans).toEqual(placed);
+      expect(segments[0]?.spans).toBe(record.spans);
+      expect(Object.isFrozen(record.spans[0]?.box)).toBe(true);
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(moved.spans).toEqual(placed.map((span) => ({ ...span, box: { ...span.box, y: 72 } })));
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      reads.mockRestore();
+    }
+    const sourceSpans = source.spans;
+    expect(placed).toEqual(
+      sourceSpans.map((span) => ({
+        ...span,
+        range: { ...span.range, paragraphId: 'another-paragraph' },
+        box: { ...span.box, x: span.box.x + 12.125, y: 48 },
+      }))
+    );
+    expect(literalLineGeometry(source)).toBeUndefined();
+    sourceSpans.splice(0, 1);
+    expect(frozen.spans).toHaveLength(placed.length);
+    expect(estimatedParagraphCacheEntryBytes('test', [frozen])).toBe(estimatedBytes);
+    expect(Object.isFrozen(frozen.spans[0]?.box)).toBe(true);
+    expect(frozenLine(source).spans).toEqual(sourceSpans);
+  });
+
   test('wraps long literal words with their measured advances, clipped spaces and fallback faces', () => {
     const base = createFixedMeasurer(5, 12);
     const fallback = createFixedMeasurer(7, 18);
