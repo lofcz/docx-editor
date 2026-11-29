@@ -12,21 +12,23 @@ export const COMPOUND_BORDER_MIN_GAP_PT = 0.25;
 /**
  * How a multi-line border style (double, triple) is drawn: stroke width, gap, and total extent.
  *
- * Table stroke coordinates centre the painted band on the authored edge box.
- * Content insets must also account for the portion that extends inward.
+ * A table edge takes the whole band (`extentPt`) as its width; see `table-border-lines.ts`.
  */
 export interface CompoundBorderMetrics {
   readonly strokePt: number;
   readonly gapPt: number;
   readonly extentPt: number;
-  /** Centers the compound band on the authored width; negative extends outward. */
+  /**
+   * Centers the compound band on the authored width; negative extends outward. A table
+   * edge does not use it: it places its band as a single rule of `extentPt`.
+   */
   readonly insetPt: number;
 }
 
 /**
- * Double strokes use the authored width, with a quarter-point minimum.
- * The complete band is centred on the authored edge box. Device pixel rounding
- * belongs to rendering; these layout metrics remain in continuous points.
+ * Double strokes use the authored width, with a quarter-point minimum. `insetPt` centres
+ * the complete band on the authored edge box for a caller that wants that. Device pixel
+ * rounding belongs to rendering; these layout metrics remain in continuous points.
  */
 export function computeDoubleBorderMetricsPt(widthPt: number): CompoundBorderMetrics {
   const strokePt = Math.max(widthPt, COMPOUND_BORDER_MIN_STROKE_PT);
@@ -212,4 +214,42 @@ const LINE_BORDER_VALS = new Set([
 /** True when `ST_Border` names a line style rather than a decorative art border. */
 export function isLineBorderVal(val: string): boolean {
   return LINE_BORDER_VALS.has(val);
+}
+
+/** Whether two character border edges draw the same border, so their runs share one outline. */
+export function sameBorderEdge(
+  a: {
+    readonly val: string;
+    readonly color: string | null;
+    readonly widthPt: number;
+    readonly spacePt: number;
+    readonly shadow?: true;
+  },
+  b: typeof a
+): boolean {
+  return (
+    a.val === b.val &&
+    a.color === b.color &&
+    a.widthPt === b.widthPt &&
+    a.spacePt === b.spacePt &&
+    a.shadow === b.shadow
+  );
+}
+
+// Text the paragraph does not show, such as hidden text, leaves a hole in the model offsets
+// of the placed text. A character border (`w:bdr`, ECMA-376 Part 1, 17.3.2.4) goes on across
+// it: the text after the hole carries the offset where the hole starts.
+const joinsFrom = Symbol('runBorderJoin');
+type Joined = { readonly [joinsFrom]?: { readonly from: number; readonly start: number } };
+type Ranged = { readonly range: { readonly start: number } };
+
+/** `value` as text whose character border continues from the model offset `from`. */
+export function withRunBorderJoin<T extends Ranged>(value: T, from: number): T {
+  return { ...value, [joinsFrom]: { from, start: value.range.start } };
+}
+
+/** The model offset the character border around this text continues from. */
+export function runBorderStart(value: Ranged): number {
+  const join = (value as Joined)[joinsFrom];
+  return join?.start === value.range.start ? join.from : value.range.start;
 }

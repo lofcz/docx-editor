@@ -23,10 +23,20 @@ export interface ParagraphFlowOptions {
   /** A left tab stop past the margin is honoured, and its text may run past the margin. */
   readonly leftTabsPastMargin?: boolean;
   /**
+   * A center, right, or decimal tab stop at or past the right indent keeps its position, and
+   * the text aligned at it may run past the margin without a wrap.
+   */
+  readonly alignedTabsPastIndent?: boolean;
+  /**
    * A tab after text that ends on a custom stop at the right edge stays on the line when no
    * stop lies past it. Table cells ignore it: there the tab opens the next line.
    */
   readonly edgeStopKeepsTrailingTabs?: boolean;
+  /**
+   * A tab after content whose next stop is a custom left stop past the margin opens the next
+   * line. Table cells and lines beside a wrapped object ignore it.
+   */
+  readonly customStopPastMarginOpensLine?: boolean;
   /** An inline object opening its line stays on it beside a float, however wide. */
   readonly inlineObjectsBesideFloats?: boolean;
   /** Square wrapping on the largest side breaks a tie to the physical left (mode 15 and later). */
@@ -46,6 +56,11 @@ export interface ParagraphFlowOptions {
    * (`w:compatSetting` `compatibilityMode` 14 or earlier, or none).
    */
   readonly cjkPunctuationFit?: boolean;
+  /**
+   * The paragraph is justified (`w:jc`, `CT_Jc`, 17.3.1.13: `both`, `distribute`, and the
+   * values that set like them): a line that wraps takes its slack as stretch.
+   */
+  readonly justified?: boolean;
   readonly typography?: CjkParagraphTypography;
   readonly lineSpacing?: ParagraphLineSpacing;
   /** First-line offset from the paragraph indent: `w:firstLine` right, `w:hanging` left. */
@@ -64,6 +79,8 @@ export interface ParagraphFlowOptions {
    * The marker never deepens the line below its baseline ({@link listMarkerFirstLineMetrics}).
    */
   readonly firstLineMarkerAscent?: number;
+  /** The part of {@link firstLineMarkerAscent} that is room for the marker's text effects. */
+  readonly firstLineMarkerEffectRoom?: number;
   /**
    * Page breaks that open the paragraph pass the first-line slot (offset and marker floors) on
    * to the first line after them, where body layout publishes the list marker. A continuation
@@ -148,6 +165,12 @@ export interface ParagraphFlowOptions {
   readonly anchorFrameBase?: ReturnType<
     typeof import('./body-flow-helpers.ts').bodyAnchorFrameBase
   >;
+  /**
+   * Set for a header or footer paragraph outside a table cell whose text wraps around its
+   * objects. The paragraph's own wrapping objects carve where the story frames place them, and
+   * an empty paragraph moves below them (`story-own-anchors.ts`).
+   */
+  readonly storyOwnAnchor?: import('./story-own-anchors.ts').StoryOwnAnchor;
   /**
    * Page-content Y of the flow region's bottom. An empty line does not move below a float
    * anchored in its own paragraph past it: the float travels with the paragraph, so the

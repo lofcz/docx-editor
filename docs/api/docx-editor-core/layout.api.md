@@ -232,6 +232,13 @@ export interface CacheProvenance extends OperationSnapshot {
 }
 
 // @public
+export function canonicalFontFamily(family: string): {
+    readonly bold: boolean;
+    readonly family: string;
+    readonly italic: boolean;
+};
+
+// @public
 export interface CanvasMeasurerOptions {
     readonly context?: CanvasTextContext | null;
     // (undocumented)
@@ -415,6 +422,12 @@ export function cellSelectionText(layout: SemanticLayout, selection: CellSelecti
 export type CellVerticalAlign = 'top' | 'center' | 'bottom';
 
 // @public
+export const CJK_FALLBACK_FAMILY = "Noto Sans CJK JP";
+
+// @public
+export const CJK_SUBSTITUTED_FAMILIES: readonly string[];
+
+// @public
 export interface CjkTypographySettings {
     readonly after: Readonly<Record<string, string>>;
     // @internal
@@ -429,6 +442,8 @@ export interface CjkTypographySettings {
     readonly eastAsianSpacing?: false;
     // @internal
     readonly legacyLineEndPunctuation?: true;
+    // @internal
+    readonly noBreakSpaceJoinsSpaces?: true;
     readonly punctuationKerning?: boolean;
     readonly sourceEastAsianFont?: boolean;
     readonly strict: boolean;
@@ -816,6 +831,12 @@ export function defaultTabIntervalFromSettings(settings: OoxmlNode | null | unde
 export function deletedTextBoundaries(layout: SemanticLayout, paragraphId: string): ReadonlySet<number>;
 
 // @public
+export function depthBelowGlyphs(line: {
+    readonly effectDepth?: number;
+    readonly trailingSpacing?: number;
+}): number;
+
+// @public
 export function deriveNoteDisplayMarks(noteKind: NoteKind$1, references: readonly NoteReferenceSite[], properties: ResolvedNoteProperties): readonly NoteDisplayMark[];
 
 // @public
@@ -930,7 +951,13 @@ export type DrawingGraphicKind = 'picture' | 'chart' | 'diagram' | 'shape' | 'gr
 
 // @public
 export interface DrawingGroupPictureLayerRecord {
+    readonly clipUnit?: readonly Readonly<{
+        x: number;
+        y: number;
+    }>[];
     readonly crop: SourceCrop;
+    readonly effects?: DrawingImageEffects;
+    readonly flipH?: true;
     readonly frameUnit: Readonly<{
         height: number;
         width: number;
@@ -938,11 +965,16 @@ export interface DrawingGroupPictureLayerRecord {
         y: number;
     }>;
     readonly resource: ImageResourceState;
+    readonly rotationDegrees?: number;
 }
 
 // @public
 export interface DrawingGroupPictureRecord {
     readonly alternateContent: boolean;
+    readonly clipUnit?: readonly Readonly<{
+        x: number;
+        y: number;
+    }>[];
 }
 
 // @public (undocumented)
@@ -1251,6 +1283,32 @@ export function expandLvlText(lvlText: string, counters: readonly number[], form
 export function exportSourceRangeOf(span: StyleSpanRecord): SourceRange | null;
 
 // @public
+export const FALLBACK_FACE_FAMILIES: readonly string[];
+
+// @public
+export type FallbackFaceReader = (families: ReadonlySet<string>, signal: AbortSignal | undefined,
+faces?: readonly FontRequest[]) => Promise<readonly FontSource[]>;
+
+// @public
+export type FallbackFontResolver = MarkedFontResolver<(request: FontResolutionRequest) => Promise<FallbackFontsAnswer>>;
+
+// @public
+export interface FallbackFontsAnswer {
+    // (undocumented)
+    readonly sources: FontSource[];
+    // (undocumented)
+    readonly substitutions: FontSourceSubstitution[];
+}
+
+// @public
+export interface FallbackLineBox {
+    // (undocumented)
+    readonly baselineEm: number;
+    // (undocumented)
+    readonly heightEm: number;
+}
+
+// @public
 export interface FieldAtomMarker {
     readonly fixedResult?: true;
     readonly formControl?: {
@@ -1265,9 +1323,12 @@ export interface FieldAtomMarker {
     };
     readonly formField: boolean;
     readonly pageField?: {
+        readonly formula?: PageFieldMarker['formula'];
         readonly kind: AllowlistedPageField;
         readonly numberFormat?: PageFieldNumberFormat;
         readonly picture?: string;
+        readonly savedResult?: string;
+        readonly segments?: PageFieldMarker['segments'];
     };
     readonly pageRef?: PageRefFieldProjection;
     readonly resultEnd?: number;
@@ -1315,6 +1376,46 @@ export type FixedPointRoundingMode = 'halfAwayFromZero' | 'halfToEven' | 'toward
 
 // @public
 export type FontByteValidator = (bytes: Uint8Array, faceIndex: number) => FontValidationResult;
+
+// @public
+export interface FontConfiguration {
+    // (undocumented)
+    readonly defaultFont: {
+        readonly family: string;
+        readonly sizeHalfPoints: number;
+    };
+    // (undocumented)
+    readonly epoch: number;
+    // (undocumented)
+    readonly language?: string;
+    // (undocumented)
+    readonly maxFontBytes: number;
+    // (undocumented)
+    readonly sources: readonly FontSource[];
+    // (undocumented)
+    readonly substitutions?: readonly FontSourceSubstitution[];
+    readonly supportedFamilies?: readonly string[];
+}
+
+// @public
+export interface FontConfigurationFragment {
+    readonly deferred?: Promise<FontConfigurationFragment | undefined>;
+    // (undocumented)
+    readonly sources?: readonly FontSource[];
+    // (undocumented)
+    readonly substitutions?: readonly FontSourceSubstitution[];
+    readonly supportedFamilies?: readonly string[];
+}
+
+// @public
+export interface FontFaceRequest {
+    // (undocumented)
+    readonly family: string;
+    // (undocumented)
+    readonly style: 'normal' | 'italic';
+    // (undocumented)
+    readonly weight: number;
+}
 
 // @public
 export interface FontFingerprintInputs {
@@ -1380,6 +1481,23 @@ export class FontResolutionError extends Error {
 export type FontResolutionErrorCode = 'missing' | 'forbidden' | 'overLimit' | 'malformed' | 'hashMismatch';
 
 // @public
+export interface FontResolutionRequest {
+    readonly defaultFamily: string;
+    readonly faces?: readonly FontFaceRequest[];
+    readonly families: readonly string[];
+    readonly resolvedFaces?: readonly FontFaceRequest[];
+    readonly signal?: AbortSignal;
+}
+
+// @public
+export type FontResolver = (request: FontResolutionRequest) => FontConfiguration | FontConfigurationFragment | undefined | Promise<FontConfiguration | FontConfigurationFragment | undefined>;
+
+// @public
+export interface FontResolverMark {
+    readonly 'docx-editor.dev/font-resolver': true;
+}
+
+// @public
 export interface FontResourceDefinition {
     // (undocumented)
     readonly availability?: 'available' | 'forbidden';
@@ -1437,6 +1555,34 @@ export interface FontShapingOptions {
 
 // @public
 export type FontSlot = 'ascii' | 'hAnsi' | 'eastAsia' | 'cs';
+
+// @public
+export interface FontSource {
+    // (undocumented)
+    readonly availability?: 'available' | 'forbidden';
+    // (undocumented)
+    readonly bytes: Uint8Array;
+    // (undocumented)
+    readonly faceIndex: number;
+    // (undocumented)
+    readonly hash: string;
+    // (undocumented)
+    readonly id: string;
+    // (undocumented)
+    readonly request: FontFaceRequest;
+}
+
+// @public
+export interface FontSourceSubstitution {
+    // (undocumented)
+    readonly from: FontFaceRequest;
+    readonly lineMetrics?: {
+        readonly baselineEm: number;
+        readonly heightEm: number;
+    };
+    // (undocumented)
+    readonly to: FontFaceRequest;
+}
 
 // @public
 export interface FontSubstitution {
@@ -1513,7 +1659,19 @@ export function fragmentOwnsAtomOffset(fragment: ParagraphFragmentRecord, atomOf
 export function fragmentsOfParagraph(layout: SemanticLayout, paragraphId: string): ParagraphFragmentRecord[];
 
 // @public
-export function geometryOfSection(section: SectionProperties): PageGeometry;
+export function genericStandInFamily(family: string): string;
+
+// @public
+export function geometryOfSection(section: SectionProperties, settings?: PageMarginSettings): PageGeometry;
+
+// @public
+export function geometryOnPage(geometry: PageGeometry, pageNumber: number): PageGeometry;
+
+// @public
+export const GLYPH_FALLBACK_FACES: readonly FontRequest[];
+
+// @public
+export const GLYPH_FALLBACK_FAMILIES: readonly string[];
 
 // @public
 export interface GlyphOutline {
@@ -1573,7 +1731,13 @@ export interface GraphemeWordSegmentRecord {
 }
 
 // @internal
+export function groupPictureInkReach(drawing: InlineDrawingRecord | AnchoredDrawingRecord, ink: LayoutBox): LayoutBox;
+
+// @internal
 export function groupPictureLayerDrawing<D extends InlineDrawingRecord | AnchoredDrawingRecord>(drawing: D, layer: DrawingGroupPictureLayerRecord): D;
+
+// @internal
+export function groupPicturePaintsPastExtent(drawing: InlineDrawingRecord | AnchoredDrawingRecord): boolean;
 
 // @public
 export interface GroupTextboxStoryRecord {
@@ -1808,6 +1972,7 @@ export interface InlineDrawingRecord {
     readonly frameEffects?: PictureFrameEffects;
     // (undocumented)
     readonly geometry: DrawingGeometry;
+    readonly groupMembersNotShown?: number;
     readonly groupPicture?: DrawingGroupPictureRecord;
     readonly groupPictureLayers?: readonly DrawingGroupPictureLayerRecord[];
     readonly groupTextboxStories?: readonly GroupTextboxStoryRecord[];
@@ -1878,6 +2043,9 @@ export const intlGraphemeBoundary: GraphemeBoundary;
 export function isCanvasMeasurementAvailable(context?: CanvasTextContext | null | undefined): boolean;
 
 // @public
+export function isCjkRuledFontFamily(canonical: string): boolean;
+
+// @public
 export function isContentControl(node: OoxmlNode): node is ContentControlLike;
 
 // @public
@@ -1888,6 +2056,9 @@ export function isCumulativeGeometryTrustedFromLineOrigin(run: ShapedRun, lineSt
 
 // @public
 export function isFurniturePoint(layout: SemanticLayout, point: HitPoint): boolean;
+
+// @public
+export function isGenericStandIn(family: string, sourceFamily: string): boolean;
 
 // @public
 export function isGeometryTrustedCaretOffset(run: ShapedRun, utf16Offset: number): boolean;
@@ -1903,6 +2074,9 @@ export function isIntlWordSegmenterAvailable(): boolean;
 
 // @public
 export function isMarkerOnlySeparatorNote(note: OoxmlNode, displayMode?: RevisionDisplayMode, revisionAuthorFilter?: RevisionAuthorFilter): boolean;
+
+// @public
+export function isRuledFontFamily(canonical: string): boolean;
 
 // @public (undocumented)
 export function isValidStyleId(raw: string | undefined): raw is string;
@@ -2015,7 +2189,7 @@ export interface LayoutFontSubstitution {
 }
 
 // @public
-export function layoutHeaderFooterStory(part: OoxmlPart, contentWidth: number, measurer: TextMeasurer, producer: string, cache?: ParagraphLayoutCache<readonly PendingLine[]>, styleCascade?: StyleCascadeTable, pageContext?: FieldPageContext, maxPageContextEntries?: number, defaultTabStopPt?: number, displayMode?: RevisionDisplayMode, inlineDrawingLayout?: InlineDrawingLayoutContext, drawingTokenForParagraph?: (paragraph: OoxmlNode) => string, drawingLayoutToken?: string, hfPageContext?: HeaderFooterPageContext, documentProperties?: DocumentProperties, inputs?: HeaderFooterStoryInputs): HeaderFooterStoryLayout;
+export function layoutHeaderFooterStory(part: OoxmlPart, contentWidth: number, measurer: TextMeasurer, producer: string, cache?: ParagraphLayoutCache<readonly PendingLine[]>, styleCascade?: StyleCascadeTable, pageContext?: FieldPageContext, maxPageContextEntries?: number, defaultTabStopPt?: number, displayMode?: RevisionDisplayMode, inlineDrawingLayout?: InlineDrawingLayoutContext, drawingTokenForParagraph?: (paragraph: OoxmlNode) => string, drawingLayoutToken?: string, sectionPageContext?: HeaderFooterPageContext, documentProperties?: DocumentProperties, inputs?: HeaderFooterStoryInputs): HeaderFooterStoryLayout;
 
 // @public
 export function layoutNoteById(part: OoxmlPart | null | undefined, noteId: number, contentWidth: number, options: LayoutNoteStoryOptions): NoteStoryLayout | null;
@@ -2159,10 +2333,16 @@ export function lineAtPosition(layout: SemanticLayout, paragraphId: string, offs
 candidates?: Iterable<LineRecord>): LineRecord | null;
 
 // @public
+export interface LineEffectRoom {
+    readonly effectDepth?: number;
+    readonly effectRise?: number;
+}
+
+// @public
 export function lineEndOffset(layout: SemanticLayout, line: LineRecord): number;
 
 // @public
-export interface LineRecord {
+export interface LineRecord extends LineEffectRoom {
     readonly anchorRevisions?: readonly RevisionAttribution[];
     readonly baseline: number;
     // (undocumented)
@@ -2271,7 +2451,13 @@ export interface ListMarkerRecord {
 export type ListSuffix = 'tab' | 'space' | 'nothing';
 
 // @public
+export const LOCALIZED_FONT_FAMILIES: ReadonlyMap<string, string>;
+
+// @public
 export function mapSymbolPuaText(text: string, fontFamily: string | null | undefined, isFamilyAvailable?: (family: string) => boolean): string;
+
+// @public
+export type MarkedFontResolver<T extends FontResolver = FontResolver> = T & FontResolverMark;
 
 // @public
 export function markRevisionRemovesMark(revision: RevisionAttribution): boolean;
@@ -2379,7 +2565,16 @@ export interface MoveCaretOptions {
 }
 
 // @public
+export function namedFallbackFontResolver(read: FallbackFaceReader): FallbackFontResolver;
+
+// @public
+export function namedSubstituteFamily(family: string): string | undefined;
+
+// @public
 export type NavigationCommand = 'left' | 'right' | 'up' | 'down' | 'wordLeft' | 'wordRight' | 'lineStart' | 'lineEnd' | 'documentStart' | 'documentEnd' | 'pageUp' | 'pageDown';
+
+// @internal
+export function nearestFaceOrder(weight: number, style: 'normal' | 'italic'): readonly (readonly [number, 'normal' | 'italic'])[];
 
 // @public
 export function nextTabDestination(tabs: ResolvedTabStops, currentX: number, rightEdge: number, forNumbering?: boolean): TabDestination;
@@ -2518,6 +2713,8 @@ export interface NotesLayoutInput {
     readonly footnotesPart: OoxmlPart | null;
     readonly lineGridPitchBySection?: readonly (number | undefined)[];
     readonly linkRelsEpoch?: string;
+    // @internal
+    readonly listedSpecialFootnoteIds?: readonly number[];
     // (undocumented)
     readonly measurer: TextMeasurer;
     readonly numberingIndex?: NumberingIndex;
@@ -2736,6 +2933,10 @@ export interface PageFurniture {
 
 // @public
 export interface PageGeometry {
+    readonly evenPageMargin?: {
+        readonly left: number;
+        readonly right: number;
+    };
     readonly footerDistance?: number;
     readonly headerDistance?: number;
     // (undocumented)
@@ -2750,6 +2951,16 @@ export interface PageGeometry {
     // (undocumented)
     readonly width: number;
 }
+
+// @public
+export interface PageMarginSettings {
+    readonly evenAndOddHeaders?: boolean;
+    readonly gutterAtTop?: boolean;
+    readonly mirrorMargins?: boolean;
+}
+
+// @public
+export function pageMarginSettingsFrom(settingsRoot: OoxmlElement | null | undefined): Pick<PageMarginSettings, 'mirrorMargins' | 'gutterAtTop'> | undefined;
 
 // @public
 export interface PageRecord {
@@ -3094,6 +3305,18 @@ export function parseRefInstruction(raw: string): RefFieldSpec | null;
 // @public
 export function parseSectionProperties(sectPr: OoxmlNode | null | undefined): SectionProperties;
 
+// @internal
+export function pictureCornerFrame(corners: readonly DrawingPoint[]): {
+    readonly box: {
+        height: number;
+        width: number;
+        x: number;
+        y: number;
+    };
+    readonly flipH: boolean;
+    readonly rotationDegrees: number;
+} | null;
+
 // @public
 export interface PictureFrameEffects {
     readonly reflection?: ShapeReflection;
@@ -3211,6 +3434,9 @@ export interface RefNoteParts {
     // (undocumented)
     readonly footnotesPart: OoxmlPart | null;
 }
+
+// @internal
+export function regionCutClipBox(drawing: InlineDrawingRecord | AnchoredDrawingRecord, box: LayoutBox, far: LayoutBox): LayoutBox | null;
 
 // @public
 export interface RegisteredFieldLink {
@@ -3390,6 +3616,8 @@ export interface ResolvedRunStyle {
     readonly smallCaps: boolean;
     // (undocumented)
     readonly strike: boolean;
+    // @internal
+    readonly textEffectExtent?: TextEffectExtent;
     readonly textOutline?: {
         readonly color: string;
         readonly widthPt: number;
@@ -3413,7 +3641,6 @@ export interface ResolvedTableBorderEdge {
     readonly color: string | null;
     readonly line?: TableBorderLine;
     readonly sizePt?: number;
-    // (undocumented)
     readonly style: TableBorderStyle;
     readonly widthPt: number;
 }
@@ -3852,6 +4079,7 @@ export interface SectionProperties {
         readonly heightTwips: number;
         readonly widthTwips: number;
     };
+    readonly rtlGutter?: true;
     // (undocumented)
     readonly titlePage: boolean;
     readonly verticalAlign?: SectionVerticalAlign;
@@ -4012,6 +4240,7 @@ export interface SemanticLayoutOptions {
     readonly evenAndOddHeaders?: boolean;
     // @internal (undocumented)
     readonly fieldCodeRanges?: FieldCodeRanges;
+    readonly fieldDate?: Date;
     readonly fieldResults?: FieldResultsMode;
     readonly furniture?: PageFurniture;
     // (undocumented)
@@ -4032,6 +4261,7 @@ export interface SemanticLayoutOptions {
     readonly pageBottomReservesFollowFlow?: boolean;
     // @internal
     readonly pageBottomReservesFromPreviousPass?: boolean;
+    readonly pageMarginSettings?: Pick<PageMarginSettings, 'mirrorMargins' | 'gutterAtTop'>;
     readonly paragraphLineUnitPt?: number;
     readonly producer?: string;
     readonly projectFieldLink?: FieldLinkProjector;
@@ -4229,6 +4459,7 @@ export interface SemanticTableCell {
     readonly resolvedGridColumn?: number;
     readonly resolvedGridColumnCount?: number;
     readonly resolvedGridSpan?: number;
+    readonly restartsVerticalMerge?: true;
     // (undocumented)
     readonly revisionShading?: 'inserted' | 'deleted' | 'merged' | 'split';
     // (undocumented)
@@ -4250,6 +4481,7 @@ export interface SemanticTableRow {
     // (undocumented)
     readonly cells: readonly SemanticTableCell[];
     readonly changeSites?: readonly RevisionAttribution[];
+    readonly conditionalLeadingMarginPt?: number;
     readonly height: TableRowHeight;
     // (undocumented)
     readonly id: string;
@@ -4275,8 +4507,11 @@ export interface SemanticTableStructure {
     readonly columnWidthsPt: readonly number[];
     readonly defaultMargins: CellMarginsPt;
     readonly float?: TableFloatPosition;
+    // @internal
+    readonly floatFrameIndentPt?: number;
     readonly indentPt: number;
     readonly layoutFixed: boolean;
+    readonly legacyConditionalShiftPt?: number;
     readonly legacyContentAlignment?: true;
     readonly legacyContentOffsetPt?: number;
     readonly legacyTrailingOuterEdge?: true;
@@ -4629,6 +4864,12 @@ export function spansInSelection(layout: SemanticLayout, selection: SemanticSele
 order: readonly string[]): StyleSpanRecord[];
 
 // @public
+export function standInFontResolver(read: FallbackFaceReader): FallbackFontResolver;
+
+// @public
+export function standInLineBox(canonical: string, target: string): FallbackLineBox | undefined;
+
+// @public
 export function storyBlocks(part: OoxmlPart, displayMode?: RevisionDisplayMode, authorFilter?: RevisionAuthorFilter, styles?: StyleCascadeTable, numberingIndex?: NumberingIndex): OoxmlElement[];
 
 // @public
@@ -4754,6 +4995,8 @@ export function styleForFontSlot(style: ResolvedRunStyle, slot: FontSlot | undef
 // @public
 export interface StyleSpanRecord {
     readonly borderBaselinePt?: number;
+    // @internal
+    readonly borderEndTrimPt?: number;
     // (undocumented)
     readonly box: LayoutBox;
     readonly caretEdges?: readonly number[];
@@ -4788,6 +5031,12 @@ export interface StyleSpanRecord {
     readonly unsupported?: UnsupportedContentRecord;
     readonly wrapAdvanceBefore?: number;
 }
+
+// @public
+export function substitutionsToFallback(family: string, target: string): FontSourceSubstitution[];
+
+// @public
+export const SYMBOL_STAND_IN_FAMILY = "Noto Sans Symbols 2";
 
 // @public
 export const SYNTHETIC_BOLD_ADVANCE_EM: number;
@@ -4855,7 +5104,7 @@ export interface TableBorderBox {
 }
 
 // @public
-export type TableBorderLine = 'dotDash' | 'dotDotDash' | 'dashSmallGap' | 'dashDotStroked' | 'threeDEmboss' | 'threeDEngrave' | 'thinThickSmallGap' | 'thickThinSmallGap' | 'thinThickThinSmallGap' | 'thinThickMediumGap' | 'thickThinMediumGap' | 'thinThickThinMediumGap' | 'thinThickLargeGap' | 'thickThinLargeGap' | 'thinThickThinLargeGap';
+export type TableBorderLine = 'double' | 'triple' | 'dotDash' | 'dotDotDash' | 'dashSmallGap' | 'dashDotStroked' | 'threeDEmboss' | 'threeDEngrave' | 'thinThickSmallGap' | 'thickThinSmallGap' | 'thinThickThinSmallGap' | 'thinThickMediumGap' | 'thickThinMediumGap' | 'thinThickThinMediumGap' | 'thinThickLargeGap' | 'thickThinLargeGap' | 'thinThickThinLargeGap';
 
 // @public
 export type TableBorderSide = {
@@ -4991,6 +5240,8 @@ export interface TableFragmentRecord {
     // (undocumented)
     readonly box: LayoutBox;
     readonly columnEdges: readonly number[];
+    // @internal
+    readonly floatFrameIndentPt?: number;
     readonly floatingWrap?: {
         readonly anchorId: string;
         readonly columnIndex: number;
@@ -5181,11 +5432,19 @@ export interface TextboxStoryLayout {
 // @public
 export type TextDirection = 'ltr' | 'rtl';
 
+// @internal
+export interface TextEffectExtent {
+    readonly abovePt: number;
+    readonly belowPt: number;
+}
+
 // @public
 export interface TextMeasurer {
     caretAdvances?(text: string, style: ResolvedRunStyle): readonly number[] | undefined;
     // @internal
     faceCovers?(text: string, style: ResolvedRunStyle): boolean | undefined;
+    // @internal
+    hasMeasurableFont?(style: ResolvedRunStyle): boolean;
     hasResolvedFont?(style: ResolvedRunStyle): boolean;
     inkBounds?(text: string, style: ResolvedRunStyle): {
         left: number;
@@ -5309,6 +5568,9 @@ export interface VectorPattern {
     readonly rows: readonly number[];
 }
 
+// @internal
+export function vectorPictureBand(component: VectorShapeComponent, pictureCount: number): number;
+
 // @public
 export interface VectorShapeComponent {
     readonly arrowheadsEmu?: readonly (readonly Readonly<{
@@ -5327,6 +5589,7 @@ export interface VectorShapeComponent {
     readonly fillHex: string | null;
     readonly fillPattern?: VectorPattern;
     readonly fillRule?: 'nonzero';
+    readonly picturesBelow?: number;
     readonly shadow?: ShapeShadow;
     readonly shadowOnly?: true;
     // (undocumented)

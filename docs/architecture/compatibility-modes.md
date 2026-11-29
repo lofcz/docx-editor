@@ -37,16 +37,19 @@ The `docx/no-raw-compatibility-mode` lint rule rejects a comparison of `compatib
 
 | Rule | Applies in | Behavior |
 | --- | --- | --- |
+| `alignedTabStopsPastIndent` | `legacy` | A center, right, or decimal tab stop at or past the right indent keeps its position. Its text runs past the margin without a wrap, and later tabs stay on that line |
 | `autofitRefitsNestedCells` | `modern` | A nested autofit table whose stated cell widths pass its room gives way above each column's content minimum, as a top-level table does |
 | `anchorOnlyParagraphSeeding` | `modern` | Seeds the pages of consecutive anchor-only paragraphs first |
 | `anchorOnlyParagraphWrapExclusion` | `modern` | An anchor-only paragraph wraps around its own anchors |
 | `anchorsLayOutInCell` | `modern` | Every anchored object in a table cell lays out in its cell |
 | `cellFloatMovedDownIndents` | `modern` | A floating table in a table cell that moves below an earlier one also moves right by its own left text distance |
+| `customStopPastMarginOpensLine` | `modern` | Outside table cells and away from wrapped objects, a tab after content whose next stop is a custom left stop past the margin opens the next line. A stop up to the margin takes the tab on its line |
 | `distributedLinesSpreadCharacters` | `legacy` | A distributed paragraph spreads every line after every character, kerned runs included; a space first takes up to the face average character width less its own advance |
 | `edgeStopKeepsTrailingTabs` | `legacy` | Outside table cells, a tab after text that ends on a custom stop at the right edge stays on that line when no stop lies past it |
-| `fixedTableContentEdgeOrigin` | `legacy` | A table with an absolute width, or a fixed table with an automatic width, aligns the content edge of its aligned outer cell with the text column. A leading-aligned table without an indent or a table style keeps its outer edge there. A table with cell spacing aligns the same content edge, so its frame reaches past the text column. Rows that skip grid columns follow the grid. In a text box, only a leading-aligned table takes this rule, fixed or AutoFit, in either direction |
+| `fixedTableContentEdgeOrigin` | `legacy` | A table with an absolute width, or a fixed table with an automatic width, aligns the content edge of its aligned outer cell with the text column. A leading-aligned table with an absolute width and no stated indent keeps its outer edge there; a conditional left cell margin of its table style moves the edge out by the margin it adds. With an automatic width, cell spacing, or right-to-left columns, a table style alone aligns the content. A table with cell spacing aligns the same content edge, so its frame reaches past the text column. Rows that skip grid columns follow the grid. In a text box, only a leading-aligned table takes this rule, fixed or AutoFit, in either direction |
 | `firstRowExceptionAlignsTable` | `modern` | The first row's `w:tblPrEx` alignment aligns the whole table. Later rows' alignments do not apply |
 | `floatingTableContentOrigin` | `legacy` | A floating table with a numeric offset or a left, inside, right, or outside alignment positions its cell content |
+| `floatingTableIndentFrame` | `legacy` | A floating table that is not right-to-left sits its table indent inside its positioning frame. `w:tblpPr` places the frame, which is the indent wider than the table, and text wraps around the frame. Tables that stack as one table take the indent of the first one |
 | `floatingTableBandHoldsSpaceAfter` | `legacy` | The last line of a paragraph and its space after must both clear a floating table band that leaves no passage |
 | `raisedFloatKeepsUnbalancedPlace` | `legacy` | A text-anchored floating table raised above its anchor in balanced section columns keeps its place from the unbalanced layout |
 | `floatingTableOverlapMovesLeft` | `modern` | A floating table that may not overlap tries the left side before it moves down |
@@ -54,7 +57,7 @@ The `docx/no-raw-compatibility-mode` lint rule rejects a comparison of `compatib
 | `headerRowsKeepWithBody` | `modern` | Header rows keep with the opening body rows |
 | `justifiedSpaceShrink` | `modern` | Justified lines may shrink spaces |
 | `balancedSpaceShrink` | `modern` | With `w:balanceSingleByteDoubleByteWidth`, a space at the balanced width keeps it when a justified or distributed line shrinks its spaces |
-| `keepNextGivesTailLines` | `modern` | A keep-with-next paragraph gives its last lines to the next page |
+| `keepNextGivesTailLines` | `modern` | When a keep-with-next chain must leave the page, the nearest kept paragraph that may split gives its last lines to the next page |
 | `legacyPercentTableContentWidth` | `legacy` | A percent-width table resolves against the legacy content width |
 | `legacySharedGridLineSideRules` | `legacy` | Side rules center on shared grid lines, in left-to-right, right-to-left, and nested tables |
 | `legacySpacedFrameRuleCenters` | `legacy` | A spaced table aligns the centers of its outer frame rules; later modes align their outer edges |
@@ -62,6 +65,7 @@ The `docx/no-raw-compatibility-mode` lint rule rejects a comparison of `compatib
 | `modernGridLineSideRules` | `modern` | Side rules center on grid lines for covered shapes, including one-rule percent widths; edge-aligned grids move by half a rule |
 | `noteAreaHoldsLineSpacing` | `modern` | Auto line spacing below a body line must fit above the footnote area |
 | `noteAreaHoldsSpaceAfter` | `modern` | A paragraph's space after must fit above the footnote area; in legacy modes, only a paragraph that cites a footnote needs it to fit |
+| `noteAreaKeepsNoticeRoom` | `legacy` | Every footnote area keeps the height of the continuation notice below its notes; later modes take that height only where a note continues |
 | `noteTableCellKeeps` | `modern` | Note bands in table rows honor cell widow control and `w:keepLines` |
 | `openingColumnBreakTakesNoLine` | `legacy` | A column break that opens a paragraph leaves no line in the column it ends |
 | `oversizedRowKeepGroupReleases` | `legacy` | Oversized kept row groups release before placement, except below authored headers |
@@ -81,8 +85,10 @@ The `docx/no-raw-compatibility-mode` lint rule rejects a comparison of `compatib
 | `wrappedAnchorsEndOnSheet` | `legacy` | A wrapping object positioned from its paragraph or line moves up to end at the bottom page edge, never above the top page edge. Its line never moves. A row whose cell object would cross the bottom margin moves to the next page |
 | `wrappedAnchorsStayBelowTopMargin` | `modern` | A wrapping object positioned from its paragraph never starts above the top margin |
 | `lineAnchorsBeforeBandPush` | `legacy` | An object positioned from the first line of a paragraph measures from where that line was before a wrapping band above pushed it down |
+| `sectionMarkAfterTableKeepsLine` | `modern` | An empty paragraph that only carries the mark of a section before a continuous section keeps its line and its space after when a table is directly before it. Its space before is not applied. In legacy modes it takes no room there either |
 | `ownTableKeepsPageTopSpaceBefore` | `legacy` | A paragraph at the top of a page keeps its space before when a floating table it anchors covers the top of the text area |
 | `columnAlignmentFollowsIndents` | `legacy` | An object aligned left or right in its column aligns with the left or right indent of its anchor paragraph |
+| `noBreakSpaceJoinsSpaces` | Mode 14 and `modern` modes | A space beside a no-break space (U+00A0) is no line-break opportunity. The words on both sides wrap as one word, across runs too, and an autofit column minimum holds the group |
 | `adjustLineHeightInTable` | `w:adjustLineHeightInTable` | Cell paragraphs snap to the line grid |
 | `noColumnBalance` | `w:noColumnBalance` in `legacy` modes | Columns fill in order without balancing |
 | `alternateLineEndFit` | `w:useAltKinsokuLineBreakRules` in `legacy` modes | A full-width or curly line-end mark outside its language's hanging set never hangs; only the overflow, up to a blank right half, passes the margin |

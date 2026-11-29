@@ -1,4 +1,5 @@
 import { plainLineForPaint } from './plain-line-paint.ts';
+import { fontFamilyStack } from '../layout/glyph-fallback-aliases.ts';
 import {
   applySyntheticBoldSpacing,
   fieldAnchorStart,
@@ -23,7 +24,7 @@ import {
 import type { TableRowFragmentRecord } from '../layout/semantic-records.ts';
 import { applyRevisionPresentation } from './semantic-paint-revisions.ts';
 import type { ResolvedRevisionMarkup } from '../contracts/revision-markup.ts';
-import { appendEmptyLineAnchor } from './semantic-paint-empty-line.ts';
+import { appendEmptyLineAnchor, emptyLineBand } from './semantic-paint-empty-line.ts';
 import { paintListMarkerPicture } from './semantic-paint-list-marker-picture.ts';
 import { paintNoteSeparatorSpan } from './semantic-paint-note-rule.ts';
 import { paintRunBorders } from './semantic-paint-run-borders.ts';
@@ -65,10 +66,16 @@ import {
 import { fallbackStackForFamily } from '../layout/canvas-measurer.ts';
 import { isolatePageFromHost } from './page-host-isolation.ts';
 import { styleForFontSlot } from '../layout/script-itemization.ts';
-import { automaticTextColor } from '../layout/ooxml-shading.ts';
+import {
+  applyAutomaticText,
+  automaticTextCss,
+  paintCellBackground,
+  withAutomaticText,
+  type AutomaticTextContext,
+  type AutomaticTextCss,
+} from './semantic-paint-automatic-text.ts';
 import { clipHangingMarkBlank, hangingMarkBlankAt } from './semantic-paint-hanging-mark.ts';
 import {
-  reviewAuthorSlotColor,
   revisionStyleContextKey,
   revisionStyleContextOf,
   type RevisionStyleContext,
@@ -389,14 +396,15 @@ export type { DrawingPaintStrings, PaintImageUrlPort } from './semantic-paint-dr
 
 type DrawingUrlRegistry = ReturnType<typeof drawingUrlRegistryFor>;
 
-type DrawingPaintHostContext = PaintContext & {
-  readonly drawingStrings?: DrawingPaintStrings;
-  readonly urlRegistry?: DrawingUrlRegistry | null;
-  readonly changeBars?: ChangeBarsMode;
-  readonly changeBarsToggle?: boolean;
-  /** Per-page discriminator for drawing element reuse (see DrawingPaintContext). */
-  readonly paintInstance?: string;
-};
+type DrawingPaintHostContext = PaintContext &
+  AutomaticTextContext & {
+    readonly drawingStrings?: DrawingPaintStrings;
+    readonly urlRegistry?: DrawingUrlRegistry | null;
+    readonly changeBars?: ChangeBarsMode;
+    readonly changeBarsToggle?: boolean;
+    /** Per-page discriminator for drawing element reuse (see DrawingPaintContext). */
+    readonly paintInstance?: string;
+  };
 
 interface ResolvedPaintContext extends DrawingPaintHostContext {
   readonly drawingStrings: DrawingPaintStrings;
@@ -431,9 +439,10 @@ function resolvedDrawingPaint(ctx: ResolvedPaintContext): DrawingPaintContext {
     paintStoryFragment: (
       document: Document,
       fragment: ParagraphFragmentRecord | TableFragmentRecord,
-      options?: { readonly readOnly?: boolean }
+      options?: { readonly readOnly?: boolean; readonly automaticText?: AutomaticTextCss }
     ) => {
-      const paintCtx = options?.readOnly ? { ...storyCtx, unbound: true } : storyCtx;
+      const own = options?.readOnly ? { ...storyCtx, unbound: true } : storyCtx;
+      const paintCtx = withAutomaticText(own, options?.automaticText ?? '#000000');
       return fragment.kind === 'table'
         ? paintTableFragment(document, fragment, paintCtx)
         : paintFragment(document, fragment, paintCtx);
@@ -692,7 +701,7 @@ function applyRunFaceStyle(element: HTMLElement, style: ResolvedRunStyle, ctx: P
     // The measurer's fallback stack trails the family so an unresolvable name falls
     // back to the SAME face measurement fell back to — not to the inherited font.
     const stack = fallbackStackForFamily(family, undefined, ctx.serifHangulFace);
-    css.fontFamily = alias ? `"${alias}", "${family}", ${stack}` : `"${family}", ${stack}`;
+    css.fontFamily = fontFamilyStack(ctx.fontAlias, alias, family, stack);
   }
   if (style.color && HEX.test(style.color)) css.color = `#${style.color}`;
   const highlight = style.highlight ? HIGHLIGHT_COLOR_HEX.get(style.highlight) : undefined;
@@ -705,7 +714,7 @@ function applyRunFaceStyle(element: HTMLElement, style: ResolvedRunStyle, ctx: P
     // Highlight overrides character shading; only paint `w:shd` when no recognised highlight.
     css.backgroundColor = `#${style.shading}`;
     // Automatic text takes white on dark shading and black on light, over any paragraph's.
-    if (!css.color) css.color = automaticTextColor(style.shading) ? '#FFFFFF' : '#000000';
+    if (!css.color) css.color = automaticTextCss(style.shading);
   }
   if (style.caps) css.textTransform = 'uppercase';
   css.fontKerning = isRunKerningEnabled(style) ? 'normal' : 'none';
@@ -944,9 +953,15 @@ function paintSpan(
   if (span.projected) {
     element.dataset.docxField = '';
     element.setAttribute('contenteditable', 'false');
+    // SELECTABLE, NOT EDITABLE: no `user-select: none`. A field result (CT_FldChar, CT_SimpleField;
+    // ECMA-376 Part 1, 17.16, 17.16.18, and 17.16.19) is text the field inserts, and a note
+    // reference (Part 1, 17.11.14, CT_FtnEdnRef) is a run character. A range over one selects it
+    // and an edit removes it, so the native highlight covers it in every story, headers too.
+    // Legacy check box and drop-down form fields (Part 1, 17.16.7 and 17.16.9) are atoms too.
+    // `contenteditable=false` keeps the caret out; the press handlers below own the pointer, and
+    // `semanticSelectionFromDom` maps a native endpoint inside an atom to the atom's edge.
     // Note citations stay pointer-interactive for navigation; PAGE fields stay inert.
     if (span.noteNav) {
-      element.style.userSelect = 'none';
       if (span.noteNav.direction === 'to-note') {
         element.dataset.docxNoteRef = '';
         element.dataset.docxNoteScope = span.noteNav.scopeId;
@@ -960,11 +975,9 @@ function paintSpan(
     } else if (span.fieldAtom?.formControl) {
       // A legacy form control takes the press itself: pointer events stay on so the surface
       // can find it under the pointer, and the cursor says it is a control, not text.
-      element.style.userSelect = 'none';
       element.style.cursor = 'pointer';
     } else {
       element.style.pointerEvents = 'none';
-      element.style.userSelect = 'none';
     }
   }
   return element;
@@ -1122,7 +1135,7 @@ function paintLine(
       leading,
       ...line.spans.map((span) => span.box.height + leading),
       // Empty lines use the paragraph mark's depth, excluding trailing spacing.
-      line.spans.length === 0 ? line.box.height - (line.trailingSpacing ?? 0) : 0
+      emptyLineBand(line)
     ),
     line.box.height
   );
@@ -1395,7 +1408,7 @@ function paintFragment(
   if (fragment.shading && HEX.test(fragment.shading) && fragment.shadingBox) {
     element.append(paintParagraphShading(document, fragment, scale));
     // Automatic text inherits white on dark paragraph shading.
-    if (automaticTextColor(fragment.shading)) element.style.color = '#FFFFFF';
+    applyAutomaticText(element, automaticTextCss(fragment.shading), ctx);
   }
   // List markers are layout furniture inside the hanging indent — never model text.
   if (fragment.marker) {
@@ -1493,7 +1506,7 @@ function paintListMarker(
     ? Math.max(
         leading,
         ...firstLine.spans.map((span) => span.box.height + leading),
-        firstLine.spans.length === 0 ? firstLine.box.height - (firstLine.trailingSpacing ?? 0) : 0
+        emptyLineBand(firstLine)
       )
     : marker.box.height;
   const glyphBand = Math.min(band, marker.box.height);
@@ -1730,28 +1743,20 @@ function paintTableCell(
   cellElement.style.border = 'none';
   const strokes = applyCellBorders(document, cellElement, cell.borders, scale);
 
-  if (cell.shading && HEX.test(cell.shading)) {
-    cellElement.style.backgroundColor = `#${cell.shading}`;
-  }
-  if (cell.revisionShading && ctx.revisionMarkup) {
-    const color = ctx.revisionMarkup.cells[cell.revisionShading];
-    cellElement.dataset.revisionCell = cell.revisionShading;
-    if (color !== 'none') {
-      const author = cell.revisionShadingAuthor ?? '';
-      cellElement.style.backgroundColor =
-        color === 'byAuthor'
-          ? (ctx.revisionStyles?.styles.get(author)?.color ??
-            reviewAuthorSlotColor(ctx.revisionCellStyles?.authorSlots.get(author) ?? 0))
-          : `var(--doc-revision-color-${color})`;
-    }
-  }
+  const automatic = paintCellBackground(
+    cellElement,
+    cell,
+    { markup: ctx.revisionMarkup, styles: ctx.revisionStyles, cellStyles: ctx.revisionCellStyles },
+    ctx
+  );
+  const blockCtx = automatic ? withAutomaticText(ctx, automatic) : ctx;
   const contentElement = tableCellContentHost(document, cell, scale, cellElement);
   const blocks: HTMLElement[] = [];
   for (const block of cell.blocks) {
     const painted =
       block.kind === 'table'
-        ? paintTableFragment(document, block, ctx)
-        : paintFragment(document, block, ctx);
+        ? paintTableFragment(document, block, blockCtx)
+        : paintFragment(document, block, blockCtx);
     painted.style.left = `${(block.box.x - cell.box.x) * scale}px`;
     painted.style.top = `${(block.box.y - cell.box.y) * scale}px`;
     contentElement.append(painted);

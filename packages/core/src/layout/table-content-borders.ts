@@ -84,8 +84,15 @@ function resolveRowTopBands(
   return rows.map((row, rowIndex) => {
     let widest = 0;
     let ownsTop = rowIndex === 0;
-    const tableSide = rowIndex === 0 ? table.top : table.insideH;
     for (const cell of row.cells) {
+      // A row's `w:tblPrEx` (CT_TblPrEx, ECMA-376 §17.4.60) can state `w:tblBorders`
+      // (CT_TblBorders, §17.4.39), which replace the table's `w:tblBorders` (§17.4.38) for
+      // that row. The rule the row inherits above it is then the exception's `w:insideH`
+      // (CT_Border, §17.4.22), or its `w:top` in the first row. A row whose exception clears
+      // that rule states no top rule: it reserves only the band a cell or the row above still
+      // paints, and that band shares the row's top margin (`ownsTop` below).
+      const rowTable = cell.rowTableBorders ?? table;
+      const tableSide = rowIndex === 0 ? rowTable.top : rowTable.insideH;
       const own = ownTopBandWidthPt(cell.borders.top, tableSide);
       if (own > 0) ownsTop = true;
       widest = Math.max(widest, own);
@@ -151,11 +158,11 @@ export function withTableContentBorders(
     const candidate: TableBorderSide = { state: 'edge', ...edge };
     const shared = side === 'top' || side === 'bottom';
     // One content rectangle must clear every incident interval, not just the interval
-    // whose border has the largest conflict weight (compound rules can extend farther).
+    // whose border has the largest conflict weight (a lighter rule can have the wider band).
     if (
       box[side].state !== 'edge' ||
-      borderContentInset(head.margins[side], candidate, shared, !shared, side === 'top') >
-        borderContentInset(head.margins[side], box[side], shared, !shared, side === 'top')
+      borderContentInset(head.margins[side], candidate, shared, !shared) >
+        borderContentInset(head.margins[side], box[side], shared, !shared)
     ) {
       boxes.set(head.id, { ...box, [side]: candidate });
     }

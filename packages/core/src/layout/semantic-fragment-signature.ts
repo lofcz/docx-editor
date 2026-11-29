@@ -110,6 +110,7 @@ const TABLE_FIELDS = {
   tableId: 'hashed',
   fragmentIndex: 'hashed',
   nestingDepth: 'hashed',
+  floatFrameIndentPt: 'hashed',
   columnEdges: 'hashed',
   rows: 'hashed',
   box: 'hashed',

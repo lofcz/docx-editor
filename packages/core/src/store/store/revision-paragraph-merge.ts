@@ -14,6 +14,9 @@ import { transactionActorId } from '../package/actor-scoped-ids.ts';
 import { retireParagraph } from '../package/retired-paragraph.ts';
 import { canRemoveEmptyParagraph, lastBlock } from './paragraph-mark-merge.ts';
 
+/** The empty `keepsFirst` default. Declared above the functions whose parameters name it. */
+const NO_PARAGRAPHS: ReadonlyMap<string, boolean> = new Map();
+
 const properties = (n: OoxmlNode) =>
   n.kind !== 'textValue' && n.namespaceUri === WML_NAMESPACE_URI && n.localName === 'pPr';
 
@@ -439,8 +442,6 @@ function lastTwoBlocks(children: readonly OoxmlNode[]): readonly OoxmlNode[] {
   }
   return tail;
 }
-
-const NO_PARAGRAPHS: ReadonlyMap<string, boolean> = new Map();
 
 /** Containers whose emptied last paragraph goes with its content. */
 const DROPS_LAST_PARAGRAPH: ReadonlySet<string> = new Set(['txbxContent', 'customXml']);

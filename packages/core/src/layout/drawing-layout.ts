@@ -1,5 +1,5 @@
 import * as drawingFormat from './inline-drawing-formatting.ts';
-import { inlinePictureExtent } from './inline-picture-extent.ts';
+import { inlineEffectInsetsPt, inlinePictureExtent } from './inline-picture-extent.ts';
 import type { DrawingChartSummary } from '../store/package/chart-summary.ts';
 import { revisionMarkupHidesDrawing } from './revision-markup-projection.ts';
 // Drawing extents convert from EMUs to points here; intrinsic image dimensions do not resize layout.
@@ -107,8 +107,10 @@ export interface InlineDrawingMeasure {
   readonly height: number;
   /** Horizontal advance on the line: distL + effectL + width + effectR + distR. */
   readonly totalWidth: number;
-  /** Vertical contribution: distT + effectT + height + effectB + distB. */
+  /** Vertical contribution: distT + effectT + height + effectB + distB, with the turned box. */
   readonly lineContribution: number;
+  /** How far the box of a quarter-turned shape reaches above and below its extent; else 0. */
+  readonly turnedInset: number;
 }
 
 export function measureInlineDrawing(projection: DrawingProjection): InlineDrawingMeasure {
@@ -119,10 +121,8 @@ export function measureInlineDrawing(projection: DrawingProjection): InlineDrawi
   const distR = 0;
   const distT = 0;
   const distB = 0;
-  const effectL = emuToPoints(projection.effectExtentEmu.left);
-  const effectR = emuToPoints(projection.effectExtentEmu.right);
-  const effectT = emuToPoints(projection.effectExtentEmu.top);
-  const effectB = emuToPoints(projection.effectExtentEmu.bottom);
+  const effect = inlineEffectInsetsPt(projection);
+  const { left: effectL, right: effectR, top: effectT, bottom: effectB } = effect;
   const extent = inlinePictureExtent(projection);
   const width = emuToPoints(extent.cx),
     height = emuToPoints(extent.cy);
@@ -138,7 +138,8 @@ export function measureInlineDrawing(projection: DrawingProjection): InlineDrawi
     width,
     height,
     totalWidth: distL + effectL + width + effectR + distR,
-    lineContribution: distT + effectT + height + effectB + distB,
+    lineContribution: distT + effectT + height + 2 * effect.turned + effectB + distB,
+    turnedInset: effect.turned,
   });
 }
 
@@ -164,16 +165,22 @@ export function inlineDrawingVerticalLayout(
   measure: InlineDrawingMeasure,
   runPositionPt = 0
 ): InlineDrawingVerticalLayout {
-  const extentTopY = Math.max(
+  // A quarter-turned shape sits on the line as its turned box, with its extent centred in it.
+  const height = measure.height + 2 * measure.turnedInset;
+  // The bottom effect extent sits on the baseline with the drawing: a short drawing keeps it
+  // inside the text ascent.
+  const boxTopY = Math.max(
     measure.distT + measure.effectT,
-    textBaseline - measure.height - runPositionPt
+    textBaseline - height - measure.effectB - runPositionPt
   );
-  const drawingBottom = extentTopY + measure.height + measure.effectB;
+  const extentTopY = boxTopY + measure.turnedInset;
+  const drawingBottom = boxTopY + height + measure.effectB;
   const baseline = Math.max(textBaseline, drawingBottom + runPositionPt);
   // A drawing raised by its run's `w:position` can move the baseline.
   // Its line still holds the text descent.
   const textBottom = runPositionPt ? textLineHeight + baseline - textBaseline : textLineHeight;
-  const lineHeight = Math.max(textBottom, drawingBottom - measure.effectT + measure.distB);
+  // The top effect extent is part of the line, as the bottom one is.
+  const lineHeight = Math.max(textBottom, drawingBottom + measure.distB);
   return Object.freeze({ extentTopY, lineHeight, baseline });
 }
 
@@ -211,27 +218,6 @@ export function shiftInlineDrawingRecord(
       y: drawing.hitBounds.y + dy,
     }),
     geometry: shiftGeometry(drawing.geometry, dx, dy),
-  });
-}
-
-export function repositionInlineDrawingsForBaseline(
-  drawings: readonly InlineDrawingRecord[],
-  baseline: number
-): readonly InlineDrawingRecord[] {
-  if (drawings.length === 0) return drawings;
-  return drawings.map((drawing) => {
-    const effectB = drawing.geometry.effectInsets.bottom;
-    const extentTopY = baseline - drawing.height - effectB - (drawing.runPositionPt ?? 0);
-    const dy = extentTopY - drawing.y;
-    if (Math.abs(dy) < 0.000_1 && drawing.baselineOffset === baseline) return drawing;
-    return Object.freeze({
-      ...drawing,
-      y: extentTopY,
-      baselineOffset: baseline,
-      geometry: shiftGeometry(drawing.geometry, 0, dy),
-      paintBounds: Object.freeze({ ...drawing.paintBounds, y: drawing.paintBounds.y + dy }),
-      hitBounds: Object.freeze({ ...drawing.hitBounds, y: drawing.hitBounds.y + dy }),
-    });
   });
 }
 
@@ -290,19 +276,17 @@ export interface InlineDrawingRecord {
   /** A picture's reflection and soft edges, in the extent's EMU; absent when it has none. */
   readonly frameEffects?: PictureFrameEffects;
   /**
-   * Present when the image is the picture member of a drawing group. The image then fills
-   * the bounds of `geometry.imageTransformCorners`, not `geometry.contentBounds`, and paints
-   * below `vectorShape`, which holds the group's other members. `placeholderGraphicKind`
-   * stays non-null, as for a vector shape, so image commands do not treat the group as a
-   * picture. The group paints whole or not at all: when the picture cannot paint, an output
-   * shows no part of the group.
+   * Present when the image is the first picture member of a drawing group that paints. The
+   * image fills the box of `geometry.imageTransformCorners`, not `geometry.contentBounds`.
+   * `vectorShape` holds the other members, which paint in bands between the pictures
+   * (`vectorPictureBand`). `placeholderGraphicKind` stays non-null, so image commands do not
+   * treat the group as a picture. A picture that cannot paint is left out.
    */
   readonly groupPicture?: DrawingGroupPictureRecord;
-  /**
-   * The group's other picture members, in document order. Each paints above the record's
-   * own image and the layers before it, and below `vectorShape`. Absent for one picture.
-   */
+  /** The group's later picture members, in document order, each above the ones before it. */
   readonly groupPictureLayers?: readonly import('./drawing-group-picture-layers.ts').DrawingGroupPictureLayerRecord[];
+  /** How many group members paint nothing while the others paint; absent for none. */
+  readonly groupMembersNotShown?: number;
   /**
    * The revision wrappers enclosing the owning run, outermost first — the same stack spans
    * carry, so paint and review chrome give a tracked picture the same cues as tracked text.
@@ -470,6 +454,12 @@ export interface DrawingAnchorFrameContext {
   readonly contentInsetBottom: number;
   readonly contentWidth: number;
   readonly verticalMarginFrame?: { readonly top: number; readonly height: number };
+  /**
+   * The sheet's margin box on the inline axis, where it is not the content box: a section that
+   * starts with `w:type="continuous"` (17.6.22) has its own `w:pgMar` (17.6.11) side margins,
+   * and the `margin` frame (ST_RelFromH, 20.4.3.4) stays on the margins of the shared sheet.
+   */
+  readonly horizontalMarginFrame?: { readonly left: number; readonly width: number };
   /** Sheet top in header story coordinates. Body stories use their content inset. */
   readonly topMarginFrameOrigin?: number;
   /**
@@ -626,8 +616,8 @@ function horizontalEdges(
 
   const pageLeft = -ctx.marginLeft;
   const pageRight = ctx.contentWidth + ctx.marginRight;
-  const contentLeft = 0;
-  const contentRight = ctx.contentWidth;
+  const contentLeft = ctx.horizontalMarginFrame?.left ?? 0;
+  const contentRight = contentLeft + (ctx.horizontalMarginFrame?.width ?? ctx.contentWidth);
   const columnLeft = ctx.columnBox.x;
   const columnRight = ctx.columnBox.x + ctx.columnBox.width;
 
@@ -635,7 +625,7 @@ function horizontalEdges(
     case 'page':
       return { left: pageLeft, right: pageRight, center: (pageLeft + pageRight) / 2 };
     case 'margin':
-      return { left: contentLeft, right: contentRight, center: contentLeft + ctx.contentWidth / 2 };
+      return { left: contentLeft, right: contentRight, center: (contentLeft + contentRight) / 2 };
     case 'column':
       return { left: columnLeft, right: columnRight, center: columnLeft + ctx.columnBox.width / 2 };
     case 'character':

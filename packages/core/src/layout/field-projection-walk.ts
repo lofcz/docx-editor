@@ -42,10 +42,18 @@ import {
 } from './field-instruction.ts';
 import { isInsideOpenFieldInstruction } from './field-instruction-scope.ts';
 import { projectSimpleFieldResult } from './field-simple-result.ts';
-import { createNestedPageTracker } from './field-nested-page.ts';
+import {
+  appendNestedPageResult,
+  createNestedPageTracker,
+  nestedPageArming,
+} from './field-nested-page.ts';
 import { modelTextOfRunChild, hyphenDisplayOf, runPropertiesOf } from './field-run-text.ts';
 import { captureInstructionSpecs, formControlMarkerOf } from './field-form.ts';
-import { synthesizeAtomicField } from './field-synthesis.ts';
+import {
+  captureSeparatedInstruction,
+  noteInstructionLanguage,
+  synthesizeAtomicField,
+} from './field-synthesis.ts';
 import { isSymbolRunChild, symbolGlyphOf, symbolRunStyle } from './symbol-run.ts';
 import {
   appendModelRange,
@@ -64,7 +72,12 @@ import { legacyCheckboxAccessibleName } from '../store/package/legacy-checkbox-a
 import { legacyFormFieldDataOf } from '../store/package/field-nodes.ts';
 import { plainRefSpec } from './field-ref-parse.ts';
 import { fieldProjectionSpansOf } from './field-projection-spans.ts';
-import { markSavedResultPieces, savedSimpleResultLink } from './field-saved-result.ts';
+import {
+  isSimpleFormText,
+  markSavedResultPieces,
+  savedSimpleResultLink,
+} from './field-saved-result.ts';
+import { markSimpleFormTextResult, withFormTextPlaceholder } from './fixed-width-spaces.ts';
 import {
   emptyNamespaceScope,
   namespaceScopeForNode,
@@ -534,6 +547,7 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
       }
 
       if (isInstrText(grand)) {
+        if (pending) noteInstructionLanguage(pending, field, grand, props);
         ingestInstrTextBounded(field, grand, budget, runDepth + 1);
         continue;
       }
@@ -543,20 +557,8 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
         const separateLevel = field.nesting;
         const match = onFldCharSeparate(field);
         if (outermostSeparate && pending) {
-          // Capture the allowlisted kind whether or not a page context is present. With one
-          // (header/footer) the flush projects the live value; without one (body) it paints a
-          // placeholder the kind marks, and document finalize substitutes the page's value.
-          // The `\#` picture and `\*` number format ride along: they decide how it renders.
-          pending.kind = match?.kind ?? null;
-          pending.pageSwitches = match ?? {};
-          // Capture the SYMBOL / HYPERLINK / form-field spec while the machine still holds the
-          // raw instruction (`onFldCharEnd` resets the buffer before the flush reads anything).
-          // Nesting overflow refuses exactly as PAGE projection does: a >4-deep hostile field
-          // must not synthesize output from whatever outer fragments the buffer kept.
-          const effective = effectiveFieldInstruction(field);
-          if (!pending.kind && !effective.overflow && !field.nestingOverflow) {
-            captureInstructionSpecs(pending, effective.instruction);
-          }
+          captureSeparatedInstruction(pending, field, match, displayMode);
+          if (pending.formText) pending.placeholderEnd = offset;
           // Prefer separate-run style until a measurable result run donates one.
           pending.props = props;
           pending.style = style;
@@ -568,8 +570,11 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
           // duplicates at the tracked level. Overflowed nesting never arms — projection would
           // be replacing content the atom parser already demoted. A field inside an enclosing
           // instruction never arms: its value feeds that instruction and is not displayed.
-          const displayed = pageContext && !isInsideOpenFieldInstruction(field);
-          nestedPage.onSeparate(displayed ? match : null, separateLevel);
+          // A formula over a PAGE operand that is not a number keeps its cached result. In the
+          // body the tracker arms deferred, for document finalize.
+          const shown = !isInsideOpenFieldInstruction(field);
+          const arming = nestedPageArming(match, shown, pageContext, bodyPageFields);
+          nestedPage.onSeparate(arming, separateLevel);
         }
         continue;
       }
@@ -590,7 +595,7 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
         // pair nested in a tracked result cannot clear tracking mid-field.
         const appendedLive = nestedPage.onEnd(field.nesting, pageContext);
         if (appendedLive !== null && pending?.atomic) {
-          pending.cachedText += appendedLive;
+          appendNestedPageResult(pending, nestedPage, appendedLive);
         }
         onFldCharEnd(field);
         if (outermostEnd) {
@@ -733,6 +738,7 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
         if (fieldSuppressed) {
           if (pending.atomic && nestedPage.active) nestedPage.noteResult(false);
           if (!pending.atomic) {
+            if (pending.placeholderEnd === offset) pending.placeholderEnd += modelWidth;
             offset += modelWidth;
             pending.bufferOffset = offset;
           }
@@ -747,7 +753,7 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
             // link — exactly like the ordinary result branch: when the atom's first visible
             // result content is the nested digits wrapped in `w:ins` or `w:hyperlink`, the
             // live value that replaces them must paint attributed and linked the same way.
-            nestedPage.noteResult(!style.hidden);
+            nestedPage.noteResult(!style.hidden, hyphen?.measureText ?? text);
             if (style.hidden) continue;
             donateResultCapture(text);
             continue;
@@ -760,6 +766,8 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
 
         // Demoted field: result text is ordinary addressable content.
         if (style.hidden || pending.hidesResult) {
+          // Text that is not shown does not end the placeholder that opens a FORMTEXT result.
+          if (pending.placeholderEnd === offset) pending.placeholderEnd += modelWidth;
           offset += modelWidth;
           pending.bufferOffset = offset;
           continue;
@@ -774,7 +782,7 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
         // stack. The walk is STILL inside the wrapper here, so the live stack is the right one,
         // unlike the atomic flush, which runs after the walk has left it. The link matters for
         // the same reason: a demoted field inside a `w:hyperlink` lost its href here once.
-        pending.buffered.push({
+        const result: FieldAwarePiece = {
           text,
           style,
           start: offset,
@@ -786,7 +794,8 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
           // EVERY buffered result piece is a field's displayed result — a demoted
           // (unterminated) field's cache shades exactly like a FORMTEXT's editable one.
           fieldAtom: { formField: pending.formField },
-        });
+        };
+        pending.buffered.push(...withFormTextPlaceholder(pending, result));
         offset += modelWidth;
         pending.bufferOffset = offset;
         continue;
@@ -864,6 +873,7 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
     if (!projected) return;
     // `w:ffData` is a `w:fldChar` payload, so a simple field is never a legacy form field. A body
     // page field carries its kind so document finalize substitutes the page's value.
+    const first = pieces.length;
     push(projected.text, projected.props, projected.style, true, start, start + 1, {
       fieldAtom: {
         formField: false,
@@ -872,6 +882,7 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
       },
       ...(projected.link ? { linkOverride: projected.link } : {}),
     });
+    if (isSimpleFormText(simple)) markSimpleFormTextResult(pieces, first, start);
   };
 
   /**
@@ -891,6 +902,7 @@ export function unmergedPiecesOfParagraphForDisplay(input: DisplayWalkInput): Fi
     currentLink = savedSimpleResultLink(simple, previousLink, projectFieldLink);
     for (const inner of simple.children) processInline(inner, depth + 1, scope, containerDepth + 1);
     currentLink = previousLink;
+    if (isSimpleFormText(simple)) markSimpleFormTextResult(pieces, first, resultStart);
     markSavedResultPieces(pieces, first, resultStart, offset);
   };
 

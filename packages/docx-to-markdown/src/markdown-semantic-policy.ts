@@ -64,6 +64,7 @@ const MARKDOWN_SEMANTIC_POLICY_RATCHETS = Object.freeze({
     tabLeaderAdvancePt: 'layout-only',
     link: 'represented',
     wrapAdvanceBefore: 'layout-only',
+    borderEndTrimPt: 'layout-only',
     revisions: 'represented',
     // Simple Markup's margin bar has no Markdown; the revision itself is represented above.
     changeSites: 'explicitly-omitted',
@@ -113,6 +114,7 @@ const MARKDOWN_SEMANTIC_POLICY_RATCHETS = Object.freeze({
     border: 'explicitly-omitted',
     hidden: 'layout-only',
     textOutline: 'layout-only',
+    textEffectExtent: 'layout-only',
   } satisfies Record<keyof ResolvedRunStyle, MarkdownFieldPolicy>,
   link: {
     id: 'layout-only',
@@ -138,6 +140,8 @@ const MARKDOWN_SEMANTIC_POLICY_RATCHETS = Object.freeze({
     baseline: 'layout-only',
     leading: 'layout-only',
     trailingSpacing: 'layout-only',
+    effectDepth: 'layout-only',
+    effectRise: 'layout-only',
     hangingMarkBlank: 'layout-only',
     characterFillBand: 'layout-only',
     deletedRanges: 'layout-only',
@@ -200,6 +204,7 @@ const MARKDOWN_SEMANTIC_POLICY_RATCHETS = Object.freeze({
     rows: 'represented',
     box: 'layout-only',
     floatingWrap: 'layout-only',
+    floatFrameIndentPt: 'layout-only',
   } satisfies Record<keyof TableFragmentRecord, MarkdownFieldPolicy>,
   tableRow: {
     id: 'represented',
@@ -276,6 +281,7 @@ const MARKDOWN_SEMANTIC_POLICY_RATCHETS = Object.freeze({
     frameEffects: 'explicitly-omitted',
     groupPicture: 'explicitly-omitted',
     groupPictureLayers: 'explicitly-omitted',
+    groupMembersNotShown: 'explicitly-omitted',
     revisions: 'explicitly-omitted',
     bidiLevel: 'layout-only',
     bidiRunDirection: 'layout-only',
@@ -310,6 +316,7 @@ const MARKDOWN_SEMANTIC_POLICY_RATCHETS = Object.freeze({
     frameEffects: 'explicitly-omitted',
     groupPicture: 'explicitly-omitted',
     groupPictureLayers: 'explicitly-omitted',
+    groupMembersNotShown: 'explicitly-omitted',
     revisions: 'explicitly-omitted',
     bidiLevel: 'layout-only',
     bidiRunDirection: 'layout-only',

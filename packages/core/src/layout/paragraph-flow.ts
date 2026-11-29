@@ -8,7 +8,10 @@ import {
   restoreInlineWidgets,
   appendInlineWidget,
 } from './inline-widget-layout.ts';
-import { positionedDrawingExtent } from './pending-line-drawings.ts';
+import {
+  growPendingLineForDrawing,
+  positionedDrawingExtent,
+} from './pending-line-drawings.ts';
 import { numericWidthTrace } from './numeric-width-proof.ts';
 import { storePendingLines } from './paragraph-break-cache-store.ts';
 import {
@@ -20,7 +23,17 @@ import { appendColumnBreak, appendUnsupportedContent } from './unsupported-conte
 import { besideFloatWidth } from './legacy-inline-beside-float.ts';
 import { continuationPiecesWithRules } from './paragraph-continuation-pieces.ts';
 import { paragraphOwnAnchorStarts } from './paragraph-own-anchors.ts';
-import { cellTabReplayScope, tabClosesLine, tabDestinationForFlow } from './paragraph-tab-flow.ts';
+import {
+  cellTabReplayScope,
+  tabAllowsWordChop,
+  tabCarriesItsWord,
+  tabContextFor,
+  tabLineClose,
+  tabOpensLineEdge,
+  tabPlacement,
+  tabWordBreaksFor,
+} from './paragraph-tab-flow.ts';
+import { runBorderAdvance } from './run-border-advance.ts';
 import {
   lineHoldsContent,
   markPendingLineWrapAdvances,
@@ -30,6 +43,7 @@ import {
 import { spaceShrinkWordTail } from './space-shrink-word-tail.ts';
 import { graphemeContinuationWidth } from './grapheme-continuation-width.ts';
 import { wordFollowsOnlyTabs } from './leading-tab-word.ts';
+import { breakLineBox } from './paragraph-mark-metrics.ts';
 import { paragraphMarkStyles } from './paragraph-mark-styles.ts';
 import { splitAtSpacedSoundMarks } from './sound-mark-pieces.ts';
 import { returnUncoveredHintedText } from './east-asia-hint-coverage.ts';
@@ -85,12 +99,7 @@ import {
   piecesMayTakeAutomaticSpacing,
   splitAtAutomaticSpacing,
 } from './cjk-automatic-spacing.ts';
-import {
-  EMPTY_TAB_STOPS,
-  tabAdvanceWidth,
-  tabStopSpanFields,
-  type ResolvedTabStops,
-} from './paragraph-tabs.ts';
+import { EMPTY_TAB_STOPS, tabStopSpanFields, type ResolvedTabStops } from './paragraph-tabs.ts';
 import { SINGLE_LINE_SPACING } from './paragraph-style.ts';
 import { displayText, type ResolvedRunStyle } from './run-style.ts';
 import { styleForFontSlot } from './script-itemization.ts';
@@ -125,7 +134,8 @@ import {
   type TextWrappingBreakClear,
 } from './text-wrapping-break-clear.ts';
 import { canChopPiece, isLayoutOwnedPiece } from './layout-owned-piece.ts';
-import { fitTextGroupOf, fitTextGroups, fittedLineOpenDecision } from './fit-text-groups.ts';
+import { fitTextGroups, fittedLineOpenDecision, keepsLineEndSpaces } from './fit-text-groups.ts';
+import { hangsWhole, isolateFixedWidthSpaces, whiteSpaceTextOf } from './fixed-width-spaces.ts';
 import type { WordCarryContext } from './word-carry.ts';
 import { carryWordAtOptionalHyphens } from './optional-hyphen-break.ts';
 import { measuredWidth, styleCutAtHyphen } from './optional-hyphen-joining.ts';
@@ -137,35 +147,23 @@ import type { TocParagraphFlowOptions } from './paragraph-flow-options.ts';
 import { ignoreCellColumnBreaks } from './table-cell-column-breaks.ts';
 export type { ParagraphFlowOptions } from './paragraph-flow-options.ts';
 export { propertiesOf };
-import {
-  measureFollowingTabSegment,
-  placeableContentSuffixes,
-  positionalTabDestination,
-} from './paragraph-piece-metrics.ts';
+import { placeableContentSuffixes } from './paragraph-piece-metrics.ts';
 
 // The pending-line record and its budget/freeze helpers live in pending-line.ts;
 // re-exported so every existing import through this module stays stable.
 import {
   coalesceIdeographicSpans,
-  frozenLine,
   growLineMetrics,
   growLineMetricsForText,
-  positionedRunMetrics,
+  runLineBox,
   holdsOnlyPageBreak,
   lineBandText,
   onlyLeadingBreaksBefore,
   onlyPageBreaksBefore,
-  pendingLineFlowExtent,
-  pendingLineFlowExtentAtPlacement,
   type PendingLine,
 } from './pending-line.ts';
-export {
-  coalesceIdeographicSpans,
-  frozenLine,
-  pendingLineFlowExtent,
-  pendingLineFlowExtentAtPlacement,
-  type PendingLine,
-};
+export { coalesceIdeographicSpans, frozenLine, type PendingLine } from './pending-line.ts';
+export { pendingLineFlowExtent, pendingLineFlowExtentAtPlacement } from './pending-line.ts';
 
 export { indentTwips, MAX_PARAGRAPH_INDENT_TWIPS, paragraphIndent } from './paragraph-indent.ts';
 
@@ -235,13 +233,15 @@ export function breakParagraph(
   const paragraphRtl = flow?.paragraphRtl ?? paragraphIsRtl(paragraphProperties());
   const widgets = inlineWidgetPieces(paragraph, rawPieces, available, measurer);
   const allPieces = fitTextGroups(
-    restoreInlineWidgets(
-      widgets,
-      bidiPieces(
-        rawPieces,
-        paragraphRtl,
-        inlineWidgetSourceBoundaries(widgets, bidiSourceBoundaries(paragraph)),
-        pageBreaksIgnored
+    isolateFixedWidthSpaces(
+      restoreInlineWidgets(
+        widgets,
+        bidiPieces(
+          rawPieces,
+          paragraphRtl,
+          inlineWidgetSourceBoundaries(widgets, bidiSourceBoundaries(paragraph)),
+          pageBreaksIgnored
+        )
       )
     ),
     measurer
@@ -275,6 +275,7 @@ export function breakParagraph(
   const { preserveColonAdvances } = advances;
   const pieces = compressCjkPieces(visiblePieces, typography, measurer, advances);
   const cjkBreaks = cjkParagraphBreaks(pieces, typography);
+  const tabWordBreaks = tabWordBreaksFor(cjkBreaks);
   const clusterTail = graphemeContinuationWidth(pieces, measurer, typography);
   const { opticalParagraph, opticalCompression, fitCjkOptically } = createParagraphCjkOpticalFitter(
     allPieces,
@@ -316,7 +317,8 @@ export function breakParagraph(
   });
   const lines: PendingLine[] = [];
   let previousLineCut = false; // The last line closed inside a word the oversized cut split.
-  let alignedTabRight = 0;
+  // How far the text after the line's tabs may run (`TabFlowPolicy.segmentRight`); 0 without one.
+  let segmentRight = 0;
   let line: PendingLine = {
     spans: [],
     start: startOffset,
@@ -492,6 +494,7 @@ export function breakParagraph(
             anchorLineTopByModelStart,
             anchorCellBox: flow.anchorCellBox,
             cellAnchorScope: flow.cellAnchorScope,
+            storyOwn: flow.storyOwnAnchor && { ...flow.storyOwnAnchor, firstLine: !lines.length },
             ...(flow.layoutTextboxStory ? { layoutTextboxStory: flow.layoutTextboxStory } : {}),
             displayMode: anchorDisplayMode,
             ...(flow.revisionAuthorFilter
@@ -510,10 +513,13 @@ export function breakParagraph(
   let firstLineOpen = true;
   const opensFirstLine = (): boolean => firstLineOpen;
   const holdsContent = (): boolean => lineHoldsContent(line, pageBreaksIgnored);
+  const canChopAfterTabs = () =>
+    !flow?.pageExclusionZones?.length && !sameParagraphAnchorStarts.length;
   // Where the line being built starts, and how much room it has. Only the first differs.
   const lineOffset = (): number => (opensFirstLine() ? firstLineOffset : 0);
   const lineOrigin = (): number => contentOriginX + indentLeft + lineOffset();
-  const baseLineAvailable = (): number => Math.max(1, available - lineOffset());
+  const borders = runBorderAdvance(pieces, paragraphId, () => line, measurer);
+  const baseLineAvailable = (): number => Math.max(1, available - lineOffset() - borders.trailing);
 
   // Closed line heights stay fixed. Accumulate in the same order as a full reduction,
   // without rescanning every previous line for each float or drawing placement.
@@ -549,6 +555,7 @@ export function breakParagraph(
     finalizeTopAndBottomClearance,
     clearEmptyParagraph,
     clearBlockedEmptyLine,
+    applyLeadingTabSkipIfNeeded,
     applyBreakClearance,
     commitBreakClearance,
   } = createLineExclusionClearance({
@@ -559,6 +566,7 @@ export function breakParagraph(
     left: () => Math.max(breakSpace.left, lineOrigin()),
     right: breakSpace.right,
     clearOwnEmptyAnchor: flow?.anchorCellBox == null,
+    lead: () => (paragraphRtl ? 0 : lineOffset()),
     emptyStyle: lineStartStyle,
     measurer,
     lineSpacing,
@@ -663,14 +671,14 @@ export function breakParagraph(
   const lineAvailable = (): number => {
     const base = baseLineAvailable();
     const zones = activeExclusionZones();
-    if (zones.length === 0) return Math.max(base, alignedTabRight - lineOrigin());
+    if (zones.length === 0) return Math.max(base, segmentRight - lineOrigin());
     applyTopAndBottomSkipIfNeeded();
     if (!snapLineToAvailableInterval()) return 0;
     const intervals = availableIntervals(zones);
     const origin = lineOrigin() + line.width;
     const remaining = remainingWidthAtX(origin, intervals);
     if (remaining <= 0.001) return 0;
-    return Math.min(base, line.width + remaining);
+    return Math.min(base, line.width + remaining - borders.trailing);
   };
 
   /** Room left ahead of the pen on the current line. */
@@ -812,6 +820,8 @@ export function breakParagraph(
    * the text band of a line without text: never the paragraph's run cascade or its mark.
    */
   let pictureRunBand: { height: number; baseline: number } | undefined;
+  /** The largest run descent of this line's underlined inline objects (`w:u`, 17.3.2.40). */
+  let underlinedObjectDescent = 0;
   const growLineMetricsForDrawing = (
     style: ResolvedRunStyle,
     measure: ReturnType<typeof measureInlineDrawing>,
@@ -826,17 +836,12 @@ export function breakParagraph(
       measure,
       runPositionPt
     );
-    if (runPositionPt) {
-      growLineMetrics(line, { height: layout.lineHeight, baseline: layout.baseline });
-    } else if (line.height === 0) {
-      line.height = layout.lineHeight;
-      line.baseline = layout.baseline;
-    } else if (layout.lineHeight > line.height) {
-      line.height = layout.lineHeight;
-      line.baseline = Math.max(line.baseline, layout.baseline);
-    } else {
-      line.baseline = Math.max(line.baseline, layout.baseline);
-    }
+    if (style.underline)
+      underlinedObjectDescent = Math.max(
+        underlinedObjectDescent,
+        textMetrics.height - textMetrics.baseline
+      );
+    growPendingLineForDrawing(line, layout, runPositionPt !== 0, underlinedObjectDescent);
     return { extentTopY: layout.extentTopY };
   };
 
@@ -854,7 +859,9 @@ export function breakParagraph(
       markerAscent,
       markerBaselineFloor,
       pageBreaksIgnored,
-      pictureRunBand
+      pictureRunBand,
+      flow?.firstLineMarkerEffectRoom,
+      (target) => borders.closeLine(target)
     );
     finalizeTopAndBottomClearance();
     commitBreakClearance();
@@ -874,8 +881,9 @@ export function breakParagraph(
     firstLineOpen = false;
     wordStartSpan = -1;
     wordStartWidth = 0;
-    alignedTabRight = 0;
+    segmentRight = 0;
     pictureRunBand = undefined;
+    underlinedObjectDescent = 0;
     line = {
       spans: [],
       drawings: [],
@@ -952,6 +960,7 @@ export function breakParagraph(
       trailingLineBreak = true;
       continue;
     }
+    if (piece.unsupported || piece.equation || piece.inlineDrawing) borders.beforeObject();
     if (piece.unsupported) {
       const unsupported = piece.unsupported;
       const atomWidth = Math.min(unsupported.width, lineAvailable());
@@ -1122,7 +1131,8 @@ export function breakParagraph(
         ...(piece.link ? { link: piece.link } : {}),
         ...paragraphSpanMetadata(piece),
       });
-      growLineMetrics(line, breakMetrics);
+      // A break of a superscript or subscript run keeps the full-size line (17.3.2.42).
+      growLineMetrics(line, breakLineBox(line, measurer, piece.style));
       line.end = piece.end;
       const cleared = piece.breakClear ? breakClearOnLine(piece.breakClear) : undefined;
       closeLine();
@@ -1146,7 +1156,7 @@ export function breakParagraph(
     // oversized result is cut once per line instead, and checks kinsoku by its own text,
     // because the paragraph table holds a field as one unit.
     const layoutOwned = isLayoutOwnedPiece(piece);
-    const canChopWord = canChopPiece(piece);
+    const canChopWord = canChopPiece(piece) && !hangsWhole(piece); // Such a run hangs.
     const textBreaks = layoutOwned ? null : cjkBreaks;
     let consumed = fitting ? line.end : 0;
     let overflowWidth = fitting?.overflowWidth;
@@ -1187,76 +1197,74 @@ export function breakParagraph(
         faceStyle,
         lineBandText(piece, displayText(candidate, faceStyle))
       );
-      exclusionProbe.setMetrics(positionedRunMetrics(candidateMetrics, faceStyle));
+      exclusionProbe.setMetrics(runLineBox(candidateMetrics, faceStyle));
       const spanRange = layoutOwned
         ? { paragraphId, start: piece.start, end: piece.end }
         : { paragraphId, start: piece.start + consumed, end: piece.start + boundary };
 
       if (candidate === '\t') {
-        if (
-          holdsContent() &&
-          tabClosesLine(
-            replayScope,
+        applyLeadingTabSkipIfNeeded(faceStyle);
+        const plainTab =
+          !paragraphRtl &&
+          !piece.positionalTab &&
+          (activeExclusionZones().length === 0 ||
+            lineOrigin() + lineAvailable() >= contentOriginX + rightEdge - 0.5);
+        const penBefore = lineOrigin() + line.width;
+        // Read before `closeLine` resets the line (`TabContext.reopenedPastIndent`).
+        const close = tabLineClose(tabStops, penBefore, rightEdge, {
+          scope: replayScope,
+          edgeStopKeepsTabs:
             flow?.edgeStopKeepsTrailingTabs === true && flow?.cellAnchorScope?.inTableCell !== true,
-            !paragraphRtl &&
-              !piece.positionalTab &&
-              (activeExclusionZones().length === 0 ||
-                lineOrigin() + lineAvailable() >= contentOriginX + rightEdge - 0.5),
-            tabStops,
-            lineOrigin() + line.width,
-            rightEdge,
-            line.width >= lineAvailable(),
-            placeableSuffixes[pieceIndex]![boundary] === 1
-          )
-        )
-          closeLine();
-        const currentX = lineOrigin() + line.width;
+          plain: plainTab,
+          lineFull: line.width >= lineAvailable(),
+          contentFollows: placeableSuffixes[pieceIndex]![boundary] === 1,
+          unbounded: segmentRight === Number.POSITIVE_INFINITY,
+          opensPast: tabOpensLineEdge(flow, rightEdge, activeExclusionZones().length > 0),
+          originX: contentOriginX,
+          segmentRight,
+        });
+        const reopens = holdsContent() && close.reopens;
+        if (reopens) closeLine();
         // RTL stops use leading-edge coordinates before bidi placement and alignment.
         const leading = paragraphRtl ? rtlLeadingIndent : 0;
-        const stopX = paragraphRtl ? leading + lineOffset() + line.width : currentX;
         const stopRight = paragraphRtl ? leading + available : rightEdge;
-        const segment = measureFollowingTabSegment(
+        const tabContext = tabContextFor({
           pieces,
           pieceIndex,
           boundary,
           measurer,
-          pageBreaksIgnored
-        );
-        // A `w:ptab` states its own destination and leader, so it does NOT consult the
-        // paragraph's tab stops — a table-of-contents line authored with one has none.
-        // A positional tab whose destination is at or behind the caret cannot advance —
-        // a left-aligned one almost never can, and it is also the fallback for a malformed
-        // `w:alignment`. Falling back to the ordinary stop rule keeps the glyphs apart
-        // instead of reproducing the very run-together text this element exists to prevent.
-        const positional = piece.positionalTab
-          ? positionalTabDestination(piece.positionalTab, indentLeft, rightEdge, flow?.marginExtent)
-          : null;
-        // Authored aligned tabs may reach the containing margin beyond the paragraph's
-        // right indent. Only their following segment gets that extra room.
-        const tabEdge =
-          activeExclusionZones().length === 0
-            ? Math.max(stopRight, flow?.marginExtent?.right ?? stopRight)
-            : stopRight;
-        const destination = tabDestinationForFlow(
-          tabStops,
-          stopX,
-          stopRight,
-          tabEdge,
-          currentX,
+          breaks: tabWordBreaks,
+          flow,
+          pageBreaksIgnored,
+          positionalTab: piece.positionalTab,
+          tabs: tabStops,
+          indentLeft,
           rightEdge,
-          positional,
-          flow?.leftTabsPastMargin,
-          paragraphRtl,
-          alignedTabRight
-        );
-        alignedTabRight = destination.segmentRight;
-        const width = tabAdvanceWidth(
-          destination.alignment,
-          positional === null ? stopX : currentX,
-          destination.positionPt,
-          segment.width,
-          paragraphRtl && positional === null ? segment.rtlDecimalOffset : segment.decimalOffset
-        );
+          stopRight,
+          zonesActive: activeExclusionZones().length > 0,
+          rtl: paragraphRtl,
+          reopenedPastIndent: reopens && close.pastIndent,
+        });
+        const penX = () => lineOrigin() + line.width;
+        const stopXAtPen = () => (paragraphRtl ? leading + lineOffset() + line.width : penX());
+        let placed = tabPlacement(tabContext, penX(), stopXAtPen(), segmentRight);
+        const chopsWord = canChopAfterTabs() && tabAllowsWordChop(piece);
+        const fresh = { x: contentOriginX + indentLeft, room: available - borders.trailing };
+        const pen = { x: penX(), stopX: stopXAtPen(), room: lineAvailable() - line.width };
+        if (
+          plainTab &&
+          holdsContent() &&
+          tabCarriesItsWord(tabContext, tabContext.wordAfter(), placed, pen, {
+            ...fresh,
+            chopsWord,
+          })
+        ) {
+          closeLine();
+          placed = tabPlacement(tabContext, penX(), stopXAtPen(), segmentRight);
+        }
+        const currentX = penX();
+        const { destination, width } = placed;
+        segmentRight = destination.segmentRight;
         line.spans.push({
           range: spanRange,
           text: '\t',
@@ -1285,13 +1293,14 @@ export function breakParagraph(
       // Measured as DRAWN: `w:caps` changes the glyphs, so measuring the source text
       // would size the line for characters the reader never sees. Note marks may reserve
       // a wider measureText (eachPage) while painting the real digits.
-      const automaticGap = candidateAutomaticGap(
+      const cjkGap = candidateAutomaticGap(
         automaticSpacing && { line: () => line, lineOrigin, paragraphId, typography, measurer },
         piece,
         faceStyle,
         candidate,
         spanRange.start
       );
+      const automaticGap = borders.gapBefore(cjkGap, piece.style, candidate, spanRange.start);
       const measureSource = piece.measureText ?? candidate;
       let width = piece.noteSeparator
         ? Math.min(piece.noteSeparator === 'separator' ? 144 : lineAvailable(), lineAvailable())
@@ -1320,10 +1329,13 @@ export function breakParagraph(
       const protectedEnd =
         opticalParagraph && !sameParagraphAnchorStarts.length && groupContinues();
       const endSpaces = endSpacesAt(pieceIndex, boundary, candidate, lineAvailable());
+      // A joined space (`joinedAt`) keeps its advance; in a group that opens its line it hangs.
+      const joinedEnd = cjkBreaks?.joinedAt(piece, boundary) === true && !wordOpensLine();
       // Spaces that take room still hang where they would not fit even on a fresh line.
       const keepsEnd =
         protectedEnd ||
-        fitTextGroupOf(piece) !== undefined ||
+        joinedEnd ||
+        keepsLineEndSpaces(piece) ||
         (endSpaces.takesRoom && line.width + width <= lineAvailable() + 0.001);
       const clipsWordEnd = !layoutOwned && piece.measureText === undefined && !keepsEnd;
       const naturalWidth = width;
@@ -1396,7 +1408,7 @@ export function breakParagraph(
             lineEndSpaces.endsWordAcrossIgnoredBreaks(pieces, pieceIndex, candidate, lastEmitted)
           )) ||
           (!layoutOwned &&
-            holdsContent() &&
+            (holdsContent() || hangsWhole(piece)) &&
             line.width + width > lineAvailable() + OVERFLOW_TOLERANCE_PT));
       if (lineEndWhitespace) {
         width = Math.min(width, Math.max(0, lineAvailable() - line.width));
@@ -1427,9 +1439,9 @@ export function breakParagraph(
         // A word split across runs still borrows from the span where the word began.
         (opensWord || (openDecision === 'continues' && wordStartSpan > 0)) &&
         // Text after a right, center or decimal tab is placed against its stop, not justified.
-        alignedTabRight === 0 &&
+        segmentRight === 0 &&
         line.drawings.length === 0 &&
-        !(flow.spaceShrink.everyAlignment && line.compressesSpaces) &&
+        !(flow.spaceShrink.everyAlignment && (line.compressesSpaces || joinedEnd)) &&
         (placeableSuffixes[pieceIndex]![boundary] === 1 || endsParagraph(pieceIndex, boundary)) &&
         spaceShrinkFit(
           line.spans,
@@ -1464,9 +1476,8 @@ export function breakParagraph(
         overflows &&
         canChopWord &&
         !paragraphRtl &&
-        alignedTabRight === 0 &&
-        !flow?.pageExclusionZones?.length &&
-        sameParagraphAnchorStarts.length === 0 &&
+        segmentRight === 0 &&
+        canChopAfterTabs() &&
         wordFollowsOnlyTabs(line, wordStartSpan);
       if (
         (!opensWord && penLeftWord()) ||
@@ -1588,7 +1599,7 @@ export function breakParagraph(
               )
             );
             line.width += prefix.width;
-            growLineMetricsForText(line, metrics, prefix.text, faceStyle);
+            growLineMetricsForText(line, metrics, whiteSpaceTextOf(piece, prefix.text), faceStyle);
             line.end = layoutOwned ? piece.end : prefix.modelStart + prefix.text.length;
             opening = null;
           },
@@ -1652,7 +1663,7 @@ export function breakParagraph(
         if (opticalFit) appendOpticalCjkCandidate(line.spans, span, opticalFit);
         else lineEndSpaces.appendWordEnd(line.spans, span, clippedWordEnd);
         line.width += remainingWidth;
-        growLineMetricsForText(line, metrics, remaining, faceStyle);
+        growLineMetricsForText(line, metrics, whiteSpaceTextOf(piece, remaining), faceStyle);
         line.end = layoutOwned ? piece.end : piece.start + boundary;
       }
       lastEmitted = candidate;
@@ -1680,7 +1691,6 @@ export function breakParagraph(
       flow,
       retry
     );
-  // Only a band that wraps text moves lines: a story that ignores its anchors' wrap has none.
   const settled =
     flow?.ownBandsFromFirstLine === undefined &&
     ownAnchors.paragraphFramedTopAndBottom.size > 0 &&
@@ -1692,19 +1702,8 @@ export function breakParagraph(
           flow,
           rebreak: (rebreakFlow) =>
             breakParagraph(
-              paragraph,
-              paragraphId,
-              indentLeft,
-              available,
-              measurer,
-              undefined,
-              null,
-              inheritedRunProperties,
-              tabStops,
-              pageContext,
-              cascadeRuns,
-              rebreakFlow,
-              advances
+              paragraph, paragraphId, indentLeft, available, measurer, undefined, null,
+              inheritedRunProperties, tabStops, pageContext, cascadeRuns, rebreakFlow, advances
             ),
         })
       : null;

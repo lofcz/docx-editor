@@ -6,12 +6,15 @@ import { automaticTextSpacingBefore } from './cjk-automatic-spacing.ts';
 // so the flow module stays under its line budget; paragraph-flow re-exports everything here.
 
 import { baselineShiftPtOf, type ResolvedRunStyle } from './run-style.ts';
+import { lineEffectRoom, textEffectLineBox } from './run-text-effect-extent.ts';
 import { isIdeographicForLineBreak, lastCodePointOf } from './cjk-line-break.ts';
 import type { RevisionAttribution } from './revision-projection.ts';
 import type { LineRecord, StyleSpanRecord } from './semantic-records.ts';
 import { clipInlineDrawingRecordVertically, type InlineDrawingRecord } from './drawing-layout.ts';
+import { inlineDrawingBottom } from './inline-drawing-baseline.ts';
 import { topAndBottomSkipBeforeLine, type ExclusionZone } from './drawing-exclusion.ts';
 import type { ModelRange } from './field-pieces.ts';
+import { whiteSpaceTextOf } from './fixed-width-spaces.ts';
 import type { WrapSegment } from './line-wrap-passages.ts';
 import type { SpaceShrinkFloor } from './space-shrink-rule.ts';
 import { PAGE_BREAK_CHAR } from '@docx-editor.dev/core/store';
@@ -39,6 +42,10 @@ export interface PendingLine {
    * bottom, while paint keeps the full box and padding.
    */
   trailingSpacing: number;
+  /** Room of text effects below the glyph band (`LineEffectRoom`); it must fit on the page. */
+  effectDepth?: number;
+  /** The part of {@link leading} that is room of text effects (`LineEffectRoom`). */
+  effectRise?: number;
   /** The compressed trailing blank of the line's hanging final mark (`LineRecord`). */
   hangingMarkBlank?: number;
   /** Character highlight and shading band shared by the line's runs (`setCharacterFillBand`). */
@@ -252,7 +259,8 @@ export function holdsOnlyPageBreak(line: PendingLine): boolean {
 }
 
 /**
- * Spaces (U+0020), ideographic spaces (U+3000) and tabs take no line height, whatever their
+ * Spaces (U+0020), ideographic spaces (U+3000), the fixed-width spaces of
+ * `fixed-width-spaces.ts` (U+2002, U+2003, U+2005) and tabs take no line height, whatever their
  * face, size, underline or tab leader. A line that holds only them measures as an empty line:
  * the paragraph mark sets its height. A no-break space still counts, and so does a line break.
  */
@@ -260,7 +268,18 @@ export function isHeightlessWhitespace(text: string): boolean {
   // Spaces, tabs, soft hyphens and zero-width characters draw no ink: a line of only these
   // takes the paragraph mark's height. An ideographic space draws in the East Asian face, so
   // counting it would give a Latin line the taller line of that face.
-  return text.length > 0 && /^[ \t\u00AD\u200B\u200C\u200D\u2060\uFEFF\u3000]+$/.test(text);
+  return (
+    text.length > 0 &&
+    /^[ \t\u00AD\u200B\u200C\u200D\u2002\u2003\u2005\u2060\uFEFF\u3000]+$/.test(text)
+  );
+}
+
+/**
+ * {@link isHeightlessWhitespace} for a placed span. The placeholder of an empty text form field
+ * is not white space: it sets the height of its line.
+ */
+export function isHeightlessSpan(span: Pick<StyleSpanRecord, 'text'>): boolean {
+  return isHeightlessWhitespace(whiteSpaceTextOf(span, span.text));
 }
 
 /** Face extents translated by an authored baseline position, without rescaling glyphs. */
@@ -270,6 +289,17 @@ export function positionedRunMetrics(
 ): { readonly height: number; readonly baseline: number } {
   const shift = style?.baselineShiftPt ? baselineShiftPtOf(style) : 0;
   return shift ? { height: metrics.height, baseline: metrics.baseline + shift } : metrics;
+}
+
+/**
+ * The line box of a run's text: its face extents at the authored baseline position
+ * ({@link positionedRunMetrics}), plus the room its text effects take (`textEffectLineBox`).
+ */
+export function runLineBox(
+  metrics: { readonly height: number; readonly baseline: number },
+  style?: ResolvedRunStyle
+): { readonly height: number; readonly baseline: number } {
+  return textEffectLineBox(positionedRunMetrics(metrics, style), style);
 }
 
 /** {@link growLineMetrics} for a placed span; {@link isHeightlessWhitespace} text leaves the box. */
@@ -282,7 +312,7 @@ export function growLineMetricsForText(
   if (isHeightlessWhitespace(text)) return;
   // Face metrics already include script scaling. Only translate their baseline;
   // paint keeps the original face box and applies the same glyph displacement.
-  growLineMetrics(line, positionedRunMetrics(metrics, style));
+  growLineMetrics(line, runLineBox(metrics, style));
 }
 
 /**
@@ -318,6 +348,7 @@ const SPAN_DECORATIONS: Record<Exclude<keyof StyleSpanRecord, 'range' | 'text' |
   tabAlignment: true,
   link: true,
   wrapAdvanceBefore: true,
+  borderEndTrimPt: true,
   revisions: true,
   changeSites: true,
   fieldAtom: true,
@@ -497,6 +528,7 @@ export function frozenLine(line: PendingLine): PendingLine {
       baseline: line.baseline,
       leading: line.leading,
       trailingSpacing: line.trailingSpacing,
+      ...lineEffectRoom(line),
       ...(line.hangingMarkBlank ? { hangingMarkBlank: line.hangingMarkBlank } : {}),
       ...(line.characterFillBand ? { characterFillBand: line.characterFillBand } : {}),
       ...(line.pageBreakAfter ? { pageBreakAfter: true } : {}),
@@ -601,7 +633,7 @@ export function markPendingLineWrapAdvances(line: PendingLine): void {
 /** Include each inline drawing's final baseline-adjusted extent in its line. */
 export function growPendingLineDrawingExtent(line: PendingLine): void {
   for (const drawing of line.drawings)
-    line.height = Math.max(line.height, drawing.y + drawing.height + drawing.distB);
+    line.height = Math.max(line.height, inlineDrawingBottom(drawing) + drawing.distB);
 }
 
 /**

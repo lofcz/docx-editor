@@ -1,18 +1,19 @@
 import { setCharacterFillBand } from './character-fill-band.ts';
 import { inlineExtentSpacing, lineSpacingBand } from './equation-line-spacing.ts';
 import type { ParagraphMarkStyles } from './paragraph-mark-styles.ts';
-import { growScriptLineMetrics } from './paragraph-mark-metrics.ts';
+import { growScriptLineMetrics, textEffectRoom } from './paragraph-mark-metrics.ts';
 import { markSyntheticBoldSpans } from './paragraph-span-metadata.ts';
 import type { ParagraphLineSpacing } from './paragraph-style.ts';
 import { repositionPendingDrawings, syncPendingDrawingBaselines } from './pending-line-drawings.ts';
 import {
   clipLineDrawingsAtTop,
   growPendingLineDrawingExtent,
-  isHeightlessWhitespace,
+  isHeightlessSpan,
   type PendingLine,
 } from './pending-line.ts';
-import { spacedLine } from './positioned-run-spacing.ts';
+import { raiseLineToMarker, spacedLine } from './positioned-run-spacing.ts';
 import { growRunBorderLineMetrics } from './run-border-strokes.ts';
+import { fitTextEffectRoom, lineBoxMetrics } from './run-text-effect-extent.ts';
 import type { TextMeasurer } from './text-measurer.ts';
 
 /** Apply the paragraph mark, run, drawing, list, and spacing metrics to the finished line. */
@@ -26,32 +27,30 @@ export function finishParagraphLineMetrics(
   markerAscent: number,
   markerBaselineFloor: number,
   pageBreaksIgnored: boolean,
-  pictureRunBand?: { readonly height: number }
+  pictureRunBand?: { readonly height: number },
+  firstLineMarkerEffectRoom?: number,
+  closeBorders?: (line: PendingLine) => void
 ): boolean {
-  const empty =
-    line.drawings.length === 0 && line.spans.every((span) => isHeightlessWhitespace(span.text));
-  const metrics = measurer.lineMetrics(empty ? styles.empty : styles.cascade);
-  // Baseline of the visible glyph band before mark / spacing. Paint's padding-top is
-  // `spaced.baseline - glyphBaseline` (space above); auto extras grow BELOW instead.
-  let glyphBaseline = line.baseline;
+  const empty = line.drawings.length === 0 && line.spans.every(isHeightlessSpan);
+  const metrics = empty ? lineBoxMetrics(measurer, styles.empty) : measurer.lineMetrics(styles.cascade);
+  const mark = empty && line.height === 0 ? styles.empty : undefined;
   if (line.height === 0) {
     line.height = metrics.height;
     line.baseline = metrics.baseline;
-    glyphBaseline = metrics.baseline;
   } else {
-    glyphBaseline += growScriptLineMetrics(line, styles.unstyledMark.verticalAlign, measurer);
+    growScriptLineMetrics(line, measurer);
   }
   // The list marker is painted as furniture, but it sits on THIS line's baseline, so its
   // face reserves space above it like the run the marker is in Word. The descent is the
   // text's alone. Only the paragraph's first line carries a marker.
   if (firstLine && firstLineOffset !== 0) line.firstLineOffset = firstLineOffset;
-  if (firstLine && markerAscent > line.baseline) {
-    const raised = markerAscent - line.baseline;
-    line.baseline = markerAscent;
-    line.height += raised;
-    glyphBaseline += raised;
-  }
-  growRunBorderLineMetrics(line, measurer);
+  const markerRise = firstLine ? raiseLineToMarker(line, markerAscent) : 0;
+  // Baseline of the visible glyph band before spacing: the line's baseline, less the room of
+  // text effects above the glyphs. Paint's padding-top is `spaced.baseline - glyphBaseline`.
+  const marker = firstLine ? { ascent: markerAscent, room: firstLineMarkerEffectRoom } : {};
+  const glyphBaseline = line.baseline - textEffectRoom(line, measurer, mark, lineSpacing, marker);
+  if (closeBorders) closeBorders(line);
+  else growRunBorderLineMetrics(line, measurer);
   markSyntheticBoldSpans(line, measurer);
   syncPendingDrawingBaselines(line, pageBreaksIgnored);
   growPendingLineDrawingExtent(line);
@@ -68,7 +67,9 @@ export function finishParagraphLineMetrics(
   const equationBand = band?.equation ? band : undefined;
   const spacingBase = band?.height ?? naturalHeight;
   const bandBaseline = band?.baseline ?? line.baseline;
-  const spaced = spacedLine(lineSpacing, spacingBase, bandBaseline, line.spans, measurer);
+  const spaced = spacedLine(lineSpacing, spacingBase, bandBaseline, line.spans, measurer, {
+    unscaledRise: band || empty ? 0 : markerRise,
+  });
   if (!scalesTextBandOnly) line.baseline = spaced.baseline;
   else if (equationBand) line.baseline += spaced.baseline - bandBaseline;
   const floored = firstLine && lineSpacing.rule !== 'exact' ? markerBaselineFloor : 0;
@@ -104,6 +105,7 @@ export function finishParagraphLineMetrics(
     (line.drawings.length === 0 || gridFitsDrawing) && lineSpacing.rule !== 'exact'
       ? Math.max(0, Math.min(spaced.trailing ?? Infinity, spacedExtent - naturalHeight))
       : drawingLineTrailing;
+  fitTextEffectRoom(line, naturalHeight);
   setCharacterFillBand(line, lineSpacing.rule === 'exact', {
     height: naturalHeight,
     baseline: naturalBaseline,

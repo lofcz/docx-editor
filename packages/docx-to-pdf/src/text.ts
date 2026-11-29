@@ -13,6 +13,7 @@ import type {
 import {
   automaticTextColor,
   baselineShiftPtOf,
+  depthBelowGlyphs,
   noteSeparatorRuleBox,
   glyphSizeFactorOf,
   styleForFontSlot,
@@ -27,9 +28,9 @@ import {
 import { ownedGapAfter } from './owned-gap.ts';
 import { paragraphGridOffsetX } from './paragraph-grid-origin.ts';
 import { EmbeddedFace } from './fonts.ts';
-import { griddedBaselineInLine, PDF_PAINT_GRID_PT, snapToGrid } from './baseline-grid.ts';
+import { paintedBaselineUnits, PDF_PAINT_GRID_PT, shiftedBaselinePt } from './baseline-grid.ts';
 
-export { griddedBaselineInLine, paintedBaselineFromTop, snapToGrid } from './baseline-grid.ts';
+export { paintedBaselineFromTop, snapToGrid } from './baseline-grid.ts';
 import { colorGlyph, glyphOutline, type ColorGlyphLayer } from './color-glyphs.ts';
 import { color, flateStream, number as n, pageHeight, rect, Work } from './context.ts';
 import { outlineOperators, type OutlinePlacement } from './outline-placement.ts';
@@ -212,6 +213,22 @@ export class TextWriter {
     readonly authorSlots: ReadonlyMap<string, number> = new Map(),
     readonly rowRevisions: ReadonlyMap<BlockFragmentRecord, RowRevision> = new Map()
   ) {}
+  private readonly lineBaselines = new WeakMap<
+    SemanticSpanVisit['line'],
+    { top: number; paragraph: SemanticSpanVisit['paragraph']; units: number }
+  >();
+  /**
+   * The device unit of a line's baseline, computed once for a line at a position. Every run
+   * on the line then shares it, whatever its face: a line has one baseline.
+   */
+  private lineUnits(visit: SemanticSpanVisit, top: number, face: EmbeddedFace): number {
+    const { line, paragraph } = visit;
+    const known = this.lineBaselines.get(line);
+    if (known && known.top === top && known.paragraph === paragraph) return known.units;
+    const units = paintedBaselineUnits(top, line, face, paragraph);
+    this.lineBaselines.set(line, { top, paragraph, units });
+    return units;
+  }
   /** `marker`: a list marker, which a tracked row's revision does not mark. */
   paint(visit: SemanticSpanVisit, page: PDFPage, marker = false): string {
     const { span, line, storyOrigin, absoluteBox } = visit;
@@ -270,38 +287,14 @@ export class TextWriter {
       absoluteBox.x - visit.page.box.x + (span.glyphOffsetPt ?? 0) + paragraphGridOffsetX(visit);
     // Reference PDFs put every text baseline on a 0.24pt grid measured from the page top:
     // 109.44, 126.00, 141.84 and 168.72 are 456, 525, 591 and 703 units exactly.
-    //
-    // TWO snaps, and the order is the whole point. The reference rounds the ascent to a
-    // whole device unit FIRST, then accumulates the exact line advance from there, then
-    // rounds the result. Rounding only at the end is not the same, because the ascent's
-    // own fraction then rides along every line of the paragraph and decides where each one
-    // lands. Calibri 11pt ascends 10.4736pt, which is 43.64 units; the reference lays out
-    // from 44. On `footnote-overlap-regression.docx` that fraction alone moved the third
-    // line of a paragraph a full unit, and snapping the ascent took the corpus from 38 of
-    // 56 pages under 1% to 42. See `.cache/pdf/claude-snapped-ascent/FINDING.md`.
-    //
-    // The line's HEIGHT is still never rounded. Layout keeps its unrounded metrics, so flow
-    // and pagination cannot move, and rounding each line's height instead accumulates and is
-    // badly wrong (see .cache/pdf/claude-lineheight-grid/FINDING.md).
-    //
-    // An exact half-unit rounds toward the page TOP, not away from zero. Ties are not rare:
-    // any exact line spacing that is an odd multiple of 0.12pt hits one on every other line,
-    // and `Math.round` rounds them the wrong way. A captured control of twelve lines at
-    // `w:line="300" w:lineRule="exact"` from a story origin on the grid puts six baselines on
-    // an exact .5, and the reference takes the lower unit for all six; `Math.round` missed
-    // every one of them by 0.24pt. See `.cache/pdf/claude-linerule/`.
-    const baselineFromTop =
-      storyOrigin.y -
-      visit.page.box.y +
-      line.box.y +
-      griddedBaselineInLine(line, face, visit.paragraph) -
-      baselineShiftPtOf(style);
-    // The sum above is exact in decimal but not in binary: a baseline that is mathematically
-    // 2149.5 units arrives as 2149.5000000000014, and `ceil(x - 0.5)` then takes the unit BELOW
-    // the one the tie rule asks for, painting the whole line 0.24pt low. Snap the quotient back
-    // to the grid first. The tolerance is far under any real geometry and far over the error.
-    const unitsFromTop = snapToGrid(baselineFromTop / PDF_PAINT_GRID_PT);
-    const baseline = pageHeight(page) - Math.ceil(unitsFromTop - 0.5) * PDF_PAINT_GRID_PT;
+    // `paintedBaselineUnits` holds the rule that picks the unit. The line's HEIGHT is never
+    // rounded: layout keeps its exact metrics, so flow and pagination cannot move.
+    const baseline =
+      pageHeight(page) -
+      shiftedBaselinePt(
+        this.lineUnits(visit, storyOrigin.y - visit.page.box.y + line.box.y, face),
+        baselineShiftPtOf(style)
+      );
     // Automatic text takes white on dark run shading, else on dark paragraph shading. A named
     // highlight replaces the run shading behind the text, so only the paragraph's counts then.
     const shading = HIGHLIGHT_NAME.test(style.highlight ?? '') ? null : style.shading;
@@ -325,16 +318,31 @@ export class TextWriter {
     const revisionStrike =
       markup !== null && (markup.mark === 'strikethrough' || markup.mark === 'doubleStrikethrough');
     const replacesAuthoredDecoration = markup !== null && (revisionUnderline || revisionStrike);
-    // A color face is never selected as a text font: its glyphs are painted as layers below.
+    // A color face is selected as a text font only when it writes a monochrome glyph; its
+    // color glyphs are painted as layers below.
     const out = [`${color(foreground)} rg`, 'BT'];
-    if (!face.colorLayers) out.push(`/${face.name} ${n(size)} Tf`);
+    // The face and size of the text object's current `Tf`.
+    let selected: { face: EmbeddedFace; size: number } | null = null;
+    if (!face.colorLayers) {
+      out.push(`/${face.name} ${n(size)} Tf`);
+      selected = { face, size };
+    }
+    // No `q`/`Q` pair around the outline's stroke state, as for synthetic bold below. Poppler
+    // places a span's `ActualText` at the text position in effect at `EMC`, and `Q` restores
+    // the position from before the span, so its extraction reversed the words of the line.
     if (style.textOutline)
-      out.unshift(`q ${color(style.textOutline.color)} RG ${n(style.textOutline.widthPt)} w 2 Tr`);
+      out.unshift(`${color(style.textOutline.color)} RG ${n(style.textOutline.widthPt)} w 2 Tr`);
+    // The run's render mode (ISO 32000-1 §9.3.6). A `w14:textOutline` fills each glyph in the
+    // run's color (`w:color`, CT_Color, ECMA-376 Part 1, 17.3.2.6) and strokes it; `w14` is an
+    // extension namespace that a consumer reads or ignores (Part 3, 7.2). Other text is filled
+    // only. An emoji carrier returns to this mode, so the glyphs after the emoji keep the outline.
+    const runMode = style.textOutline ? '2 Tr' : '0 Tr';
     const origins = penOrigins(shaped.run);
     const batch = createGlyphBatch(out, horizontal);
-    // Glyphs of a COLR face are not written as text: the face cannot be subset, and the
-    // line's `ActualText` already carries the characters. Their palette layers are filled
-    // after the text object, in place.
+    // The color glyphs of a COLR face are not written as text: a PDF font has no color
+    // glyph, and the line's `ActualText` already carries the characters. Their palette
+    // layers are filled after the text object, in place. The face's monochrome glyphs are
+    // written as text in its embedded subset.
     const colorGlyphs: {
       layers: readonly ColorGlyphLayer[];
       x: number;
@@ -368,7 +376,10 @@ export class TextWriter {
         activeFace = clusterFace;
         activeIdentity = identity.identity;
         batch.flush();
-        if (!activeFace.colorLayers) out.push(`/${activeFace.name} ${n(activeSize)} Tf`);
+        if (!activeFace.colorLayers) {
+          out.push(`/${activeFace.name} ${n(activeSize)} Tf`);
+          selected = { face: activeFace, size: activeSize };
+        }
       }
       const text = shaped.run.text.slice(cluster.textStart, cluster.textEnd);
       // The cluster's text rides the glyph with the widest advance: the base letter, not a
@@ -383,36 +394,38 @@ export class TextWriter {
         const glyphSize = size * (glyph.drawScale ?? 1);
         if (glyphSize !== activeSize) {
           batch.flush();
-          if (!activeFace.colorLayers) out.push(`/${activeFace.name} ${n(glyphSize)} Tf`);
+          if (!activeFace.colorLayers) {
+            out.push(`/${activeFace.name} ${n(glyphSize)} Tf`);
+            selected = { face: activeFace, size: glyphSize };
+          }
           activeSize = glyphSize;
         }
         const origin = origins?.[i] ?? glyph.originX;
         const gx = x + (origin + glyph.offsetX) * scale * horizontal + extra;
         const gy = baseline + (glyph.originY + glyph.offsetY) * scale;
-        if (activeFace.colorLayers) {
-          const color = colorGlyph(activeFace.font, glyph.id, this.work);
-          // A glyph this writer cannot paint is reported and left out, carrier included, so
-          // strict export refuses and best-effort never extracts text the page does not show.
-          if (color.kind === 'refused' || (color.kind === 'none' && color.outlined)) {
-            this.work.report(
-              'color-glyph',
-              color.kind === 'refused'
-                ? `A color glyph could not be painted: ${color.reason}`
-                : 'A glyph of a color face has no color layers and the face is not embedded',
-              visit.page.index
-            );
-            continue;
-          }
-          if (color.kind === 'layers')
-            colorGlyphs.push({
-              layers: color.layers,
-              x: gx,
-              y: gy,
-              scale: glyphSize / activeFace.font.unitsPerEm,
-            });
+        const paint = activeFace.colorLayers
+          ? colorGlyph(activeFace.font, glyph.id, this.work)
+          : null;
+        // A glyph this writer cannot paint is reported and left out, carrier included, so
+        // strict export refuses and best-effort never extracts text the page does not show.
+        if (paint?.kind === 'refused') {
+          this.work.report(
+            'color-glyph',
+            `A color glyph could not be painted: ${paint.reason}`,
+            visit.page.index
+          );
+          continue;
+        }
+        if (paint?.kind === 'layers') {
+          colorGlyphs.push({
+            layers: paint.layers,
+            x: gx,
+            y: gy,
+            scale: glyphSize / activeFace.font.unitsPerEm,
+          });
           // The cluster's characters ride an invisible space of an embedded text face, so
           // extraction and search find the emoji even in a reader that ignores ActualText.
-          const host = i === cluster.glyphStart && text ? this.textHost(face, page) : null;
+          const host = i === textGlyph && text ? this.textHost(face, page, visit) : null;
           const carrier = host?.carrier(text) ?? null;
           if (host && carrier) {
             // Stretched to the cluster's own advance, so an extractor that reads the pen
@@ -427,9 +440,10 @@ export class TextWriter {
                 : 100;
             batch.flush();
             out.push(`/${host.name} ${n(activeSize)} Tf 3 Tr ${n(stretch)} Tz`);
+            selected = { face: host, size: activeSize };
             batch.add(host, activeSize, gx, gy, carrier);
             batch.flush();
-            out.push('0 Tr 100 Tz');
+            out.push(`${runMode} 100 Tz`);
             strokeWidth = 0;
           }
           continue;
@@ -461,6 +475,16 @@ export class TextWriter {
           // A kana and sound mark drawn as one glyph read as the precomposed character.
           const glyphText =
             cluster.glyphEnd - cluster.glyphStart === 1 ? composedPairOr(text) : text;
+          // A monochrome glyph, of a text face or of a color face, is written as text in the
+          // run's font (`w:rFonts`, CT_Fonts, ECMA-376 §17.3.2.26) and color (`w:color`,
+          // CT_Color, §17.3.2.6). A color face is selected only here, where a glyph is
+          // encoded, so a page never names a color face that the PDF does not embed.
+          if (selected?.face !== activeFace || selected.size !== activeSize) {
+            batch.flush();
+            this.registerFont(page, activeFace);
+            out.push(`/${activeFace.name} ${n(activeSize)} Tf`);
+            selected = { face: activeFace, size: activeSize };
+          }
           batch.add(activeFace, activeSize, gx, gy, activeFace.encode(glyph.id, glyphText));
           continue;
         }
@@ -508,9 +532,8 @@ export class TextWriter {
     // The render mode outlives `ET`; every other stroke in this writer sets its own colour
     // and width. No `q`/`Q` pair: pdf.js ends a text item at `Q`, which split a bold
     // right-to-left line into visual-order pieces.
-    if (strokeWidth > 0) out.push('0 Tr');
+    if (strokeWidth > 0 || style.textOutline) out.push('0 Tr');
     out.push('ET');
-    if (style.textOutline) out.push('Q');
     const placements: OutlinePlacement[] = [];
     for (const glyph of outlineGlyphs) {
       // Font units to page: the glyph's size, the run's horizontal scale, and the same
@@ -562,9 +585,9 @@ export class TextWriter {
       for (const layer of layers) {
         // A translucent palette layer keeps its alpha through a graphics state.
         const alpha = layer.alpha < 1 ? this.alphaState(page, layer.alpha) : null;
-        out.push(
-          alpha ? `q /${alpha} gs ${layer.fill} ${layer.path} f Q` : `${layer.fill} ${layer.path} f`
-        );
+        // A layer with palette index 0xFFFF takes the text color.
+        const fill = layer.fill ?? `${color(foreground)} rg`;
+        out.push(alpha ? `q /${alpha} gs ${fill} ${layer.path} f Q` : `${fill} ${layer.path} f`);
       }
       out.push('Q');
     }
@@ -756,7 +779,7 @@ export class TextWriter {
       : line.baseline - leading;
     const total = face
       ? above + Math.abs(face.font.descent)
-      : line.box.height - leading - (line.trailingSpacing ?? 0);
+      : line.box.height - leading - depthBelowGlyphs(line);
     const faceBaseline = total > 0 ? (span.box.height * above) / total : span.box.height;
     const top =
       line.box.y +
@@ -836,11 +859,26 @@ export class TextWriter {
     page.node.setExtGState(PDFName.of(name), ref);
     return name;
   }
-  /** An embedded text face on this page to carry extractable characters: the run's own, or any. */
-  private textHost(face: EmbeddedFace, page: PDFPage): EmbeddedFace | null {
-    const host = face.colorLayers
-      ? ([...this.faces.values()].find((candidate) => !candidate.colorLayers) ?? null)
-      : face;
+  /**
+   * An embedded face on this page to carry extractable characters: the run's own, which a
+   * color face is too, since it embeds its monochrome glyphs. Another face lends its space
+   * when the run's face has none.
+   */
+  private textHost(
+    face: EmbeddedFace,
+    page: PDFPage,
+    visit: SemanticSpanVisit
+  ): EmbeddedFace | null {
+    let host = face.hasSpace
+      ? face
+      : ([...this.faces.values()].find((candidate) => candidate.hasSpace) ?? null);
+    // Before any text face is embedded, as when a document opens with an emoji, the face
+    // that draws a space in the run's own style carries the characters.
+    if (!host) {
+      const space = this.session.shapeLaidOutText({ ...visit.span, text: ' ' });
+      const spaceFace = space ? this.admittedFace(space.font, visit) : undefined;
+      host = spaceFace?.hasSpace ? spaceFace : null;
+    }
     if (host) this.registerFont(page, host);
     return host;
   }

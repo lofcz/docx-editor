@@ -1,6 +1,7 @@
 // Runtime immutability boundary for semantic records handed to exporter consumers.
 
-import type { SemanticLayout } from '../layout/semantic-records.ts';
+import type { LineRecord, SemanticLayout } from '../layout/semantic-records.ts';
+import { placedLiteral } from '../layout/literal-line-geometry.ts';
 
 /**
  * Fields that deliberately retain an engine-external capability/reference.
@@ -55,6 +56,10 @@ function freezePublishedValue(
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
       if (!descriptor) continue;
       if (!('value' in descriptor)) {
+        if (key === 'spans' && placedLiteral(value as LineRecord)) {
+          freezePublishedValue(descriptor.get?.call(value), visited, activePath, key, trustedRoots);
+          continue;
+        }
         throw new TypeError('Semantic layout publication encountered an accessor property');
       }
       freezePublishedValue(descriptor.value, visited, activePath, key, trustedRoots);

@@ -4,13 +4,17 @@
 // budget; it is the only consumer.
 
 import { RIGHT_TO_LEFT_LETTER } from './rtl-letter.ts';
+import { STARTS_WITH_BREAKING_SPACE, ZERO_WIDTH_SPACE } from './cjk-line-break.ts';
 import { PAGE_BREAK_CHAR, type OoxmlProperty } from '@docx-editor.dev/core/store';
 import type { FieldAwarePiece, PositionalTab } from './field-projection.ts';
 import type { TabLeader } from './paragraph-tabs.ts';
 import { measureInlineDrawing } from './drawing-layout.ts';
+import { canChopPiece } from './layout-owned-piece.ts';
 import { displayText, runStylesEqual, type ResolvedRunStyle } from './run-style.ts';
 import { styleForFontSlot } from './script-itemization.ts';
+import { isFormFieldPlaceholder } from './fixed-width-spaces.ts';
 import * as lineEndSpaces from './line-end-whitespace.ts';
+import { withoutLineEndWhitespace } from './trailing-spaces.ts';
 import type { TextMeasurer } from './semantic-records.ts';
 
 /** One measurable piece of a paragraph: text carrying one property set. */
@@ -71,7 +75,8 @@ export function placeableContentSuffixes(
     const piece = pieces[pieceIndex]!;
     const suffix = new Uint8Array(piece.text.length + 1);
     suffix[piece.text.length] = follows ? 1 : 0;
-    if (piece.inlineDrawing || piece.inlineWidget) {
+    // An inline picture, widget, and the placeholder of an empty text form field take room.
+    if (piece.inlineDrawing || piece.inlineWidget || isFormFieldPlaceholder(piece)) {
       suffix.fill(1);
     } else if (!piece.text.includes('\n') && !piece.text.includes(PAGE_BREAK_CHAR)) {
       // Without a break the answer can change only once, after the last placeable character.
@@ -101,14 +106,189 @@ export function placeableContentSuffixes(
 }
 
 /**
+ * Whether a piece is one optional hyphen (`w:softHyphen`): layout gives it the text U+00AD and no
+ * advance. A literal U+00AD in `w:t` is a visible hyphen and no break, so it does not match.
+ */
+const isOptionalHyphenPiece = (piece: Piece): boolean =>
+  piece.text === '\u00ad' && piece.measureText === '';
+
+/** Where the line breaker may end a line inside or before a piece. */
+export interface TabWordBreaks {
+  /** Candidate break offsets inside the piece, as the line breaker lists them. */
+  boundaries(piece: Piece): readonly number[];
+  /** Whether a line may open at `offset` of the piece, after the text `before`. */
+  opensAt(piece: Piece, offset: number, before: string): boolean;
+  /**
+   * Whether a no-break space closes the seam at `offset` (`no-break-space-joins.ts`): a
+   * space before that seam is inside the word.
+   */
+  joinedAt(piece: Piece, offset: number): boolean;
+}
+
+/** The word right after a tab: its width, and whether every piece of it may be chopped. */
+export interface WordAfterTab {
+  readonly width: number;
+  readonly choppable: boolean;
+}
+
+/**
+ * The word right after a tab: its text up to the first break opportunity. That is a breaking
+ * space, a zero-width space, another tab, a line break, a break the line breaker takes (`breaks`:
+ * after a dash, between ideographs, at a seam of pieces), or an optional hyphen (kept, with the
+ * width of the hyphen that a break there shows). No-break spaces belong to the word, and so does
+ * a space that joins one (`joinedAt`). A picture or
+ * an equation ends it. `choppable` is false when a piece of the word cannot be chopped, for
+ * example a page number.
+ */
+export function measureWordAfterTab(
+  pieces: readonly Piece[],
+  pieceIndex: number,
+  offsetInPiece: number,
+  measurer: TextMeasurer,
+  breaks: TabWordBreaks,
+  pageBreaksIgnored = false
+): WordAfterTab {
+  let width = 0;
+  let word = '';
+  let choppable = true;
+  const result = (): WordAfterTab => ({ width, choppable });
+  for (let index = pieceIndex; index < pieces.length; index += 1) {
+    const piece = pieces[index]!;
+    if (piece.unsupported || piece.inlineDrawing || piece.equation) return result();
+    const style = styleForFontSlot(piece.style, piece.fontSlot);
+    if (isOptionalHyphenPiece(piece)) {
+      if (word) width += measurer.measure('-', style);
+      return result();
+    }
+    const from = index === pieceIndex ? offsetInPiece : 0;
+    if (index > pieceIndex && word && breaks.opensAt(piece, 0, word)) return result();
+    const inner = breaks
+      .boundaries(piece)
+      .find(
+        (at) =>
+          at > from &&
+          at < piece.text.length &&
+          breaks.opensAt(piece, at, word + piece.text.slice(from, at))
+      );
+    let to = from;
+    let ended = false;
+    while (to < piece.text.length) {
+      const ch = piece.text[to]!;
+      if (
+        to === inner ||
+        ch === '\t' ||
+        ch === '\n' ||
+        ch === ZERO_WIDTH_SPACE ||
+        (ch === PAGE_BREAK_CHAR && !pageBreaksIgnored) ||
+        (STARTS_WITH_BREAKING_SPACE.test(ch) && !breaks.joinedAt(piece, to + 1))
+      ) {
+        ended = true;
+        break;
+      }
+      to += 1;
+    }
+    const slice = piece.text.slice(from, to);
+    const visible = pageBreaksIgnored ? slice.replaceAll(PAGE_BREAK_CHAR, '') : slice;
+    if (visible) {
+      width += measurer.measure(displayText(visible, style), style);
+      if (!canChopPiece(piece)) choppable = false;
+    }
+    if (ended) return result();
+    word += slice;
+  }
+  return result();
+}
+
+/** The part of the text after a tab that stays on the tab's line. */
+export interface TabSegmentOnLine {
+  /** The advance from the segment start to the end of the last visible character on the line. */
+  readonly width: number;
+  /** The advance from the segment start to the end of the line, with the spaces that hang there. */
+  readonly advance: number;
+  /** Whether the line ends inside the segment: a later word opens the next line. */
+  readonly wraps: boolean;
+}
+
+/**
+ * The part of the text after a tab that fits in `room`, as the line breaker fills a line: whole
+ * words, at the breaks it takes (`breaks`), where the spaces that end a line hang and need no
+ * room. The segment ends at the next tab or break.
+ *
+ * Returns null where this walk cannot tell what the line keeps: no visible text fits before the
+ * word that wraps, or the segment holds a picture, an equation, or an optional hyphen.
+ */
+export function measureTabSegmentOnLine(
+  pieces: readonly Piece[],
+  pieceIndex: number,
+  offsetInPiece: number,
+  measurer: TextMeasurer,
+  breaks: TabWordBreaks,
+  room: number,
+  pageBreaksIgnored = false
+): TabSegmentOnLine | null {
+  let pen = 0;
+  let ink = 0;
+  // The ink and the advance before the open word: where the line ends when that word does not
+  // fit. The advance keeps the spaces that hang at the end of the line.
+  let inkBeforeWord: number | undefined;
+  let penBeforeWord = 0;
+  let last = '\t';
+  for (let index = pieceIndex; index < pieces.length; index += 1) {
+    const piece = pieces[index]!;
+    if (piece.unsupported || piece.inlineDrawing || piece.equation) return null;
+    if (isOptionalHyphenPiece(piece)) return null;
+    if (piece.text === PAGE_BREAK_CHAR && pageBreaksIgnored) continue;
+    const style = styleForFontSlot(piece.style, piece.fontSlot);
+    const measure = (text: string) => measurer.measure(displayText(text, style), style);
+    let consumed = index === pieceIndex ? offsetInPiece : 0;
+    for (const boundary of breaks.boundaries(piece)) {
+      if (boundary <= consumed) continue;
+      const candidate = piece.text.slice(consumed, boundary);
+      const first = candidate[0]!;
+      if (first === '\t' || first === '\n' || first === PAGE_BREAK_CHAR)
+        return { width: ink, advance: pen, wraps: false };
+      if (last !== '\t' && breaks.opensAt(piece, consumed, last)) {
+        inkBeforeWord = ink;
+        penBeforeWord = pen;
+      }
+      const visible = lineEndSpaces.wordInkWidth(candidate, measure);
+      const width = measure(piece.measureText ?? candidate);
+      const spaces = lineEndSpaces.isCollapsibleLineEndWhitespace(candidate);
+      const inkWidth = spaces ? 0 : (visible ?? width);
+      if (pen + inkWidth > room + 0.001)
+        // No visible text stays before the wrap: the stop has nothing to align on this line.
+        return inkBeforeWord !== undefined && inkBeforeWord > 0
+          ? { width: inkBeforeWord, advance: penBeforeWord, wraps: true }
+          : null;
+      pen += width;
+      if (!spaces) ink = pen - (width - inkWidth);
+      last = candidate;
+      consumed = boundary;
+    }
+  }
+  return { width: ink, advance: pen, wraps: false };
+}
+
+/**
  * The text after a tab, up to the next tab or break: its width, and where a decimal stop
  * aligns it. An ignored page break adds no width and does not end the segment.
  *
- * `decimalOffset` is the advance before the first `.`, or the whole width when there is none.
- * `rtlDecimalOffset` is the same point measured from the segment's LEADING (right) edge, for a
- * right-to-left paragraph, whose stops count from the right margin. Digits keep left-to-right
- * order there, so the point's left edge still sits on the stop and the text after it lies on
- * the leading side; a point after a right-to-left letter reads the other way.
+ * `inkWidth` is the width without the spaces that end the segment. A center or right stop
+ * aligns that part: the spaces follow the aligned text and take no part in its position.
+ *
+ * `endsAtTab` tells whether another tab ends the segment, not a break or the paragraph end.
+ *
+ * `decimalOffset` is where a decimal stop aligns the text: the advance before the first decimal
+ * character (`.`), as `ST_TabJc` (17.18.84) states. The standard does not say where a number
+ * without one aligns. The layout rule: the stop aligns the first `.` or the end of the first
+ * number, whichever comes first. A number is a run of the digits 0 to 9 and the commas between
+ * and after them, so `12a.5` aligns after `12` and `1,234.5` at its `.`. Text with neither
+ * aligns its whole width.
+ *
+ * `rtlDecimalOffset` reads only the first `.`, measured from the segment's LEADING (right) edge,
+ * for a right-to-left paragraph, whose stops count from the right margin. Digits keep
+ * left-to-right order there, so the point's left edge still sits on the stop and the text after
+ * it lies on the leading side; a point after a right-to-left letter reads the other way.
  */
 export function measureFollowingTabSegment(
   pieces: readonly Piece[],
@@ -116,17 +296,31 @@ export function measureFollowingTabSegment(
   offsetInPiece: number,
   measurer: TextMeasurer,
   pageBreaksIgnored = false
-): { width: number; decimalOffset: number; rtlDecimalOffset: number } {
+): {
+  width: number;
+  inkWidth: number;
+  decimalOffset: number;
+  rtlDecimalOffset: number;
+  endsAtTab: boolean;
+} {
   let width = 0;
+  let inkWidth = 0;
   let decimalOffset = 0;
   let sawDecimal = false;
+  // The first number before the first `.`: whether the walk is inside it, and the advance to its
+  // end once a character that is not part of it follows.
+  let inNumber = false;
+  let numberEnd: number | undefined;
   let afterRightToLeftLetter = false;
   // The last visible character, while only ignored page breaks follow it; `broken` once one
   // has. Without a break between them, a piece boundary ends the lookback as before.
   let carried: { piece: Piece; char: string; end: number; broken: boolean } | undefined;
+  let endsAtTab = false;
   const result = () => ({
     width,
-    decimalOffset: sawDecimal ? decimalOffset : width,
+    endsAtTab,
+    inkWidth,
+    decimalOffset: numberEnd ?? (sawDecimal ? decimalOffset : width),
     rtlDecimalOffset:
       !sawDecimal || afterRightToLeftLetter
         ? sawDecimal
@@ -146,7 +340,9 @@ export function measureFollowingTabSegment(
           ? measureInlineDrawing(piece.inlineDrawing.projection).totalWidth
           : undefined;
     if (atomWidth !== undefined) {
+      if (inNumber && numberEnd === undefined && !sawDecimal) numberEnd = width;
       width += atomWidth;
+      inkWidth = width;
       if (!sawDecimal) decimalOffset = width;
       continue;
     }
@@ -168,6 +364,11 @@ export function measureFollowingTabSegment(
     const segmentWidth = measure(to);
     if (!sawDecimal) {
       const dot = piece.text.indexOf('.', from);
+      if (numberEnd === undefined) {
+        const end = firstNumberEnd(piece.text, from, dot !== -1 && dot < to ? dot : to, inNumber);
+        if (end === undefined) inNumber = true;
+        else if (end !== null) numberEnd = width + measure(end);
+      }
       if (dot !== -1 && dot < to) {
         sawDecimal = true;
         const preceding =
@@ -182,8 +383,18 @@ export function measureFollowingTabSegment(
         decimalOffset += segmentWidth;
       }
     }
+    const ink = withoutLineEndWhitespace(visibleSlice(to));
+    if (ink.length > 0)
+      inkWidth =
+        width +
+        (ink.length === to - from
+          ? segmentWidth
+          : measurer.measure(displayText(ink, style), style));
     width += segmentWidth;
-    if (to < piece.text.length) return result();
+    if (to < piece.text.length) {
+      endsAtTab = piece.text[to] === '\t';
+      return result();
+    }
     const tail = visibleSlice(to).at(-1);
     if (tail !== undefined) carried = { piece, char: tail, end: piece.end, broken: false };
     else if (carried?.end === piece.start && pageBreaksIgnored && piece.text === PAGE_BREAK_CHAR)
@@ -191,6 +402,30 @@ export function measureFollowingTabSegment(
     else carried = undefined;
   }
   return result();
+}
+
+/** A digit that starts or continues the number a decimal stop aligns: `0` to `9` only. */
+const NUMBER_DIGIT = /[0-9]/;
+
+/**
+ * Where the first number in `text[from, to)` ends: the offset of the first character after it
+ * that is not a digit or a comma. `undefined` when the number reaches `to` (it can go on in the
+ * next piece), and null when the slice holds no number. `inNumber` continues a number from the
+ * piece before. An ignored page break inside a number does not end it.
+ */
+function firstNumberEnd(
+  text: string,
+  from: number,
+  to: number,
+  inNumber: boolean
+): number | null | undefined {
+  let open = inNumber;
+  for (let index = from; index < to; index += 1) {
+    const ch = text[index]!;
+    if (NUMBER_DIGIT.test(ch)) open = true;
+    else if (open && ch !== ',' && ch !== PAGE_BREAK_CHAR) return index;
+  }
+  return open ? undefined : null;
 }
 
 /**
@@ -212,8 +447,8 @@ function oneShapedItem(before: Piece, after: Piece): boolean {
 /**
  * Where a `w:ptab` sends the caret, in the same shape `nextTabDestination` answers with.
  *
- * ECMA-376 §17.3.3.16: the position is stated by `w:alignment` against the reference
- * `w:relativeTo` names, rather than looked up in `w:tabs`.
+ * ECMA-376 Part 1 §17.3.3.23 `ptab` (`CT_PTab`): the position is stated by `w:alignment`
+ * against the reference `w:relativeTo` names, rather than looked up in `w:tabs`.
  *
  * ONLY `w:alignment` is honoured here; the reference is always the paragraph's own text
  * column (`indentLeft`..`rightEdge`), which is what `w:relativeTo="margin"` — the value

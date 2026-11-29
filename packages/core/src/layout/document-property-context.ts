@@ -53,7 +53,9 @@ export function documentProjectionInputs(
 ) {
   const widgets = indexedWidgetProjection(options, blocks);
   const shown = options.showFieldCodes ? `${options.producer ?? ''}|field-codes` : options.producer;
-  const base = shown === undefined ? shown : withFieldResultsProducer(shown);
+  // The field-results mode and the field date key the cache also without a producer.
+  const folded = withFieldResultsProducer(shown ?? '');
+  const base = shown === undefined && folded === '' ? undefined : folded;
   const measured = widgets
     ? widgets.global
       ? producerWithControlContext(base, widgets.global)

@@ -1,7 +1,8 @@
 import { unchangedLtrLine } from './unchanged-ltr-line.ts';
 import { PAGE_BREAK_CHAR } from '@docx-editor.dev/core/store';
-import { isCollapsibleLineEndWhitespace } from './line-end-whitespace.ts';
+import { isLineEndSpaceSpan } from './line-end-whitespace.ts';
 import { reorderBidiSpans } from './rtl-paragraph.ts';
+import { closingRunBorderPad, runBorderGapBetween } from './run-border-advance.ts';
 import type { StyleSpanRecord } from './semantic-records.ts';
 
 const EDGE_TOLERANCE_PT = 1e-6;
@@ -41,7 +42,7 @@ function trailingSpacesStart(spans: readonly StyleSpanRecord[]): number {
   while (
     start > 0 &&
     !spans[start - 1]!.inlineWidget &&
-    (isCollapsibleLineEndWhitespace(spans[start - 1]!.text) ||
+    (isLineEndSpaceSpan(spans[start - 1]!) ||
       ((spans[start - 1]!.text === '\n' || spans[start - 1]!.text === PAGE_BREAK_CHAR) &&
         spans[start - 1]!.box.width === 0))
   )
@@ -76,7 +77,7 @@ export function bidiTrailingSpaces(
     if (index < from) {
       contentStart = Math.min(contentStart, span.box.x);
       contentEnd = Math.max(contentEnd, span.box.x + span.box.width);
-    } else if (isCollapsibleLineEndWhitespace(span.text)) {
+    } else if (isLineEndSpaceSpan(span)) {
       spacesStart = Math.min(spacesStart, span.box.x);
       spacesEnd = Math.max(spacesEnd, span.box.x + span.box.width);
       if (runRtl !== undefined) return;
@@ -123,10 +124,18 @@ export function alignBidiTrailingSpaces(
   const { from, side, hangs } = trailing;
   const content = split.slice(0, from);
   const spacesWidth = split.slice(from).reduce((width, span) => width + span.box.width, 0);
+  // The flow let the closing side of a character border (`w:bdr`, ECMA-376 Part 1, 17.3.2.4)
+  // take the room of the spaces of its passage. Those spaces hang, so the side takes its own
+  // room in the aligned text.
+  const closing = closingRunBorderPad(content[from - 1]);
+  const sharedRoom =
+    hangs && closing > 0 && runBorderGapBetween(content[from - 1], split[from]!) === 0
+      ? Math.min(closing, spacesWidth)
+      : 0;
   const aligned = align(
     content,
     hangs ? available : Math.max(0, available - spacesWidth),
-    lineUsedWidth === undefined ? undefined : Math.max(0, lineUsedWidth - spacesWidth)
+    lineUsedWidth === undefined ? undefined : Math.max(0, lineUsedWidth - spacesWidth + sharedRoom)
   );
   // CJK justification may split the content into more spans, so count them after alignment.
   const count = aligned.length;
@@ -150,7 +159,17 @@ export function alignBidiTrailingSpaces(
     alignedEnd = Math.max(alignedEnd, end(aligned[index]!));
     reorderedStart = Math.min(reorderedStart, reordered[index]!.box.x);
   }
-  const shift = alignedStart - reorderedStart;
+  // A character border keeps its room on both sides of the text. Alignment gave the line the
+  // room in logical order, the opening side before the first span; in visual order the left
+  // side takes its room first.
+  let leftmost = reordered[passageStart]!;
+  for (let index = passageStart; index < count; index++)
+    if (reordered[index]!.box.x < leftmost.box.x) leftmost = reordered[index]!;
+  const shift =
+    alignedStart -
+    runBorderGapBetween(undefined, content[passageStart]!) +
+    runBorderGapBetween(undefined, leftmost) -
+    reorderedStart;
   // Hanging spaces stop at the line's edge on their side, or at the start of the passage
   // that holds them.
   const leftEdge = Math.min(
@@ -168,7 +187,7 @@ export function alignBidiTrailingSpaces(
     if (start === span.box.x && width === span.box.width) return span;
     const placed = { ...span, box: { ...span.box, x: start, width } };
     // Paint clips a space's ink to its box only when the span says it hangs.
-    return width < span.box.width && isCollapsibleLineEndWhitespace(span.text)
+    return width < span.box.width && isLineEndSpaceSpan(span)
       ? { ...placed, lineEndWhitespace: true as const }
       : placed;
   });

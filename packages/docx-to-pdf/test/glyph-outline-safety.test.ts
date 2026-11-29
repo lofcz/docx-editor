@@ -13,7 +13,7 @@ import { Work } from '../src/context.ts';
 // depth limit or cache, so a composite that names itself, or a chain whose components each
 // name the next glyph twice, must be refused before fontkit builds the path.
 const source = new Uint8Array(
-  readFileSync(new URL('../assets/NotoSansArabic-Regular.ttf', import.meta.url))
+  readFileSync(new URL('../../fonts/assets/NotoSansArabic-Regular.ttf', import.meta.url))
 );
 
 /** Composite glyphs with at least two components, and the byte offset of each component id. */
@@ -64,7 +64,8 @@ const work = () => new Work(new AbortController().signal, Date.now() + 5_000);
 test('a self-referencing composite glyph is refused, not a stack overflow', () => {
   const { font, top } = hostile(1, true);
   expect(glyphOutline(font, top, work())).toBeNull();
-  expect(colorGlyph(font, top, work())).toEqual({ kind: 'none', outlined: true });
+  // No color tables: the glyph is not a color glyph, and the text path refuses its outline.
+  expect(colorGlyph(font, top, work())).toEqual({ kind: 'none' });
 });
 
 test('an exponential composite chain is refused before fontkit expands it', () => {

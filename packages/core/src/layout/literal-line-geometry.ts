@@ -140,6 +140,7 @@ function readPlacedSpans(this: LineRecord): StyleSpanRecord[] {
       Object.freeze(span.box);
       Object.freeze(span);
     }
+    Object.freeze(spans);
     placement.spans = spans;
   } else {
     replacePlacedSpans.call(this, spans);

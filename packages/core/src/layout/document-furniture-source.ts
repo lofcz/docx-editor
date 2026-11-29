@@ -1,5 +1,6 @@
 // Shared header/footer assembly for every semantic-layout host.
 
+import { withFieldResultsProducer } from './field-results-producer.ts';
 import {
   resolveRelationship,
   resolveHeaderFooterResolutionBySection,
@@ -19,6 +20,7 @@ import {
   geometryOfSection,
   projectedSectionSourceIndexes,
 } from './section-properties.ts';
+import { pageMarginSettingsFrom, sectionMarginSettings } from './page-margin-settings.ts';
 import type { NumberingIndex } from './numbering-index.ts';
 import type { ParagraphLayoutCache } from './layout-cache.ts';
 import type { PendingLine } from './pending-line.ts';
@@ -206,6 +208,9 @@ export function createDocumentFurnitureSource(
     listCounterSeed: ListCounterSnapshot | undefined
   ): ReturnType<typeof layoutHeaderFooterStory> => {
     const projectionEpoch = linkProjectors.epochForPart(part.name);
+    // The field-results mode and the field date of the layout call in progress change the
+    // story's text, so they key the memo with the producer.
+    const memoProducer = withFieldResultsProducer(producer);
     const revisionAuthorFilterKey = revisionAuthorFilter?.cacheKey ?? '';
     const currentDefaultTabStopPt = defaultTabStopPt?.();
     const currentCompatibilityMode = compatibilityMode?.();
@@ -230,7 +235,7 @@ export function createDocumentFurnitureSource(
     );
     if (
       cached &&
-      cached.producer === producer &&
+      cached.producer === memoProducer &&
       cached.projectionEpoch === projectionEpoch &&
       cached.revisionAuthorFilterKey === revisionAuthorFilterKey &&
       cached.defaultTabStopPt === currentDefaultTabStopPt &&
@@ -293,7 +298,7 @@ export function createDocumentFurnitureSource(
       marginLeft: geometry.margin.left,
       marginRight: geometry.margin.right,
       storyDistance: storyDistanceOf(part, geometry),
-      producer,
+      producer: memoProducer,
       projectionEpoch,
       revisionAuthorFilterKey,
       defaultTabStopPt: currentDefaultTabStopPt,
@@ -379,6 +384,7 @@ export function createDocumentFurnitureSource(
       revisionAuthorFilter
     );
     const bySection = view.headerFooterPartsBySection();
+    const marginSettings = pageMarginSettingsFrom(view.settingsRoot());
     const resolutionBySection =
       view.headerFooterResolutionBySection?.() ??
       resolveHeaderFooterResolutionBySection(packageOwner);
@@ -396,7 +402,10 @@ export function createDocumentFurnitureSource(
         occurrenceOwner,
         bySection[sourceIndex],
         resolutionBySection[sourceIndex],
-        geometryOfSection(section.properties),
+        geometryOfSection(
+          section.properties,
+          sectionMarginSettings(marginSettings, bySection[sourceIndex]?.evenAndOddHeaders)
+        ),
         (kind, variant) => seeds.seedFor(sourceIndex, kind, variant)
       );
     });
