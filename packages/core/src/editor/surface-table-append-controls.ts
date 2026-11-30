@@ -1,7 +1,7 @@
 // Table append controls share native table plans and layout geometry with resize furniture.
 import type { EditorCommand } from '../contracts/editor.ts';
 import { directParagraphsInCells, tableContextAt } from '../layout/semantic-cell-selection.ts';
-import type { TableFragmentRecord } from '../layout/semantic-records.ts';
+import type { BlockFragmentRecord, TableFragmentRecord } from '../layout/semantic-records.ts';
 import { readEditableTableTopology } from '../store/store/tree-op-table-topology.ts';
 import { planTableCommand, type TableCommandPlan } from './table-command-plan.ts';
 import { findTableOnPage, partOfTableIn } from './surface-table-story.ts';
@@ -16,6 +16,43 @@ interface Target {
   readonly table: TableFragmentRecord;
   readonly pageIndex: number;
   readonly origin: { readonly x: number; readonly y: number };
+}
+
+/**
+ * True when a sibling block on the same page begins immediately below the table inside the
+ * row-append bar's vertical band. Keeping the row button compact until hovered prevents it
+ * from intercepting pointer clicks on tight zero-margin paragraphs directly below a table.
+ */
+function hasTightFollowingBlock(
+  input: SurfaceTableInteractionInput,
+  target: Target,
+  requiredPt: number
+): boolean {
+  const page = input.layout.pages[target.pageIndex];
+  if (!page) return false;
+  const tableBottom = target.table.box.y + target.table.box.height;
+  const visit = (blocks: readonly BlockFragmentRecord[]): boolean => {
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i]!;
+      if (block === target.table) {
+        const next = blocks[i + 1];
+        return !!next && next.box.y - tableBottom < requiredPt;
+      }
+      if (block.kind === 'table') {
+        for (const row of block.rows) {
+          for (const cell of row.cells) {
+            if (visit(cell.blocks)) return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  if (visit(page.fragments)) return true;
+  for (const story of [page.header, page.footer]) {
+    if (story && visit(story.fragments)) return true;
+  }
+  return false;
 }
 
 /** The last painted fragment owns append controls; repeated headers never become targets. */
@@ -227,15 +264,23 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
     if (layer.style.height !== nextHeight) layer.style.height = nextHeight;
     const gap = 3;
     const thickness = 16;
+    const compactRow = hasTightFollowingBlock(
+      input,
+      target,
+      (gap + thickness) / Math.max(scale, 0.1)
+    );
+    const compactRowWidth = Math.min(Math.max(thickness, width), 24);
+    const rowLeft = compactRow ? left + Math.max(0, (width - compactRowWidth) / 2) : left;
+    const rowWidth = compactRow ? compactRowWidth : Math.max(thickness, width);
     for (const kind of ['row', 'column', 'both'] as const) {
       const control = button(kind);
       control.hidden = kind !== 'column' && target.pageIndex !== last.pageIndex;
       control.setAttribute('aria-label', label(kind));
       control.title = label(kind);
       Object.assign(control.style, {
-        left: `${kind === 'row' ? left : left + width + gap}px`,
+        left: `${kind === 'row' ? rowLeft : left + width + gap}px`,
         top: `${kind === 'column' ? top : top + height + gap}px`,
-        width: `${kind === 'row' ? Math.max(thickness, width) : thickness}px`,
+        width: `${kind === 'row' ? rowWidth : thickness}px`,
         height: `${kind === 'column' ? Math.max(thickness, height) : thickness}px`,
       });
     }
