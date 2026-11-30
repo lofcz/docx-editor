@@ -1692,7 +1692,7 @@ a.docx-hyperlink:focus-visible {
   border-radius: 4px;
   background: var(--doc-bg-subtle);
   color: var(--doc-text-muted);
-  opacity: 0.45;
+  opacity: 0;
   cursor: pointer;
   transition:
     opacity 140ms ease,
@@ -1722,6 +1722,10 @@ a.docx-hyperlink:focus-visible {
   display: none;
 }
 
+.docx-table-append-controls button[data-edge-hover='true'] {
+  opacity: 1;
+}
+
 .docx-table-append-controls button:hover,
 .docx-table-append-controls button:focus-visible {
   opacity: 1;
@@ -1736,6 +1740,11 @@ a.docx-hyperlink:focus-visible {
 
 .docx-table-append-controls button:disabled {
   pointer-events: none;
+  opacity: 0;
+}
+
+.docx-table-append-controls button:disabled[data-edge-hover='true'],
+.docx-table-append-controls button:disabled:focus-visible {
   opacity: 0.3;
 }
 

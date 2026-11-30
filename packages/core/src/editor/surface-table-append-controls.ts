@@ -12,10 +12,67 @@ import type {
 } from './surface-table-interaction.ts';
 
 type AppendKind = 'row' | 'column' | 'both';
+export interface TableHoverPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly pageIndex: number;
+}
 interface Target {
   readonly table: TableFragmentRecord;
   readonly pageIndex: number;
   readonly origin: { readonly x: number; readonly y: number };
+}
+
+/**
+ * Resolve which single outer append control corresponds to the hovered edge of a table.
+ * Returns null away from the bottom and right outer edges so the controls stay hidden until hovered.
+ */
+function activeAppendEdge(
+  target: Target,
+  host: SurfaceTableInteractionHost,
+  point: TableHoverPoint | null | undefined,
+  allowBottom: boolean
+): AppendKind | null {
+  if (!point || point.pageIndex !== target.pageIndex) return null;
+  const table = target.table;
+  const localX = point.x - target.origin.x - host.pageOffsetX(target.pageIndex) - table.box.x;
+  const localY = point.y - target.origin.y - table.box.y;
+  const marginPt = 20 / Math.max(0.25, host.scale());
+  if (
+    localX < 0 ||
+    localY < 0 ||
+    localX > table.box.width + marginPt ||
+    localY > table.box.height + marginPt
+  ) {
+    return null;
+  }
+  let lastRowTop = table.box.height;
+  for (let i = table.rows.length - 1; i >= 0; i--) {
+    const row = table.rows[i]!;
+    if (!row.isHeaderRepeat) {
+      lastRowTop = row.box.y - table.box.y;
+      break;
+    }
+  }
+  const lastColLeft =
+    table.columnEdges.length >= 2 ? table.columnEdges[table.columnEdges.length - 2]! : 0;
+  const inLastRow = allowBottom && localY >= lastRowTop;
+  const inLastCol = localX >= lastColLeft;
+  if (!inLastRow && !inLastCol) return null;
+  if (inLastRow && !inLastCol) return 'row';
+  if (!inLastRow && inLastCol) return 'column';
+  const lastColWidth = Math.max(1, table.box.width - lastColLeft);
+  const lastRowHeight = Math.max(1, table.box.height - lastRowTop);
+  const cornerW = Math.min(18, lastColWidth * 0.35);
+  const cornerH = Math.min(18, lastRowHeight * 0.45);
+  if (localX >= table.box.width - cornerW && localY >= table.box.height - cornerH) {
+    return 'both';
+  }
+  if (localY > table.box.height) return 'row';
+  if (localX > table.box.width) return 'column';
+  const bottomRatio = (table.box.height - localY) / lastRowHeight;
+  const rightRatio = (table.box.width - localX) / lastColWidth;
+  return bottomRatio <= rightRatio ? 'row' : 'column';
 }
 
 /**
@@ -76,11 +133,19 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
   Object.assign(layer.style, { position: 'absolute', left: '0', top: '0', pointerEvents: 'none' });
   host.furnitureLayer.after(layer);
   let target: Target | null = null;
+  let lastPageIndex = -1;
   let sourceRevision = -1;
   let painted: { layout: SurfaceTableInteractionInput['layout']; key: string } | null = null;
   const buttons = new Map<AppendKind, HTMLButtonElement>();
+  let hoveredButton: AppendKind | null = null;
   let permissionVersion = 0;
   let destroyed = false;
+
+  function applyEdgeHover(edge: AppendKind | null) {
+    for (const [kind, control] of buttons) {
+      control.dataset.edgeHover = edge === kind ? 'true' : 'false';
+    }
+  }
 
   const label = (kind: AppendKind) =>
     kind === 'row'
@@ -183,7 +248,9 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
     const focused = layer.contains(layer.ownerDocument.activeElement);
     layer.replaceChildren();
     buttons.clear();
+    hoveredButton = null;
     target = null;
+    lastPageIndex = -1;
     painted = null;
     if (focused) host.pagesLayer.focus({ preventScroll: true });
   }
@@ -196,11 +263,22 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
     next.disabled = true;
     next.className = `docx-table-append-${kind}`;
     next.dataset.tableAppend = kind;
+    next.dataset.edgeHover = 'false';
     const icon = layer.ownerDocument.createElement('span');
     icon.setAttribute('aria-hidden', 'true');
     icon.textContent = '+';
     next.append(icon);
     Object.assign(next.style, { position: 'absolute', pointerEvents: 'auto' });
+    next.addEventListener('pointerenter', () => {
+      hoveredButton = kind;
+      applyEdgeHover(kind);
+    });
+    next.addEventListener('pointerleave', () => {
+      if (hoveredButton === kind) {
+        hoveredButton = null;
+        applyEdgeHover(null);
+      }
+    });
     next.addEventListener('mousedown', (event) => event.preventDefault());
     next.addEventListener('click', (event) => {
       event.preventDefault();
@@ -228,7 +306,8 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
   function update(
     input: SurfaceTableInteractionInput,
     hoveredTableId?: string,
-    hoveredPage?: number
+    hoveredPage?: number,
+    hoveredPoint?: TableHoverPoint | null
   ) {
     const tableId =
       hoveredTableId ??
@@ -244,7 +323,17 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
       return;
     }
     const key = `${tableId}:${hoveredPage ?? ''}:${input.storeRevision}:${input.editingMode}:${input.suggestingAuthor ?? ''}:${host.scale()}`;
-    if (painted?.layout === input.layout && painted.key === key) return;
+    if (painted?.layout === input.layout && painted.key === key) {
+      if (hoveredPoint !== undefined) {
+        const edge =
+          hoveredButton ??
+          (target
+            ? activeAppendEdge(target, host, hoveredPoint, target.pageIndex === lastPageIndex)
+            : null);
+        applyEdgeHover(edge);
+      }
+      return;
+    }
     painted = { layout: input.layout, key };
     const last = targetOf(input, tableId);
     if (!last) {
@@ -254,6 +343,7 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
     const hovered =
       hoveredPage === undefined ? null : findTableOnPage(input.layout, tableId, hoveredPage);
     target = hovered && hoveredPage !== undefined ? { ...hovered, pageIndex: hoveredPage } : last;
+    lastPageIndex = last.pageIndex;
     sourceRevision = input.storeRevision;
     const scale = host.scale();
     const left =
@@ -286,6 +376,9 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
         height: `${kind === 'column' ? Math.max(thickness, height) : thickness}px`,
       });
     }
+    applyEdgeHover(
+      hoveredButton ?? activeAppendEdge(target, host, hoveredPoint, target.pageIndex === last.pageIndex)
+    );
     // Chrome probes run after the document transaction, once per completed layout update.
     // New controls stay disabled until their native plan is valid; existing focus is retained.
     const version = ++permissionVersion;
@@ -302,6 +395,10 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
   }
   return {
     update,
+    clearHover: () => {
+      hoveredButton = null;
+      applyEdgeHover(null);
+    },
     refreshLabels: () => {
       for (const [kind, control] of buttons) {
         control.setAttribute('aria-label', label(kind));

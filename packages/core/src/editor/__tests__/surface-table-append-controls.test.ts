@@ -171,3 +171,65 @@ test('append permission probes share row and column plans after a document comma
   control('both').click();
   expect(tableCommandPlannerCallCount()).toBe(2);
 });
+
+test('append controls stay hidden until their matching outer edge is hovered', async () => {
+  const { control, container } = await mount();
+  const pages = container.querySelector<HTMLElement>('.docx-pages')!;
+  Object.defineProperty(pages, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({ left: 0, top: 0, right: 1000, bottom: 1000, width: 1000, height: 1000, x: 0, y: 0 }),
+  });
+  const row = control('row');
+  const column = control('column');
+  const corner = control('both');
+
+  // With only the caret inside the table, none of the three append controls are edge-hovered.
+  expect(row.dataset.edgeHover).toBe('false');
+  expect(column.dataset.edgeHover).toBe('false');
+  expect(corner.dataset.edgeHover).toBe('false');
+
+  const tableLeft = parseFloat(row.style.left);
+  const tableTop = parseFloat(column.style.top);
+  const tableWidth = parseFloat(row.style.width);
+  const tableHeight = parseFloat(column.style.height);
+  const move = (localX: number, localY: number) =>
+    pages.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        clientX: tableLeft + localX,
+        clientY: tableTop + localY,
+      })
+    );
+
+  // Top-left inner cell: none visible.
+  move(10, 5);
+  expect([row.dataset.edgeHover, column.dataset.edgeHover, corner.dataset.edgeHover]).toEqual([
+    'false',
+    'false',
+    'false',
+  ]);
+
+  // Bottom-left cell (last row, not last column): only row append bar.
+  move(10, tableHeight - 3);
+  expect([row.dataset.edgeHover, column.dataset.edgeHover, corner.dataset.edgeHover]).toEqual([
+    'true',
+    'false',
+    'false',
+  ]);
+
+  // Top-right cell (last column, not last row): only column append bar.
+  move(tableWidth - 3, 5);
+  expect([row.dataset.edgeHover, column.dataset.edgeHover, corner.dataset.edgeHover]).toEqual([
+    'false',
+    'true',
+    'false',
+  ]);
+
+  // Bottom-right corner: only corner append button.
+  move(tableWidth - 2, tableHeight - 2);
+  expect([row.dataset.edgeHover, column.dataset.edgeHover, corner.dataset.edgeHover]).toEqual([
+    'false',
+    'false',
+    'true',
+  ]);
+});

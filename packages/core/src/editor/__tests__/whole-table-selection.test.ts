@@ -78,6 +78,41 @@ describe('Backspace on a whole-table selection', () => {
     expect(xml).toContain('a2');
   });
 
+  test('Backspace on a selected full row deletes the row, while Delete only clears cell text', async () => {
+    const backspace = mount('editing');
+    selectCellRectangle(backspace.surface, { row: 1, column: 0 }, { row: 1, column: 1 });
+    backspace.surface.deleteBackward();
+    const removed = await backspace.body();
+    expect(removed).toContain('<w:tbl>');
+    expect(removed).toContain('a1');
+    expect(removed).toContain('a2');
+    expect(removed).not.toContain('b1');
+    expect(removed).not.toContain('b2');
+    expect(removed.match(/<w:tr>/g)).toHaveLength(1);
+    expect(backspace.editor.exec({ type: 'undo' }).ok).toBe(true);
+    expect((await backspace.body()).match(/<w:tr>/g)).toHaveLength(2);
+
+    const del = mount('editing');
+    selectCellRectangle(del.surface, { row: 1, column: 0 }, { row: 1, column: 1 });
+    del.surface.deleteForward();
+    const emptied = await del.body();
+    expect(emptied.match(/<w:tr>/g)).toHaveLength(2);
+    expect(emptied).not.toContain('b1');
+    expect(emptied).not.toContain('b2');
+  });
+
+  test('Backspace at offset 0 of an empty row deletes that empty row and supports undo', async () => {
+    const { editor, surface, body } = mount('editing');
+    // Insert a blank row below row 1, then press Backspace inside it.
+    selectCellRectangle(surface, { row: 1, column: 0 }, { row: 1, column: 0 });
+    expect(editor.exec({ type: 'insertRow', where: 'below' }).ok).toBe(true);
+    expect((await body()).match(/<w:tr>/g)).toHaveLength(3);
+    surface.deleteBackward();
+    expect((await body()).match(/<w:tr>/g)).toHaveLength(2);
+    expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+    expect((await body()).match(/<w:tr>/g)).toHaveLength(3);
+  });
+
   test('suggesting strikes the cell text and keeps the table', async () => {
     const { surface, body } = mount('suggesting');
     selectCellRectangle(surface, { row: 0, column: 0 }, { row: 1, column: 1 });

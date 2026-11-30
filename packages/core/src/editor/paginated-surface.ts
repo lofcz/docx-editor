@@ -272,7 +272,7 @@ import type {
 import type { ExecResult, SelectionPin, ViewScope } from '../contracts/editor.ts';
 import type { TableCommandPlan } from './table-command-plan.ts';
 import { suggestingRefusalIn } from './surface-suggesting-structure.ts';
-import { wholeTableDeletionPlan } from './table-select-plan.ts';
+import { emptyTableRowDeletionPlan, tableSelectionBackspacePlan } from './table-select-plan.ts';
 import {
   createSurfaceTableSelectHandle,
   type SurfaceTableSelectHandle,
@@ -4617,7 +4617,10 @@ export function mountPaginatedSurface(
     insertPlainText: (text: string) => insertPlainText(text),
 
     deleteBackward() {
-      const tableDeletion = wholeTableDeletionPlan(editingLayout(), cellSelection, editingMode);
+      const tablePart = cellSelection
+        ? (partOfNodeId(session, cellSelection.tableId) ?? session.part())
+        : session.part();
+      const tableDeletion = tableSelectionBackspacePlan(tablePart, editingLayout(), cellSelection, editingMode, (id) => tableControlRefusal(surface, id));
       if (tableDeletion) return void surface.applyTableCommandPlan(tableDeletion);
       if (textFormInteraction?.selectForDeletion('backward')) return;
       if (deleteAtomicControl('backward')) return;
@@ -4662,6 +4665,8 @@ export function mountPaginatedSurface(
         // Number first, then indent: Backspace reaches the paragraph break only after both.
         if (surface.removeListNumber(position.paragraphId)) return;
         if (surface.removeParagraphIndent(position.paragraphId)) return;
+        const emptyRow = emptyTableRowDeletionPlan(partOfNodeId(session, position.paragraphId) ?? session.part(), editingLayout(), position, editingMode, (id) => tableControlRefusal(surface, id));
+        if (emptyRow) return void surface.applyTableCommandPlan(emptyRow);
         const order = withinOpenNote(editingLayout(), noteScopeId(), paragraphOrder()); // Not past it.
         const index = order.indexOf(position.paragraphId);
         const previous = order[index - 1];

@@ -725,7 +725,7 @@ export function createSurfaceTableInteraction(
     if (!hoverHit || drag || input.editingMode === 'view') return;
     clearTimers();
     const hit = hitAtLastPointer(input);
-    appendControls.update(input, hit?.tableId, hit?.pageIndex);
+    appendControls.update(input, hit?.tableId, hit?.pageIndex, hit ? lastPointerSheet : null);
     const offered = offeredHit(
       host.session(),
       hit,
@@ -802,6 +802,7 @@ export function createSurfaceTableInteraction(
       return;
     }
     if (input.editingMode === 'view') {
+      appendControls.clearHover();
       clearAllFurniture(false);
       return;
     }
@@ -809,6 +810,7 @@ export function createSurfaceTableInteraction(
     if (isInHostUi(event.target as Node | null)) {
       hoverHit = null;
       lastPointerSheet = null;
+      appendControls.clearHover();
       clearTimers();
       clearAllFurniture(false);
       return;
@@ -836,7 +838,8 @@ export function createSurfaceTableInteraction(
           pageIndex >= 0 ? pageIndex : undefined
         )
       : null;
-    appendControls.update(input, hit?.tableId, hit?.pageIndex);
+    const hoverPoint = pageIndex >= 0 ? { x: sheet.x, y: sheet.y, pageIndex } : null;
+    appendControls.update(input, hit?.tableId, hit?.pageIndex, hoverPoint);
     const offered = offeredHit(
       host.session(),
       hit,
