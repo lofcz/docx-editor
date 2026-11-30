@@ -225,16 +225,18 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
     const nextHeight = host.pagesLayer.style.height;
     if (layer.style.width !== nextWidth) layer.style.width = nextWidth;
     if (layer.style.height !== nextHeight) layer.style.height = nextHeight;
+    const gap = 3;
+    const thickness = 16;
     for (const kind of ['row', 'column', 'both'] as const) {
       const control = button(kind);
       control.hidden = kind !== 'column' && target.pageIndex !== last.pageIndex;
       control.setAttribute('aria-label', label(kind));
       control.title = label(kind);
       Object.assign(control.style, {
-        left: `${kind === 'row' ? left - 24 : left + width}px`,
-        top: `${kind === 'column' ? top + Math.max(0, (height - 24) / 2) : top + height - (kind === 'row' ? 12 : 0)}px`,
-        width: '24px',
-        height: '24px',
+        left: `${kind === 'row' ? left : left + width + gap}px`,
+        top: `${kind === 'column' ? top : top + height + gap}px`,
+        width: `${kind === 'row' ? Math.max(thickness, width) : thickness}px`,
+        height: `${kind === 'column' ? Math.max(thickness, height) : thickness}px`,
       });
     }
     // Chrome probes run after the document transaction, once per completed layout update.

@@ -108,15 +108,21 @@ test('append buttons follow the bottom and right edges and refresh visible label
   const row = control('row');
   const column = control('column');
   const corner = control('both');
-  // The controls stay in the margins, so the paragraph below the table can take clicks.
-  for (const button of [row, column, corner]) {
-    expect(button.style.width).toBe('24px');
-    expect(button.style.height).toBe('24px');
-  }
-  expect(parseFloat(row.style.left) + 24).toBeLessThan(parseFloat(corner.style.left));
-  expect(parseFloat(row.style.top) + 12).toBeCloseTo(parseFloat(corner.style.top));
+  // Row spans the bottom edge, column spans the right edge, corner sits at their intersection.
+  expect(row.style.height).toBe('16px');
+  expect(parseFloat(row.style.width)).toBeGreaterThanOrEqual(16);
+  expect(column.style.width).toBe('16px');
+  expect(parseFloat(column.style.height)).toBeGreaterThanOrEqual(16);
+  expect(corner.style.width).toBe('16px');
+  expect(corner.style.height).toBe('16px');
+  expect(parseFloat(row.style.left) + parseFloat(row.style.width)).toBeLessThan(
+    parseFloat(corner.style.left)
+  );
+  expect(row.style.top).toBe(corner.style.top);
   expect(column.style.left).toBe(corner.style.left);
-  expect(parseFloat(column.style.top)).toBeLessThan(parseFloat(corner.style.top));
+  expect(parseFloat(column.style.top) + parseFloat(column.style.height)).toBeLessThan(
+    parseFloat(corner.style.top)
+  );
   surface.setTableInteractionLabel((key) => `localized:${key}`);
   expect(row.title).toBe('localized:table.insertRowBelow');
   expect(row.getAttribute('aria-label')).toBe(row.title);
