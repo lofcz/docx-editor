@@ -36,7 +36,10 @@ function hasTightFollowingBlock(
       const block = blocks[i]!;
       if (block === target.table) {
         const next = blocks[i + 1];
-        return !!next && next.box.y - tableBottom < requiredPt;
+        if (!next) return false;
+        const nextTop =
+          next.kind === 'paragraph' && next.lines[0] ? next.lines[0].box.y : next.box.y;
+        return nextTop - tableBottom < requiredPt;
       }
       if (block.kind === 'table') {
         for (const row of block.rows) {
@@ -262,13 +265,12 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
     const nextHeight = host.pagesLayer.style.height;
     if (layer.style.width !== nextWidth) layer.style.width = nextWidth;
     if (layer.style.height !== nextHeight) layer.style.height = nextHeight;
-    const gap = 3;
+    const gap = 2;
     const thickness = 16;
-    const compactRow = hasTightFollowingBlock(
-      input,
-      target,
-      (gap + thickness) / Math.max(scale, 0.1)
-    );
+    // Only collapse to a compact centered pill when a zero-margin sibling paragraph begins
+    // directly under the table border (< 6 pt); normal spaced paragraphs leave room for the
+    // full-width Plate-style hover bar.
+    const compactRow = hasTightFollowingBlock(input, target, 6);
     const compactRowWidth = Math.min(Math.max(thickness, width), 24);
     const rowLeft = compactRow ? left + Math.max(0, (width - compactRowWidth) / 2) : left;
     const rowWidth = compactRow ? compactRowWidth : Math.max(thickness, width);
