@@ -1,4 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { expect, test } from 'bun:test';
+import { openDocumentForExport } from '@docx-editor.dev/core/export';
+import { paragraphTextOf, readOoxmlPackage } from '@docx-editor.dev/core/store';
+import { exportMarkdownLayout } from '../src/markdown.ts';
 import {
   freezeMarkdownSourceMap,
   preserveLeadingWhitespace,
@@ -70,4 +75,31 @@ test('keeps complete native boundaries around generated line and table syntax', 
     { sourceOffset: 4, markdownOffset: 9 },
     { sourceOffset: 5, markdownOffset: 10 },
   ]);
+});
+
+test('attributes joined tracked-deletion paragraph extents to their real owning paragraphId', async () => {
+  const bytes = new Uint8Array(
+    readFileSync(resolve(import.meta.dir, '../../../e2e/fixtures/issue-319-sections.docx'))
+  );
+  const read = readOoxmlPackage(bytes);
+  expect(read.ok).toBe(true);
+  if (!read.ok) return;
+  const part = read.package.parts.get('/word/document.xml')!;
+  const opened = openDocumentForExport(bytes);
+  expect(opened.ok).toBe(true);
+  if (!opened.ok) return;
+  try {
+    const layout = await opened.session.layoutFor('proposed');
+    const result = exportMarkdownLayout(layout, undefined, 'markdown', { sourceMap: true });
+    expect(result.sourceMap).toBeDefined();
+    for (const para of result.sourceMap!.paragraphs) {
+      if (para.sourceScope !== 'body') continue;
+      const len = paragraphTextOf(part, para.paragraphId)?.length ?? -1;
+      expect(para.sourceStart).toBeGreaterThanOrEqual(0);
+      expect(para.sourceEnd).toBeGreaterThanOrEqual(para.sourceStart);
+      expect(para.sourceEnd).toBeLessThanOrEqual(len);
+    }
+  } finally {
+    opened.session.dispose();
+  }
 });

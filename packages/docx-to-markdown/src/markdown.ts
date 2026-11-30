@@ -488,27 +488,44 @@ function paragraphMarkdown(
     !context.sourceCapture?.allSourceScopes.has(context.sourceScope)
   )
     return projected;
-  const extentOf = (fragment: ParagraphFragmentRecord): { start: number; end: number } => {
-    if (fragment.range) return fragment.range;
-    const ranges = fragment.lines.map((line) => line.range);
-    return {
-      start: Math.min(...ranges.map((range) => range.start)),
-      end: Math.max(...ranges.map((range) => range.end)),
-    };
+  // When tracked paragraph-mark deletions join paragraphs (ECMA-376 Part 1 §17.13.5.15,
+  // w:del / CT_TrackChange), a layout fragment's range or lines can belong to an earlier
+  // joined paragraphId than `first.paragraphId`. Group extents by their actual owner so
+  // sourceStart/sourceEnd stay within each paragraph's own model offsets.
+  const byParagraph = new Map<string, { start: number; end: number }>();
+  const addRange = (paragraphId: string, start: number, end: number): void => {
+    const existing = byParagraph.get(paragraphId);
+    if (existing) {
+      existing.start = Math.min(existing.start, start);
+      existing.end = Math.max(existing.end, end);
+    } else {
+      byParagraph.set(paragraphId, { start, end });
+    }
   };
-  // The source range still covers the leading break, so review marks on it keep their place.
-  const extents = laidOut.map(extentOf);
-  return withSourceParagraphs(projected, [
-    {
-      sourceScope: context.sourceScope,
-      paragraphId: first.paragraphId,
-      sourceStart: Math.min(...extents.map((extent) => extent.start)),
-      sourceEnd: Math.max(...extents.map((extent) => extent.end)),
-      ...(context.sourceCapture?.allSources
-        ? { markdownStart: 0, markdownEnd: projected.markdown.length }
-        : {}),
-    },
-  ]);
+  for (const fragment of laidOut) {
+    if (fragment.range) {
+      addRange(
+        fragment.range.paragraphId ?? fragment.paragraphId,
+        fragment.range.start,
+        fragment.range.end
+      );
+    } else {
+      for (const line of fragment.lines) {
+        addRange(line.range.paragraphId ?? fragment.paragraphId, line.range.start, line.range.end);
+      }
+    }
+  }
+  if (byParagraph.size === 0) addRange(first.paragraphId, 0, 0);
+  const paragraphEntries = [...byParagraph.entries()].map(([paragraphId, bounds]) => ({
+    sourceScope: context.sourceScope,
+    paragraphId,
+    sourceStart: bounds.start,
+    sourceEnd: bounds.end,
+    ...(context.sourceCapture?.allSources
+      ? { markdownStart: 0, markdownEnd: projected.markdown.length }
+      : {}),
+  }));
+  return withSourceParagraphs(projected, paragraphEntries);
 }
 
 function renderLogicalBlocks(
