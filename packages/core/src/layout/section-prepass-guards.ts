@@ -38,6 +38,8 @@ export const SECTION_PREPASS_GUARDS = {
   // tokens WITHOUT an epoch keeps the recompute path (`drawingEpoch !== null`).
   drawingEpoch: 'validity-checked',
   // Outer freshness signal only; the paragraph key carries the precise projection token.
+  baseProjectionEpoch: 'validity-checked',
+  blockReservations: 'validity-checked',
   projectionEpoch: 'validity-checked',
   tocToken: 'validity-checked',
   // The story-wide REF values token. A renumbering edit moves a REF value in a section whose

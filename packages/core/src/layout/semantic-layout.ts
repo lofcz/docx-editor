@@ -1,4 +1,4 @@
-import { sectionPrepassInputsMatch } from './section-prepass-inputs.ts';
+import * as prepassMatch from './section-prepass-inputs.ts';
 import { isContentControlPlaceholder } from './content-control-placeholder.ts';
 import { drawingInputsUnchangedByTextEdit } from './drawing-text-only-change.ts';
 import { tryUpdateTableSession, reuseUnchangedLayout } from './table-text-session.ts';
@@ -180,7 +180,11 @@ import {
 } from './note-pagination.ts';
 import { closingSpaceAfterPt, droppableSpacingPt, keepNoteClosing } from './note-area-fit.ts';
 import * as blockSpace from './block-reservations.ts';
-import { bodyFlowProjectionEpoch, visibleBodyRound } from './content-control-collapse-flow.ts';
+import {
+  baseBodyProjectionEpoch,
+  bodyFlowProjectionEpoch,
+  visibleBodyRound,
+} from './content-control-collapse-flow.ts';
 import { passProducerOf } from './pass-producer.ts';
 
 import {
@@ -881,6 +885,7 @@ function* layoutBlocksPass(
     options.drawingLayoutEpoch === undefined
       ? null
       : withDrawingContext(options.drawingLayoutEpoch ?? '', hasInlineDrawingContext);
+  const baseProjectionEpoch = baseBodyProjectionEpoch(options);
   const projectionEpoch = bodyFlowProjectionEpoch(options);
   // A bare section mark's borders depend on the next section's break (`marksPageBreak`).
   const framePolicy =
@@ -890,6 +895,8 @@ function* layoutBlocksPass(
   const prepassInputs = {
     framePolicy,
     drawingEpoch,
+    baseProjectionEpoch,
+    blockReservations: options.blockReservations,
     projectionEpoch,
     producer,
     contentWidth,
@@ -898,13 +905,15 @@ function* layoutBlocksPass(
     tocToken,
     refToken: refFields?.valuesToken ?? '',
   };
-  const prepassNonListInputsValid = sectionPrepassInputsMatch(prepassMemo, prepassInputs);
-  // Numbering reaches a table only through list tokens its rebuilt key and each cached cell
-  // prove: a list toggle adds a definition and leaves other tables' rows and widths valid.
-  const numberingBefore = prepassMemo?.numberingIndex;
-  const autofitInputsEqual =
-    prepassNonListInputsValid ||
-    sectionPrepassInputsMatch(prepassMemo, { ...prepassInputs, numberingIndex: numberingBefore });
+  const prepassNonListInputsValid = prepassMatch.sectionPrepassInputsMatch(
+    prepassMemo,
+    prepassInputs
+  );
+  const autofitInputsEqual = prepassMatch.autofitPrepassInputsMatch(
+    prepassMemo,
+    prepassInputs,
+    prepassNonListInputsValid
+  );
   const prepassInputsValid = prepassNonListInputsValid && prepassMemo.listItems === listItems;
   const prepassValid =
     prepassInputsValid &&
@@ -912,23 +921,22 @@ function* layoutBlocksPass(
     prepassMemo.bodies.every((block, index) => block === bodies[index]);
   const prepass: SectionPrepass = prepassValid ? prepassMemo : buildSectionPrepass();
   function buildSectionPrepass(): SectionPrepass {
-    // Frame admission can vary during wrap probes without moving resource epochs.
-    // Keep those passes on the full preparation path.
     const unframed = columns.count === 1 && !options.disabledParagraphFrameIds;
-    const reusable = prepassInputsValid && unframed ? prepassMemo : null;
-    // Only the list map moved: a paragraph keeps its entry while its own list item is the same.
-    const listMoved = !reusable && prepassNonListInputsValid && unframed ? prepassMemo : null;
-    const orderSource = reusable ?? (autofitInputsEqual ? prepassMemo : null);
+    const reuse = prepassMatch.resolvePrepassReuse(
+      prepassMemo,
+      prepassInputs,
+      listItems,
+      prepassNonListInputsValid,
+      prepassInputsValid,
+      unframed
+    );
+    const orderSource = (prepassInputsValid && unframed) || autofitInputsEqual ? prepassMemo : null;
     const prepared = resolveListAutoSpacing(
       sectionPrep.prepareSectionBlocks(
         bodies,
-        reusable ?? listMoved,
+        reuse.source,
         (block) => prepareBlock(block, contentWidth),
-        listMoved
-          ? (block) =>
-              block.kind === 'paragraph' &&
-              listMoved.listItems?.get(block.id) === listItems?.get(block.id)
-          : undefined
+        reuse.stillValid
       ),
       options.paragraphLineUnitPt,
       styleCascade
@@ -968,17 +976,13 @@ function* layoutBlocksPass(
       keptTables,
       flowKeyIntern: prepassMemo?.flowKeyIntern,
     });
-
     return {
-      framePolicy,
+      ...prepassInputs,
       positioned,
       bodies,
-      producer,
-      contentWidth,
-      styleCascade,
       listItems,
-      numberingIndex: options.numberingIndex,
       drawingEpoch: drawingEpoch ?? '',
+      baseProjectionEpoch: baseProjectionEpoch ?? '',
       projectionEpoch: projectionEpoch ?? '',
       prepared,
       keys,
@@ -1001,8 +1005,6 @@ function* layoutBlocksPass(
             ),
       keepsNext,
       markerTexts,
-      tocToken,
-      refToken: refFields?.valuesToken ?? '',
       flowKeys: flow,
       flowKeyIntern,
       terminalTextTables,

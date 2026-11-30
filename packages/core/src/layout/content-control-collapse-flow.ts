@@ -18,11 +18,19 @@ export function visibleBodyRound(
   return noteRoundBlocks(part, visible, visibleSections, options);
 }
 
-/** Visibility invalidates placement checkpoints without invalidating paragraph measurements. */
-export function bodyFlowProjectionEpoch(options: SemanticLayoutOptions): string | null {
+/** Base projection epoch before local block reservations or content-control folds. */
+export function baseBodyProjectionEpoch(options: SemanticLayoutOptions): string | null {
   return options.projectionTokenForParagraph !== undefined && options.projectionEpoch === undefined
     ? null
-    : (options.projectionEpoch ?? '') +
+    : (options.projectionEpoch ?? '');
+}
+
+/** Visibility invalidates placement checkpoints without invalidating paragraph measurements. */
+export function bodyFlowProjectionEpoch(options: SemanticLayoutOptions): string | null {
+  const base = baseBodyProjectionEpoch(options);
+  return base === null
+    ? null
+    : base +
         (options.blockReservations?.epoch ?? '') +
         (options.contentControlCollapse?.token ?? '');
 }
