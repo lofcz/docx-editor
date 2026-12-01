@@ -62,9 +62,11 @@ function sectionPropertyNodes(
   sections: ReturnType<typeof enumerateDocumentSectionsBounded>['sections'],
   truncated: boolean,
   displayMode?: RevisionDisplayMode,
-  revisionAuthorFilter?: RevisionAuthorFilter
+  revisionAuthorFilter?: RevisionAuthorFilter,
+  styleCascade?: StyleCascadeTable,
+  numberingIndex?: NumberingIndex
 ): readonly (OoxmlElement | undefined)[] {
-  const blocks = storyBlocks(part, displayMode, revisionAuthorFilter);
+  const blocks = storyBlocks(part, displayMode, revisionAuthorFilter, styleCascade, numberingIndex);
   if (!truncated) return sectionPropertiesNodes(part, blocks, sections);
   // The last section's properties are the body's own w:sectPr, not a paragraph's.
   const body = bodySectionNode(part);
@@ -90,7 +92,8 @@ export function createDocumentNotesInput(
   const endnotesPart = resolveNotesPart(pkg, 'endnote');
   if (!footnotesPart && !endnotesPart) return undefined;
   const body = options.view.part();
-  if (collectNoteReferences(body).length === 0) return undefined;
+  // Presence check only: stop at the first reference instead of scanning the entire body tree.
+  if (collectNoteReferences(body, { maxHits: 1 }).length === 0) return undefined;
 
   // settings.xml contributes the endnote position and the special footnote list; numbering
   // is per section.
@@ -98,6 +101,8 @@ export function createDocumentNotesInput(
   const endnoteAuthored = authoredDocumentEndnoteProperties(settings);
   const documentFootnoteProps = resolveFootnoteProperties();
   const documentEndnoteProps = resolveEndnoteProperties(undefined, endnoteAuthored);
+  const styleCascade = options.styleCascade?.();
+  const numberingIndex = options.numberingIndex?.();
   const enumeration = enumerateDocumentSectionsBounded(
     body,
     options.displayMode,
@@ -108,7 +113,9 @@ export function createDocumentNotesInput(
     enumeration.sections,
     enumeration.truncated,
     options.displayMode,
-    options.revisionAuthorFilter
+    options.revisionAuthorFilter,
+    styleCascade,
+    numberingIndex
   );
   const footnotePropsBySection = enumeration.sections.map((_, index) =>
     resolveFootnoteProperties(authoredFootnotePropertiesFromSectPr(sectionNodes[index]))

@@ -134,7 +134,10 @@ export function collectedControlIndexOverParts(parts: readonly OoxmlPart[]): Col
  * First two non-text story children of `part`, used as dual anchors so editing paragraph 0
  * still hits the anchor-keyed control index via child 1.
  */
-export function storyAnchorChildrenOf(_part: OoxmlPart, storyRoots: readonly { readonly root: OoxmlNode }[]): readonly OoxmlNode[] {
+export function storyAnchorChildrenOf(
+  _part: OoxmlPart,
+  storyRoots: readonly { readonly root: OoxmlNode }[]
+): readonly OoxmlNode[] {
   const anchors: OoxmlNode[] = [];
   for (const story of storyRoots) {
     if (story.root.kind === 'textValue') continue;
@@ -172,9 +175,10 @@ export function tryCarryBoundaryLayout(
   if (!prev || prev.token !== token || prev.rawPages.length !== layout.pages.length) return null;
   const changed: number[] = [];
   for (let i = 0; i < layout.pages.length; i += 1) {
-    if (layout.pages[i] !== prev.rawPages[i]) {
+    const page = layout.pages[i];
+    if (page !== prev.rawPages[i] && page !== prev.wrappedPages[i]) {
       changed.push(i);
-      if (changed.length > 4) return null;
+      if (changed.length > 8) return null;
     }
   }
   if (changed.length === 0) {

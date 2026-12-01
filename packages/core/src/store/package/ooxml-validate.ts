@@ -287,9 +287,8 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
 
     const attrs = node.attributes;
     if (attrs.length > 0) {
-      // A single attribute cannot collide with itself, so the duplicate-tracking set is only
-      // allocated once a second attribute exists.
-      const expandedAttributes = attrs.length > 1 ? new Set<string>() : null;
+      // Avoid allocating a Set for 1- or 2-attribute elements (e.g. w14:paraId + w14:textId).
+      const expandedAttributes = attrs.length > 2 ? new Set<string>() : null;
       for (let i = 0; i < attrs.length; i += 1) {
         const attribute = attrs[i]!;
         if (!isVerifiedXmlNCName(attribute.localName)) report('invalid-name', node.id);
@@ -307,6 +306,13 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
           if (expandedAttributes.has(key)) report('duplicate-expanded-attribute', node.id);
           expandedAttributes.add(key);
         }
+      }
+      if (
+        attrs.length === 2 &&
+        attrs[0]!.localName === attrs[1]!.localName &&
+        attrs[0]!.namespaceUri === attrs[1]!.namespaceUri
+      ) {
+        report('duplicate-expanded-attribute', node.id);
       }
 
       try {
@@ -328,13 +334,18 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
               : node.kind === 'noteRef'
                 ? node.localName === 'footnoteRef' || node.localName === 'endnoteRef'
                 : node.localName === localName;
+      const childrenUnchangedFromPrior =
+        priorContext &&
+        priorNode !== undefined &&
+        priorNode.kind === node.kind &&
+        (priorNode as OoxmlElement).children === node.children;
       if (
         node.namespaceUri !== namespaceUri ||
         !localNameOk ||
         (isDrawingKnownKind(node.kind)
           ? !validateDrawingNode(node.kind, node.localName, attrs, node.children, parent)
           : (attrs.length > 0 && !knownAttributesAreValid(node.kind, attrs)) ||
-            !validKnownKind(node.kind, node.children))
+            (!childrenUnchangedFromPrior && !validKnownKind(node.kind, node.children)))
       )
         report('known-node-invariant', node.id);
     }

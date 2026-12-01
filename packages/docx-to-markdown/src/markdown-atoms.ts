@@ -45,11 +45,32 @@ export function atomToken(atom: Extract<MarkdownAtom, { kind: 'span' }>): Markdo
 }
 
 export function markdownAtoms(segment: LineSegment): MarkdownAtom[] {
-  const atoms: MarkdownAtom[] = [];
-  for (const [index, span] of segment.spans.entries())
-    atoms.push({ kind: 'span', start: span.range.start, order: index * 2 + 1, span });
-  for (const [index, drawing] of segment.drawings.entries())
-    atoms.push({ kind: 'drawing', start: drawing.start, order: index * 2, drawing });
+  const spans = segment.spans;
+  const drawings = segment.drawings;
+  const spanCount = spans.length;
+  const drawingCount = drawings.length;
+  if (drawingCount === 0) {
+    const atoms = new Array<MarkdownAtom>(spanCount);
+    let prevStart = -Infinity;
+    let needsSort = false;
+    for (let index = 0; index < spanCount; index += 1) {
+      const span = spans[index]!;
+      const start = span.range.start;
+      if (start < prevStart) needsSort = true;
+      prevStart = start;
+      atoms[index] = { kind: 'span', start, order: index * 2 + 1, span };
+    }
+    return needsSort ? atoms.sort((a, b) => a.start - b.start || a.order - b.order) : atoms;
+  }
+  const atoms = new Array<MarkdownAtom>(spanCount + drawingCount);
+  for (let index = 0; index < spanCount; index += 1) {
+    const span = spans[index]!;
+    atoms[index] = { kind: 'span', start: span.range.start, order: index * 2 + 1, span };
+  }
+  for (let index = 0; index < drawingCount; index += 1) {
+    const drawing = drawings[index]!;
+    atoms[spanCount + index] = { kind: 'drawing', start: drawing.start, order: index * 2, drawing };
+  }
   return atoms.sort((a, b) => a.start - b.start || a.order - b.order);
 }
 

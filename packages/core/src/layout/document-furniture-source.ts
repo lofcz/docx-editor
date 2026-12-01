@@ -103,6 +103,21 @@ function storyDistanceOf(
   return part.root.localName === 'ftr' ? geometry.footerDistance : geometry.headerDistance;
 }
 
+/** Internal prefix-bounded section furniture reader for sliced progressive open. @internal */
+const sectionFurniturePrefixReaders = new WeakMap<
+  DocumentFurnitureSource,
+  (maxSections: number) => readonly (PageFurniture | undefined)[]
+>();
+
+/** Build only the first `maxSections` sections' furniture when supported by `source`. @internal */
+export function sectionFurniturePrefixOf(
+  source: DocumentFurnitureSource,
+  maxSections: number
+): readonly (PageFurniture | undefined)[] {
+  const reader = sectionFurniturePrefixReaders.get(source);
+  return reader ? reader(maxSections) : source.sectionFurniture();
+}
+
 /** Build section-aware header/footer layout from a neutral document view. @public */
 export function createDocumentFurnitureSource(
   options: CreateDocumentFurnitureSourceOptions
@@ -384,18 +399,19 @@ export function createDocumentFurnitureSource(
   };
   let lastSectionFurniture: readonly (PageFurniture | undefined)[] = [];
 
-  const sectionFurniture = (): readonly (PageFurniture | undefined)[] => {
+  const sectionFurnitureRange = (maxSections?: number): readonly (PageFurniture | undefined)[] => {
     const packageOwner = view.currentPackage();
     const part = view.part();
     const cascade = styleCascade?.();
     const numbering = numberingIndex?.();
     const occurrenceOwner = headerFooterOccurrenceOwner(packageOwner);
-    const sections = enumerateDocumentSections(part, displayMode, revisionAuthorFilter);
-    const sourceIndexes = projectedSectionSourceIndexes(
-      part,
-      displayMode,
-      revisionAuthorFilter
-    );
+    const allSections = enumerateDocumentSections(part, displayMode, revisionAuthorFilter);
+    const limit =
+      maxSections !== undefined && maxSections < allSections.length
+        ? Math.max(1, maxSections)
+        : allSections.length;
+    const sections = limit < allSections.length ? allSections.slice(0, limit) : allSections;
+    const sourceIndexes = projectedSectionSourceIndexes(part, displayMode, revisionAuthorFilter);
     const bySection = view.headerFooterPartsBySection();
     const marginSettings = pageMarginSettingsFrom(view.settingsRoot());
     const resolutionBySection =
@@ -434,15 +450,23 @@ export function createDocumentFurnitureSource(
       }
       return built;
     });
-    lastSectionFurniture = next;
+    if (limit === allSections.length) {
+      lastSectionFurniture = next;
+    } else if (lastSectionFurniture.length < next.length) {
+      lastSectionFurniture = next;
+    }
     return next;
   };
 
-  return {
+  const sectionFurniture = (): readonly (PageFurniture | undefined)[] => sectionFurnitureRange();
+
+  const source: DocumentFurnitureSource = {
     sectionFurniture,
     furniture() {
       const all = sectionFurniture();
       return all[all.length - 1];
     },
   };
+  sectionFurniturePrefixReaders.set(source, (maxSections) => sectionFurnitureRange(maxSections));
+  return source;
 }

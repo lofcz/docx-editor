@@ -6,6 +6,7 @@ import {
 } from '@docx-editor.dev/core/layout';
 import {
   concatMarkdown,
+  EMPTY_MAPPED_MARKDOWN,
   literalMarkdown,
   wrapMarkdown,
   type MappedMarkdown,
@@ -217,7 +218,13 @@ function escapedTextDirectBoundaries(
   emitComplete: boolean,
   exact: boolean,
   literal: boolean
-): { readonly markdown: string; readonly boundaries?: readonly { readonly sourceOffset: number; readonly markdownOffset: number }[] } {
+): {
+  readonly markdown: string;
+  readonly boundaries?: readonly {
+    readonly sourceOffset: number;
+    readonly markdownOffset: number;
+  }[];
+} {
   const len = value.length;
   if (literal) {
     if (!exact) return { markdown: value };
@@ -252,8 +259,10 @@ function escapedTextDirectBoundaries(
     };
   }
   let markdown = firstSpecial > 0 ? value.slice(0, firstSpecial) : '';
-  const boundaries: { readonly sourceOffset: number; readonly markdownOffset: number }[] | undefined =
-    exact ? [{ sourceOffset: sourceStartOffset, markdownOffset: 0 }] : undefined;
+  const boundaries:
+    { readonly sourceOffset: number; readonly markdownOffset: number }[] | undefined = exact
+    ? [{ sourceOffset: sourceStartOffset, markdownOffset: 0 }]
+    : undefined;
   let lastSourceOffset = 0;
   const pushBoundary = (srcOff: number, mdOff: number): void => {
     if (!boundaries) return;
@@ -520,8 +529,8 @@ function isBridgeableWhitespace(value: string): boolean {
  */
 function bridgeMatchingStylesAcrossWhitespace(
   chunks: readonly MarkdownInlineChunk[]
-): MarkdownInlineChunk[] {
-  const bridged = [...chunks];
+): readonly MarkdownInlineChunk[] {
+  let bridged: MarkdownInlineChunk[] | null = null;
   let index = 0;
   while (index < chunks.length) {
     const chunk = chunks[index];
@@ -564,13 +573,14 @@ function bridgeMatchingStylesAcrossWhitespace(
     ) {
       continue;
     }
+    bridged ??= chunks.slice();
+    const styles = delimitedStyles(previous.styles);
     for (let whitespace = start; whitespace < index; whitespace += 1) {
       const candidate = chunks[whitespace];
-      if (candidate?.kind === 'text')
-        bridged[whitespace] = { ...candidate, styles: delimitedStyles(previous.styles) };
+      if (candidate?.kind === 'text') bridged[whitespace] = { ...candidate, styles };
     }
   }
-  return bridged;
+  return bridged ?? chunks;
 }
 
 function markdownStyleDelimiter(style: MarkdownInlineStyle): string {
@@ -632,12 +642,14 @@ function sourceEdge(value: string, edge: 'first' | 'last'): string | undefined {
   return value.slice(startsSurrogatePair ? last - 1 : last);
 }
 
+const EMPTY_ADJACENT: { readonly before?: string; readonly after?: string } = Object.freeze({});
+
 function chunkAdjacency(
   chunks: readonly MarkdownInlineChunk[],
   index: number
 ): { readonly before?: string; readonly after?: string } {
   const current = chunks[index];
-  if (current?.kind !== 'text') return {};
+  if (current?.kind !== 'text' || current.sourceText.indexOf('-') < 0) return EMPTY_ADJACENT;
   const previous = chunks[index - 1];
   const next = chunks[index + 1];
   return {
@@ -770,20 +782,14 @@ export class MarkdownInlineWriter {
   }
 
   writeText(token: MarkdownTextToken): void {
-    // `trimStart`/`trimEnd` split on the same `\s` set as `/^(\s*)([\s\S]*?)(\s*)$/`, in
-    // linear time. The lazy middle retried the trailing `\s*$` at every inner whitespace
-    // run, which is quadratic on a long run that does not reach the end.
     const source = token.sourceText;
-    const textStart = source.length - source.trimStart().length;
-    const textEnd = textStart === source.length ? textStart : source.trimEnd().length;
-    const leading = source.slice(0, textStart);
-    const text = source.slice(textStart, textEnd);
-    const trailing = source.slice(textEnd);
+    const len = source.length;
+    if (len === 0) return;
     const exact =
       token.exact ??
       (token.span.projected !== true &&
         token.span.equation === undefined &&
-        token.sourceText.length === token.span.range.end - token.span.range.start);
+        len === token.span.range.end - token.span.range.start);
     const nativeStyles = markdownInlineStyles(token.span, this.#context);
     // A content-control projection can replace only its native source span. Backticks
     // would turn that structural replacement into literal text. HTML keeps its ownership.
@@ -812,9 +818,32 @@ export class MarkdownInlineWriter {
       }
       return;
     }
-    this.#writeSourceText(token, leading, 0, [], exact, styles);
-    this.#writeSourceText(token, text, leading.length, styles, exact);
-    this.#writeSourceText(token, trailing, leading.length + text.length, [], exact, styles);
+    const firstCode = source.charCodeAt(0);
+    const lastCode = source.charCodeAt(len - 1);
+    if (firstCode > 32 && firstCode < 128 && lastCode > 32 && lastCode < 128) {
+      this.#writeSourceText(token, source, 0, styles, exact);
+      return;
+    }
+    // `trimStart`/`trimEnd` split on the same `\s` set as `/^(\s*)([\s\S]*?)(\s*)$/`, in
+    // linear time. The lazy middle retried the trailing `\s*$` at every inner whitespace
+    // run, which is quadratic on a long run that does not reach the end.
+    const textStart = len - source.trimStart().length;
+    const textEnd = textStart === len ? textStart : source.trimEnd().length;
+    if (textStart > 0) {
+      this.#writeSourceText(token, source.slice(0, textStart), 0, [], exact, styles);
+    }
+    if (textEnd > textStart) {
+      this.#writeSourceText(
+        token,
+        textStart === 0 && textEnd === len ? source : source.slice(textStart, textEnd),
+        textStart,
+        styles,
+        exact
+      );
+    }
+    if (textEnd < len) {
+      this.#writeSourceText(token, source.slice(textEnd), textEnd, [], exact, styles);
+    }
   }
 
   writeBoundary(markdown: string): void {
@@ -827,7 +856,14 @@ export class MarkdownInlineWriter {
   }
 
   finishMapped(): MappedMarkdown {
-    const chunks = bridgeMatchingStylesAcrossWhitespace(this.#chunks);
+    const rawChunks = this.#chunks;
+    if (rawChunks.length === 0) return EMPTY_MAPPED_MARKDOWN;
+    if (rawChunks.length === 1) {
+      const only = rawChunks[0]!;
+      if (only.kind === 'boundary') return only.value;
+      if (only.styles.length === 0) return this.#mappedSourceChunk(only, 0, rawChunks);
+    }
+    const chunks = bridgeMatchingStylesAcrossWhitespace(rawChunks);
     const parts: MappedMarkdown[] = [];
     let openStyles: readonly MarkdownInlineStyle[] = [];
     let codeClose = '';

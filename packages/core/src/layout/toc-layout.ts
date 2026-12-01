@@ -69,6 +69,37 @@ function bodyChildrenOf(part: OoxmlPart): readonly OoxmlNode[] | null {
   return null;
 }
 
+function bodyParagraphLookup(bodyChildren: readonly OoxmlNode[] | null): {
+  readonly byId: ReadonlyMap<string, OoxmlNode>;
+  readonly bodyIndexById: ReadonlyMap<string, number>;
+} {
+  const byId = new Map<string, OoxmlNode>();
+  const bodyIndexById = new Map<string, number>();
+  if (bodyChildren === null) return { byId, bodyIndexById };
+  const visitSdt = (node: OoxmlNode, depth: number): void => {
+    if (node.kind === 'textValue' || depth > 8) return;
+    if (node.kind === 'paragraph') {
+      byId.set(node.id, node);
+      return;
+    }
+    if (node.kind === 'contentControl' || node.kind === 'contentControlContent') {
+      for (let i = 0; i < node.children.length; i += 1) {
+        visitSdt(node.children[i]!, depth + 1);
+      }
+    }
+  };
+  for (let i = 0; i < bodyChildren.length; i += 1) {
+    const child = bodyChildren[i]!;
+    if (child.kind === 'paragraph') {
+      byId.set(child.id, child);
+      bodyIndexById.set(child.id, i);
+    } else if (child.kind === 'contentControl') {
+      visitSdt(child, 0);
+    }
+  }
+  return { byId, bodyIndexById };
+}
+
 function tocLayoutSets(part: OoxmlPart): CarriedTocLayoutSets {
   const cached = carriedByPart.get(part);
   if (cached) return cached;
@@ -103,21 +134,19 @@ function tocLayoutSets(part: OoxmlPart): CarriedTocLayoutSets {
       return carried;
     }
   }
-  const bodyIndexById = new Map<string, number>();
-  if (bodyChildren !== null) {
-    for (let i = 0; i < bodyChildren.length; i += 1) {
-      bodyIndexById.set(bodyChildren[i]!.id, i);
-    }
-  }
-  const watched: { readonly id: string; readonly node: OoxmlNode | null; readonly bodyIndex: number }[] =
-    [];
+  const { byId: bodyById, bodyIndexById } = bodyParagraphLookup(bodyChildren);
+  const watched: {
+    readonly id: string;
+    readonly node: OoxmlNode | null;
+    readonly bodyIndex: number;
+  }[] = [];
   const watchedIds = new Set<string>();
   const resolveWatched = (paragraphId: string): OoxmlNode | null => {
     const bodyIndex = bodyIndexById.get(paragraphId) ?? -1;
     const node =
       bodyIndex >= 0 && bodyChildren !== null
         ? (bodyChildren[bodyIndex] ?? null)
-        : findNode(part, paragraphId);
+        : (bodyById.get(paragraphId) ?? findNode(part, paragraphId));
     if (!watchedIds.has(paragraphId)) {
       watchedIds.add(paragraphId);
       watched.push({ id: paragraphId, node, bodyIndex });

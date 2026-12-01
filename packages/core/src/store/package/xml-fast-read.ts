@@ -124,11 +124,19 @@ interface TagAttributes {
   readonly selfClosing: boolean;
 }
 
+interface SharedTagAttributes {
+  readonly attributes: Record<string, string>;
+  readonly selfClosing: boolean;
+}
+
 interface OpenFrame {
   readonly name: string;
   readonly attributes: Record<string, string>;
   readonly children: XmlNode[];
 }
+
+/** Shared frozen empty children list for self-closing elements. */
+const EMPTY_XML_CHILDREN: XmlNode[] = Object.freeze([]) as unknown as XmlNode[];
 
 /**
  * A resumable one-pass read of one part. {@link FastXmlRead.advance} reads up to a character
@@ -144,8 +152,10 @@ class FastXmlRead {
   private readonly stack: OpenFrame[] = [];
   private root: XmlElement | null = null;
   private failed = false;
+  /** End offset populated by `attributes()` to avoid wrapper allocations on cache hits. */
+  private attrEnd = 0;
   /** Attribute reads by their exact tag text, while this part reads. */
-  private readonly records = new Map<string, TagAttributes>();
+  private readonly records = new Map<string, SharedTagAttributes>();
   /** Names repeat on every element; one copy each, detached from the part's text. */
   private readonly names = new Map<string, string>();
 
@@ -250,17 +260,41 @@ class FastXmlRead {
       if (this.count > this.maxElements || stack.length >= MAX_FAST_DEPTH) throw new Unsupported();
       const nameEnd = this.name(i + 1);
       const name = this.intern(i + 1, nameEnd);
-      const { attributes, end, selfClosing } = this.attributes(nameEnd);
-      i = end;
-      const frame: OpenFrame = { name, attributes, children: [] };
+      const first = xml.charCodeAt(nameEnd);
+      let attributes: Record<string, string>;
+      let selfClosing: boolean;
+      if (first === 62 /* > */) {
+        attributes = EMPTY_TAG_ATTRIBUTES;
+        i = nameEnd + 1;
+        selfClosing = false;
+      } else if (first === 47 /* / */) {
+        if (xml.charCodeAt(nameEnd + 1) !== 62) throw new Unsupported();
+        attributes = EMPTY_TAG_ATTRIBUTES;
+        i = nameEnd + 2;
+        selfClosing = true;
+      } else {
+        const shared = this.attributes(nameEnd);
+        attributes = shared.attributes;
+        selfClosing = shared.selfClosing;
+        i = this.attrEnd;
+      }
       if (!selfClosing) {
-        stack.push(frame);
+        stack.push({ name, attributes, children: [] });
         continue;
       }
-      if (this.close(frame)) {
+      const element: XmlElement = {
+        type: 'element',
+        name,
+        attributes,
+        children: EMPTY_XML_CHILDREN,
+      };
+      const parent = stack[stack.length - 1];
+      if (parent === undefined) {
+        this.root = element;
         this.finish(i);
         return;
       }
+      parent.children.push(element);
     }
     this.index = i;
   }
@@ -270,28 +304,25 @@ class FastXmlRead {
    * whether it is an empty-element tag. Equal attribute text reads to ONE frozen record, so a
    * part's thousands of identical property elements share it and their reads below skip it.
    */
-  private attributes(nameEnd: number): TagAttributes {
+  private attributes(nameEnd: number): SharedTagAttributes {
     const { xml } = this;
-    const first = xml.charCodeAt(nameEnd);
-    // Most tags with no attributes end right at their name (`<w:r>`, `<w:pPr>`, `<w:b/>`).
-    if (first === 62 /* > */) {
-      return { attributes: EMPTY_TAG_ATTRIBUTES, end: nameEnd + 1, selfClosing: false };
-    }
-    if (first === 47 /* / */) {
-      if (xml.charCodeAt(nameEnd + 1) !== 62) throw new Unsupported();
-      return { attributes: EMPTY_TAG_ATTRIBUTES, end: nameEnd + 2, selfClosing: true };
-    }
     const gt = tagEnd(xml, nameEnd);
     if (gt < 0) throw new Unsupported();
-    const key = xml.slice(nameEnd, gt + 1);
+    const end = gt + 1;
+    this.attrEnd = end;
+    const key = xml.slice(nameEnd, end);
     const shared = this.records.get(key);
-    if (shared !== undefined) return { ...shared, end: gt + 1 };
+    if (shared !== undefined) return shared;
     const read = this.parseAttributes(nameEnd);
-    if (read.end !== gt + 1) throw new Unsupported();
+    if (read.end !== end) throw new Unsupported();
     Object.freeze(read.attributes);
+    const entry: SharedTagAttributes = {
+      attributes: read.attributes,
+      selfClosing: read.selfClosing,
+    };
     if (this.records.size >= MAX_SHARED_RECORDS) this.records.clear();
-    this.records.set(key, read);
-    return read;
+    this.records.set(key, entry);
+    return entry;
   }
 
   private parseAttributes(nameEnd: number): TagAttributes {

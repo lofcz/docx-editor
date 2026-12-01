@@ -72,6 +72,10 @@ import {
   EMPTY_NOTE_STORIES,
   type NoteProjection,
 } from './markdown-notes.ts';
+import {
+  memoizedSingleParagraphMarkdown,
+  memoizedSingleTableMarkdown,
+} from './markdown-block-memo.ts';
 import type { MarkdownExportResult, MarkdownPage } from './markdown-types.ts';
 
 const EMPTY_REVIEW_ARTIFACTS = Object.freeze([]);
@@ -537,13 +541,22 @@ function renderLogicalBlocks(
   const rendered = blocks.map((block) => {
     switch (block.kind) {
       case 'paragraph':
-        return paragraphMarkdown(block.fragments, context, !pageScoped);
-      case 'table':
-        return context.tableCell ||
+        return block.fragments.length === 1
+          ? memoizedSingleParagraphMarkdown(block.fragments[0]!, context, !pageScoped, () =>
+              paragraphMarkdown(block.fragments, context, !pageScoped)
+            )
+          : paragraphMarkdown(block.fragments, context, !pageScoped);
+      case 'table': {
+        const computeTable = () =>
+          context.tableCell ||
           context.tableSyntax === 'html' ||
           (context.tableSyntax === 'auto' && tableNeedsHtml(block.fragments, context))
-          ? nestedTableMarkdown(block.fragments, context, pageScoped, renderLogicalBlocks)
-          : tableMarkdown(block.fragments, context, pageScoped, renderLogicalBlocks);
+            ? nestedTableMarkdown(block.fragments, context, pageScoped, renderLogicalBlocks)
+            : tableMarkdown(block.fragments, context, pageScoped, renderLogicalBlocks);
+        return block.fragments.length === 1
+          ? memoizedSingleTableMarkdown(block.fragments[0]!, context, computeTable)
+          : computeTable();
+      }
       default:
         return assertNever(block);
     }

@@ -125,6 +125,12 @@ import {
 } from './revision-projection.ts';
 import { collectBodyNoteReferences } from './note-reference-visibility.ts';
 import {
+  attachDocEndWithMemo,
+  blocksCarryNoteNav,
+  cachedReprojectedBlocks,
+  type DocEndTailMemo,
+} from './note-doc-end-tail.ts';
+import {
   fingerprintHits,
   fingerprintHitsIdentity,
   pageRefsEqual,
@@ -316,6 +322,7 @@ interface NotesPassMemo {
    * it; the walk compares the inputs it was made under before it keeps any of it.
    */
   walk: ReserveSearchState | null;
+  docEndTail?: DocEndTailMemo<NotePaginationFallbackReason>;
   readonly pageAttach: WeakMap<PageRecord, NotesPageAttachEntry>;
   /**
    * PAGE-LOCAL reserve results only (area stack + eviction). The neighbour-reading
@@ -548,14 +555,16 @@ export function filterRefsOnPage(
   allRefs: readonly PageRefHit[],
   refIndex?: PageRefIndex
 ): readonly PageRefHit[] {
+  if (refIndex) {
+    const cached = pageRefFilterMemos.get(page.fragments);
+    if (cached && cached.refIndex === refIndex) return cached.result;
+  }
   const fragments = paragraphFragmentsOfBlocks(page.fragments);
   if (!refIndex) {
     return allRefs.filter((ref) =>
       fragments.some((fragment) => fragmentOwnsPosition(fragment, ref.paragraphId, ref.atomOffset))
     );
   }
-  const cached = pageRefFilterMemos.get(page.fragments);
-  if (cached && cached.refIndex === refIndex) return cached.result;
   const out: PageRefHit[] = [];
   const claimed = new Set<PageRefHit>();
   for (const fragment of fragments) {
@@ -750,47 +759,15 @@ export function reprojectBodyNoteMarks(
 
   let anyPageChanged = false;
   const pages = layout.pages.map((page) => {
-    // Most pages of a long document carry no note reference at all; their fragment trees
-    // are identity-stable across passes, so the answer memoizes and the reprojection walk
-    // skips them in O(1) instead of visiting every span per keystroke.
     if (!blocksCarryNoteNav(page.fragments)) return page;
-    const fragments = reprojectBodyBlocks(page.fragments, noteMarks);
+    const fragments = cachedReprojectedBlocks(noteMarks, page.fragments, () =>
+      reprojectBodyBlocks(page.fragments, noteMarks)
+    );
     if (fragments === page.fragments) return page;
     anyPageChanged = true;
     return { ...page, fragments };
   });
   return anyPageChanged ? { ...layout, pages } : layout;
-}
-
-/** Whether any span under `blocks` is a projected to-note citation, memoized by identity. */
-const blocksNoteNavMemos = new WeakMap<readonly BlockFragmentRecord[], boolean>();
-
-function blocksCarryNoteNav(blocks: readonly BlockFragmentRecord[]): boolean {
-  const cached = blocksNoteNavMemos.get(blocks);
-  if (cached !== undefined) return cached;
-  let found = false;
-  const visit = (list: readonly BlockFragmentRecord[]): void => {
-    for (const block of list) {
-      if (found) return;
-      if (block.kind === 'paragraph') {
-        for (const line of block.lines) {
-          for (const span of line.spans) {
-            if (span.projected && span.noteNav?.direction === 'to-note') {
-              found = true;
-              return;
-            }
-          }
-        }
-        continue;
-      }
-      for (const row of block.rows) {
-        for (const cell of row.cells) visit(cell.blocks);
-      }
-    }
-  };
-  visit(blocks);
-  blocksNoteNavMemos.set(blocks, found);
-  return found;
 }
 
 function reprojectBodyBlocks(
@@ -2458,31 +2435,47 @@ export function attachNotesToLayout(
     }
   }
 
-  if (endnotesDoc.length > 0 && pages.length > 0) {
-    // Start on the last eligible host (body / endnote overflow), never the final
-    // footnote-drain sheet — room above footnotes on the last body page is fair game.
-    pages = placeEndnotesFromPage(
-      pages,
-      lastEndnoteHostIndex(pages),
-      endnotesDoc,
-      input,
-      noteMarks,
-      'docEnd',
-      reasons,
-      overflowBudget,
-      { separatorCache, noteLayoutCache, mint }
-    );
-  }
-
-  if (pages.length !== pageCountBeforeOverflow) {
-    const numbersBefore = bodyPageNumbers(pages);
-    // Inserted sheets move the sections after them: decide their parity sheets again first.
-    pages = [...resettleParitySheets(pages, layout)];
-    // Every insertion is done, so a minted sheet's array position is the page index it keeps.
-    pages = resettleMintedSheets(pages, layout);
-    pages = resettleBodyFurniture(pages, numbersBefore, layout);
-    pages = reindexAndFinalizeFields(pages, layout.revision);
-  }
+  const hostIdx = pages.length > 0 ? lastEndnoteHostIndex(pages) : 0;
+  pages = attachDocEndWithMemo({
+    pages,
+    pageCountBeforeOverflow,
+    endnotesDoc,
+    memo,
+    canMemo:
+      memo !== null &&
+      carry.size === 0 &&
+      endnotesBySection.size === 0 &&
+      hostIdx === pageCountBeforeOverflow - 1,
+    hostIdx,
+    noteMarks,
+    reasons,
+    placeEndnotes: (current, idx) =>
+      placeEndnotesFromPage(
+        current,
+        idx,
+        endnotesDoc,
+        input,
+        noteMarks,
+        'docEnd',
+        reasons,
+        overflowBudget,
+        {
+          separatorCache,
+          noteLayoutCache,
+          mint,
+        }
+      ),
+    resettleAndFinalize: (current, reused, onBeforeFinalize) => {
+      if (reused) return reindexAndFinalizeFields(current, layout.revision);
+      const numbersBefore = bodyPageNumbers(current);
+      let next = [...resettleParitySheets(current, layout)];
+      next = resettleMintedSheets(next, layout);
+      next = resettleBodyFurniture(next, numbersBefore, layout);
+      next = reindexAndRestackPages(next);
+      onBeforeFinalize(next);
+      return [...finalizePageFieldProjection({ revision: layout.revision, pages: next }).pages];
+    },
+  });
 
   // Body was laid with provisional marks; publish page-aware citation digits without reflow.
   const withBodyMarks = reprojectBodyNoteMarks({ ...layout, pages }, noteMarks);

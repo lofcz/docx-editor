@@ -6,6 +6,7 @@
 // re-exported from here, so importers keep one module to reach for.
 
 import { readXml, type XmlLimits, type XmlNode, type XmlRejection } from './xml-reader.ts';
+import { EMPTY_TAG_ATTRIBUTES } from './xml-fast-read.ts';
 import { noteKindCompatible } from './ooxml-note-kinds.ts';
 import {
   BLANK_TEXT,
@@ -15,10 +16,18 @@ import {
 import { isXmlNCName } from './qname.ts';
 import { candidateSdtKind } from './ooxml-sdt.ts';
 import {
+  deepFreezeNode,
+  EMPTY_ATTRIBUTES,
   EMPTY_NAMESPACE_BINDINGS,
   EMPTY_NODE_CHILDREN,
+  EMPTY_XML_CHILDREN,
+  freezeAttributesList,
+  freezeChildrenList,
+  freezeNamespaceBindings,
   OoxmlReadMetadata,
+  resolvedXmlSpace,
 } from './ooxml-read-metadata.ts';
+export { deepFreezeNode };
 import {
   TreeReadError,
   W14_NAMESPACE_URI,
@@ -1599,27 +1608,6 @@ function wmlKindFor(localName: string, parentLocalName: string | undefined): Kno
   return KNOWN_WML_ELEMENTS[localName] ?? 'generic';
 }
 
-/**
- * @internal Freeze `node` and everything under it. A frozen node is skipped whole: reads
- * freeze bottom-up, so its subtree is frozen already.
- */
-export function deepFreezeNode(node: OoxmlNode): OoxmlNode {
-  if (Object.isFrozen(node)) return node;
-  if (node.kind === 'textValue') return Object.freeze(node);
-  // Equal attribute lists are shared across elements, so most are frozen already.
-  if (!Object.isFrozen(node.attributes)) {
-    for (const attribute of node.attributes) Object.freeze(attribute);
-    Object.freeze(node.attributes);
-  }
-  if (!Object.isFrozen(node.namespaceBindings)) {
-    for (const binding of node.namespaceBindings) Object.freeze(binding);
-    Object.freeze(node.namespaceBindings);
-  }
-  for (const child of node.children) deepFreezeNode(child);
-  Object.freeze(node.children);
-  return Object.freeze(node);
-}
-
 function namespaceDeclarations(
   element: LegacyElement,
   inherited: ReadonlyMap<string, string>
@@ -1730,24 +1718,6 @@ function resolveAttributes(
   return { attributes, compatibleWithKnownNode, hasWmlVal };
 }
 
-function resolvedXmlSpace(
-  attributes: readonly OoxmlAttribute[],
-  inheritedPreserve: boolean
-): boolean {
-  if (attributes.length === 0) return inheritedPreserve;
-  for (let i = 0; i < attributes.length; i += 1) {
-    const attribute = attributes[i]!;
-    if (attribute.namespaceUri === XML_NAMESPACE_URI && attribute.localName === 'space') {
-      return attribute.value === 'preserve'
-        ? true
-        : attribute.value === 'default'
-          ? false
-          : inheritedPreserve;
-    }
-  }
-  return inheritedPreserve;
-}
-
 /** Typed WML kinds whose text children are character content. */
 const WML_TEXT_KINDS: ReadonlySet<string> = new Set(['text', 'deletedText', 'instrText']);
 
@@ -1771,6 +1741,12 @@ function preserveGovernsChildren(kind: KnownKind | 'generic'): boolean {
   return kind === 'generic' || WML_TEXT_KINDS.has(kind) || DRAWING_TEXT_KINDS.has(kind);
 }
 
+const EMPTY_RESOLVED_ATTRIBUTES = Object.freeze({
+  attributes: EMPTY_ATTRIBUTES,
+  compatibleWithKnownNode: true,
+  hasWmlVal: false,
+});
+
 /**
  * One element's read state between opening it and closing it over its children.
  *
@@ -1779,8 +1755,7 @@ function preserveGovernsChildren(kind: KnownKind | 'generic'): boolean {
  */
 export interface OpenedElement {
   readonly metadata: OoxmlReadMetadata;
-  readonly partName: string;
-  readonly path: string;
+  readonly id: string;
   readonly name: ReturnType<typeof resolveElementName>;
   readonly declarations: ReturnType<typeof namespaceDeclarations>;
   readonly resolvedAttributes: ReturnType<typeof resolveAttributes>;
@@ -1804,28 +1779,61 @@ export function openElement(
   parentCandidate: KnownKind | 'generic' | undefined = undefined,
   parent?: DrawingParentContext
 ): OpenedElement {
-  const declarations = namespaceDeclarations(element, inherited);
-  const name = resolveElementName(element.name, declarations.bindings);
-  const { resolvedAttributes, attributes } = metadata.recordRead(
-    element.attributes,
-    declarations.bindings,
-    () => {
+  return openElementWithId(
+    element,
+    metadata,
+    inherited,
+    nodeId(partName, path),
+    inheritedPreserve,
+    parentWmlLocalName,
+    parentCandidate,
+    parent
+  );
+}
+
+function openElementWithId(
+  element: LegacyElement,
+  metadata: OoxmlReadMetadata,
+  inherited: ReadonlyMap<string, string>,
+  id: string,
+  inheritedPreserve: boolean,
+  parentWmlLocalName?: string,
+  parentCandidate: KnownKind | 'generic' | undefined = undefined,
+  parent?: DrawingParentContext
+): OpenedElement {
+  let declarations: ReturnType<typeof namespaceDeclarations>;
+  let name: ReturnType<typeof resolveElementName>;
+  let resolvedAttributes: ReturnType<typeof resolveAttributes>;
+  let attributes: readonly OoxmlAttribute[];
+  let preserve: boolean;
+  if (element.attributes === EMPTY_TAG_ATTRIBUTES) {
+    declarations = { bindings: inherited, authored: EMPTY_NAMESPACE_BINDINGS };
+    name = resolveElementName(element.name, inherited);
+    resolvedAttributes = EMPTY_RESOLVED_ATTRIBUTES;
+    attributes = EMPTY_ATTRIBUTES;
+    preserve = inheritedPreserve;
+  } else {
+    declarations = namespaceDeclarations(element, inherited);
+    name = resolveElementName(element.name, declarations.bindings);
+    const read = metadata.recordRead(element.attributes, declarations.bindings, () => {
       const resolved = resolveAttributes(element, declarations.bindings);
       return {
         resolvedAttributes: resolved,
         attributes: metadata.shareAttributes(resolved.attributes),
       };
+    });
+    resolvedAttributes = read.resolvedAttributes;
+    attributes = read.attributes;
+    if (attributes.length > 0) {
+      validateQNameAttributeValues(
+        attributes,
+        declarations.bindings,
+        name.namespaceUri,
+        name.localName
+      );
     }
-  );
-  if (attributes.length > 0) {
-    validateQNameAttributeValues(
-      attributes,
-      declarations.bindings,
-      name.namespaceUri,
-      name.localName
-    );
+    preserve = resolvedXmlSpace(attributes, inheritedPreserve);
   }
-  const preserve = resolvedXmlSpace(attributes, inheritedPreserve);
   if (parent === undefined) notePartRoot(metadata, attributes);
   const isWml = name.namespaceUri === WML_NAMESPACE_URI;
   // SDT vocabulary first (parent-contextual `w:lid` / checkbox states / run-misplaced
@@ -1852,12 +1860,15 @@ export function openElement(
   const candidateKind =
     drawingKind !== 'generic' && isDrawingKnownKind(drawingKind) ? drawingKind : wmlKind;
   const preserveGoverns = preserveGovernsChildren(candidateKind);
-  const retainedChildren = canonicalLegacyChildren(
-    element.children,
-    preserve && preserveGoverns,
-    WML_TEXT_KINDS.has(candidateKind),
-    preserve && !preserveGoverns ? XML_INDENTATION_TEXT : BLANK_TEXT
-  );
+  const retainedChildren =
+    element.children.length === 0
+      ? EMPTY_XML_CHILDREN
+      : canonicalLegacyChildren(
+          element.children,
+          preserve && preserveGoverns,
+          WML_TEXT_KINDS.has(candidateKind),
+          preserve && !preserveGoverns ? XML_INDENTATION_TEXT : BLANK_TEXT
+        );
   const childParent: DrawingParentContext = {
     wmlLocalName: isWml ? name.localName : undefined,
     kind: candidateKind,
@@ -1867,8 +1878,7 @@ export function openElement(
   };
   return {
     metadata,
-    partName,
-    path,
+    id,
     name,
     declarations,
     resolvedAttributes,
@@ -1888,12 +1898,11 @@ export function openChildOf(
   index: number
 ): OpenedElement {
   const { childParent } = opened;
-  return openElement(
+  return openElementWithId(
     child,
     opened.metadata,
     opened.declarations.bindings,
-    opened.partName,
-    childPath(opened.path, index),
+    childPath(opened.id, index),
     opened.preserve,
     childParent.wmlLocalName,
     childParent.kind === 'generic' ? undefined : (childParent.kind as KnownKind),
@@ -1909,11 +1918,11 @@ const nodeId = (partName: string, path: string): string => [partName, path].join
 /** @internal The read of `child`, the `index`th retained child of `opened`. */
 export function convertChildOf(opened: OpenedElement, child: XmlNode, index: number): OoxmlNode {
   if (child.type === 'text')
-    return {
-      id: nodeId(opened.partName, childPath(opened.path, index)),
+    return Object.freeze({
+      id: childPath(opened.id, index),
       kind: 'textValue',
       value: child.value,
-    };
+    });
   const own = openChildOf(opened, child, index);
   const retained = own.retainedChildren;
   if (retained.length === 0) return closeElement(own, EMPTY_NODE_CHILDREN);
@@ -1926,9 +1935,8 @@ export function convertChildOf(opened: OpenedElement, child: XmlNode, index: num
 
 /** @internal The kind checks and the node of `opened`, over its converted children. */
 export function closeElement(opened: OpenedElement, converted: readonly OoxmlNode[]): OoxmlElement {
-  const id = nodeId(opened.partName, opened.path);
+  const { id, name, declarations, resolvedAttributes, attributes, candidateKind, parent } = opened;
   const children = repairedChildren(opened, converted, id);
-  const { name, declarations, resolvedAttributes, attributes, candidateKind, parent } = opened;
   const attributesOk =
     resolvedAttributes.compatibleWithKnownNode &&
     (!resolvedAttributes.hasWmlVal ||
@@ -1958,18 +1966,16 @@ export function closeElement(opened: OpenedElement, converted: readonly OoxmlNod
     kind === 'generic' && isDrawingKnownKind(candidateKind)
       ? demoteDrawingKindsInSubtree(children, name)
       : children;
-  return {
+  return Object.freeze({
     id,
     kind,
     namespaceUri: name.namespaceUri,
     localName: name.localName,
     ...(name.prefix === undefined ? {} : { prefix: name.prefix }),
-    namespaceBindings: declarations.authored.length
-      ? declarations.authored
-      : EMPTY_NAMESPACE_BINDINGS,
-    attributes,
-    children: finalChildren.length ? finalChildren : EMPTY_NODE_CHILDREN,
-  } as OoxmlElement;
+    namespaceBindings: freezeNamespaceBindings(declarations.authored),
+    attributes: freezeAttributesList(attributes),
+    children: freezeChildrenList(finalChildren, converted, deepFreezeNode),
+  }) as OoxmlElement;
 }
 
 function convertElement(

@@ -1,8 +1,86 @@
-import type { OoxmlAttribute, OoxmlNamespaceBinding, OoxmlNode } from './ooxml-tree.ts';
+import { XML_NAMESPACE_URI } from './ooxml-shared.ts';
+import type {
+  OoxmlAttribute,
+  OoxmlElement,
+  OoxmlNamespaceBinding,
+  OoxmlNode,
+} from './ooxml-tree.ts';
+import type { XmlNode } from './xml-reader.ts';
 
-const EMPTY_ATTRIBUTES: readonly OoxmlAttribute[] = Object.freeze([]);
+export const EMPTY_ATTRIBUTES: readonly OoxmlAttribute[] = Object.freeze([]);
 export const EMPTY_NAMESPACE_BINDINGS: readonly OoxmlNamespaceBinding[] = Object.freeze([]);
 export const EMPTY_NODE_CHILDREN: readonly OoxmlNode[] = Object.freeze([]);
+export const EMPTY_XML_CHILDREN: readonly XmlNode[] = Object.freeze([]);
+
+export function freezeNamespaceBindings(
+  authored: readonly OoxmlNamespaceBinding[]
+): readonly OoxmlNamespaceBinding[] {
+  if (authored.length === 0) return EMPTY_NAMESPACE_BINDINGS;
+  if (Object.isFrozen(authored)) return authored;
+  for (let i = 0; i < authored.length; i += 1) Object.freeze(authored[i]!);
+  return Object.freeze(authored);
+}
+
+export function freezeAttributesList(
+  attributes: readonly OoxmlAttribute[]
+): readonly OoxmlAttribute[] {
+  if (!Object.isFrozen(attributes)) {
+    for (let i = 0; i < attributes.length; i += 1) Object.freeze(attributes[i]!);
+    Object.freeze(attributes);
+  }
+  return attributes;
+}
+
+export function freezeChildrenList(
+  finalChildren: readonly OoxmlNode[],
+  converted: readonly OoxmlNode[],
+  deepFreeze: (node: OoxmlNode) => OoxmlNode
+): readonly OoxmlNode[] {
+  if (finalChildren.length === 0) return EMPTY_NODE_CHILDREN;
+  if (finalChildren !== converted) {
+    for (let i = 0; i < finalChildren.length; i += 1) {
+      const child = finalChildren[i]!;
+      if (!Object.isFrozen(child)) deepFreeze(child);
+    }
+  }
+  return Object.isFrozen(finalChildren) ? finalChildren : Object.freeze(finalChildren);
+}
+
+export function deepFreezeNode(node: OoxmlNode): OoxmlNode {
+  if (Object.isFrozen(node)) return node;
+  if (node.kind === 'textValue') return Object.freeze(node);
+  if (!Object.isFrozen(node.attributes)) {
+    for (const attribute of node.attributes) Object.freeze(attribute);
+    Object.freeze(node.attributes);
+  }
+  if (!Object.isFrozen(node.namespaceBindings)) {
+    for (const binding of node.namespaceBindings) Object.freeze(binding);
+    Object.freeze(node.namespaceBindings);
+  }
+  for (const child of node.children) deepFreezeNode(child);
+  Object.freeze(node.children);
+  return Object.freeze(node);
+}
+
+export function resolvedXmlSpace(
+  attributes: readonly OoxmlAttribute[],
+  inheritedPreserve: boolean
+): boolean {
+  if (attributes.length === 0) return inheritedPreserve;
+  for (let i = 0; i < attributes.length; i += 1) {
+    const attribute = attributes[i]!;
+    if (attribute.namespaceUri === XML_NAMESPACE_URI && attribute.localName === 'space') {
+      return attribute.value === 'preserve'
+        ? true
+        : attribute.value === 'default'
+          ? false
+          : inheritedPreserve;
+    }
+  }
+  return inheritedPreserve;
+}
+
+export type { OoxmlElement };
 
 const MAX_ENTRIES = 2_048;
 const MAX_KEY_BYTES = 1024 * 1024;

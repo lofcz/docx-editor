@@ -40,35 +40,44 @@ const geometryTokens = new WeakMap<
   ResolvedListItem,
   { readonly measurer: TextMeasurer; readonly token: string }
 >();
+const pendingMeasurerByItem = new WeakMap<ResolvedListItem, TextMeasurer>();
+const registeredMapMeasurer = new WeakMap<ReadonlyMap<string, ResolvedListItem>, TextMeasurer>();
 
 /**
  * Key every item of `listItems` on its marker geometry under `measurer`.
  *
  * Called once per layout pass, before anything reads {@link listLayoutToken}, so a token
- * always describes the measurer of the pass that reads it. A picture marker keeps its text
- * token: its slot comes from the image, and nothing here relabels one.
+ * always describes the measurer of the pass that reads it. Measurement runs lazily when
+ * {@link listLayoutToken} is read for a block, avoiding upfront font measurement for
+ * unlaid tail blocks during progressive open. A picture marker keeps its text token: its
+ * slot comes from the image, and nothing here relabels one.
  */
 export function registerListGeometry(
   listItems: ReadonlyMap<string, ResolvedListItem> | undefined,
   measurer: TextMeasurer | undefined
 ): void {
   if (!listItems || !measurer) return;
+  if (registeredMapMeasurer.get(listItems) === measurer) return;
   for (const item of listItems.values()) {
-    if (item.picBullet || geometryTokens.get(item)?.measurer === measurer) continue;
-    const shape = shapeTokens.get(item);
-    if (shape === undefined) continue;
-    const ascent = listMarkerAscent(item, measurer);
-    const width = listMarkerWidth(item, measurer);
-    geometryTokens.set(item, {
-      measurer,
-      token: framedTokenJoin(['geometry', shape, String(width), String(ascent)]),
-    });
+    if (!item.picBullet) pendingMeasurerByItem.set(item, measurer);
   }
+  registeredMapMeasurer.set(listItems, measurer);
 }
 
 /** The token layout keys read for `item`: its geometry when registered, else `cacheToken`. */
 export function listLayoutToken(item: ResolvedListItem): string {
-  return geometryTokens.get(item)?.token ?? item.cacheToken;
+  if (item.picBullet) return item.cacheToken;
+  const measurer = pendingMeasurerByItem.get(item);
+  if (!measurer) return item.cacheToken;
+  const cached = geometryTokens.get(item);
+  if (cached && cached.measurer === measurer) return cached.token;
+  const shape = shapeTokens.get(item);
+  if (shape === undefined) return item.cacheToken;
+  const ascent = listMarkerAscent(item, measurer);
+  const width = listMarkerWidth(item, measurer);
+  const token = framedTokenJoin(['geometry', shape, String(width), String(ascent)]);
+  geometryTokens.set(item, { measurer, token });
+  return token;
 }
 
 /** The marker part of a block's flow key: its {@link listLayoutToken}, or none. */

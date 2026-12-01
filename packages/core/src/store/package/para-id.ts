@@ -258,22 +258,54 @@ export function withFreshParaIds(
   return { ...element, attributes, children } as OoxmlNode;
 }
 
-function isWmlParagraphElement(node: OoxmlNode): node is OoxmlElement {
+/** Leaf/property kinds that in normal OOXML cannot contain `<w:p>` descendants. */
+function isNonParagraphPropertyContainer(kind: OoxmlElement['kind']): boolean {
   return (
-    node.kind !== 'textValue' && node.namespaceUri === WML_NAMESPACE_URI && node.localName === 'p'
+    kind === 'paragraphProperties' ||
+    kind === 'runProperties' ||
+    kind === 'text' ||
+    kind === 'deletedText' ||
+    kind === 'instrText' ||
+    kind === 'tableProperties' ||
+    kind === 'tableGrid'
   );
 }
 
-/** Document-order WML `<w:p>` elements at any depth — typed AND demoted-generic (a demoted `w:p` is still a paragraph to Word), including paragraphs nested in table cells, SDTs and textbox content. */
-function collectWmlParagraphs(root: OoxmlElement): OoxmlElement[] {
+/**
+ * Single-pass collection of all document-order WML `<w:p>` elements and every non-w14
+ * namespace prefix bound anywhere in the tree. Tracks whether any `<w:p>` appeared inside a
+ * property/leaf subtree so `rebuild` can safely skip those subtrees in ordinary documents.
+ */
+function scanParagraphsAndConflicts(root: OoxmlElement): {
+  readonly paragraphs: OoxmlElement[];
+  readonly conflicting: Set<string>;
+  readonly hasNestedInPropertyContainer: boolean;
+} {
   const paragraphs: OoxmlElement[] = [];
-  const visit = (node: OoxmlNode): void => {
+  const conflicting = new Set<string>();
+  let hasNestedInPropertyContainer = false;
+  const visit = (node: OoxmlNode, insidePropertyContainer: boolean): void => {
     if (node.kind === 'textValue') return;
-    if (isWmlParagraphElement(node)) paragraphs.push(node);
-    for (const child of node.children) visit(child);
+    const bindings = node.namespaceBindings;
+    if (bindings.length > 0) {
+      for (let i = 0; i < bindings.length; i += 1) {
+        const binding = bindings[i]!;
+        if (binding.namespaceUri !== W14_NAMESPACE_URI) conflicting.add(binding.prefix);
+      }
+    }
+    if (node.localName === 'p' && node.namespaceUri === WML_NAMESPACE_URI) {
+      paragraphs.push(node);
+      if (insidePropertyContainer) hasNestedInPropertyContainer = true;
+    }
+    const children = node.children;
+    if (children.length === 0) return;
+    const nextInside = insidePropertyContainer || isNonParagraphPropertyContainer(node.kind);
+    for (let i = 0; i < children.length; i += 1) {
+      visit(children[i]!, nextInside);
+    }
   };
-  visit(root);
-  return paragraphs;
+  visit(root, false);
+  return { paragraphs, conflicting, hasNestedInPropertyContainer };
 }
 
 function isIdentityAttribute(attribute: OoxmlAttribute): boolean {
@@ -281,20 +313,6 @@ function isIdentityAttribute(attribute: OoxmlAttribute): boolean {
     attribute.namespaceUri === W14_NAMESPACE_URI &&
     (attribute.localName === 'paraId' || attribute.localName === 'textId')
   );
-}
-
-/** Every prefix that ANY binding in the tree ties to a URI other than w14 — a prefix in this set can be shadowed at some paragraph's depth (`xmlns:w14="urn:evil"` mid-tree) and is unusable for minting. */
-function conflictingW14Prefixes(root: OoxmlElement): ReadonlySet<string> {
-  const conflicting = new Set<string>();
-  const visit = (node: OoxmlNode): void => {
-    if (node.kind === 'textValue') return;
-    for (const binding of node.namespaceBindings) {
-      if (binding.namespaceUri !== W14_NAMESPACE_URI) conflicting.add(binding.prefix);
-    }
-    for (const child of node.children) visit(child);
-  };
-  visit(root);
-  return conflicting;
 }
 
 /** A prefix for the w14 URI outside the conflicting set — usable at EVERY depth. */
@@ -311,9 +329,9 @@ function chooseW14Prefix(conflicting: ReadonlySet<string>): string {
 }
 
 function freezeElement(element: OoxmlElement): OoxmlElement {
-  Object.freeze(element.attributes);
-  Object.freeze(element.namespaceBindings);
-  Object.freeze(element.children);
+  if (!Object.isFrozen(element.attributes)) Object.freeze(element.attributes);
+  if (!Object.isFrozen(element.namespaceBindings)) Object.freeze(element.namespaceBindings);
+  if (!Object.isFrozen(element.children)) Object.freeze(element.children);
   return Object.freeze(element);
 }
 
@@ -334,7 +352,9 @@ function freezeElement(element: OoxmlElement): OoxmlElement {
  * must never become unopenable over an identity enhancement.
  */
 export function normalizeParagraphIdentity(part: OoxmlPart): OoxmlPart {
-  const paragraphs = collectWmlParagraphs(part.root);
+  const { paragraphs, conflicting, hasNestedInPropertyContainer } = scanParagraphsAndConflicts(
+    part.root
+  );
   // Collision universe: PARAGRAPH ids only — MS-DOCX scopes uniqueness to paragraphs,
   // so a paraId planted on some other element (attacker noise) neither blocks a mint
   // nor gets deduplicated. The split path's `usedParaIds` walks the whole tree and is
@@ -342,7 +362,8 @@ export function normalizeParagraphIdentity(part: OoxmlPart): OoxmlPart {
   const seen = new Set<string>();
   const toMint: OoxmlElement[] = [];
   let keptAny = false;
-  for (const paragraph of paragraphs) {
+  for (let i = 0; i < paragraphs.length; i += 1) {
+    const paragraph = paragraphs[i]!;
     const value = paraIdOf(paragraph);
     const canonical = value !== null && isValidParaId(value) ? value.toUpperCase() : null;
     if (canonical !== null && !seen.has(canonical)) {
@@ -364,39 +385,50 @@ export function normalizeParagraphIdentity(part: OoxmlPart): OoxmlPart {
   // under it fails validation for every paragraph inside the shadow, and the fail-open
   // below would then strip identity from the WHOLE document. Mint under a fresh alias
   // (outside the conflicting set → valid at every depth) instead.
-  const conflicting = conflictingW14Prefixes(part.root);
   const prefix =
     rootPrefix !== null && !conflicting.has(rootPrefix) ? rootPrefix : chooseW14Prefix(conflicting);
   const needsRootBinding = !part.root.namespaceBindings.some(
     (binding) => binding.prefix === prefix && binding.namespaceUri === W14_NAMESPACE_URI
   );
   const attributesByNodeId = new Map<string, readonly OoxmlAttribute[]>();
-  for (const paragraph of toMint) {
+  for (let i = 0; i < toMint.length; i += 1) {
+    const paragraph = toMint[i]!;
     const minted = mintParaId(paragraph.id, seen);
     seen.add(minted);
-    attributesByNodeId.set(paragraph.id, [
-      ...mintedParagraphIdentityAttributes(prefix, minted),
-      ...paragraph.attributes.filter((attribute) => !isIdentityAttribute(attribute)),
-    ]);
+    const mintedAttrs = mintedParagraphIdentityAttributes(prefix, minted);
+    if (paragraph.attributes.length === 0) {
+      attributesByNodeId.set(paragraph.id, mintedAttrs);
+    } else {
+      const kept: OoxmlAttribute[] = [mintedAttrs[0]!, mintedAttrs[1]!];
+      for (let a = 0; a < paragraph.attributes.length; a += 1) {
+        const attribute = paragraph.attributes[a]!;
+        if (!isIdentityAttribute(attribute)) kept.push(attribute);
+      }
+      attributesByNodeId.set(paragraph.id, Object.freeze(kept));
+    }
   }
 
   const rebuild = (node: OoxmlNode): OoxmlNode => {
     if (node.kind === 'textValue') return node;
+    if (!hasNestedInPropertyContainer && isNonParagraphPropertyContainer(node.kind)) return node;
+    const oldChildren = node.children;
     let children: OoxmlNode[] | null = null;
-    node.children.forEach((child, index) => {
+    for (let index = 0; index < oldChildren.length; index += 1) {
+      const child = oldChildren[index]!;
       const next = rebuild(child);
       if (next !== child) {
-        children ??= [...node.children];
+        children ??= oldChildren.slice();
         children[index] = next;
       }
-    });
+    }
     const attributes = attributesByNodeId.get(node.id);
     if (!attributes && !children) return node;
-    return freezeElement({
+    if (children) Object.freeze(children);
+    return Object.freeze({
       ...node,
       ...(children ? { children } : {}),
       ...(attributes ? { attributes } : {}),
-    } as OoxmlElement);
+    }) as OoxmlElement;
   };
 
   let root = rebuild(part.root) as OoxmlElement;

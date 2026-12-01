@@ -271,13 +271,22 @@ export function mergedFlowBlocks(
   numberingIndex?: NumberingIndex,
   excludedParagraphs?: ReadonlySet<string> | (() => ReadonlySet<string>)
 ): OoxmlElement[] {
-  const blocks = flowBlocksWithParent(children).flatMap((entry) => [
-    ...tableRecoveryParagraphs(entry.block, displayMode, authorFilter).map((block) => ({
-      ...entry,
-      block: projectRevisionFormatting(block, displayMode, authorFilter),
-    })),
-    { ...entry, block: projectRevisionFormatting(entry.block, displayMode, authorFilter) },
-  ]);
+  const rawBlocks = flowBlocksWithParent(children);
+  const blocks: ParentedBlock[] = [];
+  for (let i = 0; i < rawBlocks.length; i += 1) {
+    const entry = rawBlocks[i]!;
+    if (entry.block.kind === 'table') {
+      const recovered = tableRecoveryParagraphs(entry.block, displayMode, authorFilter);
+      for (let r = 0; r < recovered.length; r += 1) {
+        blocks.push({
+          ...entry,
+          block: projectRevisionFormatting(recovered[r]!, displayMode, authorFilter),
+        });
+      }
+    }
+    const projected = projectRevisionFormatting(entry.block, displayMode, authorFilter);
+    blocks.push(projected === entry.block ? entry : { ...entry, block: projected });
+  }
   const revisionBlocks = withMergedParagraphs(blocks, displayMode, authorFilter).filter((entry) =>
     acceptStoryBlock(entry.block, displayMode, authorFilter)
   );

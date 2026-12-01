@@ -216,6 +216,37 @@ function bodyChildrenOf(part: OoxmlPart): readonly OoxmlNode[] | null {
   return null;
 }
 
+function bodyParagraphLookup(bodyChildren: readonly OoxmlNode[] | null): {
+  readonly byId: ReadonlyMap<string, OoxmlNode>;
+  readonly bodyIndexById: ReadonlyMap<string, number>;
+} {
+  const byId = new Map<string, OoxmlNode>();
+  const bodyIndexById = new Map<string, number>();
+  if (!bodyChildren) return { byId, bodyIndexById };
+  const visitSdt = (node: OoxmlNode, depth: number): void => {
+    if (node.kind === 'textValue' || depth > 8) return;
+    if (node.kind === 'paragraph') {
+      byId.set(node.id, node);
+      return;
+    }
+    if (node.kind === 'contentControl' || node.kind === 'contentControlContent') {
+      for (let i = 0; i < node.children.length; i += 1) {
+        visitSdt(node.children[i]!, depth + 1);
+      }
+    }
+  };
+  for (let i = 0; i < bodyChildren.length; i += 1) {
+    const child = bodyChildren[i]!;
+    if (child.kind === 'paragraph') {
+      byId.set(child.id, child);
+      bodyIndexById.set(child.id, i);
+    } else if (child.kind === 'contentControl') {
+      visitSdt(child, 0);
+    }
+  }
+  return { byId, bodyIndexById };
+}
+
 export function tocLinkRanges(
   part: OoxmlPart,
   styles: StyleCascadeTable | undefined
@@ -236,7 +267,9 @@ export function tocLinkRanges(
     for (let i = 0; i < carried.watched.length; i += 1) {
       const entry = carried.watched[i]!;
       const current =
-        entry.bodyIndex >= 0 && bodyChildren !== null && bodyChildren[entry.bodyIndex] === entry.node
+        entry.bodyIndex >= 0 &&
+        bodyChildren !== null &&
+        bodyChildren[entry.bodyIndex] === entry.node
           ? entry.node
           : findNode(part, entry.id);
       if (current !== entry.node) {
@@ -249,13 +282,7 @@ export function tocLinkRanges(
       return carried.ranges;
     }
   }
-  const bodyIndexById = new Map<string, number>();
-  if (bodyChildren) {
-    for (let i = 0; i < bodyChildren.length; i += 1) {
-      const child = bodyChildren[i]!;
-      if (child.kind === 'paragraph') bodyIndexById.set(child.id, i);
-    }
-  }
+  const { byId: bodyById, bodyIndexById } = bodyParagraphLookup(bodyChildren);
   const watched: { readonly id: string; readonly node: OoxmlNode; readonly bodyIndex: number }[] =
     [];
   const watchedIds = new Set<string>();
@@ -269,7 +296,7 @@ export function tocLinkRanges(
       ...toc.resultParagraphIds,
       toc.endParagraphId,
     ])) {
-      const paragraph = findNode(part, id);
+      const paragraph = bodyById.get(id) ?? findNode(part, id);
       if (paragraph?.kind !== 'paragraph') continue;
       if (!watchedIds.has(id)) {
         watchedIds.add(id);
