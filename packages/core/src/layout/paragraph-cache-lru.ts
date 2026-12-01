@@ -95,6 +95,16 @@ export class ParagraphCacheLru<T> {
     }
   }
 
+  /** Allocation-free oldest-first walk. Safe when `visit` deletes the current entry. */
+  forEachFromOldest(visit: (entry: ParagraphCacheEntry<T>) => void): void {
+    let entry = this.head;
+    while (entry) {
+      const next = entry.next;
+      visit(entry);
+      entry = next;
+    }
+  }
+
   *keys(): IterableIterator<string> {
     for (const key of this.entries.keys()) yield key;
   }

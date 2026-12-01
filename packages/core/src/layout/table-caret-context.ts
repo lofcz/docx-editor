@@ -96,11 +96,22 @@ function readTableCaretContext(
   layout: SemanticLayout,
   paragraphId: string
 ): TableCellContext | null {
+  let location: Location | undefined;
+  for (const page of layout.pages) {
+    const paragraphs = contribution(page).paragraphs;
+    if (paragraphs.size === 0) continue;
+    const candidate = paragraphs.get(paragraphId);
+    if (candidate && (!location || location.tableId.length < candidate.tableId.length))
+      location = candidate;
+  }
+  if (!location) return null;
   let summary = layoutSummaries.get(layout);
   if (!summary) {
     summary = new Map();
     for (const page of layout.pages) {
-      for (const [id, part] of contribution(page).tables) {
+      const tables = contribution(page).tables;
+      if (tables.size === 0) continue;
+      for (const [id, part] of tables) {
         let table = summary.get(id);
         if (!table) {
           table = { rows: new Map(), columns: 0 };
@@ -112,13 +123,6 @@ function readTableCaretContext(
     }
     layoutSummaries.set(layout, summary);
   }
-  let location: Location | undefined;
-  for (const page of layout.pages) {
-    const candidate = contribution(page).paragraphs.get(paragraphId);
-    if (candidate && (!location || location.tableId.length < candidate.tableId.length))
-      location = candidate;
-  }
-  if (!location) return null;
   const table = summary.get(location.tableId)!;
   return {
     tableId: location.tableId,

@@ -49,7 +49,7 @@ import {
   contentControlSubtreeToken,
 } from './content-control-context-token.ts';
 
-import { modelRangeOf, sameModelRange } from './content-control-model-range.ts';
+import { modelRangeOf } from './content-control-model-range.ts';
 import { depthBelowGlyphs } from './run-text-effect-extent.ts';
 
 export { contentControlContextToken };
@@ -106,25 +106,18 @@ const collectedIndexByAnchor = new FieldResultsModeMemo<
   }
 >();
 
-function firstStoryChildOf(part: OoxmlPart): OoxmlNode | null {
-  for (const story of storyRootsOf(part)) {
-    if (story.root.kind === 'textValue') continue;
-    for (const child of story.root.children) {
-      if (child.kind !== 'textValue') return child;
-    }
-  }
-  return null;
-}
-
 export function collectedControlIndexOf(part: OoxmlPart): CollectedControlIndex {
   const cached = collectedControlIndexes.get(part);
   if (cached !== undefined) return cached;
   const lists = collectControlLists(part);
-  const anchor = firstStoryChildOf(part);
-  const slot = anchor ? collectedIndexByAnchor.get(anchor) : undefined;
-  if (slot && sameRefs(slot.lists, lists)) {
-    collectedControlIndexes.set(part, slot.index);
-    return slot.index;
+  const anchors = storyAnchorChildrenOf(part, storyRootsOf(part));
+  for (const anchor of anchors) {
+    const slot = collectedIndexByAnchor.get(anchor);
+    if (slot && sameRefs(slot.lists, lists)) {
+      collectedControlIndexes.set(part, slot.index);
+      for (const each of anchors) collectedIndexByAnchor.set(each, slot);
+      return slot.index;
+    }
   }
   const controls: CollectedControl[] = [];
   for (const list of lists) {
@@ -142,7 +135,8 @@ export function collectedControlIndexOf(part: OoxmlPart): CollectedControlIndex 
     neededParagraphIds,
     neededToken: `${[...neededBlockIds].sort().join(',')};${[...neededParagraphIds].sort().join(',')}`,
   };
-  if (anchor) collectedIndexByAnchor.set(anchor, { lists, index });
+  const slot = { lists, index };
+  for (const anchor of anchors) collectedIndexByAnchor.set(anchor, slot);
   collectedControlIndexes.set(part, index);
   return index;
 }
@@ -704,61 +698,6 @@ function boundaryRecordOf(
   return { ...recordWithoutGeometry(collected), fragments };
 }
 
-function sameGeometryFragments(
-  left: readonly ContentControlGeometryFragment[],
-  right: readonly ContentControlGeometryFragment[]
-): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    const a = left[index]!;
-    const b = right[index]!;
-    if (a === b) continue;
-    if (a.pageIndex !== b.pageIndex) return false;
-    if (
-      a.box.x !== b.box.x ||
-      a.box.y !== b.box.y ||
-      a.box.width !== b.box.width ||
-      a.box.height !== b.box.height
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function sameBoundaryRecord(
-  left: ContentControlBoundaryRecord,
-  right: ContentControlBoundaryRecord
-): boolean {
-  return (
-    left.id === right.id &&
-    left.alias === right.alias &&
-    left.tag === right.tag &&
-    left.controlType === right.controlType &&
-    left.lock === right.lock &&
-    left.effectiveLock === right.effectiveLock &&
-    left.placeholder === right.placeholder &&
-    left.bound === right.bound &&
-    left.nestingDepth === right.nestingDepth &&
-    left.level === right.level &&
-    left.firstFragmentIndex === right.firstFragmentIndex &&
-    sameModelRange(left.range, right.range) &&
-    sameGeometryFragments(left.fragments, right.fragments)
-  );
-}
-
-function sameBoundaryList(
-  left: readonly ContentControlBoundaryRecord[] | undefined,
-  right: readonly ContentControlBoundaryRecord[]
-): boolean {
-  if (!left) return right.length === 0;
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    if (!sameBoundaryRecord(left[index]!, right[index]!)) return false;
-  }
-  return true;
-}
-
 /** Copy layout-level content-control metadata onto a pages/revision shell. */
 export function withContentControlMetadata(
   layout: Pick<SemanticLayout, 'revision' | 'pages'>,
@@ -789,7 +728,14 @@ const wrappedPages = new WeakMap<
  * an identity-reused page. When no page wrapper needs rewriting, the prior `pages` array is
  * kept by reference so a no-change resume still satisfies `layout.pages` identity.
  */
-import { boundaryParts, collectedControlIndexOverParts } from './content-control-boundary-parts.ts';
+import {
+  boundaryParts,
+  collectedControlIndexOverParts,
+  rememberBoundaryLayout,
+  sameBoundaryList,
+  storyAnchorChildrenOf,
+  tryCarryBoundaryLayout,
+} from './content-control-boundary-parts.ts';
 
 export function attachContentControlBoundaries(
   layout: SemanticLayout,
@@ -839,6 +785,14 @@ export function attachContentControlBoundaries(
   }
 
   const index = collectedControlIndexOverParts(parts);
+  if (!work) {
+    const stamp = neededStampOf(index.neededToken);
+    const carried = tryCarryBoundaryLayout(layout, index, token, (page) => {
+      const contribution = pageContribution(page, index, stamp);
+      return contribution.blocks.length > 0 || contribution.spans.length > 0;
+    });
+    if (carried) return carried;
+  }
   const geometry = placedGeometryOf(layout, index, work);
   const contentControls = index.controls.map((entry) => boundaryRecordOf(entry, geometry, work));
   const byPage = new Map<number, ContentControlBoundaryRecord[]>();
@@ -892,6 +846,7 @@ export function attachContentControlBoundaries(
     return layout;
   }
 
+  rememberBoundaryLayout(index, token, layout.pages, pages, contentControls);
   return {
     ...layout,
     pages,

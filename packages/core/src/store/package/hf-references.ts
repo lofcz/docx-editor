@@ -22,6 +22,7 @@ import { walkStoryBlocks } from './content-control-walk.ts';
 import { readOnOffChild } from './ooxml-shared.ts';
 import { resolveRelationship, type RelationshipRecord } from './relationships.ts';
 import { isSettingsElement, settingsOnOff } from './settings-onoff.ts';
+import { weakRefOf, type WeakRefOf } from './weak-ref.ts';
 
 const HEADER_REL_TYPE =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships/header';
@@ -167,6 +168,23 @@ function sectionPropertySummaryOf(node: OoxmlNode): SectionPropertySubtreeSummar
   return result;
 }
 
+interface LastSectionPropertyScan {
+  readonly children: WeakRefOf<readonly OoxmlNode[]>;
+  readonly bodySectPr: OoxmlElement | undefined;
+  readonly result: readonly (OoxmlElement | null)[];
+}
+const lastSectionPropertyScans = new Map<string, LastSectionPropertyScan>();
+const MAX_SECTION_PROPERTY_SCANS = 16;
+
+function sameSectPrList(
+  a: readonly OoxmlElement[],
+  b: readonly OoxmlElement[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 /**
  * `w:sectPr` nodes in section order, aligned with layout's `enumerateDocumentSections`.
  *
@@ -176,10 +194,53 @@ function sectionPropertySummaryOf(node: OoxmlNode): SectionPropertySubtreeSummar
 export function collectSectionPropertyNodes(root: OoxmlNode): Array<OoxmlElement | null> {
   const body = findBody(root);
   if (!body) return [];
+  const children = body.children;
+  const bodySectPr = childNamed(body, 'sectPr');
+  const previous = lastSectionPropertyScans.get(body.id);
+  const previousChildren = previous?.children.deref();
+  if (
+    previous &&
+    previousChildren &&
+    previousChildren.length === children.length &&
+    previous.bodySectPr === bodySectPr &&
+    children.length >= 16
+  ) {
+    let changedCount = 0;
+    let canCarry = true;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i]!;
+      const before = previousChildren[i]!;
+      if (child === before) continue;
+      changedCount += 1;
+      if (changedCount > 4) {
+        canCarry = false;
+        break;
+      }
+      const nextSummary = sectionPropertySummaryOf(child);
+      const prevSummary = sectionPropertySummaryOf(before);
+      if (
+        (nextSummary.blockCount === 0) !== (prevSummary.blockCount === 0) ||
+        nextSummary.lastBlockEndsSection !== prevSummary.lastBlockEndsSection ||
+        !sameSectPrList(nextSummary.sectionProperties, prevSummary.sectionProperties)
+      ) {
+        canCarry = false;
+        break;
+      }
+    }
+    if (canCarry) {
+      lastSectionPropertyScans.delete(body.id);
+      lastSectionPropertyScans.set(body.id, {
+        children: weakRefOf(children),
+        bodySectPr,
+        result: previous.result,
+      });
+      return previous.result as Array<OoxmlElement | null>;
+    }
+  }
   const found: Array<OoxmlElement | null> = [];
   let blockCount = 0;
   let lastBlockEndsSection = false;
-  for (const child of body.children) {
+  for (const child of children) {
     const summary = sectionPropertySummaryOf(child);
     if (summary.blockCount === 0) continue;
     blockCount += summary.blockCount;
@@ -191,10 +252,20 @@ export function collectSectionPropertyNodes(root: OoxmlNode): Array<OoxmlElement
   }
   if (found.length >= MAX_SECTION_PROPERTY_NODES) return found;
   if (blockCount === 0 || !lastBlockEndsSection) {
-    found.push(childNamed(body, 'sectPr') ?? null);
-  } else {
-    const bodySectPr = childNamed(body, 'sectPr');
-    if (bodySectPr) found.push(bodySectPr);
+    found.push(bodySectPr ?? null);
+  } else if (bodySectPr) {
+    found.push(bodySectPr);
+  }
+  if (children.length >= 16) {
+    lastSectionPropertyScans.delete(body.id);
+    lastSectionPropertyScans.set(body.id, {
+      children: weakRefOf(children),
+      bodySectPr,
+      result: found,
+    });
+    if (lastSectionPropertyScans.size > MAX_SECTION_PROPERTY_SCANS) {
+      lastSectionPropertyScans.delete(lastSectionPropertyScans.keys().next().value!);
+    }
   }
   return found;
 }

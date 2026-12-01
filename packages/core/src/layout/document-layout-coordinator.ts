@@ -251,6 +251,7 @@ function* layoutDocumentViewInModeSteps(
     blockReservations: options.blockReservations,
     contentControlCollapse: options.contentControlCollapse,
   } satisfies Record<CoordinatorInputsFor<'semantic-layout'>, unknown>;
+  const sectionFurniture = semanticInputs.furniture.sectionFurniture();
   const semanticOptions = {
     measurer: semanticInputs.measurer,
     cache: semanticInputs.cache,
@@ -260,8 +261,11 @@ function* layoutDocumentViewInModeSteps(
     defaultTabStopPt: semanticInputs.defaultTabStopPt,
     compatibilityMode: semanticInputs.compatibilityMode?.(),
     numberingIndex: semanticInputs.numberingIndex?.(),
-    sectionFurniture: semanticInputs.furniture.sectionFurniture(),
-    furniture: semanticInputs.furniture.furniture(),
+    sectionFurniture,
+    furniture:
+      sectionFurniture.length > 0
+        ? sectionFurniture[sectionFurniture.length - 1]
+        : semanticInputs.furniture.furniture(),
     // A settings.xml flag: every section's resolved parts carry the same value.
     evenAndOddHeaders:
       semanticInputs.view.headerFooterPartsBySection()[0]?.evenAndOddHeaders === true,

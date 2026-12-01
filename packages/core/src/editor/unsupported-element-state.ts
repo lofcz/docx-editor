@@ -53,6 +53,14 @@ export function validateUnsupportedElementRules(
 }
 
 export function createUnsupportedElementProjection(rules: readonly UnsupportedElementRule[]) {
+  if (rules.length === 0) {
+    return {
+      part: <T>(part: T): T => part,
+      view: <T>(view: T): T => view,
+      includePartial: false,
+      geometryKey: () => '[]',
+    };
+  }
   const geometry = new Map<string, string>();
   const projector = createUnsupportedContentProjector((element: UnsupportedElement) => {
     const rule = rules.find((candidate) => candidate.match?.(element) ?? true);

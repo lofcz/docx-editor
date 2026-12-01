@@ -3,6 +3,7 @@ import { withoutUnlistedChanges } from './revision-hidden-sites.ts';
 import { WML_NAMESPACE_URI, type OoxmlElement, type OoxmlNode } from '@docx-editor.dev/core/store';
 import { MAX_XML_DEPTH } from '../store/package/xml-reader.ts';
 import { keepsSubtreeMemo } from '../store/package/subtree-memo-policy.ts';
+import { mayHaveRevisionSite } from '../store/store/revision-site-candidates.ts';
 import { isParagraphMarkRevision } from '../store/store/tree-op-nodes.ts';
 import { recordedProperties } from '../store/store/tree-op-tracked-properties.ts';
 import { cacheProjection } from './bounded-projection-cache.ts';
@@ -109,6 +110,7 @@ function projectedFormatting(
 ): OoxmlElement {
   if ((mode === 'all-markup' && !revisionFilterSelects(filter)) || depth >= MAX_XML_DEPTH)
     return node;
+  if (!mayHaveRevisionSite(node)) return node;
   // Leaf elements and text containers cannot hold a tracked formatting record.
   // Do not retain a per-view map for every property and text element in a large document.
   if (node.children.every((child) => child.kind === 'textValue')) return node;

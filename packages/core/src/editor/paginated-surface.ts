@@ -173,6 +173,7 @@ import {
   type StoryScope,
   type TreeDocOp,
 } from '@docx-editor.dev/core/store';
+import { attachSurfaceExportSeed } from './surface-export-seed.ts';
 import { resolveSelectedDrawingRecord } from './docx-editor-images.ts';
 import { drawingClipboardDeps } from './drawing-paste-target.ts';
 import { createHiddenMarkEditing, type RevisionView } from './hidden-mark-joins.ts';
@@ -409,7 +410,7 @@ import { fontTableSerifHangulFace } from '../store/package/font-table-alternates
 import { resolveNotesPart } from '../store/package/note-references.ts';
 import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
 import { contentLockedOrBound, removalLocked, treeLockRefusal } from './content-control-locks.ts';
-import { overlaySheet, sizeOverlaySheets } from './surface-overlay-sheet.ts';
+import { createSurfaceOverlaySheets, sizeOverlaySheets } from './surface-overlay-sheet.ts';
 import type { SurfaceOverlayFrame, SurfaceOverlayPainter } from './surface-overlay-sheet.ts';
 import { createPaintObservers } from './surface-paint-observer.ts';
 
@@ -500,6 +501,14 @@ export function mountPaginatedSurface(
     return `${options.producer ?? defaults?.producer ?? 'fixed-measurer'}@scale:${scale}`;
   }
   let producer = producerIdentity();
+  const unregisterExportSeed = attachSurfaceExportSeed({
+    session, layoutCache, isDestroyed: () => destroyed, currentLayout: () => currentLayout,
+    isSettled: () => opening.limit === null && !deferredLayout.pending(),
+    isPlainMode: () => !showFieldCodes && !options.paragraphAppearance && fieldScope.layout.fieldResults !== 'editable' && fieldScope.layout.fieldDate === undefined && blockView.reservations() === undefined && blockView.collapseOption() === undefined,
+    displayMode: () => revisionDisplayMode(), revisionFilter: () => revisionFilter(), revisionMarkup: () => markupSettings.current(),
+    measurer: () => measurer, producer: () => producer,
+    hasCustomMeasurerOrProjection: () => unsupportedProjection.view(session) !== session || inlineWidgets.native(measurer) !== measurer,
+  });
   // `lockedControlNavigation: 'atomic'`: inline controls with locked content are one caret unit.
   const atomicNavigation = options.lockedControlNavigation === 'atomic';
   // Construction only. Everything read at RUN time (focus, selection, listeners, timers)
@@ -510,44 +519,27 @@ export function mountPaginatedSurface(
   const hostListeners = createSurfaceHostListeners(() => pagesLayer);
   fieldScope.listeners(pagesLayer);
 
-  // The one highlight the browser cannot draw. A SIBLING of the pages, never a child: the
-  // page painter sweeps anything it did not paint out of its own subtree, and a stray child
-  // of a contenteditable is editable content a keystroke could land in.
-  const overlayLayer = overlaySheet(mountDocument, 'docx-selection-overlay');
-
-  // Commented text, highlighted the way Word highlights it. Its own layer OVER the pages —
-  // under them the band is invisible, because a page paints an opaque sheet — and the band
-  // multiplies rather than covers, which is what a real highlighter does: the yellow darkens
-  // the paper and leaves the black glyphs black.
-  const commentLayer = overlaySheet(mountDocument, 'docx-comment-overlay');
-  // Host text highlights (search results, glossary terms): painted by a facade-owned painter.
-  const highlightLayer = overlaySheet(mountDocument, 'docx-text-highlight-overlay');
+  const {
+    overlayLayer,
+    commentLayer,
+    highlightLayer,
+    remoteSelectionLayer,
+    bookmarkLayer,
+    tableFurnitureLayer,
+    dropLayer,
+    tableSelectLayer,
+    sheets,
+  } = createSurfaceOverlaySheets(mountDocument);
   let highlightPainter: SurfaceOverlayPainter | null = null;
   const paintObservers = createPaintObservers(
     () => render(false),
     () => hosting.parked()
   );
-  const remoteSelectionLayer = overlaySheet(mountDocument, 'docx-remote-selection-overlay');
-  const bookmarkLayer = overlaySheet(mountDocument, 'docx-bookmark-overlay');
-  const tableFurnitureLayer = overlaySheet(mountDocument, 'docx-table-furniture', false);
   let drop: ReturnType<typeof bindSurfaceDragControllers> | null = null;
-  const dropLayer = overlaySheet(mountDocument, 'docx-drop-overlay');
-  const tableSelectLayer = overlaySheet(mountDocument, 'docx-table-select-layer', false);
   let tableSelectHandle: SurfaceTableSelectHandle | null = null;
   let updateTableInteractionForSelection = () => {};
 
   container.style.position = 'relative';
-  // Stacking order over the pages, bottom first.
-  const sheets = [
-    tableFurnitureLayer,
-    tableSelectLayer,
-    commentLayer,
-    bookmarkLayer,
-    highlightLayer,
-    remoteSelectionLayer,
-    overlayLayer,
-    dropLayer,
-  ];
   container.replaceChildren(pagesLayer, ...sheets);
 
   const caret = createSurfaceCaret(
@@ -5720,6 +5712,7 @@ export function mountPaginatedSurface(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      unregisterExportSeed();
       opening.stop();
       opening.limit = null; // So cancelling a deferred pass clears the pending marker.
       deferredLayout.cancel();

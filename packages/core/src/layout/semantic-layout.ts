@@ -917,8 +917,9 @@ function* layoutBlocksPass(
   const prepassInputsValid = prepassNonListInputsValid && prepassMemo.listItems === listItems;
   const prepassValid =
     prepassInputsValid &&
-    prepassMemo.bodies.length === bodies.length &&
-    prepassMemo.bodies.every((block, index) => block === bodies[index]);
+    (prepassMemo.bodies === bodies ||
+      (prepassMemo.bodies.length === bodies.length &&
+        prepassMemo.bodies.every((block, index) => block === bodies[index])));
   const prepass: SectionPrepass = prepassValid ? prepassMemo : buildSectionPrepass();
   function buildSectionPrepass(): SectionPrepass {
     const unframed = columns.count === 1 && !options.disabledParagraphFrameIds;

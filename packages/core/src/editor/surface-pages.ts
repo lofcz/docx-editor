@@ -8,6 +8,7 @@ import {
   pagesToMaterialize,
   type CreateDocumentFurnitureSourceOptions,
   type CreateDocumentNotesInputOptions,
+  type PageRecord,
   type SemanticLayout,
   type SemanticSelection,
 } from '@docx-editor.dev/core/layout';
@@ -368,12 +369,47 @@ export function equalSurfaceExtents(left: SurfaceExtent, right: SurfaceExtent): 
   return true;
 }
 
+interface AppliedPageOffsetsState {
+  readonly scale: number;
+  readonly pageCount: number;
+  readonly extent: SurfaceExtent;
+}
+const appliedPageOffsetsState = new WeakMap<HTMLElement, AppliedPageOffsetsState>();
+
+function applyPageOffsetToElement(
+  element: HTMLElement,
+  page: PageRecord,
+  extent: SurfaceExtent,
+  scale: number
+): void {
+  const offsetX = extent.pageOffsetX.get(page.index) ?? 0;
+  const nextLeft = `${(page.box.x + offsetX) * scale}px`;
+  if (element.style.left !== nextLeft) element.style.left = nextLeft;
+  if (element.dataset.materialized !== 'true') return;
+  const { left, right } = tableSpill(page);
+  if (left || right) {
+    const clipLeft = `${-left * scale}px`;
+    const clipRight = `${-right * scale}px`;
+    if (element.style.getPropertyValue('--docx-table-clip-left') !== clipLeft)
+      element.style.setProperty('--docx-table-clip-left', clipLeft);
+    if (element.style.getPropertyValue('--docx-table-clip-right') !== clipRight)
+      element.style.setProperty('--docx-table-clip-right', clipRight);
+    if (!element.hasAttribute('data-table-overflow')) element.dataset.tableOverflow = '';
+  } else if (element.hasAttribute('data-table-overflow')) {
+    delete element.dataset.tableOverflow;
+    element.style.removeProperty('--docx-table-clip-left');
+    element.style.removeProperty('--docx-table-clip-right');
+  }
+}
+
 /**
  * Place each built page horizontally inside the extent.
  *
  * The painter reconciles page children in record order, including virtual shells, so indexing
  * that retained list is O(1); a selector here used to make one DOM query for every page on
- * every keystroke (hundreds of queries in a long document).
+ * every keystroke (hundreds of queries in a long document). When scale, page count, and
+ * surface extent are unchanged, non-materialized virtual shells keep their existing left
+ * offset and only materialized sheets (plus any fresh shell without a left offset) update.
  */
 export function applyPageOffsets(
   pagesLayer: HTMLElement,
@@ -381,26 +417,35 @@ export function applyPageOffsets(
   extent: SurfaceExtent,
   scale: number
 ): void {
-  for (const page of layout.pages) {
-    const element = pagesLayer.children.item(page.index) as HTMLElement | null;
-    if (element?.dataset.pageIndex !== String(page.index)) continue;
-    const offsetX = extent.pageOffsetX.get(page.index) ?? 0;
-    const nextLeft = `${(page.box.x + offsetX) * scale}px`;
-    if (element.style.left !== nextLeft) element.style.left = nextLeft;
-    if (element.dataset.materialized !== 'true') continue;
-    const { left, right } = tableSpill(page);
-    if (left || right) {
-      const clipLeft = `${-left * scale}px`;
-      const clipRight = `${-right * scale}px`;
-      if (element.style.getPropertyValue('--docx-table-clip-left') !== clipLeft)
-        element.style.setProperty('--docx-table-clip-left', clipLeft);
-      if (element.style.getPropertyValue('--docx-table-clip-right') !== clipRight)
-        element.style.setProperty('--docx-table-clip-right', clipRight);
-      if (!element.hasAttribute('data-table-overflow')) element.dataset.tableOverflow = '';
-    } else if (element.hasAttribute('data-table-overflow')) {
-      delete element.dataset.tableOverflow;
-      element.style.removeProperty('--docx-table-clip-left');
-      element.style.removeProperty('--docx-table-clip-right');
+  const previous = appliedPageOffsetsState.get(pagesLayer);
+  const children = pagesLayer.children;
+  if (
+    previous &&
+    previous.scale === scale &&
+    previous.pageCount === layout.pages.length &&
+    children.length === layout.pages.length &&
+    equalSurfaceExtents(previous.extent, extent)
+  ) {
+    for (let i = 0; i < children.length; i += 1) {
+      const element = children[i] as HTMLElement;
+      // Virtual unmaterialized shells are empty divs; `firstChild === null` avoids touching
+      // the `DOMStringMap` proxy across hundreds of shells on every keystroke.
+      if (element.firstChild === null || element.dataset.materialized !== 'true') continue;
+      const page = layout.pages[i];
+      if (page && element.dataset.pageIndex === String(page.index)) {
+        applyPageOffsetToElement(element, page, extent, scale);
+      }
     }
+    return;
   }
+  for (const page of layout.pages) {
+    const element = children.item(page.index) as HTMLElement | null;
+    if (element?.dataset.pageIndex !== String(page.index)) continue;
+    applyPageOffsetToElement(element, page, extent, scale);
+  }
+  appliedPageOffsetsState.set(pagesLayer, {
+    scale,
+    pageCount: layout.pages.length,
+    extent,
+  });
 }

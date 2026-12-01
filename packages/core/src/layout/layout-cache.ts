@@ -791,7 +791,7 @@ export function createBudgetedParagraphLayoutCache<T>(
       }
       namedBytes = named;
       admittedBytes = 0;
-      for (const entry of entries.fromOldest()) {
+      entries.forEachFromOldest((entry) => {
         if (generation - Math.max(entry.touched, entry.named) > RETAIN_GENERATION_TTL) {
           remove(entry.key);
           staleEvictions += 1;
@@ -806,7 +806,7 @@ export function createBudgetedParagraphLayoutCache<T>(
           remove(entry.key);
           supersededEvictions += 1;
         }
-      }
+      });
     },
 
     clear() {

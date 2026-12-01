@@ -294,6 +294,16 @@ function carriedTocs(container: OoxmlElement): readonly DetectedToc[] | undefine
     const child = container.children[index]!;
     const before = previous[index]!;
     if (child === before) continue;
+    // `detectTocsInContainer` only walks paragraphs and content controls; an edit inside a
+    // table or other non-paragraph, non-SDT child cannot change body TOC detection.
+    if (
+      child.kind !== 'paragraph' &&
+      !isContentControl(child) &&
+      before.kind !== 'paragraph' &&
+      !isContentControl(before)
+    ) {
+      continue;
+    }
     if (child.kind !== 'paragraph' || before.kind !== 'paragraph' || child.id !== before.id)
       return undefined;
     if (holdsFieldBoundary(child) || holdsFieldBoundary(before)) return undefined;

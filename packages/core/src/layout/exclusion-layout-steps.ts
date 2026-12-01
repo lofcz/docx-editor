@@ -40,6 +40,23 @@ import {
 import type { BlockLayoutResult } from './column-balance-layout.ts';
 import type { BlockLayoutOptions } from './semantic-layout-options.ts';
 
+interface CachedCollectedZones {
+  readonly inlineDrawingLayout: BlockLayoutOptions['inlineDrawingLayout'];
+  readonly drawingLayoutEpoch: string | undefined;
+  readonly contentWidthForReflow: number;
+  readonly drawingSourceOrder: BlockLayoutOptions['drawingSourceOrder'];
+  readonly columnKey: string;
+  readonly zones: ReadonlyMap<number, readonly ExclusionZone[]>;
+}
+const memoizedCollectedZones = new WeakMap<readonly PageRecord[], CachedCollectedZones>();
+
+function exclusionColumnKey(
+  layout: ReturnType<typeof exclusionColumnLayoutOf>
+): string {
+  if (!layout) return '';
+  return `${layout.columnCount}|${layout.columnGapPt}|${layout.contentWidth}|${(layout.columnLefts ?? []).join(',')}|${(layout.columnWidths ?? []).join(',')}`;
+}
+
 /** Extra full-document layouts after the reflow pass budget to detect a stable 2-cycle. */
 const MAX_DRAWING_EXCLUSION_STABILIZATION_PASSES = 2;
 
@@ -162,7 +179,21 @@ function* settleExclusionLayout(
     return null;
   const sourceOrderOf = exclusionSourceOrderOf(options);
   const exclusionColumnLayout = exclusionColumnLayoutOf(columns, contentWidthForReflow);
+  const columnKey = exclusionColumnKey(exclusionColumnLayout);
   const collectZones = (pages: readonly PageRecord[], memoized = false) => {
+    if (memoized) {
+      const cached = memoizedCollectedZones.get(pages);
+      if (
+        cached &&
+        cached.inlineDrawingLayout === options.inlineDrawingLayout &&
+        cached.drawingLayoutEpoch === options.drawingLayoutEpoch &&
+        cached.contentWidthForReflow === contentWidthForReflow &&
+        cached.drawingSourceOrder === options.drawingSourceOrder &&
+        cached.columnKey === columnKey
+      ) {
+        return cached.zones;
+      }
+    }
     const drawingZones = !options.inlineDrawingLayout
       ? new Map<number, readonly ExclusionZone[]>()
       : memoized
@@ -181,11 +212,22 @@ function* settleExclusionLayout(
             sourceOrderOf,
             exclusionColumnLayout
           );
-    return frameWrap.addParagraphFrameExclusions(
+    const zones = frameWrap.addParagraphFrameExclusions(
       pages,
       tableWrap.addFloatingTableExclusions(pages, drawingZones, exclusionColumnLayout),
       exclusionColumnLayout
     );
+    if (memoized) {
+      memoizedCollectedZones.set(pages, {
+        inlineDrawingLayout: options.inlineDrawingLayout,
+        drawingLayoutEpoch: options.drawingLayoutEpoch,
+        contentWidthForReflow,
+        drawingSourceOrder: options.drawingSourceOrder,
+        columnKey,
+        zones,
+      });
+    }
+    return zones;
   };
   let zonesByPage: ReadonlyMap<number, readonly ExclusionZone[]> = new Map();
   let result: BlockLayoutResult | null = null;

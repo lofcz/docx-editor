@@ -179,6 +179,36 @@ function shiftedTables(
   }));
 }
 
+function pushShiftedBoundary(
+  target: MarkdownSourceBoundary[],
+  sourceOffset: number,
+  markdownOffset: number,
+  collapseCollinear: boolean
+): void {
+  const len = target.length;
+  const previous = len > 0 ? target[len - 1] : undefined;
+  if (
+    previous !== undefined &&
+    previous.sourceOffset === sourceOffset &&
+    previous.markdownOffset === markdownOffset
+  ) {
+    return;
+  }
+  if (collapseCollinear && len > 1) {
+    const before = target[len - 2]!;
+    if (
+      previous !== undefined &&
+      previous.sourceOffset - before.sourceOffset ===
+        previous.markdownOffset - before.markdownOffset &&
+      sourceOffset - previous.sourceOffset === markdownOffset - previous.markdownOffset
+    ) {
+      target[len - 1] = { sourceOffset, markdownOffset };
+      return;
+    }
+  }
+  target.push({ sourceOffset, markdownOffset });
+}
+
 export function concatMarkdown(values: readonly MappedMarkdown[], separator = ''): MappedMarkdown {
   const count = values.length;
   if (count === 0) return EMPTY_MAPPED_MARKDOWN;
@@ -189,6 +219,31 @@ export function concatMarkdown(values: readonly MappedMarkdown[], separator = ''
   const paragraphs: MarkdownSourceParagraph[] = [];
   const tables: MarkdownSourceTable[] = [];
   const sepLen = separator.length;
+  let activeExact: {
+    sourceScope: string;
+    paragraphId: string;
+    sourceStart: number;
+    sourceEnd: number;
+    markdownStart: number;
+    markdownEnd: number;
+    completeBoundaries: boolean | undefined;
+    boundaries: MarkdownSourceBoundary[];
+  } | null = null;
+  const flushActive = (): void => {
+    if (!activeExact) return;
+    sources.push({
+      sourceScope: activeExact.sourceScope,
+      paragraphId: activeExact.paragraphId,
+      sourceStart: activeExact.sourceStart,
+      sourceEnd: activeExact.sourceEnd,
+      markdownStart: activeExact.markdownStart,
+      markdownEnd: activeExact.markdownEnd,
+      exact: true,
+      markdownBoundaries: activeExact.boundaries,
+      ...(activeExact.completeBoundaries ? { completeBoundaries: true } : {}),
+    });
+    activeExact = null;
+  };
   for (let index = 0; index < count; index += 1) {
     const value = values[index]!;
     if (index > 0 && sepLen > 0) {
@@ -197,28 +252,63 @@ export function concatMarkdown(values: readonly MappedMarkdown[], separator = ''
     }
     const valueSources = value.sources;
     if (valueSources.length > 0) {
-      if (offset === 0) {
-        for (let i = 0; i < valueSources.length; i += 1) sources.push(valueSources[i]!);
-      } else {
-        for (let i = 0; i < valueSources.length; i += 1) {
-          const source = valueSources[i]!;
+      for (let i = 0; i < valueSources.length; i += 1) {
+        const source = valueSources[i]!;
+        const shiftedStart = source.markdownStart + offset;
+        const shiftedEnd = source.markdownEnd + offset;
+        if (
+          activeExact !== null &&
+          source.exact &&
+          activeExact.sourceScope === source.sourceScope &&
+          activeExact.paragraphId === source.paragraphId &&
+          activeExact.completeBoundaries === source.completeBoundaries &&
+          activeExact.sourceEnd === source.sourceStart &&
+          activeExact.markdownEnd === shiftedStart
+        ) {
+          activeExact.sourceEnd = source.sourceEnd;
+          activeExact.markdownEnd = shiftedEnd;
           const rawBoundaries = source.markdownBoundaries;
-          let shiftedBoundaries: MarkdownSourceBoundary[] | undefined;
-          if (rawBoundaries !== undefined) {
-            shiftedBoundaries = new Array(rawBoundaries.length);
+          if (rawBoundaries) {
+            const collapse = activeExact.completeBoundaries === true;
             for (let j = 0; j < rawBoundaries.length; j += 1) {
-              const boundary = rawBoundaries[j]!;
-              shiftedBoundaries[j] = {
-                sourceOffset: boundary.sourceOffset,
-                markdownOffset: boundary.markdownOffset + offset,
-              };
+              const b = rawBoundaries[j]!;
+              pushShiftedBoundary(
+                activeExact.boundaries,
+                b.sourceOffset,
+                b.markdownOffset + offset,
+                collapse
+              );
             }
           }
+          continue;
+        }
+        flushActive();
+        if (source.exact && source.markdownBoundaries !== undefined) {
+          const rawBoundaries = source.markdownBoundaries;
+          const collapse = source.completeBoundaries === true;
+          const boundaries: MarkdownSourceBoundary[] = [];
+          for (let j = 0; j < rawBoundaries.length; j += 1) {
+            const b = rawBoundaries[j]!;
+            pushShiftedBoundary(boundaries, b.sourceOffset, b.markdownOffset + offset, collapse);
+          }
+          activeExact = {
+            sourceScope: source.sourceScope,
+            paragraphId: source.paragraphId,
+            sourceStart: source.sourceStart,
+            sourceEnd: source.sourceEnd,
+            markdownStart: shiftedStart,
+            markdownEnd: shiftedEnd,
+            completeBoundaries: source.completeBoundaries,
+            boundaries,
+          };
+        } else if (offset === 0) {
+          sources.push(source);
+        } else {
           sources.push({
             ...source,
-            markdownStart: source.markdownStart + offset,
-            markdownEnd: source.markdownEnd + offset,
-            markdownBoundaries: shiftedBoundaries,
+            markdownStart: shiftedStart,
+            markdownEnd: shiftedEnd,
+            markdownBoundaries: undefined,
           });
         }
       }
@@ -262,6 +352,7 @@ export function concatMarkdown(values: readonly MappedMarkdown[], separator = ''
       offset += value.markdown.length;
     }
   }
+  flushActive();
   return {
     markdown: chunks.join(''),
     sources,

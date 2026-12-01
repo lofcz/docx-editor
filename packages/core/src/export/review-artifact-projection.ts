@@ -16,6 +16,8 @@ import {
   type ReviewRange,
 } from '@docx-editor.dev/core/store';
 import { createExportReviewDerivationScope } from '../store/store/review-export-derivation.ts';
+import { collectReviewItems } from '../store/store/review-reads.ts';
+import { deepParagraphOrderOfPart } from '../store/store/review-paragraph-order.ts';
 import {
   inertPropertyChangeInputsOf,
   withoutInertPropertyChanges,
@@ -533,30 +535,52 @@ const referenceOrderByRoot = new WeakMap<OoxmlNode, ReadonlyMap<string, number>>
  * already capped in depth and element count where it was parsed. It skips run and paragraph
  * properties and text, which cannot hold a mark.
  */
+const NO_COMMENT_REFS: readonly string[] = Object.freeze([]);
+const subtreeCommentRefs = new WeakMap<OoxmlNode, readonly string[]>();
+
+function collectCommentRefIds(node: OoxmlNode, out: string[]): void {
+  if (
+    node.kind === 'textValue' ||
+    node.kind === 'text' ||
+    node.kind === 'runProperties' ||
+    node.kind === 'paragraphProperties'
+  ) {
+    return;
+  }
+  if (node.kind === 'commentReference') {
+    const id = attribute(node, WML_NAMESPACE_URI, 'id');
+    if (id !== undefined) out.push(id);
+    return;
+  }
+  const memoizable =
+    node.kind === 'paragraph' || node.kind === 'table' || node.kind === 'tableRow';
+  if (memoizable) {
+    const cached = subtreeCommentRefs.get(node);
+    if (cached !== undefined) {
+      for (let i = 0; i < cached.length; i += 1) out.push(cached[i]!);
+      return;
+    }
+  }
+  const start = out.length;
+  for (let i = 0; i < node.children.length; i += 1) {
+    collectCommentRefIds(node.children[i]!, out);
+  }
+  if (memoizable) {
+    subtreeCommentRefs.set(
+      node,
+      out.length > start ? Object.freeze(out.slice(start)) : NO_COMMENT_REFS
+    );
+  }
+}
+
 function referenceOrderOf(part: OoxmlPart): ReadonlyMap<string, number> {
   const cached = referenceOrderByRoot.get(part.root);
   if (cached) return cached;
   const order = new Map<string, number>();
-  let marks = 0;
-  const stack: OoxmlNode[] = [part.root];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    if (
-      node.kind === 'textValue' ||
-      node.kind === 'text' ||
-      node.kind === 'runProperties' ||
-      node.kind === 'paragraphProperties'
-    ) {
-      continue;
-    }
-    if (node.kind === 'commentReference') {
-      const id = attribute(node, WML_NAMESPACE_URI, 'id');
-      if (id !== undefined) order.set(id, marks++);
-      continue;
-    }
-    for (let index = node.children.length - 1; index >= 0; index -= 1) {
-      stack.push(node.children[index]!);
-    }
+  const refIds: string[] = [];
+  collectCommentRefIds(part.root, refIds);
+  for (let i = 0; i < refIds.length; i += 1) {
+    order.set(refIds[i]!, i);
   }
   referenceOrderByRoot.set(part.root, order);
   return order;
@@ -626,28 +650,40 @@ function artifactOf(
 
 interface ExportReviewQueue {
   readonly parts: readonly OoxmlPart[];
-  readonly derivation: ReturnType<typeof createExportReviewDerivationScope>;
+  readonly deepParagraphOrderOfPart: (part: OoxmlPart) => ReadonlyMap<string, number>;
   /** The listed items: property changes that leave the formatting unchanged are left out. */
   readonly items: readonly ReviewItem[];
   /** The records of the items left out and their paragraphs, which paint leaves unmarked. */
   readonly unlistedSites: UnlistedRevisionSites;
 }
 
-/** One transient review derivation of `pkg`, or null when it holds no review markup. */
-function exportReviewQueue(pkg: OoxmlPackage): ExportReviewQueue | null {
+/** One review derivation of `pkg`, or null when it holds no review markup. */
+function exportReviewQueue(
+  pkg: OoxmlPackage,
+  reuseAcrossRevisions = false
+): ExportReviewQueue | null {
   const main = pkg.parts.get(pkg.mainDocumentPart);
   if (!main) return null;
   const furnitureParts = storyParts(pkg, main);
   const parts = [main, ...furnitureParts];
   const commentsPart = pkg.parts.get(commentPartNameOf(pkg, main.name));
   if (!hasReviewMarkup(parts, commentsPart)) return null;
-  const derivation = createExportReviewDerivationScope();
-  const all = derivation.collectReviewItems({
+  const reviewInput = {
     storyPart: main,
     furnitureParts,
     commentsPart,
     commentsExtendedPart: pkg.parts.get(commentsExtendedPartNameOf(pkg, main.name)),
-  });
+  };
+  let all: ReviewItem[];
+  let deepOrder: (part: OoxmlPart) => ReadonlyMap<string, number>;
+  if (reuseAcrossRevisions) {
+    all = collectReviewItems(reviewInput);
+    deepOrder = deepParagraphOrderOfPart;
+  } else {
+    const derivation = createExportReviewDerivationScope();
+    all = derivation.collectReviewItems(reviewInput);
+    deepOrder = derivation.deepParagraphOrderOfPart;
+  }
   const items = withoutInertPropertyChanges(all, inertPropertyChangeInputsOf(pkg));
   const listed = new Set(items.map((item) => item.id));
   const unlisted = unlistedSitesOf(all.filter((item) => !listed.has(item.id)));
@@ -656,7 +692,7 @@ function exportReviewQueue(pkg: OoxmlPackage): ExportReviewQueue | null {
     paragraphs: unlisted.paragraphs,
     key: stylesAndNumberingKey(stylesPartOf(pkg)?.root ?? null, numberingRootOf(pkg)),
   };
-  return { parts, derivation, items, unlistedSites };
+  return { parts, deepParagraphOrderOfPart: deepOrder, items, unlistedSites };
 }
 
 /** Only the site ids are kept per package, so no derivation outlives the call that needed it. */
@@ -684,11 +720,12 @@ export function unlistedReviewSites(pkg: OoxmlPackage): UnlistedRevisionSites {
 /** Project every core review item without exposing OOXML nodes or mutation addresses. @internal */
 export function projectReviewArtifacts(
   layout: SemanticLayout,
-  pkg: OoxmlPackage
+  pkg: OoxmlPackage,
+  reuseAcrossRevisions = false
 ): readonly SemanticReviewArtifactRecord[] {
-  const queue = exportReviewQueue(pkg);
+  const queue = exportReviewQueue(pkg, reuseAcrossRevisions);
   if (!queue) return [];
-  const { parts, derivation, items } = queue;
+  const { parts, deepParagraphOrderOfPart: deepOrder, items } = queue;
   // The overwhelmingly common export has no review artifacts. Do not build a paragraph/page
   // occurrence index over a large settled layout unless there is something to place.
   if (items.length === 0) return [];
@@ -696,9 +733,7 @@ export function projectReviewArtifacts(
   // Orphan-only documents still publish their metadata, but avoid walking a potentially huge
   // semantic graph when there is no source range that can have a physical page occurrence.
   const occurrences =
-    ranges.length > 0
-      ? paragraphOccurrences(layout, pkg, parts, ranges, derivation.deepParagraphOrderOfPart)
-      : null;
+    ranges.length > 0 ? paragraphOccurrences(layout, pkg, parts, ranges, deepOrder) : null;
   const ids = publicReviewIds(items);
   // `exportReviewQueue` puts the main document part first.
   const referenceOrder = items.some((item) => item.kind === 'comment')

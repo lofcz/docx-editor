@@ -38,7 +38,12 @@ import { sniffImageMime } from '../store/package/image-resources.ts';
 import { IMAGE_RESOURCE_HARD_CEILINGS } from '../store/runtime/limits.ts';
 import { createInlineDrawingLayoutBundle } from '../layout/inline-drawing-source.ts';
 import { releasePageFieldProjectionState } from '../layout/field-page-furniture.ts';
-import { createParagraphLayoutCache } from '../layout/layout-cache.ts';
+import { createParagraphLayoutCache, type ParagraphLayoutCache } from '../layout/layout-cache.ts';
+import {
+  createReadThroughParagraphCache,
+  liveSurfaceExportSeedOf,
+  packageMayHaveRevisionSites,
+} from '../layout/live-surface-export-seed.ts';
 import { createLayoutSession } from '../layout/layout-session.ts';
 import { releaseOverflowPageShellState } from '../layout/page-furniture-insets.ts';
 import type { AnchoredDrawingRecord, InlineDrawingRecord } from '../layout/drawing-layout.ts';
@@ -361,14 +366,35 @@ export function openDocumentForExport(
   const initialView = opened.view;
   const reuseAcrossRevisions = options.reuseAcrossRevisions ?? sourceIsView;
   const timeoutMs = normalizedResourceTimeout(options.resourceTimeoutMs);
-  const initialMeasurer = options.measurer ?? createFixedMeasurer();
+  const canUseLiveSurfaceSeed =
+    reuseAcrossRevisions &&
+    options.measurer === undefined &&
+    options.producer === undefined &&
+    options.fieldDate === undefined &&
+    options.paragraphAppearance === undefined &&
+    options.revisionMarkup === undefined &&
+    options.imageDecodePort === undefined &&
+    options.convertPreservedImage === undefined;
+  const liveSeed = canUseLiveSurfaceSeed ? liveSurfaceExportSeedOf(initialView) : undefined;
+  const warmLiveCache = liveSeed?.warmCacheFor() ?? null;
+  const initialMeasurer = options.measurer ?? warmLiveCache?.measurer ?? createFixedMeasurer();
   const producer =
-    options.producer ?? (options.measurer ? 'host-export-measurer' : 'export-fixed-measurer');
+    options.producer ??
+    warmLiveCache?.producer ??
+    (options.measurer ? 'host-export-measurer' : 'export-fixed-measurer');
   // Byte exports are immutable one-shot snapshots. Their break cache exists only to share work
   // inside the pass, so release entries after placement instead of retaining them across revisions.
-  const initialParagraphCache = createParagraphLayoutCache<never>({
+  const localParagraphCache = createParagraphLayoutCache<never>({
     retainAcrossPasses: reuseAcrossRevisions,
   });
+  const initialParagraphCache = (
+    warmLiveCache
+      ? createReadThroughParagraphCache(
+          warmLiveCache.paragraphCache as ParagraphLayoutCache<never>,
+          localParagraphCache
+        )
+      : localParagraphCache
+  );
   let resourceEpoch = 0;
   const waiters = new Set<() => void>();
   const resourcesChanged = (): void => {
@@ -593,14 +619,25 @@ export function openDocumentForExport(
     const fieldLinks = fieldLinkState.registry;
 
     const session = state.sessions.get(mode) ?? createLayoutSession();
+    // When a live editor's warm paragraph cache is attached and the package has no tracked-change
+    // sites, `all-markup`, `proposed`, and `original` produce identical layout. Matching the live
+    // surface's display mode and revision filter lets every unchanged paragraph hit the warm cache.
+    const canShareLiveBreakKeys =
+      warmLiveCache !== null && !viewFilter && !packageMayHaveRevisionSites(pkg);
+    const effectiveLayoutMode = canShareLiveBreakKeys
+      ? warmLiveCache.displayMode
+      : layoutProjectionOf(mode);
+    const effectiveViewFilter = canShareLiveBreakKeys
+      ? warmLiveCache.revisionAuthorFilter
+      : viewFilter;
     const styleCascade = () => {
       const table = state.styles.styleCascade();
       return table
         ? withParagraphAppearance(
             table,
             options.paragraphAppearance,
-            layoutProjectionOf(mode),
-            viewFilter
+            effectiveLayoutMode,
+            effectiveViewFilter
           )
         : table;
     };
@@ -616,8 +653,8 @@ export function openDocumentForExport(
         numberingIndex: state.styles.numberingIndex,
         defaultTabStopPt: state.styles.defaultTabStopPt,
         compatibilityMode: state.styles.compatibilityMode,
-        displayMode: layoutProjectionOf(mode),
-        revisionAuthorFilter: viewFilter,
+        displayMode: effectiveLayoutMode,
+        revisionAuthorFilter: effectiveViewFilter,
         showFieldCodes: false,
         inlineDrawingLayoutForPart: (partName) => state.drawingBundle.contextForPart(partName),
         drawingLayoutTokenForPart: (partName) => state.drawingBundle.cacheTokenForPart(partName),
@@ -632,10 +669,18 @@ export function openDocumentForExport(
 
     for (let pass = 0; pass < MAX_CONVERGENCE_PASSES; pass += 1) {
       const observedEpoch = resourceEpoch;
-      state.drawingBundle.sync(state.view);
+      const seededCandidate =
+        pass === 0 && liveSeed
+          ? liveSeed.settledLayoutFor(pkg, layoutProjectionOf(mode))
+          : null;
+      const seededLayout =
+        seededCandidate && !layoutHasPendingImages(seededCandidate) ? seededCandidate : null;
+      if (!seededLayout) state.drawingBundle.sync(state.view);
       const restartedBeforeLayout = restartOnRevisionDrift();
       if (restartedBeforeLayout) return restartedBeforeLayout;
-      const layout = layoutDocumentView({
+      const layout =
+        seededLayout ??
+        layoutDocumentView({
         view: state.view,
         revision: state.view.packageRevision(),
         measurer: state.measurer,
@@ -657,8 +702,8 @@ export function openDocumentForExport(
           state.drawingBundle.drawingTokenForParagraph(paragraph, partName),
         drawingLayoutEpoch: state.drawingBundle.cacheTokenForPart(state.view.part().name),
         drawingLayoutEpochForPart: (partName) => state.drawingBundle.cacheTokenForPart(partName),
-        displayMode: layoutProjectionOf(mode),
-        revisionAuthorFilter: viewFilter,
+        displayMode: effectiveLayoutMode,
+        revisionAuthorFilter: effectiveViewFilter,
         showFieldCodes: false,
         bodyBlockLimit: undefined,
         // Export paints every field as one unit; the painted text is the same in both modes.
@@ -682,7 +727,7 @@ export function openDocumentForExport(
           state.sessions.delete(mode);
           state.furniture.delete(mode);
         }
-        const projected = projectReviewArtifacts(layout, pkg);
+        const projected = projectReviewArtifacts(layout, pkg, reuseAcrossRevisions);
         const reviewArtifacts =
           projected.length === 0
             ? EMPTY_REVIEW_ARTIFACTS

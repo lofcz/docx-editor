@@ -53,6 +53,52 @@ function attributeValue(node: OoxmlNode, localName: string): string | undefined 
   return undefined;
 }
 
+const NO_BOOKMARKS: readonly BookmarkAnchor[] = Object.freeze([]);
+const subtreeBookmarks = new WeakMap<OoxmlNode, readonly BookmarkAnchor[]>();
+const partBookmarkIndexes = new WeakMap<OoxmlPart, BookmarkIndex>();
+
+function scanParagraphBookmarks(paragraph: OoxmlParagraphNode): readonly BookmarkAnchor[] {
+  const cached = subtreeBookmarks.get(paragraph);
+  if (cached !== undefined) return cached;
+  let found: BookmarkAnchor[] | null = null;
+  // Paragraphs without bookmark starts need no retained offset index.
+  let offsets: ReturnType<typeof paragraphOffsetIndex> | undefined;
+  const walkInline = (child: OoxmlNode, depth: number): void => {
+    if (depth >= MAX_INLINE_CONTAINER_DEPTH) return;
+    if (child.kind === 'bookmarkStart') {
+      const name = attributeValue(child, 'name');
+      const span = (offsets ??= paragraphOffsetIndex(paragraph)).spanOf(child);
+      if (
+        span !== null &&
+        name !== undefined &&
+        name.length > 0 &&
+        name.length <= MAX_BOOKMARK_NAME_LENGTH &&
+        name !== GO_BACK
+      ) {
+        (found ??= []).push({ name, paragraphId: paragraph.id, offset: span.start });
+      }
+      return;
+    }
+    if (child.kind === 'run') return;
+    // A link's markers sit at real positions inside it, so the walk descends rather than
+    // charging the whole link's width before looking.
+    if (isInlineRunContainer(child)) {
+      for (let i = 0; i < child.children.length; i += 1) walkInline(child.children[i]!, depth + 1);
+      return;
+    }
+    if (isContentControl(child)) {
+      const content = contentControlContentOf(child);
+      if (content) {
+        for (let i = 0; i < content.length; i += 1) walkInline(content[i]!, depth + 1);
+      }
+    }
+  };
+  for (let i = 0; i < paragraph.children.length; i += 1) walkInline(paragraph.children[i]!, 0);
+  const result = found === null ? NO_BOOKMARKS : Object.freeze(found);
+  subtreeBookmarks.set(paragraph, result);
+  return result;
+}
+
 /**
  * Build `name -> position` for every bookmark start in a part, in document order.
  *
@@ -65,52 +111,49 @@ function attributeValue(node: OoxmlNode, localName: string): string | undefined 
  * position `setSelection` accepts.
  */
 export function buildBookmarkIndex(part: OoxmlPart): BookmarkIndex {
+  const cachedPart = partBookmarkIndexes.get(part);
+  if (cachedPart !== undefined) return cachedPart;
   const index = new Map<string, BookmarkAnchor>();
 
-  const scanParagraph = (paragraph: OoxmlParagraphNode): void => {
-    // Paragraphs without bookmark starts need no retained offset index.
-    let offsets: ReturnType<typeof paragraphOffsetIndex> | undefined;
-    const walkInline = (child: OoxmlNode, depth: number): void => {
-      if (depth >= MAX_INLINE_CONTAINER_DEPTH) return;
-      if (child.kind === 'bookmarkStart') {
-        const name = attributeValue(child, 'name');
-        const span = (offsets ??= paragraphOffsetIndex(paragraph)).spanOf(child);
-        if (
-          span !== null &&
-          name !== undefined &&
-          name.length > 0 &&
-          name.length <= MAX_BOOKMARK_NAME_LENGTH &&
-          name !== GO_BACK &&
-          !index.has(name) &&
-          index.size < MAX_BOOKMARKS
-        ) {
-          index.set(name, { name, paragraphId: paragraph.id, offset: span.start });
-        }
-        return;
-      }
-      if (child.kind === 'run') return;
-      // A link's markers sit at real positions inside it, so the walk descends rather than
-      // charging the whole link's width before looking.
-      if (isInlineRunContainer(child)) {
-        for (const inner of child.children) walkInline(inner, depth + 1);
-        return;
-      }
-      if (isContentControl(child)) {
-        const content = contentControlContentOf(child);
-        if (content) for (const inner of content) walkInline(inner, depth + 1);
-      }
-    };
-    for (const child of paragraph.children) walkInline(child, 0);
+  const addAnchor = (anchor: BookmarkAnchor): void => {
+    if (index.size < MAX_BOOKMARKS && !index.has(anchor.name)) {
+      index.set(anchor.name, anchor);
+    }
   };
 
   const walk = (node: OoxmlNode): void => {
     if (node.kind === 'textValue' || index.size >= MAX_BOOKMARKS) return;
     if (node.kind === 'paragraph') {
-      scanParagraph(node);
+      const anchors = scanParagraphBookmarks(node);
+      for (let i = 0; i < anchors.length; i += 1) addAnchor(anchors[i]!);
       return;
     }
-    for (const child of node.children) walk(child);
+    const memoizable = node.kind === 'table' || node.kind === 'tableRow';
+    if (memoizable) {
+      const cached = subtreeBookmarks.get(node);
+      if (cached !== undefined) {
+        for (let i = 0; i < cached.length; i += 1) addAnchor(cached[i]!);
+        return;
+      }
+      const collected: BookmarkAnchor[] = [];
+      const collectSubtree = (inner: OoxmlNode): void => {
+        if (inner.kind === 'textValue') return;
+        if (inner.kind === 'paragraph') {
+          const anchors = scanParagraphBookmarks(inner);
+          for (let i = 0; i < anchors.length; i += 1) collected.push(anchors[i]!);
+          return;
+        }
+        for (let i = 0; i < inner.children.length; i += 1) collectSubtree(inner.children[i]!);
+      };
+      for (let i = 0; i < node.children.length; i += 1) collectSubtree(node.children[i]!);
+      const frozen = collected.length === 0 ? NO_BOOKMARKS : Object.freeze(collected);
+      subtreeBookmarks.set(node, frozen);
+      for (let i = 0; i < frozen.length; i += 1) addAnchor(frozen[i]!);
+      return;
+    }
+    for (let i = 0; i < node.children.length; i += 1) walk(node.children[i]!);
   };
   walk(part.root);
+  partBookmarkIndexes.set(part, index);
   return index;
 }

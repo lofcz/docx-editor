@@ -1,6 +1,11 @@
 import { findNode } from '../store/package/ooxml-edit.ts';
 // Field boundaries, rather than paragraph ownership, define the generated read-only region.
-import { paragraphOffsetIndex, type OoxmlPart, type TreeDocOp } from '@docx-editor.dev/core/store';
+import {
+  paragraphOffsetIndex,
+  type OoxmlNode,
+  type OoxmlPart,
+  type TreeDocOp,
+} from '@docx-editor.dev/core/store';
 import { detectBodyTocs, tocFieldRange, type DetectedToc } from '../store/package/toc-detect.ts';
 import { treeOpReach } from '../store/store/tree-op-content-controls.ts';
 import { parentOf } from '../store/store/tree-op-nodes.ts';
@@ -21,25 +26,81 @@ export interface TocParagraphRange {
   readonly startsHere: boolean;
   readonly endsHere: boolean;
 }
+const EMPTY_TOC_RANGES: readonly TocParagraphRange[] = Object.freeze([]);
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
+interface CarriedTocRanges {
+  readonly ranges: readonly TocParagraphRange[];
+  readonly watched: readonly {
+    readonly id: string;
+    readonly node: OoxmlNode;
+    readonly bodyIndex: number;
+  }[];
+}
 const cache = new WeakMap<OoxmlPart, readonly TocParagraphRange[]>();
+const carriedByTocs = new WeakMap<readonly DetectedToc[], CarriedTocRanges>();
+const paragraphIdCache = new WeakMap<readonly TocParagraphRange[], ReadonlySet<string>>();
+const fullyProtectedCache = new WeakMap<readonly TocParagraphRange[], ReadonlySet<string>>();
+
+function bodyChildrenOf(part: OoxmlPart): readonly OoxmlNode[] | null {
+  if (part.root.kind === 'body') return part.root.children;
+  for (const child of part.root.children) {
+    if (child.kind === 'body') return child.children;
+  }
+  return null;
+}
+
 export function tocParagraphRanges(part: OoxmlPart): readonly TocParagraphRange[] {
   const cached = cache.get(part);
   if (cached) return cached;
   const tocs = detectBodyTocs(part);
   if (tocs.length === 0) {
-    cache.set(part, []);
-    return [];
+    cache.set(part, EMPTY_TOC_RANGES);
+    return EMPTY_TOC_RANGES;
+  }
+  const bodyChildren = bodyChildrenOf(part);
+  const carried = carriedByTocs.get(tocs);
+  if (carried) {
+    let unchanged = true;
+    for (let i = 0; i < carried.watched.length; i += 1) {
+      const entry = carried.watched[i]!;
+      const current =
+        entry.bodyIndex >= 0 && bodyChildren !== null
+          ? bodyChildren[entry.bodyIndex]
+          : findNode(part, entry.id);
+      if (current !== entry.node) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) {
+      cache.set(part, carried.ranges);
+      return carried.ranges;
+    }
+  }
+  const bodyIndexById = new Map<string, number>();
+  if (bodyChildren !== null) {
+    for (let i = 0; i < bodyChildren.length; i += 1) {
+      bodyIndexById.set(bodyChildren[i]!.id, i);
+    }
   }
   const ranges: TocParagraphRange[] = [];
+  const watched: { readonly id: string; readonly node: OoxmlNode; readonly bodyIndex: number }[] =
+    [];
   for (const toc of tocs) {
     const field = tocFieldRange(toc);
-    for (const paragraphId of new Set([
-      toc.beginParagraphId,
-      ...toc.resultParagraphIds,
-      toc.endParagraphId,
-    ])) {
-      const paragraph = findNode(part, paragraphId);
+    const seen = new Set<string>();
+    const ids = [toc.beginParagraphId, ...toc.resultParagraphIds, toc.endParagraphId];
+    for (let i = 0; i < ids.length; i += 1) {
+      const paragraphId = ids[i]!;
+      if (seen.has(paragraphId)) continue;
+      seen.add(paragraphId);
+      const bodyIndex = bodyIndexById.get(paragraphId) ?? -1;
+      const paragraph =
+        bodyIndex >= 0 && bodyChildren !== null
+          ? bodyChildren[bodyIndex]
+          : findNode(part, paragraphId);
       if (paragraph?.kind !== 'paragraph') continue;
+      watched.push({ id: paragraphId, node: paragraph, bodyIndex });
       const offsets = paragraphOffsetIndex(paragraph);
       const startsHere = paragraphId === toc.beginParagraphId;
       const endsHere = paragraphId === toc.endParagraphId;
@@ -57,24 +118,33 @@ export function tocParagraphRanges(part: OoxmlPart): readonly TocParagraphRange[
       });
     }
   }
+  carriedByTocs.set(tocs, { ranges, watched });
   cache.set(part, ranges);
   return ranges;
 }
-const paragraphIdCache = new WeakMap<OoxmlPart, ReadonlySet<string>>();
 /** The paragraphs that hold part of a TOC field, from {@link tocParagraphRanges}. */
 export function tocParagraphIdSet(part: OoxmlPart): ReadonlySet<string> {
-  const cached = paragraphIdCache.get(part);
+  const ranges = tocParagraphRanges(part);
+  if (ranges.length === 0) return EMPTY_ID_SET;
+  const cached = paragraphIdCache.get(ranges);
   if (cached) return cached;
-  const ids = new Set(tocParagraphRanges(part).map((range) => range.paragraphId));
-  paragraphIdCache.set(part, ids);
+  const ids = new Set<string>();
+  for (let i = 0; i < ranges.length; i += 1) ids.add(ranges[i]!.paragraphId);
+  paragraphIdCache.set(ranges, ids);
   return ids;
 }
 export function fullyProtectedTocParagraphs(part: OoxmlPart): ReadonlySet<string> {
-  return new Set(
-    tocParagraphRanges(part)
-      .filter((r) => r.start === 0 && r.end === r.length && !holdsOnlyEndMark(r))
-      .map((r) => r.paragraphId)
-  );
+  const ranges = tocParagraphRanges(part);
+  if (ranges.length === 0) return EMPTY_ID_SET;
+  const cached = fullyProtectedCache.get(ranges);
+  if (cached) return cached;
+  const ids = new Set<string>();
+  for (let i = 0; i < ranges.length; i += 1) {
+    const r = ranges[i]!;
+    if (r.start === 0 && r.end === r.length && !holdsOnlyEndMark(r)) ids.add(r.paragraphId);
+  }
+  fullyProtectedCache.set(ranges, ids);
+  return ids;
 }
 /** Whether the range's paragraph starts with the end mark, as a closing line does. */
 function holdsOnlyEndMark(range: TocParagraphRange): boolean {
@@ -364,10 +434,21 @@ export function tocEscapePosition(
     : null;
 }
 
+const partialTocIdsCache = new WeakMap<readonly TocParagraphRange[], ReadonlySet<string>>();
+function partialTocIds(ranges: readonly TocParagraphRange[]): ReadonlySet<string> {
+  const cached = partialTocIdsCache.get(ranges);
+  if (cached) return cached;
+  const set = new Set<string>();
+  for (let i = 0; i < ranges.length; i += 1) {
+    const range = ranges[i]!;
+    if (range.start > 0 || range.end < range.length) set.add(range.toc.id);
+  }
+  partialTocIdsCache.set(ranges, set);
+  return set;
+}
+
 export function tocControlId(toc: DetectedToc, part: OoxmlPart): string {
-  const partial = tocParagraphRanges(part).some(
-    (range) => range.toc.id === toc.id && (range.start > 0 || range.end < range.length)
-  );
+  const partial = partialTocIds(tocParagraphRanges(part)).has(toc.id);
   return !partial && toc.contentControlId ? toc.contentControlId : `toc:${toc.id}`;
 }
 

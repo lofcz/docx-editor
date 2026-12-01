@@ -43,53 +43,135 @@ function computeParagraphHasVisibleText(paragraph: OoxmlElement): boolean {
   return false;
 }
 
-function tocHasVisibleResultContent(part: OoxmlPart, toc: DetectedToc): boolean {
-  for (const paragraphId of toc.resultParagraphIds) {
-    const node = findNode(part, paragraphId);
-    if (!node || node.kind === 'textValue' || node.kind !== 'paragraph') continue;
-    if (paragraphHasVisibleText(node)) return true;
+// Parts are immutable (edits publish a new part object), so each of these id sets is a pure
+// function of the part reference. Memoized by part AND carried over by `detectBodyTocs(part)`
+// when the TOC boundary/result nodes keep their identities, so typing outside a TOC returns
+// the exact same Set identities in O(1) without walking `findNode`.
+const EMPTY_IDS: ReadonlySet<string> = new Set();
+interface CarriedTocLayoutSets {
+  readonly chrome: ReadonlySet<string>;
+  readonly placeholder: ReadonlySet<string>;
+  readonly suppressed: ReadonlySet<string>;
+  readonly watched: readonly {
+    readonly id: string;
+    readonly node: OoxmlNode | null;
+    readonly bodyIndex: number;
+  }[];
+}
+const carriedByPart = new WeakMap<OoxmlPart, CarriedTocLayoutSets>();
+const carriedByTocs = new WeakMap<readonly DetectedToc[], CarriedTocLayoutSets>();
+
+function bodyChildrenOf(part: OoxmlPart): readonly OoxmlNode[] | null {
+  if (part.root.kind === 'body') return part.root.children;
+  for (const child of part.root.children) {
+    if (child.kind === 'body') return child.children;
   }
-  return false;
+  return null;
 }
 
-// Parts are immutable (edits publish a new part object), so each of these id sets is a pure
-// function of the part reference. Memoized because layout recomputes them on EVERY pass —
-// including no-change passes — and `tocHasVisibleResultContent` walks result paragraphs.
-const chromeIdsByPart = new WeakMap<OoxmlPart, ReadonlySet<string>>();
-const placeholderIdsByPart = new WeakMap<OoxmlPart, ReadonlySet<string>>();
-const suppressedIdsByPart = new WeakMap<OoxmlPart, ReadonlySet<string>>();
-
-/** TOC boundary paragraphs whose empty instruction/chrome lines are suppressed. */
-export function tocFieldChromeParagraphIds(part: OoxmlPart): ReadonlySet<string> {
-  const cached = chromeIdsByPart.get(part);
+function tocLayoutSets(part: OoxmlPart): CarriedTocLayoutSets {
+  const cached = carriedByPart.get(part);
   if (cached) return cached;
-  const ids = new Set<string>();
-  for (const toc of detectBodyTocs(part)) {
-    // Word opens the field inside the FIRST ENTRY's paragraph: begin, the instruction and
-    // the separator are followed by that entry's hyperlink in the same `w:p`. Suppressing
-    // that paragraph deletes a real row, which shifted every cached entry upward and moved
-    // the page break.
-    //
-    // So the question is not where the separator sits, it is whether this paragraph carries
-    // any result of its own. One holding only field chrome contributes no row and is
-    // suppressed; one holding an entry is that entry and is kept. `paragraphHasVisibleText`
-    // already ignores `w:instrText` and `w:fldChar`, so it answers exactly that.
-    const begin = findNode(part, toc.beginParagraphId);
+  const tocs = detectBodyTocs(part);
+  if (tocs.length === 0) {
+    const empty: CarriedTocLayoutSets = {
+      chrome: EMPTY_IDS,
+      placeholder: EMPTY_IDS,
+      suppressed: EMPTY_IDS,
+      watched: [],
+    };
+    carriedByPart.set(part, empty);
+    return empty;
+  }
+  const bodyChildren = bodyChildrenOf(part);
+  const carried = carriedByTocs.get(tocs);
+  if (carried) {
+    let unchanged = true;
+    for (let i = 0; i < carried.watched.length; i += 1) {
+      const entry = carried.watched[i]!;
+      const current =
+        entry.bodyIndex >= 0 && bodyChildren !== null
+          ? (bodyChildren[entry.bodyIndex] ?? null)
+          : findNode(part, entry.id);
+      if (current !== entry.node) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) {
+      carriedByPart.set(part, carried);
+      return carried;
+    }
+  }
+  const bodyIndexById = new Map<string, number>();
+  if (bodyChildren !== null) {
+    for (let i = 0; i < bodyChildren.length; i += 1) {
+      bodyIndexById.set(bodyChildren[i]!.id, i);
+    }
+  }
+  const watched: { readonly id: string; readonly node: OoxmlNode | null; readonly bodyIndex: number }[] =
+    [];
+  const watchedIds = new Set<string>();
+  const resolveWatched = (paragraphId: string): OoxmlNode | null => {
+    const bodyIndex = bodyIndexById.get(paragraphId) ?? -1;
+    const node =
+      bodyIndex >= 0 && bodyChildren !== null
+        ? (bodyChildren[bodyIndex] ?? null)
+        : findNode(part, paragraphId);
+    if (!watchedIds.has(paragraphId)) {
+      watchedIds.add(paragraphId);
+      watched.push({ id: paragraphId, node, bodyIndex });
+    }
+    return node;
+  };
+
+  const chrome = new Set<string>();
+  const placeholder = new Set<string>();
+  const suppressed = new Set<string>();
+  for (const toc of tocs) {
+    const begin = resolveWatched(toc.beginParagraphId);
     const beginCarriesResult =
       begin !== null &&
       begin.kind !== 'textValue' &&
       begin.kind === 'paragraph' &&
       paragraphHasVisibleText(begin);
-    if (!beginCarriesResult) ids.add(toc.beginParagraphId);
-    // A populated field can end in a separate paragraph whose only run holds the end field
-    // character. That paragraph mark still occupies a line, with or without a wrapping
-    // content control, so following content observes its spacing and pagination.
-    if (toc.beginParagraphId === toc.endParagraphId || !tocHasVisibleResultContent(part, toc)) {
-      ids.add(toc.endParagraphId);
+    if (!beginCarriesResult) chrome.add(toc.beginParagraphId);
+
+    let hasVisibleResult = false;
+    for (let i = 0; i < toc.resultParagraphIds.length; i += 1) {
+      const node = resolveWatched(toc.resultParagraphIds[i]!);
+      if (
+        node &&
+        node.kind !== 'textValue' &&
+        node.kind === 'paragraph' &&
+        paragraphHasVisibleText(node)
+      ) {
+        hasVisibleResult = true;
+        break;
+      }
+    }
+    if (toc.beginParagraphId === toc.endParagraphId || !hasVisibleResult) {
+      chrome.add(toc.endParagraphId);
+    }
+    if (!hasVisibleResult) {
+      placeholder.add(toc.beginParagraphId);
+      for (const paragraphId of toc.resultParagraphIds) suppressed.add(paragraphId);
     }
   }
-  chromeIdsByPart.set(part, ids);
-  return ids;
+  const sets: CarriedTocLayoutSets = {
+    chrome: chrome.size === 0 ? EMPTY_IDS : chrome,
+    placeholder: placeholder.size === 0 ? EMPTY_IDS : placeholder,
+    suppressed: suppressed.size === 0 ? EMPTY_IDS : suppressed,
+    watched,
+  };
+  carriedByTocs.set(tocs, sets);
+  carriedByPart.set(part, sets);
+  return sets;
+}
+
+/** TOC boundary paragraphs whose empty instruction/chrome lines are suppressed. */
+export function tocFieldChromeParagraphIds(part: OoxmlPart): ReadonlySet<string> {
+  return tocLayoutSets(part).chrome;
 }
 
 /**
@@ -99,14 +181,7 @@ export function tocFieldChromeParagraphIds(part: OoxmlPart): ReadonlySet<string>
  * empty-TOC furniture placeholder; ordinary field chrome on the same ids stays suppressed.
  */
 export function emptyTocPlaceholderParagraphIds(part: OoxmlPart): ReadonlySet<string> {
-  const cached = placeholderIdsByPart.get(part);
-  if (cached) return cached;
-  const ids = new Set<string>();
-  for (const toc of detectBodyTocs(part)) {
-    if (!tocHasVisibleResultContent(part, toc)) ids.add(toc.beginParagraphId);
-  }
-  placeholderIdsByPart.set(part, ids);
-  return ids;
+  return tocLayoutSets(part).placeholder;
 }
 
 /**
@@ -115,13 +190,5 @@ export function emptyTocPlaceholderParagraphIds(part: OoxmlPart): ReadonlySet<st
  * Suppressed like field chrome so blank cached rows do not stack under the empty placeholder.
  */
 export function emptyTocSuppressedResultParagraphIds(part: OoxmlPart): ReadonlySet<string> {
-  const cached = suppressedIdsByPart.get(part);
-  if (cached) return cached;
-  const ids = new Set<string>();
-  for (const toc of detectBodyTocs(part)) {
-    if (tocHasVisibleResultContent(part, toc)) continue;
-    for (const paragraphId of toc.resultParagraphIds) ids.add(paragraphId);
-  }
-  suppressedIdsByPart.set(part, ids);
-  return ids;
+  return tocLayoutSets(part).suppressed;
 }

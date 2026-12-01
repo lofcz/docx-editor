@@ -170,7 +170,7 @@ function* closeSteps(opened: OpenedElement): Generator<void, OoxmlElement> {
     } else {
       // Frozen now, so the final freeze skips it instead of walking the whole tree again.
       children.push(deepFreezeNode(convertChildOf(opened, child, index)));
-      yield;
+      if ((index & 15) === 15) yield;
     }
   }
   const element = closeElement(opened, children);

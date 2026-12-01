@@ -5,6 +5,28 @@ import type { PageRecord } from './semantic-records.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 
 const styleFrames = new WeakMap<StyleCascadeTable, boolean>();
+const paragraphHasFramePrMemo = new WeakMap<OoxmlElement, boolean>();
+
+function paragraphHasDirectFramePr(block: OoxmlElement): boolean {
+  if (block.kind !== 'paragraph') return false;
+  let has = paragraphHasFramePrMemo.get(block);
+  if (has !== undefined) return has;
+  has = false;
+  for (let i = 0; i < block.children.length; i += 1) {
+    const child = block.children[i]!;
+    if (child.kind !== 'paragraphProperties') continue;
+    for (let j = 0; j < child.children.length; j += 1) {
+      const prop = child.children[j]!;
+      if (prop.localName === 'framePr') {
+        has = true;
+        break;
+      }
+    }
+    if (has) break;
+  }
+  paragraphHasFramePrMemo.set(block, has);
+  return has;
+}
 
 /** Cheap admission check; unsupported frames produce no zones during collection. */
 export function hasParagraphFrames(
@@ -29,15 +51,13 @@ export function hasParagraphFrames(
   }
   let framed = framedBlockLists.get(blocks);
   if (framed === undefined) {
-    framed = blocks.some(
-      (block) =>
-        block.kind === 'paragraph' &&
-        block.children.some(
-          (child) =>
-            child.kind === 'paragraphProperties' &&
-            child.children.some((property) => property.localName === 'framePr')
-        )
-    );
+    framed = false;
+    for (let i = 0; i < blocks.length; i += 1) {
+      if (paragraphHasDirectFramePr(blocks[i]!)) {
+        framed = true;
+        break;
+      }
+    }
     framedBlockLists.set(blocks, framed);
   }
   return framed;
@@ -136,13 +156,32 @@ export function addParagraphFrameExclusions(
   return result ?? existing;
 }
 
+const EMPTY_REFUSED_FRAMES: ReadonlySet<string> = new Set();
+const pageHasFramesMemo = new WeakMap<PageRecord, boolean>();
+
+function pageHasPositionedFrames(page: PageRecord): boolean {
+  let has = pageHasFramesMemo.get(page);
+  if (has !== undefined) return has;
+  has = false;
+  for (let i = 0; i < page.fragments.length; i += 1) {
+    const block = page.fragments[i]!;
+    if (block.kind === 'paragraph' && block.positionedFrame) {
+      has = true;
+      break;
+    }
+  }
+  pageHasFramesMemo.set(page, has);
+  return has;
+}
+
 /** A full-width exclusion must leave some vertical room for its anchor on a fresh page. */
 export function unplaceableParagraphFrameIds(
   pages: readonly PageRecord[],
   allFrames = false
 ): ReadonlySet<string> {
-  const refused = new Set<string>();
+  let refused: Set<string> | undefined;
   for (const page of pages) {
+    if (!pageHasPositionedFrames(page)) continue;
     const groups = new Set<string>();
     const capsByAnchor = new Map<string, string>();
     for (const block of page.fragments) {
@@ -173,14 +212,15 @@ export function unplaceableParagraphFrameIds(
       )
         groups.add(frame.groupId);
     }
+    if (groups.size === 0) continue;
     for (const block of page.fragments) {
       if (
         block.kind === 'paragraph' &&
         block.positionedFrame &&
         groups.has(block.positionedFrame.groupId)
       )
-        refused.add(block.paragraphId);
+        (refused ??= new Set()).add(block.paragraphId);
     }
   }
-  return refused;
+  return refused ?? EMPTY_REFUSED_FRAMES;
 }

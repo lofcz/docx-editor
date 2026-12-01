@@ -374,12 +374,25 @@ export function createDocumentFurnitureSource(
     };
   };
 
+  const sameStoryMap = (
+    a: ReadonlyMap<HeaderFooterVariantName, Story>,
+    b: ReadonlyMap<HeaderFooterVariantName, Story>
+  ): boolean => {
+    if (a.size !== b.size) return false;
+    for (const [k, v] of a) if (b.get(k) !== v) return false;
+    return true;
+  };
+  let lastSectionFurniture: readonly (PageFurniture | undefined)[] = [];
+
   const sectionFurniture = (): readonly (PageFurniture | undefined)[] => {
     const packageOwner = view.currentPackage();
+    const part = view.part();
+    const cascade = styleCascade?.();
+    const numbering = numberingIndex?.();
     const occurrenceOwner = headerFooterOccurrenceOwner(packageOwner);
-    const sections = enumerateDocumentSections(view.part(), displayMode, revisionAuthorFilter);
+    const sections = enumerateDocumentSections(part, displayMode, revisionAuthorFilter);
     const sourceIndexes = projectedSectionSourceIndexes(
-      view.part(),
+      part,
       displayMode,
       revisionAuthorFilter
     );
@@ -390,14 +403,14 @@ export function createDocumentFurnitureSource(
       resolveHeaderFooterResolutionBySection(packageOwner);
     const seeds = listSeeds({
       resolution: resolutionBySection,
-      numberingIndex: numberingIndex?.(),
-      styleCascade: styleCascade?.(),
+      numberingIndex: numbering,
+      styleCascade: cascade,
       displayMode: displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
       ...(revisionAuthorFilter ? { revisionAuthorFilter } : {}),
     });
-    return sections.map((section, index) => {
+    const next = sections.map((section, index) => {
       const sourceIndex = sourceIndexes[index] ?? index;
-      return furnitureFromParts(
+      const built = furnitureFromParts(
         packageOwner,
         occurrenceOwner,
         bySection[sourceIndex],
@@ -408,7 +421,21 @@ export function createDocumentFurnitureSource(
         ),
         (kind, variant) => seeds.seedFor(sourceIndex, kind, variant)
       );
+      const prev = lastSectionFurniture[index];
+      if (
+        prev &&
+        built &&
+        prev.titlePage === built.titlePage &&
+        prev.evenAndOddHeaders === built.evenAndOddHeaders &&
+        sameStoryMap(prev.headers, built.headers) &&
+        sameStoryMap(prev.footers, built.footers)
+      ) {
+        return prev;
+      }
+      return built;
     });
+    lastSectionFurniture = next;
+    return next;
   };
 
   return {

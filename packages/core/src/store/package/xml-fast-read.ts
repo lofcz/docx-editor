@@ -134,7 +134,11 @@ interface OpenFrame {
  * A resumable one-pass read of one part. {@link FastXmlRead.advance} reads up to a character
  * offset, so a caller can give the page a turn between calls.
  */
-export class FastXmlRead {
+export const EMPTY_TAG_ATTRIBUTES: Record<string, string> = Object.freeze(
+  Object.create(null) as Record<string, string>
+);
+
+class FastXmlRead {
   private index = 0;
   private count = 0;
   private readonly stack: OpenFrame[] = [];
@@ -268,11 +272,17 @@ export class FastXmlRead {
    */
   private attributes(nameEnd: number): TagAttributes {
     const { xml } = this;
+    const first = xml.charCodeAt(nameEnd);
+    // Most tags with no attributes end right at their name (`<w:r>`, `<w:pPr>`, `<w:b/>`).
+    if (first === 62 /* > */) {
+      return { attributes: EMPTY_TAG_ATTRIBUTES, end: nameEnd + 1, selfClosing: false };
+    }
+    if (first === 47 /* / */) {
+      if (xml.charCodeAt(nameEnd + 1) !== 62) throw new Unsupported();
+      return { attributes: EMPTY_TAG_ATTRIBUTES, end: nameEnd + 2, selfClosing: true };
+    }
     const gt = tagEnd(xml, nameEnd);
     if (gt < 0) throw new Unsupported();
-    // Most tags with no attributes end right at their name.
-    if (gt === nameEnd || (gt === nameEnd + 1 && xml.charCodeAt(nameEnd) === 47))
-      return this.parseAttributes(nameEnd);
     const key = xml.slice(nameEnd, gt + 1);
     const shared = this.records.get(key);
     if (shared !== undefined) return { ...shared, end: gt + 1 };

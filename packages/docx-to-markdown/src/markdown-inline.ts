@@ -209,6 +209,118 @@ function escapedText(
   return { markdown, boundaries };
 }
 
+function escapedTextDirectBoundaries(
+  value: string,
+  tableCell: boolean,
+  adjacent: { readonly before?: string; readonly after?: string },
+  sourceStartOffset: number,
+  emitComplete: boolean,
+  exact: boolean,
+  literal: boolean
+): { readonly markdown: string; readonly boundaries?: readonly { readonly sourceOffset: number; readonly markdownOffset: number }[] } {
+  const len = value.length;
+  if (literal) {
+    if (!exact) return { markdown: value };
+    return {
+      markdown: value,
+      boundaries:
+        len === 0
+          ? [{ sourceOffset: sourceStartOffset, markdownOffset: 0 }]
+          : [
+              { sourceOffset: sourceStartOffset, markdownOffset: 0 },
+              { sourceOffset: sourceStartOffset + len, markdownOffset: len },
+            ],
+    };
+  }
+  let firstSpecial = 0;
+  while (firstSpecial < len) {
+    const code = value.charCodeAt(firstSpecial);
+    if (code < 128 && ESCAPE_ASCII_TABLE[code] === 1) break;
+    firstSpecial += 1;
+  }
+  if (firstSpecial === len) {
+    if (!exact) return { markdown: value };
+    return {
+      markdown: value,
+      boundaries:
+        len === 0
+          ? [{ sourceOffset: sourceStartOffset, markdownOffset: 0 }]
+          : [
+              { sourceOffset: sourceStartOffset, markdownOffset: 0 },
+              { sourceOffset: sourceStartOffset + len, markdownOffset: len },
+            ],
+    };
+  }
+  let markdown = firstSpecial > 0 ? value.slice(0, firstSpecial) : '';
+  const boundaries: { readonly sourceOffset: number; readonly markdownOffset: number }[] | undefined =
+    exact ? [{ sourceOffset: sourceStartOffset, markdownOffset: 0 }] : undefined;
+  let lastSourceOffset = 0;
+  const pushBoundary = (srcOff: number, mdOff: number): void => {
+    if (!boundaries) return;
+    if (srcOff === lastSourceOffset) {
+      boundaries[boundaries.length - 1] = {
+        sourceOffset: sourceStartOffset + srcOff,
+        markdownOffset: mdOff,
+      };
+      return;
+    }
+    lastSourceOffset = srcOff;
+    boundaries.push({ sourceOffset: sourceStartOffset + srcOff, markdownOffset: mdOff });
+  };
+  let index = firstSpecial;
+  while (index < len) {
+    const code = value.charCodeAt(index);
+    if (code >= 128 || ESCAPE_ASCII_TABLE[code] === 0) {
+      const safeStart = index;
+      index += 1;
+      while (index < len) {
+        const nextCode = value.charCodeAt(index);
+        if (nextCode < 128 && ESCAPE_ASCII_TABLE[nextCode] === 1) break;
+        index += 1;
+      }
+      markdown += value.slice(safeStart, index);
+      continue;
+    }
+    const sourceStart = index;
+    const markdownStart = markdown.length;
+    const character = value[index]!;
+    if (character === '\r' && value[index + 1] === '\n') {
+      if (emitComplete) pushBoundary(index, markdown.length);
+      markdown += tableCell ? '<br>' : '  \n';
+      index += 1;
+      if (emitComplete) pushBoundary(index, markdown.length);
+      index += 1;
+      if (emitComplete) pushBoundary(index, markdown.length);
+      continue;
+    }
+    if (character === '\r' || character === '\n' || character === '\f') {
+      markdown += tableCell ? '<br>' : '  \n';
+    } else if (character === '&') {
+      markdown += '&amp;';
+    } else if (character === '<') {
+      markdown += '&lt;';
+    } else if (character === '>') {
+      markdown += '&gt;';
+    } else if (character === '\t') {
+      markdown += ' ';
+    } else {
+      if (MARKDOWN_PUNCTUATION.has(character) && !isInWordHyphen(value, index, adjacent)) {
+        markdown += '\\';
+      }
+      markdown += character;
+    }
+    index += 1;
+    if (emitComplete && markdown.length - markdownStart !== index - sourceStart) {
+      pushBoundary(sourceStart, markdownStart);
+      pushBoundary(index, markdown.length);
+    }
+  }
+  if (boundaries && lastSourceOffset !== len) {
+    boundaries.push({ sourceOffset: sourceStartOffset + len, markdownOffset: markdown.length });
+  }
+  return { markdown, ...(boundaries ? { boundaries } : {}) };
+}
+
 function mappedTextChunk(
   chunk: Extract<MarkdownInlineChunk, { kind: 'text' }>,
   tableCell: boolean,
@@ -229,18 +341,42 @@ function mappedTextChunk(
         : escapedText(chunk.sourceText, tableCell, EMPTY_REQUESTED_BOUNDARIES, adjacent).markdown
     );
   }
+  // Fast path: when no specific review offsets are requested for this paragraph (99%+ of runs),
+  // emit sorted boundaries directly without allocating a Set, Map, or sort buffer.
+  if (!requested || requested.length === 0) {
+    const direct = escapedTextDirectBoundaries(
+      chunk.sourceText,
+      tableCell,
+      adjacent,
+      chunk.sourceStart,
+      Boolean(capture.allSources && chunk.exact),
+      chunk.exact,
+      isCodeChunk(chunk)
+    );
+    const source: MarkdownSourceSlice = {
+      sourceScope,
+      paragraphId: chunk.paragraphId,
+      sourceStart: chunk.sourceStart,
+      sourceEnd: chunk.sourceEnd,
+      markdownStart: 0,
+      markdownEnd: direct.markdown.length,
+      ...(direct.boundaries ? { markdownBoundaries: direct.boundaries } : {}),
+      exact: chunk.exact,
+      ...(capture.allSources ? { completeBoundaries: true } : {}),
+    };
+    return { markdown: direct.markdown, sources: [source] };
+  }
   const relativeBoundaries = new Set<number>([0, chunk.sourceText.length]);
   if (chunk.exact) {
-    const offsets = requested ?? [];
     let low = 0;
-    let high = offsets.length;
+    let high = requested.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (offsets[middle]! < chunk.sourceStart) low = middle + 1;
+      if (requested[middle]! < chunk.sourceStart) low = middle + 1;
       else high = middle;
     }
-    for (let index = low; index < offsets.length; index += 1) {
-      const offset = offsets[index]!;
+    for (let index = low; index < requested.length; index += 1) {
+      const offset = requested[index]!;
       if (offset > chunk.sourceEnd) break;
       relativeBoundaries.add(offset - chunk.sourceStart);
     }
@@ -297,9 +433,15 @@ function markdownInlineStyles(
 function isCodeSpan(span: StyleSpanRecord, context: MarkdownInlineContext): boolean {
   const styles = context.codeCharacterStyles;
   if (!styles || styles.size === 0 || span.equation !== undefined) return false;
-  const reference = span.props.find((property) => property.localName === 'rStyle');
-  const styleId = reference?.attributes?.val;
-  return typeof styleId === 'string' && styles.has(styleId);
+  const props = span.props;
+  for (let i = 0; i < props.length; i += 1) {
+    const property = props[i]!;
+    if (property.localName === 'rStyle') {
+      const styleId = property.attributes?.val;
+      return typeof styleId === 'string' && styles.has(styleId);
+    }
+  }
+  return false;
 }
 
 function isCodeChunk(chunk: MarkdownInlineChunk | undefined): boolean {

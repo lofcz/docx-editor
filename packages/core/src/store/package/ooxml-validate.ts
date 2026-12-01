@@ -135,21 +135,58 @@ const KNOWN_ELEMENT_NAMES: Readonly<
   picturePresetGeometry: [DRAWINGML_MAIN_NAMESPACE_URI, 'prstGeom'],
 };
 
+const VERIFIED_NCNAME_CACHE = new Set<string>();
+const VERIFIED_URI_CACHE = new Set<string>([
+  '',
+  WML_NAMESPACE_URI,
+  XML_NAMESPACE_URI,
+  DRAWINGML_MAIN_NAMESPACE_URI,
+  WP_NAMESPACE_URI,
+  PIC_NAMESPACE_URI,
+  W14_NAMESPACE_URI,
+]);
+const MAX_VERIFIED_STRINGS = 1024;
+
+function isVerifiedXmlNCName(name: string): boolean {
+  if (VERIFIED_NCNAME_CACHE.has(name)) return true;
+  if (!isXmlNCName(name)) return false;
+  if (VERIFIED_NCNAME_CACHE.size < MAX_VERIFIED_STRINGS) VERIFIED_NCNAME_CACHE.add(name);
+  return true;
+}
+
+function isVerifiedValidNamespaceUri(uri: string): boolean {
+  if (VERIFIED_URI_CACHE.has(uri)) return true;
+  if (uri === XMLNS_NAMESPACE_URI || !isValidXmlText(uri)) return false;
+  if (VERIFIED_URI_CACHE.size < MAX_VERIFIED_STRINGS) VERIFIED_URI_CACHE.add(uri);
+  return true;
+}
+
 function knownAttributesAreValid(kind: KnownKind, attributes: readonly OoxmlAttribute[]): boolean {
-  return attributes.every((attribute) => {
-    if (attribute.kind === 'wmlVal') return knownKindAllowsWmlVal(kind);
-    if (attribute.kind === 'xmlSpace')
-      return (
-        attribute.namespaceUri === XML_NAMESPACE_URI &&
-        attribute.localName === 'space' &&
-        attribute.prefix === 'xml' &&
-        (attribute.value === 'default' || attribute.value === 'preserve')
-      );
-    return !(
+  for (let i = 0; i < attributes.length; i += 1) {
+    const attribute = attributes[i]!;
+    if (attribute.kind === 'wmlVal') {
+      if (!knownKindAllowsWmlVal(kind)) return false;
+      continue;
+    }
+    if (attribute.kind === 'xmlSpace') {
+      if (
+        attribute.namespaceUri !== XML_NAMESPACE_URI ||
+        attribute.localName !== 'space' ||
+        attribute.prefix !== 'xml' ||
+        (attribute.value !== 'default' && attribute.value !== 'preserve')
+      ) {
+        return false;
+      }
+      continue;
+    }
+    if (
       (attribute.namespaceUri === XML_NAMESPACE_URI && attribute.localName === 'space') ||
       (attribute.namespaceUri === WML_NAMESPACE_URI && attribute.localName === 'val')
-    );
-  });
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -240,40 +277,43 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
       bindings = own;
     }
 
-    if (!isXmlNCName(node.localName)) report('invalid-name', node.id);
-    if (!isValidXmlText(node.namespaceUri) || node.namespaceUri === XMLNS_NAMESPACE_URI)
-      report('invalid-namespace', node.id);
+    if (!isVerifiedXmlNCName(node.localName)) report('invalid-name', node.id);
+    if (!isVerifiedValidNamespaceUri(node.namespaceUri)) report('invalid-namespace', node.id);
     const elementPrefixValid =
       node.prefix === undefined
         ? (bindings.get('') ?? '') === node.namespaceUri
-        : isXmlNCName(node.prefix) && bindings.get(node.prefix) === node.namespaceUri;
+        : isVerifiedXmlNCName(node.prefix) && bindings.get(node.prefix) === node.namespaceUri;
     if (!elementPrefixValid) report('invalid-qname', node.id);
 
-    // A single attribute cannot collide with itself, so the duplicate-tracking set is only
-    // allocated once a second attribute exists.
-    const expandedAttributes = node.attributes.length > 1 ? new Set<string>() : null;
-    for (const attribute of node.attributes) {
-      if (!isXmlNCName(attribute.localName)) report('invalid-name', node.id);
-      if (!isValidXmlText(attribute.namespaceUri) || attribute.namespaceUri === XMLNS_NAMESPACE_URI)
-        report('invalid-namespace', node.id);
-      if (!isValidXmlText(attribute.value)) report('invalid-xml-value', node.id);
-      const attributePrefixValid =
-        attribute.prefix === undefined
-          ? attribute.namespaceUri === ''
-          : isXmlNCName(attribute.prefix) &&
-            bindings.get(attribute.prefix) === attribute.namespaceUri;
-      if (!attributePrefixValid) report('invalid-qname', node.id);
-      if (expandedAttributes) {
-        const key = expandedKey(attribute.namespaceUri, attribute.localName);
-        if (expandedAttributes.has(key)) report('duplicate-expanded-attribute', node.id);
-        expandedAttributes.add(key);
+    const attrs = node.attributes;
+    if (attrs.length > 0) {
+      // A single attribute cannot collide with itself, so the duplicate-tracking set is only
+      // allocated once a second attribute exists.
+      const expandedAttributes = attrs.length > 1 ? new Set<string>() : null;
+      for (let i = 0; i < attrs.length; i += 1) {
+        const attribute = attrs[i]!;
+        if (!isVerifiedXmlNCName(attribute.localName)) report('invalid-name', node.id);
+        if (!isVerifiedValidNamespaceUri(attribute.namespaceUri))
+          report('invalid-namespace', node.id);
+        if (!isValidXmlText(attribute.value)) report('invalid-xml-value', node.id);
+        const attributePrefixValid =
+          attribute.prefix === undefined
+            ? attribute.namespaceUri === ''
+            : isVerifiedXmlNCName(attribute.prefix) &&
+              bindings.get(attribute.prefix) === attribute.namespaceUri;
+        if (!attributePrefixValid) report('invalid-qname', node.id);
+        if (expandedAttributes) {
+          const key = expandedKey(attribute.namespaceUri, attribute.localName);
+          if (expandedAttributes.has(key)) report('duplicate-expanded-attribute', node.id);
+          expandedAttributes.add(key);
+        }
       }
-    }
 
-    try {
-      validateQNameAttributeValues(node.attributes, bindings, node.namespaceUri, node.localName);
-    } catch {
-      report('invalid-qname', node.id);
+      try {
+        validateQNameAttributeValues(attrs, bindings, node.namespaceUri, node.localName);
+      } catch {
+        report('invalid-qname', node.id);
+      }
     }
 
     if (node.kind !== 'generic') {
@@ -292,8 +332,8 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
         node.namespaceUri !== namespaceUri ||
         !localNameOk ||
         (isDrawingKnownKind(node.kind)
-          ? !validateDrawingNode(node.kind, node.localName, node.attributes, node.children, parent)
-          : !knownAttributesAreValid(node.kind, node.attributes) ||
+          ? !validateDrawingNode(node.kind, node.localName, attrs, node.children, parent)
+          : (attrs.length > 0 && !knownAttributesAreValid(node.kind, attrs)) ||
             !validKnownKind(node.kind, node.children))
       )
         report('known-node-invariant', node.id);
@@ -307,26 +347,41 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
       priorNode !== undefined &&
       priorNode.kind !== 'textValue' &&
       priorNode.namespaceBindings === node.namespaceBindings;
+    const priorChildrenList = childContext ? (priorNode as OoxmlElement).children : null;
     let priorChildren: ReadonlyMap<string, OoxmlNode> | null = null;
-    if (childContext) {
-      const paired = new Map<string, OoxmlNode>();
-      for (const child of (priorNode as OoxmlElement).children) {
-        if (!paired.has(child.id)) paired.set(child.id, child);
-      }
-      priorChildren = paired;
-    }
     const isWml = node.namespaceUri === WML_NAMESPACE_URI;
-    const childParent: DrawingParentContext = {
-      wmlLocalName: isWml ? node.localName : undefined,
-      kind: node.kind,
-      namespaceUri: node.namespaceUri,
-      localName: node.localName,
-      attributes: node.attributes,
-    };
+    let childParent: DrawingParentContext | undefined;
     for (let index = 0; index < node.children.length; index += 1) {
       const child = node.children[index]!;
+      // Fast positional prune: a plain edit replaces only one child on the spine, so
+      // 12,000+ unchanged siblings match at the same index without allocating a Map.
+      if (priorChildrenList !== null && priorChildrenList[index] === child) continue;
+      let priorChild: OoxmlNode | undefined;
+      if (priorChildrenList !== null) {
+        const positional = priorChildrenList[index];
+        if (positional !== undefined && positional.id === child.id) {
+          priorChild = positional;
+        } else {
+          if (priorChildren === null) {
+            const paired = new Map<string, OoxmlNode>();
+            for (const prev of priorChildrenList) {
+              if (!paired.has(prev.id)) paired.set(prev.id, prev);
+            }
+            priorChildren = paired;
+          }
+          priorChild = priorChildren.get(child.id);
+          if (priorChild === child) continue;
+        }
+      }
+      childParent ??= {
+        wmlLocalName: isWml ? node.localName : undefined,
+        kind: node.kind,
+        namespaceUri: node.namespaceUri,
+        localName: node.localName,
+        attributes: node.attributes,
+      };
       indexTrail.push(index);
-      walk(child, bindings, priorChildren?.get(child.id), childContext, childParent);
+      walk(child, bindings, priorChild, childContext, childParent);
       indexTrail.pop();
     }
   };

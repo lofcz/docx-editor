@@ -391,14 +391,25 @@ export function openTreeSessionFromPackage(
     return part ?? live.parts.get(fallbackName);
   };
   let documentPropertiesPackage: OoxmlPackage | null = null;
+  let documentPropertiesCoreRoot: OoxmlElement | null = null;
+  let documentPropertiesAppRoot: OoxmlElement | null = null;
   let documentPropertiesValue: DocumentProperties = EMPTY_DOCUMENT_PROPERTIES;
   const resolveDocumentProperties = (): DocumentProperties => {
     const live = currentPackage();
     if (documentPropertiesPackage === live) return documentPropertiesValue;
+    const coreRoot = resolvePropertiesPart(CORE_PROPERTIES_REL_TYPE, '/docProps/core.xml')?.root ?? null;
+    const appRoot =
+      resolvePropertiesPart(EXTENDED_PROPERTIES_REL_TYPE, '/docProps/app.xml')?.root ?? null;
+    if (
+      documentPropertiesPackage === null ||
+      coreRoot !== documentPropertiesCoreRoot ||
+      appRoot !== documentPropertiesAppRoot
+    ) {
+      documentPropertiesValue = readDocumentProperties(coreRoot, appRoot);
+      documentPropertiesCoreRoot = coreRoot;
+      documentPropertiesAppRoot = appRoot;
+    }
     documentPropertiesPackage = live;
-    const core = resolvePropertiesPart(CORE_PROPERTIES_REL_TYPE, '/docProps/core.xml');
-    const app = resolvePropertiesPart(EXTENDED_PROPERTIES_REL_TYPE, '/docProps/app.xml');
-    documentPropertiesValue = readDocumentProperties(core?.root ?? null, app?.root ?? null);
     return documentPropertiesValue;
   };
 

@@ -4,6 +4,7 @@
 // functions over immutable parts; the memos are the point — the token is folded into the
 // layout producer, so it is asked for on every pass over every fresh part revision.
 
+import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import {
   MAX_CONTENT_CONTROL_NESTING as MAX_SDT_NESTING,
@@ -58,6 +59,14 @@ const contentControlSubtreeTokens = new WeakMap<
   { readonly depth: number; readonly token: string }
 >();
 
+interface LastContainerControlToken {
+  readonly children: WeakRefOf<readonly OoxmlNode[]>;
+  readonly depth: number;
+  readonly token: string;
+}
+const lastContainerControlTokens = new Map<string, LastContainerControlToken>();
+const MAX_CONTAINER_CONTROL_TOKENS = 32;
+
 export function contentControlSubtreeToken(node: OoxmlNode, depth: number): string {
   if (node.kind === 'textValue') return '';
   // Paragraph, table and control wrappers are immutable and structurally shared across
@@ -85,15 +94,63 @@ export function contentControlSubtreeToken(node: OoxmlNode, depth: number): stri
       propertyChild(properties, 'showingPlcHdr') ? '1' : '0',
       propertyChild(properties, 'dataBinding') ? '1' : '0',
     ].join(':');
-    const nested = contentControlContentChildren(node)
-      .map((inner) => contentControlSubtreeToken(inner, depth + 1))
-      .filter((entry) => entry.length > 0);
-    token = [own, ...nested].join('|');
+    const nestedChildren = contentControlContentChildren(node);
+    const parts: string[] = [own];
+    for (let i = 0; i < nestedChildren.length; i += 1) {
+      const entry = contentControlSubtreeToken(nestedChildren[i]!, depth + 1);
+      if (entry.length > 0) parts.push(entry);
+    }
+    token = parts.length === 1 ? own : parts.join('|');
   } else {
-    token = node.children
-      .map((child) => contentControlSubtreeToken(child, depth))
-      .filter((entry) => entry.length > 0)
-      .join('|');
+    const children = node.children;
+    if (children.length >= 16) {
+      const previous = lastContainerControlTokens.get(node.id);
+      const previousChildren = previous?.children.deref();
+      if (
+        previous &&
+        previousChildren &&
+        previous.depth === depth &&
+        previousChildren.length === children.length
+      ) {
+        let changedCount = 0;
+        let canCarry = true;
+        for (let i = 0; i < children.length; i += 1) {
+          const child = children[i]!;
+          const before = previousChildren[i]!;
+          if (child === before) continue;
+          changedCount += 1;
+          if (
+            changedCount > 4 ||
+            contentControlSubtreeToken(child, depth) !== contentControlSubtreeToken(before, depth)
+          ) {
+            canCarry = false;
+            break;
+          }
+        }
+        if (canCarry) {
+          lastContainerControlTokens.delete(node.id);
+          lastContainerControlTokens.set(node.id, {
+            children: weakRefOf(children),
+            depth,
+            token: previous.token,
+          });
+          return previous.token;
+        }
+      }
+    }
+    let parts: string[] | null = null;
+    for (let i = 0; i < children.length; i += 1) {
+      const entry = contentControlSubtreeToken(children[i]!, depth);
+      if (entry.length > 0) (parts ??= []).push(entry);
+    }
+    token = parts === null ? '' : parts.length === 1 ? parts[0]! : parts.join('|');
+    if (children.length >= 16) {
+      lastContainerControlTokens.delete(node.id);
+      lastContainerControlTokens.set(node.id, { children: weakRefOf(children), depth, token });
+      if (lastContainerControlTokens.size > MAX_CONTAINER_CONTROL_TOKENS) {
+        lastContainerControlTokens.delete(lastContainerControlTokens.keys().next().value!);
+      }
+    }
   }
   if (memoizable) {
     contentControlSubtreeTokens.set(node as OoxmlElement, { depth, token });

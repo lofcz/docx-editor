@@ -347,7 +347,8 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
         return () => preparedFontSession === session;
       },
       () => liveFonts.schedule(true),
-      preparedSessions
+      preparedSessions,
+      (session) => Boolean(configuredFonts) || session.embeddedFonts().length > 0
     ),
     scheduled: () => {
       bump();

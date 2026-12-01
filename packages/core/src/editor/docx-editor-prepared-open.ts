@@ -119,7 +119,8 @@ export function preparedOpenHook(
   sessionOptions: () => PreparedOpenOptions,
   adopt: (bytes: Uint8Array, session: TreeDocxSessionView) => (() => boolean) | null,
   startFonts: () => void | Promise<unknown>,
-  sessions = prepared
+  sessions = prepared,
+  needsFontScan?: (session: TreeDocxSessionView) => boolean
 ): (bytes: Uint8Array) => Step {
   return (bytes) =>
     prepareOpenSteps(
@@ -127,7 +128,14 @@ export function preparedOpenHook(
       sessionOptions(),
       (opened) => {
         const current = opened.ok ? adopt(bytes, opened.session) : null;
-        return opened.ok && current ? openSteps(opened.session, current, startFonts) : undefined;
+        return opened.ok && current
+          ? openSteps(
+              opened.session,
+              current,
+              startFonts,
+              needsFontScan ? needsFontScan(opened.session) : true
+            )
+          : undefined;
       },
       sessions
     );
@@ -162,7 +170,8 @@ type Step = () => void | Promise<unknown> | Step;
 export function openSteps(
   session: TreeDocxSessionView,
   current: () => boolean,
-  startFonts: () => void | Promise<unknown>
+  startFonts: () => void | Promise<unknown>,
+  scanFonts = true
 ): Step {
   const body = session.part().root.children.find((child) => child.kind === 'body');
   const blocks = body?.kind === 'body' ? (body.children as readonly OoxmlElement[]) : [];
@@ -175,27 +184,31 @@ export function openSteps(
     digests.push(block);
   }
   // Font work, in calls a deadline can fall between: plain blocks in batches, a table a few
-  // rows at a time and then as a whole (its rows are cached by then).
+  // rows at a time and then as a whole (its rows are cached by then). Skipped when the host
+  // has no font resolver and the package carries no embedded fonts, because `resolveDocumentFonts`
+  // exits before reading glyph families.
   const fontCalls: (() => void)[] = [];
-  for (let start = 0; start < blocks.length;) {
-    const block = blocks[start]!;
-    if (block.kind === 'table') {
-      for (let row = 0; row < block.children.length; row += FONT_WARM_ROWS) {
-        const from = row;
-        fontCalls.push(() => {
-          warmResolverGlyphFontTableRows(session, block, from, from + FONT_WARM_ROWS);
-        });
+  if (scanFonts) {
+    for (let start = 0; start < blocks.length;) {
+      const block = blocks[start]!;
+      if (block.kind === 'table') {
+        for (let row = 0; row < block.children.length; row += FONT_WARM_ROWS) {
+          const from = row;
+          fontCalls.push(() => {
+            warmResolverGlyphFontTableRows(session, block, from, from + FONT_WARM_ROWS);
+          });
+        }
+        fontCalls.push(() => warmResolverGlyphFontFamilies(session, [block]));
+        start += 1;
+        continue;
       }
-      fontCalls.push(() => warmResolverGlyphFontFamilies(session, [block]));
-      start += 1;
-      continue;
+      let end = start;
+      while (end < blocks.length && end - start < FONT_WARM_BATCH && blocks[end]!.kind !== 'table')
+        end += 1;
+      const batch = blocks.slice(start, end);
+      fontCalls.push(() => warmResolverGlyphFontFamilies(session, batch));
+      start = end;
     }
-    let end = start;
-    while (end < blocks.length && end - start < FONT_WARM_BATCH && blocks[end]!.kind !== 'table')
-      end += 1;
-    const batch = blocks.slice(start, end);
-    fontCalls.push(() => warmResolverGlyphFontFamilies(session, batch));
-    start = end;
   }
   let scanned = 0;
   let digested = 0;

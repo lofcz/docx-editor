@@ -330,9 +330,72 @@ interface SubtreeSymbolFaces {
 const NO_FACES: ReadonlyMap<string, string> = new Map();
 const NO_SYMBOL_FONTS: SubtreeSymbolFaces = { all: NO_FACES, unmapped: NO_FACES };
 
+interface SymbolFontComposition {
+  readonly children: WeakRefOf<readonly OoxmlNode[]>;
+  readonly parts: readonly (SubtreeSymbolFaces | null)[];
+  readonly faces: SubtreeSymbolFaces;
+}
+const symbolFontCompositions = new Map<string, SymbolFontComposition>();
+
+function sameSymbolFaces(a: SubtreeSymbolFaces | null, b: SubtreeSymbolFaces | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return sameFonts(a.all, b.all) && sameFonts(a.unmapped, b.unmapped);
+}
+
+function composedSymbolFonts(subtree: OoxmlElement, depth: number): SubtreeSymbolFaces {
+  const children = subtree.children;
+  const previous = symbolFontCompositions.get(subtree.id);
+  const previousChildren = previous?.children.deref();
+  const reusable =
+    previous !== undefined &&
+    previousChildren !== undefined &&
+    previousChildren.length === children.length;
+  let unchanged = reusable;
+  const parts = children.map((child, index) => {
+    if (reusable && child === previousChildren[index]) return previous.parts[index]!;
+    const part = isElement(child) ? subtreeSymbolFontsOf(child, depth + 1) : null;
+    if (unchanged && !sameSymbolFaces(part, previous!.parts[index]!)) unchanged = false;
+    return part;
+  });
+  let faces: SubtreeSymbolFaces;
+  if (unchanged) faces = previous!.faces;
+  else {
+    const byFold = new Map<string, string>();
+    const unmapped = new Map<string, string>();
+    for (const part of parts) {
+      if (!part || part.all.size === 0) continue;
+      for (const [fold, family] of part.all) if (!byFold.has(fold)) byFold.set(fold, family);
+      if (part.unmapped.size > 0) {
+        for (const [fold, family] of part.unmapped)
+          if (!unmapped.has(fold)) unmapped.set(fold, family);
+      }
+    }
+    faces =
+      byFold.size === 0
+        ? NO_SYMBOL_FONTS
+        : { all: byFold, unmapped: unmapped.size === 0 ? NO_FACES : unmapped };
+  }
+  symbolFontCompositions.delete(subtree.id);
+  symbolFontCompositions.set(subtree.id, { children: weakRefOf(children), parts, faces });
+  if (symbolFontCompositions.size > MAX_FONT_COMPOSITIONS)
+    symbolFontCompositions.delete(symbolFontCompositions.keys().next().value!);
+  return faces;
+}
+
 function subtreeSymbolFontsOf(subtree: OoxmlElement, depth = 0): SubtreeSymbolFaces {
   const cached = subtreeSymbolFontsMemos.get(subtree);
   if (cached) return cached;
+  if (
+    subtree.children.length >= COMPOSE_CHILD_THRESHOLD &&
+    depth < MAX_COMPOSE_DEPTH &&
+    subtree.localName !== 'sym' &&
+    subtree.localName !== 'r'
+  ) {
+    const answer = composedSymbolFonts(subtree, depth);
+    subtreeSymbolFontsMemos.set(subtree, answer);
+    return answer;
+  }
   const byFold = new Map<string, string>();
   const unmapped = new Map<string, string>();
   const remember = (): SubtreeSymbolFaces => {
@@ -355,9 +418,13 @@ function subtreeSymbolFontsOf(subtree: OoxmlElement, depth = 0): SubtreeSymbolFa
     for (const child of subtree.children) {
       if (!isElement(child)) continue;
       const faces = subtreeSymbolFontsOf(child, depth + 1);
-      for (const [fold, family] of faces.all) if (!byFold.has(fold)) byFold.set(fold, family);
-      for (const [fold, family] of faces.unmapped)
-        if (!unmapped.has(fold)) unmapped.set(fold, family);
+      if (faces.all.size > 0) {
+        for (const [fold, family] of faces.all) if (!byFold.has(fold)) byFold.set(fold, family);
+      }
+      if (faces.unmapped.size > 0) {
+        for (const [fold, family] of faces.unmapped)
+          if (!unmapped.has(fold)) unmapped.set(fold, family);
+      }
     }
     return remember();
   }

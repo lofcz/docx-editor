@@ -40,6 +40,22 @@ const cache = new FieldResultsModeMemo<
   OoxmlPart,
   { readonly styles: StyleCascadeTable; readonly ranges: TocLinkRanges }
 >();
+interface CarriedTocLinkRanges {
+  readonly styles: StyleCascadeTable;
+  readonly ranges: TocLinkRanges;
+  readonly watched: readonly {
+    readonly id: string;
+    readonly node: OoxmlNode;
+    readonly bodyIndex: number;
+  }[];
+}
+/**
+ * Reuse the exact `TocLinkRanges` map by identity when `detectBodyTocs(part)` carries over
+ * its TOC list and none of the TOC's own paragraphs changed. Keeping map identity lets
+ * `valueDigest(deps.tocLinkStyleRanges)` hit its WeakMap in O(1) on every keystroke instead
+ * of JSON-stringifying and SHA-256 hashing every TOC entry.
+ */
+const carriedByTocs = new FieldResultsModeMemo<readonly unknown[], CarriedTocLinkRanges>();
 const hyperlinkIds = new WeakMap<StyleCascadeTable, readonly string[]>();
 /**
  * `w:name` values need not be unique, but a real file names one style Hyperlink. Every range and
@@ -192,6 +208,14 @@ function linkSpansOf(
  * offset index. Its result has no offsets of its own, so the whole unit drops the style. Text
  * outside a link in such a TOC loses the Hyperlink style too.
  */
+function bodyChildrenOf(part: OoxmlPart): readonly OoxmlNode[] | null {
+  if (part.root.kind === 'body') return part.root.children;
+  for (const child of part.root.children) {
+    if (child.kind === 'body') return child.children;
+  }
+  return null;
+}
+
 export function tocLinkRanges(
   part: OoxmlPart,
   styles: StyleCascadeTable | undefined
@@ -200,8 +224,43 @@ export function tocLinkRanges(
   if (!styles || styleIds.length === 0) return NO_RANGES;
   const held = cache.get(part);
   if (held?.styles === styles) return held.ranges;
+  const tocs = detectBodyTocs(part);
+  if (tocs.length === 0) {
+    cache.set(part, { styles, ranges: NO_RANGES });
+    return NO_RANGES;
+  }
+  const bodyChildren = bodyChildrenOf(part);
+  const carried = carriedByTocs.get(tocs);
+  if (carried && carried.styles === styles) {
+    let allSame = true;
+    for (let i = 0; i < carried.watched.length; i += 1) {
+      const entry = carried.watched[i]!;
+      const current =
+        entry.bodyIndex >= 0 && bodyChildren !== null && bodyChildren[entry.bodyIndex] === entry.node
+          ? entry.node
+          : findNode(part, entry.id);
+      if (current !== entry.node) {
+        allSame = false;
+        break;
+      }
+    }
+    if (allSame) {
+      cache.set(part, { styles, ranges: carried.ranges });
+      return carried.ranges;
+    }
+  }
+  const bodyIndexById = new Map<string, number>();
+  if (bodyChildren) {
+    for (let i = 0; i < bodyChildren.length; i += 1) {
+      const child = bodyChildren[i]!;
+      if (child.kind === 'paragraph') bodyIndexById.set(child.id, i);
+    }
+  }
+  const watched: { readonly id: string; readonly node: OoxmlNode; readonly bodyIndex: number }[] =
+    [];
+  const watchedIds = new Set<string>();
   const ranges = new Map<string, TocLinkRange[]>();
-  for (const toc of detectBodyTocs(part)) {
+  for (const toc of tocs) {
     const field = tocFieldRange(toc);
     if (!field) continue;
     let openFields = NO_OPEN_FIELDS;
@@ -212,6 +271,10 @@ export function tocLinkRanges(
     ])) {
       const paragraph = findNode(part, id);
       if (paragraph?.kind !== 'paragraph') continue;
+      if (!watchedIds.has(id)) {
+        watchedIds.add(id);
+        watched.push({ id, node: paragraph, bodyIndex: bodyIndexById.get(id) ?? -1 });
+      }
       const offsets = paragraphOffsetIndex(paragraph);
       const links = linkSpansOf(paragraph, offsets, openFields);
       openFields = links.openAtEnd;
@@ -239,6 +302,7 @@ export function tocLinkRanges(
     }
   }
   for (const [id, list] of ranges) ranges.set(id, mergedRanges(list));
+  carriedByTocs.set(tocs, { styles, ranges, watched });
   cache.set(part, { styles, ranges });
   return ranges;
 }

@@ -148,8 +148,13 @@ export function headlessViewOfStore(store: TreePackageStore): HeadlessDocumentVi
 
   let themeFonts: HeadlessThemeFonts = Object.freeze(collectThemeSchemeFaces(null));
   let themeFontsPackage: OoxmlPackage | null = null;
+  let themeFontsThemeRoot: OoxmlElement | null = null;
+  let themeFontsSettingsRoot: OoxmlElement | null = null;
+  let themeFontsFontTableRoot: OoxmlElement | null = null;
   let properties: DocumentProperties = EMPTY_DOCUMENT_PROPERTIES;
   let propertiesPackage: OoxmlPackage | null = null;
+  let propertiesCoreRoot: OoxmlElement | null = null;
+  let propertiesAppRoot: OoxmlElement | null = null;
 
   const view: HeadlessDocumentView = Object.freeze({
     part: mainPart,
@@ -161,13 +166,22 @@ export function headlessViewOfStore(store: TreePackageStore): HeadlessDocumentVi
     documentThemeFonts() {
       const pkg = currentPackage();
       if (themeFontsPackage !== pkg) {
-        themeFonts = Object.freeze(
-          collectThemeSchemeFaces(
-            rootOf(REL.theme, '/word/theme/theme1.xml'),
-            rootOf(REL.settings, '/word/settings.xml'),
-            rootOf(REL.fontTable, '/word/fontTable.xml')
-          )
-        );
+        const themeRoot = rootOf(REL.theme, '/word/theme/theme1.xml');
+        const settingsRoot = rootOf(REL.settings, '/word/settings.xml');
+        const fontTableRoot = rootOf(REL.fontTable, '/word/fontTable.xml');
+        if (
+          themeFontsPackage === null ||
+          themeRoot !== themeFontsThemeRoot ||
+          settingsRoot !== themeFontsSettingsRoot ||
+          fontTableRoot !== themeFontsFontTableRoot
+        ) {
+          themeFonts = Object.freeze(
+            collectThemeSchemeFaces(themeRoot, settingsRoot, fontTableRoot)
+          );
+          themeFontsThemeRoot = themeRoot;
+          themeFontsSettingsRoot = settingsRoot;
+          themeFontsFontTableRoot = fontTableRoot;
+        }
         themeFontsPackage = pkg;
       }
       return themeFonts;
@@ -175,9 +189,17 @@ export function headlessViewOfStore(store: TreePackageStore): HeadlessDocumentVi
     documentProperties() {
       const pkg = currentPackage();
       if (propertiesPackage !== pkg) {
-        const core = relatedPart(pkg, '/', REL.coreProperties, '/docProps/core.xml');
-        const app = relatedPart(pkg, '/', REL.extendedProperties, '/docProps/app.xml');
-        properties = readDocumentProperties(core?.root ?? null, app?.root ?? null);
+        const coreRoot = relatedPart(pkg, '/', REL.coreProperties, '/docProps/core.xml')?.root ?? null;
+        const appRoot = relatedPart(pkg, '/', REL.extendedProperties, '/docProps/app.xml')?.root ?? null;
+        if (
+          propertiesPackage === null ||
+          coreRoot !== propertiesCoreRoot ||
+          appRoot !== propertiesAppRoot
+        ) {
+          properties = readDocumentProperties(coreRoot, appRoot);
+          propertiesCoreRoot = coreRoot;
+          propertiesAppRoot = appRoot;
+        }
         propertiesPackage = pkg;
       }
       return properties;

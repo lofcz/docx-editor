@@ -25,7 +25,6 @@ function isPlainRecord(value: object): boolean {
 
 function freezePublishedValue(
   value: unknown,
-  visited: Set<object>,
   activePath: Set<object>,
   ownerKey?: PropertyKey,
   trustedRoots?: ReadonlySet<object>
@@ -40,44 +39,78 @@ function freezePublishedValue(
   if (activePath.has(value)) {
     throw new TypeError('Semantic layout publication encountered a cyclic record graph');
   }
-  if (visited.has(value)) return;
-  visited.add(value);
-  activePath.add(value);
 
-  try {
-    if (Array.isArray(value)) {
+  if (Array.isArray(value)) {
+    let pushed = false;
+    try {
       for (let index = 0; index < value.length; index += 1) {
-        freezePublishedValue(value[index], visited, activePath, undefined, trustedRoots);
+        const item = value[index];
+        if (typeof item === 'function') {
+          throw new TypeError('Semantic layout publication encountered a function value');
+        }
+        if (item !== null && typeof item === 'object' && !publishedImmutable.has(item)) {
+          if (!pushed) {
+            activePath.add(value);
+            pushed = true;
+          }
+          freezePublishedValue(item, activePath, undefined, trustedRoots);
+        }
       }
       Object.freeze(value);
       publishedImmutable.add(value);
-      return;
+    } finally {
+      if (pushed) activePath.delete(value);
     }
+    return;
+  }
 
-    // Semantic records are plain data. Fail closed if that contract evolves: silently exposing a
-    // mutable Map, typed array, class, or accessor would reopen cross-exporter cache poisoning.
-    if (!isPlainRecord(value)) {
-      throw new TypeError('Semantic layout publication encountered a non-record value');
-    }
+  // Semantic records are plain data. Fail closed if that contract evolves: silently exposing a
+  // mutable Map, typed array, class, or accessor would reopen cross-exporter cache poisoning.
+  if (!isPlainRecord(value)) {
+    throw new TypeError('Semantic layout publication encountered a non-record value');
+  }
 
-    const keys = Reflect.ownKeys(value);
+  const keys = Reflect.ownKeys(value);
+  let pushed = false;
+  try {
     for (let index = 0; index < keys.length; index += 1) {
       const key = keys[index]!;
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
       if (!descriptor) continue;
       if (!('value' in descriptor)) {
         if (key === 'spans' && placedLiteral(value as LineRecord)) {
-          freezePublishedValue(descriptor.get?.call(value), visited, activePath, key, trustedRoots);
+          const spans = descriptor.get?.call(value);
+          if (typeof spans === 'function') {
+            throw new TypeError('Semantic layout publication encountered a function value');
+          }
+          if (spans !== null && typeof spans === 'object' && !publishedImmutable.has(spans)) {
+            if (!pushed) {
+              activePath.add(value);
+              pushed = true;
+            }
+            freezePublishedValue(spans, activePath, key, trustedRoots);
+          }
           continue;
         }
         throw new TypeError('Semantic layout publication encountered an accessor property');
       }
-      freezePublishedValue(descriptor.value, visited, activePath, key, trustedRoots);
+      if (OPAQUE_PUBLICATION_FIELDS.has(key)) continue;
+      const child = descriptor.value;
+      if (typeof child === 'function') {
+        throw new TypeError('Semantic layout publication encountered a function value');
+      }
+      if (child !== null && typeof child === 'object' && !publishedImmutable.has(child)) {
+        if (!pushed) {
+          activePath.add(value);
+          pushed = true;
+        }
+        freezePublishedValue(child, activePath, key, trustedRoots);
+      }
     }
     Object.freeze(value);
     publishedImmutable.add(value);
   } finally {
-    activePath.delete(value);
+    if (pushed) activePath.delete(value);
   }
 }
 
@@ -109,7 +142,7 @@ export function publishImmutableSemanticLayout<T extends SemanticLayout>(layout:
       const root = descriptor.value;
       if (root === null || typeof root !== 'object') continue;
       if (trustedFurnitureRoots.has(root)) continue;
-      freezePublishedValue(root, new Set(), sharedActivePath, key);
+      freezePublishedValue(root, sharedActivePath, key);
       trustedFurnitureRoots.add(root);
     }
   }
@@ -118,13 +151,8 @@ export function publishImmutableSemanticLayout<T extends SemanticLayout>(layout:
     trustedRoots?: ReadonlySet<object>
   ): void => {
     if (publishedImmutable.has(values)) return;
-    // The published graph already owns every visited record, so strong membership cannot
-    // extend a lifetime. ONE set across the whole array means a subtree reachable from
-    // several pages (shared furniture fragments, split-table continuations) is walked once
-    // per publish instead of once per page.
-    const visited = new Set<object>();
     for (let i = 0; i < values.length; i += 1) {
-      freezePublishedValue(values[i], visited, sharedActivePath, undefined, trustedRoots);
+      freezePublishedValue(values[i], sharedActivePath, undefined, trustedRoots);
     }
     Object.freeze(values);
     publishedImmutable.add(values);
@@ -146,7 +174,7 @@ export function publishImmutableSemanticLayout<T extends SemanticLayout>(layout:
       freezeArrayWithSharedVisits(descriptor.value);
       continue;
     }
-    freezePublishedValue(descriptor.value, new Set(), sharedActivePath, key);
+    freezePublishedValue(descriptor.value, sharedActivePath, key);
   }
   Object.freeze(layout);
   publishedImmutable.add(layout);

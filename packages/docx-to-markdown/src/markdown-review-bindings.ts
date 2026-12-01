@@ -293,35 +293,54 @@ interface ParagraphProjectionIndex {
   readonly byEnd: ReadonlyMap<number, readonly IndexedSourceSlice[]>;
 }
 
-function indexProjection(value: MappedMarkdown): MarkdownProjectionIndex {
+function indexProjection(
+  value: MappedMarkdown,
+  wantedSourceKeys?: ReadonlySet<string>
+): MarkdownProjectionIndex {
   const grouped = new Map<string, IndexedSourceSlice[]>();
-  for (const [index, slice] of value.sources.entries()) {
+  const sources = value.sources;
+  for (let index = 0; index < sources.length; index += 1) {
+    const slice = sources[index]!;
     const key = markdownSourceCaptureKey(slice.sourceScope, slice.paragraphId);
-    const entries = grouped.get(key) ?? [];
+    if (wantedSourceKeys !== undefined && !wantedSourceKeys.has(key)) continue;
+    let entries = grouped.get(key);
+    if (!entries) {
+      entries = [];
+      grouped.set(key, entries);
+    }
     entries.push({ index, slice });
-    grouped.set(key, entries);
   }
   const bySourceKey = new Map<string, ParagraphProjectionIndex>();
   for (const [key, unsorted] of grouped) {
-    const entries = unsorted.sort(
-      (left, right) =>
-        left.slice.sourceStart - right.slice.sourceStart ||
-        left.slice.sourceEnd - right.slice.sourceEnd ||
-        left.index - right.index
-    );
-    const prefixMaxEnd: number[] = [];
+    const entries =
+      unsorted.length > 1
+        ? unsorted.sort(
+            (left, right) =>
+              left.slice.sourceStart - right.slice.sourceStart ||
+              left.slice.sourceEnd - right.slice.sourceEnd ||
+              left.index - right.index
+          )
+        : unsorted;
+    const prefixMaxEnd = new Array<number>(entries.length);
     const byStart = new Map<number, IndexedSourceSlice[]>();
     const byEnd = new Map<number, IndexedSourceSlice[]>();
     let maximumEnd = Number.NEGATIVE_INFINITY;
-    for (const [position, entry] of entries.entries()) {
-      maximumEnd = Math.max(maximumEnd, entry.slice.sourceEnd);
+    for (let position = 0; position < entries.length; position += 1) {
+      const entry = entries[position]!;
+      if (entry.slice.sourceEnd > maximumEnd) maximumEnd = entry.slice.sourceEnd;
       prefixMaxEnd[position] = maximumEnd;
-      const starts = byStart.get(entry.slice.sourceStart) ?? [];
+      let starts = byStart.get(entry.slice.sourceStart);
+      if (!starts) {
+        starts = [];
+        byStart.set(entry.slice.sourceStart, starts);
+      }
       starts.push(entry);
-      byStart.set(entry.slice.sourceStart, starts);
-      const ends = byEnd.get(entry.slice.sourceEnd) ?? [];
+      let ends = byEnd.get(entry.slice.sourceEnd);
+      if (!ends) {
+        ends = [];
+        byEnd.set(entry.slice.sourceEnd, ends);
+      }
       ends.push(entry);
-      byEnd.set(entry.slice.sourceEnd, ends);
     }
     bySourceKey.set(key, { entries, prefixMaxEnd, byStart, byEnd });
   }
@@ -648,11 +667,32 @@ export function buildMarkdownReviewBindings(
   pages: ReadonlyMap<number, MarkdownPageProjectionValues>
 ): readonly MarkdownReviewBinding[] {
   const bindings: MarkdownReviewBinding[] = [];
+  if (artifacts.length === 0) return Object.freeze(bindings);
+  // Only index the paragraphs that review artifacts actually reference, unless a cross-paragraph
+  // occurrence spans a whole scope (in which case fall back to full indexing for that document).
+  let needsAllKeys = false;
+  const wantedSourceKeys = new Set<string>();
+  for (const artifact of artifacts) {
+    for (const occurrence of artifact.occurrences) {
+      const { start, end, partName } = occurrence.source;
+      if (start.paragraphId !== end.paragraphId) {
+        needsAllKeys = true;
+        break;
+      }
+      const scope = markdownReviewSourceScope(
+        occurrence.rootStory,
+        partName,
+        occurrence.noteScopeId
+      );
+      wantedSourceKeys.add(markdownSourceCaptureKey(scope, start.paragraphId));
+    }
+    if (needsAllKeys) break;
+  }
   const projectionIndexes = new WeakMap<MappedMarkdown, MarkdownProjectionIndex>();
   const indexed = (value: MappedMarkdown): MarkdownProjectionIndex => {
     const existing = projectionIndexes.get(value);
     if (existing) return existing;
-    const created = indexProjection(value);
+    const created = indexProjection(value, needsAllKeys ? undefined : wantedSourceKeys);
     projectionIndexes.set(value, created);
     return created;
   };

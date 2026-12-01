@@ -21,6 +21,7 @@ import {
   MAX_NOTES_PER_PART,
 } from './note-nodes.ts';
 import { noteSegmentsWithAncestorsOf, segmentsOf } from '../store/tree-op-segments.ts';
+import { weakRefOf, type WeakRefOf } from './weak-ref.ts';
 
 const FOOTNOTES_REL =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes';
@@ -274,20 +275,84 @@ interface BudgetedNoteScanEntry {
 }
 
 const budgetedNoteScanMemos = new WeakMap<OoxmlNode, BudgetedNoteScanEntry>();
-const projectedNoteScanMemos = new WeakMap<OoxmlNode, Map<string, BudgetedNoteScanEntry>>();
+interface ProjectedNoteScanSlot {
+  readonly singleKey: string;
+  readonly singleEntry: BudgetedNoteScanEntry;
+  map?: Map<string, BudgetedNoteScanEntry>;
+}
+const projectedNoteScanMemos = new WeakMap<OoxmlNode, ProjectedNoteScanSlot>();
 const MAX_PROJECTED_NOTE_SCANS_PER_NODE = 8;
 
+function getProjectedNoteScan(
+  node: OoxmlNode,
+  key: string
+): BudgetedNoteScanEntry | undefined {
+  const slot = projectedNoteScanMemos.get(node);
+  if (!slot) return undefined;
+  if (slot.singleKey === key) return slot.singleEntry;
+  return slot.map?.get(key);
+}
+
 function cacheProjectedNoteScan(node: OoxmlNode, key: string, entry: BudgetedNoteScanEntry): void {
-  let cache = projectedNoteScanMemos.get(node);
+  const slot = projectedNoteScanMemos.get(node);
+  if (!slot) {
+    projectedNoteScanMemos.set(node, { singleKey: key, singleEntry: entry });
+    return;
+  }
+  if (slot.singleKey === key) {
+    projectedNoteScanMemos.set(node, { singleKey: key, singleEntry: entry, map: slot.map });
+    return;
+  }
+  let cache = slot.map;
   if (!cache) {
     cache = new Map();
-    projectedNoteScanMemos.set(node, cache);
+    slot.map = cache;
   }
-  if (!cache.has(key) && cache.size >= MAX_PROJECTED_NOTE_SCANS_PER_NODE) {
+  if (!cache.has(key) && cache.size >= MAX_PROJECTED_NOTE_SCANS_PER_NODE - 1) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);
   }
   cache.set(key, entry);
+}
+
+interface LastContainerNoteScan {
+  readonly children: WeakRefOf<readonly OoxmlNode[]>;
+  readonly entry: BudgetedNoteScanEntry;
+  readonly depth: number;
+  readonly partName: string;
+  readonly projectedKey: string | null;
+}
+const lastContainerNoteScans = new Map<string, LastContainerNoteScan>();
+const MAX_CONTAINER_NOTE_SCANS = 32;
+const CONTAINER_CARRY_MIN_CHILDREN = 32;
+const CONTAINER_CARRY_MAX_CHANGED = 4;
+
+function containerScanCacheKey(
+  nodeId: string,
+  partName: string,
+  projectedKey: string | null
+): string {
+  return projectedKey ? `${partName}\0${nodeId}\0${projectedKey}` : `${partName}\0${nodeId}`;
+}
+
+function rememberContainerNoteScan(
+  nodeId: string,
+  children: readonly OoxmlNode[],
+  entry: BudgetedNoteScanEntry,
+  projectedKey: string | null
+): void {
+  const key = containerScanCacheKey(nodeId, entry.partName, projectedKey);
+  lastContainerNoteScans.delete(key);
+  lastContainerNoteScans.set(key, {
+    children: weakRefOf(children),
+    entry,
+    depth: entry.depth,
+    partName: entry.partName,
+    projectedKey,
+  });
+  if (lastContainerNoteScans.size > MAX_CONTAINER_NOTE_SCANS) {
+    lastContainerNoteScans.delete(lastContainerNoteScans.keys().next().value!);
+  }
 }
 
 /**
@@ -358,7 +423,7 @@ function collectNoteReferencesWithProjection(
   if (external === undefined && (includeReference === undefined || includeReferenceCache)) {
     const rootProjectedKey = projectedKey([]);
     const cached = rootProjectedKey
-      ? projectedNoteScanMemos.get(part.root)?.get(rootProjectedKey)
+      ? getProjectedNoteScan(part.root, rootProjectedKey)
       : budgetedNoteScanMemos.get(part.root);
     if (cached !== undefined && cached.depth === 0 && cached.partName === part.name) {
       budgetedNoteScanMemoStats.budgetFreeRootReuses += 1;
@@ -398,7 +463,7 @@ function collectNoteReferencesWithProjection(
     // on depth (segmentsOf only, and depth ≤ 64 held to get here), so a paragraph
     // re-parented deeper by a structural edit still reuses its entry.
     const cached = nodeProjectedKey
-      ? projectedNoteScanMemos.get(node)?.get(nodeProjectedKey)
+      ? getProjectedNoteScan(node, nodeProjectedKey)
       : includeReference === undefined
         ? budgetedNoteScanMemos.get(node)
         : undefined;
@@ -414,6 +479,117 @@ function collectNoteReferencesWithProjection(
       if (pruneDeep) budgetedNoteScanMemoStats.budgetFreeReuses += 1;
       else budgetedNoteScanMemoStats.reuses += 1;
       return;
+    }
+
+    // Wide container carry-over: when an edit rebuilds `w:body` (thousands of direct children)
+    // and replaces only a few hitless paragraphs, verify just the changed children instead of
+    // looking up every unchanged child's WeakMap entry on every keystroke.
+    if (
+      node.kind !== 'textValue' &&
+      node.kind !== 'paragraph' &&
+      node.children.length >= CONTAINER_CARRY_MIN_CHILDREN &&
+      (nodeProjectedKey !== null || includeReference === undefined)
+    ) {
+      const prev = lastContainerNoteScans.get(
+        containerScanCacheKey(node.id, part.name, nodeProjectedKey)
+      );
+      const prevChildren = prev?.children.deref();
+      if (
+        prev &&
+        prevChildren &&
+        prevChildren.length === node.children.length &&
+        prev.depth === depth &&
+        prev.partName === part.name &&
+        prev.projectedKey === nodeProjectedKey &&
+        hits.length + prev.entry.hits.length < maxHits
+      ) {
+        const changed: number[] = [];
+        for (let i = 0; i < node.children.length; i += 1) {
+          if (node.children[i] !== prevChildren[i]) {
+            changed.push(i);
+            if (changed.length > CONTAINER_CARRY_MAX_CHANGED) break;
+          }
+        }
+        if (changed.length <= CONTAINER_CARRY_MAX_CHANGED) {
+          ancestors.push(node);
+          const childProjectedKey = projectedKey(ancestors);
+          let deltaVisited = 0;
+          let canCarry = true;
+          for (let c = 0; c < changed.length; c += 1) {
+            const idx = changed[c]!;
+            const prevChild = prevChildren[idx]!;
+            const curChild = node.children[idx]!;
+            if (curChild.kind !== 'paragraph' || prevChild.kind !== 'paragraph') {
+              canCarry = false;
+              break;
+            }
+            const prevChildEntry = childProjectedKey
+              ? getProjectedNoteScan(prevChild, childProjectedKey)
+              : budgetedNoteScanMemos.get(prevChild);
+            if (
+              !prevChildEntry ||
+              prevChildEntry.hits.length > 0 ||
+              prevChildEntry.partName !== part.name
+            ) {
+              canCarry = false;
+              break;
+            }
+            const probeBudget = createNoteReferenceScanBudget(
+              Number.POSITIVE_INFINITY,
+              Number.POSITIVE_INFINITY
+            );
+            const probeHits: NoteReferenceHit[] = [];
+            charge(probeBudget);
+            collectParagraphNoteReferences(
+              curChild,
+              probeHits,
+              probeBudget,
+              maxHits,
+              part.name,
+              ancestors,
+              includeReference
+            );
+            if (probeHits.length > 0 || probeBudget.truncated) {
+              canCarry = false;
+              break;
+            }
+            const curChildEntry: BudgetedNoteScanEntry = {
+              hits: NO_NOTE_HITS,
+              visited: probeBudget.visited,
+              depth: depth + 1,
+              partName: part.name,
+            };
+            if (childProjectedKey) cacheProjectedNoteScan(curChild, childProjectedKey, curChildEntry);
+            else if (includeReference === undefined) budgetedNoteScanMemos.set(curChild, curChildEntry);
+            deltaVisited += probeBudget.visited - prevChildEntry.visited;
+          }
+          ancestors.pop();
+          const carriedVisited = prev.entry.visited + deltaVisited;
+          if (
+            canCarry &&
+            carriedVisited >= 0 &&
+            carriedVisited <= budget.maxVisited - budget.visited
+          ) {
+            budget.visited += carriedVisited;
+            for (const hit of prev.entry.hits) hits.push(hit);
+            const entry: BudgetedNoteScanEntry =
+              carriedVisited === prev.entry.visited
+                ? prev.entry
+                : {
+                    hits: prev.entry.hits,
+                    visited: carriedVisited,
+                    depth,
+                    partName: part.name,
+                  };
+            if (nodeProjectedKey) cacheProjectedNoteScan(node, nodeProjectedKey, entry);
+            else if (includeReference === undefined) budgetedNoteScanMemos.set(node, entry);
+            rememberContainerNoteScan(node.id, node.children, entry, nodeProjectedKey);
+            if (pruneDeep) budgetedNoteScanMemoStats.budgetFreeReuses += 1;
+            else budgetedNoteScanMemoStats.reuses += 1;
+            return;
+          }
+        }
+      }
     }
 
     const startVisited = budget.visited;
@@ -464,6 +640,13 @@ function collectNoteReferencesWithProjection(
     };
     if (nodeProjectedKey) cacheProjectedNoteScan(node, nodeProjectedKey, entry);
     else if (includeReference === undefined) budgetedNoteScanMemos.set(node, entry);
+    if (
+      node.kind !== 'paragraph' &&
+      node.children.length >= CONTAINER_CARRY_MIN_CHILDREN &&
+      (nodeProjectedKey !== null || includeReference === undefined)
+    ) {
+      rememberContainerNoteScan(node.id, node.children, entry, nodeProjectedKey);
+    }
   };
 
   walk(part.root, 0, projectedKey(ancestors));

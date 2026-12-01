@@ -1,4 +1,11 @@
-import { sectionProgress } from './section-progress.ts';
+import {
+  movedSectionSeed,
+  rememberFastReuseSection,
+  sectionProgress,
+  stableSectionSlice,
+  tryFastReuseSection,
+  type FastSectionReuseInput,
+} from './section-progress.ts';
 import { characterHeaderPageToken } from './character-header-pages.ts';
 // Per-section incremental layout for multi-section documents.
 //
@@ -529,7 +536,13 @@ export function* layoutMultiSectionDocumentSteps(
 
   for (let sectionIndex = 0; sectionIndex < sections.length; sectionIndex += 1) {
     const section = sections[sectionIndex]!;
-    const slice = blocks.slice(section.blockStart, section.blockEndExclusive);
+    const sectionSession = multi?.sections[sectionIndex];
+    const slice = stableSectionSlice(
+      blocks,
+      section.blockStart,
+      section.blockEndExclusive,
+      sectionSession
+    );
     const geometry = geometries[sectionIndex]!;
     const furniture = furnitureForSection(options, sectionIndex, sections.length);
     const prevSpan = multi?.spans[sectionIndex];
@@ -589,7 +602,6 @@ export function* layoutMultiSectionDocumentSteps(
 
     // Empty nextPage/even/odd: lay out zero blocks so the section still flushes one blank
     // page under its own geometry and furniture (Word-compatible trailing section break).
-    const sectionSession = multi?.sections[sectionIndex];
 
     // A multi-column section that ends in a continuous section break balances its columns
     // (ECMA-376 §17.6.4). The break that ENDS this section is the next section's `w:type`;
@@ -652,8 +664,31 @@ export function* layoutMultiSectionDocumentSteps(
         })
       : undefined;
     const replayed = roundInputs && replayedSectionRound<SectionLayoutResult>(roundInputs);
+    const fastReuseInput: FastSectionReuseInput | null =
+      !continues && !provisional && !retainKeys && !options.noteRoundContext && sectionSession
+        ? {
+            sectionSession,
+            prevSpan,
+            slice,
+            sectionKey: multi?.sectionKeys[sectionIndex],
+            furniture,
+            startIndex,
+            furniturePageNumberStart: section.properties.pageNumbering?.start ?? nextDisplayed,
+            lineCounterStart: lineCounter,
+            spaceBeforeCarry: flowSpaceAfter,
+            balanceColumns,
+            endsContinuous,
+            markJoinsBreakSheet,
+            paragraphLineUnitPt: sectionLineGridPt(section.properties),
+            bodyPageNumberFormat: measuredPageNumberFormat,
+            activeReserves: sectionReserves ?? options.pageBottomReserves,
+            options,
+          }
+        : null;
+    const fastReused = !replayed && fastReuseInput ? tryFastReuseSection(fastReuseInput) : null;
     const laid: SectionLayoutResult =
       replayed ??
+      fastReused ??
       (yield* sectionProgress(
         layoutSectionSteps(slice, revision, {
           ...rest,
@@ -694,6 +729,7 @@ export function* layoutMultiSectionDocumentSteps(
         section.properties.pageNumbering?.fmt,
         revision
       ));
+    if (fastReuseInput && !fastReused) rememberFastReuseSection(fastReuseInput, laid);
     if (roundInputs && !replayed) rememberSectionRound(roundInputs, laid);
     sectionShells.push({ startIndex, at: laid.overflowShellAt });
     sectionReads.take(sectionSession);
@@ -946,27 +982,4 @@ export function* layoutMultiSectionDocumentSteps(
 
   retainOnce();
   return finalized;
-}
-
-/**
- * One section's seed entries: the reserves of the pages it had in the previous pass, moved to
- * where its pages start now. Also adds them to `moved`, the map the whole pass used.
- */
-function movedSectionSeed(
-  seed: ReadonlyMap<number, number>,
-  previous: SectionStackSpan,
-  startIndex: number,
-  pageIndexStart: number,
-  moved: Map<number, number>
-): ReadonlyMap<number, number> {
-  const shift = startIndex - previous.startIndex;
-  const previousStart = pageIndexStart - shift;
-  const previousEnd = previousStart + previous.sourcePages.length;
-  const own = new Map<number, number>();
-  for (const [pageIndex, height] of seed) {
-    if (pageIndex < previousStart || pageIndex >= previousEnd) continue;
-    own.set(pageIndex + shift, height);
-    moved.set(pageIndex + shift, height);
-  }
-  return own;
 }

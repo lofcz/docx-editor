@@ -159,6 +159,9 @@ export function detectDuplicateNames(rawNames: readonly string[]): {
   return { duplicates, rejected };
 }
 
+const resolvedInternalTargetCache = new Map<string, NameResult>();
+const MAX_RESOLVED_INTERNAL_TARGETS = 1024;
+
 /**
  * Resolve an internal relationship target against its owner part, without
  * escaping the package root. `ownerPartName` is a canonical part name; the base
@@ -166,6 +169,18 @@ export function detectDuplicateNames(rawNames: readonly string[]): {
  * segments resolve on a stack; popping above root is `traversal-escape`.
  */
 export function resolveInternalTarget(ownerPartName: string, rawTarget: string): NameResult {
+  const cacheKey = `${ownerPartName}\0${rawTarget}`;
+  const cached = resolvedInternalTargetCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const result = resolveInternalTargetUncached(ownerPartName, rawTarget);
+  if (resolvedInternalTargetCache.size >= MAX_RESOLVED_INTERNAL_TARGETS) {
+    resolvedInternalTargetCache.clear();
+  }
+  resolvedInternalTargetCache.set(cacheKey, result);
+  return result;
+}
+
+function resolveInternalTargetUncached(ownerPartName: string, rawTarget: string): NameResult {
   const pre = preScreen(rawTarget);
   if (pre) return { ok: false, reason: pre };
   const dec = decode(rawTarget);

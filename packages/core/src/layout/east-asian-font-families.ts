@@ -12,7 +12,10 @@ import { piecesOfParagraph } from './field-projection.ts';
 import { readTableStructure } from './semantic-table.ts';
 import { styleForFontSlot } from './script-itemization.ts';
 import type { ResolvedRunStyle, ThemeFonts } from './run-style.ts';
-import { createFontFamilyTreeCache, fontScanChildren } from './font-family-tree-cache.ts';
+import {
+  createFontFamilyTreeCache,
+  fontScanChildrenReversed,
+} from './font-family-tree-cache.ts';
 
 interface ScanContext {
   readonly observeStyle?: (style: ResolvedRunStyle) => void;
@@ -59,7 +62,7 @@ function inspectFontNode(node: OoxmlElement, context: ScanContext) {
     }
     return { children: children.reverse() };
   }
-  const families = new Set<string>();
+  let families: Set<string> | undefined;
   if (node.kind === 'paragraph') {
     const pPr = node.children.find((child) => child.kind === 'paragraphProperties');
     const inherited = cascadeParagraphFormatting(styles, pPr, context.cellStyle).runProperties;
@@ -83,14 +86,17 @@ function inspectFontNode(node: OoxmlElement, context: ScanContext) {
         (piece.fontSlot === 'eastAsia' ? piece.style.fontFamilyEastAsia : piece.style.fontFamily) ??
           undefined
       );
-      if (family) families.add(family);
+      if (family) (families ??= new Set()).add(family);
     }
   }
   const next =
     node.localName === 'txbxContent'
       ? { ...context, cellStyle: undefined, key: `${context.baseKey}|${depth}|undefined` }
       : context;
-  return { families: [...families], children: fontScanChildren(node, next).reverse() };
+  return {
+    families: families ? [...families] : undefined,
+    children: fontScanChildrenReversed(node, next),
+  };
 }
 
 /** A live scanner, plus a warm-up for one long table a few rows at a time. */

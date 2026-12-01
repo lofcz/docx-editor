@@ -597,14 +597,30 @@ function rebuild(part: OoxmlPart, nodeId: string, replacement: OoxmlNode | null)
   let current: OoxmlNode | null = replacement;
   for (let i = path.length - 2; i >= 0; i -= 1) {
     const parent = path[i] as OoxmlElement;
-    const childId = path[i + 1]!.id;
-    const children: OoxmlNode[] = [];
-    for (const child of parent.children) {
-      if (child.id !== childId) {
-        children.push(child); // shared by reference — identity preserved
-        continue;
+    const parentChildren: readonly OoxmlNode[] = parent.children;
+    const targetChild = path[i + 1]!;
+    const childIndex = parentChildren.indexOf(targetChild);
+    let children: OoxmlNode[];
+    if (childIndex >= 0) {
+      if (current !== null) {
+        children = parentChildren.slice();
+        children[childIndex] = current;
+      } else {
+        children = parentChildren.slice(0, childIndex);
+        for (let j = childIndex + 1; j < parentChildren.length; j += 1) {
+          children.push(parentChildren[j]!);
+        }
       }
-      if (current) children.push(current);
+    } else {
+      const childId = targetChild.id;
+      children = [];
+      for (const child of parentChildren) {
+        if (child.id !== childId) {
+          children.push(child); // shared by reference — identity preserved
+          continue;
+        }
+        if (current) children.push(current);
+      }
     }
     current = withChildren(parent, children);
   }

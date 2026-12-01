@@ -350,19 +350,22 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
         (child) => child.kind === 'paragraph' || child.kind === 'table' || isPreservedChild(child)
       );
     case 'paragraph': {
-      const properties = children.findIndex((child) => child.kind === 'paragraphProperties');
-      return (
-        children.every(
-          (child) =>
-            child.kind === 'paragraphProperties' ||
-            child.kind === 'run' ||
-            isContentRevisionKind(child.kind) ||
-            child.kind === 'fldSimple' ||
-            isPreservedChild(child)
-        ) &&
-        (properties < 0 || properties === 0) &&
-        children.filter((child) => child.kind === 'paragraphProperties').length <= 1
-      );
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i]!;
+        if (child.kind === 'paragraphProperties') {
+          if (i !== 0) return false;
+          continue;
+        }
+        if (
+          child.kind !== 'run' &&
+          !isContentRevisionKind(child.kind) &&
+          child.kind !== 'fldSimple' &&
+          !isPreservedChild(child)
+        ) {
+          return false;
+        }
+      }
+      return true;
     }
     /**
      * A hyperlink holds runs and range markers. Anything else it wraps — a drawing, a
@@ -374,49 +377,59 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
      * (ECMA-376 §17.16.22), which lists `w:hyperlink` among its members, so nesting is
      * schema-legal and a reader that demoted it would stop the inner link's runs painting.
      */
-    case 'hyperlink':
+    case 'hyperlink': {
       // `EG_PContent` includes the revision wrappers, and a tracked edit inside a link is
       // ordinary, so a `w:ins` here must not demote the link.
-      return children.every(
-        (child) =>
-          child.kind === 'run' ||
-          child.kind === 'drawing' ||
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i]!;
+        if (
+          child.kind !== 'run' &&
+          child.kind !== 'drawing' &&
           // `w:fldSimple` is an `EG_PContent` member too, and a linked heading followed by its
           // page number is exactly how a table of contents entry is written. Omitting it
           // demoted the LINK, and layout drops a generic paragraph child whole — so the entry's
           // words and its number both disappeared, not just the field.
-          child.kind === 'fldSimple' ||
-          isContentRevisionKind(child.kind) ||
-          isPreservedChild(child)
-      );
+          child.kind !== 'fldSimple' &&
+          !isContentRevisionKind(child.kind) &&
+          !isPreservedChild(child)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
     case 'bookmarkStart':
     case 'bookmarkEnd':
       return children.length === 0;
     case 'run': {
-      const properties = children.findIndex((child) => child.kind === 'runProperties');
-      return (
-        children.every(
-          (child) =>
-            child.kind === 'runProperties' ||
-            child.kind === 'text' ||
-            child.kind === 'deletedText' ||
-            child.kind === 'tab' ||
-            child.kind === 'hardBreak' ||
-            child.kind === 'bookmarkStart' ||
-            child.kind === 'bookmarkEnd' ||
-            child.kind === 'commentReference' ||
-            child.kind === 'fldChar' ||
-            child.kind === 'instrText' ||
-            child.kind === 'noteReference' ||
-            child.kind === 'noteRef' ||
-            child.kind === 'separator' ||
-            child.kind === 'continuationSeparator' ||
-            child.kind === 'drawing' ||
-            child.kind === 'generic'
-        ) &&
-        (properties < 0 || properties === 0) &&
-        children.filter((child) => child.kind === 'runProperties').length <= 1
-      );
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i]!;
+        const kind = child.kind;
+        if (kind === 'runProperties') {
+          if (i !== 0) return false;
+          continue;
+        }
+        if (
+          kind !== 'text' &&
+          kind !== 'deletedText' &&
+          kind !== 'tab' &&
+          kind !== 'hardBreak' &&
+          kind !== 'bookmarkStart' &&
+          kind !== 'bookmarkEnd' &&
+          kind !== 'commentReference' &&
+          kind !== 'fldChar' &&
+          kind !== 'instrText' &&
+          kind !== 'noteReference' &&
+          kind !== 'noteRef' &&
+          kind !== 'separator' &&
+          kind !== 'continuationSeparator' &&
+          kind !== 'drawing' &&
+          kind !== 'generic'
+        ) {
+          return false;
+        }
+      }
+      return true;
     }
     // Revision wrappers carry run-level content and may nest — an insertion inside a
     // deletion is ordinary in a two-round review. Deliberately permissive, like the table
@@ -455,35 +468,54 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
       return children.every(
         (child) => child.kind === 'paragraph' || child.kind === 'table' || isPreservedChild(child)
       );
-    case 'runProperties':
-      return children.every((child) => child.kind === 'generic');
+    case 'runProperties': {
+      for (let i = 0; i < children.length; i += 1) {
+        if (children[i]!.kind !== 'generic') return false;
+      }
+      return true;
+    }
     case 'paragraphProperties': {
-      const runProperties = children.findIndex((child) => child.kind === 'runProperties');
-      return (
-        children.every((child) => child.kind === 'runProperties' || child.kind === 'generic') &&
-        children.filter((child) => child.kind === 'runProperties').length <= 1 &&
-        (runProperties < 0 ||
-          children
-            .slice(runProperties + 1)
-            .every(
-              (child) =>
-                child.kind === 'generic' &&
-                child.namespaceUri === WML_NAMESPACE_URI &&
-                PPR_ELEMENTS_AFTER_RPR.has(child.localName)
-            ))
-      );
+      let seenRPr = false;
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i]!;
+        if (child.kind === 'runProperties') {
+          if (seenRPr) return false;
+          seenRPr = true;
+          continue;
+        }
+        if (child.kind !== 'generic') return false;
+        if (
+          seenRPr &&
+          (child.namespaceUri !== WML_NAMESPACE_URI || !PPR_ELEMENTS_AFTER_RPR.has(child.localName))
+        ) {
+          return false;
+        }
+      }
+      return true;
     }
     case 'text':
-    case 'deletedText':
-      return children.every((child) => child.kind === 'textValue');
+    case 'deletedText': {
+      for (let i = 0; i < children.length; i += 1) {
+        if (children[i]!.kind !== 'textValue') return false;
+      }
+      return true;
+    }
     case 'tab':
     case 'hardBreak':
       return children.length === 0;
-    case 'fldChar':
+    case 'fldChar': {
       // `w:ffData` and any other payload stay generic — never typed as executable.
-      return children.every((child) => child.kind === 'generic');
-    case 'instrText':
-      return children.every((child) => child.kind === 'textValue');
+      for (let i = 0; i < children.length; i += 1) {
+        if (children[i]!.kind !== 'generic') return false;
+      }
+      return true;
+    }
+    case 'instrText': {
+      for (let i = 0; i < children.length; i += 1) {
+        if (children[i]!.kind !== 'textValue') return false;
+      }
+      return true;
+    }
     /**
      * `CT_SimpleField`'s content model is `EG_PContent` (§17.16.19), exactly like a
      * hyperlink's — so a revision wrapper inside one is schema-legal and must not demote it.
@@ -518,27 +550,49 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
       return children.length === 0;
     // Table arms are deliberately permissive (no ordering constraints): demotion to
     // generic on any violation is the safe fallback, and generic round-trips losslessly.
-    case 'table':
-      return (
-        children.every(
-          (child) =>
-            child.kind === 'tableRow' ||
-            child.kind === 'tableProperties' ||
-            child.kind === 'tableGrid' ||
-            isPreservedChild(child)
-        ) &&
-        children.filter((child) => child.kind === 'tableProperties').length <= 1 &&
-        children.filter((child) => child.kind === 'tableGrid').length <= 1
-      );
-    case 'tableRow':
-      return children.every((child) => child.kind === 'tableCell' || isPreservedChild(child));
-    case 'tableCell':
-      return children.every(
-        (child) => child.kind === 'paragraph' || child.kind === 'table' || isPreservedChild(child)
-      );
+    case 'table': {
+      let tblPrCount = 0;
+      let tblGridCount = 0;
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i]!;
+        const kind = child.kind;
+        if (kind === 'tableProperties') {
+          if (++tblPrCount > 1) return false;
+        } else if (kind === 'tableGrid') {
+          if (++tblGridCount > 1) return false;
+        } else if (kind !== 'tableRow' && !isPreservedChild(child)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case 'tableRow': {
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i]!;
+        if (child.kind !== 'tableCell' && !isPreservedChild(child)) return false;
+      }
+      return true;
+    }
+    case 'tableCell': {
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i]!;
+        if (
+          child.kind !== 'paragraph' &&
+          child.kind !== 'table' &&
+          !isPreservedChild(child)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
     case 'tableGrid':
-    case 'tableProperties':
-      return children.every((child) => child.kind === 'generic');
+    case 'tableProperties': {
+      for (let i = 0; i < children.length; i += 1) {
+        if (children[i]!.kind !== 'generic') return false;
+      }
+      return true;
+    }
     case 'contentControl':
       return validContentControlChildren(children);
     case 'contentControlProperties':

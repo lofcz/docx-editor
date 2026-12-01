@@ -33,6 +33,16 @@ const cache = new WeakMap<
   OoxmlNode,
   { stylesPart: OoxmlPart | undefined; codes: readonly ExportContentWarning['code'][] }
 >();
+interface SubtreeInspectMemo {
+  readonly partName: string;
+  readonly depth: number;
+  readonly mcSelected: boolean;
+  readonly scope: ReturnType<typeof emptyNamespaceScope>;
+  readonly visited: number;
+  readonly codes: readonly ExportContentWarning['code'][];
+}
+const NO_WARNING_CODES: readonly ExportContentWarning['code'][] = Object.freeze([]);
+const subtreeInspectCache = new WeakMap<OoxmlNode, SubtreeInspectMemo>();
 const legacyGraphics = new Set([
   'shape',
   'rect',
@@ -46,69 +56,90 @@ const legacyGraphics = new Set([
   'image',
 ]);
 
-function inspectPart(
-  part: OoxmlPart,
-  stylesPart?: OoxmlPart
-): readonly ExportContentWarning['code'][] {
-  const cached = cache.get(part.root);
-  if (cached && cached.stylesPart === stylesPart) return cached.codes;
-  const codes = new Set<ExportContentWarning['code']>();
-  const stack = [
-    {
-      node: part.root as OoxmlNode,
-      scope: emptyNamespaceScope(),
-      depth: 0,
-      mcSelected: false,
-    },
-  ];
-  let visited = 0;
-  while (stack.length) {
-    const { node, scope: inherited, depth, mcSelected } = stack.pop()!;
-    if (++visited > MAX_PART_SCAN_ELEMENTS || depth > MAX_XML_DEPTH) {
-      codes.add('scan-limit');
-      break;
+function inspectSubtreeRecursive(
+  node: OoxmlNode,
+  inherited: ReturnType<typeof emptyNamespaceScope>,
+  depth: number,
+  mcSelected: boolean,
+  partName: string,
+  state: { visited: number; scanLimit: boolean },
+  codes: Set<ExportContentWarning['code']>
+): void {
+  if (state.scanLimit) return;
+  if (depth > MAX_XML_DEPTH || state.visited + 1 > MAX_PART_SCAN_ELEMENTS) {
+    codes.add('scan-limit');
+    state.scanLimit = true;
+    return;
+  }
+  if (node.kind === 'textValue') {
+    state.visited += 1;
+    return;
+  }
+  const memoizable =
+    node.kind === 'paragraph' || node.kind === 'table' || node.kind === 'tableRow';
+  if (memoizable) {
+    const cached = subtreeInspectCache.get(node);
+    if (
+      cached &&
+      cached.partName === partName &&
+      cached.depth === depth &&
+      cached.mcSelected === mcSelected &&
+      cached.scope === inherited &&
+      state.visited + cached.visited <= MAX_PART_SCAN_ELEMENTS
+    ) {
+      state.visited += cached.visited;
+      for (let i = 0; i < cached.codes.length; i += 1) codes.add(cached.codes[i]!);
+      return;
     }
-    if (node.kind === 'textValue') continue;
-    if (visited + stack.length + node.children.length > MAX_PART_SCAN_ELEMENTS) {
-      codes.add('scan-limit');
-      break;
-    }
-    const scope = namespaceScopeForNode(inherited, node);
-    // A selected modern drawing supersedes its legacy fallback. Do not warn about dead copies.
-    const alternateContent = isMcAlternateContent(node) ? node : undefined;
-    if (alternateContent) {
-      if (resolveRunLevelMcAtom(alternateContent, scope).drawing) continue;
+  }
+  const startVisited = state.visited;
+  const localCodes = memoizable ? new Set<ExportContentWarning['code']>() : codes;
+  if (++state.visited > MAX_PART_SCAN_ELEMENTS) {
+    codes.add('scan-limit');
+    state.scanLimit = true;
+    return;
+  }
+  if (state.visited + node.children.length > MAX_PART_SCAN_ELEMENTS) {
+    codes.add('scan-limit');
+    state.scanLimit = true;
+    return;
+  }
+  const scope = namespaceScopeForNode(inherited, node);
+  const alternateContent = isMcAlternateContent(node) ? node : undefined;
+  if (alternateContent) {
+    if (!resolveRunLevelMcAtom(alternateContent, scope).drawing) {
       const projection = projectRunLevelMcDrawing(alternateContent, {
-        ownerPartName: part.name,
+        ownerPartName: partName,
         namespaceScope: scope,
         supportedMcRequires: DEFAULT_SUPPORTED_MC_REQUIRES,
         limits: DEFAULT_DRAWING_PROJECTION_LIMITS,
       });
       if (projection) {
-        // The selected legacy drawing or recovered placeholder has a layout record.
-        // Page-level diagnostics report that occurrence with its location.
         const story = projection.textboxStory?.content;
-        if (story) stack.push({ node: story, scope, depth: depth + 1, mcSelected: false });
-        continue;
+        if (story)
+          inspectSubtreeRecursive(story, scope, depth + 1, false, partName, state, localCodes);
+      } else {
+        const selected = selectedRunLevelMcBranch(alternateContent, scope);
+        if (selected.refused) localCodes.add('scan-limit');
+        if (selected.branch)
+          inspectSubtreeRecursive(
+            selected.branch,
+            scope,
+            depth + 1,
+            true,
+            partName,
+            state,
+            localCodes
+          );
       }
-      const selected = selectedRunLevelMcBranch(alternateContent, scope);
-      if (selected.refused) codes.add('scan-limit');
-      if (selected.branch)
-        stack.push({ node: selected.branch, scope, depth: depth + 1, mcSelected: true });
-      continue;
     }
-    // Supported legacy atoms produce drawing records and are diagnosed by the exporter.
-    // Unprojected MC branches retain source diagnostics for their legacy content.
-    if (!mcSelected && isLegacyVmlAtom(node)) {
-      // A laid-out text box story is scanned like a modern one: content it drops still warns.
-      const story = projectLegacyVml(node, part.name)?.textboxStory?.content;
-      if (story) stack.push({ node: story, scope, depth: depth + 1, mcSelected });
-      continue;
-    }
-    if (node.namespaceUri === 'urn:schemas-microsoft-com:vml' && node.localName === 'textbox') {
-      codes.add('legacy-textbox');
-      continue;
-    }
+  } else if (!mcSelected && isLegacyVmlAtom(node)) {
+    const story = projectLegacyVml(node, partName)?.textboxStory?.content;
+    if (story)
+      inspectSubtreeRecursive(story, scope, depth + 1, mcSelected, partName, state, localCodes);
+  } else if (node.namespaceUri === 'urn:schemas-microsoft-com:vml' && node.localName === 'textbox') {
+    localCodes.add('legacy-textbox');
+  } else {
     if (
       node.namespaceUri === 'urn:schemas-microsoft-com:vml' &&
       legacyGraphics.has(node.localName) &&
@@ -119,11 +150,53 @@ function inspectPart(
           child.localName === 'textbox'
       )
     ) {
-      codes.add('legacy-drawing');
+      localCodes.add('legacy-drawing');
     }
-    for (const child of node.children)
-      stack.push({ node: child, scope, depth: depth + 1, mcSelected });
+    for (let i = 0; i < node.children.length; i += 1) {
+      inspectSubtreeRecursive(
+        node.children[i]!,
+        scope,
+        depth + 1,
+        mcSelected,
+        partName,
+        state,
+        localCodes
+      );
+      if (state.scanLimit) break;
+    }
   }
+  if (memoizable) {
+    if (localCodes.size > 0) for (const code of localCodes) codes.add(code);
+    if (!state.scanLimit) {
+      subtreeInspectCache.set(node, {
+        partName,
+        depth,
+        mcSelected,
+        scope: inherited,
+        visited: state.visited - startVisited,
+        codes: localCodes.size === 0 ? NO_WARNING_CODES : Object.freeze([...localCodes]),
+      });
+    }
+  }
+}
+
+function inspectPart(
+  part: OoxmlPart,
+  stylesPart?: OoxmlPart
+): readonly ExportContentWarning['code'][] {
+  const cached = cache.get(part.root);
+  if (cached && cached.stylesPart === stylesPart) return cached.codes;
+  const codes = new Set<ExportContentWarning['code']>();
+  const state = { visited: 0, scanLimit: false };
+  inspectSubtreeRecursive(
+    part.root,
+    emptyNamespaceScope(),
+    0,
+    false,
+    part.name,
+    state,
+    codes
+  );
   const result = Object.freeze([...codes]);
   cache.set(part.root, { stylesPart, codes: result });
   return result;

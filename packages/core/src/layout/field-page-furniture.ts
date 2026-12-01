@@ -539,13 +539,29 @@ export function buildPageRefTargetIndex(pages: readonly PageRecord[]): PageRefTa
   return built;
 }
 
+const EMPTY_PAGE_REF_TARGETS: readonly string[] = Object.freeze([]);
+const pageRefTargetsByPage = new WeakMap<PageRecord, readonly string[]>();
+
+function pageRefTargetsOnPage(page: PageRecord): readonly string[] {
+  if (page.hasBodyPageFields === false) return EMPTY_PAGE_REF_TARGETS;
+  const cached = pageRefTargetsByPage.get(page);
+  if (cached !== undefined) return cached;
+  let found: Set<string> | null = null;
+  for (let i = 0; i < page.fragments.length; i += 1) {
+    collectPageRefTargets(page.fragments[i]!, (found ??= new Set()));
+  }
+  const result = found && found.size > 0 ? [...found] : EMPTY_PAGE_REF_TARGETS;
+  pageRefTargetsByPage.set(page, result);
+  return result;
+}
+
 function buildPageRefTargetIndexUncached(pages: readonly PageRecord[]): PageRefTargetIndex | null {
   let wanted: Set<string> | null = null;
-  for (const page of pages) {
-    if (page.hasBodyPageFields === false) continue;
-    for (const fragment of page.fragments) {
-      collectPageRefTargets(fragment, (wanted ??= new Set()));
-    }
+  for (let i = 0; i < pages.length; i += 1) {
+    const targets = pageRefTargetsOnPage(pages[i]!);
+    if (targets.length === 0) continue;
+    wanted ??= new Set();
+    for (let j = 0; j < targets.length; j += 1) wanted.add(targets[j]!);
   }
   if (!wanted || wanted.size === 0) return null;
   // A target that opens with a page break starts on the page its text is painted on. The

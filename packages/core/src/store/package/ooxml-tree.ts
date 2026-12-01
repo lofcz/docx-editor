@@ -1630,7 +1630,7 @@ function namespaceDeclarations(
   // Copy-on-write: most elements declare nothing, and copying the inherited map per element
   // dominated parse allocation on long documents.
   let bindings: Map<string, string> | null = null;
-  const authored: OoxmlNamespaceBinding[] = [];
+  let authored: OoxmlNamespaceBinding[] | null = null;
   for (const name in element.attributes) {
     if (name !== 'xmlns' && !name.startsWith('xmlns:')) continue;
     const namespaceUri = element.attributes[name]!;
@@ -1646,9 +1646,9 @@ function namespaceDeclarations(
     )
       throw new TreeReadError('invalid-namespace');
     bindings.set(prefix, namespaceUri);
-    authored.push({ prefix, namespaceUri });
+    (authored ??= []).push({ prefix, namespaceUri });
   }
-  return { bindings: bindings ?? inherited, authored };
+  return { bindings: bindings ?? inherited, authored: authored ?? EMPTY_NAMESPACE_BINDINGS };
 }
 
 function resolveElementName(
@@ -1734,10 +1734,18 @@ function resolvedXmlSpace(
   attributes: readonly OoxmlAttribute[],
   inheritedPreserve: boolean
 ): boolean {
-  const value = attributes.find(
-    (attribute) => attribute.namespaceUri === XML_NAMESPACE_URI && attribute.localName === 'space'
-  )?.value;
-  return value === 'preserve' ? true : value === 'default' ? false : inheritedPreserve;
+  if (attributes.length === 0) return inheritedPreserve;
+  for (let i = 0; i < attributes.length; i += 1) {
+    const attribute = attributes[i]!;
+    if (attribute.namespaceUri === XML_NAMESPACE_URI && attribute.localName === 'space') {
+      return attribute.value === 'preserve'
+        ? true
+        : attribute.value === 'default'
+          ? false
+          : inheritedPreserve;
+    }
+  }
+  return inheritedPreserve;
 }
 
 /** Typed WML kinds whose text children are character content. */
@@ -1809,19 +1817,21 @@ export function openElement(
       };
     }
   );
-  validateQNameAttributeValues(
-    attributes,
-    declarations.bindings,
-    name.namespaceUri,
-    name.localName
-  );
+  if (attributes.length > 0) {
+    validateQNameAttributeValues(
+      attributes,
+      declarations.bindings,
+      name.namespaceUri,
+      name.localName
+    );
+  }
   const preserve = resolvedXmlSpace(attributes, inheritedPreserve);
   if (parent === undefined) notePartRoot(metadata, attributes);
   const isWml = name.namespaceUri === WML_NAMESPACE_URI;
   // SDT vocabulary first (parent-contextual `w:lid` / checkbox states / run-misplaced
   // `w:sdt`), then WML known kinds including parent-gated content revisions.
   const contextualSdtMember =
-    name.namespaceUri === WML_NAMESPACE_URI &&
+    isWml &&
     (name.localName === 'sdtPr' ||
       name.localName === 'sdtEndPr' ||
       name.localName === 'sdtContent');
@@ -1835,7 +1845,10 @@ export function openElement(
       : isWml
         ? wmlKindFor(name.localName, parentWmlLocalName)
         : 'generic';
-  const drawingKind = resolveElementKind(name.namespaceUri, name.localName, parent);
+  const drawingKind =
+    isWml && name.localName !== 'drawing'
+      ? 'generic'
+      : resolveElementKind(name.namespaceUri, name.localName, parent);
   const candidateKind =
     drawingKind !== 'generic' && isDrawingKnownKind(drawingKind) ? drawingKind : wmlKind;
   const preserveGoverns = preserveGovernsChildren(candidateKind);
@@ -1902,10 +1915,13 @@ export function convertChildOf(opened: OpenedElement, child: XmlNode, index: num
       value: child.value,
     };
   const own = openChildOf(opened, child, index);
-  return closeElement(
-    own,
-    own.retainedChildren.map((grandchild, at) => convertChildOf(own, grandchild, at))
-  );
+  const retained = own.retainedChildren;
+  if (retained.length === 0) return closeElement(own, EMPTY_NODE_CHILDREN);
+  const converted = new Array<OoxmlNode>(retained.length);
+  for (let at = 0; at < retained.length; at += 1) {
+    converted[at] = convertChildOf(own, retained[at]!, at);
+  }
+  return closeElement(own, converted);
 }
 
 /** @internal The kind checks and the node of `opened`, over its converted children. */

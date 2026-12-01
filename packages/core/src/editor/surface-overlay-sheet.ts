@@ -47,5 +47,38 @@ export interface SurfaceOverlayFrame {
   readonly measurer?: TextMeasurer;
 }
 
+/** Create the stacked overlay sheets owned by a paginated surface, bottom first. */
+export function createSurfaceOverlaySheets(document: Document) {
+  const overlayLayer = overlaySheet(document, 'docx-selection-overlay');
+  const commentLayer = overlaySheet(document, 'docx-comment-overlay');
+  const highlightLayer = overlaySheet(document, 'docx-text-highlight-overlay');
+  const remoteSelectionLayer = overlaySheet(document, 'docx-remote-selection-overlay');
+  const bookmarkLayer = overlaySheet(document, 'docx-bookmark-overlay');
+  const tableFurnitureLayer = overlaySheet(document, 'docx-table-furniture', false);
+  const dropLayer = overlaySheet(document, 'docx-drop-overlay');
+  const tableSelectLayer = overlaySheet(document, 'docx-table-select-layer', false);
+  const sheets = [
+    tableFurnitureLayer,
+    tableSelectLayer,
+    commentLayer,
+    bookmarkLayer,
+    highlightLayer,
+    remoteSelectionLayer,
+    overlayLayer,
+    dropLayer,
+  ];
+  return {
+    overlayLayer,
+    commentLayer,
+    highlightLayer,
+    remoteSelectionLayer,
+    bookmarkLayer,
+    tableFurnitureLayer,
+    dropLayer,
+    tableSelectLayer,
+    sheets,
+  };
+}
+
 /** A painter the surface calls after every render, and on request. */
 export type SurfaceOverlayPainter = (frame: SurfaceOverlayFrame) => void;

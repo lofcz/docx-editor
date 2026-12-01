@@ -7,8 +7,14 @@
 // Extracted from `content-control-boundary-layout.ts` to keep it under the line cap. Pure
 // functions over parts and layouts, with no page geometry.
 
-import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
-import type { SemanticLayout } from './semantic-records.ts';
+import type { OoxmlNode, OoxmlPart } from '../store/package/ooxml-tree.ts';
+import type {
+  ContentControlBoundaryRecord,
+  ContentControlGeometryFragment,
+  PageRecord,
+  SemanticLayout,
+} from './semantic-records.ts';
+import { sameModelRange } from './content-control-model-range.ts';
 import {
   collectedControlIndexOf,
   sameRefs,
@@ -39,11 +45,18 @@ import {
 export function boundaryParts(layout: SemanticLayout, part: OoxmlPart): readonly OoxmlPart[] {
   const parts: OoxmlPart[] = [part];
   const seen = new Set<OoxmlPart>([part]);
-  for (const page of layout.pages) {
-    for (const story of [page.header, page.footer]) {
-      if (!story?.part || seen.has(story.part)) continue;
-      seen.add(story.part);
-      parts.push(story.part);
+  const pages = layout.pages;
+  for (let i = 0; i < pages.length; i += 1) {
+    const page = pages[i]!;
+    const headerPart = page.header?.part;
+    if (headerPart && !seen.has(headerPart)) {
+      seen.add(headerPart);
+      parts.push(headerPart);
+    }
+    const footerPart = page.footer?.part;
+    if (footerPart && !seen.has(footerPart)) {
+      seen.add(footerPart);
+      parts.push(footerPart);
     }
   }
   return parts;
@@ -115,4 +128,151 @@ export function collectedControlIndexOverParts(parts: readonly OoxmlPart[]): Col
   mergedIndexByBodyIndex.set(indexes[0]!, { indexes, index });
   mergedControlIndexes.set(parts[0]!, { parts, index });
   return index;
+}
+
+/**
+ * First two non-text story children of `part`, used as dual anchors so editing paragraph 0
+ * still hits the anchor-keyed control index via child 1.
+ */
+export function storyAnchorChildrenOf(_part: OoxmlPart, storyRoots: readonly { readonly root: OoxmlNode }[]): readonly OoxmlNode[] {
+  const anchors: OoxmlNode[] = [];
+  for (const story of storyRoots) {
+    if (story.root.kind === 'textValue') continue;
+    for (const child of story.root.children) {
+      if (child.kind === 'textValue') continue;
+      anchors.push(child);
+      if (anchors.length >= 2) return anchors;
+    }
+  }
+  return anchors;
+}
+
+export interface BoundaryLayoutCarryEntry {
+  readonly token: string;
+  readonly rawPages: readonly PageRecord[];
+  readonly wrappedPages: readonly PageRecord[];
+  readonly contentControls: readonly ContentControlBoundaryRecord[];
+}
+
+const boundaryCarryByIndex = new WeakMap<CollectedControlIndex, BoundaryLayoutCarryEntry>();
+
+/**
+ * Incremental fast path for `attachContentControlBoundaries`: when `index` and `token` are
+ * unchanged and only a few pages changed — and neither the replaced nor replacement pages
+ * carry any content-control geometry — reuse `contentControls` and all untouched wrapped
+ * pages by reference without scanning all 500+ pages or rebuilding every boundary record.
+ */
+export function tryCarryBoundaryLayout(
+  layout: SemanticLayout,
+  index: CollectedControlIndex,
+  token: string,
+  pageHasControls: (page: PageRecord) => boolean
+): SemanticLayout | null {
+  const prev = boundaryCarryByIndex.get(index);
+  if (!prev || prev.token !== token || prev.rawPages.length !== layout.pages.length) return null;
+  const changed: number[] = [];
+  for (let i = 0; i < layout.pages.length; i += 1) {
+    if (layout.pages[i] !== prev.rawPages[i]) {
+      changed.push(i);
+      if (changed.length > 4) return null;
+    }
+  }
+  if (changed.length === 0) {
+    return {
+      ...layout,
+      pages: prev.wrappedPages,
+      contentControls: prev.contentControls,
+      controlContextToken: token,
+    };
+  }
+  for (let c = 0; c < changed.length; c += 1) {
+    const idx = changed[c]!;
+    if (pageHasControls(prev.rawPages[idx]!) || pageHasControls(layout.pages[idx]!)) return null;
+  }
+  const nextPages = prev.wrappedPages.slice();
+  for (let c = 0; c < changed.length; c += 1) {
+    const idx = changed[c]!;
+    const raw = layout.pages[idx]!;
+    nextPages[idx] =
+      raw.contentControls !== undefined && raw.contentControls.length > 0
+        ? { ...raw, contentControls: [] }
+        : raw;
+  }
+  boundaryCarryByIndex.set(index, {
+    token,
+    rawPages: layout.pages,
+    wrappedPages: nextPages,
+    contentControls: prev.contentControls,
+  });
+  return {
+    ...layout,
+    pages: nextPages,
+    contentControls: prev.contentControls,
+    controlContextToken: token,
+  };
+}
+
+export function sameGeometryFragments(
+  left: readonly ContentControlGeometryFragment[],
+  right: readonly ContentControlGeometryFragment[]
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a === b) continue;
+    if (a.pageIndex !== b.pageIndex) return false;
+    if (
+      a.box.x !== b.box.x ||
+      a.box.y !== b.box.y ||
+      a.box.width !== b.box.width ||
+      a.box.height !== b.box.height
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function sameBoundaryRecord(
+  left: ContentControlBoundaryRecord,
+  right: ContentControlBoundaryRecord
+): boolean {
+  return (
+    left.id === right.id &&
+    left.alias === right.alias &&
+    left.tag === right.tag &&
+    left.controlType === right.controlType &&
+    left.lock === right.lock &&
+    left.effectiveLock === right.effectiveLock &&
+    left.placeholder === right.placeholder &&
+    left.bound === right.bound &&
+    left.nestingDepth === right.nestingDepth &&
+    left.level === right.level &&
+    left.firstFragmentIndex === right.firstFragmentIndex &&
+    sameModelRange(left.range, right.range) &&
+    sameGeometryFragments(left.fragments, right.fragments)
+  );
+}
+
+export function sameBoundaryList(
+  left: readonly ContentControlBoundaryRecord[] | undefined,
+  right: readonly ContentControlBoundaryRecord[]
+): boolean {
+  if (!left) return right.length === 0;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (!sameBoundaryRecord(left[index]!, right[index]!)) return false;
+  }
+  return true;
+}
+
+export function rememberBoundaryLayout(
+  index: CollectedControlIndex,
+  token: string,
+  rawPages: readonly PageRecord[],
+  wrappedPages: readonly PageRecord[],
+  contentControls: readonly ContentControlBoundaryRecord[]
+): void {
+  boundaryCarryByIndex.set(index, { token, rawPages, wrappedPages, contentControls });
 }

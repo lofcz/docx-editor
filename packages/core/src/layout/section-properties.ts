@@ -26,6 +26,7 @@ import {
   type OoxmlPart,
 } from '@docx-editor.dev/core/store';
 import { createRecentRootCache } from '../store/store/recent-root-cache.ts';
+import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 import { parsePageBorders, type SectionPageBorders } from './page-borders.ts';
 import { DEFAULT_PAGE_GEOMETRY, type PageGeometry } from './semantic-records.ts';
 import { storyBlocks } from './story-roots.ts';
@@ -652,10 +653,57 @@ export function enumerateDocumentSectionsFromBlocks(
   return result;
 }
 
+interface CarriedSectionEnumeration {
+  readonly blocks: WeakRefOf<readonly OoxmlElement[]>;
+  readonly bodySectPr: OoxmlNode | undefined;
+  readonly result: DocumentSectionsEnumeration;
+}
+const lastSectionEnumerations = new Map<string, CarriedSectionEnumeration>();
+const MAX_CARRIED_SECTION_ENUMERATIONS = 16;
+
 function enumerateSectionsUncached(
   part: OoxmlPart,
   blocks: readonly OoxmlElement[]
 ): DocumentSectionsEnumeration {
+  const bodySectPr = bodySectionNode(part);
+  if (blocks.length >= 16) {
+    const previous = lastSectionEnumerations.get(part.name);
+    const previousBlocks = previous?.blocks.deref();
+    if (
+      previous &&
+      previousBlocks &&
+      previousBlocks.length === blocks.length &&
+      previous.bodySectPr === bodySectPr
+    ) {
+      let changedCount = 0;
+      let canCarry = true;
+      for (let i = 0; i < blocks.length; i += 1) {
+        const block = blocks[i]!;
+        const before = previousBlocks[i]!;
+        if (block === before) continue;
+        changedCount += 1;
+        if (changedCount > 4) {
+          canCarry = false;
+          break;
+        }
+        const curSect = block.kind === 'paragraph' ? paragraphSectionNode(block) : undefined;
+        const prevSect = before.kind === 'paragraph' ? paragraphSectionNode(before) : undefined;
+        if (curSect !== prevSect) {
+          canCarry = false;
+          break;
+        }
+      }
+      if (canCarry) {
+        lastSectionEnumerations.delete(part.name);
+        lastSectionEnumerations.set(part.name, {
+          blocks: weakRefOf(blocks),
+          bodySectPr,
+          result: previous.result,
+        });
+        return previous.result;
+      }
+    }
+  }
   const sections: DocumentSection[] = [];
   let blockStart = 0;
   let truncated = false;
@@ -678,6 +726,7 @@ function enumerateSectionsUncached(
     blockStart = index + 1;
   }
 
+  let result: DocumentSectionsEnumeration;
   if (truncated) {
     // Hostile extra breaks ignored: extend the last accepted section over remaining blocks.
     if (sections.length > 0) {
@@ -687,39 +736,45 @@ function enumerateSectionsUncached(
         blockEndExclusive: blocks.length,
       };
     }
-    return { sections, truncated: true };
-  }
-
-  const bodySectPr = bodySectionNode(part);
-  // Final section: remaining blocks governed by the body-level `w:sectPr`. When every block
-  // already closed a paragraph-level section, still honour a trailing body-level `sectPr` as
-  // an empty final section (common in multi-section packages). A document with neither yields
-  // one default section covering every block.
-  if (blockStart < blocks.length || sections.length === 0) {
+    result = { sections, truncated: true };
+  } else if (blockStart < blocks.length || sections.length === 0) {
     if (sections.length >= MAX_DOCUMENT_SECTIONS) {
       const last = sections[sections.length - 1]!;
       sections[sections.length - 1] = { ...last, blockEndExclusive: blocks.length };
-      return { sections, truncated: true };
+      result = { sections, truncated: true };
+    } else {
+      sections.push({
+        index: sections.length,
+        properties: parseSectionProperties(bodySectPr),
+        blockStart,
+        blockEndExclusive: blocks.length,
+      });
+      result = { sections, truncated };
     }
-    sections.push({
-      index: sections.length,
-      properties: parseSectionProperties(bodySectPr),
-      blockStart,
-      blockEndExclusive: blocks.length,
-    });
   } else if (bodySectPr) {
     if (sections.length >= MAX_DOCUMENT_SECTIONS) {
-      return { sections, truncated: true };
+      result = { sections, truncated: true };
+    } else {
+      sections.push({
+        index: sections.length,
+        properties: parseSectionProperties(bodySectPr),
+        blockStart,
+        blockEndExclusive: blocks.length,
+      });
+      result = { sections, truncated };
     }
-    sections.push({
-      index: sections.length,
-      properties: parseSectionProperties(bodySectPr),
-      blockStart,
-      blockEndExclusive: blocks.length,
-    });
+  } else {
+    result = { sections, truncated };
   }
 
-  return { sections, truncated };
+  if (blocks.length >= 16) {
+    lastSectionEnumerations.delete(part.name);
+    lastSectionEnumerations.set(part.name, { blocks: weakRefOf(blocks), bodySectPr, result });
+    if (lastSectionEnumerations.size > MAX_CARRIED_SECTION_ENUMERATIONS) {
+      lastSectionEnumerations.delete(lastSectionEnumerations.keys().next().value!);
+    }
+  }
+  return result;
 }
 
 /**

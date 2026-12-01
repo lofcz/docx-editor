@@ -234,6 +234,16 @@ export interface PaintContext {
   readonly facingPages?: boolean;
 }
 
+const sortedSetKeyCache = new WeakMap<ReadonlySet<string>, string>();
+function sortedSetKey(values: ReadonlySet<string> | undefined): string {
+  if (!values || values.size === 0) return '';
+  const cached = sortedSetKeyCache.get(values);
+  if (cached !== undefined) return cached;
+  const key = [...values].sort().join(',');
+  sortedSetKeyCache.set(values, key);
+  return key;
+}
+
 /**
  * A stable per-function token so the paint-reuse key can tell one font lookup from
  * another. Identity is what matters (a new lookup means new fonts); the value is opaque.
@@ -2253,12 +2263,8 @@ export function paintSemanticLayoutWithAuthorSlots(
     options.imageUrlPort !== undefined
       ? drawingUrlRegistryFor(container, options.imageUrlPort)
       : null;
-  const readOnlyKey = options.readOnlyParagraphIds
-    ? [...options.readOnlyParagraphIds].sort().join(',')
-    : '';
-  const emptyTocKey = options.emptyTocPlaceholderIds
-    ? [...options.emptyTocPlaceholderIds].sort().join(',')
-    : '';
+  const readOnlyKey = sortedSetKey(options.readOnlyParagraphIds);
+  const emptyTocKey = sortedSetKey(options.emptyTocPlaceholderIds);
   // Once per paint, from the WHOLE layout, so every page shares one author→slot map and an
   // incremental repaint cannot disagree with a full one.
   const revisionStyles = revisionStyleContextOf(
