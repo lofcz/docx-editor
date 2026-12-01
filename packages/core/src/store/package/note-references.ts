@@ -209,22 +209,26 @@ function collectParagraphNoteReferences(
   ancestors: readonly OoxmlNode[],
   includeReference?: (node: OoxmlNode, ancestors: readonly OoxmlNode[]) => boolean
 ): void {
-  const projection = includeReference ? noteSegmentsWithAncestorsOf(paragraph) : null;
-  const segments = projection?.segments ?? segmentsOf(paragraph);
+  // Always read the cached `segmentsOf` walk first; most paragraphs contain zero note
+  // references, so computing the per-node ancestor map eagerly wastes a second full walk.
+  const segments = segmentsOf(paragraph);
+  let ancestorsByNodeId: ReadonlyMap<string, readonly OoxmlNode[]> | null = null;
   // The caller (walk) already returned on a truncated budget; only charge() can truncate
   // here, and it reports that by returning false.
   for (const segment of segments) {
     if (hits.length >= maxHits) return;
     if (!charge(budget)) return;
     if (segment.node.kind !== 'noteReference') continue;
-    if (
-      includeReference &&
-      !includeReference(segment.node, [
-        ...ancestors,
-        ...(projection?.ancestorsByNodeId.get(segment.node.id) ?? []),
-      ])
-    ) {
-      continue;
+    if (includeReference) {
+      ancestorsByNodeId ??= noteSegmentsWithAncestorsOf(paragraph).ancestorsByNodeId;
+      if (
+        !includeReference(segment.node, [
+          ...ancestors,
+          ...(ancestorsByNodeId.get(segment.node.id) ?? []),
+        ])
+      ) {
+        continue;
+      }
     }
     pushReferenceHit(hits, segment.node, paragraph.id, segment.start, partName, maxHits);
   }
@@ -375,7 +379,7 @@ function collectNoteReferencesWithProjection(
   let prunes = 0;
   const ancestors: OoxmlNode[] = [];
 
-  const walk = (node: OoxmlNode, depth: number): void => {
+  const walk = (node: OoxmlNode, depth: number, nodeProjectedKey: string | null): void => {
     if (hits.length >= maxHits || budget.truncated) return;
     if (depth > 64) {
       if (pruneDeep) {
@@ -393,7 +397,6 @@ function collectNoteReferencesWithProjection(
     // at exactly the node the unmemoized walk stops at. Paragraph answers never depend
     // on depth (segmentsOf only, and depth ≤ 64 held to get here), so a paragraph
     // re-parented deeper by a structural edit still reuses its entry.
-    const nodeProjectedKey = projectedKey(ancestors);
     const cached = nodeProjectedKey
       ? projectedNoteScanMemos.get(node)?.get(nodeProjectedKey)
       : includeReference === undefined
@@ -429,9 +432,10 @@ function collectNoteReferencesWithProjection(
         ancestors,
         includeReference
       );
-    } else {
+    } else if (node.children.length > 0) {
       ancestors.push(node);
-      for (const child of node.children) walk(child, depth + 1);
+      const childProjectedKey = projectedKey(ancestors);
+      for (const child of node.children) walk(child, depth + 1, childProjectedKey);
       ancestors.pop();
     }
 
@@ -462,7 +466,7 @@ function collectNoteReferencesWithProjection(
     else if (includeReference === undefined) budgetedNoteScanMemos.set(node, entry);
   };
 
-  walk(part.root, 0);
+  walk(part.root, 0, projectedKey(ancestors));
   return hits;
 }
 

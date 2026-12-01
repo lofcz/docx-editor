@@ -78,7 +78,15 @@ const INVALID_XML_CHARACTER =
 export function isValidXmlText(value: string): boolean {
   // Objects/arrays must never reach serialization: `String({})` is "[object Object]".
   if (typeof value !== 'string') return false;
-  return !INVALID_XML_CHARACTER.test(value);
+  // Fast BMP scan: printable BMP characters (U+0020..U+D7FF) and XML whitespace
+  // (TAB/LF/CR) cover virtually all document strings without invoking the Unicode regex.
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x20 && code <= 0xd7ff) continue;
+    if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    return !INVALID_XML_CHARACTER.test(value);
+  }
+  return true;
 }
 
 /** Reject non-string scalars and characters outside XML 1.0. @internal */

@@ -67,6 +67,11 @@ export function markdownSourceCaptureKey(sourceScope: string, paragraphId: strin
 }
 
 const MARKDOWN_PUNCTUATION = new Set('\\`*{}[]()#+-.!_|~=');
+const EMPTY_REQUESTED_BOUNDARIES: ReadonlySet<number> = new Set();
+const ESCAPE_ASCII_TABLE = new Uint8Array(128);
+for (const ch of '\\`*{}[]()#+-.!_|~=&<>\r\n\f\t') {
+  ESCAPE_ASCII_TABLE[ch.charCodeAt(0)] = 1;
+}
 const MARKDOWN_UNICODE_PUNCTUATION = /[\p{P}\p{S}]/u;
 const WORD_CHARACTER = /[\p{L}\p{N}]/u;
 
@@ -99,27 +104,71 @@ export function escapeText(value: string, tableCell = false): string {
 function escapedText(
   value: string,
   tableCell: boolean,
-  requestedBoundaries: ReadonlySet<number> = new Set(),
+  requestedBoundaries: ReadonlySet<number> = EMPTY_REQUESTED_BOUNDARIES,
   adjacent: { readonly before?: string; readonly after?: string } = {},
   complete = false,
   literal = false
 ): { readonly markdown: string; readonly boundaries: ReadonlyMap<number, number> } {
+  const len = value.length;
+  const hasRequested = requestedBoundaries.size > 0;
   if (literal) {
     // Code span content is copied verbatim, so every native offset is its own Markdown offset.
     const boundaries = new Map<number, number>();
-    for (const offset of requestedBoundaries) {
-      if (offset >= 0 && offset <= value.length) boundaries.set(offset, offset);
+    if (hasRequested) {
+      for (const offset of requestedBoundaries) {
+        if (offset >= 0 && offset <= len) boundaries.set(offset, offset);
+      }
     }
     return { markdown: value, boundaries };
   }
-  let markdown = '';
+  // Fast scan to first escapable character. Plain prose runs without punctuation or HTML
+  // characters return `value` directly with zero character-by-character concatenation.
+  let firstSpecial = 0;
+  while (firstSpecial < len) {
+    const code = value.charCodeAt(firstSpecial);
+    if (code < 128 && ESCAPE_ASCII_TABLE[code] === 1) break;
+    firstSpecial += 1;
+  }
   const boundaries = new Map<number, number>();
+  if (firstSpecial === len) {
+    if (hasRequested) {
+      for (const offset of requestedBoundaries) {
+        if (offset >= 0 && offset <= len) boundaries.set(offset, offset);
+      }
+    }
+    return { markdown: value, boundaries };
+  }
+  let markdown = firstSpecial > 0 ? value.slice(0, firstSpecial) : '';
+  if (hasRequested) {
+    for (const offset of requestedBoundaries) {
+      if (offset >= 0 && offset <= firstSpecial) boundaries.set(offset, offset);
+    }
+  }
   const record = (offset: number): void => {
-    if (requestedBoundaries.has(offset)) boundaries.set(offset, markdown.length);
+    if (hasRequested && requestedBoundaries.has(offset)) boundaries.set(offset, markdown.length);
   };
-  record(0);
-  let index = 0;
-  while (index < value.length) {
+  let index = firstSpecial;
+  while (index < len) {
+    const code = value.charCodeAt(index);
+    if (code >= 128 || ESCAPE_ASCII_TABLE[code] === 0) {
+      const safeStart = index;
+      const mdStart = markdown.length;
+      index += 1;
+      while (index < len) {
+        const nextCode = value.charCodeAt(index);
+        if (nextCode < 128 && ESCAPE_ASCII_TABLE[nextCode] === 1) break;
+        index += 1;
+      }
+      markdown += value.slice(safeStart, index);
+      if (hasRequested) {
+        for (const offset of requestedBoundaries) {
+          if (offset > safeStart && offset <= index) {
+            boundaries.set(offset, mdStart + (offset - safeStart));
+          }
+        }
+      }
+      continue;
+    }
     const sourceStart = index;
     const markdownStart = markdown.length;
     const character = value[index]!;
@@ -177,7 +226,7 @@ function mappedTextChunk(
     return literalMarkdown(
       isCodeChunk(chunk)
         ? chunk.sourceText
-        : escapedText(chunk.sourceText, tableCell, new Set(), adjacent).markdown
+        : escapedText(chunk.sourceText, tableCell, EMPTY_REQUESTED_BOUNDARIES, adjacent).markdown
     );
   }
   const relativeBoundaries = new Set<number>([0, chunk.sourceText.length]);

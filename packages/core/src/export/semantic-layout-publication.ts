@@ -13,6 +13,11 @@ import { placedLiteral } from '../layout/literal-line-geometry.ts';
  */
 const OPAQUE_PUBLICATION_FIELDS = new Set<PropertyKey>(['part', 'validatedHandle']);
 
+// Objects and arrays already validated and recursively frozen by this module can never
+// become mutable, gain accessors, or form cycles later. Reusing that proof turns repeated
+// style/line/page publication across incremental passes and shared records into O(1).
+const publishedImmutable = new WeakSet<object>();
+
 function isPlainRecord(value: object): boolean {
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
@@ -30,6 +35,7 @@ function freezePublishedValue(
     throw new TypeError('Semantic layout publication encountered a function value');
   }
   if (value === null || typeof value !== 'object') return;
+  if (publishedImmutable.has(value)) return;
   if (trustedRoots?.has(value)) return;
   if (activePath.has(value)) {
     throw new TypeError('Semantic layout publication encountered a cyclic record graph');
@@ -40,9 +46,11 @@ function freezePublishedValue(
 
   try {
     if (Array.isArray(value)) {
-      for (const item of value)
-        freezePublishedValue(item, visited, activePath, undefined, trustedRoots);
+      for (let index = 0; index < value.length; index += 1) {
+        freezePublishedValue(value[index], visited, activePath, undefined, trustedRoots);
+      }
       Object.freeze(value);
+      publishedImmutable.add(value);
       return;
     }
 
@@ -52,7 +60,9 @@ function freezePublishedValue(
       throw new TypeError('Semantic layout publication encountered a non-record value');
     }
 
-    for (const key of Reflect.ownKeys(value)) {
+    const keys = Reflect.ownKeys(value);
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!;
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
       if (!descriptor) continue;
       if (!('value' in descriptor)) {
@@ -65,6 +75,7 @@ function freezePublishedValue(
       freezePublishedValue(descriptor.value, visited, activePath, key, trustedRoots);
     }
     Object.freeze(value);
+    publishedImmutable.add(value);
   } finally {
     activePath.delete(value);
   }
@@ -81,13 +92,16 @@ function freezePublishedValue(
  * @internal
  */
 export function publishImmutableSemanticLayout<T extends SemanticLayout>(layout: T): T {
+  if (publishedImmutable.has(layout)) return layout;
   if (!isPlainRecord(layout)) {
     throw new TypeError('Semantic layout publication encountered a non-record value');
   }
   // Only roots are retained here, never the furniture descendants. Layout already owns the
   // roots, and this small set avoids a graph-sized ephemeron table under constrained heaps.
   const trustedFurnitureRoots = new Set<object>();
-  for (const page of layout.pages) {
+  const sharedActivePath = new Set<object>([layout]);
+  for (let i = 0; i < layout.pages.length; i += 1) {
+    const page = layout.pages[i];
     if (page === null || typeof page !== 'object') continue;
     for (const key of ['header', 'footer'] as const) {
       const descriptor = Object.getOwnPropertyDescriptor(page, key);
@@ -95,9 +109,7 @@ export function publishImmutableSemanticLayout<T extends SemanticLayout>(layout:
       const root = descriptor.value;
       if (root === null || typeof root !== 'object') continue;
       if (trustedFurnitureRoots.has(root)) continue;
-      const activePath = new Set<object>();
-      activePath.add(layout);
-      freezePublishedValue(root, new Set(), activePath, key);
+      freezePublishedValue(root, new Set(), sharedActivePath, key);
       trustedFurnitureRoots.add(root);
     }
   }
@@ -105,17 +117,17 @@ export function publishImmutableSemanticLayout<T extends SemanticLayout>(layout:
     values: readonly unknown[],
     trustedRoots?: ReadonlySet<object>
   ): void => {
+    if (publishedImmutable.has(values)) return;
     // The published graph already owns every visited record, so strong membership cannot
     // extend a lifetime. ONE set across the whole array means a subtree reachable from
     // several pages (shared furniture fragments, split-table continuations) is walked once
     // per publish instead of once per page.
     const visited = new Set<object>();
-    for (const value of values) {
-      const activePath = new Set<object>();
-      activePath.add(layout);
-      freezePublishedValue(value, visited, activePath, undefined, trustedRoots);
+    for (let i = 0; i < values.length; i += 1) {
+      freezePublishedValue(values[i], visited, sharedActivePath, undefined, trustedRoots);
     }
     Object.freeze(values);
+    publishedImmutable.add(values);
   };
   // Pages dominate large layouts; the furniture-only memo above additionally prevents shared
   // headers and footers from being re-walked at all.
@@ -134,10 +146,9 @@ export function publishImmutableSemanticLayout<T extends SemanticLayout>(layout:
       freezeArrayWithSharedVisits(descriptor.value);
       continue;
     }
-    const activePath = new Set<object>();
-    activePath.add(layout);
-    freezePublishedValue(descriptor.value, new Set(), activePath, key);
+    freezePublishedValue(descriptor.value, new Set(), sharedActivePath, key);
   }
   Object.freeze(layout);
+  publishedImmutable.add(layout);
   return layout;
 }
