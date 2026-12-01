@@ -5,7 +5,7 @@ category: 'Editing API'
 order: 59
 ---
 
-A field stores an instruction and a cached result. Inserting or reading a field never evaluates its instruction. Only plain `PAGE` and `NUMPAGES` fields support evaluation.
+A field stores an instruction and a cached result. Inserting or reading a field never evaluates its instruction. Use `Field.updateResult()` to recalculate a plain `PAGE` or `NUMPAGES` field.
 
 Create a `runtime` with [Runtime and setup](/docs/2.x/editor-api/runtime).
 
@@ -39,6 +39,7 @@ For a typed field, `text` holds the arguments. For `Empty` or no type, it holds 
 | `Seq` | `SEQ` | A sequence name, then optional switches |
 | `StyleRef` | `STYLEREF` | A style name, quoted when it contains a space |
 | `Date`, `Time` | `DATE`, `TIME` | Optional switches |
+| `MergeField` | `MERGEFIELD` | A data field name, quoted when it contains a space or matches a refused type such as `Link`. Then optional `\b "text"`, `\f "text"`, `\m`, `\v`, `\# "picture"`, `\@ "picture"`, and `\*` with a format word such as `MERGEFORMAT` or `Upper`. Other switches refuse. |
 | `TOC` | `TOC` | Optional `\o` with ascending levels 1 through 9, `\h`, `\z`, and `\u` |
 
 | Rule | Detail |
@@ -49,7 +50,21 @@ For a typed field, `text` holds the arguments. For `Empty` or no type, it holds 
 | `TOC` | Saves the instruction only. Duplicate or unknown switches, code writes, and `updateResult()` refuse. |
 | Enums | `FieldType` and `FieldTypeLiteral` list more types than creation supports. |
 
-New fields other than page and `TOC` fields are marked dirty, so a reader that evaluates fields recomputes them on open.
+The runtime marks fields other than `PAGE`, `NUMPAGES`, and `TOC` as dirty. A reader can use this flag to refresh their results.
+
+## Insert a mail merge field
+
+Use the exact column name from the data source. Quote names that contain spaces, such as `"Invoice Amount"`. The editor displays the cached result you supply. A mail merge application can later replace it. This example uses a template containing `Total: `.
+
+```ts
+await runtime.run(async (context) => {
+  const hit = context.document.body.search('Total: ').getFirst();
+  const field = hit.insertField('After', 'MergeField', '"Invoice Amount" \\# "0.00"');
+  await context.sync();
+  field.result.insertText('12.50', 'Replace');
+  await context.sync();
+});
+```
 
 ## Propose a field as a tracked change
 

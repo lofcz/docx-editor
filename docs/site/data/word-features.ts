@@ -350,7 +350,7 @@ export const wordFeatures: WordFeature[] = [
     roundTrip: 'full',
     tier: 'community',
     notes:
-      'Set keep-with-next, keep-lines, widow control, and page-break-before options in the Paragraph dialog. These settings control paragraph and table placement across pages. Explicit page breaks and section boundaries end keep-with-next groups.',
+      'Set keep-with-next, keep-lines, widow control, and page-break-before options in the Paragraph dialog. A final table row can keep the first body paragraph on its page. Explicit page breaks and section boundaries end keep-with-next groups.',
   },
   {
     id: 'paragraphs.indentation',
@@ -824,7 +824,7 @@ export const wordFeatures: WordFeature[] = [
     roundTrip: 'full',
     tier: 'community',
     notes:
-      'Page breaks, paragraph rules, fonts, and section settings determine pagination. You can insert manual page breaks and display their formatting marks. Manual page breaks inside table cells stay saved but do not start new pages.',
+      'You can insert manual page breaks and display their formatting marks. A larger break font cannot enlarge a standalone break whose paragraph mark stays on the same page. Manual page breaks inside table cells stay saved but do not start new pages.',
   },
   {
     id: 'layout.sections',
@@ -1034,7 +1034,7 @@ export const wordFeatures: WordFeature[] = [
     roundTrip: 'full',
     tier: 'community',
     notes:
-      'Insert, edit, and remove links with the toolbar, context menu, or Ctrl+K and Cmd+K. Links open only after user action and permit http, https, mailto, tel, and ftp targets. Field-based links work but remain read-only in the link panel. Store integrations can propose link insertion, whole-link removal, retargeting, and tooltip changes with revision attribution. Shared relationships stay unchanged. Exact current-transaction text revisions can compose with link changes. Rejection preserves source run boundaries and metadata. Unsupported subranges and earlier revisions refuse explicitly. Concurrent peer text can land before accepted link copies, depending on client IDs.',
+      'Removing a link preserves other character styles and direct formatting. Links open only after user action and permit http, https, mailto, tel, and ftp targets. Field-based links remain read-only in the link panel.',
   },
   {
     id: 'fields.bookmarks',
@@ -1127,7 +1127,7 @@ export const wordFeatures: WordFeature[] = [
     roundTrip: 'preserved',
     tier: 'community',
     notes:
-      'Supported fields show computed values, DATE and TIME can show a host-supplied date, and others show saved results. You can enable editing for selected field results outside collaboration. The editor never executes macros or external field instructions.',
+      'Insert MERGEFIELD through the editing API and supply its cached result. DATE and TIME can display a host-supplied date. Selected field results support editing outside collaboration, and external instructions and macros stay inactive.',
     docsLink: '/docs/2.x/guides/fields',
   },
   {
@@ -1163,8 +1163,7 @@ export const wordFeatures: WordFeature[] = [
     roundTrip: 'full',
     tier: 'community',
     notes:
-      'Hosts can collapse complete block controls into local blank headers without changing saved content. Control boundaries and disclosures retain unaffected fields and text lines when they move on the same page. ' +
-      "Block, inline, row, and cell controls are addressable across stories, including tables, headers, footers, and notes. Data-bound controls open showing the current value of their custom XML or document property node for plain text, combo box, dropdown, date, and checkbox controls. Value updates preserve enclosing table structure and formatting after saving and reopening. Typing replaces placeholder prompts inside their controls, including controls inside tracked insertions. The editor rejects updates that would discard tables or nested controls. Find, create, fill, and remove controls by tag, title, or file ID. Inserting at the caret creates an empty control with a placeholder as one undo step. Tag, title, and lock values are editable through the API. All four `w:lock` modes apply, including enclosing locks and nested bound controls. Locks affect the control and its content. Paragraph alignment, indents, spacing, line spacing, line and page break settings, outline level, and hyphenation pass content locks while keeping the text unchanged. Tracked changes to them can be accepted or rejected inside the lock. Paragraph styles, lists, direction, and tab stops in a content lock are refused, and the toolbar shows them as unavailable. Under forms protection, only control content is editable. Hosts can opt in to formatting content-locked controls with `contentLockPolicy.allowFormattingInLockedContent`; text edits stay refused. Repeating-section and custom-XML-bound controls are preserved. Bound text cannot be edited; control removal remains available. Every paragraph format, including styles and lists, applies in a data-bound control and keeps the bound text. Indents, spacing, alignment, and styles can also be suggested and then accepted or rejected. With `lockedControlNavigation: 'atomic'`, the caret treats a content-locked inline control as one unit. Moving, deleting, double-click selecting, and format painting by word stop at both edges of every inline control in the body, headers, and footers. In suggesting mode, and in automation with change tracking on, a new dropdown, combo box, date, or checkbox value is a tracked deletion of the shown text and a tracked insertion of the new text inside the control. Accepting or rejecting it sets the control's recorded state from the text that remains, and choosing the original value again withdraws your own pending change. Temporary controls and block controls with more than one paragraph refuse a tracked value. Controls around table rows publish row, cell, and nested block boundaries with document order, native geometry, and inherited locks.",
+      'Find, create, fill, and remove controls through the interface or API. Clearing an unlocked inline text control restores its prompt when tracking is off. Locks, data bindings, temporary controls, and multi-paragraph block controls restrict edits.',
     docsLink: '/docs/2.x/guides/content-controls',
   },
   {

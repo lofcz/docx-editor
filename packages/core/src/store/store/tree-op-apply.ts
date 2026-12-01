@@ -90,6 +90,7 @@ import { applyTrackedControlRemoval } from './tracked-content-control-remove.ts'
 import { applySetRevisionAttribution } from './revision-author-change.ts';
 import { applyInsertCommentMarker } from './tree-op-comments.ts';
 import { applyDeleteTracked } from './tree-op-tracked-delete.ts';
+import { withoutCharacterStyles } from './hyperlink-run-style.ts';
 import {
   applyInsertTracked,
   applyInsertTrackedElement,
@@ -242,7 +243,7 @@ import {
 } from './tree-op-tracked-table-properties.ts';
 import { contentControlAtCaret, validateTreeOp } from './tree-op-validate.ts';
 import { isDrawingTreeDocOp } from './tree-op-drawings.ts';
-import { applyInsertFragment } from './tree-op-fragment.ts';
+import { applyInsertFragment, withParentBindings } from './tree-op-fragment.ts';
 import { applyInsertParagraphs } from './tree-op-insert-paragraphs.ts';
 import {
   withoutRetiredParagraphMetadata,
@@ -257,6 +258,8 @@ import { withTreeOpEditRules } from './tree-op-edit-rules.ts';
 import { closesAnOpenRange, opensARange, zeroLengthGoesToHead } from './tree-op-split-markers.ts';
 import {
   applyPromptTextInsertion,
+  promptInsertionOffset,
+  promptRestoreTarget,
   restoreEmptiedPlaceholder,
 } from './content-control-prompt-restore.ts';
 
@@ -395,7 +398,8 @@ function applyValidatedTreeOp(part: OoxmlPart, op: TreeDocOp, options?: EditOpti
     return applyPartialHyperlink(part, op, options);
   }
   if (op.op === 'setHyperlinkTarget') return applySetHyperlinkTarget(part, op, options);
-  if (op.op === 'removeHyperlink') return applyRemoveHyperlink(part, op.linkId, options);
+  if (op.op === 'removeHyperlink')
+    return applyRemoveHyperlink(part, op.linkId, options, op.clearStyleIds);
   if (op.op === 'setMathEquation' || op.op === 'removeMathEquation') {
     const equation = findNode(part, op.equationId);
     if (!equation || equation.kind === 'textValue') {
@@ -593,7 +597,7 @@ function applyValidatedTreeOp(part: OoxmlPart, op: TreeDocOp, options?: EditOpti
     }
     case 'deleteText':
       if (op.revision) {
-        return applyDeleteTracked(part, paragraph, op.start, op.end, op.revision, options);
+        return applyDeleteTracked(part, paragraph, op.start, op.end, op.revision, options, op);
       }
       return applyDeleteText(part, paragraph, op.start, op.end, options);
     // A field character sharing a run with text moves to a run of its own first.
@@ -1256,7 +1260,8 @@ function finishContentEdit(
   options?: EditOptions
 ): TreeOpResult {
   if (!result.ok || !control) return result;
-  if (!isTemporaryControl(control)) return restoreEmptiedPlaceholder(result, control.id, options);
+  if (!isTemporaryControl(control))
+    return restoreEmptiedPlaceholder(result, promptRestoreTarget(result.part, control.id), options);
   // Re-find: the control id is stable across the preceding content edit.
   const stillThere = findContentControl(result.part, control.id);
   if (!stillThere) return result;
@@ -2015,7 +2020,7 @@ function applyPartialHyperlink(
       impact: 'paragraph-local',
     });
   return op.op === 'removeHyperlink'
-    ? applyRemoveHyperlink(split.part, selected.id, options)
+    ? applyRemoveHyperlink(split.part, selected.id, options, op.clearStyleIds)
     : applySetHyperlinkTarget(split.part, { ...op, linkId: selected.id }, options);
 }
 
@@ -2116,17 +2121,19 @@ function applySetHyperlinkTarget(
 function applyRemoveHyperlink(
   part: OoxmlPart,
   linkId: string,
-  options?: EditOptions
+  options?: EditOptions,
+  clearStyleIds: readonly string[] = []
 ): TreeOpResult {
   const link = findNode(part, linkId);
   if (!link || link.kind !== 'hyperlink') return { ok: false, reason: 'tree-invariant' };
   const owner = parentOf(part, link.id);
   if (!owner) return { ok: false, reason: 'tree-invariant' };
+  const styleIds = new Set(clearStyleIds);
   const children = splicedJoined(
     createNodeIdAllocator(part),
     owner.children,
     link.id,
-    link.children
+    link.children.map((child) => withParentBindings(withoutCharacterStyles(child, styleIds), link))
   );
   const effect: TreeOpEffect = {
     dirty: [owner.id],

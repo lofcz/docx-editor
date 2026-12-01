@@ -26,6 +26,7 @@ import {
   clearPlaceholder,
   contentWithText,
   editedProperties,
+  enclosingContentControls,
   placeholderControlForInsertion,
   promptFor,
 } from './tree-op-content-controls.ts';
@@ -38,6 +39,9 @@ import {
 } from './tree-op-nodes.ts';
 import { paragraphLength } from './tree-op-segments.ts';
 import type { TreeDocOp, TreeOpEffect, TreeOpResult } from './tree-op-types.ts';
+
+/** The placeholder of a control without prompt text of its own: five spaces. */
+const DECISION_PLACEHOLDER = '     ';
 
 /** The kinds whose empty content shows a prompt. A checkbox or a picture has none. */
 const PROMPT_KINDS: ReadonlySet<ContentControlKind> = new Set<ContentControlKind>([
@@ -75,25 +79,27 @@ export function restoreEmptiedPlaceholder(
   const control = findContentControl(result.part, controlId);
   if (!control) return result;
   const summary = contentControlPropertiesOf(control);
-  // A decision's placeholder also stands in an untyped control, which reads as rich text, and
-  // replaces a prompt the decision emptied.
+  // A decision's placeholder replaces a prompt the decision emptied.
   const decision = prompt !== undefined;
   if (summary.showingPlaceholder && !decision) return result;
-  if (!PROMPT_KINDS.has(summary.type) && !(decision && summary.type === 'untyped')) return result;
+  const inline = isInlineControl(result.part, control.id);
+  // A control with no type element is rich text (`w:richText`, CT_Empty, ECMA-376 §17.5.2.26).
+  // An emptied inline one shows the rich text prompt: it has no box of its own, so without a
+  // prompt it drew nothing and the reader could not reach it. An emptied block one keeps its
+  // empty paragraph, which the reader can reach, and a decision's placeholder stands in either.
+  const untypedPrompt = summary.type === 'untyped' && (inline || decision);
+  if (!PROMPT_KINDS.has(summary.type) && !untypedPrompt) return result;
   const content = contentControlContentOf(control);
   if (!content || holdsContent(content, 0)) return result;
   const nextId = createNodeIdAllocator(result.part);
-  const inline = isInlineControl(result.part, control.id);
   const authored =
     summary.placeholderDocPart === undefined
       ? undefined
       : options?.placeholderText?.(summary.placeholderDocPart);
-  const children = contentWithText(
-    content,
-    prompt ?? authored ?? promptFor(summary.type),
-    nextId,
-    inline
-  );
+  // Without its own prompt text, an untyped control shows five spaces, the placeholder a
+  // decision writes too: it keeps a place for the caret and adds no words to the document.
+  const fallback = summary.type === 'untyped' ? DECISION_PLACEHOLDER : promptFor(summary.type);
+  const children = contentWithText(content, prompt ?? authored ?? fallback, nextId, inline);
   if (!children) return result;
   const sdtPr = contentControlPropertiesContainerOf(control);
   const properties = editedProperties(sdtPr, { showingPlaceholder: true }, nextId);
@@ -107,6 +113,28 @@ export function restoreEmptiedPlaceholder(
   } as OoxmlNode;
   const written = replaceNode(result.part, control.id, rebuilt, options);
   return written.ok ? { ...result, part: written.part } : result;
+}
+
+/**
+ * The control whose prompt an edit inside `controlId` restores. A checkbox or a picture control
+ * has no prompt (`w14:checkbox`; `w:picture`, CT_Empty, ECMA-376 §17.5.2.24). When an edit
+ * empties one inside another control that the edit emptied too, the enclosing control shows its
+ * prompt, and the empty checkbox or picture control goes with the content it replaces. So the
+ * result does not depend on where in the enclosing control such a control sits.
+ */
+export function promptRestoreTarget(part: OoxmlPart, controlId: string): string {
+  const chain = enclosingContentControls(part, controlId);
+  let index = chain.length - 1;
+  while (index > 0) {
+    const inner = chain[index]!;
+    const type = contentControlPropertiesOf(inner).type;
+    if (type !== 'checkbox' && type !== 'picture') break;
+    const content = contentControlContentOf(inner);
+    const outer = contentControlContentOf(chain[index - 1]!);
+    if (!content || holdsContent(content, 0) || !outer || holdsContent(outer, 0)) break;
+    index -= 1;
+  }
+  return chain[index]?.id ?? controlId;
 }
 
 /** A control the walk met, and whether it sits in run content. */
@@ -206,7 +234,6 @@ export function restoreDecisionEmptiedControls(
   }
   return result.ok ? result.part : after;
 }
-const DECISION_PLACEHOLDER = '     ';
 /** The effect is the caller's; the restore reads only the part. */
 const NO_EFFECT = {} as TreeOpEffect;
 

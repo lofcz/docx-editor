@@ -293,6 +293,7 @@ import {
   createKeyDownHandler,
 } from './surface-input.ts';
 import { createSurfaceClipboardOps } from './surface-clipboard-ops.ts';
+import { createLockedDeletionFeedback } from './surface-locked-deletion-feedback.ts';
 import { attributedRangePlanner, createSurfaceRangeEditOps } from './surface-range-edit.ts';
 import { createSurfaceWordDeletion } from './surface-word-deletion.ts';
 import {
@@ -5745,6 +5746,7 @@ export function mountPaginatedSurface(
         pagesLayer.removeEventListener('paste', onPaste as EventListener);
         pagesLayer.removeEventListener('compositionstart', onCompositionStart);
         inputMethod.repair.destroy();
+        lockFeedback.dispose();
         pagesLayer.removeEventListener('compositionend', onCompositionEnd);
         viewportBinding?.destroy();
         localPresence.destroy();
@@ -5987,15 +5989,15 @@ export function mountPaginatedSurface(
     surface,
     () => (partOfNodeId(session, selection.head.paragraphId) ?? session.part()).root
   );
+  const lockFeedback = createLockedDeletionFeedback(container, () => translate, surface);
   const onKeyDown = documentInputHandler((event: KeyboardEvent): void => {
     selectionSync.noteKeyDown(event);
     directionChord.keydown(event);
     if (legacyDropdownInteraction?.keydown(event)) return;
-    // The browser may have moved its caret without delivering the queued `selectionchange`
-    // yet. Close that window before a command resolves its TreeDocOp from model selection.
+    // Adopt pending browser caret moves before resolving a TreeDocOp from model selection.
     if (!event.defaultPrevented) selectionSync.adoptBeforeInput();
     if (legacyCheckboxInteraction?.keydown(event) || textFormInteraction?.keydown(event)) return;
-    dispatchKeyDown(event);
+    lockFeedback.around(event, () => dispatchKeyDown(event));
   });
   const { onCopy, onCut, onPaste } = createClipboardHandlers(surface);
   const inputMethod = createInputMethodLane({
@@ -6024,7 +6026,7 @@ export function mountPaginatedSurface(
   const onBeforeInput = documentInputHandler((event: InputEvent): void => {
     selectionSync.adoptBeforeInput();
     const previousTimer = typeFlush.current();
-    dispatchBeforeInput(event);
+    lockFeedback.around(event, () => dispatchBeforeInput(event));
     if (!selectionSync.isComposing()) inputMethod.repair.watch(event);
     typeFlush.afterKey(event.inputType, previousTimer);
   });
