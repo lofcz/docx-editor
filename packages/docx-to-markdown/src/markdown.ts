@@ -73,6 +73,7 @@ import {
   type NoteProjection,
 } from './markdown-notes.ts';
 import {
+  memoizedPageBodyMarkdown,
   memoizedSingleParagraphMarkdown,
   memoizedSingleTableMarkdown,
 } from './markdown-block-memo.ts';
@@ -561,9 +562,10 @@ function renderLogicalBlocks(
         return assertNever(block);
     }
   });
-  const kept = rendered.filter(
-    (value, index) => value.markdown.length > 0 || index < rendered.length - 1
-  );
+  const keptLength =
+    rendered.length > 0 && rendered[rendered.length - 1]!.markdown.length === 0
+      ? rendered.length - 1
+      : rendered.length;
   // Consecutive paragraphs of one quote style form one multi-paragraph blockquote.
   const quoteOf = (index: number): string | null => {
     const block = blocks[index];
@@ -571,22 +573,33 @@ function renderLogicalBlocks(
     const style = block.fragments[0]?.styleId?.trim().toLowerCase();
     return style === 'quote' || style === 'intensequote' ? style : null;
   };
-  const groups: MappedMarkdown[][] = [];
-  kept.forEach((value, index) => {
+  const joined: MappedMarkdown[] = [];
+  let index = 0;
+  while (index < keptLength) {
     const quote = quoteOf(index);
-    if (index > 0 && quote && quote === quoteOf(index - 1)) groups.at(-1)!.push(value);
-    else groups.push([value]);
-  });
+    if (quote !== null && index + 1 < keptLength && quoteOf(index + 1) === quote) {
+      const group: MappedMarkdown[] = [rendered[index]!];
+      index += 1;
+      while (index < keptLength && quoteOf(index) === quote) {
+        group.push(rendered[index]!);
+        index += 1;
+      }
+      joined.push(concatMarkdown(group, '\n>\n'));
+    } else {
+      joined.push(rendered[index]!);
+      index += 1;
+    }
+  }
   const visible = concatMarkdown(
-    groups.map((group) => (group.length === 1 ? group[0]! : concatMarkdown(group, '\n>\n'))),
+    joined,
     nested && (context.tableSyntax === undefined || context.tableSyntax === 'gfm') ? '\n' : '\n\n'
   );
+  if (keptLength === rendered.length) return visible;
+  const trailing = rendered[keptLength]!.paragraphs;
+  if (!trailing || trailing.length === 0) return visible;
   return withSourceParagraphs(visible, [
     ...(visible.paragraphs ?? []),
-    ...shiftedParagraphs(
-      rendered.slice(kept.length).flatMap((value) => value.paragraphs ?? []),
-      visible.markdown.length
-    ),
+    ...shiftedParagraphs(trailing, visible.markdown.length),
   ]);
 }
 
@@ -675,28 +688,35 @@ function pageBody(
   page: PageRecord,
   context: TranslationContext
 ): { readonly value: MappedMarkdown; readonly noteLabels: ReadonlySet<string> } {
-  const blocks = logicalBlocks(page.fragments);
-  const listIndentByParagraphId = new Map<string, number>();
-  const listMarkerByParagraphId = new Map<string, NonNullable<ParagraphFragmentRecord['marker']>>();
-  const noteLabels = new Set<string>();
-  indexLists(blocks, listIndentByParagraphId, listMarkerByParagraphId);
-  const pageContext = {
-    ...context,
-    pageIndex: page.index,
-    anchors: anchorProjection(page.anchoredDrawings ?? [], context.media),
-    listIndentByParagraphId,
-    listMarkerByParagraphId,
-    emittedNoteLabels: noteLabels,
-  };
-  const markdown = renderLogicalBlocks(blocks, pageContext, false, true);
-  const anchored = fallbackDrawings(pageContext);
-  return {
-    value: concatMarkdown(
-      [markdown, anchored].filter((value) => value.markdown.length > 0),
-      '\n\n'
-    ),
-    noteLabels,
-  };
+  return memoizedPageBodyMarkdown(page, context, () => {
+    const blocks = logicalBlocks(page.fragments);
+    const listIndentByParagraphId = new Map<string, number>();
+    const listMarkerByParagraphId = new Map<
+      string,
+      NonNullable<ParagraphFragmentRecord['marker']>
+    >();
+    const noteLabels = new Set<string>();
+    indexLists(blocks, listIndentByParagraphId, listMarkerByParagraphId);
+    const pageContext = {
+      ...context,
+      pageIndex: page.index,
+      anchors: anchorProjection(page.anchoredDrawings ?? [], context.media),
+      listIndentByParagraphId,
+      listMarkerByParagraphId,
+      emittedNoteLabels: noteLabels,
+    };
+    const markdown = renderLogicalBlocks(blocks, pageContext, false, true);
+    const anchored = fallbackDrawings(pageContext);
+    return {
+      value:
+        anchored.markdown.length === 0
+          ? markdown
+          : markdown.markdown.length === 0
+            ? anchored
+            : concatMarkdown([markdown, anchored], '\n\n'),
+      noteLabels,
+    };
+  });
 }
 
 function storyMarkdown(
@@ -783,16 +803,33 @@ function noteDefinitions(
 }
 
 function withDefinitions(markdown: MappedMarkdown, definitions: MappedMarkdown): MappedMarkdown {
+  if (definitions.markdown.length === 0 && !definitions.paragraphs?.length) return markdown;
   return joinVisibleMarkdown([markdown, definitions]);
 }
 
 function joinVisibleMarkdown(values: readonly MappedMarkdown[]): MappedMarkdown {
+  let single: MappedMarkdown | null = null;
+  let activeCount = 0;
+  for (let i = 0; i < values.length; i += 1) {
+    const value = values[i]!;
+    if (
+      value.markdown.length > 0 ||
+      (value.paragraphs !== undefined && value.paragraphs.length > 0)
+    ) {
+      single = value;
+      activeCount += 1;
+    }
+  }
+  if (activeCount === 0) return EMPTY_MAPPED_MARKDOWN;
+  if (activeCount === 1 && single !== null && single.markdown.length > 0) return single;
   const paragraphs: NonNullable<MappedMarkdown['paragraphs']>[number][] = [];
   let cursor = 0;
   let hasVisible = false;
   for (const value of values) {
     if (value.markdown.length > 0 && hasVisible) cursor += 2;
-    paragraphs.push(...shiftedParagraphs(value.paragraphs ?? [], cursor));
+    if (value.paragraphs && value.paragraphs.length > 0) {
+      paragraphs.push(...shiftedParagraphs(value.paragraphs, cursor));
+    }
     cursor += value.markdown.length;
     if (value.markdown.length > 0) hasVisible = true;
   }

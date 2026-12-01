@@ -2,7 +2,7 @@
 
 import { caretAt } from '../layout/semantic-interaction.ts';
 import { pastLeadingBreaks } from '../layout/paragraph-start-page.ts';
-import type { SemanticLayout } from '../layout/semantic-records.ts';
+import type { PageRecord, SemanticLayout } from '../layout/semantic-records.ts';
 import { pageContentOrigin, storyContentOffset } from '../layout/selection-rects.ts';
 import {
   buildBookmarkIndex,
@@ -115,16 +115,46 @@ function resolveExportDestinationGeometry(
   });
 }
 
+interface CachedDestinationEntry {
+  readonly page: PageRecord;
+  readonly geometry: ExportDestinationGeometry;
+}
+
+const destinationCacheByView = new WeakMap<
+  HeadlessDocumentView,
+  Map<string, CachedDestinationEntry>
+>();
+
 function collectExportDestinationGeometries(
   layout: SemanticLayout,
-  bookmarks: BookmarkIndex
-): readonly ExportDestinationGeometry[] {
+  bookmarks: BookmarkIndex,
+  previousByKey?: ReadonlyMap<string, CachedDestinationEntry>
+): {
+  readonly destinations: readonly ExportDestinationGeometry[];
+  readonly nextByKey: Map<string, CachedDestinationEntry>;
+} {
   const resolved: ExportDestinationGeometry[] = [];
+  const nextByKey = new Map<string, CachedDestinationEntry>();
+  const pages = layout.pages;
   for (const anchor of bookmarks.values()) {
+    const cacheKey = `${anchor.name}\0${anchor.paragraphId}\0${anchor.offset}`;
+    const cached = previousByKey?.get(cacheKey);
+    if (cached && pages[cached.geometry.pageIndex] === cached.page) {
+      resolved.push(cached.geometry);
+      nextByKey.set(cacheKey, cached);
+      continue;
+    }
     const geometry = resolveExportDestinationGeometry(layout, anchor);
-    if (geometry) resolved.push(geometry);
+    if (geometry) {
+      resolved.push(geometry);
+      const page = pages[geometry.pageIndex];
+      if (page) nextByKey.set(cacheKey, { page, geometry });
+    }
   }
-  return resolved.length === 0 ? EMPTY_EXPORT_DESTINATIONS : Object.freeze(resolved);
+  return {
+    destinations: resolved.length === 0 ? EMPTY_EXPORT_DESTINATIONS : Object.freeze(resolved),
+    nextByKey,
+  };
 }
 
 /** @internal */
@@ -135,9 +165,16 @@ export function attachExportDocumentResources(
   readonly documentMetadata: ExportDocumentMetadata;
   readonly destinations: readonly ExportDestinationGeometry[];
 } {
+  const previous = destinationCacheByView.get(view);
+  const { destinations, nextByKey } = collectExportDestinationGeometries(
+    layout,
+    buildExportBookmarkIndex(view),
+    previous
+  );
+  destinationCacheByView.set(view, nextByKey);
   return {
     documentMetadata: freezeDocumentMetadata(view.documentProperties()),
-    destinations: collectExportDestinationGeometries(layout, buildExportBookmarkIndex(view)),
+    destinations,
   };
 }
 

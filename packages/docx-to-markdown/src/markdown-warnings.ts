@@ -1,14 +1,83 @@
-import {
-  forEachSemanticStory,
-  forEachStoryParagraphFragment,
-  type AnchoredDrawingRecord,
-  type InlineDrawingRecord,
+import type {
+  AnchoredDrawingRecord,
+  BlockFragmentRecord,
+  InlineDrawingRecord,
+  PageRecord,
 } from '@docx-editor.dev/core/layout';
 import type { ExportSemanticLayout } from '@docx-editor.dev/core/export';
 import type { MarkdownWarning } from './markdown-types.ts';
 import { drawingKey, exportedResource, type MediaRendering } from './markdown-media.ts';
 
 type Drawing = InlineDrawingRecord | AnchoredDrawingRecord;
+
+const EMPTY_DRAWINGS: readonly Drawing[] = Object.freeze([]);
+const pageDrawingsCache = new WeakMap<PageRecord, readonly Drawing[]>();
+
+function collectBlockDrawings(blocks: readonly BlockFragmentRecord[], out: Drawing[]): void {
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]!;
+    if (block.kind === 'paragraph') {
+      const lines = block.lines;
+      for (let l = 0; l < lines.length; l += 1) {
+        const drawings = lines[l]!.drawings;
+        if (drawings && drawings.length > 0) {
+          for (let d = 0; d < drawings.length; d += 1) out.push(drawings[d]!);
+        }
+      }
+    } else {
+      const rows = block.rows;
+      for (let r = 0; r < rows.length; r += 1) {
+        const cells = rows[r]!.cells;
+        for (let c = 0; c < cells.length; c += 1) {
+          collectBlockDrawings(cells[c]!.blocks, out);
+        }
+      }
+    }
+  }
+}
+
+function pageNonTextboxDrawings(page: PageRecord): readonly Drawing[] {
+  const cached = pageDrawingsCache.get(page);
+  if (cached !== undefined) return cached;
+  const out: Drawing[] = [];
+  if (page.anchoredDrawings) {
+    for (let i = 0; i < page.anchoredDrawings.length; i += 1) out.push(page.anchoredDrawings[i]!);
+  }
+  collectBlockDrawings(page.fragments, out);
+  if (page.header) {
+    if (page.header.anchoredDrawings) {
+      for (let i = 0; i < page.header.anchoredDrawings.length; i += 1)
+        out.push(page.header.anchoredDrawings[i]!);
+    }
+    collectBlockDrawings(page.header.fragments, out);
+  }
+  if (page.footer) {
+    if (page.footer.anchoredDrawings) {
+      for (let i = 0; i < page.footer.anchoredDrawings.length; i += 1)
+        out.push(page.footer.anchoredDrawings[i]!);
+    }
+    collectBlockDrawings(page.footer.fragments, out);
+  }
+  if (page.footnotes) {
+    if (page.footnotes.separator) collectBlockDrawings(page.footnotes.separator.fragments, out);
+    if (page.footnotes.continuationNotice)
+      collectBlockDrawings(page.footnotes.continuationNotice.fragments, out);
+    for (let i = 0; i < page.footnotes.notes.length; i += 1) {
+      collectBlockDrawings(page.footnotes.notes[i]!.fragments, out);
+    }
+  }
+  if (page.endnotes) {
+    if (page.endnotes.separator) collectBlockDrawings(page.endnotes.separator.fragments, out);
+    if (page.endnotes.continuationNotice)
+      collectBlockDrawings(page.endnotes.continuationNotice.fragments, out);
+    for (let i = 0; i < page.endnotes.notes.length; i += 1) {
+      collectBlockDrawings(page.endnotes.notes[i]!.fragments, out);
+    }
+  }
+  const result = out.length === 0 ? EMPTY_DRAWINGS : Object.freeze(out);
+  pageDrawingsCache.set(page, result);
+  return result;
+}
 
 /**
  * Chart warnings per page. A page past this many omitted charts gets one more warning that
@@ -61,21 +130,26 @@ export function markdownWarnings(
     ) ?? [];
   const warned = new Set<string>();
   const chartsByPage = new Map<number, number>();
-  forEachSemanticStory(layout, ({ host, page }) => {
-    const warn = (drawing: Drawing): void => {
+  const pages = layout.pages;
+  for (let p = 0; p < pages.length; p += 1) {
+    const page = pages[p]!;
+    const drawings = pageNonTextboxDrawings(page);
+    if (drawings.length === 0) continue;
+    for (let d = 0; d < drawings.length; d += 1) {
+      const drawing = drawings[d]!;
       // A hidden record (an MC wrap footprint) has no content to omit.
-      if (drawing.accessibility.hidden || media?.represented.has(drawingKey(drawing))) return;
+      if (drawing.accessibility.hidden || media?.represented.has(drawingKey(drawing))) continue;
       const textbox = drawing.textboxStory !== undefined;
       const code = textbox ? 'omitted-textbox' : 'omitted-drawing';
       // Each omitted chart gets its own warning that says why, up to a cap per page.
       const chart = textbox ? undefined : drawing.chart;
       const key = chart ? `${page.index}:chart:${drawing.drawingNodeId}` : `${page.index}:${code}`;
-      if (warned.has(key)) return;
+      if (warned.has(key)) continue;
       warned.add(key);
       if (chart) {
         const count = (chartsByPage.get(page.index) ?? 0) + 1;
         chartsByPage.set(page.index, count);
-        if (count > MAX_CHART_WARNINGS_PER_PAGE) return;
+        if (count > MAX_CHART_WARNINGS_PER_PAGE) continue;
       }
       warnings.push(
         Object.freeze({
@@ -88,14 +162,8 @@ export function markdownWarnings(
           pageNumber: page.index + 1,
         })
       );
-    };
-    if ('anchoredDrawings' in host)
-      for (const drawing of host.anchoredDrawings ?? []) warn(drawing);
-    forEachStoryParagraphFragment(host, (paragraph, context) => {
-      if (context.textboxDepth > 0) return;
-      for (const line of paragraph.lines) for (const drawing of line.drawings ?? []) warn(drawing);
-    });
-  });
+    }
+  }
   for (const [pageIndex, count] of chartsByPage) {
     const rest = count - MAX_CHART_WARNINGS_PER_PAGE;
     if (rest <= 0) continue;

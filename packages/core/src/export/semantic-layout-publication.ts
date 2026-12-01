@@ -1,7 +1,7 @@
 // Runtime immutability boundary for semantic records handed to exporter consumers.
 
 import type { LineRecord, SemanticLayout } from '../layout/semantic-records.ts';
-import { placedLiteral } from '../layout/literal-line-geometry.ts';
+import { placedLiteral, placedLiteralPublicationTargets } from '../layout/literal-line-geometry.ts';
 
 /**
  * Fields that deliberately retain an engine-external capability/reference.
@@ -175,6 +175,163 @@ export function publishImmutableSemanticLayout<T extends SemanticLayout>(layout:
       continue;
     }
     freezePublishedValue(descriptor.value, sharedActivePath, key);
+  }
+  Object.freeze(layout);
+  publishedImmutable.add(layout);
+  return layout;
+}
+
+function freezeEngineValue(
+  value: unknown,
+  activePath: Set<object>,
+  trustedRoots?: ReadonlySet<object>
+): void {
+  if (typeof value === 'function') {
+    throw new TypeError('Semantic layout publication encountered a function value');
+  }
+  if (value === null || typeof value !== 'object') return;
+  if (publishedImmutable.has(value)) return;
+  if (trustedRoots?.has(value)) return;
+  if (activePath.has(value)) {
+    throw new TypeError('Semantic layout publication encountered a cyclic record graph');
+  }
+
+  if (Array.isArray(value)) {
+    let pushed = false;
+    try {
+      for (let index = 0; index < value.length; index += 1) {
+        const item = value[index];
+        if (typeof item === 'function') {
+          throw new TypeError('Semantic layout publication encountered a function value');
+        }
+        if (item !== null && typeof item === 'object' && !publishedImmutable.has(item)) {
+          if (!pushed) {
+            activePath.add(value);
+            pushed = true;
+          }
+          freezeEngineValue(item, activePath, trustedRoots);
+        }
+      }
+      Object.freeze(value);
+      publishedImmutable.add(value);
+    } finally {
+      if (pushed) activePath.delete(value);
+    }
+    return;
+  }
+
+  let hasObjectChild = false;
+  let pushed = false;
+  try {
+    // Fast enumeration over plain engine-produced records (no Reflect.ownKeys/descriptor
+    // overhead per property). `placedLiteral` lines expose lazy `spans`: freezing the shared
+    // piece metadata (`props`, `style`, `link`) and the line itself ensures `readPlacedSpans`
+    // emits recursively frozen spans on demand without eagerly materializing every line.
+    const literalTargets = placedLiteralPublicationTargets(value as LineRecord);
+    if (literalTargets !== undefined) {
+      hasObjectChild = true;
+      const { piece, spans } = literalTargets;
+      if (piece.props && !publishedImmutable.has(piece.props)) {
+        activePath.add(value);
+        pushed = true;
+        freezeEngineValue(piece.props, activePath, trustedRoots);
+      }
+      if (piece.style && !publishedImmutable.has(piece.style)) {
+        if (!pushed) {
+          activePath.add(value);
+          pushed = true;
+        }
+        freezeEngineValue(piece.style, activePath, trustedRoots);
+      }
+      if (piece.link && !publishedImmutable.has(piece.link)) {
+        if (!pushed) {
+          activePath.add(value);
+          pushed = true;
+        }
+        freezeEngineValue(piece.link, activePath, trustedRoots);
+      }
+      if (spans !== undefined && !publishedImmutable.has(spans)) {
+        if (!pushed) {
+          activePath.add(value);
+          pushed = true;
+        }
+        freezeEngineValue(spans, activePath, trustedRoots);
+      }
+    }
+    for (const key in value) {
+      if (key === 'part' || key === 'validatedHandle') continue;
+      if (key === 'spans' && literalTargets !== undefined) continue;
+      const child = (value as Record<string, unknown>)[key];
+      if (typeof child === 'function') {
+        throw new TypeError('Semantic layout publication encountered a function value');
+      }
+      if (child !== null && typeof child === 'object') {
+        hasObjectChild = true;
+        if (!publishedImmutable.has(child)) {
+          if (!pushed) {
+            activePath.add(value);
+            pushed = true;
+          }
+          freezeEngineValue(child, activePath, trustedRoots);
+        }
+      }
+    }
+    Object.freeze(value);
+    // Primitive-only leaf records (`box`, `range`, `style`) are tiny and cheap to freeze
+    // without growing the ephemeron table by hundreds of thousands of entries.
+    if (hasObjectChild) publishedImmutable.add(value);
+  } finally {
+    if (pushed) activePath.delete(value);
+  }
+}
+
+/**
+ * Fast-path publication for freshly built engine-owned semantic layouts inside `export-session`.
+ *
+ * Preserves the exact recursive immutability and opaque-field contract of
+ * {@link publishImmutableSemanticLayout} while avoiding per-property descriptor allocation on
+ * trusted engine-produced plain records. External callers continue to use
+ * {@link publishImmutableSemanticLayout}.
+ * @internal
+ */
+export function publishEngineSemanticLayout<T extends SemanticLayout>(layout: T): T {
+  if (publishedImmutable.has(layout)) return layout;
+  const trustedFurnitureRoots = new Set<object>();
+  const sharedActivePath = new Set<object>([layout]);
+  const pages = layout.pages;
+  for (let i = 0; i < pages.length; i += 1) {
+    const page = pages[i];
+    if (page === null || typeof page !== 'object') continue;
+    const header = page.header;
+    if (header && !trustedFurnitureRoots.has(header)) {
+      freezeEngineValue(header, sharedActivePath);
+      trustedFurnitureRoots.add(header);
+    }
+    const footer = page.footer;
+    if (footer && !trustedFurnitureRoots.has(footer)) {
+      freezeEngineValue(footer, sharedActivePath);
+      trustedFurnitureRoots.add(footer);
+    }
+  }
+  const freezeArray = (values: readonly unknown[], trustedRoots?: ReadonlySet<object>): void => {
+    if (publishedImmutable.has(values)) return;
+    for (let i = 0; i < values.length; i += 1) {
+      freezeEngineValue(values[i], sharedActivePath, trustedRoots);
+    }
+    Object.freeze(values);
+    publishedImmutable.add(values);
+  };
+  for (const key in layout) {
+    const child = (layout as Record<string, unknown>)[key];
+    if (key === 'pages' && Array.isArray(child)) {
+      freezeArray(child, trustedFurnitureRoots);
+      continue;
+    }
+    if (key === 'reviewArtifacts' && Array.isArray(child)) {
+      freezeArray(child);
+      continue;
+    }
+    freezeEngineValue(child, sharedActivePath);
   }
   Object.freeze(layout);
   publishedImmutable.add(layout);

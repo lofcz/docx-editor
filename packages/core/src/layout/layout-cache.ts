@@ -578,6 +578,47 @@ export {
   tableCellBreakKeysOf,
 } from './table-cell-break-keys.ts';
 
+const fastRetainHandlers = new WeakMap<object, (chunks: readonly (readonly string[])[]) => void>();
+const chunkCollectors = new WeakMap<Set<string>, (readonly string[])[]>();
+
+/**
+ * Create a lightweight retention collector for multi-section layout passes.
+ *
+ * When backed by a budgeted paragraph cache, live break key arrays are collected by reference
+ * and stamped directly during retention — avoiding building and hashing a document-sized
+ * intermediate `Set<string>` on every stride pass.
+ * @internal
+ */
+export function createRetainKeyCollector(): Set<string> {
+  const set = new Set<string>();
+  chunkCollectors.set(set, []);
+  return set;
+}
+
+/**
+ * Flush a collector created by {@link createRetainKeyCollector} into `cache`.
+ * @internal
+ */
+export function flushRetainKeyCollector<T>(
+  cache: ParagraphLayoutCache<T> | undefined,
+  collector: Set<string>
+): void {
+  if (!cache) return;
+  const chunks = chunkCollectors.get(collector);
+  if (chunks) {
+    const fast = fastRetainHandlers.get(cache);
+    if (fast && collector.size === 0) {
+      fast(chunks);
+      return;
+    }
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i]!;
+      for (let j = 0; j < chunk.length; j += 1) collector.add(chunk[j]!);
+    }
+  }
+  cache.retain(collector);
+}
+
 /**
  * Retain a pass's live keys: its block keys plus the recorded cell keys of its tables.
  *
@@ -592,12 +633,52 @@ export function retainLiveBreakKeys<T>(
   tables: readonly object[]
 ): void {
   if (!cache) return;
-  const retained = collector ?? new Set<string>();
+  if (collector) {
+    const chunks = chunkCollectors.get(collector);
+    if (chunks) {
+      if (blockKeys.length > 0) chunks.push(blockKeys);
+      for (let i = 0; i < tables.length; i += 1) {
+        const tableChunks = tableCellBreakKeyChunksOf(tables[i]!);
+        if (!tableChunks) continue;
+        for (let j = 0; j < tableChunks.length; j += 1) {
+          const chunk = tableChunks[j]!;
+          if (chunk.length > 0) chunks.push(chunk);
+        }
+      }
+      return;
+    }
+    for (let i = 0; i < blockKeys.length; i += 1) collector.add(blockKeys[i]!);
+    for (let i = 0; i < tables.length; i += 1) {
+      const tableChunks = tableCellBreakKeyChunksOf(tables[i]!);
+      if (!tableChunks) continue;
+      for (let j = 0; j < tableChunks.length; j += 1) {
+        const chunk = tableChunks[j]!;
+        for (let k = 0; k < chunk.length; k += 1) collector.add(chunk[k]!);
+      }
+    }
+    return;
+  }
+  const fast = fastRetainHandlers.get(cache);
+  if (fast) {
+    const chunks: (readonly string[])[] = [];
+    if (blockKeys.length > 0) chunks.push(blockKeys);
+    for (let i = 0; i < tables.length; i += 1) {
+      const tableChunks = tableCellBreakKeyChunksOf(tables[i]!);
+      if (!tableChunks) continue;
+      for (let j = 0; j < tableChunks.length; j += 1) {
+        const chunk = tableChunks[j]!;
+        if (chunk.length > 0) chunks.push(chunk);
+      }
+    }
+    fast(chunks);
+    return;
+  }
+  const retained = new Set<string>();
   for (const key of blockKeys) retained.add(key);
   for (const table of tables)
     for (const chunk of tableCellBreakKeyChunksOf(table) ?? [])
       for (const key of chunk) retained.add(key);
-  if (!collector) cache.retain(retained);
+  cache.retain(retained);
 }
 
 /**
@@ -791,22 +872,16 @@ export function createBudgetedParagraphLayoutCache<T>(
       }
       namedBytes = named;
       admittedBytes = 0;
-      entries.forEachFromOldest((entry) => {
-        if (generation - Math.max(entry.touched, entry.named) > RETAIN_GENERATION_TTL) {
-          remove(entry.key);
-          staleEvictions += 1;
-        } else if (
-          // Listed as live by the previous retain, not by this one, and untouched since:
-          // the document no longer has this break. Only lanes retain can enumerate are
-          // judged; notes, textboxes and furniture live on touches and the TTL alone.
-          entry.named === previous &&
-          entry.touched < previous &&
-          overSoft()
-        ) {
-          remove(entry.key);
-          supersededEvictions += 1;
-        }
-      });
+      const swept = entries.sweepRetention(
+        generation,
+        previous,
+        RETAIN_GENERATION_TTL,
+        softBytes,
+        softEntries
+      );
+      staleEvictions += swept.stale;
+      supersededEvictions += swept.superseded;
+      evictions += swept.stale + swept.superseded;
     },
 
     clear() {
@@ -847,6 +922,32 @@ export function createBudgetedParagraphLayoutCache<T>(
       }
       return undefined;
     });
+  fastRetainHandlers.set(cache, (chunks) => {
+    const previous = generation;
+    generation += 1;
+    let named = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i]!;
+      for (let j = 0; j < chunk.length; j += 1) {
+        const entry = entries.entry(chunk[j]!);
+        if (!entry || entry.named === generation) continue;
+        entry.named = generation;
+        named += entry.bytes;
+      }
+    }
+    namedBytes = named;
+    admittedBytes = 0;
+    const swept = entries.sweepRetention(
+      generation,
+      previous,
+      RETAIN_GENERATION_TTL,
+      softBytes,
+      softEntries
+    );
+    staleEvictions += swept.stale;
+    supersededEvictions += swept.superseded;
+    evictions += swept.stale + swept.superseded;
+  });
   registerParagraphCachePeek(cache, (key) => entries.get(key));
   registerParagraphCacheDiagnostics(cache, {
     snapshot() {

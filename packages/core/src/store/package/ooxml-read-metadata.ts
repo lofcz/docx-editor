@@ -46,6 +46,51 @@ export function freezeChildrenList(
   return Object.isFrozen(finalChildren) ? finalChildren : Object.freeze(finalChildren);
 }
 
+export function buildFrozenElement(
+  id: string,
+  kind: OoxmlElement['kind'],
+  namespaceUri: string,
+  localName: string,
+  prefix: string | undefined,
+  authoredNamespaces: readonly OoxmlNamespaceBinding[],
+  attributes: readonly OoxmlAttribute[],
+  finalChildren: readonly OoxmlNode[],
+  converted: readonly OoxmlNode[]
+): OoxmlElement {
+  const namespaceBindings =
+    authoredNamespaces === EMPTY_NAMESPACE_BINDINGS
+      ? EMPTY_NAMESPACE_BINDINGS
+      : freezeNamespaceBindings(authoredNamespaces);
+  const frozenAttributes =
+    attributes === EMPTY_ATTRIBUTES ? EMPTY_ATTRIBUTES : freezeAttributesList(attributes);
+  const children =
+    finalChildren === EMPTY_NODE_CHILDREN
+      ? EMPTY_NODE_CHILDREN
+      : freezeChildrenList(finalChildren, converted, deepFreezeNode);
+  const node =
+    prefix === undefined
+      ? {
+          id,
+          kind,
+          namespaceUri,
+          localName,
+          namespaceBindings,
+          attributes: frozenAttributes,
+          children,
+        }
+      : {
+          id,
+          kind,
+          namespaceUri,
+          localName,
+          prefix,
+          namespaceBindings,
+          attributes: frozenAttributes,
+          children,
+        };
+  return Object.freeze(node) as OoxmlElement;
+}
+
 export function deepFreezeNode(node: OoxmlNode): OoxmlNode {
   if (Object.isFrozen(node)) return node;
   if (node.kind === 'textValue') return Object.freeze(node);
@@ -109,6 +154,51 @@ export class OoxmlReadMetadata {
     object,
     { readonly bindings: ReadonlyMap<string, string>; readonly read: unknown }
   >();
+  /** 1-slot scope cache: 99%+ of elements in a part share the root namespace bindings map. */
+  private lastNameBindings: ReadonlyMap<string, string> | undefined;
+  private lastNameMap: Map<string, unknown> | undefined;
+  private lastEmptyDeclBindings: ReadonlyMap<string, string> | undefined;
+  private lastEmptyDecl:
+    | {
+        readonly bindings: ReadonlyMap<string, string>;
+        readonly authored: readonly OoxmlNamespaceBinding[];
+      }
+    | undefined;
+
+  /** Reuse the `{ bindings, authored: EMPTY_NAMESPACE_BINDINGS }` wrapper for one scope. */
+  emptyDeclarations(bindings: ReadonlyMap<string, string>): {
+    readonly bindings: ReadonlyMap<string, string>;
+    readonly authored: readonly OoxmlNamespaceBinding[];
+  } {
+    if (this.lastEmptyDeclBindings === bindings && this.lastEmptyDecl !== undefined) {
+      return this.lastEmptyDecl;
+    }
+    const decl = { bindings, authored: EMPTY_NAMESPACE_BINDINGS };
+    this.lastEmptyDeclBindings = bindings;
+    this.lastEmptyDecl = decl;
+    return decl;
+  }
+
+  /** Memoize expanded element name resolution for `(authoredName, bindings)` within one part read. */
+  resolveElementName<T>(
+    authoredName: string,
+    bindings: ReadonlyMap<string, string>,
+    resolve: (authoredName: string, bindings: ReadonlyMap<string, string>) => T
+  ): T {
+    let map: Map<string, unknown>;
+    if (this.lastNameBindings === bindings && this.lastNameMap !== undefined) {
+      map = this.lastNameMap;
+    } else {
+      map = new Map<string, unknown>();
+      this.lastNameBindings = bindings;
+      this.lastNameMap = map;
+    }
+    const cached = map.get(authoredName);
+    if (cached !== undefined) return cached as T;
+    const resolved = resolve(authoredName, bindings);
+    if (map.size < MAX_ENTRIES) map.set(authoredName, resolved);
+    return resolved;
+  }
 
   /**
    * The read of the authored attribute `record` in scope `bindings`, remembered. Only a frozen

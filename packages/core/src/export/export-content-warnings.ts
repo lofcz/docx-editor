@@ -43,6 +43,31 @@ interface SubtreeInspectMemo {
 }
 const NO_WARNING_CODES: readonly ExportContentWarning['code'][] = Object.freeze([]);
 const subtreeInspectCache = new WeakMap<OoxmlNode, SubtreeInspectMemo>();
+const SHARED_EMPTY_NAMESPACE_SCOPE = emptyNamespaceScope();
+type NamespaceScope = ReturnType<typeof emptyNamespaceScope>;
+const derivedScopeCache = new WeakMap<
+  NamespaceScope,
+  WeakMap<readonly unknown[], NamespaceScope>
+>();
+
+function cachedNamespaceScopeForNode(
+  inherited: NamespaceScope,
+  node: Exclude<OoxmlNode, { kind: 'textValue' }>
+): NamespaceScope {
+  const bindings = node.namespaceBindings;
+  if (bindings.length === 0) return inherited;
+  let byBindings = derivedScopeCache.get(inherited);
+  if (!byBindings) {
+    byBindings = new WeakMap();
+    derivedScopeCache.set(inherited, byBindings);
+  }
+  let resolved = byBindings.get(bindings);
+  if (!resolved) {
+    resolved = namespaceScopeForNode(inherited, node);
+    byBindings.set(bindings, resolved);
+  }
+  return resolved;
+}
 const legacyGraphics = new Set([
   'shape',
   'rect',
@@ -75,8 +100,7 @@ function inspectSubtreeRecursive(
     state.visited += 1;
     return;
   }
-  const memoizable =
-    node.kind === 'paragraph' || node.kind === 'table' || node.kind === 'tableRow';
+  const memoizable = node.kind === 'paragraph' || node.kind === 'table' || node.kind === 'tableRow';
   if (memoizable) {
     const cached = subtreeInspectCache.get(node);
     if (
@@ -104,7 +128,7 @@ function inspectSubtreeRecursive(
     state.scanLimit = true;
     return;
   }
-  const scope = namespaceScopeForNode(inherited, node);
+  const scope = cachedNamespaceScopeForNode(inherited, node);
   const alternateContent = isMcAlternateContent(node) ? node : undefined;
   if (alternateContent) {
     if (!resolveRunLevelMcAtom(alternateContent, scope).drawing) {
@@ -137,7 +161,10 @@ function inspectSubtreeRecursive(
     const story = projectLegacyVml(node, partName)?.textboxStory?.content;
     if (story)
       inspectSubtreeRecursive(story, scope, depth + 1, mcSelected, partName, state, localCodes);
-  } else if (node.namespaceUri === 'urn:schemas-microsoft-com:vml' && node.localName === 'textbox') {
+  } else if (
+    node.namespaceUri === 'urn:schemas-microsoft-com:vml' &&
+    node.localName === 'textbox'
+  ) {
     localCodes.add('legacy-textbox');
   } else {
     if (
@@ -190,7 +217,7 @@ function inspectPart(
   const state = { visited: 0, scanLimit: false };
   inspectSubtreeRecursive(
     part.root,
-    emptyNamespaceScope(),
+    SHARED_EMPTY_NAMESPACE_SCOPE,
     0,
     false,
     part.name,

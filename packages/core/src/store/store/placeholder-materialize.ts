@@ -62,11 +62,34 @@ function isBlank(node: OoxmlNode): boolean {
   return node.kind === 'textValue' && node.value.trim() === '';
 }
 
+/** Leaf/property kinds that cannot contain a typed `w:sdt` descendant. */
+function cannotContainContentControl(kind: OoxmlElement['kind']): boolean {
+  return (
+    kind === 'paragraphProperties' ||
+    kind === 'runProperties' ||
+    kind === 'text' ||
+    kind === 'deletedText' ||
+    kind === 'instrText' ||
+    kind === 'tab' ||
+    kind === 'hardBreak' ||
+    kind === 'fldChar' ||
+    kind === 'tableProperties' ||
+    kind === 'tableGrid' ||
+    kind === 'bookmarkStart' ||
+    kind === 'bookmarkEnd' ||
+    kind === 'commentRangeStart' ||
+    kind === 'commentRangeEnd' ||
+    kind === 'commentReference' ||
+    kind === 'noteReference'
+  );
+}
+
 /** Every control whose content holds nothing at all, with where it sits. */
 function collectEmptyControls(root: OoxmlNode): EmptyControl[] {
   const found: EmptyControl[] = [];
   const visit = (node: OoxmlNode, inline: boolean, depth: number): void => {
     if (node.kind === 'textValue' || depth > MAX_DEPTH) return;
+    if (cannotContainContentControl(node.kind)) return;
     if (isContentControlNode(node)) {
       const content = contentControlContentOf(node);
       const summary = contentControlSummaryOf(node);
@@ -82,7 +105,9 @@ function collectEmptyControls(root: OoxmlNode): EmptyControl[] {
       }
     }
     const inParagraph = inline || node.kind === 'paragraph' || isWml(node, 'p');
-    for (const child of node.children) visit(child, inParagraph, depth + 1);
+    const children = node.children;
+    const nextDepth = depth + 1;
+    for (let i = 0; i < children.length; i += 1) visit(children[i]!, inParagraph, nextDepth);
   };
   visit(root, false, 0);
   return found;

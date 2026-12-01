@@ -178,14 +178,26 @@ export const CT_TBLPREX_SEQUENCE: readonly string[] = [
   'tblPrExChange',
 ];
 
+const SEQUENCE_RANK_CACHE = new WeakMap<readonly string[], ReadonlyMap<string, number>>();
+
+function rankMapOf(sequence: readonly string[]): ReadonlyMap<string, number> {
+  let map = SEQUENCE_RANK_CACHE.get(sequence);
+  if (!map) {
+    const built = new Map<string, number>();
+    for (let i = 0; i < sequence.length; i += 1) built.set(sequence[i]!, i);
+    SEQUENCE_RANK_CACHE.set(sequence, built);
+    map = built;
+  }
+  return map;
+}
+
 /**
  * Position in the container's declared sequence; an unmodelled name sorts last. Only WML
  * children rank: `w14:shadow` is an extension, not the `w:shadow` the sequence names.
  */
 export function rankOf(sequence: readonly string[], node: OoxmlNode): number {
   if (node.kind === 'textValue' || node.namespaceUri !== WML_NAMESPACE_URI) return sequence.length;
-  const index = sequence.indexOf(node.localName);
-  return index === -1 ? sequence.length : index;
+  return rankMapOf(sequence).get(node.localName) ?? sequence.length;
 }
 
 /**
@@ -205,25 +217,38 @@ export function inSchemaOrder(
   children: readonly OoxmlNode[],
   sequence: readonly string[]
 ): readonly OoxmlNode[] {
-  const slots: number[] = [];
-  const modelled: { readonly node: OoxmlNode; readonly rank: number }[] = [];
+  if (children.length <= 1) return children;
+  const ranks = rankMapOf(sequence);
   let ordered = true;
   let last = -1;
-  children.forEach((child, index) => {
-    const rank = rankOf(sequence, child);
-    if (rank === sequence.length) return;
-    if (rank < last) ordered = false;
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index]!;
+    if (child.kind === 'textValue' || child.namespaceUri !== WML_NAMESPACE_URI) continue;
+    const rank = ranks.get(child.localName);
+    if (rank === undefined) continue;
+    if (rank < last) {
+      ordered = false;
+      break;
+    }
     last = rank;
+  }
+  if (ordered) return children;
+  const slots: number[] = [];
+  const modelled: { readonly node: OoxmlNode; readonly rank: number }[] = [];
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index]!;
+    if (child.kind === 'textValue' || child.namespaceUri !== WML_NAMESPACE_URI) continue;
+    const rank = ranks.get(child.localName);
+    if (rank === undefined) continue;
     slots.push(index);
     modelled.push({ node: child, rank });
-  });
-  if (ordered) return children;
+  }
   // Stable, so repeats of one name keep their authored order relative to each other.
-  const sorted = [...modelled].sort((a, b) => a.rank - b.rank);
-  const result = [...children];
-  slots.forEach((slot, index) => {
-    result[slot] = sorted[index]!.node;
-  });
+  modelled.sort((a, b) => a.rank - b.rank);
+  const result = children.slice();
+  for (let index = 0; index < slots.length; index += 1) {
+    result[slots[index]!] = modelled[index]!.node;
+  }
   return result;
 }
 
@@ -304,7 +329,7 @@ export function repairedPropertyChildren(
   localName: string,
   children: readonly OoxmlNode[]
 ): readonly OoxmlNode[] {
-  if (namespaceUri !== WML_NAMESPACE_URI) return children;
+  if (children.length <= 1 || namespaceUri !== WML_NAMESPACE_URI) return children;
   if (Object.hasOwn(SINGLE_CONTAINERS_OF, localName)) {
     return mergedPropertyContainers(localName, children);
   }
@@ -322,10 +347,13 @@ export function mergedPropertyContainers(
   localName: string,
   children: readonly OoxmlNode[]
 ): readonly OoxmlNode[] {
-  const containers = Object.hasOwn(SINGLE_CONTAINERS_OF, localName)
-    ? SINGLE_CONTAINERS_OF[localName]!
-    : [];
-  return containers.reduce(mergedContainers, children);
+  if (children.length <= 1 || !Object.hasOwn(SINGLE_CONTAINERS_OF, localName)) return children;
+  const containers = SINGLE_CONTAINERS_OF[localName]!;
+  let current = children;
+  for (let i = 0; i < containers.length; i += 1) {
+    current = mergedContainers(current, containers[i]!);
+  }
+  return current;
 }
 
 /**
@@ -347,16 +375,17 @@ export function withoutRepeatedProperties(
  * repair's to count.
  */
 function lastOfEachName(children: readonly OoxmlNode[]): readonly OoxmlNode[] {
+  if (children.length <= 1) return children;
   const seen = new Set<string>();
-  const dropped = new Set<OoxmlNode>();
+  let dropped: Set<OoxmlNode> | null = null;
   for (let index = children.length - 1; index >= 0; index -= 1) {
     const child = children[index]!;
     if (child.kind === 'textValue' || child.namespaceUri !== WML_NAMESPACE_URI) continue;
-    if (isRevisionMark(child)) continue;
-    if (seen.has(child.localName)) dropped.add(child);
+    if (REVISION_MARKS.has(child.localName)) continue;
+    if (seen.has(child.localName)) (dropped ??= new Set()).add(child);
     else seen.add(child.localName);
   }
-  return dropped.size > 0 ? children.filter((child) => !dropped.has(child)) : children;
+  return dropped ? children.filter((child) => !dropped.has(child)) : children;
 }
 
 const isWmlNamed = (node: OoxmlNode, localName: string): node is OoxmlElement =>
@@ -376,9 +405,20 @@ const isWmlNamed = (node: OoxmlNode, localName: string): node is OoxmlElement =>
  * refuse it.
  */
 function mergedContainers(children: readonly OoxmlNode[], localName: string): readonly OoxmlNode[] {
-  const copies = children.filter((child) => isWmlNamed(child, localName));
-  const first = copies[0];
-  if (!first || copies.length < 2) return children;
+  if (children.length <= 1) return children;
+  let first: OoxmlElement | undefined;
+  let copies: OoxmlElement[] | null = null;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i]!;
+    if (!isWmlNamed(child, localName)) continue;
+    if (first === undefined) {
+      first = child;
+    } else {
+      copies ??= [first];
+      copies.push(child);
+    }
+  }
+  if (!first || !copies) return children;
   const at = new Map<string, number>();
   const merged: OoxmlNode[] = [];
   for (const copy of copies) {

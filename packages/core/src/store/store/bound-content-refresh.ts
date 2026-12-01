@@ -57,20 +57,43 @@ const STORY_RELS = new Set([
   `${OFFICE_REL}/endnotes`,
 ]);
 
+/** Leaf/property kinds that cannot contain a typed `w:sdt` descendant. */
+function cannotContainContentControl(kind: OoxmlElement['kind']): boolean {
+  return (
+    kind === 'paragraphProperties' ||
+    kind === 'runProperties' ||
+    kind === 'text' ||
+    kind === 'deletedText' ||
+    kind === 'instrText' ||
+    kind === 'tab' ||
+    kind === 'hardBreak' ||
+    kind === 'fldChar' ||
+    kind === 'tableProperties' ||
+    kind === 'tableGrid' ||
+    kind === 'bookmarkStart' ||
+    kind === 'bookmarkEnd' ||
+    kind === 'commentRangeStart' ||
+    kind === 'commentRangeEnd' ||
+    kind === 'commentReference' ||
+    kind === 'noteReference'
+  );
+}
+
 function boundControls(root: OoxmlNode): OoxmlElement[] {
   const found: OoxmlElement[] = [];
-  const stack: { readonly node: OoxmlNode; readonly depth: number }[] = [{ node: root, depth: 0 }];
-  while (stack.length > 0) {
-    const { node, depth } = stack.pop()!;
-    if (node.kind === 'textValue' || depth > MAX_DEPTH) continue;
+  const visit = (node: OoxmlNode, depth: number): void => {
+    if (node.kind === 'textValue' || depth > MAX_DEPTH) return;
+    if (cannotContainContentControl(node.kind)) return;
     // A bound control's content is rebuilt whole, so nothing inside it is visited.
     if (isContentControlNode(node) && contentControlSummaryOf(node).dataBinding) {
       found.push(node);
-      continue;
+      return;
     }
-    for (let i = node.children.length - 1; i >= 0; i -= 1)
-      stack.push({ node: node.children[i]!, depth: depth + 1 });
-  }
+    const children = node.children;
+    const nextDepth = depth + 1;
+    for (let i = 0; i < children.length; i += 1) visit(children[i]!, nextDepth);
+  };
+  visit(root, 0);
   return found;
 }
 

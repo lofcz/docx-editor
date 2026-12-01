@@ -280,11 +280,13 @@ function scanParagraphsAndConflicts(root: OoxmlElement): {
   readonly paragraphs: OoxmlElement[];
   readonly conflicting: Set<string>;
   readonly hasNestedInPropertyContainer: boolean;
+  readonly hasParagraphInsideRun: boolean;
 } {
   const paragraphs: OoxmlElement[] = [];
   const conflicting = new Set<string>();
   let hasNestedInPropertyContainer = false;
-  const visit = (node: OoxmlNode, insidePropertyContainer: boolean): void => {
+  let hasParagraphInsideRun = false;
+  const visit = (node: OoxmlNode, insidePropertyContainer: boolean, insideRun: boolean): void => {
     if (node.kind === 'textValue') return;
     const bindings = node.namespaceBindings;
     if (bindings.length > 0) {
@@ -296,16 +298,18 @@ function scanParagraphsAndConflicts(root: OoxmlElement): {
     if (node.localName === 'p' && node.namespaceUri === WML_NAMESPACE_URI) {
       paragraphs.push(node);
       if (insidePropertyContainer) hasNestedInPropertyContainer = true;
+      if (insideRun) hasParagraphInsideRun = true;
     }
     const children = node.children;
     if (children.length === 0) return;
     const nextInside = insidePropertyContainer || isNonParagraphPropertyContainer(node.kind);
+    const nextInsideRun = insideRun || node.kind === 'run';
     for (let i = 0; i < children.length; i += 1) {
-      visit(children[i]!, nextInside);
+      visit(children[i]!, nextInside, nextInsideRun);
     }
   };
-  visit(root, false);
-  return { paragraphs, conflicting, hasNestedInPropertyContainer };
+  visit(root, false, false);
+  return { paragraphs, conflicting, hasNestedInPropertyContainer, hasParagraphInsideRun };
 }
 
 function isIdentityAttribute(attribute: OoxmlAttribute): boolean {
@@ -352,9 +356,8 @@ function freezeElement(element: OoxmlElement): OoxmlElement {
  * must never become unopenable over an identity enhancement.
  */
 export function normalizeParagraphIdentity(part: OoxmlPart): OoxmlPart {
-  const { paragraphs, conflicting, hasNestedInPropertyContainer } = scanParagraphsAndConflicts(
-    part.root
-  );
+  const { paragraphs, conflicting, hasNestedInPropertyContainer, hasParagraphInsideRun } =
+    scanParagraphsAndConflicts(part.root);
   // Collision universe: PARAGRAPH ids only — MS-DOCX scopes uniqueness to paragraphs,
   // so a paraId planted on some other element (attacker noise) neither blocks a mint
   // nor gets deduplicated. The split path's `usedParaIds` walks the whole tree and is
@@ -410,6 +413,7 @@ export function normalizeParagraphIdentity(part: OoxmlPart): OoxmlPart {
 
   const rebuild = (node: OoxmlNode): OoxmlNode => {
     if (node.kind === 'textValue') return node;
+    if (!hasParagraphInsideRun && node.kind === 'run') return node;
     if (!hasNestedInPropertyContainer && isNonParagraphPropertyContainer(node.kind)) return node;
     const oldChildren = node.children;
     let children: OoxmlNode[] | null = null;

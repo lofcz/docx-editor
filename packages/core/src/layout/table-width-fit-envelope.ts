@@ -49,6 +49,7 @@ export function createTableWidthFitEnvelope(columnCount: number): {
   const groups = new Map<string, WidthGroup>();
   let cells = 0;
   let valid = Number.isInteger(columnCount) && columnCount > 0 && columnCount <= 1024;
+  const fmtNum = (value: number): string | number => (Object.is(value, -0) ? '-0' : value);
   function addBounds(
     constraint: CellWidthConstraint,
     required: number,
@@ -58,23 +59,19 @@ export function createTableWidthFitEnvelope(columnCount: number): {
     maximumAvailable: number
   ): boolean {
     if (!valid) return false;
-    const values = [
-      constraint.gridColumn,
-      constraint.gridSpan,
-      constraint.insetLeft,
-      constraint.insetRight,
-      constraint.indentLeft,
-      constraint.indentRight,
-      tolerance,
-    ];
+    const { gridColumn, gridSpan, insetLeft, insetRight, indentLeft, indentRight } = constraint;
     if (
       ++cells > MAX_CELLS ||
-      !values.every(Number.isFinite) ||
-      !Number.isInteger(constraint.gridColumn) ||
-      !Number.isInteger(constraint.gridSpan) ||
-      constraint.gridColumn < 0 ||
-      constraint.gridSpan < 1 ||
-      constraint.gridColumn + constraint.gridSpan > columnCount ||
+      !Number.isInteger(gridColumn) ||
+      !Number.isInteger(gridSpan) ||
+      !Number.isFinite(insetLeft) ||
+      !Number.isFinite(insetRight) ||
+      !Number.isFinite(indentLeft) ||
+      !Number.isFinite(indentRight) ||
+      !Number.isFinite(tolerance) ||
+      gridColumn < 0 ||
+      gridSpan < 1 ||
+      gridColumn + gridSpan > columnCount ||
       !Number.isFinite(required) ||
       !(rejected > required) ||
       tolerance < 0 ||
@@ -86,7 +83,9 @@ export function createTableWidthFitEnvelope(columnCount: number): {
       valid = false;
       return false;
     }
-    const key = values.map((value) => (Object.is(value, -0) ? '-0' : String(value))).join('|');
+    const key =
+      `${fmtNum(gridColumn)}|${fmtNum(gridSpan)}|${fmtNum(insetLeft)}|` +
+      `${fmtNum(insetRight)}|${fmtNum(indentLeft)}|${fmtNum(indentRight)}|${fmtNum(tolerance)}`;
     const previous = groups.get(key);
     if (!previous && groups.size >= MAX_GROUPS) {
       valid = false;

@@ -68,7 +68,7 @@ import {
 import { attachReviewArtifactGeometry } from './review-artifact-geometry.ts';
 import { projectReviewArtifacts, unlistedReviewSites } from './review-artifact-projection.ts';
 import { withHiddenRevisionSites } from '../layout/revision-hidden-sites.ts';
-import { publishImmutableSemanticLayout } from './semantic-layout-publication.ts';
+import { publishEngineSemanticLayout } from './semantic-layout-publication.ts';
 
 const EMPTY_REVIEW_ARTIFACTS = Object.freeze([]);
 
@@ -387,14 +387,12 @@ export function openDocumentForExport(
   const localParagraphCache = createParagraphLayoutCache<never>({
     retainAcrossPasses: reuseAcrossRevisions,
   });
-  const initialParagraphCache = (
-    warmLiveCache
-      ? createReadThroughParagraphCache(
-          warmLiveCache.paragraphCache as ParagraphLayoutCache<never>,
-          localParagraphCache
-        )
-      : localParagraphCache
-  );
+  const initialParagraphCache = warmLiveCache
+    ? createReadThroughParagraphCache(
+        warmLiveCache.paragraphCache as ParagraphLayoutCache<never>,
+        localParagraphCache
+      )
+    : localParagraphCache;
   let resourceEpoch = 0;
   const waiters = new Set<() => void>();
   const resourcesChanged = (): void => {
@@ -670,9 +668,7 @@ export function openDocumentForExport(
     for (let pass = 0; pass < MAX_CONVERGENCE_PASSES; pass += 1) {
       const observedEpoch = resourceEpoch;
       const seededCandidate =
-        pass === 0 && liveSeed
-          ? liveSeed.settledLayoutFor(pkg, layoutProjectionOf(mode))
-          : null;
+        pass === 0 && liveSeed ? liveSeed.settledLayoutFor(pkg, layoutProjectionOf(mode)) : null;
       const seededLayout =
         seededCandidate && !layoutHasPendingImages(seededCandidate) ? seededCandidate : null;
       if (!seededLayout) state.drawingBundle.sync(state.view);
@@ -681,39 +677,39 @@ export function openDocumentForExport(
       const layout =
         seededLayout ??
         layoutDocumentView({
-        view: state.view,
-        revision: state.view.packageRevision(),
-        measurer: state.measurer,
-        cache: state.paragraphCache,
-        session,
-        producer,
-        styleCascade,
-        defaultTabStopPt: state.styles.defaultTabStopPt,
-        numberingIndex: state.styles.numberingIndex,
-        furniture: source,
-        compatibilityMode: state.styles.compatibilityMode,
-        linkProjectors: state.links,
-        projectFieldLink: (spec) => fieldLinks.project(spec),
-        inlineDrawingLayout: state.drawingBundle.bodyContext,
-        inlineDrawingLayoutForPart: (partName) => state.drawingBundle.contextForPart(partName),
-        drawingTokenForParagraph: (paragraph) =>
-          state.drawingBundle.drawingTokenForParagraph(paragraph, state.view.part().name),
-        drawingTokenForParagraphForPart: (partName, paragraph) =>
-          state.drawingBundle.drawingTokenForParagraph(paragraph, partName),
-        drawingLayoutEpoch: state.drawingBundle.cacheTokenForPart(state.view.part().name),
-        drawingLayoutEpochForPart: (partName) => state.drawingBundle.cacheTokenForPart(partName),
-        displayMode: effectiveLayoutMode,
-        revisionAuthorFilter: effectiveViewFilter,
-        showFieldCodes: false,
-        bodyBlockLimit: undefined,
-        // Export paints every field as one unit; the painted text is the same in both modes.
-        fieldResults: 'atomic',
-        // Exported pages follow the document alone, never a live view's widget measurements.
-        blockReservations: undefined,
-        contentControlCollapse: undefined,
-        // Saved DATE and TIME results unless the caller asked for a moment.
-        fieldDate,
-      } satisfies LayoutDocumentViewOptions & Record<keyof LayoutDocumentViewOptions, unknown>);
+          view: state.view,
+          revision: state.view.packageRevision(),
+          measurer: state.measurer,
+          cache: state.paragraphCache,
+          session,
+          producer,
+          styleCascade,
+          defaultTabStopPt: state.styles.defaultTabStopPt,
+          numberingIndex: state.styles.numberingIndex,
+          furniture: source,
+          compatibilityMode: state.styles.compatibilityMode,
+          linkProjectors: state.links,
+          projectFieldLink: (spec) => fieldLinks.project(spec),
+          inlineDrawingLayout: state.drawingBundle.bodyContext,
+          inlineDrawingLayoutForPart: (partName) => state.drawingBundle.contextForPart(partName),
+          drawingTokenForParagraph: (paragraph) =>
+            state.drawingBundle.drawingTokenForParagraph(paragraph, state.view.part().name),
+          drawingTokenForParagraphForPart: (partName, paragraph) =>
+            state.drawingBundle.drawingTokenForParagraph(paragraph, partName),
+          drawingLayoutEpoch: state.drawingBundle.cacheTokenForPart(state.view.part().name),
+          drawingLayoutEpochForPart: (partName) => state.drawingBundle.cacheTokenForPart(partName),
+          displayMode: effectiveLayoutMode,
+          revisionAuthorFilter: effectiveViewFilter,
+          showFieldCodes: false,
+          bodyBlockLimit: undefined,
+          // Export paints every field as one unit; the painted text is the same in both modes.
+          fieldResults: 'atomic',
+          // Exported pages follow the document alone, never a live view's widget measurements.
+          blockReservations: undefined,
+          contentControlCollapse: undefined,
+          // Saved DATE and TIME results unless the caller asked for a moment.
+          fieldDate,
+        } satisfies LayoutDocumentViewOptions & Record<keyof LayoutDocumentViewOptions, unknown>);
       if (!layoutHasPendingImages(layout)) {
         const restartedBeforePublish = restartOnRevisionDrift();
         if (restartedBeforePublish) return restartedBeforePublish;
@@ -756,7 +752,7 @@ export function openDocumentForExport(
           contentWarnings: collectExportContentWarnings(state.view),
           reviewArtifacts,
         };
-        const published = publishImmutableSemanticLayout(enrichedLayout);
+        const published = publishEngineSemanticLayout(enrichedLayout);
         state.completed.set(mode, { revision, pkg, internal: layout, published });
         return published;
       }

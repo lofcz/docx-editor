@@ -22,10 +22,8 @@ import {
   inertPropertyChangeInputsOf,
   withoutInertPropertyChanges,
 } from '../layout/review-inert-property-changes.ts';
-import {
-  collectRevisionSites,
-  isPotentialRevisionElement,
-} from '../store/store/tree-op-revisions.ts';
+import { collectRevisionSites } from '../store/store/tree-op-revisions.ts';
+import { mayHaveRevisionSite } from '../store/store/revision-site-candidates.ts';
 import { stylesAndNumberingKey, unlistedSitesOf } from '../store/store/review-unlisted-sites.ts';
 import { numberingRootOf, stylesPartOf } from '../store/package/ooxml-indexes.ts';
 import { attribute } from '../store/package/comment-lifecycle-scan.ts';
@@ -37,7 +35,8 @@ import {
   forEachStoryParagraphFragment,
   type SemanticStoryVisit,
 } from '../layout/semantic-record-queries.ts';
-import type { SemanticLayout } from '../layout/semantic-records.ts';
+import { fragmentParagraphs } from '../layout/line-segments.ts';
+import type { ParagraphFragmentRecord, SemanticLayout } from '../layout/semantic-records.ts';
 import type {
   SemanticArtifactStoryKind,
   SemanticReviewArtifactOccurrence,
@@ -62,6 +61,11 @@ interface ParagraphBounds {
   readonly upper: number;
 }
 
+interface PartParagraphTargets {
+  readonly exactIds: ReadonlySet<string>;
+  readonly intervals: readonly ParagraphBounds[];
+}
+
 interface ParagraphOccurrenceIndex {
   readonly byPart: ReadonlyMap<string, ReadonlyMap<string, readonly ParagraphOccurrence[]>>;
   readonly orderByPart: ReadonlyMap<string, ReadonlyMap<string, number>>;
@@ -81,13 +85,8 @@ function hasReviewMarkup(
 ): boolean {
   // A comments part can contain unanchored comments, so its presence alone requires derivation.
   if (commentsPart) return true;
-  const pending: OoxmlNode[] = parts.map((part) => part.root);
-  while (pending.length > 0) {
-    const node = pending.pop()!;
-    if (isPotentialRevisionElement(node)) return true;
-    if (node.kind !== 'textValue') {
-      for (const child of node.children) pending.push(child);
-    }
+  for (let i = 0; i < parts.length; i += 1) {
+    if (mayHaveRevisionSite(parts[i]!.root)) return true;
   }
   return false;
 }
@@ -130,25 +129,96 @@ function rootPartName(pkg: OoxmlPackage, root: SemanticStoryVisit): string | nul
   }
 }
 
-function paragraphBoundsByPart(
+function paragraphTargetsByPart(
   ranges: readonly ReviewRange[],
   orderByPart: ReadonlyMap<string, ReadonlyMap<string, number>>
-): ReadonlyMap<string, ParagraphBounds> {
-  const bounds = new Map<string, ParagraphBounds>();
+): ReadonlyMap<string, PartParagraphTargets> {
+  const exactByPart = new Map<string, Set<string>>();
+  const rawIntervalsByPart = new Map<string, ParagraphBounds[]>();
   for (const range of ranges) {
     const order = orderByPart.get(range.partName);
     const start = order?.get(range.start.paragraphId);
     const end = order?.get(range.end.paragraphId);
     if (start === undefined || end === undefined) continue;
-    const lower = Math.min(start, end);
-    const upper = Math.max(start, end);
-    const previous = bounds.get(range.partName);
-    bounds.set(range.partName, {
-      lower: Math.min(previous?.lower ?? lower, lower),
-      upper: Math.max(previous?.upper ?? upper, upper),
-    });
+    let exact = exactByPart.get(range.partName);
+    if (!exact) {
+      exact = new Set<string>();
+      exactByPart.set(range.partName, exact);
+    }
+    exact.add(range.start.paragraphId);
+    exact.add(range.end.paragraphId);
+    if (start !== end) {
+      let list = rawIntervalsByPart.get(range.partName);
+      if (!list) {
+        list = [];
+        rawIntervalsByPart.set(range.partName, list);
+      }
+      list.push({ lower: Math.min(start, end), upper: Math.max(start, end) });
+    }
   }
-  return bounds;
+  const targets = new Map<string, PartParagraphTargets>();
+  for (const [partName, exactIds] of exactByPart) {
+    const raw = rawIntervalsByPart.get(partName);
+    const intervals: ParagraphBounds[] = [];
+    if (raw && raw.length > 0) {
+      raw.sort((a, b) => a.lower - b.lower || a.upper - b.upper);
+      for (let i = 0; i < raw.length; i += 1) {
+        const next = raw[i]!;
+        const prev = intervals[intervals.length - 1];
+        if (prev && next.lower <= prev.upper + 1) {
+          intervals[intervals.length - 1] = {
+            lower: prev.lower,
+            upper: Math.max(prev.upper, next.upper),
+          };
+        } else {
+          intervals.push(next);
+        }
+      }
+    }
+    targets.set(partName, { exactIds, intervals });
+  }
+  return targets;
+}
+
+function positionInIntervals(intervals: readonly ParagraphBounds[], position: number): boolean {
+  let low = 0;
+  let high = intervals.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const interval = intervals[mid]!;
+    if (position < interval.lower) high = mid - 1;
+    else if (position > interval.upper) low = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+function paragraphMatchesTargets(
+  targets: PartParagraphTargets,
+  order: ReadonlyMap<string, number>,
+  paragraphId: string
+): boolean {
+  if (targets.exactIds.has(paragraphId)) return true;
+  if (targets.intervals.length === 0) return false;
+  const pos = order.get(paragraphId);
+  return pos !== undefined && positionInIntervals(targets.intervals, pos);
+}
+
+function fragmentMayMatchTargets(
+  fragment: ParagraphFragmentRecord,
+  targets: PartParagraphTargets,
+  order: ReadonlyMap<string, number>
+): boolean {
+  if (paragraphMatchesTargets(targets, order, fragment.paragraphId)) return true;
+  // Merged fragments in resolved display modes can draw absorbed paragraphs under the
+  // survivor's fragment id. `fragmentParagraphs` skips materializing `placedLiteral` spans
+  // and caches per immutable fragment.
+  const members = fragmentParagraphs(fragment);
+  for (let i = 0; i < members.length; i += 1) {
+    const id = members[i]!;
+    if (id !== fragment.paragraphId && paragraphMatchesTargets(targets, order, id)) return true;
+  }
+  return false;
 }
 
 function paragraphOccurrences(
@@ -159,26 +229,32 @@ function paragraphOccurrences(
   deepOrder: (part: OoxmlPart) => ReadonlyMap<string, number>
 ): ParagraphOccurrenceIndex {
   const orderByPart = new Map(parts.map((part) => [part.name, deepOrder(part)]));
-  const boundsByPart = paragraphBoundsByPart(ranges, orderByPart);
+  const targetsByPart = paragraphTargetsByPart(ranges, orderByPart);
   const byPart = new Map<string, Map<string, ParagraphOccurrence[]>>();
   const occurrenceMaps = new Map<string, Map<string, ParagraphOccurrence>>();
   const addInterval = (
     partName: string,
     root: SemanticStoryVisit,
+    rootLane: string,
     story: SemanticArtifactStoryKind,
     textboxPath: readonly string[],
     paragraphId: string,
     start: number,
     end: number
   ): void => {
-    const order = orderByPart.get(partName)?.get(paragraphId);
-    const bounds = boundsByPart.get(partName);
-    if (order === undefined || !bounds || order < bounds.lower || order > bounds.upper) return;
-    const byParagraph = byPart.get(partName) ?? new Map<string, ParagraphOccurrence[]>();
-    byPart.set(partName, byParagraph);
-    const occurrenceByKey = occurrenceMaps.get(partName) ?? new Map<string, ParagraphOccurrence>();
-    occurrenceMaps.set(partName, occurrenceByKey);
-    const rootLane = JSON.stringify([root.story, root.noteScopeId, root.noteAreaKind]);
+    const order = orderByPart.get(partName);
+    const targets = targetsByPart.get(partName);
+    if (!order || !targets || !paragraphMatchesTargets(targets, order, paragraphId)) return;
+    let byParagraph = byPart.get(partName);
+    if (!byParagraph) {
+      byParagraph = new Map<string, ParagraphOccurrence[]>();
+      byPart.set(partName, byParagraph);
+    }
+    let occurrenceByKey = occurrenceMaps.get(partName);
+    if (!occurrenceByKey) {
+      occurrenceByKey = new Map<string, ParagraphOccurrence>();
+      occurrenceMaps.set(partName, occurrenceByKey);
+    }
     const laneKey =
       story === 'textbox' ? JSON.stringify([rootLane, 'textbox', textboxPath]) : rootLane;
     const entries = byParagraph.get(paragraphId) ?? [];
@@ -208,10 +284,16 @@ function paragraphOccurrences(
   };
   forEachSemanticStory(layout, (root) => {
     const partName = rootPartName(pkg, root);
-    if (!partName || !boundsByPart.has(partName)) return;
+    if (!partName) return;
+    const targets = targetsByPart.get(partName);
+    const order = orderByPart.get(partName);
+    if (!targets || !order) return;
+    const rootLane = JSON.stringify([root.story, root.noteScopeId, root.noteAreaKind]);
     forEachStoryParagraphFragment(root.host, (fragment, context) => {
+      if (!fragmentMayMatchTargets(fragment, targets, order)) return;
       const story: SemanticArtifactStoryKind = context.textboxDepth > 0 ? 'textbox' : root.story;
-      const textboxPath = context.textboxPath.map((drawing) => drawing.drawingNodeId);
+      const textboxPath =
+        context.textboxDepth > 0 ? context.textboxPath.map((drawing) => drawing.drawingNodeId) : [];
       const held: Array<{ paragraphId: string; start: number; end: number }> = [];
       for (const line of fragment.lines) {
         // Index only atoms physically published by this display mode. `line.range` can bridge a
@@ -233,7 +315,7 @@ function paragraphOccurrences(
         });
       }
       for (const { paragraphId, start, end } of held) {
-        addInterval(partName, root, story, textboxPath, paragraphId, start, end);
+        addInterval(partName, root, rootLane, story, textboxPath, paragraphId, start, end);
       }
     });
   });
@@ -242,10 +324,16 @@ function paragraphOccurrences(
   forEachSemanticDrawing(layout, (visit) => {
     const partName = visit.drawing.ownerPartName;
     // A hidden record (an MC wrap footprint) reserves space but shows no atom.
-    if (visit.drawing.accessibility.hidden || !boundsByPart.has(partName)) return;
+    if (visit.drawing.accessibility.hidden || !targetsByPart.has(partName)) return;
+    const rootLane = JSON.stringify([
+      visit.root.story,
+      visit.root.noteScopeId,
+      visit.root.noteAreaKind,
+    ]);
     addInterval(
       partName,
       visit.root,
+      rootLane,
       visit.story,
       visit.textboxPath.map((drawing) => drawing.drawingNodeId),
       visit.drawing.paragraphId,
@@ -552,8 +640,7 @@ function collectCommentRefIds(node: OoxmlNode, out: string[]): void {
     if (id !== undefined) out.push(id);
     return;
   }
-  const memoizable =
-    node.kind === 'paragraph' || node.kind === 'table' || node.kind === 'tableRow';
+  const memoizable = node.kind === 'paragraph' || node.kind === 'table' || node.kind === 'tableRow';
   if (memoizable) {
     const cached = subtreeCommentRefs.get(node);
     if (cached !== undefined) {

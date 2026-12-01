@@ -121,6 +121,25 @@ export function placedLiteral(line: LineRecord): LiteralLineGeometry | undefined
   return placements.get(line)?.geometry;
 }
 
+/**
+ * Publication targets for a lazy `placedLiteral` line without eagerly materializing `spans`.
+ *
+ * When the owning `LineRecord` is frozen, `readPlacedSpans` freezes each materialized span,
+ * its `range`, its `box`, and the `spans` array on first read. Freezing the shared `piece`
+ * metadata (`props`, `style`, `link`) plus any already-materialized `spans` therefore makes
+ * every observable value recursively immutable without allocating spans for unread lines.
+ */
+export function placedLiteralPublicationTargets(line: LineRecord):
+  | {
+      readonly piece: FieldAwarePiece;
+      readonly spans: StyleSpanRecord[] | undefined;
+    }
+  | undefined {
+  const placement = placements.get(line);
+  if (!placement) return undefined;
+  return { piece: placement.geometry.piece, spans: placement.spans };
+}
+
 function replacePlacedSpans(this: LineRecord, spans: StyleSpanRecord[]): void {
   Object.defineProperty(this, 'spans', {
     value: spans,
@@ -137,6 +156,7 @@ function readPlacedSpans(this: LineRecord): StyleSpanRecord[] {
   const spans = placement.geometry.spans(this.range.paragraphId, placement.penX, this.box.y);
   if (Object.isFrozen(this)) {
     for (const span of spans) {
+      Object.freeze(span.range);
       Object.freeze(span.box);
       Object.freeze(span);
     }

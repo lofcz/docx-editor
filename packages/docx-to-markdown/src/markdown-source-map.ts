@@ -27,66 +27,128 @@ export const EMPTY_MAPPED_MARKDOWN: MappedMarkdown = Object.freeze({
 
 export function freezeMarkdownSourceMap(value: MappedMarkdown): MarkdownSourceMap {
   const compact: PublicMarkdownSourceSlice[] = [];
-  let current: PublicMarkdownSourceSlice | undefined;
+  let curScope = '';
+  let curParaId = '';
+  let curSourceStart = 0;
+  let curSourceEnd = 0;
+  let curMdStart = 0;
+  let curMdEnd = 0;
+  let curExact = false;
+  let hasCurrent = false;
   let boundaries: MarkdownSourceBoundary[] = [];
   const finish = (): void => {
-    if (!current) return;
-    compact.push(
-      Object.freeze({
-        ...current,
-        ...(current.exact
-          ? {
-              markdownBoundaries: Object.freeze(
-                boundaries.map((boundary) => Object.freeze(boundary))
-              ),
-            }
-          : {}),
-      })
-    );
+    if (!hasCurrent) return;
+    if (curExact) {
+      for (let i = 0; i < boundaries.length; i += 1) Object.freeze(boundaries[i]!);
+      compact.push(
+        Object.freeze({
+          sourceScope: curScope,
+          paragraphId: curParaId,
+          sourceStart: curSourceStart,
+          sourceEnd: curSourceEnd,
+          markdownStart: curMdStart,
+          markdownEnd: curMdEnd,
+          exact: true,
+          markdownBoundaries: Object.freeze(boundaries),
+        })
+      );
+    } else {
+      compact.push(
+        Object.freeze({
+          sourceScope: curScope,
+          paragraphId: curParaId,
+          sourceStart: curSourceStart,
+          sourceEnd: curSourceEnd,
+          markdownStart: curMdStart,
+          markdownEnd: curMdEnd,
+          exact: false,
+        })
+      );
+    }
   };
-  for (const { completeBoundaries: _complete, ...source } of value.sources) {
+  const rawSources = value.sources;
+  for (let i = 0; i < rawSources.length; i += 1) {
+    const source = rawSources[i]!;
     if (
-      current?.exact &&
+      hasCurrent &&
+      curExact &&
       source.exact &&
-      current.sourceScope === source.sourceScope &&
-      current.paragraphId === source.paragraphId &&
-      current.sourceEnd === source.sourceStart &&
-      current.markdownEnd === source.markdownStart
+      curScope === source.sourceScope &&
+      curParaId === source.paragraphId &&
+      curSourceEnd === source.sourceStart &&
+      curMdEnd === source.markdownStart
     ) {
-      current = { ...current, sourceEnd: source.sourceEnd, markdownEnd: source.markdownEnd };
+      curSourceEnd = source.sourceEnd;
+      curMdEnd = source.markdownEnd;
     } else {
       finish();
-      current = source;
+      curScope = source.sourceScope;
+      curParaId = source.paragraphId;
+      curSourceStart = source.sourceStart;
+      curSourceEnd = source.sourceEnd;
+      curMdStart = source.markdownStart;
+      curMdEnd = source.markdownEnd;
+      curExact = source.exact;
+      hasCurrent = true;
       boundaries = [];
     }
-    for (const boundary of source.markdownBoundaries ?? []) {
-      const previous = boundaries[boundaries.length - 1];
-      if (
-        previous?.sourceOffset === boundary.sourceOffset &&
-        previous.markdownOffset === boundary.markdownOffset
-      )
-        continue;
-      const before = boundaries[boundaries.length - 2];
-      if (
-        before &&
-        previous &&
-        previous.sourceOffset - before.sourceOffset ===
-          previous.markdownOffset - before.markdownOffset &&
-        boundary.sourceOffset - previous.sourceOffset ===
-          boundary.markdownOffset - previous.markdownOffset
-      ) {
-        boundaries[boundaries.length - 1] = { ...boundary };
-      } else boundaries.push({ ...boundary });
+    const rawBoundaries = source.markdownBoundaries;
+    if (rawBoundaries) {
+      for (let j = 0; j < rawBoundaries.length; j += 1) {
+        const boundary = rawBoundaries[j]!;
+        const len = boundaries.length;
+        const previous = len > 0 ? boundaries[len - 1] : undefined;
+        if (
+          previous !== undefined &&
+          previous.sourceOffset === boundary.sourceOffset &&
+          previous.markdownOffset === boundary.markdownOffset
+        ) {
+          continue;
+        }
+        if (len > 1 && previous !== undefined) {
+          const before = boundaries[len - 2]!;
+          if (
+            previous.sourceOffset - before.sourceOffset ===
+              previous.markdownOffset - before.markdownOffset &&
+            boundary.sourceOffset - previous.sourceOffset ===
+              boundary.markdownOffset - previous.markdownOffset
+          ) {
+            boundaries[len - 1] = {
+              sourceOffset: boundary.sourceOffset,
+              markdownOffset: boundary.markdownOffset,
+            };
+            continue;
+          }
+        }
+        boundaries.push({
+          sourceOffset: boundary.sourceOffset,
+          markdownOffset: boundary.markdownOffset,
+        });
+      }
     }
   }
   finish();
+  const rawParagraphs = value.paragraphs;
+  const frozenParagraphs: MarkdownSourceParagraph[] = rawParagraphs
+    ? new Array(rawParagraphs.length)
+    : [];
+  if (rawParagraphs) {
+    for (let i = 0; i < rawParagraphs.length; i += 1) {
+      frozenParagraphs[i] = Object.freeze({ ...rawParagraphs[i]! });
+    }
+  }
+  const rawTables = value.tables;
+  const frozenTables: MarkdownSourceTable[] = rawTables ? new Array(rawTables.length) : [];
+  if (rawTables) {
+    for (let i = 0; i < rawTables.length; i += 1) {
+      frozenTables[i] = Object.freeze({ ...rawTables[i]! });
+    }
+  }
   return Object.freeze({
     unit: 'utf16-code-unit',
     sources: Object.freeze(compact),
-    paragraphs: Object.freeze(
-      (value.paragraphs ?? []).map((paragraph) => Object.freeze({ ...paragraph }))
-    ),
-    tables: Object.freeze((value.tables ?? []).map((table) => Object.freeze({ ...table }))),
+    paragraphs: Object.freeze(frozenParagraphs),
+    tables: Object.freeze(frozenTables),
   });
 }
 
@@ -320,15 +382,21 @@ export function concatMarkdown(values: readonly MappedMarkdown[], separator = ''
       } else {
         for (let i = 0; i < valueParagraphs.length; i += 1) {
           const paragraph = valueParagraphs[i]!;
-          paragraphs.push({
-            ...paragraph,
-            ...(paragraph.markdownStart === undefined
-              ? {}
-              : { markdownStart: paragraph.markdownStart + offset }),
-            ...(paragraph.markdownEnd === undefined
-              ? {}
-              : { markdownEnd: paragraph.markdownEnd + offset }),
-          });
+          const start = paragraph.markdownStart;
+          const end = paragraph.markdownEnd;
+          if (start !== undefined && end !== undefined) {
+            paragraphs.push({
+              ...paragraph,
+              markdownStart: start + offset,
+              markdownEnd: end + offset,
+            });
+          } else if (start !== undefined) {
+            paragraphs.push({ ...paragraph, markdownStart: start + offset });
+          } else if (end !== undefined) {
+            paragraphs.push({ ...paragraph, markdownEnd: end + offset });
+          } else {
+            paragraphs.push(paragraph);
+          }
         }
       }
     }

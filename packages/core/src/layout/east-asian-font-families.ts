@@ -12,10 +12,7 @@ import { piecesOfParagraph } from './field-projection.ts';
 import { readTableStructure } from './semantic-table.ts';
 import { styleForFontSlot } from './script-itemization.ts';
 import type { ResolvedRunStyle, ThemeFonts } from './run-style.ts';
-import {
-  createFontFamilyTreeCache,
-  fontScanChildrenReversed,
-} from './font-family-tree-cache.ts';
+import { createFontFamilyTreeCache, fontScanChildrenReversed } from './font-family-tree-cache.ts';
 
 interface ScanContext {
   readonly observeStyle?: (style: ResolvedRunStyle) => void;
@@ -49,6 +46,49 @@ function cellContext(
   return next;
 }
 
+/**
+ * Fast ASCII-only check for a plain paragraph: when a paragraph contains only typed runs
+ * with pure ASCII text (code units <= 0x7f, no fields/symbols/embedded objects), no code
+ * point can classify into the `eastAsia` font slot (even with `w:hint="eastAsia"`).
+ */
+function isPlainAsciiParagraph(node: OoxmlElement): boolean {
+  const children = node.children;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i]!;
+    if (child.kind === 'textValue') continue;
+    if (
+      child.kind === 'paragraphProperties' ||
+      child.kind === 'bookmarkStart' ||
+      child.kind === 'bookmarkEnd' ||
+      child.kind === 'commentRangeStart' ||
+      child.kind === 'commentRangeEnd' ||
+      child.kind === 'commentReference' ||
+      child.kind === 'noteReference'
+    ) {
+      continue;
+    }
+    if (child.kind !== 'run') return false;
+    const runChildren = child.children;
+    for (let j = 0; j < runChildren.length; j += 1) {
+      const grand = runChildren[j]!;
+      if (grand.kind === 'runProperties' || grand.kind === 'tab' || grand.kind === 'hardBreak') {
+        continue;
+      }
+      if (grand.kind !== 'text' && grand.kind !== 'deletedText') return false;
+      const textChildren = grand.children;
+      for (let k = 0; k < textChildren.length; k += 1) {
+        const textNode = textChildren[k]!;
+        if (textNode.kind !== 'textValue') return false;
+        const val = textNode.value;
+        for (let c = 0; c < val.length; c += 1) {
+          if (val.charCodeAt(c) > 0x7f) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 function inspectFontNode(node: OoxmlElement, context: ScanContext) {
   const { styles, theme, supplementalFamilies, depth } = context;
   if (node.kind === 'table') {
@@ -63,7 +103,12 @@ function inspectFontNode(node: OoxmlElement, context: ScanContext) {
     return { children: children.reverse() };
   }
   let families: Set<string> | undefined;
-  if (node.kind === 'paragraph') {
+  if (
+    node.kind === 'paragraph' &&
+    (context.observeStyle !== undefined ||
+      supplementalFamilies.size > 0 ||
+      !isPlainAsciiParagraph(node))
+  ) {
     const pPr = node.children.find((child) => child.kind === 'paragraphProperties');
     const inherited = cascadeParagraphFormatting(styles, pPr, context.cellStyle).runProperties;
     for (const piece of piecesOfParagraph(

@@ -28,7 +28,11 @@ import {
 } from './note-round-section-replay.ts';
 import { pageRefAssignmentToken } from './field-page-furniture.ts';
 import { currentFinal } from './published-story-projections.ts';
-import { framedTokenJoin } from './layout-cache.ts';
+import {
+  createRetainKeyCollector,
+  flushRetainKeyCollector,
+  framedTokenJoin,
+} from './layout-cache.ts';
 import { drainLayoutSteps, type LayoutSteps } from './layout-steps.ts';
 import type { ContinuedPageHost } from './continued-page-zones.ts';
 import { withContinuedSectionContent } from './continued-section-origin.ts';
@@ -462,10 +466,11 @@ export function* layoutMultiSectionDocumentSteps(
   // every section `false` so none of them retains alone.
   const retainKeys =
     rest.cache && rest.retainKeys !== false
-      ? (rest.retainKeys ?? ((rest.cache.retentionPassDue?.() ?? true) ? new Set<string>() : false))
+      ? (rest.retainKeys ??
+        ((rest.cache.retentionPassDue?.() ?? true) ? createRetainKeyCollector() : false))
       : false;
   const retainOnce = (): void => {
-    if (retainKeys && !rest.retainKeys) rest.cache?.retain(retainKeys);
+    if (retainKeys && !rest.retainKeys) flushRetainKeyCollector(rest.cache, retainKeys);
   };
 
   // A notes pass seeds its first run with the reserves of the previous pass. When an edit

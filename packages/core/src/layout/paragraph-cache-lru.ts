@@ -105,6 +105,43 @@ export class ParagraphCacheLru<T> {
     }
   }
 
+  /**
+   * Inline retention sweep without per-entry closure dispatch or redundant key lookups
+   * when unlinking evicted nodes.
+   */
+  sweepRetention(
+    generation: number,
+    previous: number,
+    ttl: number,
+    softBytes: number,
+    softEntries: number
+  ): { readonly stale: number; readonly superseded: number } {
+    let stale = 0;
+    let superseded = 0;
+    let entry = this.head;
+    while (entry) {
+      const next = entry.next;
+      const latest = entry.touched > entry.named ? entry.touched : entry.named;
+      if (generation - latest > ttl) {
+        this.unlink(entry);
+        this.weight -= entry.bytes;
+        this.entries.delete(entry.key);
+        stale += 1;
+      } else if (
+        entry.named === previous &&
+        entry.touched < previous &&
+        (this.weight > softBytes || this.entries.size > softEntries)
+      ) {
+        this.unlink(entry);
+        this.weight -= entry.bytes;
+        this.entries.delete(entry.key);
+        superseded += 1;
+      }
+      entry = next;
+    }
+    return { stale, superseded };
+  }
+
   *keys(): IterableIterator<string> {
     for (const key of this.entries.keys()) yield key;
   }

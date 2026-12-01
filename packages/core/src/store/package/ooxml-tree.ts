@@ -16,14 +16,12 @@ import {
 import { isXmlNCName } from './qname.ts';
 import { candidateSdtKind } from './ooxml-sdt.ts';
 import {
+  buildFrozenElement,
   deepFreezeNode,
   EMPTY_ATTRIBUTES,
   EMPTY_NAMESPACE_BINDINGS,
   EMPTY_NODE_CHILDREN,
   EMPTY_XML_CHILDREN,
-  freezeAttributesList,
-  freezeChildrenList,
-  freezeNamespaceBindings,
   OoxmlReadMetadata,
   resolvedXmlSpace,
 } from './ooxml-read-metadata.ts';
@@ -1762,7 +1760,7 @@ export interface OpenedElement {
   readonly attributes: readonly OoxmlAttribute[];
   readonly preserve: boolean;
   readonly candidateKind: KnownKind | 'generic';
-  readonly childParent: DrawingParentContext;
+  readonly childParent: DrawingParentContext | undefined;
   readonly parent: DrawingParentContext | undefined;
   readonly retainedChildren: readonly XmlNode[];
 }
@@ -1807,14 +1805,14 @@ function openElementWithId(
   let attributes: readonly OoxmlAttribute[];
   let preserve: boolean;
   if (element.attributes === EMPTY_TAG_ATTRIBUTES) {
-    declarations = { bindings: inherited, authored: EMPTY_NAMESPACE_BINDINGS };
-    name = resolveElementName(element.name, inherited);
+    declarations = metadata.emptyDeclarations(inherited);
+    name = metadata.resolveElementName(element.name, inherited, resolveElementName);
     resolvedAttributes = EMPTY_RESOLVED_ATTRIBUTES;
     attributes = EMPTY_ATTRIBUTES;
     preserve = inheritedPreserve;
   } else {
     declarations = namespaceDeclarations(element, inherited);
-    name = resolveElementName(element.name, declarations.bindings);
+    name = metadata.resolveElementName(element.name, declarations.bindings, resolveElementName);
     const read = metadata.recordRead(element.attributes, declarations.bindings, () => {
       const resolved = resolveAttributes(element, declarations.bindings);
       return {
@@ -1869,13 +1867,16 @@ function openElementWithId(
           WML_TEXT_KINDS.has(candidateKind),
           preserve && !preserveGoverns ? XML_INDENTATION_TEXT : BLANK_TEXT
         );
-  const childParent: DrawingParentContext = {
-    wmlLocalName: isWml ? name.localName : undefined,
-    kind: candidateKind,
-    namespaceUri: name.namespaceUri,
-    localName: name.localName,
-    attributes,
-  };
+  const childParent: DrawingParentContext | undefined =
+    retainedChildren.length === 0
+      ? undefined
+      : {
+          wmlLocalName: isWml ? name.localName : undefined,
+          kind: candidateKind,
+          namespaceUri: name.namespaceUri,
+          localName: name.localName,
+          attributes,
+        };
   return {
     metadata,
     id,
@@ -1897,15 +1898,17 @@ export function openChildOf(
   child: LegacyElement,
   index: number
 ): OpenedElement {
-  const { childParent } = opened;
+  const childParent = opened.childParent;
   return openElementWithId(
     child,
     opened.metadata,
     opened.declarations.bindings,
     childPath(opened.id, index),
     opened.preserve,
-    childParent.wmlLocalName,
-    childParent.kind === 'generic' ? undefined : (childParent.kind as KnownKind),
+    childParent?.wmlLocalName,
+    childParent === undefined || childParent.kind === 'generic'
+      ? undefined
+      : (childParent.kind as KnownKind),
     childParent
   );
 }
@@ -1966,16 +1969,17 @@ export function closeElement(opened: OpenedElement, converted: readonly OoxmlNod
     kind === 'generic' && isDrawingKnownKind(candidateKind)
       ? demoteDrawingKindsInSubtree(children, name)
       : children;
-  return Object.freeze({
+  return buildFrozenElement(
     id,
     kind,
-    namespaceUri: name.namespaceUri,
-    localName: name.localName,
-    ...(name.prefix === undefined ? {} : { prefix: name.prefix }),
-    namespaceBindings: freezeNamespaceBindings(declarations.authored),
-    attributes: freezeAttributesList(attributes),
-    children: freezeChildrenList(finalChildren, converted, deepFreezeNode),
-  }) as OoxmlElement;
+    name.namespaceUri,
+    name.localName,
+    name.prefix,
+    declarations.authored,
+    attributes,
+    finalChildren,
+    converted
+  );
 }
 
 function convertElement(
