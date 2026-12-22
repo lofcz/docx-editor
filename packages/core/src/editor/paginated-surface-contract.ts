@@ -43,6 +43,7 @@ export type SurfaceEditingMode = 'edit' | 'suggest' | 'view';
 import type { ReviewWriteIntent } from './review-write-intent.ts';
 import type { SurfaceOverlayPainter } from './surface-overlay-sheet.ts';
 import type { SurfacePaintObserver } from './surface-paint-observer.ts';
+import type { SurfaceHostOverlay } from './surface-host-overlays.ts';
 import type {
   ContentControlOps,
   ContentControlSurfaceState,
@@ -592,6 +593,12 @@ export interface PaginatedSurface
   repaintHighlights(): void;
   /** Observe page paints. Unsubscribe before disposing custom document components. */
   observePaint(observer: SurfacePaintObserver): () => void;
+  /**
+   * Add a sheet over the pages, below highlights and the selection, that a host paints on. The
+   * painter runs after every render, with the materialized pages, scale and page offsets of the
+   * frame. The sheet takes no pointer events and never reaches print or export.
+   */
+  addOverlay(className: string, painter: SurfaceOverlayPainter): SurfaceHostOverlay;
   /**
    * Commit ops that came from automation, through the gate a keystroke goes through.
    *

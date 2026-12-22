@@ -909,6 +909,12 @@ export type {
   InlineWidgetMetricsProvider,
 } from '../contracts/inline-widget-metrics.ts';
 export { shapedRunOutline } from './text-outline.ts';
+export {
+  paragraphRangeRects,
+  type KeyedParagraphRect,
+  type ParagraphRange,
+} from './paragraph-range-rects.ts';
+export { pageNodeBoxes, type PageNodeBox, type PageNodeKind } from './page-node-boxes.ts';
 
 export type {
   DrawingGraphicKind,

@@ -488,6 +488,7 @@ import { cutControlRemovalOps, deletesLockedControl } from './cut-control-remova
 import { createSurfaceOverlaySheets, sizeOverlaySheets } from './surface-overlay-sheet.ts';
 import type { SurfaceOverlayFrame, SurfaceOverlayPainter } from './surface-overlay-sheet.ts';
 import { createPaintObservers } from './surface-paint-observer.ts';
+import { createHostOverlays } from './surface-host-overlays.ts';
 
 export type * from './paginated-surface-contract.ts';
 import { revisionDateNow } from '../automation/revision-date.ts';
@@ -616,6 +617,11 @@ export function mountPaginatedSurface(
     () => render(false),
     () => hosting.parked()
   );
+  const hostOverlays = createHostOverlays({
+    document: mountDocument,
+    above: highlightLayer,
+    frame: (layer) => overlayFrame(layer),
+  });
   let drop: ReturnType<typeof bindSurfaceDragControllers> | null = null;
   let tableSelectHandle: SurfaceTableSelectHandle | null = null;
   let updateTableInteractionForSelection = () => {};
@@ -3160,6 +3166,7 @@ export function mountPaginatedSurface(
     renderRemoteSelections();
     renderCommentHighlights(true);
     bookmarks.paint(overlayFrame(bookmarkLayer));
+    hostOverlays.paint(widthCss, heightCss);
     paintHighlights();
     // The surface may only now have been wrapped in its viewport, so the size watcher
     // re-resolves its target here rather than trusting what existed at mount.
@@ -5348,6 +5355,7 @@ export function mountPaginatedSurface(
     collaborationSession: () => collaborationSession ?? null,
     ...blockView.commands,
     observePaint: paintObservers.subscribe,
+    addOverlay: hostOverlays.add,
     remotePresenceColor,
     setShowParagraphMarks: paragraphMarks.set,
     setRevisionMarkup: markupSettings.set,
@@ -5763,6 +5771,7 @@ export function mountPaginatedSurface(
         finishThenThrowHeld(flushToPaint, typeBuffer.takeHostError);
       } finally {
         paintObservers.destroy();
+        hostOverlays.destroy();
         pagesLayer.removeEventListener('pointerdown', onDrawingPointerGesture, { capture: true });
         pagesLayer.removeEventListener('keydown', onDrawingKeyGesture, { capture: true });
         pagesLayer.removeEventListener('keydown', onInputTiming, { capture: true });

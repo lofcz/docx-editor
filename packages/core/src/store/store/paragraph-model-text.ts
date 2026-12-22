@@ -27,7 +27,10 @@ export function paragraphTextOf(
   });
 }
 
-/** Paragraph text as the ops address it, from one canonical paragraph node. @internal */
+/**
+ * Paragraph text as the ops address it, from one canonical paragraph node. A reader that holds
+ * the node of an earlier version needs no lookup in that version, whose node index is gone. @public
+ */
 export function paragraphModelTextOf(paragraph: OoxmlParagraphNode): string {
   let text = '';
   for (const segment of segmentsOf(paragraph)) {

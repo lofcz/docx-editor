@@ -45,6 +45,7 @@ export {
   type TreeOpResult,
 } from './tree-ops.ts';
 export { segmentsOfCopy as segmentsOf } from './tree-op-segments.ts';
+export { paragraphModelTextOf } from './paragraph-model-text.ts';
 export {
   extractFragmentPackage,
   type FragmentCoverage,

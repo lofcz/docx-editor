@@ -24,6 +24,9 @@ export type {
   InlineWidgetRequest,
 } from '../contracts/inline-widget-metrics.ts';
 export type { InlineWidgetSpanRecord } from '../layout/inline-widget-layout.ts';
+export type { SurfaceHostOverlay } from './surface-host-overlays.ts';
+export { textboxPresenceLayout } from './textbox-presence-layout.ts';
+export type { SurfaceOverlayFrame, SurfaceOverlayPainter } from './surface-overlay-sheet.ts';
 
 export {
   setSurfaceInlineWidgetMetrics,
