@@ -37,6 +37,7 @@
       "@docx-editor.dev/i18n/*": ["./packages/i18n/src/*.ts"],
       "@docx-editor.dev/docx-to-markdown": ["./packages/docx-to-markdown/src/index.ts"],
       "@docx-editor.dev/docx-to-markdown/mdx": ["./packages/docx-to-markdown/src/mdx.ts"],
+      "@docx-editor.dev/docx-to-markdown/mdx/view": ["./packages/docx-to-markdown/src/mdx-view.ts"],
       "@docx-editor.dev/editor-api": ["./packages/editor-api/src/index.ts"],
       "@docx-editor.dev/editor-api/*": ["./packages/editor-api/src/*"]
     }
