@@ -2337,6 +2337,7 @@ function* layoutBlocksPass(
     let fragmentIndex = 0;
     let pending: LineRecord[] = [];
     const closingAfter = (line: PendingLine): number =>
+      blockSpace.closingRoom(room, line, contentHeight) +
       closingSpaceAfterPt(noteReserveHere(), pageFragments, pending, line, spacing.after, noteFit);
     const droppedBelow = (line: PendingLine): number =>
       droppableSpacingPt(noteReserveHere(), pageFragments, pending, line, noteFit);

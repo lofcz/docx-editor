@@ -165,10 +165,9 @@ export function insetTableColumn(
     : { columnWidth, columnLeft };
 }
 
-/** Quarter-point ceiling of a finite positive inset, capped; 0 for anything else. */
+/** Quarter-point ceiling of a finite positive side inset, capped; 0 for anything else. */
 function quantizeInset(points: number): number {
-  if (typeof points !== 'number' || !Number.isFinite(points) || points <= 0) return 0;
-  return Math.min(MAX_BLOCK_INSET_PT, Math.ceil(points * QUANTUM - 1e-6) / QUANTUM);
+  return Math.min(MAX_BLOCK_INSET_PT, quantizeBlockReservation(points));
 }
 
 /** Points reserved after one paragraph, or 0. */
@@ -238,9 +237,24 @@ export function paragraphRoom(
 }
 
 /**
+ * The bottom padding that the last line of a paragraph keeps on its page. The paragraph can
+ * split before that line, with `w:widowControl` and `w:keepLines` (CT_OnOff). A widget moves its
+ * paragraph whole instead (`neededWithRoom`), and padding that no page can hold clips.
+ */
+export function closingRoom(
+  room: ParagraphRoom,
+  lastLine: { readonly height: number } | undefined,
+  pageHeight: () => number
+): number {
+  if (room.bottom <= 0 || room.after > 0) return 0;
+  return (lastLine?.height ?? 0) + room.bottom <= pageHeight() ? room.bottom : 0;
+}
+
+/**
  * The extent a paragraph needs on the page to keep its host room with it. When the paragraph
  * and its widget fit an empty page but not the rest of this one, both move on, as Word moves
  * the line of an inline picture. Larger widgets stay, and their room clips at the page end.
+ * Padding alone belongs to the last line (`closingRoom`), so more than one line can split.
  */
 export function neededWithRoom(
   needed: number,
@@ -250,7 +264,7 @@ export function neededWithRoom(
   pageHeight: () => number
 ): number {
   const reserved = room.after + room.bottom;
-  if (reserved <= 0) return needed;
+  if (reserved <= 0 || (room.after <= 0 && lines.length > 1)) return needed;
   const whole = opening + lines.reduce((sum, line) => sum + line.height, 0) + reserved;
   return whole <= pageHeight() ? Math.max(needed, whole) : needed;
 }
@@ -342,8 +356,9 @@ export function createBlockReservationState(): {
       for (const [id, inset] of next) {
         const left = quantizeInset(inset?.left),
           right = quantizeInset(inset?.right),
-          top = quantizeInset(inset?.top ?? 0),
-          bottom = quantizeInset(inset?.bottom ?? 0);
+          // Vertical room takes no column width. It has the limit of a widget's height.
+          top = quantizeBlockReservation(inset?.top ?? 0),
+          bottom = quantizeBlockReservation(inset?.bottom ?? 0);
         if (typeof id === 'string' && id && (left > 0 || right > 0 || top > 0 || bottom > 0))
           normalized.set(
             id,
