@@ -383,13 +383,14 @@ export function surfaceExtent(
   layout: SemanticLayout,
   materialize: ReadonlySet<number> | undefined
 ): SurfaceExtent {
-  const last = layout.pages[layout.pages.length - 1];
-  const height = last ? last.box.y + last.box.height : 0;
+  let height = 0;
   let width = 0;
   let firstWidth: number | undefined;
   let mixed = false;
   const wideTables: WideTablePage[] = [];
   for (const page of layout.pages) {
+    // The last page ends the surface.
+    height = page.box.y + page.box.height;
     if (materialize && !materialize.has(page.index)) continue;
     firstWidth ??= page.box.width;
     mixed ||= firstWidth !== page.box.width;

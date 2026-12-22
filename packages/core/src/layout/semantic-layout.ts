@@ -1943,13 +1943,13 @@ function* layoutBlocksPass(
           if (shiftedTail) reserveResume.adoptShiftedTail(shiftedTail);
           const tail =
             delta === 0
-              ? previous!.pages.slice(mark.pageCount)
+              ? previous!.pages.slice(mark.pageCount + Number(!!replacedSheet))
               : previous!.pages
                   .slice(mark.pageCount)
                   .map((page, offset) =>
                     remapPage(page, pages.length + offset, pageBox(pages.length + offset).y)
                   );
-          if (replacedSheet) tail[0] = replacedSheet;
+          if (replacedSheet) tail.unshift(replacedSheet); // The old sheet is not read again.
           if (opening) replacedOpening = true;
           updateTextTail = textTail?.updateCheckpoints;
           if (!delta) reusedTailStart = pages.length + Number(!!replacedSheet);
