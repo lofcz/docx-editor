@@ -20,6 +20,7 @@ import type { EquationActivation } from './surface-equations.ts';
 import type { HyperlinkActivation } from './surface-navigation.ts';
 import type { BookmarkMarkOptionsSource } from './bookmark-chrome.ts';
 import type { TextMeasurer } from '@docx-editor.dev/core/layout';
+import type { EmbeddedFontFaceRegistration } from './embedded-font-faces.ts';
 import type { ContentLockPolicy } from '../store/package/ooxml-edit.ts';
 import type { OoxmlPackageLimits } from '../store/package/ooxml-package.ts';
 import type { PaginatedSurfaceState, SurfaceEditingMode } from './paginated-surface-contract.ts';
@@ -115,8 +116,9 @@ export interface PaginatedSurfaceOptions {
    * page-global CSS font namespace.
    */
   readonly fontAlias?: (family: string) => string | undefined;
-  /** Registers the faces behind `fontAlias` in another document that paints these pages. */
-  readonly showFonts?: (document: Document) => void;
+  /** The faces behind `fontAlias`, for another document that paints these pages. */
+  readonly paintedFonts?: () =>
+    Pick<EmbeddedFontFaceRegistration, 'showIn' | 'faces'> | null | undefined;
   /** Points to CSS pixels. */
   readonly scale?: number;
   /**

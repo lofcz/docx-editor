@@ -62,6 +62,15 @@ export interface EmbeddedFontFaceEnvironment {
   ) => FontFaceLike;
 }
 
+/** A face the painter can name: its alias, its slot in that family, and its file. */
+export interface PaintedFontFace {
+  readonly family: string;
+  readonly weight: string;
+  readonly style: 'normal' | 'italic';
+  readonly unicodeRange?: string;
+  readonly bytes: Uint8Array;
+}
+
 /** Faces registered for one document load; disposing removes exactly those faces. */
 export interface EmbeddedFontFaceRegistration {
   /** Faces actually admitted into the set (per-face failures are dropped silently). */
@@ -90,6 +99,8 @@ export interface EmbeddedFontFaceRegistration {
    * fallback glyphs until its new document has them too.
    */
   showIn(document: Document): void;
+  /** The registered faces with their bytes, for pages that another program renders. */
+  faces(): readonly PaintedFontFace[];
   dispose(): void;
 }
 
@@ -99,6 +110,7 @@ const NO_REGISTRATION: EmbeddedFontFaceRegistration = Object.freeze({
   declaresScript: () => false,
   textFallbackAlias: () => undefined,
   showIn() {},
+  faces: () => [],
   dispose() {},
 });
 
@@ -494,6 +506,14 @@ export async function registerEmbeddedFontFaces(
         }
       }
     },
+    faces: () =>
+      disposed
+        ? []
+        : accepted.map(({ alias, source, descriptors }) => ({
+            family: alias,
+            ...descriptors,
+            bytes: browserBytesOf(source),
+          })),
     dispose() {
       if (disposed) return;
       disposed = true;

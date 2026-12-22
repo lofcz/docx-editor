@@ -714,7 +714,13 @@ export {
   type ResolvedChromePrintSettings,
 } from './chrome-print.ts';
 export { openPaperPages, type PaperPages, type PaperProjection } from './paper-pages.ts';
-export { printPaperPages, type PaperPrintOptions } from './paper-print.ts';
+export {
+  paperMarkup,
+  printPaperPages,
+  type PaperMarkup,
+  type PaperPrintOptions,
+  type PaperResource,
+} from './paper-print.ts';
 export { mountPaperView, type PaperView, type PaperViewOptions } from './paper-view.ts';
 export {
   DEFAULT_REVIEW_PANE,

@@ -21,6 +21,7 @@ import { layoutHasPendingImages } from '../layout/pending-images.ts';
 import { paintPrintSheets, type PrintSheets } from '../output/print-sheets.ts';
 import type { PaintImageUrlPort, PaintOptions } from '../output/semantic-paint.ts';
 import { createBrowserPaintImageUrlPort } from './browser-paint-image-url-port.ts';
+import type { PaintedFontFace } from './embedded-font-faces.ts';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
 import { paperSourceOf, type PaperSource } from './paper-source.ts';
 import { hostWindowOf } from './host-realm.ts';
@@ -55,6 +56,8 @@ export interface PaperPages {
    * editor. Resolves when fonts and pictures are ready to print.
    */
   sheetsIn(target: Document, signal?: AbortSignal): Promise<PrintSheets>;
+  /** The faces the pages paint with. @internal */
+  faces(): readonly PaintedFontFace[];
   /** Free the second layout and its pictures. */
   dispose(): void;
 }
@@ -237,7 +240,7 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
     async sheetsIn(target, signal) {
       const { layout, paint, authorSlots } = await settled(true);
       signal?.throwIfAborted();
-      source.options().showFonts?.(target);
+      source.options().paintedFonts?.()?.showIn(target);
       const styles = view().getComputedStyle(surface.hostElement());
       urgent += 1;
       try {
@@ -265,6 +268,7 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
         urgent -= 1;
       }
     },
+    faces: () => source.options().paintedFonts?.()?.faces() ?? [],
     dispose() {
       disposed = true;
       exporting?.session.dispose();
