@@ -356,3 +356,32 @@ test('a character style can hide both the mark and content, with direct override
   expect(visible(show, hide)).toEqual(['', 'next']);
   expect(visible(hide, show)).toEqual(['notenext']);
 });
+
+test('a paragraph style can hide both the mark and content, also through the style it is based on', () => {
+  const styleCascade = buildStyleCascadeTable(
+    read(
+      `<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="Notes"><w:pPr><w:spacing w:before="240"/></w:pPr><w:rPr><w:vanish/></w:rPr></w:style>` +
+        '<w:style w:type="paragraph" w:styleId="NotesLabel"><w:basedOn w:val="Notes"/></w:style>' +
+        '<w:style w:type="paragraph" w:styleId="NotesShown"><w:basedOn w:val="Notes"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:style></w:styles>',
+      '/word/styles.xml'
+    ).root
+  );
+  const styled = (style: string, run = '', mark = '') =>
+    lineTexts(
+      layout(
+        para(text('before')) +
+          para(
+            text('note', run),
+            `<w:pStyle w:val="${style}"/>${mark && `<w:rPr>${mark}</w:rPr>`}`
+          ) +
+          para(text('after')),
+        { styleCascade }
+      )
+    );
+  expect(styled('Notes')).toEqual(['before', 'after']);
+  expect(styled('NotesLabel')).toEqual(['before', 'after']);
+  expect(styled('NotesShown')).toEqual(['before', 'note', 'after']);
+  // Direct formatting shows the mark again, so the paragraph keeps its line.
+  expect(styled('Notes', '', '<w:vanish w:val="0"/>')).toEqual(['before', '', 'after']);
+  expect(styled('Notes', '<w:vanish w:val="0"/>')).toEqual(['before', 'noteafter']);
+});

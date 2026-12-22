@@ -9,8 +9,9 @@
 //
 // The condition is narrow on purpose, like the revision rule in `revision-visibility.ts`:
 //
-//   - Direct formatting decides the toggle. In stories with a style table, the mark and
-//     the content runs can also name character styles that hide them.
+//   - Direct formatting decides the toggle. In stories with a style table, the paragraph
+//     style can hide the mark and the content (17.7.2), and so can a character style that
+//     they name.
 //   - The paragraph must render nothing visible. A hidden mark after visible text merges that
 //     text forward, and dropping the box would lose it, so such a paragraph keeps its box.
 //   - A paragraph or table must follow in the same container. The last paragraph of a story,
@@ -71,6 +72,8 @@ function wmlChild(node: OoxmlNode, localName: string): OoxmlElement | undefined 
  * a keystroke replaces only the edited one, so the rest answer from here.
  */
 const styledMarks = new WeakSet<OoxmlNode>();
+/** Which paragraph styles hide the mark, per style table. A style edit makes a new table. */
+const hidingStyles = new WeakMap<StyleCascadeTable, Map<string, boolean>>();
 const markHiddenByParagraph = new WeakMap<OoxmlNode, boolean>();
 
 /** `w:pPr/w:rPr` sets `w:vanish` or `w:specVanish` on. */
@@ -202,6 +205,28 @@ function standInFor(block: OoxmlElement, neighbours: HiddenMarkNeighbours): Ooxm
 // Part 1 §17.3.2.29) in w:pPr/w:rPr (CT_ParaRPr, §17.3.1.29). Resolve
 // w:vanish (CT_OnOff, §17.3.2.41) separately on the mark and content.
 // Cache only the presence of a style, since the same node can outlive a style edit.
+/**
+ * Whether the paragraph style of `block` hides its mark: `w:vanish` in the run properties of the
+ * style or of a style it is based on (`w:pStyle`, 17.3.1.27; `w:rPr` of a style, 17.7.9.1). The
+ * answer is read once per style, so an ordinary document pays one lookup per paragraph.
+ */
+function styleHidesMark(block: OoxmlElement, styles: StyleCascadeTable): boolean {
+  const properties = wmlChild(block, 'pPr');
+  const style = properties && wmlChild(properties, 'pStyle');
+  if (!style) return false;
+  const id = style.attributes.find((attribute) => attribute.localName === 'val')?.value ?? '';
+  let known = hidingStyles.get(styles);
+  if (!known) hidingStyles.set(styles, (known = new Map()));
+  let hides = known.get(id);
+  if (hides === undefined) {
+    const own = { ...properties, children: [style] } as OoxmlElement;
+    hides =
+      resolveRunStyle(cascadeParagraphFormatting(styles, own).markRunProperties).hidden === true;
+    known.set(id, hides);
+  }
+  return hides;
+}
+
 function hiddenParagraph(
   block: OoxmlElement,
   displayMode: RevisionDisplayMode,
@@ -210,7 +235,7 @@ function hiddenParagraph(
 ): boolean {
   if (block.kind !== 'paragraph') return false;
   const direct = paragraphMarkHidden(block);
-  if (!styles || !styledMarks.has(block))
+  if (!styles || (!styledMarks.has(block) && !styleHidesMark(block, styles)))
     return direct && paragraphRendersNothingVisible(block, displayMode, authorFilter);
   const base = cascadeParagraphFormatting(styles, wmlChild(block, 'pPr'));
   if (!direct && !resolveRunStyle(base.markRunProperties).hidden) return false;
