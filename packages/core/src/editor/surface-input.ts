@@ -22,7 +22,7 @@ import {
 } from './clipboard-deferred-write.ts';
 import { hostWindowOf, isDomNode } from './host-realm.ts';
 import { positionFromDomPoint, selectionsEqual, spanSearchRoots } from './dom-selection.ts';
-import { documentInputHandler } from './surface-host-ui.ts';
+import { isInHostUi } from './surface-host-ui.ts';
 import { partOfNodeId } from './surface-scope.ts';
 import type { BreakCommand } from './surface-format-batch.ts';
 import { insertBreak, controlWidgetKey } from './content-control-keys.ts';
@@ -567,6 +567,7 @@ export function createClipboardHandlers(
   // Never copy or cut the prior w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31)
   // when a user or proofing extension has selected a different word.
   const onCopy = (event: ClipboardEvent): void => {
+    if (isInHostUi(event.target as Node | null)) return;
     if (sync && !sync.adoptBeforeInput('copy')) return event.preventDefault();
     const flavours = flavoursFor(event);
     if (!flavours) return;
@@ -575,6 +576,7 @@ export function createClipboardHandlers(
   };
 
   const onCut = (event: ClipboardEvent): void => {
+    if (isInHostUi(event.target as Node | null)) return;
     // Viewing refuses the delete, so the cut copies nothing either. A cut is never a copy.
     if (surface.editingMode() === 'view') {
       event.preventDefault();
@@ -612,6 +614,7 @@ export function createClipboardHandlers(
   };
 
   const onPaste = (event: ClipboardEvent): void => {
+    if (isInHostUi(event.target as Node | null)) return;
     const text = plainTextFromTransfer(event.clipboardData);
     const html = event.clipboardData?.getData('text/html') ?? '';
     event.preventDefault();
@@ -621,9 +624,9 @@ export function createClipboardHandlers(
   };
 
   return {
-    onCopy: documentInputHandler(onCopy),
-    onCut: documentInputHandler(onCut),
-    onPaste: documentInputHandler(onPaste),
+    onCopy,
+    onCut,
+    onPaste,
   };
 }
 

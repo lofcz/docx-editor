@@ -51,6 +51,8 @@ const breakBudget = (pageCount: number) => ({
 
 async function verifyComposition(pageCount: number, mode: 'edit' | 'view') {
   const size = pageCount * 8;
+  // An opening editor leaves the page's selection alone, so drop the one an earlier check left.
+  document.getSelection()?.removeAllRanges();
   const container = document.body.appendChild(document.createElement('div'));
   const editor = createDocxEditor({ container, document: pageFixture(size), mode, fonts: [] });
   const witness = handlerWitness(mode + ' composition');

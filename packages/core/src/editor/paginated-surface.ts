@@ -212,6 +212,7 @@ import {
   type TreeDocOp,
 } from '@docx-editor.dev/core/store';
 import { attachSurfaceExportSeed } from './surface-export-seed.ts';
+import { registerPaperSource } from './paper-source.ts';
 import { resolveSelectedDrawingRecord } from './docx-editor-images.ts';
 import { drawingClipboardDeps } from './drawing-paste-target.ts';
 import { createHiddenMarkEditing, type RevisionView } from './hidden-mark-joins.ts';
@@ -408,7 +409,7 @@ import {
 import { absorbAtomicControls } from './surface-atomic-controls.ts';
 import { createReviewViewState } from './surface-review-view.ts';
 import { paragraphElements, selectionsEqual } from './dom-selection.ts';
-import { documentInputHandler } from './surface-host-ui.ts';
+import { isInHostUi } from './surface-host-ui.ts';
 import { createSurfaceSelectionSync } from './surface-selection-sync.ts';
 import { createSurfaceStructure } from './surface-structure.ts';
 import { createSurfaceListRestart } from './surface-list-restart.ts';
@@ -5926,9 +5927,7 @@ export function mountPaginatedSurface(
     ...selectionSync,
   });
   const compositionPageBreak = createCompositionPageBreak(surface, pagesLayer, () => destroyed);
-  const onCompositionEndThenBreak = documentInputHandler<CompositionEvent>(
-    compositionPageBreak.afterCompositionEnd(endComposition)
-  );
+  const onCompositionEndThenBreak = compositionPageBreak.afterCompositionEnd(endComposition);
   // The IME owns the DOM from compositionstart on; buffered plain typing must be in the
   // document before that handover, not woven into the readback. The handover is of the
   // PAINTED DOM, so a layout pass or paint a commit deferred under input pressure must land
@@ -5940,13 +5939,14 @@ export function mountPaginatedSurface(
   // — and its `applyingSelection` echo guard is still up (it clears on a microtask) when
   // `onCompositionStart` performs its own mandatory adoption, which would skip it: the #383
   // lane choice would again be made from a selection the user no longer has.
-  const onCompositionStart = documentInputHandler<CompositionEvent>(() => {
+  const onCompositionStart = (event: CompositionEvent): void => {
+    if (isInHostUi(event.target as Node | null)) return;
     inputMethod.repair.stop();
     const adopted = selectionSync.adoptBeforeInput('insertCompositionText');
     settleSelectionLayout();
     if (!selectionSync.continuesComposition()) flushToPaint();
     selectionSync.onCompositionStart(!adopted);
-  });
+  };
 
   // The selection mirror uses this handle to avoid adopting selection mid-drag.
   let pointer: PointerController | null = null;
@@ -6008,6 +6008,16 @@ export function mountPaginatedSurface(
       bodySelection.rememberCopy(copyFlavoursNow(defer))
   );
   registerContentLockPolicy(surface, options.contentLockPolicy);
+  registerPaperSource(surface, {
+    ...{ session, decodePort, paragraphCache: layoutCache, imageUrlPort: paintImageUrlPort },
+    options: () => options,
+    measurer: () => inlineWidgets.native(measurer),
+    producer: () => producer,
+    displayMode: reviewDisplayMode,
+    revisionMarkup: markupSettings.current,
+    authorSlots: () => reviewAuthors.get().value,
+    paint: () => ({ serifHangulFace, drawingStrings, ...(revisionStyles && { revisionStyles }) }),
+  });
   registerTableControlPolicy(surface, options.tableControlRefusal);
   registerSurfacePackageLimits(surface, options.limits);
   legacyCheckboxInteraction = createLegacyCheckboxInteraction({
@@ -6063,7 +6073,9 @@ export function mountPaginatedSurface(
     surface,
     () => (partOfNodeId(session, selection.head.paragraphId) ?? session.part()).root
   );
-  const onKeyDown = documentInputHandler((event: KeyboardEvent): void => {
+  const onKeyDown = (event: KeyboardEvent): void => {
+    // A control that a host placed on the page keeps its own keys.
+    if (isInHostUi(event.target as Node | null)) return;
     if (
       tocTabKey(
         event,
@@ -6086,7 +6098,7 @@ export function mountPaginatedSurface(
     }
     if (legacyCheckboxInteraction?.keydown(event) || textFormInteraction?.keydown(event)) return;
     refusals.around(event, () => asFormatGesture(container, () => dispatchKeyDown(event)));
-  });
+  };
   const clipboard = createClipboardHandlers(surface, selectionSync, (remove, word) =>
     formatBatch.follow('cut', remove, word)
   );
@@ -6104,15 +6116,13 @@ export function mountPaginatedSurface(
     timers,
     sync: selectionSync,
   });
-  const onBeforeInput = documentInputHandler(
-    createSurfaceBeforeInput(surface, {
-      pendingBreak,
-      sync: selectionSync,
-      inputMethod,
-      insertPlainText,
-      around: refusals.around,
-    })
-  );
+  const onBeforeInput = createSurfaceBeforeInput(surface, {
+    pendingBreak,
+    sync: selectionSync,
+    inputMethod,
+    insertPlainText,
+    around: refusals.around,
+  });
 
   // One header and footer entry for the pointer and the drawing presses: no scroll, unlike the
   // programmatic entry, because the press is already on screen.

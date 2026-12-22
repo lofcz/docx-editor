@@ -2,6 +2,7 @@ import type { PaginatedSurface } from './paginated-surface-contract.ts';
 import type { createInputMethodLane } from './surface-ime-deletion.ts';
 import { createBeforeInputHandler, keyMayEdit } from './surface-input.ts';
 import type { SurfaceSelectionSync } from './surface-selection-sync-types.ts';
+import { isInHostUi } from './surface-host-ui.ts';
 
 /** Resolve the browser selection before dispatch. Watch for native writes after a refusal. */
 export function createSurfaceBeforeInput(
@@ -27,6 +28,7 @@ export function createSurfaceBeforeInput(
     ...inputMethod.hooks,
   });
   return (event) => {
+    if (isInHostUi(event.target as Node | null)) return;
     if (!sync.adoptBeforeInput(event.inputType)) {
       event.preventDefault();
       // A noncancelable replacement can still change the page. A refusal

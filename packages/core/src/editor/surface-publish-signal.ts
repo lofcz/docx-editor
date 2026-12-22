@@ -110,7 +110,7 @@ export function openNoteMarkOf(surface: PaginatedSurface): string | null {
 function keysOf(state: PaginatedSurfaceState, surface: PaginatedSurface): PublishKeys {
   const hf = surface.headerFooterState?.();
   const layout = surface.publishedLayout();
-  const resource = resolveSelectedDrawingRecord(surface, () => layout)?.resource;
+  const resource = resolveSelectedDrawingRecord(surface, layout)?.resource;
   return {
     selection: state.selection,
     pendingFormat: state.pendingFormat,

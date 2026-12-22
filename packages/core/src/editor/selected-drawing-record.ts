@@ -94,12 +94,12 @@ function anchoredDrawingAtSelection(
 /**
  * The drawing the selection names, or null.
  *
- * `layoutOf` is `surface.layout()`, which lands buffered typing first. A read inside a publish
- * passes the published layout, so that a repaint never commits the keys the user is typing.
+ * It reads `surface.layout()`, which lands buffered typing first. A read inside a publish passes
+ * the `published` layout, so that a repaint never commits the keys the user is typing.
  */
 export function resolveSelectedDrawingRecord(
   surface: PaginatedSurface | null,
-  layoutOf: (surface: PaginatedSurface) => SemanticLayout = (current) => current.layout()
+  published?: SemanticLayout
 ): SelectedDrawingRecord | null {
   if (!surface) return null;
   // The rule: a caret at a drawing's anchor offset is a TEXT caret unless something
@@ -115,14 +115,13 @@ export function resolveSelectedDrawingRecord(
   // (CT_P, §17.3.1.22). Otherwise a selection read at a programmatic
   // caret must still land buffered typing before it returns the offset.
   if (
-    intent.kind === 'programmatic' &&
-    hasPendingFormat(surface.session) &&
+    (published || (intent.kind === 'programmatic' && hasPendingFormat(surface.session))) &&
     surface.storyScope().kind === 'body'
   ) {
     const paragraph = cachedUniqueNode(surface.session.part().root, anchor.paragraphId);
     if (paragraph && paragraphHasNoDrawing(paragraph)) return null;
   }
-  const layout = layoutOf(surface);
+  const layout = published ?? surface.layout();
   const line = lineAtIndexedPosition(layout, anchor.paragraphId, anchor.offset);
   // A press names its drawing, so a stale press can never claim a DIFFERENT drawing the caret
   // later visits (a find jump that lands at another anchor), and a paragraph anchoring several

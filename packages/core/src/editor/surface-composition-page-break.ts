@@ -11,6 +11,7 @@
 // so it is skipped and the break goes in once.
 
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
+import { isInHostUi } from './surface-host-ui.ts';
 
 /** How long after the deferred break a repeat of the chord is still the same key press. */
 const REPEAT_MS = 500;
@@ -76,6 +77,7 @@ export function createCompositionPageBreak(
     },
     afterCompositionEnd(onCompositionEnd) {
       return (event) => {
+        if (isInHostUi(event.target as Node | null)) return;
         onCompositionEnd(event);
         if (!pending) return;
         pending = false;
