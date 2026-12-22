@@ -83,6 +83,11 @@ function reversible(value: EquationExpression): boolean {
     case 'fallback':
     case 'bar':
     case 'borderBox':
+    case 'accent':
+    case 'groupCharacter':
+    case 'limit':
+    case 'function':
+    case 'phantom':
       return false;
     case 'matrix':
       return compactMatrix(value) && value.rows.every((cells) => cells.every(reversible));
@@ -93,7 +98,7 @@ function reversible(value: EquationExpression): boolean {
     case 'row':
       return value.items.every(reversible);
     case 'fraction':
-      return reversible(value.numerator) && reversible(value.denominator);
+      return !value.noBar && reversible(value.numerator) && reversible(value.denominator);
     case 'radical':
       return reversible(value.radicand) && (!value.degree || reversible(value.degree));
     case 'script':
@@ -128,7 +133,15 @@ function render(value: EquationExpression): string {
       return value.text;
     case 'bar':
     case 'borderBox':
+    case 'phantom':
       return render(value.body);
+    case 'accent':
+    case 'groupCharacter':
+      return render(value.body) + value.character;
+    case 'limit':
+      return render(value.base) + render(value.limit);
+    case 'function':
+      return render(value.name) + render(value.body);
     case 'delimiter':
       return value.opening + value.items.map(render).join(value.separator) + value.closing;
     case 'matrix':

@@ -61,8 +61,9 @@ export interface EquationRunShading {
  *
  * Each `kind` stands for one OMML structure: `row` for a sequence, `text` for a run (`m:r`),
  * and `bar`, `fraction`, `radical`, `script` (sub- and superscripts), `nary`, `delimiter`,
- * `matrix`, and `borderBox` for the structure of that name. `fallback` stands for content
- * outside the model, as its plain text.
+ * `matrix`, `borderBox`, `accent`, `groupCharacter`, `limit`, `function`, and `phantom` for
+ * the structure of that name. `fallback` stands for content outside the model, as its plain
+ * text.
  *
  * Read the current tree from `SurfaceEquation.expression`. To change an equation, copy the
  * tree, change the structures or text that you need, and pass the copy to
@@ -144,6 +145,11 @@ export type EquationExpression =
       readonly kind: 'fraction';
       readonly numerator: EquationExpression;
       readonly denominator: EquationExpression;
+      /**
+       * `m:type` (22.1.2.118) is `noBar`: a stack without a rule, as in a binomial
+       * coefficient. Compact replacement refuses it.
+       */
+      readonly noBar?: true;
     } & EquationControlSource)
   | ({
       readonly kind: 'radical';
@@ -260,6 +266,67 @@ export type EquationExpression =
       readonly body: EquationExpression;
       readonly hidden: EquationBoxEdges;
       readonly strikes: EquationBoxStrikes;
+    } & EquationControlSource)
+  | ({
+      /** `m:acc` (22.1.2.1): a combining mark over the body. */
+      readonly kind: 'accent';
+      readonly body: EquationExpression;
+      /**
+       * The combining mark from `m:chr` (22.1.2.20), or U+0302 when the source names none. A
+       * mark that layout does not draw keeps the text fallback.
+       */
+      readonly character: string;
+    } & EquationControlSource)
+  | ({
+      /**
+       * `m:groupChr` (22.1.2.41): a character that stretches over or under the body, such as a
+       * brace or an arrow.
+       */
+      readonly kind: 'groupCharacter';
+      readonly body: EquationExpression;
+      /** The character from `m:chr` (22.1.2.20), or U+23DF when the source names none. */
+      readonly character: string;
+      /** `m:pos` (22.1.2.84): the side of the body that the character is on. */
+      readonly position: 'top' | 'bottom';
+      /**
+       * `m:vertJc` (22.1.2.119): which edge of the structure is on the baseline. When it is the
+       * side of the character, the character is on the baseline and the body is above or below.
+       */
+      readonly verticalJustification: 'top' | 'bottom';
+    } & EquationControlSource)
+  | ({
+      /**
+       * `m:limLow` (22.1.2.54) or `m:limUpp` (22.1.2.56): reduced-size text below or above a
+       * base on the baseline.
+       */
+      readonly kind: 'limit';
+      readonly base: EquationExpression;
+      readonly limit: EquationExpression;
+      readonly position: 'above' | 'below';
+    } & EquationControlSource)
+  | ({
+      /** `m:func` (22.1.2.39): a function name (`m:fName`) and its argument. */
+      readonly kind: 'function';
+      readonly name: EquationExpression;
+      readonly body: EquationExpression;
+    } & EquationControlSource)
+  | ({
+      /**
+       * `m:phant` (22.1.2.81): a body that takes space without a drawing, or draws without
+       * taking a part of its space.
+       */
+      readonly kind: 'phantom';
+      readonly body: EquationExpression;
+      /** `m:show` (22.1.2.96): the body is drawn. On when the source does not turn it off. */
+      readonly show: boolean;
+      /** `m:zeroWid` (22.1.2.124): the body takes no width. */
+      readonly zeroWidth: boolean;
+      /** `m:zeroAsc` (22.1.2.122): the body takes no height above the baseline. */
+      readonly zeroAscent: boolean;
+      /** `m:zeroDesc` (22.1.2.123): the body takes no height below the baseline. */
+      readonly zeroDescent: boolean;
+      /** `m:transp` (22.1.2.117): operators in the body keep their spacing class. */
+      readonly transparent: boolean;
     } & EquationControlSource)
   | { readonly kind: 'fallback'; readonly text: string };
 

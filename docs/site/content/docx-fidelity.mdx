@@ -284,6 +284,10 @@ The editor calculates layout from document fonts, themes, section geometry, and 
 | Display equations | `m:oMathPara`, or an `m:oMath` alone in its paragraph. No display style: they use inline fraction rules and part sizes. |
 | N-ary operators | Inline limits sit to the right, and display limits follow `m:limLoc` around an enlarged operator. A hidden empty limit takes no space, and hidden content moves to the next shown limit or the body. With `m:grow`, sums, products, unions, and integrals grow to their operand height. |
 | Delimiters | `m:d` brackets, braces, and bars grow to the ink of their contents, evenly about the math axis or matched with `m:shp`. Other characters keep their size. A grown glyph stretches vertically, so it is narrower than a large glyph variant. |
+| Accents and group characters | `m:acc` marks and `m:groupChr` braces, brackets, and arrows are drawn as strokes, so they need no glyph from the font. Bars, arrows, and group characters stretch to their base. Other characters show a text fallback. |
+| Limits and functions | `m:limLow` and `m:limUpp` center reduced text below or above the base. `m:func` keeps a thin space after the name. |
+| Fractions without a rule | `m:f` with `noBar` stacks its parts, as in a binomial. The `skw` and `lin` types show a text fallback. |
+| Phantoms | `m:phant` hides its body, or takes its width, ascent, or descent out of the layout. |
 | Matrices | `m:m` cells align in columns by `m:mcJc`. `m:baseJc` sets the alignment with the text around the matrix. Rows of unequal length show a text fallback. |
 | Matrix spacing | `m:cSp`, `m:cGpRule`, and `m:cGp` set column widths and gaps. `m:rSpRule` and `m:rSp` set the least baseline distance between rows. Rule 3 counts twentieths of a point, and rule 4 counts half ems or half lines. |
 | Empty matrix cells | Empty cells keep the room of a placeholder. The editor draws no placeholder, even when `m:plcHide` is off. |
@@ -297,6 +301,7 @@ Compact equation replacement is disabled when it cannot keep the source. The equ
 
 - Integrals, because replacement writes only sums.
 - Limit location `subSup`, hidden limits, and `m:grow`.
+- Accents, group characters, `m:limLow`, `m:limUpp`, `m:func`, phantoms, and fractions without a rule.
 - Mixed source sizes.
 - Run formatting, bars, or control properties (`m:ctrlPr`) other than one shared default: Cambria Math, italic, one size, and a language.
 - Delimiters, except one fence pair of `()`, `[]`, `||`, or `‖‖` around a matrix.

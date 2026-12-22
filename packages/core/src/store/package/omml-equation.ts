@@ -17,6 +17,7 @@ import {
   DELIMITER_CHARACTERS,
   delimiterCharacter,
   equationStructureHasControlProperties,
+  fractionHasNoBar,
   isSupportedExpressionNode,
   mathOnOff,
   mathVal,
@@ -35,7 +36,18 @@ import {
   sameEquationExpression,
   type EquationExpressionRejection,
 } from './omml-expression-check.ts';
+import {
+  DEFAULT_OMML_LIMITS,
+  resolveOmmlLimits,
+  type OmmlLimits,
+  type ResolvedOmmlLimits,
+} from './omml-limits.ts';
 import { renderReversibleLinearMath } from './linear-math-render.ts';
+import {
+  attachedMarkup,
+  readAttachedStructure,
+  trailingCharacter,
+} from './omml-attached-structures.ts';
 import { keepSourceStructureProperties } from './omml-compact-properties.ts';
 import { formatKey, formattedRunsOf, textFormats } from './omml-formatted-runs.ts';
 import { writtenLimitReason } from './omml-linear-limit.ts';
@@ -56,28 +68,7 @@ import type {
 export const OFFICE_MATH_NAMESPACE_URI =
   'http://schemas.openxmlformats.org/officeDocument/2006/math';
 
-/**
- * Work limits for one equation. Past any of them, the equation shows its text instead.
- *
- * `maxNodes` counts OMML elements and text values. At 2048, a 16 by 16 matrix whose runs each
- * carry `w:rPr` font and italic properties draws, and the worst equation at the limit
- * (about 680 structures) still projects and lays out in tens of milliseconds
- * (`equation-limit-cost.test.ts`). `maxDepth` and `maxTextLength` bound nesting and the text
- * that a fallback collects.
- */
-export const DEFAULT_OMML_LIMITS = Object.freeze({
-  maxDepth: 24,
-  maxNodes: 2048,
-  maxTextLength: 512,
-});
-
-/** Shared work limits for untrusted OMML and linear-math input. */
-export interface OmmlLimits {
-  readonly maxDepth?: number;
-  readonly maxNodes?: number;
-  readonly maxTextLength?: number;
-}
-
+export { DEFAULT_OMML_LIMITS, type OmmlLimits } from './omml-limits.ts';
 export type {
   EquationBoxEdges,
   EquationBoxStrikes,
@@ -90,6 +81,7 @@ export type {
 export { equationMatrixColumnJustification } from './omml-equation-expression.ts';
 export type { EquationExpressionRejection } from './omml-expression-check.ts';
 export { sameEquationExpression } from './omml-expression-check.ts';
+export type { ResolvedOmmlLimits } from './omml-limits.ts';
 import type { EquationControlSource, EquationExpression } from './omml-equation-expression.ts';
 
 export interface OmmlEquationProjection {
@@ -143,23 +135,6 @@ export type LinearMathOmmlResult =
       readonly equation: OoxmlGenericElementNode;
     }
   | { readonly ok: false; readonly reason: LinearMathRejection };
-
-/** Work limits with every default applied. @internal */
-export interface ResolvedOmmlLimits {
-  readonly maxDepth: number;
-  readonly maxNodes: number;
-  readonly maxTextLength: number;
-}
-
-function resolveLimits(limits: OmmlLimits | undefined): ResolvedOmmlLimits {
-  const positiveInteger = (value: number | undefined, fallback: number): number =>
-    Number.isSafeInteger(value) && value! > 0 ? value! : fallback;
-  return {
-    maxDepth: positiveInteger(limits?.maxDepth, DEFAULT_OMML_LIMITS.maxDepth),
-    maxNodes: positiveInteger(limits?.maxNodes, DEFAULT_OMML_LIMITS.maxNodes),
-    maxTextLength: positiveInteger(limits?.maxTextLength, DEFAULT_OMML_LIMITS.maxTextLength),
-  };
-}
 
 function isMathElement(node: OoxmlNode, localName?: string): node is OoxmlGenericElementNode {
   return (
@@ -236,6 +211,7 @@ function collectFallbackText(node: OoxmlNode, state: ProjectionState, depth: num
     if (state.truncated && state.text.length >= state.limits.maxTextLength) return;
   }
   if (delimiter) appendProjectionText(state, delimiterCharacter(delimiter, 'endChr'));
+  if (isMathElement(node)) appendProjectionText(state, trailingCharacter(node));
 }
 
 function projectContainer(
@@ -354,6 +330,7 @@ function projectStructured(
       kind: 'fraction',
       numerator: projectContainer(numerator, state, depth + 1),
       denominator: projectContainer(denominator, state, depth + 1),
+      ...(fractionHasNoBar(node) ? { noBar: true as const } : {}),
       ...controlSource(node, 'fPr', state),
     });
   }
@@ -416,7 +393,11 @@ function projectStructured(
       ...controlSource(node, 'naryPr', state),
     });
   }
-  return null;
+  return readAttachedStructure(node, {
+    container: (part) => projectContainer(part, state, depth + 1),
+    drawn: (character) => appendProjectionText(state, character),
+    control: (propertyName) => controlSource(node, propertyName, state),
+  });
 }
 
 function projectNode(node: OoxmlNode, state: ProjectionState, depth: number): EquationExpression {
@@ -478,7 +459,7 @@ export function projectOmmlEquation(
     if (limits === undefined) defaultProjectionCache.set(node, projection);
     return projection;
   };
-  const resolved = resolveLimits(limits);
+  const resolved = resolveOmmlLimits(limits);
   const scan: ProjectionState = {
     limits: resolved,
     visitedNodes: 0,
@@ -544,7 +525,7 @@ export function parseLinearMath(input: string, limits?: OmmlLimits): LinearMathP
   try {
     result = Object.freeze({
       ok: true,
-      expression: parseLinearMathExpression(input, resolveLimits(limits)),
+      expression: parseLinearMathExpression(input, resolveOmmlLimits(limits)),
     });
   } catch (error) {
     result = Object.freeze({
@@ -692,6 +673,8 @@ function expressionNodes(
   const { nextId } = context;
   const container = (localName: string, value: EquationExpression | undefined): OoxmlNode =>
     mathElement(localName, value ? expressionNodes(value, context) : [], nextId);
+  const value = (localName: string, val: string) =>
+    mathElement(localName, [], nextId, [mathAttribute('val', val)]);
   switch (expression.kind) {
     case 'row':
       return expression.items.flatMap((child) => expressionNodes(child, context));
@@ -699,22 +682,20 @@ function expressionNodes(
       return [textRun(expression.value, context, expression.format)];
     case 'fallback':
       return [textRun(expression.text, context)];
-    case 'bar': {
-      const position = mathElement('pos', [], nextId, [
-        mathAttribute('val', expression.position === 'top' ? 'top' : 'bot'),
-      ]);
+    case 'bar':
       return [
         structure(
           'bar',
-          structureProperties('barPr', [position], context),
+          structureProperties(
+            'barPr',
+            [value('pos', expression.position === 'top' ? 'top' : 'bot')],
+            context
+          ),
           [container('e', expression.body)],
           context
         ),
       ];
-    }
     case 'borderBox': {
-      const on = (localName: string) =>
-        mathElement(localName, [], nextId, [mathAttribute('val', '1')]);
       const flags: [boolean, string][] = [
         [expression.hidden.top, 'hideTop'],
         [expression.hidden.bottom, 'hideBot'],
@@ -725,7 +706,7 @@ function expressionNodes(
         [expression.strikes.bottomLeftToTopRight, 'strikeBLTR'],
         [expression.strikes.topLeftToBottomRight, 'strikeTLBR'],
       ];
-      const properties = flags.filter(([set]) => set).map(([, name]) => on(name));
+      const properties = flags.filter(([set]) => set).map(([, name]) => value(name, '1'));
       return [
         structure(
           'borderBox',
@@ -736,8 +717,6 @@ function expressionNodes(
       ];
     }
     case 'delimiter': {
-      const value = (localName: string, val: string) =>
-        mathElement(localName, [], nextId, [mathAttribute('val', val)]);
       const { opening: begChr, separator: sepChr, closing: endChr } = expression;
       const characters = { begChr, sepChr, endChr };
       const properties = [
@@ -758,12 +737,7 @@ function expressionNodes(
     }
     case 'matrix': {
       const element = (localName: string, children: readonly OoxmlNode[] = [], val?: string) =>
-        mathElement(
-          localName,
-          children,
-          nextId,
-          val === undefined ? [] : [mathAttribute('val', val)]
-        );
+        val === undefined ? mathElement(localName, children, nextId) : value(localName, val);
       const rows = expression.rows.map((cells) =>
         element(
           'mr',
@@ -777,7 +751,7 @@ function expressionNodes(
       return [
         structure(
           'f',
-          structureProperties('fPr', [], context),
+          structureProperties('fPr', expression.noBar ? [value('type', 'noBar')] : [], context),
           [container('num', expression.numerator), container('den', expression.denominator)],
           context
         ),
@@ -811,8 +785,8 @@ function expressionNodes(
       const location =
         expression.limitLocation ?? (context.sourceLimitLocation ? undefined : 'undOvr');
       const properties = [
-        mathElement('chr', [], nextId, [mathAttribute('val', expression.operator)]),
-        ...(location ? [mathElement('limLoc', [], nextId, [mathAttribute('val', location)])] : []),
+        value('chr', expression.operator),
+        ...(location ? [value('limLoc', location)] : []),
       ];
       return [
         structure(
@@ -823,6 +797,21 @@ function expressionNodes(
             container('sup', expression.upperLimit),
             container('e', expression.body),
           ],
+          context
+        ),
+      ];
+    }
+    case 'accent':
+    case 'groupCharacter':
+    case 'limit':
+    case 'function':
+    case 'phantom': {
+      const { name, properties, parts } = attachedMarkup(expression, value);
+      return [
+        structure(
+          name,
+          structureProperties(`${name}Pr`, properties, context),
+          parts.map(([localName, part]) => container(localName, part)),
           context
         ),
       ];
@@ -892,7 +881,7 @@ export function equationExpressionReplacementOmml(
   replacing: OoxmlNode | null,
   limits?: OmmlLimits
 ): EquationExpressionOmmlResult {
-  const resolved = resolveLimits(limits);
+  const resolved = resolveOmmlLimits(limits);
   const checked = checkEquationExpression(expression, resolved);
   if (!checked.ok) return Object.freeze({ ok: false, reason: checked.reason });
   const input = checked.expression;
@@ -959,7 +948,7 @@ export function linearMathReplacementOmml(
 ): LinearMathOmmlResult {
   const parsed = parseLinearMath(input, limits);
   if (!parsed.ok) return parsed;
-  const resolved = resolveLimits(limits);
+  const resolved = resolveOmmlLimits(limits);
   const defaults = replacing
     ? equationDefaultFormatting(replacing, resolved.maxNodes, resolved.maxDepth)
     : null;

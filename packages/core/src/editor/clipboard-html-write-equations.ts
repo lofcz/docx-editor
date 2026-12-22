@@ -206,7 +206,30 @@ function mathml(expression: EquationExpression, depth: number): string {
       return `<mtable${align}${columnAlign}>${rows}</mtable>`;
     }
     case 'fraction':
-      return `<mfrac>${row(expression.numerator)}${row(expression.denominator)}</mfrac>`;
+      return `<mfrac${expression.noBar ? ' linethickness="0"' : ''}>${row(expression.numerator)}${row(expression.denominator)}</mfrac>`;
+    case 'accent':
+    case 'groupCharacter': {
+      const mark = `<mo${colorAttribute(expression.controlColor)}>${escapeXml(expression.character)}</mo>`;
+      return expression.kind === 'accent' || expression.position === 'top'
+        ? `<mover accent="true">${row(expression.body)}${mark}</mover>`
+        : `<munder accentunder="true">${row(expression.body)}${mark}</munder>`;
+    }
+    case 'limit': {
+      const tag = expression.position === 'above' ? 'mover' : 'munder';
+      return `<${tag}>${row(expression.base)}${row(expression.limit)}</${tag}>`;
+    }
+    case 'function':
+      return `<mrow>${row(expression.name)}<mo>\u2061</mo>${row(expression.body)}</mrow>`;
+    case 'phantom': {
+      const body = expression.show
+        ? row(expression.body)
+        : `<mphantom>${row(expression.body)}</mphantom>`;
+      const size =
+        (expression.zeroWidth ? ' width="0"' : '') +
+        (expression.zeroAscent ? ' height="0"' : '') +
+        (expression.zeroDescent ? ' depth="0"' : '');
+      return size ? `<mpadded${size}>${body}</mpadded>` : body;
+    }
     case 'radical':
       return expression.degree === undefined
         ? `<msqrt>${row(expression.radicand)}</msqrt>`

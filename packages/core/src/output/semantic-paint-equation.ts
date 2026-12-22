@@ -7,6 +7,7 @@ import { uniformEquationFill } from './semantic-paint-equation-fill.ts';
 import type {
   EquationGeometry,
   EquationSpanRecord,
+  EquationStackGeometry,
   EquationTextGeometry,
   ResolvedRunStyle,
   StyleSpanRecord,
@@ -36,6 +37,7 @@ function place(
 }
 
 const HEX_COLOR = /^[0-9A-Fa-f]{6}$/;
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
 /**
  * The paint of a rule: its `m:ctrlPr` color (ISO/IEC 29500-1 22.1.2.23), or the text color.
@@ -92,6 +94,39 @@ function diagonal(
   );
   element.style.transformOrigin = `0 ${(thickness / 2) * scale}px`;
   element.style.transform = `rotate(${angle}rad)`;
+  return element;
+}
+
+/** The strokes of a stack in one drawing. It does not clip, so round ends can pass its box. */
+function strokes(
+  document: Document,
+  node: EquationStackGeometry,
+  x: number,
+  y: number,
+  scale: number
+): SVGSVGElement {
+  const element = document.createElementNS(SVG_NAMESPACE, 'svg');
+  element.setAttribute('class', 'docx-equation-strokes');
+  element.setAttribute('aria-hidden', 'true');
+  element.setAttribute('viewBox', `0 0 ${node.box.width} ${node.box.height}`);
+  element.style.position = 'absolute';
+  element.style.left = `${x * scale}px`;
+  element.style.top = `${y * scale}px`;
+  element.style.width = `${node.box.width * scale}px`;
+  element.style.height = `${node.box.height * scale}px`;
+  element.style.overflow = 'visible';
+  element.style.pointerEvents = 'none';
+  element.style.color = ruleFill(node.ruleColor);
+  for (const stroke of node.strokes) {
+    const path = document.createElementNS(SVG_NAMESPACE, 'path');
+    const curve = stroke.cx === undefined ? 'L' : `Q ${stroke.cx} ${stroke.cy}`;
+    path.setAttribute('d', `M ${stroke.x1} ${stroke.y1} ${curve} ${stroke.x2} ${stroke.y2}`);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', `${stroke.width}`);
+    path.setAttribute('stroke-linecap', 'round');
+    element.append(path);
+  }
   return element;
 }
 
@@ -461,6 +496,25 @@ function paintNode(
         );
       for (const line of node.diagonals)
         host.append(diagonal(document, line, x, y, node.thickness, scale, node.ruleColor));
+      break;
+    case 'stack':
+      // The parts of a hidden phantom (`m:show`, 22.1.2.96) take space but draw nothing.
+      if (node.hidden) break;
+      node.items.forEach((item, index) =>
+        paintNode(
+          document,
+          host,
+          item,
+          equation,
+          scale,
+          x,
+          y,
+          classes,
+          `${path}.items.${index}`,
+          applyFace
+        )
+      );
+      if (node.strokes.length > 0) host.append(strokes(document, node, x, y, scale));
       break;
     case 'script':
       paintNode(

@@ -21,6 +21,15 @@ import {
 import { layoutMatrix, type EquationMatrixGeometry } from './equation-matrix.ts';
 import { layoutRadical } from './equation-radical.ts';
 import {
+  groupCharacterOnBaseline,
+  layoutAccent,
+  layoutGroupCharacter,
+  layoutLimit,
+  layoutPhantom,
+  layoutUnruledFraction,
+  type EquationStackGeometry,
+} from './equation-stack.ts';
+import {
   equationAtomSpaces,
   equationTextAtoms,
   equationTextHasOperators,
@@ -44,6 +53,8 @@ const BAR_EXTRA_SPACE = 133 / 2048;
 /** The height of the math axis, where fraction rules and operators centre. */
 const MATH_AXIS_HEIGHT = 585 / 2048;
 const NARY_OPERATOR_SCALE = 1.25;
+/** The space between a function name and its argument (`m:func`): a thin space. */
+const FUNCTION_GAP = 3 / 18;
 /** The synthetic face Core layout uses for every OMML equation. @internal */
 export const EQUATION_FONT_FAMILY = 'Cambria Math';
 
@@ -165,6 +176,7 @@ export type EquationGeometry =
   | EquationBorderBoxGeometry
   | EquationDelimiterGeometry
   | EquationMatrixGeometry
+  | EquationStackGeometry
   | EquationScriptGeometry
   | EquationNaryGeometry;
 
@@ -537,7 +549,21 @@ function collectLeaves(items: readonly EquationExpression[], leaves: EquationExp
 }
 
 function structureClass(expression: EquationExpression): EquationAtomClass {
-  return expression.kind === 'fraction' ? 'inner' : expression.kind === 'nary' ? 'op' : 'ord';
+  if (expression.kind === 'fraction') return expression.noBar ? 'ord' : 'inner';
+  if (expression.kind === 'nary' || expression.kind === 'function') return 'op';
+  // A limit over an operator, or a phantom that is transparent (`m:transp`, 22.1.2.117), keeps
+  // the class of the operator inside. A group character that is an arrow is a relation.
+  if (expression.kind === 'groupCharacter' && groupCharacterOnBaseline(expression)) return 'rel';
+  const inner =
+    expression.kind === 'limit'
+      ? expression.base
+      : expression.kind === 'phantom' && expression.transparent
+        ? expression.body
+        : null;
+  if (!inner) return 'ord';
+  if (inner.kind !== 'text') return inner.kind === 'row' ? 'ord' : structureClass(inner);
+  const atoms = inner.format?.normalText ? null : equationTextAtoms(inner.value);
+  return atoms?.length === 1 ? atoms[0]!.atomClass : 'ord';
 }
 
 /**
@@ -630,6 +656,16 @@ function layoutExpression(
     }
     case 'fraction': {
       const resolved = scaledStyle(style, scale, cache);
+      if (expression.noBar) {
+        const part = (value: EquationExpression) =>
+          stackPart(layoutExpression(value, measurer, style, scriptScale(scale), cache));
+        return layoutUnruledFraction(
+          part(expression.numerator),
+          part(expression.denominator),
+          laterStructureSizePt(expression, scale, cache) ?? resolved.fontSizePt,
+          measurer
+        );
+      }
       if (cache.display) {
         return Object.freeze({
           ...displayFraction(
@@ -729,6 +765,47 @@ function layoutExpression(
         ),
         ...ruleColor(expression),
       });
+    case 'accent':
+      return layoutAccent(
+        expression.character,
+        layoutExpression(expression.body, measurer, style, scale, cache),
+        structureSizePt(expression, scale, cache),
+        ruleColor(expression),
+        measurer
+      );
+    case 'groupCharacter': {
+      // Text over or under an arrow is reduced, as a limit is.
+      const bodyScale = groupCharacterOnBaseline(expression) ? scriptScale(scale) : scale;
+      return layoutGroupCharacter(
+        expression,
+        layoutExpression(expression.body, measurer, style, bodyScale, cache),
+        structureSizePt(expression, scale, cache),
+        ruleColor(expression),
+        measurer
+      );
+    }
+    case 'limit':
+      return layoutLimit(
+        layoutExpression(expression.base, measurer, style, scale, cache),
+        layoutExpression(expression.limit, measurer, style, scriptScale(scale), cache),
+        expression.position,
+        structureSizePt(expression, scale, cache),
+        measurer
+      );
+    case 'phantom':
+      return layoutPhantom(
+        expression,
+        layoutExpression(expression.body, measurer, style, scale, cache),
+        measurer
+      );
+    case 'function':
+      return rowGeometry(
+        [expression.name, expression.body].map((part) =>
+          layoutExpression(part, measurer, style, scale, cache)
+        ),
+        metricsAt(measurer, style, scale, cache),
+        [0, FUNCTION_GAP * structureSizePt(expression, scale, cache)]
+      );
     case 'script': {
       const base = layoutExpression(expression.base, measurer, style, scale, cache);
       const subscript = expression.subscript

@@ -1,6 +1,7 @@
 // Ink extents of equation geometry. Script and bar placement keep clearances between drawn
 // glyphs, not between font boxes, because a font box reaches far above and below its glyphs.
 import type { EquationGeometry } from './equation-layout.ts';
+import { equationStrokeBox } from './equation-stack.ts';
 import { segmentGraphemes } from './grapheme.ts';
 import type { ResolvedRunStyle } from './run-style.ts';
 import type { LayoutBox, TextMeasurer } from './semantic-records.ts';
@@ -22,6 +23,7 @@ export function equationChildren(node: EquationGeometry): readonly EquationGeome
     case 'fallback':
       return [];
     case 'row':
+    case 'stack':
       return node.items;
     case 'fraction':
       return [node.numerator, node.denominator];
@@ -45,9 +47,10 @@ export function equationChildren(node: EquationGeometry): readonly EquationGeome
   }
 }
 
-/** The filled strokes that `node` draws itself, in its own box. @internal */
+/** The boxes of the strokes that `node` draws itself, in its own box. @internal */
 export function equationRules(node: EquationGeometry): readonly LayoutBox[] {
   if (node.kind === 'borderBox') return node.rules;
+  if (node.kind === 'stack') return node.strokes.map(equationStrokeBox);
   return node.kind === 'fraction' || node.kind === 'radical' || node.kind === 'bar'
     ? [node.bar]
     : [];
@@ -178,6 +181,7 @@ function measureInk(node: EquationGeometry, measurer: TextMeasurer): EquationInk
       descent: (ink.descent + fixed) * stretch.scale - fixed,
     };
   }
+  if (node.kind === 'stack' && node.countedInk) return node.countedInk;
   let top = Number.POSITIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
   let fromFontBox = false;
@@ -209,19 +213,21 @@ const LOWERCASE_HEIGHT = 976 / 2048;
  *
  * Text gives the lowercase height of its size, whatever its glyphs, so an ascender does not
  * raise it. A structure gives the highest top among the parts above its baseline: the base and
- * superscript of a script, the radicand of a radical, the operator, body, and upper limit of an
+ * superscript of a script, the first part of a stack, the radicand of a radical, the operator, body, and upper limit of an
  * n-ary operator, and every part of other structures.
  */
 export function equationLowercaseTop(node: EquationGeometry): number {
   if (node.kind === 'text' || node.kind === 'fallback') return LOWERCASE_HEIGHT * node.fontSizePt;
   const parts =
-    node.kind === 'script'
-      ? [node.base, node.superscript]
-      : node.kind === 'radical'
-        ? [node.radicand]
-        : node.kind === 'nary'
-          ? [node.operator, node.body, node.upperLimit]
-          : equationChildren(node);
+    node.kind === 'stack'
+      ? node.items.slice(0, 1)
+      : node.kind === 'script'
+        ? [node.base, node.superscript]
+        : node.kind === 'radical'
+          ? [node.radicand]
+          : node.kind === 'nary'
+            ? [node.operator, node.body, node.upperLimit]
+            : equationChildren(node);
   return parts.reduce(
     (top: number, child) =>
       child

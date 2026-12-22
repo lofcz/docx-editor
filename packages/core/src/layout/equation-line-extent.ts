@@ -1,6 +1,6 @@
 // The vertical extent that an equation claims on its line.
 import type { EquationGeometry } from './equation-layout.ts';
-import { equationInk, isInvisibleEquationText } from './equation-ink.ts';
+import { equationInk, equationRules, isInvisibleEquationText } from './equation-ink.ts';
 import { box, shifted } from './equation-scripts.ts';
 import type { LayoutBox, TextMeasurer } from './semantic-records.ts';
 
@@ -78,6 +78,16 @@ function collectClaimants(
       if (node.rules.length > 0)
         claimants.push({ node, offset: top + node.baseline - baseline, depth });
       return;
+    case 'stack': {
+      // A phantom without ascent or descent claims only what it counts for.
+      if (node.countedInk) break;
+      const [base, ...others] = node.items;
+      open(base, depth);
+      for (const other of others) open(other, depth + 1);
+      if (node.strokes.length > 0)
+        claimants.push({ node, offset: top + node.baseline - baseline, depth });
+      return;
+    }
     case 'fraction':
       if (display) break;
       open(node.numerator, depth);
@@ -161,6 +171,22 @@ function withExtent(node: EquationGeometry, baseline: number, height: number): E
         diagonals: Object.freeze(
           node.diagonals.map((line) =>
             Object.freeze({ ...line, y1: line.y1 + dy, y2: line.y2 + dy })
+          )
+        ),
+      });
+    case 'stack':
+      return Object.freeze({
+        ...node,
+        ...extent,
+        items: Object.freeze(node.items.map(move)),
+        strokes: Object.freeze(
+          node.strokes.map((line) =>
+            Object.freeze({
+              ...line,
+              y1: line.y1 + dy,
+              y2: line.y2 + dy,
+              ...(line.cy === undefined ? {} : { cy: line.cy + dy }),
+            })
           )
         ),
       });
@@ -254,11 +280,11 @@ export function fitEquationLineExtent(
       nodeAscent = ink.ascent + MATH_LEADING * Math.min(leadingSizePt, node.fontSizePt);
       nodeDescent = ink.descent;
     }
-    // A border box claims the extent of its rules, with the math leading above them.
-    if (node.kind === 'borderBox') {
+    // A border box or a stack claims the extent of its strokes, with the math leading above.
+    if (node.kind === 'borderBox' || (node.kind === 'stack' && !node.countedInk)) {
       let ruleTop = Number.POSITIVE_INFINITY;
       let ruleBottom = Number.NEGATIVE_INFINITY;
-      for (const rule of node.rules) {
+      for (const rule of equationRules(node)) {
         ruleTop = Math.min(ruleTop, rule.y);
         ruleBottom = Math.max(ruleBottom, rule.y + rule.height);
       }

@@ -135,6 +135,27 @@ export function paintEquation(
         node(g.body, x, y);
         return;
       }
+      case 'stack': {
+        // The parts of a hidden phantom (`m:show`, 22.1.2.96) take space but draw nothing.
+        if (g.hidden) return;
+        for (const item of g.items) node(item, x, y);
+        if (g.strokes.length === 0) return;
+        const height = pageHeight(page);
+        const point = (px: number, py: number) =>
+          `${number(x + px - visit.page.box.x)} ${number(height - (y + py - visit.page.box.y))}`;
+        const lines = g.strokes.map((line) => {
+          const { x1, y1, x2, y2, cx, cy } = line;
+          // PDF curves are cubic; a quadratic control point pulls two thirds of the way.
+          const toward = (from: number, control: number) => from + ((control - from) * 2) / 3;
+          const curve =
+            cx === undefined || cy === undefined
+              ? `${point(x2, y2)} l`
+              : `${point(toward(x1, cx), toward(y1, cy))} ${point(toward(x2, cx), toward(y2, cy))} ${point(x2, y2)} c`;
+          return `${number(line.width)} w ${point(x1, y1)} m ${curve} S`;
+        });
+        out.push(`q 1 J ${color(g.ruleColor ?? visit.span.style.color)} RG ${lines.join(' ')} Q`);
+        return;
+      }
       case 'script':
         node(g.base, x, y);
         if (g.subscript) node(g.subscript, x, y);

@@ -111,7 +111,14 @@ export function compactStructureRefusal(expression: EquationExpression): string 
       return expression.items.map(compactStructureRefusal).find(Boolean) ?? null;
     case 'bar':
     case 'borderBox':
+    case 'accent':
+    case 'groupCharacter':
+    case 'phantom':
       return compactStructureRefusal(expression.body);
+    case 'limit':
+      return compactStructureRefusal(expression.base) ?? compactStructureRefusal(expression.limit);
+    case 'function':
+      return compactStructureRefusal(expression.name) ?? compactStructureRefusal(expression.body);
     case 'fraction':
       return (
         compactStructureRefusal(expression.numerator) ??

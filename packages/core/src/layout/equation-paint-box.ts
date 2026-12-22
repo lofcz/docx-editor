@@ -63,6 +63,8 @@ function visit(
   parentY: number,
   measurer: TextMeasurer
 ): void {
+  // The parts of a hidden phantom take space but draw nothing.
+  if (node.kind === 'stack' && node.hidden) return;
   const x = parentX + node.box.x;
   const y = parentY + node.box.y;
   if (node.kind === 'text' || node.kind === 'fallback') {

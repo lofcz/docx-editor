@@ -52,6 +52,11 @@ const CHILD_FIELDS: Readonly<Record<string, readonly string[]>> = {
   radical: ['radicand', 'degree'],
   script: ['base', 'subscript', 'superscript'],
   nary: ['body', 'lowerLimit', 'upperLimit'],
+  accent: ['body'],
+  groupCharacter: ['body'],
+  limit: ['base', 'limit'],
+  function: ['name', 'body'],
+  phantom: ['body'],
 };
 const REQUIRED_CHILDREN: Readonly<Record<string, readonly string[]>> = {
   bar: ['body'],
@@ -60,6 +65,11 @@ const REQUIRED_CHILDREN: Readonly<Record<string, readonly string[]>> = {
   radical: ['radicand'],
   script: ['base'],
   nary: ['body'],
+  accent: ['body'],
+  groupCharacter: ['body'],
+  limit: ['base', 'limit'],
+  function: ['name', 'body'],
+  phantom: ['body'],
 };
 const KINDS = new Set([
   'row',

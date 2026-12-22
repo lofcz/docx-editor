@@ -112,7 +112,7 @@ function containersSupported(node: OoxmlGenericElementNode, names: readonly stri
 }
 
 const BAR_POSITIONS: ReadonlySet<string> = new Set(['top', 'bot']);
-const FRACTION_TYPES: ReadonlySet<string> = new Set(['bar']);
+const FRACTION_TYPES: ReadonlySet<string> = new Set(['bar', 'noBar']);
 const TRUE_VALUES: ReadonlySet<string> = new Set(['1', 'true', 'on']);
 const NARY_LIMIT_LOCATIONS: ReadonlySet<string> = new Set(['undOvr', 'subSup']);
 const ON_OFF_VALUES: ReadonlySet<string> = new Set(['0', '1', 'true', 'false', 'on', 'off']);
@@ -128,6 +128,51 @@ export const BORDER_BOX_FLAGS = Object.freeze([
   'strikeBLTR',
   'strikeTLBR',
 ] as const);
+
+/**
+ * The combining marks of an `m:acc` that layout draws: grave, acute, circumflex, tilde,
+ * macron, overline, breve, dots, ring, caron, and the arrows and harpoons above. `m:chr`
+ * (22.1.2.20) can name any mark; another one keeps the text fallback.
+ */
+const ACCENT_CHARACTERS: ReadonlySet<string> = new Set(
+  '\u0300\u0301\u0302\u0303\u0304\u0305\u0306\u0307\u0308\u030a\u030c\u20d0\u20d1\u20d6\u20d7\u20db\u20dc\u20e1'
+);
+/**
+ * The characters of an `m:groupChr` that layout draws: brackets, parentheses, and braces over
+ * and under, arrows, harpoons, and a line.
+ */
+const GROUP_CHARACTERS: ReadonlySet<string> = new Set('⎴⎵⏜⏝⏞⏟←→↔⇐⇒⇔↼↽⇀⇁⇄⇆⇋⇌─');
+/** The default `m:chr` of an accent and of a group character (22.1.2.20). */
+export const DEFAULT_ACCENT_CHARACTER = '\u0302';
+export const DEFAULT_GROUP_CHARACTER = '\u23df';
+
+/** Whether an `m:f` is a stack without a rule (`m:type`, 22.1.2.118). */
+export function fractionHasNoBar(node: OoxmlGenericElementNode): boolean {
+  const property = namedChild(node, 'fPr');
+  const type = property ? namedChild(property, 'type') : null;
+  return type !== null && mathVal(type) === 'noBar';
+}
+
+/** The on/off properties of `m:phantPr` (22.1.2.82), in schema order. */
+export const PHANTOM_FLAGS = Object.freeze([
+  'show',
+  'zeroWid',
+  'zeroAsc',
+  'zeroDesc',
+  'transp',
+] as const);
+
+/**
+ * The `m:chr` of an `m:acc` or `m:groupChr`. An omitted element names the default character,
+ * and an element without `m:val` names no character (22.1.2.20).
+ */
+export function attachedCharacter(node: OoxmlGenericElementNode): string {
+  const accent = node.localName === 'acc';
+  const property = namedChild(node, accent ? 'accPr' : 'groupChrPr');
+  const character = property ? namedChild(property, 'chr') : null;
+  if (character) return mathVal(character) ?? '';
+  return accent ? DEFAULT_ACCENT_CHARACTER : DEFAULT_GROUP_CHARACTER;
+}
 
 /** The `m:dPr` properties that name one character. */
 export const DELIMITER_CHARACTERS = Object.freeze(['begChr', 'sepChr', 'endChr'] as const);
@@ -293,6 +338,64 @@ function matrixColumnsAreSupported(columns: OoxmlGenericElementNode): boolean {
   });
 }
 
+/** An `m:acc`, `m:groupChr`, `m:limLow`, `m:limUpp`, `m:func`, or `m:phant` in the subset. */
+function attachedStructureIsSupported(node: OoxmlGenericElementNode): boolean {
+  const onSide = (property: OoxmlGenericElementNode, name: string) => {
+    const side = namedChild(property, name);
+    return !side || hasOnlyMathVal(side, BAR_POSITIONS);
+  };
+  switch (node.localName) {
+    case 'acc':
+      return (
+        hasOnlyMathChildren(node, { accPr: OPTIONAL, e: REQUIRED }) &&
+        propertyIsSupported(namedChild(node, 'accPr'), { chr: OPTIONAL }) &&
+        ACCENT_CHARACTERS.has(attachedCharacter(node)) &&
+        containersSupported(node, ['e'])
+      );
+    case 'groupChr':
+      return (
+        hasOnlyMathChildren(node, { groupChrPr: OPTIONAL, e: REQUIRED }) &&
+        propertyIsSupported(
+          namedChild(node, 'groupChrPr'),
+          { chr: OPTIONAL, pos: OPTIONAL, vertJc: OPTIONAL },
+          (property) => onSide(property, 'pos') && onSide(property, 'vertJc')
+        ) &&
+        GROUP_CHARACTERS.has(attachedCharacter(node)) &&
+        containersSupported(node, ['e'])
+      );
+    case 'limLow':
+    case 'limUpp': {
+      const propertyName = `${node.localName}Pr`;
+      return (
+        hasOnlyMathChildren(node, { [propertyName]: OPTIONAL, e: REQUIRED, lim: REQUIRED }) &&
+        propertyIsSupported(namedChild(node, propertyName), {}) &&
+        containersSupported(node, ['e', 'lim'])
+      );
+    }
+    case 'func':
+      return (
+        hasOnlyMathChildren(node, { funcPr: OPTIONAL, fName: REQUIRED, e: REQUIRED }) &&
+        propertyIsSupported(namedChild(node, 'funcPr'), {}) &&
+        containersSupported(node, ['fName', 'e'])
+      );
+    case 'phant': {
+      const counts = Object.fromEntries(PHANTOM_FLAGS.map((flag) => [flag, OPTIONAL]));
+      return (
+        hasOnlyMathChildren(node, { phantPr: OPTIONAL, e: REQUIRED }) &&
+        propertyIsSupported(namedChild(node, 'phantPr'), counts, (property) =>
+          PHANTOM_FLAGS.every((flag) => {
+            const value = namedChild(property, flag);
+            return !value || isOnOffProperty(value);
+          })
+        ) &&
+        containersSupported(node, ['e'])
+      );
+    }
+    default:
+      return false;
+  }
+}
+
 /** True when every node belongs to the projected OMML subset. */
 export function isSupportedExpressionNode(node: OoxmlNode): boolean {
   if (node.kind === 'textValue') return true;
@@ -414,5 +517,5 @@ export function isSupportedExpressionNode(node: OoxmlNode): boolean {
       containersSupported(node, ['e', 'sub', 'sup'])
     );
   }
-  return false;
+  return attachedStructureIsSupported(node);
 }
