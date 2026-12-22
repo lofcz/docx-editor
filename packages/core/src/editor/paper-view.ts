@@ -152,7 +152,7 @@ export function mountPaperView(
   const Resize = document.defaultView?.ResizeObserver;
   const resized = Resize && scroller ? new Resize(onScroll) : null;
   if (scroller) resized?.observe(scroller);
-  const unsubscribe = surface.session.subscribe(() => void refresh());
+  const unsubscribe = pages.subscribe(() => void refresh());
   const ready = refresh();
 
   return {
@@ -171,7 +171,12 @@ export function mountPaperView(
       const editor = surface.hostElement();
       const editorScroller = editor.closest('.docx-editor__scroll-container');
       if (place)
-        scrollToReadingAnchor(editor, surface.layout(), surface.overlayCoordinates().paintScale, place);
+        scrollToReadingAnchor(
+          editor,
+          surface.layout(),
+          surface.overlayCoordinates().paintScale,
+          place
+        );
       else if (shown && editorScroller) editorScroller.scrollTop = 0;
     },
     destroy() {

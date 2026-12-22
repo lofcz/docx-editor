@@ -1,3 +1,4 @@
+import type { OoxmlPackage } from '@docx-editor.dev/core/store';
 import type { TreeDocxSessionView } from '../binding/tree-session-contract.ts';
 import {
   DEFAULT_REVISION_MARKUP,
@@ -22,7 +23,10 @@ export interface SurfaceExportSeedAccessors {
   readonly isDestroyed: () => boolean;
   readonly currentLayout: () => SemanticLayout | null;
   readonly isSettled: () => boolean;
-  readonly isPlainMode: () => boolean;
+  /** Nothing in the layout belongs to the editor alone: no room for controls, folds, field codes. */
+  readonly isPaperMode: () => boolean;
+  /** The host adds nothing of its own: no appearance, no field date, no editable results. */
+  readonly isDocumentAlone: () => boolean;
   readonly displayMode: () => RevisionDisplayMode;
   readonly revisionFilter: () => RevisionAuthorFilter | undefined;
   readonly revisionMarkup: () => ResolvedRevisionMarkup;
@@ -32,14 +36,20 @@ export interface SurfaceExportSeedAccessors {
 }
 
 export function attachSurfaceExportSeed(access: SurfaceExportSeedAccessors): () => void {
+  const isPlainMode = () => access.isPaperMode() && access.isDocumentAlone();
+  const paperLayoutFor = (pkg: OoxmlPackage): SemanticLayout | null => {
+    const layout = access.currentLayout();
+    if (access.isDestroyed() || !layout) return null;
+    if (access.session.currentPackage() !== pkg) return null;
+    if (!access.isSettled() || !access.isPaperMode()) return null;
+    if (access.hasCustomMeasurerOrProjection()) return null;
+    return layout.revision === access.session.packageRevision() ? layout : null;
+  };
   return registerLiveSurfaceExportSeed(access.session, {
+    paperLayoutFor,
     settledLayoutFor(pkg, mode) {
-      const layout = access.currentLayout();
-      if (access.isDestroyed() || !layout) return null;
-      if (access.session.currentPackage() !== pkg) return null;
-      if (!access.isSettled() || !access.isPlainMode()) return null;
-      if (access.hasCustomMeasurerOrProjection()) return null;
-      if (layout.revision !== access.session.packageRevision()) return null;
+      const layout = isPlainMode() ? paperLayoutFor(pkg) : null;
+      if (!layout) return null;
       const filter = access.revisionFilter();
       const hasRevisionSites = packageMayHaveRevisionSites(pkg);
       if (hasRevisionSites) {
@@ -51,7 +61,7 @@ export function attachSurfaceExportSeed(access: SurfaceExportSeedAccessors): () 
       return layout;
     },
     warmCacheFor() {
-      if (access.isDestroyed() || !access.isPlainMode() || access.hasCustomMeasurerOrProjection()) {
+      if (access.isDestroyed() || !isPlainMode() || access.hasCustomMeasurerOrProjection()) {
         return null;
       }
       return {

@@ -18,7 +18,6 @@ import { DEFAULT_REVISION_MARKUP } from '../contracts/revision-markup.ts';
 import type { ParagraphLayoutCache } from '../layout/layout-cache.ts';
 import { liveSurfaceExportSeedOf } from '../layout/live-surface-export-seed.ts';
 import { layoutHasPendingImages } from '../layout/pending-images.ts';
-import { layoutProjectionOf } from '../layout/revision-projection.ts';
 import { paintPrintSheets, type PrintSheets } from '../output/print-sheets.ts';
 import type { PaintImageUrlPort, PaintOptions } from '../output/semantic-paint.ts';
 import { createBrowserPaintImageUrlPort } from './browser-paint-image-url-port.ts';
@@ -40,6 +39,8 @@ export interface PaperLayout {
 export interface PaperPages {
   /** Replace the projection, for example when a picture of the document has loaded. */
   setProjection(projection: PaperProjection | null): void;
+  /** Told when the document or its projection changed, so the pages have to be asked for again. */
+  subscribe(onChange: () => void): () => void;
   /**
    * The pages of the document as it is now. Without `urgent` the work waits for idle time.
    * Rejects when the document cannot be laid out or after `dispose`.
@@ -83,6 +84,7 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
   let exporting: { key: string; session: ExportSession; images: PaintImageUrlPort | null } | null =
     null;
   let finished: { key: string; pkg: OoxmlPackage; paper: PaperLayout } | null = null;
+  const listeners = new Set<() => void>();
   let urgent = 0;
   let disposed = false;
 
@@ -135,6 +137,7 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
     if (disposed) throw new Error('The paper pages are closed.');
     exporting?.session.dispose();
     const markup = source.revisionMarkup();
+    const { paragraphAppearance, fieldDate } = source.options();
     const opened = openDocumentForExport(paperView, {
       measurer: source.measurer(),
       producer: source.producer(),
@@ -142,6 +145,8 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       imageDecodePort: source.decodePort,
       displayMode: source.displayMode(),
       ...(markup === DEFAULT_REVISION_MARKUP ? {} : { revisionMarkup: markup }),
+      ...(paragraphAppearance ? { paragraphAppearance } : {}),
+      ...(fieldDate ? { fieldDate } : {}),
       resourceTimeoutMs: LAYOUT_LIMIT_MS,
       pace: pause,
     });
@@ -181,10 +186,7 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       // Nothing on screen belongs to the editor alone: both views are the same pages.
       const onScreen =
         pkg === session.currentPackage()
-          ? (liveSurfaceExportSeedOf(session)?.settledLayoutFor(
-              pkg,
-              layoutProjectionOf(source.displayMode())
-            ) ?? null)
+          ? (liveSurfaceExportSeedOf(session)?.paperLayoutFor(pkg) ?? null)
           : null;
       let paper: PaperLayout;
       if (onScreen && !layoutHasPendingImages(onScreen))
@@ -216,7 +218,17 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
 
   return {
     setProjection(next) {
+      if (next === projection) return;
       projection = next;
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe(onChange) {
+      const unsubscribe = session.subscribe(onChange);
+      listeners.add(onChange);
+      return () => {
+        listeners.delete(onChange);
+        unsubscribe();
+      };
     },
     layout: async (options) => (await settled(options?.urgent === true)).layout,
     current: () =>

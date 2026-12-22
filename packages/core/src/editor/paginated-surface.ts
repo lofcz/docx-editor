@@ -576,13 +576,14 @@ export function mountPaginatedSurface(
     isDestroyed: () => destroyed,
     currentLayout: () => currentLayout,
     isSettled: () => openingBlockLimit === null && !deferredLayout.pending(),
-    isPlainMode: () =>
+    isPaperMode: () =>
       !showFieldCodes &&
-      !options.paragraphAppearance &&
-      fieldScope.layout.fieldResults !== 'editable' &&
-      fieldScope.layout.fieldDate === undefined &&
       blockView.reservations() === undefined &&
       blockView.collapseOption() === undefined,
+    isDocumentAlone: () =>
+      !options.paragraphAppearance &&
+      fieldScope.layout.fieldResults !== 'editable' &&
+      fieldScope.layout.fieldDate === undefined,
     displayMode: () => revisionDisplayMode(),
     revisionFilter: () => revisionFilter(),
     revisionMarkup: () => markupSettings.current(),

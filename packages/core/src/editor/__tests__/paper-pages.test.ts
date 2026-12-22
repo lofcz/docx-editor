@@ -8,7 +8,8 @@ import {
 import type { SemanticLayout } from '../../layout/semantic-records.ts';
 import { openPaperPages } from '../paper-pages.ts';
 import { mountPaperView } from '../paper-view.ts';
-import { mount, paragraph } from './paginated-surface-fixtures.ts';
+import { mountPaginatedSurface } from '../paginated-surface.ts';
+import { docx, mount, paragraph } from './paginated-surface-fixtures.ts';
 
 const closing: (() => void)[] = [];
 afterEach(() => {
@@ -55,6 +56,21 @@ test('a document without editor room has one layout for the screen and for paper
   const next = await pages.layout();
   expect(next).toBe(surface.layout());
   expect(textOf(next)[0]).toStartWith('New Paragraph 0');
+});
+
+test('the appearance a host gives paragraphs is on paper too and needs no second layout', async () => {
+  const container = document.createElement('div');
+  const host = mountPaginatedSurface(container, docx(LONG), {
+    scale: 1,
+    paragraphAppearance: { id: 'plain', resolve: () => ({}) },
+  });
+  if (!host.ok) throw new Error(host.reason);
+  const pages = openPaperPages(host.surface);
+  closing.push(() => {
+    pages.dispose();
+    host.surface.destroy();
+  });
+  expect(await pages.layout()).toBe(host.surface.layout());
 });
 
 test('room for block controls stays off the paper', async () => {

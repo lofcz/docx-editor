@@ -20,6 +20,11 @@ export interface LiveSurfaceWarmCache {
 
 export interface LiveSurfaceExportSeed {
   settledLayoutFor(pkg: OoxmlPackage, mode: RevisionDisplayMode): SemanticLayout | null;
+  /**
+   * The layout on screen as it is, with the host's appearance and dates, or null while something
+   * in it belongs to the editor alone.
+   */
+  paperLayoutFor(pkg: OoxmlPackage): SemanticLayout | null;
   warmCacheFor(): LiveSurfaceWarmCache | null;
 }
 
