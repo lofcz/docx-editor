@@ -256,6 +256,7 @@ export function resolveStoryListItems(
   return drainLayoutSteps(storyListItemSteps(blocks, index, styleCascade, isFontAvailable));
 }
 
+/** {@link resolveStoryListItems} in short steps, for a host that shares the thread with the page. */
 export function* storyListItemSteps(
   blocks: readonly OoxmlElement[],
   index: NumberingIndex,

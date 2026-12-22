@@ -434,6 +434,7 @@ export {
   mergeListIndent,
   readNumPr,
   resolveStoryListItems,
+  storyListItemSteps,
   walkStoryParagraphs,
   withNumberingStyleLinks,
   withResolvedListItems,
