@@ -325,9 +325,15 @@ export interface SurfaceExtent {
   readonly width: number;
   readonly height: number;
   readonly pageOffsetX: ReadonlyMap<number, number>;
+  /** The measured pages with a table wider than the paper. */
+  readonly wideTables: readonly WideTablePage[];
 }
 
 type SurfacePage = SemanticLayout['pages'][number];
+interface WideTablePage {
+  readonly page: SurfacePage;
+  readonly spill: ReturnType<typeof tableSpill>;
+}
 const noTableSpill = { left: 0, right: 0 };
 const tableSpills = new WeakMap<SurfacePage, { left: number; right: number }>();
 function tableSpill(page: SurfacePage) {
@@ -382,7 +388,7 @@ export function surfaceExtent(
   let width = 0;
   let firstWidth: number | undefined;
   let mixed = false;
-  const wideTables = [];
+  const wideTables: WideTablePage[] = [];
   for (const page of layout.pages) {
     if (materialize && !materialize.has(page.index)) continue;
     firstWidth ??= page.box.width;
@@ -411,7 +417,7 @@ export function surfaceExtent(
       pageOffsetX.set(page.index, (pageOffsetX.get(page.index) ?? 0) - left);
     }
   }
-  return { width: right - left, height, pageOffsetX };
+  return { width: right - left, height, pageOffsetX, wideTables };
 }
 
 export function equalSurfaceExtents(left: SurfaceExtent, right: SurfaceExtent): boolean {
@@ -437,11 +443,23 @@ const appliedLeft = new WeakMap<RetainedPage, number>();
 const spilledPages = new WeakMap<HTMLElement, ReadonlySet<HTMLElement>>();
 
 /** Let a table wider than the paper paint past the sheet, and undo it once the table fits. */
-function applyTableSpill(pagesLayer: HTMLElement, layout: SemanticLayout, scale: number): void {
+function applyTableSpill(
+  pagesLayer: HTMLElement,
+  layout: SemanticLayout,
+  extent: SurfaceExtent,
+  scale: number
+): void {
   const before = spilledPages.get(pagesLayer);
+  const wide = [...extent.wideTables];
+  // A page kept beside the viewport is outside the extent. It got its clip while it was inside.
+  for (const element of before ?? []) {
+    const page = layout.pages[Number(element.dataset.pageIndex)];
+    if (page && !wide.some((entry) => entry.page === page))
+      wide.push({ page, spill: tableSpill(page) });
+  }
   let now: Set<HTMLElement> | undefined;
-  for (const page of layout.pages) {
-    const { left, right } = tableSpill(page);
+  for (const { page, spill } of wide) {
+    const { left, right } = spill;
     if (!left && !right) continue;
     const element = pagesLayer.children.item(page.index) as HTMLElement | null;
     if (element?.dataset.pageIndex !== String(page.index)) continue;
@@ -478,7 +496,7 @@ export function applyPageOffsets(
   extent: SurfaceExtent,
   scale: number
 ): void {
-  applyTableSpill(pagesLayer, layout, scale);
+  applyTableSpill(pagesLayer, layout, extent, scale);
   if (extent.pageOffsetX.size) centeredLayers.add(pagesLayer);
   else if (!centeredLayers.delete(pagesLayer)) return;
   const paint = retainedPaints.get(pagesLayer);

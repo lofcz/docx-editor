@@ -66,6 +66,8 @@ export function* furnitureLaterSteps(
       ? { ...progress, finalize: (pages) => withFurnitureLater(later, () => finalize(pages)) }
       : progress;
   }
+  // Only a header or footer that asked for the window can have been left for later.
+  if (!captured) return layout;
   const count = layout.pages.length;
   let from = layout.pages.findIndex((page) => pageFurnitureStale(page, count));
   if (from < 0 || !hasWindow()) return layout;

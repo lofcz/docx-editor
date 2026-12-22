@@ -154,9 +154,9 @@ function mountChrome(
   return { view, editor: () => instance!, container };
 }
 
-/** The ribbon shows the note buttons on its References tab. */
-function openReferences(view: ReturnType<typeof render>): void {
-  act(() => view.getByRole('tab', { name: 'References', exact: true }).click());
+/** The ribbon shows the note buttons on its Insert tab. */
+function openInsertTab(view: ReturnType<typeof render>): void {
+  act(() => view.getByRole('tab', { name: 'Insert', exact: true }).click());
 }
 
 function SelectorProbe(): null {
@@ -357,7 +357,7 @@ describe('DocxEditor.NotesChrome', () => {
 
   test('note scope keeps insertion in the main toolbar instead of duplicating disabled icons', async () => {
     const { view, editor } = mountChrome(footnoteDoc());
-    openReferences(view);
+    openInsertTab(view);
     const footnoteSlot = () =>
       view.container.querySelector('[data-slot="insert.footnote"]') as HTMLButtonElement | null;
     const endnoteSlot = () =>
@@ -379,7 +379,7 @@ describe('DocxEditor.NotesChrome', () => {
 
   test('toolbar insert slots dispatch atomic insertNote commands in body', async () => {
     const { view, editor } = mountChrome(footnoteDoc());
-    openReferences(view);
+    openInsertTab(view);
     const before = editor().snapshot().scope;
     expect(before).toEqual({ kind: 'body' });
 
