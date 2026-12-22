@@ -96,6 +96,8 @@ export interface PackageInvariantIssue {
   readonly partName: string;
   /** For a dangling relationship, the owner that points at nothing. */
   readonly ownerPart?: string;
+  /** For a dangling relationship, its id in the owner's relationships. */
+  readonly relationshipId?: string;
 }
 
 /** Whether a package satisfies its cross-part invariants, listing every violation otherwise. */
@@ -934,7 +936,12 @@ export function validatePackageInvariants(pkg: OoxmlPackage): PackageInvariantRe
       const target = targetPartName(record);
       if (target === null) continue;
       if (pkg.parts.has(target) || pkg.partBytes.has(target)) continue;
-      issues.push({ code: 'dangling-relationship', partName: target, ownerPart });
+      issues.push({
+        code: 'dangling-relationship',
+        partName: target,
+        ownerPart,
+        relationshipId: record.id,
+      });
     }
   }
 
@@ -957,6 +964,32 @@ export function validatePackageInvariants(pkg: OoxmlPackage): PackageInvariantRe
   }
 
   return issues.length === 0 ? { ok: true } : { ok: false, issues };
+}
+
+/**
+ * The invariant faults `next` has and `previous` did not have.
+ *
+ * Files from other applications can arrive with a fault, such as a picture relationship whose
+ * part is missing (ISO/IEC 29500-2, 6.5). The reader opens them and the writer keeps the fault
+ * as it is. An edit that did not cause the fault must not be refused for it, or the whole
+ * document becomes read-only. A new fault, or an old one that moved to another relationship,
+ * is still reported.
+ */
+export function validatePackageInvariantsSince(
+  previous: OoxmlPackage,
+  next: OoxmlPackage
+): PackageInvariantResult {
+  const result = validatePackageInvariants(next);
+  if (result.ok) return result;
+  const before = validatePackageInvariants(previous);
+  if (before.ok) return result;
+  const known = new Set(before.issues.map(issueKey));
+  const issues = result.issues.filter((issue) => !known.has(issueKey(issue)));
+  return issues.length === 0 ? { ok: true } : { ok: false, issues };
+}
+
+function issueKey(issue: PackageInvariantIssue): string {
+  return JSON.stringify([issue.code, issue.partName, issue.ownerPart, issue.relationshipId]);
 }
 
 /** Rebuild the content-type index from records, for callers that parsed their own. */

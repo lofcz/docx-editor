@@ -4278,6 +4278,7 @@ export interface PackageInvariantIssue {
     readonly code: PackageInvariantCode;
     readonly ownerPart?: string;
     readonly partName: string;
+    readonly relationshipId?: string;
 }
 
 // @public

@@ -14,7 +14,10 @@
 
 import { runObservedStoreTransaction } from '../package/canonical-primitive-capture.ts';
 import { duplicateIdAgainstPrevious } from '../package/delta-id-uniqueness.ts';
-import { validatePackageInvariants } from '../package/package-edit.ts';
+import {
+  validatePackageInvariants,
+  validatePackageInvariantsSince,
+} from '../package/package-edit.ts';
 import type { OoxmlExternalTarget, OoxmlPackage } from '../package/ooxml-package.ts';
 import { withRemoteUnreadParts } from '../package/unread-parts-remote.ts';
 import { canonicalTreeDifference } from '../package/ooxml-serialize.ts';
@@ -291,7 +294,9 @@ export function validateRemoteCanonicalPackage(
       return reject(`invalid-part:${name}:duplicate-id`);
     }
   }
-  const invariants = validatePackageInvariants(pkg);
+  const invariants = installed
+    ? validatePackageInvariantsSince(installed, pkg)
+    : validatePackageInvariants(pkg);
   if (!invariants.ok) {
     return reject(invariants.issues[0]?.code ?? 'package-invariant');
   }

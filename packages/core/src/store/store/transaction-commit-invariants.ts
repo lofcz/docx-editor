@@ -2,7 +2,7 @@
 
 import type { OoxmlPackage } from '../package/ooxml-package.ts';
 import { validateOoxmlPartDelta } from '../package/ooxml-tree.ts';
-import { validatePackageInvariants } from '../package/package-edit.ts';
+import { validatePackageInvariantsSince } from '../package/package-edit.ts';
 import { isValidatedFormat } from './prepared-body-format.ts';
 import type { TreeOpRejection } from './tree-op-types.ts';
 
@@ -51,8 +51,9 @@ export function commitInvariantRefusal(
   // Package invariants are checked HERE and nowhere else, for the same reason part
   // validation moved to the commit: a transaction may pass through a package that has a
   // relationship to a part it has not created yet, as long as nothing can observe it. What
-  // must never be published is a package that breaks these invariants.
-  const packageValidation = validatePackageInvariants(working);
+  // must never be published is a package that this transaction broke. A fault the file came
+  // with stays as it is and refuses nothing.
+  const packageValidation = validatePackageInvariantsSince(before, working);
   if (!packageValidation.ok) {
     return {
       ok: false,
