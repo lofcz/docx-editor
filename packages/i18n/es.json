@@ -431,7 +431,7 @@
     "monospace": "Monoespaciada",
     "documentFonts": "Fuentes del documento",
     "search": "Buscar fuentes",
-    "changeCase": null
+    "changeCase": "Cambiar mayúsculas y minúsculas"
   },
   "fontSize": {
     "decrease": "Reducir tamaño de fuente",

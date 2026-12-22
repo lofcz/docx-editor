@@ -186,7 +186,7 @@
     "monospace": "Monospace",
     "documentFonts": "Font dokumen",
     "search": "Cari font",
-    "changeCase": null
+    "changeCase": "Ubah besar/kecil huruf"
   },
   "fontSize": {
     "decrease": "Perkecil ukuran font",

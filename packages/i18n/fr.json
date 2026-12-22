@@ -186,7 +186,7 @@
     "monospace": "Monospace",
     "documentFonts": "Polices du document",
     "search": "Rechercher une police",
-    "changeCase": null
+    "changeCase": "Modifier la casse"
   },
   "fontSize": {
     "decrease": "Diminuer la taille de la police",

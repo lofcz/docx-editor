@@ -186,7 +186,7 @@
     "monospace": "Monospace",
     "documentFonts": "Dokumentschriftarten",
     "search": "Schriftarten suchen",
-    "changeCase": null
+    "changeCase": "Groß-/Kleinschreibung ändern"
   },
   "fontSize": {
     "decrease": "Schriftgrad verkleinern",

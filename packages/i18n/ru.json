@@ -231,7 +231,7 @@
     "monospace": "Monospace",
     "documentFonts": "Шрифты документа",
     "search": "Поиск шрифтов",
-    "changeCase": null
+    "changeCase": "Изменить регистр"
   },
   "fontSize": {
     "decrease": "Уменьшить размер шрифта",

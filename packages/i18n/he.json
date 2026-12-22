@@ -187,7 +187,7 @@
     "monospace": "Monospace",
     "documentFonts": "גופני המסמך",
     "search": "חיפוש גופנים",
-    "changeCase": null
+    "changeCase": "שינוי רישיות"
   },
   "fontSize": {
     "decrease": "הקטנת גופן",

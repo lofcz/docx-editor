@@ -186,7 +186,7 @@
     "monospace": "Monospace",
     "documentFonts": "Czcionki dokumentu",
     "search": "Szukaj czcionek",
-    "changeCase": null
+    "changeCase": "Zmień wielkość liter"
   },
   "fontSize": {
     "decrease": "Zmniejsz rozmiar czcionki",

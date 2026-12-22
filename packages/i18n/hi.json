@@ -186,7 +186,7 @@
     "monospace": "Monospace",
     "documentFonts": "दस्तावेज़ फ़ॉन्ट",
     "search": "फ़ॉन्ट खोजें",
-    "changeCase": null
+    "changeCase": "अक्षर का केस बदलें"
   },
   "fontSize": {
     "decrease": "फ़ॉन्ट आकार घटाएं",

@@ -431,7 +431,7 @@
     "monospace": "أحادي المسافة",
     "documentFonts": "خطوط المستند",
     "search": "البحث عن خطوط",
-    "changeCase": null
+    "changeCase": "تغيير حالة الأحرف"
   },
   "fontSize": {
     "decrease": "تصغير حجم الخط",

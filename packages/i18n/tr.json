@@ -186,7 +186,7 @@
     "monospace": "Eş aralıklı",
     "documentFonts": "Belge yazı tipleri",
     "search": "Yazı tipi ara",
-    "changeCase": null
+    "changeCase": "Büyük/küçük harf değiştir"
   },
   "fontSize": {
     "decrease": "Yazı tipi boyutunu küçült",
