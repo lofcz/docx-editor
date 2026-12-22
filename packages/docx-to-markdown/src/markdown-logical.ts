@@ -41,6 +41,10 @@ export interface TranslationContext {
   readonly nextParagraphRules?: ReturnType<typeof rulesOfNextParagraph>;
   readonly hardBreakHtml?: boolean;
   readonly suppressBold?: boolean;
+  readonly suppressItalic?: boolean;
+  /** Table paragraphs and headings whose emphasis only their styles give. */
+  readonly styledBoldParagraphs?: ReadonlySet<string>;
+  readonly styledItalicParagraphs?: ReadonlySet<string>;
   readonly displayMode: SemanticLayout['displayMode'];
   /** Translator-local story/part scope disambiguating paragraph ids across DOCX parts. */
   readonly sourceScope: string;

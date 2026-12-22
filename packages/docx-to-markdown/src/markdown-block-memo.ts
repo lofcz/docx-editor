@@ -68,7 +68,8 @@ function paragraphBaseKeyOf(context: TranslationContext): string {
     key =
       `${context.tableCell ? 1 : 0}|${context.displayMode ?? ''}|${context.sourceScope}|` +
       `${allSources ? 1 : 0}|${inAllSourceScopes ? 1 : 0}|` +
-      `${styleSetToken(context.codeCharacterStyles)}|${styleSetToken(context.horizontalRuleParagraphStyles)}`;
+      `${styleSetToken(context.codeCharacterStyles)}|${styleSetToken(context.horizontalRuleParagraphStyles)}|` +
+      `${styleSetToken(context.styledBoldParagraphs)}|${styleSetToken(context.styledItalicParagraphs)}`;
     paragraphBaseKeys.set(context, key);
   }
   return key;

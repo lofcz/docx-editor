@@ -12,6 +12,7 @@ import {
   imageMarkdown,
   remainingAnchors,
 } from './markdown-media.ts';
+import { indexLists } from './markdown-lists.ts';
 import { closingRule, rulesOfNextParagraph } from './markdown-horizontal-rule.ts';
 import { markdownWarnings } from './markdown-warnings.ts';
 import type { MarkdownImageAsset, MarkdownLayoutOptions } from './media-types.ts';
@@ -53,7 +54,6 @@ import {
   assertNever,
   indexTableBlocks,
   logicalBlocks,
-  mergeRows,
   nestedTableMarkdown,
   tableNeedsHtml,
   tableMarkdown,
@@ -387,7 +387,10 @@ function paragraphBody(
   return writer.finishMapped();
 }
 
-function paragraphIsUniformlyBold(fragments: readonly ParagraphFragmentRecord[]): boolean {
+function paragraphIsUniformly(
+  style: 'bold' | 'italic',
+  fragments: readonly ParagraphFragmentRecord[]
+): boolean {
   let hasText = false;
   for (const fragment of fragments) {
     for (const line of fragment.lines) {
@@ -395,7 +398,7 @@ function paragraphIsUniformlyBold(fragments: readonly ParagraphFragmentRecord[])
         for (const span of segment.spans) {
           if (sourceTextOf(span).trim().length === 0) continue;
           hasText = true;
-          if (!span.style.bold) return false;
+          if (!span.style[style]) return false;
         }
       }
     }
@@ -433,9 +436,16 @@ function paragraphMarkdown(
         ? {
             ...context,
             hardBreakHtml: true,
-            suppressBold: paragraphIsUniformlyBold(fragments),
+            suppressBold: paragraphIsUniformly('bold', fragments),
+            suppressItalic:
+              context.styledItalicParagraphs?.has(first.paragraphId) === true &&
+              paragraphIsUniformly('italic', fragments),
           }
-        : context
+        : context.tableCell &&
+            context.styledBoldParagraphs?.has(first.paragraphId) &&
+            paragraphIsUniformly('bold', fragments)
+          ? { ...context, suppressBold: true }
+          : context
     )
   );
   const marker = first.marker ?? context.listMarkerByParagraphId.get(first.paragraphId);
@@ -604,57 +614,6 @@ function renderLogicalBlocks(
 
 function bodyBlocks(layout: SemanticLayout): LogicalBlock[] {
   return logicalBlocks(layout.pages.flatMap((page) => page.fragments));
-}
-
-function markerWidth(marker: NonNullable<ParagraphFragmentRecord['marker']>): number {
-  return (marker.numFmt === 'bullet' ? '-' : `${marker.ordinal ?? 1}.`).length + 1;
-}
-
-function indexLists(
-  blocks: readonly LogicalBlock[],
-  indentation: Map<string, number>,
-  markers: Map<string, NonNullable<ParagraphFragmentRecord['marker']>>
-): void {
-  const ancestorWidths = new Map<number, number>();
-  let previous: ParagraphFragmentRecord['marker'];
-  for (const block of blocks) {
-    if (block.kind === 'table') {
-      ancestorWidths.clear();
-      previous = undefined;
-      for (const row of mergeRows(block.fragments, false)) {
-        for (const cell of row.cells) {
-          indexLists(logicalBlocks(cell.blocks), indentation, markers);
-        }
-      }
-      continue;
-    }
-    const first = block.fragments[0];
-    if (!first) continue;
-    const marker = block.fragments.find((fragment) => fragment.marker)?.marker;
-    if (!marker) {
-      ancestorWidths.clear();
-      previous = undefined;
-      continue;
-    }
-    // A level restart can allocate a new instance of the parent's numbering definition.
-    // Older layout records identify only the instance, so keep their original boundary.
-    if (
-      previous?.numId !== marker.numId &&
-      (marker.abstractNumId === undefined || previous?.abstractNumId !== marker.abstractNumId)
-    )
-      ancestorWidths.clear();
-    previous = marker;
-    let columns = 0;
-    for (let level = 0; level < marker.level; level += 1) {
-      columns += ancestorWidths.get(level) ?? 0;
-    }
-    indentation.set(first.paragraphId, columns);
-    markers.set(first.paragraphId, marker);
-    ancestorWidths.set(marker.level, markerWidth(marker));
-    for (const level of ancestorWidths.keys()) {
-      if (level > marker.level) ancestorWidths.delete(level);
-    }
-  }
 }
 
 function buildTranslationIndexes(
@@ -847,7 +806,7 @@ function codeStyleSet(
 ): ReadonlySet<string> | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || entry === ''))
-    throw new TypeError(`${option} must be an array of style IDs`);
+    throw new TypeError(`${option} must be an array of IDs`);
   return value.length > 0 ? new Set(value as readonly string[]) : undefined;
 }
 
@@ -869,6 +828,11 @@ export function exportMarkdownLayout(
   const horizontalRuleParagraphStyles = codeStyleSet(
     options.horizontalRuleParagraphStyles,
     'horizontalRuleParagraphStyles'
+  );
+  const styledBoldParagraphs = codeStyleSet(options.styledEmphasis?.bold, 'styledEmphasis.bold');
+  const styledItalicParagraphs = codeStyleSet(
+    options.styledEmphasis?.italic,
+    'styledEmphasis.italic'
   );
   // Core export sessions always publish the array. The fallback keeps detached layouts produced
   // by older/custom hosts translatable while preserving the same empty immutable contract.
@@ -896,6 +860,8 @@ export function exportMarkdownLayout(
     tableSyntax: options.tableSyntax ?? 'gfm',
     ...(codeCharacterStyles ? { codeCharacterStyles } : {}),
     ...(inlineControlRanges.size ? { inlineControlRanges } : {}),
+    ...(styledBoldParagraphs ? { styledBoldParagraphs } : {}),
+    ...(styledItalicParagraphs ? { styledItalicParagraphs } : {}),
     ...(horizontalRuleParagraphStyles
       ? { horizontalRuleParagraphStyles, nextParagraphRules: rulesOfNextParagraph(layout) }
       : {}),

@@ -43,6 +43,8 @@ interface MarkdownInlineContext {
   readonly hardBreakHtml?: boolean;
   /** A Markdown heading already communicates uniform bold emphasis. */
   readonly suppressBold?: boolean;
+  /** The style of the heading is italic, so the emphasis is not part of its text. */
+  readonly suppressItalic?: boolean;
   readonly displayMode: SemanticLayout['displayMode'];
   readonly sourceScope: string;
   readonly sourceCapture?: MarkdownSourceCapture;
@@ -431,7 +433,7 @@ function markdownInlineStyles(
   // Strike stays innermost. GFM refuses an intraword `~~` opener immediately before another
   // delimiter, while `*~~text~~*` and `**~~text~~**` remain valid in every transition direction.
   return [
-    ...(span.style.italic ? (['italic'] as const) : []),
+    ...(span.style.italic && !context.suppressItalic ? (['italic'] as const) : []),
     ...(span.style.bold && !context.suppressBold ? (['bold'] as const) : []),
     ...(span.style.strike || span.style.doubleStrike || deleted ? (['strike'] as const) : []),
     ...(isCodeSpan(span, context) ? (['code'] as const) : []),
@@ -958,7 +960,7 @@ export function styledDrawingMarkdown(
   if (!drawing.formatting || !value.markdown) return value;
   const { style, props } = drawing.formatting;
   const tags = [
-    ...(style.italic ? ['em'] : []),
+    ...(style.italic && !context.suppressItalic ? ['em'] : []),
     ...(style.bold && !context.suppressBold ? ['strong'] : []),
     ...(style.strike || style.doubleStrike ? ['del'] : []),
     ...(props.some(

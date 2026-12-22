@@ -765,6 +765,10 @@ export type MarkdownJSONResult = Omit<MarkdownExportResult, 'media' | 'fontResol
 export interface MarkdownLayoutOptions extends MarkdownSourceMapOptions {
     readonly codeCharacterStyles?: readonly string[];
     readonly horizontalRuleParagraphStyles?: readonly string[];
+    readonly styledEmphasis?: {
+        readonly bold?: readonly string[];
+        readonly italic?: readonly string[];
+    };
     readonly tableSyntax?: 'gfm' | 'html' | 'auto';
 }
 
