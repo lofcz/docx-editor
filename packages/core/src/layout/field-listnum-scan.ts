@@ -3,7 +3,9 @@
 // The anchor of each field is the node id the field projection keys synthesis on: the begin
 // `w:fldChar` of a complex field, or the `w:fldSimple` element. Only outermost fields count:
 // a LISTNUM nested in another field's instruction or result is part of that field. A field
-// inside a deletion does not count, because accepting the deletion removes it.
+// inside a deletion does not count, because accepting the deletion removes it. A TOC, TOA,
+// INDEX, or BIBLIOGRAPHY field open at the paragraph end is transparent, as in layout, so a
+// LISTNUM in the first entry counts like one in a later entry.
 
 import {
   fldSimpleInstr,
@@ -12,6 +14,8 @@ import {
   type OoxmlNode,
 } from '@docx-editor.dev/core/store';
 import { walkStoryParagraphs } from './story-paragraph-walk.ts';
+import { FIELD, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
+import { openListFieldMarkerTest } from '../store/package/field-nodes.ts';
 import {
   MAX_INLINE_CONTAINER_DEPTH,
   nextInlineContainerDepth,
@@ -56,12 +60,18 @@ function isDeletion(node: OoxmlElement): boolean {
 export function listNumFieldsOf(paragraph: OoxmlElement): readonly ScannedListNumField[] {
   const memo = scans.get(paragraph);
   if (memo) return memo;
+  // A LISTNUM field (§17.16.5.33) needs a w:fldChar (CT_FldChar, §17.16.18) or a
+  // w:fldSimple (CT_SimpleField, §17.16.19). The cached content flags already
+  // answer that, so a paragraph without either skips the walk.
+  if (!(paragraphContentFlags(paragraph) & FIELD)) return NO_FIELDS;
   let fields: ScannedListNumField[] | null = null;
   const budget = createScanBudget();
   const field = createFieldParseState();
   let beginId: string | null = null;
   let captured = false;
   let deletedDepth = 0;
+  // An open TOC's markers are skipped: the fields of its first entry are outermost here.
+  const isOpenListFieldMarker = openListFieldMarkerTest(paragraph);
 
   const capture = (): void => {
     if (captured || field.nesting !== 1 || field.phase !== 'instruction') return;
@@ -82,6 +92,7 @@ export function listNumFieldsOf(paragraph: OoxmlElement): readonly ScannedListNu
     if (node.kind === 'run') {
       for (const grand of node.children) {
         if (!consumeScanNode(budget)) return;
+        if (isOpenListFieldMarker(grand)) continue;
         if (isFldChar(grand, 'begin')) {
           onFldCharBegin(field);
           if (field.nesting === 1) {
@@ -138,16 +149,49 @@ export function listNumSignatureOf(paragraph: OoxmlElement): string {
   return signature;
 }
 
+// A change to one w:tc (CT_Tc, ECMA-376 Part 1, 17.4.65) replaces its
+// containing w:tbl. Keep the LISTNUM (§17.16.5.33) exclusion for each
+// unchanged w:tr (CT_Row, §17.4.78), including nested table content.
+const rowHasField = new WeakMap<OoxmlElement, boolean>();
 const blockHasListNum = new WeakMap<OoxmlElement, boolean>();
+
+/**
+ * Whether the block holds an instruction text or a simple field anywhere. A LISTNUM field
+ * needs `w:instrText` (CT_Text, 17.16.23), `w:delInstrText` (CT_Text, 17.16.13), or
+ * `w:fldSimple` (CT_SimpleField, 17.16.19), the nodes the paragraph scan reads, so a block
+ * without any of them needs no paragraph scan. Most blocks of a long document have no field, and
+ * this walk only tests each node's kind and name, with no field state.
+ */
+function mayHoldField(block: OoxmlElement, checkRows = true): boolean {
+  const stack: OoxmlNode[] = [block];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.kind === 'textValue') continue;
+    if (checkRows && node.kind === 'tableRow') {
+      let field = rowHasField.get(node);
+      if (field === undefined) {
+        field = mayHoldField(node, false);
+        rowHasField.set(node, field);
+      }
+      if (field) return true;
+      continue;
+    }
+    if (isInstrText(node) || isFldSimple(node)) return true;
+    for (const child of node.children) stack.push(child);
+  }
+  return false;
+}
 
 /** Whether any paragraph of the story's blocks holds a LISTNUM field; memoized per block. */
 export function storyHasListNumFields(blocks: readonly OoxmlElement[]): boolean {
   for (const block of blocks) {
     let has = blockHasListNum.get(block);
     if (has === undefined) {
-      has = walkStoryParagraphs([block], 8, true).some(
-        (paragraph) => listNumFieldsOf(paragraph).length > 0
-      );
+      has =
+        mayHoldField(block) &&
+        walkStoryParagraphs([block], 8, true).some(
+          (paragraph) => listNumFieldsOf(paragraph).length > 0
+        );
       blockHasListNum.set(block, has);
     }
     if (has) return true;

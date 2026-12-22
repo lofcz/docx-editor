@@ -1,7 +1,7 @@
 // A keystroke publishes a layout whose pages are the previous objects but the one it changed.
 // The card anchors carry over from the previous index with that page's anchors swapped in, and
-// must equal the index built from scratch, including a paragraph split across two pages, where
-// the first page wins.
+// must equal the index built from scratch, including both pages of a split paragraph
+// (p, CT_P, ECMA-376 Part 1, 17.3.1.22).
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
@@ -9,7 +9,9 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 import { expect, test } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
 import { createDocxEditor } from '../docx-editor.ts';
-import { createAnchorIndex } from '../docx-editor-anchors.ts';
+import { reviewPosition } from '../../layout/review-support.ts';
+import { paragraphFragmentsOf } from '../../layout/semantic-records.ts';
+import { createAnchorIndex, selectionReviewAnchor } from '../docx-editor-anchors.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
@@ -58,9 +60,33 @@ test('the anchors after a keystroke equal the ones built from scratch', () => {
       const layout = surface.layout();
       const carried = anchors(layout);
       expect(carried).not.toBe(previous);
-      expect([...carried.entries()].sort()).toEqual(
-        [...createAnchorIndex()(layout).entries()].sort()
+      const fresh = createAnchorIndex()(layout);
+      expect([...carried.entries()].sort()).toEqual([...fresh.entries()].sort());
+      const splitId = ids[40]!;
+      const selected = selectionReviewAnchor(layout, splitId, () => {
+        throw new Error('A split body paragraph should not need the complete review index.');
+      });
+      const fragments = layout.pages.flatMap((page) =>
+        paragraphFragmentsOf(page)
+          .filter((f) => f.paragraphId === splitId)
+          .map((f) => ({ page, f }))
       );
+      expect(fragments.length).toBeGreaterThan(1);
+      const { page, f } = fragments.at(-1)!;
+      const line = f.lines.at(-1)!;
+      for (const offset of [line.range.start, line.range.end]) {
+        const expected = { pageIndex: page.index, y: page.contentBox.y + line.box.y };
+        expect(reviewPosition(carried.get(splitId)!, splitId, offset)).toEqual(expected);
+        expect(reviewPosition(fresh.get(splitId)!, splitId, offset)).toEqual(expected);
+        expect(reviewPosition(selected!, splitId, offset)).toEqual(expected);
+      }
+      const anchor = { paragraphId: splitId, offset: line.range.start };
+      const head = { paragraphId: splitId, offset: line.range.end };
+      surface.setSelection({ anchor: head, head: anchor });
+      expect(editor.getSelectionPlacement()).toEqual({
+        pageIndex: page.index,
+        anchorY: page.contentBox.y + line.box.y,
+      });
       previous = carried;
     }
   } finally {

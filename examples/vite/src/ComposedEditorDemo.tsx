@@ -12,12 +12,12 @@ import { demoExporters } from '../../shared/menu-exporters';
 // The library chrome's styling comes from the CORE stylesheet (`docx-toolbar` and
 // `docx-menubar` families); this demo styles only its own header.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   DocxEditor,
   LocaleProvider,
   useDocxEditor,
-  useDocxSource,
+  useFonts,
   useEditorCaret,
   useEditorEvent,
   useEditorState,
@@ -27,19 +27,23 @@ import {
 // review module on the Root and mount the pane; without the module the same
 // document still opens (final-state view) and the review toolbar controls
 // disable with the engine's own "requires the pro review module" reason.
-import { customNodesModule, reviewModule } from '@docx-editor.dev/pro';
+import { browserSpellcheckModule, customNodesModule, reviewModule } from '@docx-editor.dev/pro';
 import { drawingModule } from '@docx-editor.dev/pro/drawing';
+import { hyphenationModule } from '@docx-editor.dev/pro/hyphenation';
+import { DEMO_HYPHENATION_PATTERNS } from '../../shared/demo-hyphenation';
 import { CustomNodeContextMenu, DocxEditorReview } from '@docx-editor.dev/pro/react';
 import { useWebrtcCollaboration } from '@docx-editor.dev/pro/react/webrtc';
 import { blankDocumentBytes } from '@docx-editor.dev/core/editor';
-import { demoCatalog, demoDirection, demoLanguage } from '../../shared/demo-language';
+import { demoCatalog, demoDirection, demoLocale } from '../../shared/demo-language';
 import { packagedFonts } from '@docx-editor.dev/fonts';
+import { demoFonts } from '../../shared/demo-fonts';
+import { emojiFonts } from '@docx-editor.dev/fonts/emoji';
 import { googleFonts } from '@docx-editor.dev/fonts/google';
 import { BrandLogo } from '../../shared/BrandLogo';
 import { AdapterSwitcher } from '../../shared/AdapterSwitcher';
 import { sourceUrlFor } from '../../shared/config';
 import { DEMO_GITHUB_MARK } from '../../shared/demo-icons';
-import { storedRulers, saveRulers, DEMO_ZOOM_MODE } from '../../shared/demo-view';
+import { storedRulers, saveRulers, watchZoomCorner, DEMO_ZOOM_MODE } from '../../shared/demo-view';
 import { DemoExportMenu } from './DemoExportMenu';
 import { ReviewSettings, storedReviewPane, useStoredReviewPane } from './ReviewSettings';
 import { DemoSidePanel, useChartPaneRequests } from './DemoSidePanel';
@@ -72,15 +76,19 @@ import {
  * `customNodesModule` shows `defineCustomNode`: an inline content control tagged
  * `docx:citation?...` is recognized as a typed node carrying the payload above (open
  * e2e/fixtures/sdt-custom-tag-original.docx to see one). `drawingModule()` paints charts,
- * SmartArt saved without its drawing, glow and reflection effects, WordArt, and EMF and WMF
- * pictures. Each accepts `{ licenseKey }` — optional while
+ * DrawingML diagrams saved without a drawing, glow and reflection effects, VML text paths, and
+ * EMF/WMF pictures. `hyphenationModule()` hyphenates Danish, German, and Norwegian text in
+ * documents that turn on automatic hyphenation, with the patterns that the demo passes. Each accepts `{ licenseKey }` — optional while
  * licensing is honor-system.
  */
 const PRO_MODULES = [
   drawingModule(),
+  hyphenationModule({ patterns: DEMO_HYPHENATION_PATTERNS }),
   // The example starts with the pane closed, so comments show as margin miniatures; the
   // header's settings panel saves other choices over that.
   reviewModule({ pane: storedReviewPane() }),
+  // The browser's spellchecker and proofing extensions check the pages.
+  browserSpellcheckModule(),
   customNodesModule({
     nodes: [DEMO_CITATION],
     // A payload comes from a file the sender wrote, so a mismatch is an ordinary property of an
@@ -109,7 +117,7 @@ function downloadDocx(bytes: ArrayBuffer | Uint8Array, name: string): void {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Perf HUD: the surface's own pass timings, bottom-left, chip-collapsed
+// Perf HUD: keep the timing button opposite the zoom controls in either direction.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** `4.2ms` under ten, whole milliseconds above — small numbers are where tenths matter. */
@@ -141,7 +149,7 @@ const PERF_TIPS = {
     'Keystroke to next paint, from the Event Timing API. delay = how long the event sat queued before its handler ran. The browser only reports events over 16ms, so quiet typing may not update this.',
   stale: 'Layout passes discarded because the document changed again before they could publish.',
   fonts:
-    'Which measurer produced this layout. shaped = HarfBuzz over real font bytes (Word-accurate wrap points); fixed = monospace estimate, the zero-config fallback.',
+    'Which measurer produced this layout. shaped = HarfBuzz over real font bytes (accurate wrap points); fixed = monospace estimate, the zero-config fallback.',
   rev: 'Document revision — the number of committed transactions this session.',
 } as const;
 
@@ -310,7 +318,7 @@ function PerfHud() {
   if (!editor) return null;
   return (
     <div
-      className="absolute bottom-3 left-3 z-50 flex flex-col items-start gap-2"
+      className="absolute bottom-3 start-3 z-50 flex flex-col items-start gap-2"
       data-testid="composed-perf"
     >
       {open && reading ? (
@@ -414,7 +422,7 @@ function EditorChrome({
   // A right-to-left interface starts new documents right to left, in the interface language.
   const newDocument = () => {
     const rtl = demoDirection() === 'rtl';
-    const language = DEMO_CATALOG?._lang;
+    const language = demoCatalog?._lang;
     if (!collaborating)
       editor?.load(
         blankDocumentBytes(
@@ -601,8 +609,8 @@ function EditorChrome({
         }}
       />
 
-      {/* A compatibility bar when document fonts render in substitutes. */}
-      <DocxEditor.FontNotice />
+      {/* Offers a field update when the document asks for one on open. */}
+      <DocxEditor.FieldUpdateNotice />
 
       {/* Explains a file that did not open, with an action to try another one. */}
       <DocxEditor.OpenFailure
@@ -632,7 +640,8 @@ function DocumentDock({ title }: { title: string }) {
   const saveDocument = useSaveDocument(title);
   return (
     <div className="demo-dock">
-      <DocxEditor.Toolbar className="demo-docbar" onSave={saveDocument}>
+      {/* The workspace shows DocxEditor.WriteLockNotice, so the bar does not repeat it. */}
+      <DocxEditor.Toolbar className="demo-docbar" onSave={saveDocument} writeLockStatus={false}>
         <DocxEditor.Toolbar.EditingMode hidden />
         <DocxEditor.Toolbar.Zoom hidden />
       </DocxEditor.Toolbar>
@@ -673,9 +682,45 @@ function RulerRow() {
 // `?lang=ar` (or any shipped locale code) translates the chrome; the settings panel sets it.
 // Under `LocaleProvider` the library parts mirror on their own for a right-to-left catalog;
 // the demo's own header is not a library part, so the wrapper takes the catalog direction.
-const DEMO_CATALOG = demoCatalog(demoLanguage());
+// Regional settings (dates, measurement unit) follow the interface language.
+const DEMO_LOCALE = demoLocale();
 
-export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
+interface DemoProps {
+  fixtureUrl: string;
+  bytes: Uint8Array | undefined;
+  loadError: Error | null;
+}
+
+type DemoRoom = Pick<
+  ReturnType<typeof useWebrtcCollaboration>,
+  'document' | 'modules' | 'session' | 'pending' | 'connect' | 'leave'
+>;
+
+export function ComposedEditorDemo(props: DemoProps) {
+  // `unsyncedChanges` changes on each edit and acknowledgment. These controls
+  // only need the room, its lifecycle, and the document. Keep their props stable.
+  const { document, modules, session, pending, connect, leave } = useWebrtcCollaboration({
+    modules: PRO_MODULES,
+  });
+  return (
+    <DemoSurface
+      {...props}
+      document={document}
+      modules={modules}
+      session={session}
+      pending={pending}
+      connect={connect}
+      leave={leave}
+    />
+  );
+}
+
+const DemoSurface = memo(function DemoSurface({
+  fixtureUrl,
+  bytes,
+  loadError,
+  ...collaboration
+}: DemoProps & DemoRoom) {
   const showAdapterSwitcher =
     Boolean(import.meta.env.DEV) || import.meta.env.VITE_ENABLE_FRAMEWORK_SWITCHER === 'true';
   const [colorMode, setColorMode] = useState<'light' | 'dark'>('light');
@@ -702,7 +747,6 @@ export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
     setPanelTab(tab);
     setPanelOpen(true);
   }, []);
-  const collaboration = useWebrtcCollaboration({ modules: PRO_MODULES });
   // The citation details card, owned HERE so both openers share it: a click on the chip
   // (`CustomNodeChrome.onNodeClick`) and the context menu's Edit row (`onEditNode`).
   const [citationCard, setCitationCard] = useState<CitationCard | null>(null);
@@ -712,13 +756,8 @@ export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
   const [citationForm, setCitationForm] = useState<CitationFormState | null>(null);
   const closeCitationForm = useCallback(() => setCitationForm(null), []);
 
-  // The whole boot in ONE call: fetch the fixture, serve Word's default substitute faces
-  // (Carlito for Calibri, Liberation Serif for Times, …), register them for paint, compose
-  // the configuration, and cancel the fetch if this unmounts. Only the fetch — on the
-  // on-demand path there is no font work in flight to cancel, because none starts until
-  // the engine has parsed the document.
-  //
-  // Both resolvers resolve ON DEMAND: the engine calls them after the parse with the
+  // The parent fetches the fixture while this component loads.
+  // The engine calls the resolvers after the parse with the
   // families this fixture declares. A family loads when the document names it, or when it
   // is the document's default face — Calibri here, so Carlito comes along whatever the
   // fixture says. What it avoids is loading all five eager families up front.
@@ -739,22 +778,15 @@ export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
   // one. They load in the background: the first paint never waits for 4-8 MB faces, and
   // the document lays out again when they arrive.
   //
-  // The trade is one reflow. Nothing can know the families before the parse, so the
-  // document opens on the fixed measurer and re-paginates when the faces land; the eager
-  // `{ fonts: defaultFonts }` still holds `document` back until fonts settle, at the cost
-  // of all 20 eager faces on every document.
-  const {
-    document: bytes,
-    fonts,
-    error: loadError,
-  } = useDocxSource(fixtureUrl, {
-    fonts: [packagedFonts(), googleFonts({ cjk: true })],
-  });
+  // Give the opening page a chance to use its packaged faces before it appears.
+  // Keep the catalog available even when downloads stall.
+  const origins = useFonts(packagedFonts(), googleFonts({ cjk: true }), emojiFonts());
+  const fonts = useMemo(() => demoFonts(origins), [origins]);
 
   const activeDocument = collaboration.document ?? bytes;
 
   return (
-    <LocaleProvider {...(DEMO_CATALOG ? { i18n: DEMO_CATALOG } : {})}>
+    <LocaleProvider {...(demoCatalog ? { i18n: demoCatalog } : {})}>
       <div
         className={`docx-editor demo-app${colorMode === 'dark' ? ' dark' : ''}`}
         data-testid="composed-mount"
@@ -768,13 +800,13 @@ export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
           </div>
         ) : (
           // Authoring is ambient: comments and tracked changes take their `@w:author` from
-          // `author`, the way the Office JS API sources it from context. A real app supplies
+          // `author`, the way the Office.js API sources it from context. A real app supplies
           // the signed-in user; a demo supplies a name so replies can be written at all.
           //
           // In a room that name is the one the author typed when they joined. Two names for one
           // person is a bug the document keeps: the room showed "Timur" while every comment they
           // wrote was signed "Demo Reviewer", and `@w:author` is what a reviewer opening the file
-          // in Word reads months later.
+          // elsewhere reads months later.
           <DocxEditor.Root
             key={collaboration.session?.documentId ?? 'local-document'}
             {...(activeDocument ? { document: activeDocument } : {})}
@@ -782,9 +814,10 @@ export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
             // The demo always opens ready to type: without an explicit mode, a document
             // carrying `w:trackRevisions` opens in suggesting (the Root follows the file).
             mode="edit"
+            {...(DEMO_LOCALE ? { locale: DEMO_LOCALE } : {})}
             zoomMode={DEMO_ZOOM_MODE}
             modules={collaboration.modules}
-            {...(fonts ? { fonts } : {})}
+            fonts={fonts}
             onFontError={(error) => console.warn(`[fonts] ${error.code}: ${error.message}`)}
           >
             <DemoEditorEffects onChartPane={showPanel} />
@@ -807,7 +840,7 @@ export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
             />
             {/* The workspace: the page column with its dock, and the side panel beside it. */}
             <div className="demo-workspace">
-              <section className="demo-docpane" aria-label="Document">
+              <section ref={watchZoomCorner} className="demo-docpane" aria-label="Document">
                 <DocumentDock title={title} />
                 {rulers ? <RulerRow /> : null}
                 {/* The viewport stays FULL-WIDTH so the vertical ruler (an absolute
@@ -852,6 +885,8 @@ export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
                         }
                       />
                     </DocxEditor.ContextMenu>
+                    {/* The menu that a row, column, or table grip opens, from the same parts. */}
+                    <DocxEditor.TableMenu />
                     <DrawingsE2eBridge />
                     <ReviewWritesE2eBridge />
                     {/* Custom remote-caret labels (PRO): the engine positions and colours each
@@ -880,6 +915,11 @@ export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
                   {/* Absolute in `.demo-main`, the positioned row. Placed inside the viewport, it would
                 still render into this row, so it never scrolls away with the pages. */}
                   <DocxEditor.PageNumber />
+                  {/* Why edits are refused at the caret (viewing mode, protection, a locked
+                control), pinned over the bottom of the workspace like the page number. */}
+                  <DocxEditor.WriteLockNotice />
+                  {/* Why the last key, paste, or command was refused, in the same place. */}
+                  <DocxEditor.RefusalNotice />
                   {/* The library's loading overlay, pinned over the workspace (`.demo-main` is
                 the positioned ancestor). Zero conditions wired here: the engine opens a
                 big file behind one painted frame and reports `isOpening`, so picking a
@@ -928,9 +968,11 @@ export function ComposedEditorDemo({ fixtureUrl }: { fixtureUrl: string }) {
                 </>
               ) : null}
             </div>
+            {/* Late font warnings must not move the page under the reader. */}
+            <DocxEditor.FontNotice />
           </DocxEditor.Root>
         )}
       </div>
     </LocaleProvider>
   );
-}
+});

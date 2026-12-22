@@ -2,14 +2,8 @@
 // `HeadlessDocumentView` to reuse the live surface's already-settled layout (when the
 // package has no tracked-change divergence) or read-through its warm paragraph break cache.
 
-import type {
-  HeadlessDocumentView,
-  OoxmlPackage,
-} from '@docx-editor.dev/core/store';
-import {
-  resolveHeaderFooterPartsBySection,
-  resolveNotesPart,
-} from '@docx-editor.dev/core/store';
+import type { HeadlessDocumentView, OoxmlPackage } from '@docx-editor.dev/core/store';
+import { resolveHeaderFooterPartsBySection, resolveNotesPart } from '@docx-editor.dev/core/store';
 import { mayHaveRevisionSite } from '../store/store/revision-site-candidates.ts';
 import type { ParagraphLayoutCache, ParagraphLayoutKey } from './layout-cache.ts';
 import type { PendingLine } from './pending-line.ts';

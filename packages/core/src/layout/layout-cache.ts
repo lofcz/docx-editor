@@ -1,20 +1,13 @@
+import { resetPreparedKeyScope } from './prepared-block-memo.ts';
 import { unsupportedContentOf } from './unsupported-content.ts';
+import { enableParagraphReuse, clearParagraphReuse } from './paragraph-reuse-index.ts';
 import { registerWidthAlternativeReader } from './paragraph-cache-width-reuse.ts';
 import { ParagraphCacheLru } from './paragraph-cache-lru.ts';
 import { estimatedParagraphCacheEntryBytes } from './paragraph-cache-weight.ts';
 import { registerParagraphCachePeek } from './paragraph-cache-peek.ts';
-// Reusing measured and broken lines across revisions (task 9.2).
-//
-// Breaking a paragraph into lines is the expensive half of layout: every piece is measured,
-// every word boundary tested. PLACING those lines — assigning y, cutting fragments at page
-// boundaries — is arithmetic over results already in hand. So the break is cached and the
-// placement is always redone, which keeps pagination correct after an edit anywhere above
-// while a paragraph nobody touched is never measured twice.
-//
-// A cache is only safe if its key covers everything the cached value depends on. Miss one
-// input and the editor shows geometry for a document that no longer exists — worse than no
-// cache at all, because it looks right. The key therefore spans:
-//
+// Cache line breaks separately from placement across revisions. Recompute
+// vertical positions and page boundaries when the preceding flow changes.
+// Keys include all inputs that can change a line break.
 //   CONTENT      the paragraph's text and the run properties over it
 //   PROPERTIES   the paragraph's own properties, which decide indents and alignment
 //   WIDTH        the space available, since the same text breaks differently in a narrower
@@ -44,6 +37,7 @@ import {
   XSI_NAMESPACE_URI,
 } from '../store/package/ooxml-shared.ts';
 import { keepsSubtreeMemo } from '../store/package/subtree-memo-policy.ts';
+import { createReparsedBlockMatcher } from './reparsed-block-matcher.ts';
 import { framedTokenJoin } from './framed-token.ts';
 import { tableCellBreakKeyChunksOf } from './table-cell-break-keys.ts';
 
@@ -142,9 +136,20 @@ export function rememberLayoutProperties(properties: readonly OoxmlProperty[]): 
 
 const layoutTokenEncoder = new TextEncoder();
 
-/** Collision-resistant, platform-neutral cache fingerprint over a framed string. */
+/** Tokens up to this many UTF-16 units encode into one reused buffer, not a new array each. */
+const REUSED_ENCODE_UNITS = 64 * 1024;
+// UTF-8 needs at most three bytes per UTF-16 unit.
+const encodeBuffer = new Uint8Array(REUSED_ENCODE_UNITS * 3);
+
+/**
+ * Collision-resistant, platform-neutral cache fingerprint over a framed string. A token up to
+ * {@link REUSED_ENCODE_UNITS} encodes into a shared buffer: hashing is synchronous and never
+ * re-entered, and a new array for every node was a measurable part of keying a long document.
+ */
 function layoutTokenDigest(token: string): string {
-  return sha256FontBytes(layoutTokenEncoder.encode(token));
+  if (token.length > REUSED_ENCODE_UNITS) return sha256FontBytes(layoutTokenEncoder.encode(token));
+  const { written } = layoutTokenEncoder.encodeInto(token, encodeBuffer);
+  return sha256FontBytes(encodeBuffer.subarray(0, written));
 }
 
 interface CachedLayoutDigest {
@@ -214,21 +219,23 @@ interface LayoutKeyMemoMap<K extends object, V> {
 }
 
 interface LayoutKeyMemoScope {
+  readonly reparsed?: (node: OoxmlNode) => OoxmlNode | undefined;
   readonly nodeDigests: LayoutKeyMemoMap<object, string>;
   readonly paragraphKeys: LayoutKeyMemoMap<object, ParagraphKeyMemo>;
 }
 
-/**
- * Content digests for live editing, shared by every live cache. A digest depends only on the
- * node's own immutable content, so two caches can never disagree about one. Sharing lets an
- * open compute them in short tasks before its first layout ({@link warmLayoutNodeDigests}).
- */
+/** All content-keyed caches can share digests of immutable nodes. */
 const liveNodeDigests = new WeakMap<object, string>();
 
-function createLayoutKeyMemoScope(retainAcrossPasses: boolean): LayoutKeyMemoScope {
+function createLayoutKeyMemoScope(
+  retainAcrossPasses: boolean,
+  byReference = false,
+  standalone = false
+): LayoutKeyMemoScope {
   return retainAcrossPasses
     ? {
-        nodeDigests: liveNodeDigests,
+        reparsed: standalone ? createReparsedBlockMatcher(layoutNodeDigest) : undefined,
+        nodeDigests: byReference ? new WeakMap<object, string>() : liveNodeDigests,
         paragraphKeys: new WeakMap<object, ParagraphKeyMemo>(),
       }
     : {
@@ -291,16 +298,6 @@ function nodeLayoutIdentity(node: OoxmlNode, scope: LayoutKeyMemoScope): string 
   return digest;
 }
 
-/**
- * Digest `nodes` into the live digest memo, so a later layout pass keys them without hashing
- * their content again. Hashing a long table's rows took about a second in the first pass.
- */
-export function warmLayoutNodeDigests(nodes: readonly OoxmlNode[]): void {
-  for (const node of nodes) {
-    if (node.kind !== 'textValue') nodeLayoutIdentity(node, sharedLayoutKeyMemoScope);
-  }
-}
-
 /** The layout digest of `node`'s content, from the live digest memo. */
 export function layoutNodeDigest(node: OoxmlNode): string {
   return nodeLayoutIdentity(node, sharedLayoutKeyMemoScope);
@@ -351,12 +348,79 @@ function namespaceToken(namespaceUri: string | undefined): string {
   return KNOWN_NAMESPACE_TOKENS.get(namespaceUri) ?? `u${namespaceUri}`;
 }
 
+/**
+ * Short codes for common node kinds, as {@link KNOWN_NAMESPACE_TOKENS} does for namespaces. A
+ * kind outside the table keeps its full name behind a `u` prefix, so the encoding stays
+ * injective.
+ */
+const KNOWN_KIND_TOKENS = new Map(
+  [
+    'generic',
+    'run',
+    'runProperties',
+    'text',
+    'paragraph',
+    'paragraphProperties',
+    'hyperlink',
+    'tab',
+    'hardBreak',
+    'fldChar',
+    'instrText',
+    'fldSimple',
+    'bookmarkStart',
+    'bookmarkEnd',
+    'revisionInsert',
+    'revisionDelete',
+    'deletedText',
+    'table',
+    'tableRow',
+    'tableCell',
+    'tableProperties',
+    'tableGrid',
+    'contentControl',
+    'contentControlProperties',
+    'contentControlContent',
+    'commentReference',
+    'noteReference',
+    'drawing',
+    'inlineDrawing',
+    'anchoredDrawing',
+  ].map((kind, index) => [kind, `k${index}`])
+);
+
+const kindToken = (kind: string): string => KNOWN_KIND_TOKENS.get(kind) ?? `u${kind}`;
+
+/**
+ * A node id, short when it is its parent's id plus one more path step. Ids are minted as the
+ * parent's id, a dot, and the child's index, so most of an id repeats the parent's id, which
+ * the parent's token already holds. An id written out in full was about a third of all key
+ * text. `r` marks a relative id and `a` a full one: with the parent's id fixed, two different
+ * ids never share a token.
+ */
+function idToken(id: string, parentId: string | undefined): string {
+  if (
+    parentId !== undefined &&
+    id.length > parentId.length + 1 &&
+    id.charCodeAt(parentId.length) === 46 &&
+    id.startsWith(parentId)
+  )
+    return `r${id.slice(parentId.length + 1)}`;
+  return `a${id}`;
+}
+
+/**
+ * The layout token of `node`. Role tags are one letter (`t` text, `e` element, `i` inline
+ * child, `d` child digest), kinds and namespaces have short codes, and an inline child's id is
+ * relative to `parentId`, the id of the element whose token holds it. Every part is framed, so
+ * the tags only need to differ from each other.
+ */
 function computeNodeToken(
   node: OoxmlNode,
-  scope: LayoutKeyMemoScope = sharedLayoutKeyMemoScope
+  scope: LayoutKeyMemoScope = sharedLayoutKeyMemoScope,
+  parentId?: string
 ): string {
   if (nodeTokenTestObserver) nodeTokenTestObserver.nodeVisits += 1;
-  if (node.kind === 'textValue') return framedTokenJoin(['text', node.value]);
+  if (node.kind === 'textValue') return framedTokenJoin(['t', node.value]);
   const attributes: string[] = [];
   const unsupported = unsupportedContentOf(node);
   if (unsupported)
@@ -389,19 +453,23 @@ function computeNodeToken(
     // A child of leaves (`w:rPr` of `w:b` and `w:sz`, or `w:t`) costs no more to re-read than
     // its digest and makes up most of a document's elements, so its token stays inline.
     // Frame each role as well as its value: no token can masquerade as another kind of child.
+    // A digest stands alone, so its node's id is written in full; an inline child's id is
+    // relative to this node's.
     children.push(
       child.kind === 'textValue'
         ? computeNodeToken(child)
         : readsInline(child)
-          ? framedTokenJoin(['child-inline', computeNodeToken(child, scope)])
-          : framedTokenJoin(['child-digest', nodeLayoutIdentity(child, scope)])
+          ? framedTokenJoin(['i', computeNodeToken(child, scope, node.id)])
+          : framedTokenJoin(['d', nodeLayoutIdentity(child, scope)])
     );
   }
+  // The element's own namespace is part of its identity: a foreign `x:sz` is not a `w:sz`.
   return framedTokenJoin([
-    'element',
-    node.kind,
+    'e',
+    kindToken(node.kind),
+    namespaceToken(node.namespaceUri),
     node.localName,
-    node.id,
+    idToken(node.id, parentId),
     framedTokenJoin(attributes),
     framedTokenJoin(children),
   ]);
@@ -464,7 +532,7 @@ export const PARAGRAPH_KEY_INPUT_ROLES = {
   'memo-identity' | 'memo-compared' | 'memo-derived'
 >;
 
-interface ParagraphKeyMemoEntry {
+export interface ParagraphKeyMemoEntry {
   readonly producerIdentity: string;
   readonly width: number;
   readonly drawingIdentity: string;
@@ -501,19 +569,20 @@ export function paragraphLayoutKey(inputs: ParagraphKeyInputs): ParagraphLayoutK
 
 function paragraphLayoutKeyInScope(
   inputs: ParagraphKeyInputs,
-  scope: LayoutKeyMemoScope
+  scope: LayoutKeyMemoScope,
+  identityOf = nodeLayoutIdentity,
+  exactWidth = false
 ): ParagraphLayoutKey {
-  // Width is quantized to a thousandth of a point: a width that differs by less than that
-  // cannot move a break, and keying on the raw float would miss on every scroll that
-  // recomputes it.
-  const width = Math.round(inputs.width * 1000);
+  // Preserve existing cache keys. Standalone w:tc probes (CT_Tc, ECMA-376 §17.4.65)
+  // need the exact width: the last adjusted space can absorb even a rounding residual.
+  const width = exactWidth ? inputs.width : Math.round(inputs.width * 1000);
   const drawingToken = inputs.drawingToken ?? '';
   const projectionToken = inputs.projectionToken ?? '';
   const exclusionToken = inputs.exclusionToken ?? '';
   const properties =
     immutablePropertyDigests.get(inputs.properties) ??
     reusableLayoutTokenDigest(propertiesToken(inputs.properties));
-  const nodeIdentity = nodeLayoutIdentity(inputs.paragraph, scope);
+  const nodeIdentity = identityOf(inputs.paragraph, scope);
   const producerIdentity = reusableLayoutTokenDigest(inputs.producer);
   const drawingIdentity = reusableLayoutTokenDigest(drawingToken);
   const projectionIdentity = reusableLayoutTokenDigest(projectionToken);
@@ -578,47 +647,6 @@ export {
   tableCellBreakKeysOf,
 } from './table-cell-break-keys.ts';
 
-const fastRetainHandlers = new WeakMap<object, (chunks: readonly (readonly string[])[]) => void>();
-const chunkCollectors = new WeakMap<Set<string>, (readonly string[])[]>();
-
-/**
- * Create a lightweight retention collector for multi-section layout passes.
- *
- * When backed by a budgeted paragraph cache, live break key arrays are collected by reference
- * and stamped directly during retention — avoiding building and hashing a document-sized
- * intermediate `Set<string>` on every stride pass.
- * @internal
- */
-export function createRetainKeyCollector(): Set<string> {
-  const set = new Set<string>();
-  chunkCollectors.set(set, []);
-  return set;
-}
-
-/**
- * Flush a collector created by {@link createRetainKeyCollector} into `cache`.
- * @internal
- */
-export function flushRetainKeyCollector<T>(
-  cache: ParagraphLayoutCache<T> | undefined,
-  collector: Set<string>
-): void {
-  if (!cache) return;
-  const chunks = chunkCollectors.get(collector);
-  if (chunks) {
-    const fast = fastRetainHandlers.get(cache);
-    if (fast && collector.size === 0) {
-      fast(chunks);
-      return;
-    }
-    for (let i = 0; i < chunks.length; i += 1) {
-      const chunk = chunks[i]!;
-      for (let j = 0; j < chunk.length; j += 1) collector.add(chunk[j]!);
-    }
-  }
-  cache.retain(collector);
-}
-
 /**
  * Retain a pass's live keys: its block keys plus the recorded cell keys of its tables.
  *
@@ -633,52 +661,12 @@ export function retainLiveBreakKeys<T>(
   tables: readonly object[]
 ): void {
   if (!cache) return;
-  if (collector) {
-    const chunks = chunkCollectors.get(collector);
-    if (chunks) {
-      if (blockKeys.length > 0) chunks.push(blockKeys);
-      for (let i = 0; i < tables.length; i += 1) {
-        const tableChunks = tableCellBreakKeyChunksOf(tables[i]!);
-        if (!tableChunks) continue;
-        for (let j = 0; j < tableChunks.length; j += 1) {
-          const chunk = tableChunks[j]!;
-          if (chunk.length > 0) chunks.push(chunk);
-        }
-      }
-      return;
-    }
-    for (let i = 0; i < blockKeys.length; i += 1) collector.add(blockKeys[i]!);
-    for (let i = 0; i < tables.length; i += 1) {
-      const tableChunks = tableCellBreakKeyChunksOf(tables[i]!);
-      if (!tableChunks) continue;
-      for (let j = 0; j < tableChunks.length; j += 1) {
-        const chunk = tableChunks[j]!;
-        for (let k = 0; k < chunk.length; k += 1) collector.add(chunk[k]!);
-      }
-    }
-    return;
-  }
-  const fast = fastRetainHandlers.get(cache);
-  if (fast) {
-    const chunks: (readonly string[])[] = [];
-    if (blockKeys.length > 0) chunks.push(blockKeys);
-    for (let i = 0; i < tables.length; i += 1) {
-      const tableChunks = tableCellBreakKeyChunksOf(tables[i]!);
-      if (!tableChunks) continue;
-      for (let j = 0; j < tableChunks.length; j += 1) {
-        const chunk = tableChunks[j]!;
-        if (chunk.length > 0) chunks.push(chunk);
-      }
-    }
-    fast(chunks);
-    return;
-  }
-  const retained = new Set<string>();
+  const retained = collector ?? new Set<string>();
   for (const key of blockKeys) retained.add(key);
   for (const table of tables)
     for (const chunk of tableCellBreakKeyChunksOf(table) ?? [])
       for (const key of chunk) retained.add(key);
-  cache.retain(retained);
+  if (!collector) cache.retain(retained);
 }
 
 /**
@@ -762,10 +750,51 @@ export function createParagraphLayoutCache<T>(
   return createBudgetedParagraphLayoutCache(options, DEFAULT_PARAGRAPH_CACHE_BUDGET);
 }
 
+// The surface and export own immutable w:p (CT_P, ECMA-376 Part 1, 17.3.1.22)
+// and w:tbl (CT_Tbl, §17.4.37) subtrees. A change replaces the node and its
+// ancestors, even for projections with the same authored id. No tree walk is needed.
+// Keep tokens private to each cache and distinct across clears and content keys.
+let nextNodeToken = 0;
+function immutableNodeIdentity(node: OoxmlNode, scope: LayoutKeyMemoScope): string {
+  const keys = scope.nodeDigests;
+  const known = keys.get(node);
+  if (known !== undefined) return known;
+  const match = scope.reparsed?.(node);
+  const token = (match && keys.get(match)) ?? `node-${++nextNodeToken}`;
+  keys.set(node, token);
+  return token;
+}
+
+/** @internal Standalone sessions match uncached geometry. Editors retain their usual width keys. */
+export function createSessionBreakCache<T>(
+  mode: 'shared' | 'local' | 'standalone' = 'local'
+): ParagraphLayoutCache<T> {
+  // A collaboration session can rebuild every w:p on attachment or reconnect.
+  // Preserve content keys there, so unchanged pages need no background reflow.
+  if (mode === 'shared') return createParagraphLayoutCache<T>();
+  return createBudgetedParagraphLayoutCache(
+    {},
+    DEFAULT_PARAGRAPH_CACHE_BUDGET,
+    immutableNodeIdentity,
+    mode === 'standalone'
+  );
+}
+
+/** Construction cache for an export that releases its incremental state after layout. */
+export function createExportParagraphLayoutCache<T>(): ParagraphLayoutCache<T> {
+  return createBudgetedParagraphLayoutCache(
+    { retainAcrossPasses: false },
+    DEFAULT_PARAGRAPH_CACHE_BUDGET,
+    immutableNodeIdentity
+  );
+}
+
 /** @internal {@link createParagraphLayoutCache} with explicit byte budgets. */
 export function createBudgetedParagraphLayoutCache<T>(
   options: ParagraphLayoutCacheOptions,
-  budget: ParagraphLayoutCacheBudget
+  budget: ParagraphLayoutCacheBudget,
+  identityOf = nodeLayoutIdentity,
+  standalone = false
 ): ParagraphLayoutCache<T> {
   const softEntries =
     options.maxEntries === undefined ? Number.POSITIVE_INFINITY : Math.max(1, options.maxEntries);
@@ -776,7 +805,8 @@ export function createBudgetedParagraphLayoutCache<T>(
   const hardBytes = Math.max(softBytes, budget.hardBytes);
   const retainAcrossPasses = options.retainAcrossPasses ?? true;
   const entries = new ParagraphCacheLru<T>();
-  let keyMemoScope = createLayoutKeyMemoScope(retainAcrossPasses);
+  const byReference = identityOf === immutableNodeIdentity;
+  let keyMemoScope = createLayoutKeyMemoScope(retainAcrossPasses, byReference, standalone);
   let generation = 0;
   let retentionTick = 0;
   // Bytes written since the last retain, and the live bytes that retain named. A pass that
@@ -830,7 +860,7 @@ export function createBudgetedParagraphLayoutCache<T>(
   const cache: ParagraphLayoutCache<T> = {
     retainAcrossPasses,
     keyFor(inputs) {
-      return paragraphLayoutKeyInScope(inputs, keyMemoScope);
+      return paragraphLayoutKeyInScope(inputs, keyMemoScope, identityOf, standalone);
     },
     get(key) {
       const entry = entries.entry(key, true);
@@ -872,26 +902,34 @@ export function createBudgetedParagraphLayoutCache<T>(
       }
       namedBytes = named;
       admittedBytes = 0;
-      const swept = entries.sweepRetention(
-        generation,
-        previous,
-        RETAIN_GENERATION_TTL,
-        softBytes,
-        softEntries
-      );
-      staleEvictions += swept.stale;
-      supersededEvictions += swept.superseded;
-      evictions += swept.stale + swept.superseded;
+      for (const entry of entries.fromOldest()) {
+        if (generation - Math.max(entry.touched, entry.named) > RETAIN_GENERATION_TTL) {
+          remove(entry.key);
+          staleEvictions += 1;
+        } else if (
+          // Listed as live by the previous retain, not by this one, and untouched since:
+          // the document no longer has this break. Only lanes retain can enumerate are
+          // judged; notes, textboxes and furniture live on touches and the TTL alone.
+          entry.named === previous &&
+          entry.touched < previous &&
+          overSoft()
+        ) {
+          remove(entry.key);
+          supersededEvictions += 1;
+        }
+      }
     },
 
     clear() {
       clearedEntries += entries.size;
       entries.clear();
+      clearParagraphReuse(cache);
       admittedBytes = 0;
       namedBytes = 0;
       // Reset both weak live-editor memos and strong one-shot memos. For byte exports this is
       // the phase boundary before review projection/publication, not merely cache housekeeping.
-      keyMemoScope = createLayoutKeyMemoScope(retainAcrossPasses);
+      if (byReference) resetPreparedKeyScope(cache);
+      keyMemoScope = createLayoutKeyMemoScope(retainAcrossPasses, byReference, standalone);
     },
 
     get stats() {
@@ -922,32 +960,11 @@ export function createBudgetedParagraphLayoutCache<T>(
       }
       return undefined;
     });
-  fastRetainHandlers.set(cache, (chunks) => {
-    const previous = generation;
-    generation += 1;
-    let named = 0;
-    for (let i = 0; i < chunks.length; i += 1) {
-      const chunk = chunks[i]!;
-      for (let j = 0; j < chunk.length; j += 1) {
-        const entry = entries.entry(chunk[j]!);
-        if (!entry || entry.named === generation) continue;
-        entry.named = generation;
-        named += entry.bytes;
-      }
-    }
-    namedBytes = named;
-    admittedBytes = 0;
-    const swept = entries.sweepRetention(
-      generation,
-      previous,
-      RETAIN_GENERATION_TTL,
-      softBytes,
-      softEntries
+  if (byReference) resetPreparedKeyScope(cache);
+  if (retainAcrossPasses && byReference)
+    enableParagraphReuse(cache, (paragraph, key) =>
+      keyMemoScope.paragraphKeys.get(paragraph)?.entries.find((entry) => entry.key === key)
     );
-    staleEvictions += swept.stale;
-    supersededEvictions += swept.superseded;
-    evictions += swept.stale + swept.superseded;
-  });
   registerParagraphCachePeek(cache, (key) => entries.get(key));
   registerParagraphCacheDiagnostics(cache, {
     snapshot() {

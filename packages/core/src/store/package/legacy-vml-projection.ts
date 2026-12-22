@@ -16,7 +16,7 @@ import {
 import { legacyTemplateOf } from './legacy-vml-textbox-geometry.ts';
 import { legacyVectorGroup, type LegacyVectorGroup } from './legacy-vml-group.ts';
 import { inlineLegacyProjection, legacyPlaceholderProjection } from './legacy-vml-placeholder.ts';
-import { legacyHorizontalRule } from './legacy-vml-rule.ts';
+import { legacyHorizontalRule, pictureRuleAlign } from './legacy-vml-rule.ts';
 import { legacyPathShape } from './legacy-vml-path-shape.ts';
 import {
   legacyLineReach,
@@ -55,8 +55,8 @@ export type { LegacyGraphicProjection } from './legacy-vml-shapes.ts';
 
 const emptyEdges = Object.freeze({ top: 0, right: 0, bottom: 0, left: 0 });
 const memo = new WeakMap<OoxmlNode, DrawingProjection | null>();
-// Layer order is a signed CSS integer, not a geometric coordinate. Word routinely
-// writes 251658240 here; the coordinate reader's one-million limit rejects that.
+// Layer order is a signed CSS integer, not a geometric coordinate. Files routinely
+// carry 251658240 here; the coordinate reader's one-million limit rejects that.
 function layerOrder(raw = '0'): number {
   if (raw.toLowerCase() === 'auto') return 0;
   if (!/^[+-]?\d{1,10}$/.test(raw)) return NaN;
@@ -340,7 +340,7 @@ function lineGeometry(root: OoxmlElement, floating: boolean): LineGeometry | nul
   const width = Math.abs(to[0] - from[0]),
     height = Math.abs(to[1] - from[1]);
   if (width + height <= 0) return null;
-  // A flip mirrors the line inside the box its points span, as the reference draws it.
+  // A flip mirrors the line inside the box its points span.
   const flip = (styleOf(root)?.get('flip') ?? '').trim().split(/\s+/).filter(Boolean);
   if (flip.some((axis) => axis !== 'x' && axis !== 'y')) return null;
   const end = ([px, py]: readonly [number, number]) =>
@@ -601,6 +601,7 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
     ownerPartName: '',
     kind: floating ? 'anchored' : 'inline',
     relationshipId: photo?.relationshipId ?? null,
+    pictureRuleAlign: photo && !border && !floating ? pictureRuleAlign(root) : undefined,
     docPrId: null,
     name: a(root, 'id') ?? 'Legacy graphic',
     title: a(root, 'title') ?? '',
@@ -752,9 +753,9 @@ function soleImage(
  * atom. Dead MC fallbacks are not visited.
  */
 export function isLegacyVmlAtom(node: OoxmlNode): boolean {
-  if (!element(node)) return false;
-  const object = named(node, WML_NAMESPACE_URI, 'object');
-  if (!object && !named(node, WML_NAMESPACE_URI, 'pict')) return false;
+  if (!element(node) || (node.localName !== 'object' && node.localName !== 'pict')) return false;
+  if (node.namespaceUri !== WML_NAMESPACE_URI) return false;
+  const object = node.localName === 'object';
   if (!memo.has(node)) {
     const preview = object ? embeddedObjectPreview(node) : undefined;
     // A drawing on the line that cannot paint still keeps its box, with a placeholder.

@@ -49,7 +49,6 @@ export function createTableWidthFitEnvelope(columnCount: number): {
   const groups = new Map<string, WidthGroup>();
   let cells = 0;
   let valid = Number.isInteger(columnCount) && columnCount > 0 && columnCount <= 1024;
-  const fmtNum = (value: number): string | number => (Object.is(value, -0) ? '-0' : value);
   function addBounds(
     constraint: CellWidthConstraint,
     required: number,
@@ -59,19 +58,23 @@ export function createTableWidthFitEnvelope(columnCount: number): {
     maximumAvailable: number
   ): boolean {
     if (!valid) return false;
-    const { gridColumn, gridSpan, insetLeft, insetRight, indentLeft, indentRight } = constraint;
+    const values = [
+      constraint.gridColumn,
+      constraint.gridSpan,
+      constraint.insetLeft,
+      constraint.insetRight,
+      constraint.indentLeft,
+      constraint.indentRight,
+      tolerance,
+    ];
     if (
       ++cells > MAX_CELLS ||
-      !Number.isInteger(gridColumn) ||
-      !Number.isInteger(gridSpan) ||
-      !Number.isFinite(insetLeft) ||
-      !Number.isFinite(insetRight) ||
-      !Number.isFinite(indentLeft) ||
-      !Number.isFinite(indentRight) ||
-      !Number.isFinite(tolerance) ||
-      gridColumn < 0 ||
-      gridSpan < 1 ||
-      gridColumn + gridSpan > columnCount ||
+      !values.every(Number.isFinite) ||
+      !Number.isInteger(constraint.gridColumn) ||
+      !Number.isInteger(constraint.gridSpan) ||
+      constraint.gridColumn < 0 ||
+      constraint.gridSpan < 1 ||
+      constraint.gridColumn + constraint.gridSpan > columnCount ||
       !Number.isFinite(required) ||
       !(rejected > required) ||
       tolerance < 0 ||
@@ -83,9 +86,7 @@ export function createTableWidthFitEnvelope(columnCount: number): {
       valid = false;
       return false;
     }
-    const key =
-      `${fmtNum(gridColumn)}|${fmtNum(gridSpan)}|${fmtNum(insetLeft)}|` +
-      `${fmtNum(insetRight)}|${fmtNum(indentLeft)}|${fmtNum(indentRight)}|${fmtNum(tolerance)}`;
+    const key = values.map((value) => (Object.is(value, -0) ? '-0' : String(value))).join('|');
     const previous = groups.get(key);
     if (!previous && groups.size >= MAX_GROUPS) {
       valid = false;
@@ -176,7 +177,7 @@ export function tableWidthEnvelopeHolds(
       sumCols(columns, group.gridColumn, group.gridColumn + group.gridSpan) || total,
       MIN_CELL_BOX_PT
     );
-    const flow = cellFlowBox(false, x, width, 0, Infinity, {
+    const flow = cellFlowBox('horizontal', x, width, 0, Infinity, {
       left: group.insetLeft,
       right: group.insetRight,
       top: 0,

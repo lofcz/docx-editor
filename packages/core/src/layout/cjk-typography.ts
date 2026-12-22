@@ -25,6 +25,13 @@ export interface CjkTypographySettings {
    */
   readonly eastAsianSpacing?: false;
   /**
+   * False when authored run defaults (`w:rPrDefault`, 17.7.5.5) select no East Asian face, so
+   * balanced single-byte and double-byte widths (17.15.3.3) widen no space. Absent when the
+   * defaults select one, or when the styles part omits them.
+   * @internal
+   */
+  readonly balancedSpaceDefaults?: false;
+  /**
    * A legacy compatibility mode (`w:compatSetting` `compatibilityMode` 14 or earlier, or none;
    * rule `lineEndPunctuationAtEveryAlignment`). Line-end punctuation hangs at every paragraph
    * alignment, and the paragraph kinsoku switch does not stop it. With punctuation compression
@@ -63,6 +70,19 @@ export interface CjkTypographySettings {
    */
   readonly noBreakSpaceJoinsSpaces?: true;
   /**
+   * The modern compatibility mode allows a break after a space and hyphen
+   * before a Latin letter (w:compatSetting, CT_CompatSetting, ECMA-376 Part 1
+   * §17.15.3.4, and w:t, CT_Text, §17.3.3.31).
+   * @internal
+   */
+  readonly breakAfterInitialHyphen?: true;
+  /**
+   * The compatibility rule `spaceBreaksBeforeClosingMark` (a legacy mode other than 14): a
+   * space before a closing mark is a line-break opportunity in Latin text.
+   * @internal
+   */
+  readonly spaceBreaksBeforeClosingMark?: true;
+  /**
    * The compatibility setting `w:useWord97LineBreakRules`. With `balancedWidths`, lines in a
    * legacy mode keep natural inter-word spaces in proportional faces.
    * @internal
@@ -90,6 +110,7 @@ export interface CjkParagraphTypography {
    * resolved) means the authored switch decides.
    */
   readonly hangingPunctuation?: boolean;
+  readonly inTableCell?: true;
   /** `w:wordWrap` is off: lines may open between any two characters, not only between words. */
   readonly characterWrap: boolean;
   /**
@@ -218,13 +239,44 @@ export function eastAsiaIsKorean(props: readonly OoxmlProperty[]): boolean {
 }
 
 /**
+ * Whether the paragraph breaks lines at the character level: `w:wordWrap` is off (`CT_OnOff`,
+ * ECMA-376 §17.3.1.45) and the paragraph mark is not Korean (`koreanWordWrap`, which keeps
+ * Latin words whole). Every character, a space too, is then placed as text: a line-end space
+ * that does not fit opens the next line and keeps its advance there, alignment counts the
+ * spaces that end a line, and a field result divides where it reaches the margin.
+ */
+export function breaksAtCharacters(
+  typography: Pick<CjkParagraphTypography, 'characterWrap' | 'koreanWordWrap'>
+): boolean {
+  return typography.characterWrap && !typography.koreanWordWrap;
+}
+
+/**
+ * Whether a justified line that breaks at characters (`breaksAtCharacters`) and ends in spaces
+ * opens a gap between every two characters, its end spaces included. The document defaults
+ * must select an East Asian face (`sourceEastAsianFont`) and keep East Asian spacing on;
+ * otherwise the spaces that end the line hang, as under word wrapping. A distributed line
+ * spreads its characters either way.
+ */
+export function spreadsCharacterGaps(
+  typography: Pick<CjkParagraphTypography, 'characterWrap' | 'koreanWordWrap' | 'settings'>
+): boolean {
+  return (
+    breaksAtCharacters(typography) &&
+    typography.settings?.sourceEastAsianFont === true &&
+    typography.settings.eastAsianSpacing !== false
+  );
+}
+
+/**
  * `markRunProperties` is the paragraph mark's cascaded run properties: its East Asian language
  * decides whether character wrapping keeps Latin words whole (`koreanWordWrap`).
  */
 export function resolveCjkTypography(
   props: readonly OoxmlProperty[],
   settings?: CjkTypographySettings,
-  markRunProperties?: readonly OoxmlProperty[]
+  markRunProperties?: readonly OoxmlProperty[],
+  inTableCell = false
 ): CjkParagraphTypography {
   let { kinsoku, overflowPunctuation, characterWrap } = DEFAULT_CJK_TYPOGRAPHY;
   let justified = false;
@@ -258,6 +310,7 @@ export function resolveCjkTypography(
     settings,
     kinsoku,
     overflowPunctuation,
+    ...(inTableCell ? { inTableCell: true as const } : {}),
     hangingPunctuation:
       overflowPunctuation && settings !== undefined && (distributed || hangingAlignment),
     characterWrap,
@@ -305,6 +358,15 @@ export function isTraditionalChinese(language: string | undefined): boolean {
 /** Whether a normalized East Asian language tag is Korean. */
 export function isKorean(language: string | undefined): boolean {
   return /^ko(?:-|$)/.test(language ?? '');
+}
+
+export function hasNonEastAsianRunLanguage(props: readonly OoxmlProperty[]): boolean {
+  for (let i = props.length - 1; i >= 0; i--) {
+    const prop = props[i]!;
+    if (prop.localName === 'lang' && prop.attributes?.val)
+      return !CJK_LANGUAGE.test(prop.attributes.val);
+  }
+  return false;
 }
 
 export function eastAsianLanguage(props: readonly OoxmlProperty[]): string | undefined {
@@ -403,11 +465,19 @@ export function defaultsTypography(
   stylesRoot: OoxmlElement,
   defaultRun: readonly OoxmlProperty[],
   themeFonts: ThemeFonts
-): Pick<CjkTypographySettings, 'sourceEastAsianFont' | 'eastAsianSpacing'> {
+): Pick<
+  CjkTypographySettings,
+  'sourceEastAsianFont' | 'eastAsianSpacing' | 'balancedSpaceDefaults'
+> {
   const sourceEastAsianFont = defaultsSelectEastAsianFace(defaultRun, themeFonts);
-  const spacing =
-    stylesRoot.namespaceUri !== WML_NAMESPACE_URI ||
-    omittedDocDefaults(stylesRoot).run ||
-    namesEastAsianFont(defaultRun);
-  return spacing ? { sourceEastAsianFont } : { sourceEastAsianFont, eastAsianSpacing: false };
+  const omitted =
+    stylesRoot.namespaceUri !== WML_NAMESPACE_URI || omittedDocDefaults(stylesRoot).run;
+  // Without authored run defaults the application's own East Asian face applies, so balanced
+  // widths still widen spaces.
+  const face = {
+    sourceEastAsianFont,
+    ...(!omitted && !sourceEastAsianFont ? { balancedSpaceDefaults: false as const } : {}),
+  };
+  const spacing = omitted || namesEastAsianFont(defaultRun);
+  return spacing ? face : { ...face, eastAsianSpacing: false };
 }

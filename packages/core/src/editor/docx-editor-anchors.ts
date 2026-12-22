@@ -17,10 +17,35 @@ import {
   type ReviewParagraphAnchor,
   type SemanticLayout,
 } from '@docx-editor.dev/core/layout';
+import {
+  collectReviewAnchors,
+  joinedReviewAnchor,
+  reviewAnchorParts,
+} from '../layout/review-anchor-pages.ts';
+import { pageMayNameParagraph } from '../layout/story-fragments.ts';
 import { bodyReviewAnchors } from '../layout/body-review-anchors.ts';
 import { textboxOnlyLayout } from './textbox-presence-layout.ts';
 import { fragmentParagraphs } from '../layout/line-segments.ts';
 import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
+
+// A prospective w:commentRangeStart (CT_MarkupRange, ECMA-376 Part 1
+// §17.13.4.4) needs only one anchor. Reuse the page membership read for
+// selection geometry. Join the parts of a split w:p (CT_P, §17.3.1.22)
+// in page order. Only other stories need the full lookup.
+export function selectionReviewAnchor(
+  layout: SemanticLayout,
+  id: string,
+  indexOf: ReturnType<typeof createAnchorIndex>
+): ReviewParagraphAnchor | undefined {
+  const parts: ReviewParagraphAnchor[] = [];
+  for (const page of layout.pages) {
+    if (!pageMayNameParagraph(page, id)) continue;
+    const anchor = bodyReviewAnchors(page).get(id);
+    if (anchor) parts.push(anchor);
+  }
+  if (!parts.length) return indexOf(layout).get(id);
+  return parts.length === 1 ? parts[0] : joinedReviewAnchor(parts);
+}
 
 /**
  * Paragraph anchors for every story on a layout, memoized on the layout OBJECT.
@@ -140,11 +165,15 @@ function createStoryAnchorIndex(): (
       last = { pages: weakRefOf(layout.pages), index: weakRefOf(carried) };
       return carried;
     }
-    const index = new Map<string, ReviewParagraphAnchor>();
+    const index = collectReviewAnchors(layout.pages, bodyReviewAnchors);
     for (const page of layout.pages)
-      for (const [id, anchor] of bodyReviewAnchors(page)) if (!index.has(id)) index.set(id, anchor);
-    for (const page of layout.pages)
-      for (const [id, anchor] of otherStoryAnchors(page)) if (!index.has(id)) index.set(id, anchor);
+      for (const [id, anchor] of otherStoryAnchors(page).furniture)
+        if (!index.has(id)) index.set(id, anchor);
+    for (const [id, anchor] of collectReviewAnchors(
+      layout.pages,
+      (page) => otherStoryAnchors(page).notes
+    ))
+      if (!index.has(id)) index.set(id, anchor);
     const complete = ReviewAnchorIndex.from(index);
     cache.set(layout, complete);
     last = { pages: weakRefOf(layout.pages), index: weakRefOf(complete) };
@@ -158,39 +187,36 @@ function sameKeys(a: ReadonlyMap<string, unknown>, b: ReadonlyMap<string, unknow
   return true;
 }
 
+type Anchors = ReadonlyMap<string, ReviewParagraphAnchor>;
 const otherAnchors = new WeakMap<
   SemanticLayout['pages'][number],
-  Map<string, ReviewParagraphAnchor>
+  { furniture: Anchors; notes: Anchors }
 >();
 
-/** Furniture and notes in the same first-page order as the complete index. */
-function otherStoryAnchors(
-  page: SemanticLayout['pages'][number]
-): Map<string, ReviewParagraphAnchor> {
+/** Headers and footers repeat. A paragraph in a footnote or endnote (CT_FtnEdn,
+ * ECMA-376 Part 1, 17.11.10 and 17.11.2) can continue on a different page. */
+function otherStoryAnchors(page: SemanticLayout['pages'][number]) {
   const known = otherAnchors.get(page);
   if (known) return known;
-  const anchors = new Map<string, ReviewParagraphAnchor>();
+  const furniture = new Map<string, ReviewParagraphAnchor>();
+  const notes = new Map<string, ReviewParagraphAnchor>();
   for (const story of [page.header, page.footer]) {
-    if (story) register(anchors, story.fragments, page.index, story.box.y);
+    if (story) register(furniture, story.fragments, page.index, story.box.y);
   }
   for (const area of [page.footnotes, page.endnotes]) {
     if (!area) continue;
-    for (const note of area.notes) register(anchors, note.fragments, page.index, note.box.y);
+    for (const note of area.notes) register(notes, note.fragments, page.index, note.box.y);
   }
+  const anchors = { furniture, notes };
   otherAnchors.set(page, anchors);
   return anchors;
 }
 
-/** One page's body anchors, from the per-page cache the full index reads. */
-const bodyAnchorsOf = (page: SemanticLayout['pages'][number]) => bodyReviewAnchors(page);
-
 /**
  * The previous index with each changed page's anchors swapped in, when nothing else can have
  * moved. A keystroke publishes a new layout whose pages are the previous objects but the one it
- * landed on, and the whole index was built again per keystroke. A changed page qualifies when
- * its body and other stories anchor the same
- * paragraphs; an entry is replaced only where the previous index took it from that page, since
- * the first page wins.
+ * landed on. A changed page qualifies when its stories anchor the same paragraphs.
+ * For a split paragraph, replace only the fragments on changed pages.
  */
 function carriedIndex(
   last: {
@@ -202,25 +228,40 @@ function carriedIndex(
   const previous = last.pages.deref();
   const lastIndex = last.index.deref();
   if (!previous || !lastIndex || previous.length !== layout.pages.length) return null;
-  let index: Map<string, ReviewParagraphAnchor> | null = null;
+  const index = new Map<string, ReviewParagraphAnchor>();
+  const split = new Map<string, readonly ReviewParagraphAnchor[]>();
+  const changed = new Map<ReviewParagraphAnchor, ReviewParagraphAnchor>();
+  const replace = (anchors: Anchors, was: Anchors) => {
+    if (!sameKeys(anchors, was)) return false;
+    for (const [id, anchor] of anchors) {
+      const old = was.get(id)!;
+      if (anchor === old) continue;
+      const prior = lastIndex.get(id)!;
+      if (prior === old) index.set(id, anchor);
+      else {
+        const fragments = reviewAnchorParts(prior);
+        if (fragments) {
+          split.set(id, fragments);
+          changed.set(old, anchor);
+        }
+      }
+    }
+    return true;
+  };
   for (const [position, page] of layout.pages.entries()) {
     const before = previous[position]!;
     if (page === before) continue;
-    const anchors = bodyAnchorsOf(page);
-    const was = bodyAnchorsOf(before);
-    if (!sameKeys(anchors, was)) return null;
-    // A pass lays the page's note areas out again; their paragraphs must be the ones it held.
+    if (!replace(bodyReviewAnchors(page), bodyReviewAnchors(before))) return null;
     const other = otherStoryAnchors(page);
     const wasOther = otherStoryAnchors(before);
-    if (!sameKeys(other, wasOther)) return null;
-    index ??= new Map();
-    for (const [id, anchor] of anchors)
-      if (lastIndex.get(id) === was.get(id)) index.set(id, anchor);
-    // Body anchors and earlier story occurrences retain precedence.
-    for (const [id, anchor] of other)
-      if (lastIndex.get(id) === wasOther.get(id)) index.set(id, anchor);
+    if (!replace(other.furniture, wasOther.furniture) || !replace(other.notes, wasOther.notes))
+      return null;
   }
-  return index ? lastIndex.updated(index) : lastIndex;
+  for (const [id, fragments] of split) {
+    const next = fragments.map((part) => changed.get(part) ?? part);
+    index.set(id, joinedReviewAnchor(next));
+  }
+  return lastIndex.updated(index);
 }
 
 function register(

@@ -8,8 +8,8 @@
 // paragraphs from the boxes its fragments touch.
 // A measured host widget also absorbs selection endpoints: its rendered box has no interior stops.
 
+import { documentOrderIndex } from '../layout/document-order.ts';
 import {
-  documentOrder,
   paragraphTextFromLayout,
   type SemanticPosition,
   type SemanticSelection,
@@ -57,8 +57,11 @@ function comparePositions(
   b: SemanticPosition
 ): number {
   if (a.paragraphId === b.paragraphId) return a.offset - b.offset;
-  const order = documentOrder(layout);
-  return order.indexOf(a.paragraphId) - order.indexOf(b.paragraphId);
+  // Extending a selection checks both ends against every w:showingPlcHdr
+  // (CT_OnOff, ECMA-376 Part 1 §17.5.2.39). Preserve the -1 position of a
+  // missing paragraph without scanning the whole story for each comparison.
+  const order = documentOrderIndex(layout);
+  return (order.get(a.paragraphId) ?? -1) - (order.get(b.paragraphId) ?? -1);
 }
 
 /**
@@ -266,4 +269,47 @@ export function absorbAtomicControls(
 
   // Preserve which end the user is dragging (head) relative to the original orientation.
   return headIsEnd ? { anchor: from, head: to } : { anchor: to, head: from };
+}
+
+/**
+ * The prompt that ONE caret step from `origin` to `landed` crosses whole, selected as a unit;
+ * null when the step crosses none. Adjacent prompts share their edges. A step out of one
+ * prompt can cross a one-character prompt (a form template's zero-width space) and land on
+ * the edge of the prompt after it, which the edge rule in {@link absorbAtomicControls} would
+ * select instead. The crossed prompt comes first, so each prompt in a row takes a turn.
+ */
+export function promptCrossedByStep(
+  layout: SemanticLayout,
+  origin: SemanticPosition,
+  landed: SemanticPosition
+): SemanticSelection | null {
+  if (origin.paragraphId !== landed.paragraphId || origin.offset === landed.offset) return null;
+  const from = Math.min(origin.offset, landed.offset);
+  const to = Math.max(origin.offset, landed.offset);
+  for (const control of layout.contentControls ?? []) {
+    if (!control.placeholder || control.range?.paragraphId !== origin.paragraphId) continue;
+    if (control.range.start !== from || control.range.end !== to) continue;
+    const range = controlSelectionRange(layout, control);
+    if (range) return { anchor: range.from, head: range.to };
+  }
+  return null;
+}
+
+/**
+ * The selection an arrow motion settles on. A character step that crosses a whole prompt
+ * selects it ({@link promptCrossedByStep}). Otherwise a plain move absorbs the prompt it lands
+ * on, and an extended move with `atomic` takes a locked control whole.
+ */
+export function navigatedSelection(
+  layout: SemanticLayout,
+  origin: SemanticPosition,
+  target: SemanticSelection,
+  extend: boolean,
+  atomic: boolean,
+  characterStep: boolean
+): SemanticSelection {
+  const crossed = characterStep ? promptCrossedByStep(layout, origin, target.head) : null;
+  if (crossed) return crossed;
+  if (extend && !atomic) return target;
+  return absorbAtomicControls(layout, target, { atomic: extend && atomic });
 }

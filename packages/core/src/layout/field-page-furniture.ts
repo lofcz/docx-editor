@@ -11,7 +11,6 @@
 // (`field-projection` re-exports these so existing importers keep one import site), so the two
 // shared types live here rather than there.
 
-import { placedLiteral } from './literal-line-geometry.ts';
 import type {
   AllowlistedPageField,
   AllowlistedPageFieldMatch,
@@ -22,6 +21,7 @@ import { formatPageFormula } from './field-formula.ts';
 import { formatNumericPicture } from './field-numeric-picture.ts';
 import {
   formatPageFieldNumber,
+  formatReferenceNumber,
   isPageFieldNumberFormat,
   type PageFieldSwitches,
 } from './field-page-switches.ts';
@@ -34,8 +34,13 @@ import type {
   SemanticLayout,
   StyleSpanRecord,
 } from './semantic-records.ts';
+import { contentControlContextToken } from './content-control-context-token.ts';
 import { isOutOfFlowFragment } from './fragment-flow.ts';
 import { paragraphStartPages } from './paragraph-start-page.ts';
+import { pageRefCalibrationVerdict, pageRefLatched } from './field-pageref-calibration.ts';
+import { restoredPageRefResult } from './field-pageref-restore.ts';
+import { pageRefFormat } from './field-ref-format.ts';
+import type { PageRefFieldProjection } from './field-ref.ts';
 import {
   completedStories,
   deferLiveStory,
@@ -54,8 +59,8 @@ import {
  * finalize substitutes the value the atom lands on ({@link substituteBodyPageFields}). The field
  * is measured at this one-digit width. A one-digit value lays out exactly. A multi-digit value
  * that is NOT last on its line paints its extra digits over the following same-line content,
- * because that content was placed at the one-digit x; Word instead re-measures and reflows.
- * Last-on-line and label usage (the common cases) are unaffected.
+ * because that content was placed at the one-digit x; a full implementation re-measures and
+ * reflows. Last-on-line and label usage (the common cases) are unaffected.
  *
  * A field with a `\#` picture measures through {@link pageFieldPlaceholder} instead: the
  * picture states the width, so there is no reason to guess at one digit.
@@ -382,7 +387,6 @@ export function withPageFieldSources(
 
 /** True when any span on this line carries a body page-field or PAGEREF marker. */
 function lineHasBodyPageField(line: LineRecord): boolean {
-  if (placedLiteral(line)) return false;
   for (const span of line.spans) {
     if (span.fieldAtom?.pageField || span.fieldAtom?.pageRef) return true;
   }
@@ -449,48 +453,30 @@ export interface PageRefHostRecord {
   readonly format?: string;
 }
 
-/**
- * Sticky PAGEREF calibration latches, keyed weakly on each field's calibration cell.
- *
- * The cell (minted and carried across passes by `field-ref.ts`) is the identity; the latch
- * lives here so writing it never mutates a span marker that fragment signatures serialize.
- * The latch records the REVISION it was taken at because one document revision can finalize
- * more than once — the body pass first, then the note pass after overflow sheets shifted
- * body pages — and only the pass's LAST word is the pagination the calibration rule speaks
- * about. So the latch is provisional within its own revision (a same-revision re-finalize
- * whose computed number no longer reproduces the cache revokes it) and sticky across
- * revisions (after an edit the live value diverges from the cache by design, and re-comparing
- * would flip every fresh TOC number back to stale). A compare that FAILS re-checks on later
- * finalizes, so a field whose cache matches only the post-note numbering still goes live.
- */
-const pageRefLiveLatches = new WeakMap<object, { revision: number }>();
-
-/**
- * Whether one PAGEREF field paints its computed number, taking the calibration against a
- * non-empty cache under the rules above. Shared with the save-time result refresh so the
- * exported bytes and the painted pages read the same verdict; the refresh passes `NaN` as
- * its revision, which can neither latch-collide with nor revoke a layout pass's latch.
- */
-export function pageRefCalibrationVerdict(
-  cell: object,
-  cached: string,
-  computed: string,
-  revision: number
-): boolean {
-  const latch = pageRefLiveLatches.get(cell);
-  if (latch) {
-    if (cached.length > 0 && computed !== cached && latch.revision === revision) {
-      pageRefLiveLatches.delete(cell);
-      return false;
-    }
-    return true;
-  }
-  const live = cached.length === 0 || cached === computed;
-  // Only a real layout revision may latch: a save-time (NaN) latch could never be revoked
-  // by the note pass, so it must stay a one-shot answer.
-  if (live && Number.isFinite(revision)) pageRefLiveLatches.set(cell, { revision });
-  return live;
+export function pageRefHost(page: PageRecord): PageRefHostRecord {
+  const source = page.pageFieldSource;
+  return {
+    pageNumber: source?.pageNumber ?? page.index + 1,
+    ...(source?.format ? { format: source.format } : {}),
+  };
 }
+
+// PAGEREF (ECMA-376 Part 1, 17.16.5.45) applies explicit switches to the
+// number before section formatting (pgNumType, CT_PageNumber, Part 1, 17.6.12).
+export function formatPageRef(host: PageRefHostRecord, ref: PageRefFieldProjection): string {
+  return formatPageRefNumber(host, pageRefFormat(ref));
+}
+
+export function formatPageRefNumber(
+  host: PageRefHostRecord,
+  format: ReturnType<typeof pageRefFormat>
+): string {
+  if (typeof format === 'number') return formatDecimal(host.pageNumber).padStart(format, '0');
+  if (format) return formatReferenceNumber(host.pageNumber, format);
+  return formatPageNumber(host.pageNumber, host.format);
+}
+
+export { pageRefCalibrationVerdict } from './field-pageref-calibration.ts';
 
 /** Collect the PAGEREF target ids one block's markers name, into `into`. */
 function collectPageRefTargets(block: BlockFragmentRecord, into: Set<string>): void {
@@ -508,6 +494,51 @@ function collectPageRefTargets(block: BlockFragmentRecord, into: Set<string>): v
       for (const inner of cell.blocks) collectPageRefTargets(inner, into);
     }
   }
+}
+
+/**
+ * The PAGEREF verdicts one finalized page list painted, keyed by target paragraph id and
+ * normalized cache. True means the field painted its computed number, false its cache.
+ *
+ * Paint reads each span's own calibration cell. A fragment that layout reused can carry the
+ * cell of an earlier resolution, so a save that asks a fresh resolution can get a different
+ * answer than the pages show. This reads the cells the pages hold. Two fields with the same
+ * target and the same cache compute the same number, so one painted live counts for both.
+ */
+export function paintedPageRefVerdicts(pages: readonly PageRecord[]): ReadonlyMap<string, boolean> {
+  const verdicts = new Map<string, boolean>();
+  const visit = (block: BlockFragmentRecord): void => {
+    if (block.kind !== 'paragraph') {
+      for (const row of block.rows) {
+        for (const cell of row.cells) for (const inner of cell.blocks) visit(inner);
+      }
+      return;
+    }
+    for (const line of block.lines) {
+      for (const span of line.spans) {
+        const pageRef = span.fieldAtom?.pageRef;
+        if (!pageRef) continue;
+        const key = paintedPageRefKey(pageRef);
+        const live = pageRefLatched(pageRef.calibration);
+        verdicts.set(key, live || verdicts.get(key) === true);
+      }
+    }
+  };
+  for (const page of pages) {
+    if (page.hasBodyPageFields === false) continue;
+    for (const fragment of page.fragments) visit(fragment);
+  }
+  return verdicts;
+}
+
+/**
+ * The {@link paintedPageRefVerdicts} key of one PAGEREF field. A field whose stored result an
+ * undo or redo put back calibrates on its own, so it never shares a verdict with a live field
+ * that has the same target and the same stored text.
+ */
+export function paintedPageRefKey(pageRef: PageRefFieldProjection): string {
+  const restored = restoredPageRefResult(pageRef) === undefined ? '' : '\u0000restored';
+  return `${pageRef.targetParagraphId}\u0000${pageRefFormat(pageRef) ?? ''}\u0000${pageRef.cached}${restored}`;
 }
 
 /** The resolved PAGEREF target → host-page map for one finalize, plus its reuse token. */
@@ -539,40 +570,20 @@ export function buildPageRefTargetIndex(pages: readonly PageRecord[]): PageRefTa
   return built;
 }
 
-const EMPTY_PAGE_REF_TARGETS: readonly string[] = Object.freeze([]);
-const pageRefTargetsByPage = new WeakMap<PageRecord, readonly string[]>();
-
-function pageRefTargetsOnPage(page: PageRecord): readonly string[] {
-  if (page.hasBodyPageFields === false) return EMPTY_PAGE_REF_TARGETS;
-  const cached = pageRefTargetsByPage.get(page);
-  if (cached !== undefined) return cached;
-  let found: Set<string> | null = null;
-  for (let i = 0; i < page.fragments.length; i += 1) {
-    collectPageRefTargets(page.fragments[i]!, (found ??= new Set()));
-  }
-  const result = found && found.size > 0 ? [...found] : EMPTY_PAGE_REF_TARGETS;
-  pageRefTargetsByPage.set(page, result);
-  return result;
-}
-
 function buildPageRefTargetIndexUncached(pages: readonly PageRecord[]): PageRefTargetIndex | null {
   let wanted: Set<string> | null = null;
-  for (let i = 0; i < pages.length; i += 1) {
-    const targets = pageRefTargetsOnPage(pages[i]!);
-    if (targets.length === 0) continue;
-    wanted ??= new Set();
-    for (let j = 0; j < targets.length; j += 1) wanted.add(targets[j]!);
+  for (const page of pages) {
+    if (page.hasBodyPageFields === false) continue;
+    for (const fragment of page.fragments) {
+      collectPageRefTargets(fragment, (wanted ??= new Set()));
+    }
   }
   if (!wanted || wanted.size === 0) return null;
   // A target that opens with a page break starts on the page its text is painted on. The
   // table of contents reads the same helper, so its rows and PAGEREF results agree.
   const hosts = new Map<string, PageRefHostRecord>();
   for (const [paragraphId, page] of paragraphStartPages(pages, wanted)) {
-    const source = page.pageFieldSource;
-    hosts.set(paragraphId, {
-      pageNumber: source?.pageNumber ?? page.index + 1,
-      ...(source?.format ? { format: source.format } : {}),
-    });
+    hosts.set(paragraphId, pageRefHost(page));
   }
   let token = '';
   for (const [paragraphId, host] of hosts) {
@@ -619,13 +630,14 @@ function substituteBodyPageFieldLine(
       // The target never placed (deleted target, or a bookmark in furniture): keep the cache.
       const hostPage = pageRefs?.hosts.get(pageRef.targetParagraphId);
       if (!hostPage) continue;
-      const computed = formatPageNumber(hostPage.pageNumber, hostPage.format);
+      const computed = formatPageRef(hostPage, pageRef);
       if (computed.length === 0) continue;
       const live = pageRefCalibrationVerdict(
         pageRef.calibration,
         pageRef.cached,
         computed,
-        pageRefs!.revision
+        pageRefs!.revision,
+        restoredPageRefResult(pageRef)
       );
       // A revoked latch must also UNDO: the note pass re-finalizes pages an earlier finalize
       // of the same revision already substituted, and leaving the span alone would keep the
@@ -788,6 +800,12 @@ export function carryStrippedPageFieldProjection(
  */
 const finalizedPageMemos = new WeakMap<PageRecord, FinalizedPageMemo[]>();
 
+// A w:endnote (CT_FtnEdn, ECMA-376 Part 1 §17.11.2) can add a page
+// after the body pass. Every edit then sees two NUMPAGES (§17.16.5.42)
+// values. Keep the intermediate page so the note pass finds its finalized
+// memo. It must never serve as a final page when it comes on screen.
+const deferredPageMemos = new WeakMap<PageRecord, FinalizedPageMemo>();
+
 interface FinalizedPageMemo {
   readonly pageCount: number;
   readonly pageRefToken: string;
@@ -864,16 +882,28 @@ export function finalizePageFieldProjection(
       return memo.result;
     }
     const context = pageFieldContextOf(page, pageCount);
+    const offscreen = !provisional && !!(page.header || page.footer) && furnitureWaits(page.index);
+    const pending = offscreen ? deferredPageMemos.get(page) : undefined;
+    const prior =
+      pending?.pageCount === pageCount && pending.pageRefToken === pageRefToken
+        ? pending.result
+        : undefined;
     /** Set when a story keeps its earlier text for now: the page is not final, so not memoized. */
     let later = false;
     const project = (
-      story: HeaderFooterStoryRecord | undefined
+      story: HeaderFooterStoryRecord | undefined,
+      previous: HeaderFooterStoryRecord | undefined
     ): HeaderFooterStoryRecord | undefined => {
       // A provisional pass (a growing prefix of an opening document) keeps the furniture it
       // laid out under its own page context. Projecting it again under each prefix's page
       // count laid every footer of the document out once per prefix, and the opening layout's
       // final pass projects every page under the real count anyway.
       if (!story || provisional) return story;
+      // The next pass measures controls against the projected text. Changing
+      // PAGE or NUMPAGES (ECMA-376 Part 1, 17.16.5.44 and 17.16.5.42) later
+      // can move any w:sdt (CT_SdtRun, §17.5.2.31) in a w:hdr or w:ftr
+      // (CT_HdrFtr, §17.10.4 and §17.10.3), leaving a stale hit target.
+      const canWait = offscreen && (!story.part || !contentControlContextToken(story.part));
       let projector = story.pageFieldProjector;
       let dy = 0;
       if (!projector) {
@@ -888,7 +918,7 @@ export function finalizePageFieldProjection(
           changed = true;
           return done;
         }
-        if (furnitureWaits(page.index)) {
+        if (canWait) {
           later = true;
           return story;
         }
@@ -900,10 +930,10 @@ export function finalizePageFieldProjection(
           changed = true;
           return done;
         }
-        if (furnitureWaits(page.index)) {
+        if (canWait) {
           later = true;
           changed = true;
-          return deferLiveStory(story, projector);
+          return deferLiveStory(story, projector, previous);
         }
       }
       changed = true;
@@ -920,8 +950,14 @@ export function finalizePageFieldProjection(
       strippedStoryProjections.set(placed, { context, projector, dy });
       return placed;
     };
-    const header = project(page.header);
-    const footer = project(page.footer);
+    const header = project(page.header, prior?.header);
+    const footer = project(page.footer, prior?.footer);
+    // A completed story wins. Only reuse a deferred page with identical
+    // stories and the same body field inputs, including PAGEREF (§17.16.5.45).
+    if (later && prior && prior.header === header && prior.footer === footer) {
+      if (prior !== page) changed = true;
+      return prior;
+    }
     // Fast-out: a page assembled with no body page field carries `hasBodyPageFields: false`, so
     // its whole fragment/table walk is skipped. An `undefined` flag (a page built by a path that
     // does not stamp it) still walks, which is safe — over-walking never drops a substitution.
@@ -949,7 +985,8 @@ export function finalizePageFieldProjection(
       ...(footer !== undefined ? { footer } : {}),
       ...(fragments !== page.fragments ? { fragments } : {}),
     };
-    if (!later) rememberFinalized(page, { pageCount: memoCount, pageRefToken, result });
+    if (later) deferredPageMemos.set(page, { pageCount, pageRefToken, result });
+    else rememberFinalized(page, { pageCount: memoCount, pageRefToken, result });
     return result;
   });
 

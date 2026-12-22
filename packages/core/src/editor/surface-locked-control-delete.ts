@@ -18,7 +18,6 @@ import type {
   SemanticSelection,
 } from '@docx-editor.dev/core/layout';
 import type { TreeDocOp } from '@docx-editor.dev/core/store';
-import { isMeasuredInlineControl } from './surface-inline-widget-atoms.ts';
 
 /** An inline control beside the caret, as the store reports it. */
 export interface InlineControlBesideCaret {

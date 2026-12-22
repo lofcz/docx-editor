@@ -14,13 +14,18 @@
 //                     an inert link (refused scheme, dangling relationship) has no target;
 //                     a furniture link in a header is read-only in this slice.
 //
+// A link in a generated table of contents row follows on Ctrl/Cmd+Click only. A plain click
+// places the caret in the row, as on other text, so the reader can move through the rows.
+//
 // `window.open` is called from ONE place in the whole engine — `openExternal` below — and
 // only ever with the sanitized projection, never with an authored target.
 
+import { surfaceTopInScroller } from './surface-pages.ts';
 import { isUnsupportedComponentTarget } from '../output/unsupported-elements.ts';
+import { bookmarkNameLookup } from '../store/package/bookmark-names.ts';
 import { caretAt, type SemanticLayout } from '@docx-editor.dev/core/layout';
+import { focusedElement } from './surface-selection-owner.ts';
 import { storyContentBox } from './surface-story-geometry.ts';
-import { pastLeadingBreaks } from '../layout/paragraph-start-page.ts';
 import { sanitizeHref } from '../store/package/sinks.ts';
 import type { BookmarkIndex } from '@docx-editor.dev/core/store';
 import type { SurfaceHyperlink } from './surface-hyperlinks.ts';
@@ -43,6 +48,11 @@ export interface NavigationDeps {
   readonly scale: () => number;
   readonly layout: () => SemanticLayout;
   readonly bookmarks: () => BookmarkIndex;
+  /** The edit position for a jump, or null when layout draws no part of its paragraph. */
+  readonly textStart: (position: { paragraphId: string; offset: number }) => {
+    paragraphId: string;
+    offset: number;
+  } | null;
   readonly linkById: (linkId: string) => SurfaceHyperlink | null;
   /** Sanitized `a:hlinkClick` on a painted drawing, keyed by drawing node id. */
   readonly drawingLinkById?: (drawingNodeId: string) => SurfaceHyperlink | null;
@@ -68,6 +78,11 @@ export interface NavigationDeps {
    */
   readonly enterStoryFor?: (paragraphId: string) => boolean;
   readonly isCollapsedSelection: () => boolean;
+  /**
+   * Whether a painted link sits in a generated table of contents row, read from the document
+   * model. Such a link follows on Ctrl/Cmd+Click only. Absent: no link is in a row.
+   */
+  readonly isTocLink?: (anchor: Element) => boolean;
   /** Reconcile virtualization immediately after a programmatic jump. */
   readonly onScrolled?: () => void;
   /**
@@ -98,7 +113,7 @@ export interface SurfaceNavigation {
   ): boolean | 'shown';
   /**
    * Scroll a bookmark into view and place the caret at it. Answers false for a name no
-   * bookmark declares — an inert click, which is what Word does with a dangling anchor.
+   * bookmark declares — an inert click, the expected result for a dangling anchor.
    */
   goToBookmark(name: string): boolean;
   /**
@@ -110,9 +125,14 @@ export interface SurfaceNavigation {
 }
 
 /** The index of the first page whose bottom is below the scroll container's top. */
-function pageInView(layout: SemanticLayout, element: HTMLElement | null, scale: number): number {
+function pageInView(
+  layout: SemanticLayout,
+  element: HTMLElement | null,
+  scale: number,
+  container: HTMLElement
+): number {
   if (!element) return 0;
-  const top = element.scrollTop;
+  const top = element.scrollTop - surfaceTopInScroller(container, element);
   const page = layout.pages.find((entry) => (entry.box.y + entry.box.height) * scale > top);
   return page?.index ?? 0;
 }
@@ -159,7 +179,8 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
 
   const goToPosition = (
     position: { paragraphId: string; offset: number },
-    options?: GoToPositionOptions
+    options?: GoToPositionOptions,
+    revealOnly = false
   ): boolean | 'shown' => {
     // Geometry from the LAYOUT, not the DOM. The target of a cross-document jump is normally
     // on a virtualized page with no DOM at all, so `scrollIntoView` would resolve exactly the
@@ -168,8 +189,8 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
     // doing it afterwards would measure the target against the story the reader was leaving.
     // A story that cannot be opened (a header in a read-only document) is shown without
     // moving the caret into it, when the caller asks for that.
-    deps.beginJump?.();
-    const entered = !deps.enterStoryFor || deps.enterStoryFor(position.paragraphId);
+    if (!revealOnly) deps.beginJump?.();
+    const entered = revealOnly || !deps.enterStoryFor || deps.enterStoryFor(position.paragraphId);
     if (!entered && !options?.orShow) return false;
     const layout = deps.layout();
     const element = scroller();
@@ -178,12 +199,27 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
     const caret = caretAt(
       layout,
       position,
-      entered ? undefined : { preferredPageIndex: pageInView(layout, element, deps.scale()) }
+      entered
+        ? undefined
+        : { preferredPageIndex: pageInView(layout, element, deps.scale(), deps.container) }
     );
     if (!caret) {
       // A body target past the pages laid out so far: the caret moves now, the view follows.
-      if (!entered || !deps.whenLaidOut?.(position, () => goToPosition(position, options)))
+      // Only scroll on completion. The caller may have extended the caret to a
+      // bookmark range or the user may have edited it since the jump.
+      if (
+        revealOnly ||
+        !entered ||
+        !deps.whenLaidOut?.(position, () => goToPosition(position, options, true))
+      )
         return false;
+      // The focused w:hyperlink (CT_Hyperlink, ECMA-376 Part 1 §17.16.22)
+      // can leave the DOM before its destination gets a caret. Transfer focus
+      // to the persistent editing host so the browser delivers the next input.
+      // A separate control such as the Find field keeps its own focus.
+      const active = focusedElement(pagesLayer);
+      if (active && pagesLayer.contains(active) && active.matches('a.docx-hyperlink'))
+        pagesLayer.focus({ preventScroll: true });
       deps.setSelection(position);
       return true;
     }
@@ -194,10 +230,14 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
     // header, footer or note box otherwise. The scroll container measures the whole sheet stack.
     const sheetY = storyContentBox(page, position.paragraphId).y + caret.y;
     if (element) {
-      element.scrollTop = jumpScrollTop(element, sheetY * deps.scale(), options?.center === true);
+      element.scrollTop = jumpScrollTop(
+        element,
+        sheetY * deps.scale() + surfaceTopInScroller(deps.container, element),
+        options?.center === true
+      );
       deps.onScrolled?.();
     }
-    if (!entered) return 'shown';
+    if (!entered || revealOnly) return 'shown';
     // The caret moves whether or not there was anywhere to scroll: the jump's POINT is that
     // the user is now editing at the target, and a document short enough to need no scroll
     // must still move the caret.
@@ -205,13 +245,26 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
     return true;
   };
 
+  // A REF or PAGEREF link (ECMA-376 Part 1, 17.16.5.51 and 17.16.5.45)
+  // should take the user to the bookmark that supplied the result. Keep
+  // exact jumps cheap. Build aliases only for the first miss in an index.
+  const aliases = (index: BookmarkIndex) => bookmarkNameLookup(index);
+  const byIndex = new WeakMap<BookmarkIndex, ReturnType<typeof aliases>>();
   const goToBookmark = (name: string): boolean => {
-    const anchor = deps.bookmarks().get(name);
+    const index = deps.bookmarks();
+    let anchor = index.get(name);
+    if (!anchor) {
+      let lookup = byIndex.get(index);
+      if (!lookup) byIndex.set(index, (lookup = aliases(index)));
+      anchor = lookup(name)?.value;
+    }
     if (!anchor) return false;
     // A bookmark in front of a leading page break lands on the text after the break. Only the
     // position goes on: the bookmark record also carries its name, which a caret must not.
     const { paragraphId, offset } = anchor;
-    return goToPosition(pastLeadingBreaks(deps.layout().pages, { paragraphId, offset })) === true;
+    const at = { paragraphId, offset };
+    const start = deps.textStart(at);
+    return start !== null && goToPosition(start) === true;
   };
 
   /**
@@ -228,7 +281,11 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
     readonly linkId: string;
     readonly rect: HyperlinkActivation['rect'];
     readonly drawing: boolean;
+    readonly inToc: boolean;
   } | null = null;
+
+  /** Whether a link sits in a generated table of contents row, which follows on Ctrl+click only. */
+  const inTocRow = (element: Element): boolean => deps.isTocLink?.(element) ?? false;
 
   function linkTargetFrom(element: HTMLElement | null): {
     readonly linkId: string;
@@ -261,6 +318,7 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
     pressed = {
       linkId: resolved.linkId,
       drawing: resolved.drawing,
+      inToc: inTocRow(rectHost),
       rect: { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right },
     };
   };
@@ -274,7 +332,7 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
       pressed = null;
       if (!remembered) return;
       event.preventDefault();
-      classify(remembered.linkId, remembered.rect, event, remembered.drawing);
+      classify(remembered.linkId, remembered.rect, event, remembered.drawing, remembered.inToc);
       return;
     }
     pressed = null;
@@ -287,7 +345,8 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
       live.linkId,
       { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right },
       event,
-      live.drawing
+      live.drawing,
+      inTocRow(rectHost)
     );
   };
 
@@ -296,18 +355,21 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
     linkId: string,
     rect: HyperlinkActivation['rect'],
     event: MouseEvent,
-    drawing: boolean
+    drawing: boolean,
+    inToc = false
   ): void {
     const link = drawing ? (deps.drawingLinkById?.(linkId) ?? null) : deps.linkById(linkId);
     if (!link) return;
 
     const accel = event.metaKey || event.ctrlKey;
-    // Ctrl/Cmd+Click follows Word: open now, no popover. Through the same single gate.
+    // Ctrl/Cmd+Click opens now, no popover. Through the same single gate.
     if (accel) {
       if (link.kind === 'external') openExternal(link.href);
       else if (link.anchor) goToBookmark(link.anchor);
       return;
     }
+    // A plain click in a table of contents row places the caret there, as on other text.
+    if (inToc) return;
     // A click that ended a DRAG is a selection, not an activation. Popping a panel over the
     // text someone just selected is the most annoying possible response to that gesture.
     if (!deps.isCollapsedSelection()) return;

@@ -5,9 +5,9 @@ Production use requires a commercial agreement: licensing@eigenpal.com
 */
 // The WRITE half of `defineCustomNode`: insert a recognized-by-construction
 // node — a run-level `w:sdt` whose `w:tag` carries the definition's identity
-// and attrs, `contentLocked` by default so neither Word users nor inline
+// and attrs, `contentLocked` by default so neither external users nor inline
 // typing can drift the label away from the attrs, with the literal label text
-// as its content (what Word and the free tier render).
+// as its content (what the free tier renders, and what shows without the definition).
 
 import type { Editor } from '@docx-editor.dev/core/contracts/editor';
 import type { PaginatedSurface } from '@docx-editor.dev/core/editor';
@@ -130,6 +130,7 @@ export interface CustomNodeInput<
   // `CustomNodeDefinition` defaults to `any`: without it the obvious wrapper annotation,
   // `function add(input: CustomNodeInput) { insertCustomNode(editor, Citation, input) }`, fails
   // with an error naming the DEFINITION rather than the annotation that caused it.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Match the public CustomNodeDefinition default.
   Schema extends StandardSchemaV1 | undefined = any,
 > {
   /**
@@ -144,7 +145,8 @@ export interface CustomNodeInput<
   /**
    * The `w:tag` attrs. Derived by the definition's `tagAttrs` when it declares one.
    *
-   * Word caps the encoded tag at 64 characters, so this is the node's IDENTITY and nothing else.
+   * The encoded tag is kept to 64 characters, so this is the node's IDENTITY and
+   * nothing else.
    */
   readonly attrs?: Readonly<Record<string, string>>;
   /** What the document shows. Derived by the definition's `text` when it declares one. */
@@ -162,10 +164,10 @@ export interface CustomNodeInput<
    * `sdtContentLocked` also forbids deleting the node.
    *
    * A node carrying a payload is uneditable whatever this says: the engine refuses content edits
-   * inside a bound control, and so does Word.
+   * inside a bound control, whose content comes from its data binding.
    */
   readonly lock?: false | 'sdtLocked' | 'sdtContentLocked' | 'contentLocked';
-  /** `w:alias` — the human title Word shows on the control, and the chrome's floating label. */
+  /** `w:alias` — the human title shown on the control, and the chrome's floating label. */
   readonly alias?: string;
 }
 
@@ -332,7 +334,7 @@ export function insertCustomNode<Schema extends StandardSchemaV1 | undefined = u
     return {
       ok: false,
       code: 'invalidArgs',
-      reason: `the encoded tag is ${encoded.length} characters; Word caps w:tag at 64 — move what does not fit into the payload (\`data\`), or shorten the attrs`,
+      reason: `the encoded tag is ${encoded.length} characters; DOCX applications cap w:tag at 64 — move what does not fit into the payload (\`data\`), or shorten the attrs`,
     };
   }
   const refusal = viewingRefusal(editor);

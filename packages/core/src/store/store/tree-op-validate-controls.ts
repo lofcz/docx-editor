@@ -11,7 +11,8 @@ import {
 } from '../package/content-control-nodes.ts';
 import { paragraphOffsetIndex } from './tree-op-segments.ts';
 import { canTrackContentControl } from './tracked-content-control-insert.ts';
-import { findNode } from '../package/ooxml-edit.ts';
+import { cachedUniqueNode, findNode } from '../package/ooxml-edit.ts';
+import { holdsContentControl } from './tree-op-restricted-edge.ts';
 import {
   enclosingContentControls,
   INSERTABLE_CONTENT_CONTROL_TYPES,
@@ -67,6 +68,8 @@ import {
   fieldInsertionEndAt,
 } from './tree-op-segments.ts';
 import type { TreeOpRejection } from './tree-op-types.ts';
+import type { TextInsertionBias } from './text-edit-op-types.ts';
+import { continuedSite } from './tree-op-trailing-edge-site.ts';
 
 /**
  * The content control that owns a caret/range in a paragraph — innermost ancestor of the
@@ -78,8 +81,13 @@ export function contentControlAtCaret(
   paragraph: OoxmlParagraphNode,
   start: number,
   end: number,
-  bias?: 'left' | 'right'
+  bias?: TextInsertionBias
 ): ReturnType<typeof findContentControl> {
+  // Without an inline w:sdt (CT_SdtRun, §17.5.2.31), every run in
+  // this w:p (CT_P, §17.3.1.22) has the paragraph's enclosing controls.
+  if (cachedUniqueNode(part.root, paragraph.id) === paragraph && !holdsContentControl(paragraph)) {
+    return innermostContentControlAround(part, paragraph.id);
+  }
   const segments = segmentsOf(paragraph);
   const overlapping = segments.filter((segment) => segment.start < end && segment.end > start);
   if (overlapping.length > 0) {
@@ -89,6 +97,7 @@ export function contentControlAtCaret(
     return innermostContentControlAround(part, paragraph.id);
   }
   if (
+    continuedSite(paragraph, start, null, bias) ||
     fieldInsertionEndAt(paragraph, start) ||
     insertsBesideRestrictedControl(paragraph, start, bias)
   ) {
@@ -131,7 +140,7 @@ export function contentControlAtCaret(
     return beforeControl ?? innermostContentControlAround(part, paragraph.id);
   }
   // At an inline-control boundary the run STARTING at the caret owns the insertion —
-  // typing at a control's leading edge enters it, as in Word.
+  // typing at a control's leading edge enters it.
   if (after) return afterControl ?? innermostContentControlAround(part, paragraph.id);
   if (beforeControl) {
     // Outer edge with nothing beyond: only controls ABOVE the one being left still own
@@ -160,11 +169,22 @@ export function rangeTouchesContentRestriction(
   end: number,
   { bias, restyle = false, struckWhole, preservedWhole }: ContentEditCheck = {}
 ): TreeOpRejection | null {
+  // Only rule out controls by checking both directions. The ancestry
+  // check includes block, row and cell w:sdt (CT_SdtBlock, CT_SdtRow,
+  // CT_SdtCell, §§17.5.2.29, 17.5.2.30, 17.5.2.32). The subtree check also
+  // recognizes generic w:sdt and has no control enumeration limit.
+  if (
+    cachedUniqueNode(part.root, paragraph.id) === paragraph &&
+    !holdsContentControl(paragraph) &&
+    !innermostContentControlAround(part, paragraph.id)
+  )
+    return null;
   // The landing resolver moved this insert out of where the run rule below would put it, so
   // validate the place it actually lands.
   if (
     start === end &&
-    (fieldInsertionEndAt(paragraph, start) ||
+    (continuedSite(paragraph, start, null, bias) ||
+      fieldInsertionEndAt(paragraph, start) ||
       insertsBesideRestrictedControl(paragraph, start, bias))
   ) {
     return nodeTouchesContentRestriction(
@@ -238,7 +258,7 @@ export function holds(node: OoxmlNode, id: string): boolean {
 
 /** How a content-bearing range is checked: the insertion bias, and whether a host policy lets a restyle past the lock. */
 export interface ContentEditCheck {
-  readonly bias?: 'left' | 'right' | undefined;
+  readonly bias?: TextInsertionBias | undefined;
   readonly restyle?: boolean;
   /** Complete controls an unstyled link wrapper keeps byte-for-byte unchanged. */
   readonly preservedWhole?: ReadonlySet<string>;

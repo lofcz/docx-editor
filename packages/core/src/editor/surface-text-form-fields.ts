@@ -1,3 +1,4 @@
+import { paintedTargets } from '../output/semantic-paint-retained.ts';
 import type { InvalidTextFormFieldSession } from './popup-sessions.ts';
 import type { TextFormFieldDialogSession } from './text-form-field-session.ts';
 import {
@@ -511,7 +512,7 @@ export function createTextFormFieldInteraction(
           (direction === 'backward' ? candidate.end === offset : candidate.start === offset)
       );
       if (!field) return false;
-      // Word selects a field before deleting from its boundary. Interior edits remain text edits.
+      // A delete from a field's boundary selects the field first. Interior edits remain text edits.
       select(paragraphId, field);
       return true;
     },
@@ -728,9 +729,7 @@ export function createTextFormFieldInteraction(
         selected.anchor.offset !== selected.head.offset &&
         Math.min(selected.anchor.offset, selected.head.offset) === hit.field.start &&
         Math.max(selected.anchor.offset, selected.head.offset) === hit.field.end;
-      for (const span of host.pagesLayer.querySelectorAll<HTMLElement>(
-        '[data-field-atom="form"][data-start]'
-      )) {
+      for (const span of paintedTargets(host.pagesLayer, 'form')) {
         const id = span.closest<HTMLElement>('[data-paragraph-id]')?.dataset.paragraphId;
         const offset = Number(span.dataset.start);
         const within =

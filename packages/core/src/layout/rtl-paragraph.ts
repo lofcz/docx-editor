@@ -2,6 +2,9 @@ import { RIGHT_TO_LEFT_LETTER } from './rtl-letter.ts';
 import { arabicScriptLanguage } from './arabic-script-language.ts';
 import { unchangedLtrLine } from './unchanged-ltr-line.ts';
 import { PAGE_BREAK_CHAR, type OoxmlProperty } from '@docx-editor.dev/core/store';
+import type { ParagraphHyphenation } from './hyphenation/automatic-hyphen-break.ts';
+import { hyphenatorForLanguage } from './hyphenation/hyphenation-languages.ts';
+import { runTextLanguage } from './run-proofing.ts';
 import { coalesceBidiPieces } from './bidi-piece-coalescing.ts';
 import { bidiAlgorithm } from './bidi.ts';
 import {
@@ -15,6 +18,8 @@ import { PICTURE_CHAR } from './line-picture-alignment.ts';
 import type { FieldAwarePiece } from './field-pieces.ts';
 import { isLineEndSpaceSpan } from './line-end-whitespace.ts';
 import { itemizeScriptFontSlots } from './script-itemization.ts';
+import { hasComplexScriptText } from '../store/package/font-slot-classes.ts';
+import { splitPiecesByScript } from './script-piece-split.ts';
 import { runBorderGapBeside, runBorderGapBetween } from './run-border-advance.ts';
 import type { StyleSpanRecord, TextMeasurer } from './semantic-records.ts';
 import { measureDisplayText } from './run-style.ts';
@@ -116,7 +121,8 @@ export function bidiPieces(
   authoredPieces: readonly FieldAwarePiece[],
   rtl: boolean,
   sourceBoundaries?: ReadonlySet<number>,
-  pageBreaksIgnored = false
+  pageBreaksIgnored = false,
+  hyphenation?: ParagraphHyphenation
 ): readonly FieldAwarePiece[] {
   const pieces = withCarriedBidiDirectives(authoredPieces, (piece) => runIsRtl(piece.props));
   // Cached picture slices share an atomic field range, like projected field text.
@@ -132,13 +138,29 @@ export function bidiPieces(
   const isPicture = (piece: FieldAwarePiece | undefined) =>
     piece?.inlineDrawing !== undefined && piece.text === PICTURE_CHAR;
   const text = pieces.map((piece) => piece.text).join('');
+  // A left-to-right paragraph takes no bidi resolution. Its pieces split where the script
+  // changes, and the shaper reads each piece's script from its text (Devanagari, Tamil,
+  // Telugu, Khmer, Myanmar and others shape with their own rules, never as Latin).
   if (
     !rtl &&
     !RIGHT_TO_LEFT_LETTER.test(text) &&
     !hasRtlBidiDirective(pieces) &&
     !pieces.some((piece) => !isPicture(piece) && runIsRtl(piece.props))
-  )
-    return pieces;
+  ) {
+    if (hasComplexScriptText(text)) return splitPiecesByScript(pieces);
+    if (!hyphenation || pieces.length < 2) return pieces;
+    // ECMA-376 Part 1: w:autoHyphenation (§17.15.1.10, CT_OnOff) applies to words.
+    // A w:r (§17.3.2.25, CT_R) boundary inside a word can be incidental. Join matching
+    // pieces only for a loaded w:lang (§17.3.2.20, CT_Language). The paragraph settings
+    // already exclude w:suppressAutoHyphens (§17.3.1.34, CT_OnOff).
+    const continuesWord = (left: FieldAwarePiece, right: FieldAwarePiece) =>
+      /\p{Script=Latin}$/u.test(left.text) &&
+      /^\p{Script=Latin}/u.test(right.text) &&
+      !!hyphenatorForLanguage(runTextLanguage(left.props) ?? hyphenation.defaultLanguage);
+    return pieces.some((piece, i) => i > 0 && continuesWord(pieces[i - 1]!, piece))
+      ? coalesceBidiPieces(pieces, sourceBoundaries, continuesWord)
+      : pieces;
+  }
   const resolvable = pieces.map((piece, index): FieldAwarePiece => {
     // Numeric fields and note marks occupy one model character regardless of display width.
     // Resolve one digit with the same bidi class, then restore the complete atom unchanged.
@@ -738,7 +760,7 @@ export function reorderBidiSpans(
       groups.push({ start, end, rtl: direction });
       start = end;
     }
-    // Word places direction groups in paragraph order, then resolves each group's
+    // Layout places direction groups in paragraph order, then resolves each group's
     // internal Unicode order. A numeric LTR group remains intact beside an RTL run.
     if (paragraphRtl) groups.reverse();
     for (const group of groups) {

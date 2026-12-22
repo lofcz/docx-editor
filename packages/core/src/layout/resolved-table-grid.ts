@@ -6,18 +6,14 @@ interface RowGrid {
   readonly spans: readonly number[];
   readonly gridColumns: number;
 }
-interface ResolvedCellGrid {
+export interface ResolvedCellGrid {
   readonly resolvedGridColumn: number;
   readonly resolvedGridSpan: number;
   readonly resolvedGridColumnCount: number;
 }
 /** Semantic grid after omitted revision cells/rows, without changing physical layout coordinates. */
-export function resolvedTableGrid(
-  rows: readonly RowGrid[],
-  hasOmissions: boolean
-): ReadonlyMap<string, ResolvedCellGrid> {
+export function resolvedTableGrid(rows: readonly RowGrid[]): ReadonlyMap<string, ResolvedCellGrid> {
   const result = new Map<string, ResolvedCellGrid>();
-  if (!hasOmissions) return result;
   const boundaries = new Set<number>([0]);
   for (const row of rows) {
     boundaries.add(row.gridColumns);

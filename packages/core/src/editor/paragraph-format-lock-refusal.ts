@@ -3,13 +3,14 @@
 // refusal inside them reached the caller as `ok` with no change. Asking the store's own rule
 // here first is what keeps a button from looking available and then doing nothing.
 
+import { paragraphIndexIn } from '../layout/document-order.ts';
 import type { EditorCommand, ExecResult } from '../contracts/editor.ts';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
 import type { ContentLockPolicy } from '../store/package/ooxml-edit.ts';
 import { findNode } from '../store/package/ooxml-edit.ts';
 import type { OoxmlNode, OoxmlPart } from '../store/package/ooxml-tree.ts';
 import {
-  contentControlPropertiesOf,
+  controlAccessProperties,
   contentControlsIn,
   lockForbidsEdit,
 } from '../store/package/content-control-nodes.ts';
@@ -22,7 +23,7 @@ import { fragmentParagraphs } from '../layout/line-segments.ts';
 import { paragraphFragmentsOnPage } from '../layout/story-fragments.ts';
 import type { SemanticLayout } from '@docx-editor.dev/core/layout';
 import { LOCKED_FORMAT_REASON } from './content-lock-format-refusal.ts';
-import { partOfNodeId, storyScopeOfNodeId } from './surface-scope.ts';
+import { partOfNodeId, storyScopeOfNodeId, storyParagraphOrder } from './surface-scope.ts';
 
 /**
  * A content lock lets alignment, indents, spacing, and the line and page break settings
@@ -42,6 +43,8 @@ type ParagraphFormatCommand = Extract<
       | 'setIndent'
       | 'adjustIndent'
       | 'toggleList'
+      | 'restartListNumbering'
+      | 'continueListNumbering'
       | 'setParagraphStyle'
       | 'setParagraphFormat';
   }
@@ -57,6 +60,8 @@ const PARAGRAPH_FORMAT_COMMANDS: ReadonlySet<EditorCommand['type']> = new Set<
   'setIndent',
   'adjustIndent',
   'toggleList',
+  'restartListNumbering',
+  'continueListNumbering',
   'setParagraphStyle',
   'setParagraphFormat',
 ]);
@@ -87,6 +92,8 @@ function lockReachOf(command: ParagraphFormatCommand): LockReach {
       return 'indentStep';
     case 'setParagraphDirection':
     case 'toggleList':
+    case 'restartListNumbering':
+    case 'continueListNumbering':
     case 'setParagraphStyle':
       return 'locked';
     case 'setParagraphFormat': {
@@ -107,9 +114,9 @@ export function selectedParagraphIds(surface: PaginatedSurface): readonly string
   const { anchor, head } = state.selection;
   if (anchor.paragraphId === head.paragraphId) return [head.paragraphId];
   const scope = storyScopeOfNodeId(surface.session, anchor.paragraphId, { kind: 'body' });
-  const order = surface.session.paragraphIdsIn(scope);
-  const a = order.indexOf(anchor.paragraphId);
-  const b = order.indexOf(head.paragraphId);
+  const order = storyParagraphOrder(surface.session, scope);
+  const a = paragraphIndexIn(order, anchor.paragraphId);
+  const b = paragraphIndexIn(order, head.paragraphId);
   if (a === -1 || b === -1) return [anchor.paragraphId, head.paragraphId];
   return order.slice(Math.min(a, b), Math.max(a, b) + 1);
 }
@@ -127,7 +134,9 @@ function lockedParagraphs(part: OoxmlPart): ReadonlySet<string> {
   if (known) return known;
   const locked = new Set<string>();
   for (const entry of contentControlsIn(part.root)) {
-    if (!lockForbidsEdit(contentControlPropertiesOf(entry.node).lock)) continue;
+    // Use the same private w:lock read as the transaction (CT_Lock,
+    // ECMA-376 Part 1 §17.5.2.23), only for an unchanged w:sdt.
+    if (!lockForbidsEdit(controlAccessProperties(entry.node).lock)) continue;
     const pending: OoxmlNode[] = [entry.node];
     while (pending.length > 0) {
       const node = pending.pop()!;

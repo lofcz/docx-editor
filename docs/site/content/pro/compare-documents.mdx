@@ -5,37 +5,33 @@ category: 'Pro'
 order: 64
 ---
 
-Compare documents records the differences between an original and a revised DOCX file as tracked changes. It requires `reviewModule()` and the EigenPal Pro License.
+Use document comparison to produce a redline from two DOCX files. Comparison requires the EigenPal Pro License.
+
+- In an editor, register `reviewModule()` to compare against the open document.
+- In a file-processing job, call the standalone `compareDocuments` function with both files.
+- In an automation runtime, register `reviewModule()` and queue `document.compareFromBase64()`.
 
 ## Compare from code
 
-Register `reviewModule()`, then run the `compareDocuments` command on the open document:
+Register `reviewModule()` in the editor's `modules` option. Run the command from a review action after the original document opens.
 
 ```ts
-import { createDocxEditor, compareDocumentsErrorKey } from '@docx-editor.dev/core/editor';
-import { reviewModule } from '@docx-editor.dev/pro';
+import { compareDocumentsErrorKey, type DocxEditorInstance } from '@docx-editor.dev/core/editor';
 
-declare const originalBytes: Uint8Array;
-declare const revisedBytes: Uint8Array;
 declare function t(key: string): string;
 declare function showError(message: string): void;
 declare function showMessage(message: string): void;
 
-// The command needs a mounted document, so pass a container.
-const editor = createDocxEditor({
-  container: document.getElementById('editor')!,
-  document: originalBytes,
-  modules: [reviewModule()],
-});
+function compareRevisedFile(editor: DocxEditorInstance, revised: Uint8Array) {
+  const outcome = editor.exec({
+    type: 'compareDocuments',
+    revised,
+    authorName: 'Legal review',
+  }).compareDocuments;
 
-const outcome = editor.exec({
-  type: 'compareDocuments',
-  revised: revisedBytes,
-  authorName: 'Legal review',
-}).compareDocuments;
-
-if (!outcome?.ok) showError(t(compareDocumentsErrorKey(outcome ?? { code: 'failed' })));
-else if (!outcome.changed) showMessage(t('compareDocuments.noDifferences'));
+  if (!outcome?.ok) showError(t(compareDocumentsErrorKey(outcome ?? { code: 'failed' })));
+  else if (!outcome.changed) showMessage(t('compareDocuments.noDifferences'));
+}
 ```
 
 The command runs on the main thread. The changes apply as one step, so one undo restores the original.
@@ -49,9 +45,11 @@ import { compareDocuments } from '@docx-editor.dev/pro';
 const originalBytes = await readFile('original.docx');
 const revisedBytes = await readFile('revised.docx');
 const result = compareDocuments(originalBytes, revisedBytes, { authorName: 'Legal review' });
-if (!result.ok) console.error(result.code, result.message);
-else if (result.changed) await writeFile('redline.docx', result.bytes);
+if (!result.ok) throw new Error(result.message);
+await writeFile('redline.docx', result.bytes);
 ```
+
+When `result.changed` is false, `result.bytes` contains the original bytes. Use this flag to skip unnecessary writes. A change to a style definition can change the file without adding a revision.
 
 <CompareDocumentsDemo />
 
@@ -63,46 +61,84 @@ Register `reviewModule()` on the runtime, then call `Document.compareFromBase64`
 import { DocxEditor } from '@docx-editor.dev/editor-api';
 import { reviewModule } from '@docx-editor.dev/pro';
 
-const runtime = await DocxEditor.createServer(originalBytes, { modules: [reviewModule()] });
-try {
-  await runtime.run(async (context) => {
-    context.document.compareFromBase64(revisedBase64, { authorName: 'Legal review' });
-    await context.sync();
-  });
-  const redline = await runtime.save();
-} finally {
-  runtime.dispose();
+async function createRedline(original: Uint8Array, revisedBase64: string) {
+  const runtime = await DocxEditor.createServer(original, { modules: [reviewModule()] });
+  try {
+    await runtime.run(async (context) => {
+      context.document.compareFromBase64(revisedBase64, { authorName: 'Legal review' });
+      await context.sync();
+    });
+    return await runtime.save();
+  } finally {
+    runtime.dispose();
+  }
 }
 ```
 
-For Office.js option details, see [Compare two documents](/docs/2.x/editor-api/revisions#compare-two-documents).
+For details about the automation options, see [Compare two documents](/docs/2.x/editor-api/revisions#compare-two-documents).
 
 ## Configure comparison
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `authorName` | The editor's author, else the revised document's last author | The author of every tracked change. |
-| `detectFormatChanges` | `true` | Records formatting changes as tracked changes. |
-| `removeDateAndTime` | `false` | Writes the tracked changes without dates. |
+| `authorName` | Editor author, revised file's last author, revised file's creator, then `Comparison` | The author of each change the comparison adds. |
+| `detectFormatChanges` | `true` | Records formatting changes. Set to `false` to apply revised formatting without tracking it. |
+| `removeDateAndTime` | `false` | Omits dates only on changes the comparison adds. |
+| `keepOriginalRevisions` | `false` | Keeps the original's tracked changes and records the differences on top of them. See [Keep the original's tracked changes](#keep-the-originals-tracked-changes). |
+
+## Keep the original's tracked changes
+
+Use `keepOriginalRevisions` to reply to a document that contains tracked changes. Pass the other party’s markup as the original and your clean copy as the revised document.
+
+```ts
+import { readFile, writeFile } from 'node:fs/promises';
+import { compareDocuments } from '@docx-editor.dev/pro';
+
+const theirMarkup = await readFile('their-markup.docx');
+const ourCleanCopy = await readFile('our-revision.docx');
+const result = compareDocuments(theirMarkup, ourCleanCopy, {
+  authorName: 'Legal review',
+  keepOriginalRevisions: true,
+});
+if (!result.ok) throw new Error(`${result.code}: ${result.reason ?? ''}`);
+await writeFile('counter-markup.docx', result.bytes);
+```
+
+The comparison records the differences between the markup with its changes accepted and your clean copy:
+
+- Text that they insert and you drop becomes your deletion inside their insertion.
+- Text that they delete and you keep stays deleted, and your insertion of the same text follows it.
+- Their paragraph, row, and table insertions and deletions, and their formatting changes, keep their authors, dates, and IDs.
+
+Accepting every change gives your clean text. Rejecting only your changes restores their markup. `revisionCount` counts only changes the comparison adds. A count of zero can mean the document still contains the original revisions.
+
+Use a distinct `authorName` to review the reply separately. Filter the markup to show only that author before you select **Reject All Changes Shown**. If you reuse an earlier author’s name, the reviewer filter includes both rounds.
+
+The comparison cannot preserve moves or tracked changes inside text boxes. It also cannot preserve changes to numbering, table, cell, or section properties. Formatting that both versions change cannot be kept either, because one formatting record holds one change. This applies with and without `detectFormatChanges`. In these cases, and when the comparison cannot prove that the result keeps their changes, it refuses with `unsupportedContent` and the `originalRevisions` reason. Compare without the option to get a redline of the accepted markup.
+
+In the editor, the **Compare documents** dialog offers **Keep the open document's tracked changes** when the open document has tracked changes. The `compareDocuments` command takes the same `keepOriginalRevisions` field.
 
 ## Handle errors
 
-A refused compare changes nothing and returns a `code`. Pass the outcome to `compareDocumentsErrorKey` for a translated message from `@docx-editor.dev/i18n`.
+A failed comparison returns a stable `code`. Translate `compareDocumentsErrorKey(outcome)` with `@docx-editor.dev/i18n` for display. Log `outcome.message` for diagnostic details.
 
 | Code | Cause |
 | --- | --- |
+| `invalidOptions` | An option has an invalid value. |
 | `invalidRevised`, `invalidOriginal` | A file is not a readable DOCX file. |
-| `tooLarge` | The documents together exceed 100,000 blocks, such as paragraphs and table cells, or about 3,000,000 characters. |
+| `tooLarge` | Together the files exceed 100,000 blocks or 3,000,000 text units. Each run adds 12 units beyond its text. |
 | `protected` | The open document is protected against edits. |
 | `unsupportedContent` | A difference has no tracked-change form, for example inside a locked content control. `reason` names the case. |
 | `collaboration` | A collaboration session is attached. |
 | `busy` | Another compare, a preview, or a document refresh is running. |
 
+If the document changes during a background comparison, the dialog returns `documentChanged`. Ask the reviewer to compare again against the updated document.
+
 ## Configure the dialog
 
 With `reviewModule()` registered, the **Review** menu shows **Compare documents**. The dialog compares in a web worker, and **Cancel** stops a running compare.
 
-If the worker cannot start, the dialog compares on the main thread. If your bundler cannot load the packaged worker, pass your own. This example uses a Vite worker import:
+The dialog compares on the main thread if the worker cannot start or cannot confirm support for preserving revisions. If your bundler cannot load the packaged worker, pass your own. This example uses a Vite worker import:
 
 ```ts
 import CompareWorker from '@docx-editor.dev/pro/compare-worker?worker';
@@ -114,9 +150,29 @@ To always compare on the main thread, pass `compareWorker: false`. To replace th
 
 ## Limits
 
-- Tracked changes already in either document count as accepted. The dialog shows a notice when the open document has them.
-- Accept all gives the revised text. Reject all gives the original text, but not its style definitions, content control properties, or comments. Use undo to restore the complete original.
-- Comparison is unavailable while a collaboration session is attached.
+Comparison treats existing revisions in both files as accepted, unless you set `keepOriginalRevisions`, which keeps the original's revisions. The revised file's revisions always count as accepted. `Document.compareFromBase64` always accepts the original's revisions because it does not support `keepOriginalRevisions`. A lightly edited paragraph retains its shared words. A rewritten passage groups the new paragraphs before the old ones.
+
+Accept all gives the revised text. Reject all restores the original text. Style definitions, content control properties, and comments can survive rejection. In the editor, use undo to restore the complete original.
+
+### Formatting limits
+
+The result keeps the original document defaults. When default paragraph styles differ, comparison can record revised properties as formatting revisions in the review pane.
+
+| Document feature | What to expect |
+| --- | --- |
+| Both files use the same default paragraph style | Content keeps the original document defaults. |
+| Paragraph styles without a parent, character styles, or no default paragraph style | These keep the original document defaults. |
+| Table style or revised parent style sets a property | That style supplies the property. |
+| A character or table style also sets a toggle from the revised defaults | Paragraphs without that style can keep the original value after acceptance. |
+| Revised defaults omit a run language | The original language stays for that language slot. |
+| Default paragraph style IDs differ | The original ID stays. Different parent, next, or linked styles also preserve the original style properties. |
+| Parent of the default paragraph style changes | Rejecting all changes keeps the revised parent. |
+
+### Sections and comments
+
+When sections cannot be paired, a section break unique to one file keeps that file's headers and footers. Shared section breaks keep the original headers and footers. Differences in their content, formatting, images, or fields can return `reason: 'headerFooter'`.
+
+A comment on a removed row or table retains its anchor after acceptance or rejection. Comparison can return `reason: 'untrackedContent'` if a header, footer, or note ends with that table. This happens when no later row in that table survives in both files.
 
 ## See also
 

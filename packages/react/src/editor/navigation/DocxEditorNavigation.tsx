@@ -54,6 +54,11 @@ import {
 } from './parts';
 import { useChromeScopeClassName } from '../color-mode-context';
 import { useChromeDir } from '../../i18n';
+import { useStableDocxId } from '../../lib/stable-id';
+
+// React 18 drops boolean values for inert. The HTML spelling inert="inert"
+// works with both React 18 string attributes and React 19 boolean attributes.
+const closedPaneAttributes: Record<string, string> = { inert: 'inert' };
 
 /** Props for `DocxEditor.Navigation`. @public */
 export interface DocxEditorNavigationProps extends UseNavigationPaneOptions {
@@ -79,9 +84,10 @@ export interface DocxEditorNavigationProps extends UseNavigationPaneOptions {
    */
   searchHighlight?: DocumentSearchHighlight;
   /**
-   * Whether Ctrl+F (Cmd+F on macOS) opens the pane on the Find tab. Defaults to `true`. The
-   * shortcut applies only while focus is in this editor, so the rest of the page keeps the
-   * browser's own search. Set `false` to leave the shortcut to the browser everywhere.
+   * Whether Ctrl+F (Cmd+F on macOS) opens the pane on the Find tab, and Ctrl+H
+   * (Cmd+Shift+H on macOS) opens it with the Replace field. Defaults to `true`. The
+   * shortcuts apply only while focus is in this editor, so the rest of the page keeps the
+   * browser's own search. Set `false` to leave both shortcuts to the browser everywhere.
    */
   findShortcut?: boolean;
   /**
@@ -117,6 +123,7 @@ export function DocxEditorNavigation(props: DocxEditorNavigationProps): ReactEle
     ...paneOptions
   } = props;
 
+  const paneId = useStableDocxId('nav');
   const pane = useNavigationPane(paneOptions);
   const outline = useDocumentOutline();
   // Matches are marked only while the Find tab is on screen.
@@ -139,8 +146,30 @@ export function DocxEditorNavigation(props: DocxEditorNavigationProps): ReactEle
 
   const focus = useNavigationFocus(pane, findShortcut, goToShortcut);
   const value = useMemo(
-    () => ({ pane, outline, search, t, intents: focus.intents, findShortcut, goToShortcut }),
-    [pane, outline, search, t, focus.intents, findShortcut, goToShortcut]
+    () => ({
+      paneId,
+      pane,
+      outline,
+      search,
+      t,
+      intents: focus.intents,
+      findShortcut,
+      goToShortcut,
+      replaceOpen: focus.replaceOpen,
+      setReplaceOpen: focus.setReplaceOpen,
+    }),
+    [
+      paneId,
+      pane,
+      outline,
+      search,
+      t,
+      focus.intents,
+      findShortcut,
+      goToShortcut,
+      focus.replaceOpen,
+      focus.setReplaceOpen,
+    ]
   );
 
   // The `openGoTo` command opens this pane's Go to tab.
@@ -189,7 +218,7 @@ export function DocxEditorNavigation(props: DocxEditorNavigationProps): ReactEle
           aria-label={value.t('navigation.ariaLabel')}
           // Closed but mounted: `inert` removes it from tab order and hit testing without
           // unmounting, so the query and scroll position survive a close/reopen.
-          inert={!pane.open}
+          {...(pane.open ? undefined : closedPaneAttributes)}
         >
           {children ?? (
             <>

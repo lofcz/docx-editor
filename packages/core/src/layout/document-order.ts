@@ -5,7 +5,9 @@
 // and a paragraph missing from this order compares as before every other one, which would put
 // a selection anchored in it at the top of the document.
 
-import { logicalLineSegments } from './line-segments.ts';
+import { fragmentParagraphs, logicalLineSegments } from './line-segments.ts';
+import { paragraphLinesFor } from './paragraph-lines.ts';
+import { noteAreaSeparators } from './note-area-boxes.ts';
 import { paragraphFragmentsOf, paragraphFragmentsOfBlocks } from './semantic-records.ts';
 import type { BlockFragmentRecord, PageRecord, SemanticLayout } from './semantic-records.ts';
 import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
@@ -15,8 +17,11 @@ import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 // runs once per line, so `spansInSelection` on a large document recomputed a full-document
 // scan thousands of times per keystroke. The toolbar reading formatting on every commit is
 // what turned that into seconds.
-const documentOrderCache = new WeakMap<SemanticLayout, string[]>();
-const documentOrderIndexCache = new WeakMap<SemanticLayout, Map<string, number>>();
+interface BodyOrder {
+  readonly order: string[];
+  readonly index: Map<string, number>;
+}
+const documentOrderCache = new WeakMap<SemanticLayout, BodyOrder>();
 const everyStoryOrderCache = new WeakMap<SemanticLayout, string[]>();
 
 /**
@@ -43,6 +48,16 @@ function pageOrder(page: PageRecord): readonly string[] {
   const seen = new Set<string>();
   const order: string[] = [];
   for (const fragment of paragraphFragmentsOf(page)) {
+    // A single w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) needs only its id.
+    // A synthetic unsupported block can have no line segments. Leave it and
+    // merged paragraphs to the logical line walk.
+    if (!fragment.lines[0]?.spans[0]?.unsupported && fragmentParagraphs(fragment).length === 1) {
+      if (!seen.has(fragment.paragraphId)) {
+        seen.add(fragment.paragraphId);
+        order.push(fragment.paragraphId);
+      }
+      continue;
+    }
     // From the LINES, not the fragment. A merged fragment is named after one paragraph and
     // carries several, and a paragraph missing from this order compares as before every
     // other one — which would put a selection anchored in it at the top of the document.
@@ -71,8 +86,7 @@ let lastOrder: {
   /** Weakly: the order must not keep a closed document's layout alive. */
   readonly pages: WeakRefOf<readonly PageRecord[]>;
   readonly orders: readonly (readonly string[])[];
-  readonly order: string[];
-  index?: Map<string, number>;
+  readonly body: BodyOrder;
 } | null = null;
 
 function sameIds(a: readonly string[], b: readonly string[]): boolean {
@@ -83,7 +97,7 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /** The previous order when `layout`'s pages list the same paragraphs, page by page. */
-function carriedOrder(layout: SemanticLayout): string[] | null {
+function carriedOrder(layout: SemanticLayout): BodyOrder | null {
   const last = lastOrder;
   const pages = last?.pages.deref();
   if (!last || !pages || pages.length !== layout.pages.length) return null;
@@ -97,12 +111,11 @@ function carriedOrder(layout: SemanticLayout): string[] | null {
     if (!sameIds(order, last.orders[index]!)) return null;
     orders.push(order);
   }
-  lastOrder = { pages: weakRefOf(layout.pages), orders, order: last.order, index: last.index };
-  return last.order;
+  lastOrder = { pages: weakRefOf(layout.pages), orders, body: last.body };
+  return last.body;
 }
 
-/** Paragraph ids in document order, deduplicated across fragments. */
-export function documentOrder(layout: SemanticLayout): string[] {
+function bodyOrder(layout: SemanticLayout): BodyOrder {
   const cached = documentOrderCache.get(layout);
   if (cached) return cached;
   const carried = carriedOrder(layout);
@@ -110,36 +123,67 @@ export function documentOrder(layout: SemanticLayout): string[] {
     documentOrderCache.set(layout, carried);
     return carried;
   }
-  const seen = new Set<string>();
+  // Use the position index to deduplicate w:p (CT_P, ECMA-376 Part 1
+  // §17.3.1.22). After a split, review ranges need this same index.
+  const index = new Map<string, number>();
   const order: string[] = [];
-  for (const page of layout.pages) {
-    for (const paragraphId of pageOrder(page)) {
+  const orders = layout.pages.map(pageOrder);
+  for (const ids of orders) {
+    for (const paragraphId of ids) {
       // Deduplicated ACROSS pages as well as within one: a paragraph split by a page break
       // is ordered where it starts.
-      if (seen.has(paragraphId)) continue;
-      seen.add(paragraphId);
+      if (index.has(paragraphId)) continue;
+      index.set(paragraphId, order.length);
       order.push(paragraphId);
     }
   }
-  documentOrderCache.set(layout, order);
-  lastOrder = { pages: weakRefOf(layout.pages), orders: layout.pages.map(pageOrder), order };
-  return order;
+  orderIndexes.set(order, index);
+  const body = { order, index };
+  documentOrderCache.set(layout, body);
+  lastOrder = { pages: weakRefOf(layout.pages), orders, body };
+  return body;
+}
+
+// Reuse the body index for w:p (CT_P, ECMA-376 Part 1 §17.3.1.22).
+// Other immutable story orders get their own positions on first use.
+const orderIndexes = new WeakMap<readonly string[], Map<string, number>>();
+
+export function indexPositions(order: readonly string[]): ReadonlyMap<string, number> {
+  let index = orderIndexes.get(order);
+  if (!index) {
+    index = new Map();
+    order.forEach((id, at) => {
+      if (!index!.has(id)) index!.set(id, at);
+    });
+    orderIndexes.set(order, index);
+  }
+  return index;
+}
+
+/** The same result as indexOf, shared by every reader of this immutable order. */
+export function paragraphIndexIn(order: readonly string[], id: string): number {
+  return order.length <= 1 ? order.indexOf(id) : (indexPositions(order).get(id) ?? -1);
+}
+
+/** Paragraph ids in document order, deduplicated across fragments. */
+export function documentOrder(layout: SemanticLayout): string[] {
+  return bodyOrder(layout).order;
 }
 
 /** Document-order position by paragraph id, for O(1) ordering checks. */
 export function documentOrderIndex(layout: SemanticLayout): Map<string, number> {
-  const cached = documentOrderIndexCache.get(layout);
-  if (cached) return cached;
-  const order = documentOrder(layout);
-  // The same order is the same index; see `lastOrder`.
-  let index = lastOrder?.order === order ? lastOrder.index : undefined;
-  if (!index) {
-    index = new Map<string, number>();
-    for (const [position, id] of order.entries()) index.set(id, position);
-    if (lastOrder?.order === order) lastOrder.index = index;
-  }
-  documentOrderIndexCache.set(layout, index);
-  return index;
+  return bodyOrder(layout).index;
+}
+
+/** An already located w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) may belong
+ * to another story. Confirm body membership against the same logical
+ * page order used above. A miss still needs the full scoped order. */
+export function knownBodyParagraph(layout: SemanticLayout, id: string): boolean {
+  const cached = documentOrderCache.get(layout);
+  if (cached) return cached.index.has(id);
+  const route = paragraphLinesFor(layout, id)[0]?.pageIndex;
+  const page = route === undefined ? undefined : layout.pages[route];
+  return !!page && pageOrder(page).includes(id);
 }
 
 /**
@@ -192,8 +236,7 @@ export function everyStoryOrder(layout: SemanticLayout): string[] {
     }
     for (const area of [page.footnotes, page.endnotes]) {
       if (!area) continue;
-      if (area.separator) take(area.separator.fragments);
-      if (area.continuationNotice) take(area.continuationNotice.fragments);
+      for (const separator of noteAreaSeparators(area)) take(separator.fragments);
       for (const note of area.notes) take(note.fragments);
     }
   }

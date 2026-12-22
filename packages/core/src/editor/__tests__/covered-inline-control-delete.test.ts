@@ -107,7 +107,8 @@ describe('a range that covers a whole unlocked inline control', () => {
     const m = mount(body());
     m.select([m.first, 'First.'.length], [m.last, 0]);
     m.surface.deleteBackward();
-    expect(m.surface.session.bodyText()).toBe('First.Last.');
+    // The range takes the whole middle paragraph; the edge paragraphs stay apart (#2400).
+    expect(m.surface.session.bodyText()).toBe('First.\nLast.');
     expect(m.xmlNow()).not.toContain('<w:sdt>');
   });
 
@@ -115,7 +116,8 @@ describe('a range that covers a whole unlocked inline control', () => {
     const m = mount(body());
     m.select([m.middle, START], [m.last, 2]);
     m.surface.deleteBackward();
-    expect(m.surface.session.bodyText()).toBe(`First.\nText before ${BLANK}st.`);
+    // A range from inside a paragraph keeps the edge paragraphs apart (#2400).
+    expect(m.surface.session.bodyText()).toBe(`First.\nText before ${BLANK}\nst.`);
     expect(m.xmlNow()).toContain('<w:showingPlcHdr/>');
   });
 
@@ -239,10 +241,21 @@ describe('a range that covers a whole unlocked inline control', () => {
     expect(m.xmlNow()).toBe(before);
   });
 
-  test('a range inside one boundary of a contentLocked control refuses', () => {
+  test('a range that holds a contentLocked control and stops at its boundary removes it', () => {
+    // The content cannot be emptied, and the control can be deleted only entirely (`ST_Lock`,
+    // §17.18.49), so a deletion that holds all of it takes the control (#2344).
+    const m = mount(body('<w:lock w:val="contentLocked"/>'));
+    m.select([m.middle, START - 3], [m.middle, END]);
+    m.surface.deleteBackward();
+    expect(m.surface.state().lastRejection ?? null).toBeNull();
+    expect(m.xmlNow()).not.toContain('<w:sdt>');
+    expect(m.surface.session.bodyText()).toBe(`First.\nText befo${AFTER}\nLast.`);
+  });
+
+  test('a range that holds part of a contentLocked control refuses', () => {
     const m = mount(body('<w:lock w:val="contentLocked"/>'));
     const before = m.xmlNow();
-    m.select([m.middle, START - 3], [m.middle, END]);
+    m.select([m.middle, START - 3], [m.middle, END - 1]);
     m.surface.deleteBackward();
     expect(m.xmlNow()).toBe(before);
   });
@@ -296,6 +309,29 @@ describe('a range that holds exactly the control content', () => {
     for (let index = 0; index < INSIDE.length; index += 1) m.surface.deleteBackward();
     expect(m.xmlNow()).toContain('<w:showingPlcHdr/>');
     expect(m.controls()[0]!.placeholder).toBe(true);
+  });
+});
+
+// A reviewer struck a whole locked control: the control is all of a `w:del` (CT_RunTrackChange,
+// ECMA-376 Part 1, 17.13.5.14). A selection of its struck text removes the control. The `w:del`
+// then marks no content, so it goes too. It must not stay as a deletion with no text.
+describe('a selection of a struck locked control', () => {
+  test('removes the control and the emptied tracked deletion around it', () => {
+    const struck =
+      '<w:del w:id="6" w:author="Bo" w:date="2026-01-01T00:00:00Z">' +
+      '<w:sdt><w:sdtPr><w:tag w:val="cite"/><w:lock w:val="contentLocked"/></w:sdtPr>' +
+      '<w:sdtContent><w:r><w:delText>[4]</w:delText></w:r></w:sdtContent></w:sdt></w:del>';
+    const m = mount(
+      `<w:p>${run('First.')}</w:p><w:p>${run(BEFORE)}${struck}${run(AFTER)}</w:p>` +
+        `<w:p>${run('Last.')}</w:p>`
+    );
+    m.select([m.middle, START], [m.middle, START + '[4]'.length]);
+    m.surface.deleteForward();
+    const xml = m.xmlNow();
+    expect(xml).not.toContain('<w:sdt>');
+    expect(xml).not.toContain('<w:del');
+    expect(xml).toContain(BEFORE.trim());
+    expect(xml).toContain(AFTER.trim());
   });
 });
 
@@ -358,6 +394,64 @@ describe('suggesting', () => {
     const xml = m.xmlNow();
     expect(xml).toContain('<w:sdtContent><w:del ');
     expect(xml).not.toMatch(STRUCK_WHOLE);
+  });
+
+  test('a covering range over a control that holds a bookmark start proposes only the content', () => {
+    // A whole strike would take the start and leave the end (`w:bookmarkStart`, §17.13.6.2).
+    const marked =
+      `<w:p>${run('First.')}</w:p>` +
+      `<w:p>${run('He')}<w:sdt><w:sdtPr/><w:sdtContent><w:bookmarkStart w:id="1" w:name="m"/>` +
+      `${run('Control')}</w:sdtContent></w:sdt>${run(' Ta')}<w:bookmarkEnd w:id="1"/>${run('il')}</w:p>` +
+      `<w:p>${run('Last.')}</w:p>`;
+    const m = mount(marked, suggesting);
+    m.select([m.middle, 1], [m.middle, 11]);
+    m.surface.deleteBackward();
+    const xml = m.xmlNow();
+    expect(m.surface.state().lastRejection ?? null).toBeNull();
+    expect(xml).not.toMatch(STRUCK_WHOLE);
+    expect(xml).toMatch(/<w:sdtContent><w:bookmarkStart [^>]*\/><w:del /);
+  });
+
+  test('a covering range over a contentLocked control that holds a bookmark start is refused', () => {
+    // The lock protects the content, so no strike from inside can keep the start.
+    const m = mount(
+      `<w:p>${run('First.')}</w:p>` +
+        `<w:p>${run('He')}<w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>` +
+        `<w:bookmarkStart w:id="1" w:name="m"/>${run('Control')}</w:sdtContent></w:sdt>` +
+        `${run(' Ta')}<w:bookmarkEnd w:id="1"/>${run('il')}</w:p>` +
+        `<w:p>${run('Last.')}</w:p>`,
+      suggesting
+    );
+    m.select([m.middle, 1], [m.middle, 11]);
+    const before = m.xmlNow();
+    m.surface.deleteBackward();
+    expect(m.surface.state().lastRejection).toBe(
+      'a suggested deletion cannot remove a content control that holds one end of a bookmark or other range'
+    );
+    expect(m.xmlNow()).toBe(before);
+  });
+
+  test('a covering range over a control that holds an sdtLocked control is refused', async () => {
+    const inner =
+      '<w:sdt><w:sdtPr><w:tag w:val="inner"/><w:lock w:val="sdtLocked"/></w:sdtPr>' +
+      `<w:sdtContent>${run('IN')}</w:sdtContent></w:sdt>`;
+    const m = mount(
+      `<w:p>${run('First.')}</w:p>` +
+        `<w:p>${run('ab')}<w:sdt><w:sdtPr><w:tag w:val="outer"/></w:sdtPr>` +
+        `<w:sdtContent>${run('x')}${inner}${run('y')}</w:sdtContent></w:sdt>${run('ef')}</w:p>` +
+        `<w:p>${run('Last.')}</w:p>`,
+      suggesting
+    );
+    m.select([m.middle, 1], [m.middle, 7]);
+    const before = m.xmlNow();
+    m.pages.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })
+    );
+    // The same refusal as an untracked deletion of the range, with the same notice.
+    expect(m.surface.state().lastRejection ?? null).not.toBeNull();
+    expect(m.xmlNow()).toBe(before);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(m.announced()).toBe('This content is locked');
   });
 });
 

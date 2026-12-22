@@ -21,35 +21,37 @@ export const PACKAGE_REPAIR_VERSION = DOCUMENT_COLLABORATION_VERSIONS.repairVers
 export const PACKAGE_CANONICAL_MODEL_VERSION =
   DOCUMENT_COLLABORATION_VERSIONS.canonicalModelVersion;
 
+/**
+ * Holds the format fields. Every release reads it to accept or refuse a room, so its name
+ * never changes (`readCollaborationFormatVersion`).
+ */
 export const PACKAGE_META_KEY = 'docx-package-meta-v1';
-export const PACKAGE_NODES_KEY = 'docx-package-nodes-v1';
-export const PACKAGE_PARTS_KEY = 'docx-package-parts-v1';
-export const PACKAGE_RELS_KEY = 'docx-package-rels-v1';
-export const PACKAGE_OVERRIDES_KEY = 'docx-package-overrides-v1';
-export const PACKAGE_DEFAULTS_KEY = 'docx-package-defaults-v1';
-export const PACKAGE_BINARIES_KEY = 'docx-package-binaries-v1';
-export const PACKAGE_NAMESPACES_KEY = 'docx-package-namespaces-v1';
-export const PACKAGE_ATTRIBUTES_KEY = 'docx-package-attributes-v1';
-export const PACKAGE_BINDINGS_KEY = 'docx-package-bindings-v1';
+/*
+ * The other roots have short names. Yjs writes the root's name into every entry of a
+ * root-level map, so a long name repeats once per node and once per attribute. Shared schema
+ * version 6 shortened them; at version 5 these names made up about 18% of a room.
+ */
+export const PACKAGE_NODES_KEY = 'dx:n';
+export const PACKAGE_PARTS_KEY = 'dx:p';
+export const PACKAGE_RELS_KEY = 'dx:r';
+export const PACKAGE_OVERRIDES_KEY = 'dx:o';
+export const PACKAGE_DEFAULTS_KEY = 'dx:d';
+export const PACKAGE_BINARIES_KEY = 'dx:x';
+export const PACKAGE_NAMESPACES_KEY = 'dx:s';
+export const PACKAGE_ATTRIBUTES_KEY = 'dx:a';
+export const PACKAGE_BINDINGS_KEY = 'dx:b';
 
 export const NODE_SHELL_FIELD = 's';
 /** Immutable descriptor fallback for a container retained through creation undo. */
 export const NODE_INITIAL_SHELL_FIELD = 'b';
 export const NODE_TEXT_FIELD = 't';
-/** Ordered immutable atomic fallback values. Undo withdraws only its own replacement entries. */
-export const NODE_ATOMIC_TEXT_FIELD = 'atomicText';
-export const NODE_CHILDREN_FIELD = 'children';
+/** Short for the same reason as the root names: every node record writes it. */
+export const NODE_CHILDREN_FIELD = 'c';
 export const NODE_DELETED_FIELD = 'deleted';
 export const NODE_REPLACED_BY_FIELD = 'replacedBy';
-/** Shared containers must exist before replicas can independently append geometry evidence. */
-export const NODE_TABLE_BIRTH_GEOMETRY = 'tableBirthGeometry';
-export const NODE_TABLE_BIRTH_GEOMETRY_WRITES = 'tableBirthGeometryWrites';
 /**
  * Set on a comment or note an undo took out of its part (`history-undone.ts`): no repair
  * gives it an edge back, and the redo that lists it again clears the mark.
- * Main-document table births retain their ancestry and receive this marker in the undo
- * transaction. Their projection keeps only scaffolds needed by surviving foreign content;
- * redo reverses the marker with the rest of that history frame.
  */
 export const NODE_UNDONE_FIELD = 'undone';
 /**
@@ -66,6 +68,15 @@ export const NODE_SPLIT_FROM_FIELD = 'splitFrom';
 export const NODE_SPLIT_LINEAGE_FIELD = 'splitLineage';
 /** Source text when a run split, used to rebase a concurrent text edit onto its products. */
 export const NODE_SPLIT_BASE_TEXT_FIELD = 'splitBaseText';
+
+/** Node record fields whose change can change which split branches are reachable. */
+export const SPLIT_BRANCH_FIELDS: ReadonlySet<string> = new Set([
+  NODE_DELETED_FIELD,
+  NODE_REPLACED_BY_FIELD,
+  NODE_SPLIT_FROM_FIELD,
+  NODE_SPLIT_LINEAGE_FIELD,
+  NODE_CHILDREN_FIELD,
+]);
 
 /** Unit separator. XML names and NCName prefixes cannot hold this character. */
 export const FIELD_SEP = '\u001f';
@@ -143,7 +154,9 @@ export type RepairIssueCode =
   | 'child-id-not-in-registry'
   | 'deleted-referenced'
   | 'orphan'
-  | 'orphan-with-content';
+  | 'orphan-with-content'
+  /** A part kept as one value whose value does not read (`opaque-parts.ts`). */
+  | 'unreadable-part';
 
 export interface RepairIssue {
   readonly code: RepairIssueCode;
@@ -189,7 +202,7 @@ export interface RepairIssue {
  * replica cannot produce, so the document is short of something shared state says is there.
  */
 const DROPPED_CONTENT_REPAIR_CODES: ReadonlySet<RepairIssueCode> = Object.freeze(
-  new Set<RepairIssueCode>(['missing-node', 'child-id-not-in-registry', 'cycle'])
+  new Set<RepairIssueCode>(['missing-node', 'child-id-not-in-registry', 'cycle', 'unreadable-part'])
 );
 
 /** Longest detail string built from an issue list. Enough for every distinct code twice over. */
@@ -421,12 +434,6 @@ export function makeElementRecord(
   const children = new Y.Array<string>();
   if (record.childIds && record.childIds.length > 0) children.push([...record.childIds]);
   rec.set(NODE_CHILDREN_FIELD, children);
-  if (record.kind === 'table') rec.set(NODE_TABLE_BIRTH_GEOMETRY, new Y.Map<unknown>());
-  if (
-    record.namespaceUri === 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' &&
-    record.localName === 'gridSpan'
-  )
-    rec.set(NODE_TABLE_BIRTH_GEOMETRY_WRITES, new Y.Map<boolean>());
   return rec;
 }
 
@@ -444,7 +451,6 @@ export function makePartEntry(
   const rec = new Y.Map<unknown>();
   rec.set('id', id);
   rec.set('rootId', rootLogicalId);
-  rec.set('retainedRootId', rootLogicalId);
   rec.set('contentType', contentType);
   return rec;
 }
@@ -460,14 +466,9 @@ export function makeRelationshipEntry(record: EncodedRelationship): Y.Map<unknow
   return rec;
 }
 
-export function makeBinaryEntry(
-  descriptor: CanonicalBinaryDescriptor,
-  retainedOverride = true
-): Y.Map<unknown> {
+export function makeBinaryEntry(descriptor: CanonicalBinaryDescriptor): Y.Map<unknown> {
   const rec = new Y.Map<unknown>();
   rec.set('digest', descriptor.digest);
-  rec.set('retainedDigest', descriptor.digest);
-  rec.set('retainedOverride', retainedOverride);
   rec.set('size', descriptor.size);
   rec.set('mediaType', descriptor.mediaType);
   rec.set('storageKey', descriptor.storageKey);

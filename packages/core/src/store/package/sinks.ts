@@ -7,6 +7,8 @@
 // it transforms strings. Executable content is classified inert by default; an
 // explicit scrub can remove it but declares itself non-lossless.
 
+import { CONTROL_RE, hasMalformedAuthority } from './opc-names.ts';
+
 // Hyperlink/navigation allowlist (design D14 / CLAUDE.md security contract).
 const HREF_SCHEMES = new Set(['http', 'https', 'mailto', 'tel', 'ftp']);
 const SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
@@ -23,13 +25,19 @@ export type HrefProjection =
 
 /**
  * Project a file-derived URL for a DOM/navigation sink. Strips embedded
- * tab/LF/CR (used to smuggle `java\nscript:`), allows relative URLs and the
- * scheme allowlist, and renders everything else inert. Never fetches.
+ * tab/LF/CR (used to smuggle `java\nscript:`), refuses any other control character,
+ * allows relative URLs and the scheme allowlist, requires `scheme://host` for the
+ * authority schemes, and renders everything else inert. Never fetches.
  */
 export function sanitizeHref(raw: string): HrefProjection {
-  const cleaned = raw.replace(/[\t\n\r]/g, '').trim();
+  const stripped = raw.replace(/[\t\n\r]/g, '');
+  // Check before trim(), which also removes vertical tabs and form feeds.
+  // Keep the original w:hyperlink (CT_Hyperlink, ECMA-376 Part 1, 17.16.22) for save.
+  if (CONTROL_RE.test(stripped)) return { ok: false, inert: true };
+  const cleaned = stripped.trim();
   const m = SCHEME_RE.exec(cleaned);
   if (m && !HREF_SCHEMES.has(m[1].toLowerCase())) return { ok: false, inert: true };
+  if (hasMalformedAuthority(cleaned)) return { ok: false, inert: true };
   return { ok: true, href: cleaned };
 }
 
@@ -98,12 +106,21 @@ export function assertValidXmlText(value: string, what: string): void {
 
 /** Validate (fail-closed) then XML-escape an authored value bound for an owned attribute/text node. */
 export function escapeXmlChecked(value: string, what: string): string {
+  if (plainXmlScalar(value)) return value;
   assertValidXmlText(value, what);
   return escapeXml(value);
 }
 
+// Most w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) and attribute values
+// contain only printable ASCII. Reject every markup delimiter here, and
+// leave all whitespace controls and Unicode to the full XML 1.0 check.
+function plainXmlScalar(value: string): boolean {
+  return typeof value === 'string' && !/[^\x20-\x7e]|[&<>"']/.test(value);
+}
+
 /** Validate (fail-closed) then XML-escape an authored value bound for an owned attribute. */
 export function escapeXmlAttributeChecked(value: string, what: string): string {
+  if (plainXmlScalar(value)) return value;
   assertValidXmlText(value, what);
   return escapeXmlAttribute(value);
 }

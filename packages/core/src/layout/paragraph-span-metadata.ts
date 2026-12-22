@@ -1,12 +1,15 @@
 import type { FieldAwarePiece } from './field-pieces.ts';
 import type { RevisionAttribution } from './revision-projection.ts';
-import { fitTextSpanMarker } from './fit-text-groups.ts';
-import { formFieldPlaceholderMarker } from './fixed-width-spaces.ts';
+import { fitTextGroupOf, fitTextSpanMarker } from './fit-text-groups.ts';
+import { isFormFieldPlaceholder, formFieldPlaceholderMarker } from './fixed-width-spaces.ts';
 import { styleForFontSlot } from './script-itemization.ts';
 import type { StyleSpanRecord } from './semantic-records.ts';
 import { isSplittableSpan, splitSpanParts } from './span-parts.ts';
 import { syntheticBoldParts } from './synthetic-bold.ts';
 import type { TextMeasurer } from './text-measurer.ts';
+
+/** The metadata of a piece that carries none: one shared, frozen answer for most spans. */
+export const NO_SPAN_METADATA: Readonly<Record<string, never>> = Object.freeze({});
 
 /** Preserve the projection and revision metadata of every published span. */
 export const paragraphSpanMetadata = (
@@ -16,18 +19,38 @@ export const paragraphSpanMetadata = (
   changeSites?: readonly RevisionAttribution[];
   fieldAtom?: FieldAwarePiece['fieldAtom'];
   noteSeparator?: FieldAwarePiece['noteSeparator'];
-} => ({
-  // A fitted group sets its own spacing; line adjustments read this marker to leave it alone.
-  ...fitTextSpanMarker(piece),
-  // The placeholder of an empty text form field is not white space at a line end.
-  ...formFieldPlaceholderMarker(piece),
-  ...(piece.revisions === undefined ? {} : { revisions: piece.revisions }),
-  ...(piece.changeSites === undefined ? {} : { changeSites: piece.changeSites }),
-  // Rides the same carrier for the same reason: only the paragraph walk knows an atom was a
-  // field, and by paint time its result is indistinguishable from ordinary text.
-  ...(piece.fieldAtom === undefined ? {} : { fieldAtom: piece.fieldAtom }),
-  ...(piece.noteSeparator ? { noteSeparator: piece.noteSeparator } : {}),
-});
+} => {
+  if (
+    piece.revisions === undefined &&
+    piece.changeSites === undefined &&
+    piece.fieldAtom === undefined &&
+    !piece.noteSeparator &&
+    fitTextGroupOf(piece) === undefined &&
+    !isFormFieldPlaceholder(piece)
+  )
+    return NO_SPAN_METADATA;
+  return {
+    // A fitted group sets its own spacing; line adjustments read this marker to leave it alone.
+    ...fitTextSpanMarker(piece),
+    // The placeholder of an empty text form field is not white space at a line end.
+    ...formFieldPlaceholderMarker(piece),
+    ...(piece.revisions === undefined ? {} : { revisions: piece.revisions }),
+    ...(piece.changeSites === undefined ? {} : { changeSites: piece.changeSites }),
+    // Rides the same carrier for the same reason: only the paragraph walk knows an atom was a
+    // field, and by paint time its result is indistinguishable from ordinary text.
+    ...(piece.fieldAtom === undefined ? {} : { fieldAtom: piece.fieldAtom }),
+    ...(piece.noteSeparator ? { noteSeparator: piece.noteSeparator } : {}),
+  };
+};
+
+function boldParts(span: StyleSpanRecord, measurer: TextMeasurer) {
+  const style = styleForFontSlot(span.style, span.fontSlot);
+  if (isSplittableSpan(span)) {
+    const parts = measurer.syntheticBoldParts?.(span.text, style);
+    if (parts) return parts;
+  }
+  return measurer.syntheticBold?.(style) ? syntheticBoldParts(span.text) : [];
+}
 
 /**
  * Mark the spans of a finished line whose bold the measurer synthesizes. Only the measurer knows
@@ -45,12 +68,12 @@ export function markSyntheticBoldSpans(
   let spans: StyleSpanRecord[] | undefined;
   for (let index = 0; index < line.spans.length; index++) {
     const span = line.spans[index]!;
-    const parts =
-      span.style.bold &&
-      !span.syntheticBold &&
-      measurer.syntheticBold?.(styleForFontSlot(span.style, span.fontSlot))
-        ? syntheticBoldParts(span.text)
-        : [];
+    // A span that is not bold, or already marked, has no parts to widen.
+    if (!span.style.bold || span.syntheticBold) {
+      spans?.push(span);
+      continue;
+    }
+    const parts = boldParts(span, measurer);
     if (!parts.some((part) => part.widened)) {
       spans?.push(span);
       continue;

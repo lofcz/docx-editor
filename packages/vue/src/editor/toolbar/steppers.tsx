@@ -1,7 +1,10 @@
+import { withToolbarInput } from '@docx-editor.dev/core/editor';
 import { usePickerKeyboard } from './usePickerKeyboard';
-import { defineComponent, ref, useId, watch } from 'vue';
+import { defineComponent, ref, watch } from 'vue';
+import { useStableDocxId } from '../../lib/stable-id';
 import type { EditorSnapshot } from '@docx-editor.dev/core/contracts/editor';
 import {
+  isComposingKeyEvent,
   AUTO_ZOOM_MODE,
   FIT_WIDTH_ZOOM_MODE,
   commandForSlotValue,
@@ -104,13 +107,13 @@ export const ToolbarFontSize = defineComponent({
     const rootRef = ref<HTMLSpanElement | null>(null);
     usePickerKeyboard(rootRef, open);
     const inputRef = ref<HTMLInputElement | null>(null);
-    const listId = useId();
+    const listId = useStableDocxId('font-size-list');
 
     const applyHalfPoints = (halfPoints: number) => {
       const editor = editorRef.value;
       if (!editor) return;
       const cmd = commandForSlotValue('font.size', halfPoints);
-      if (cmd && editor.can(cmd).ok) editor.exec(cmd);
+      if (cmd && editor.can(cmd).ok) withToolbarInput(editor, () => editor.exec(cmd));
     };
 
     const apply = (points: number) => {
@@ -124,7 +127,7 @@ export const ToolbarFontSize = defineComponent({
       const cmd = {
         type: direction === 'increase' ? 'increaseFontSize' : 'decreaseFontSize',
       } as const;
-      if (editor.can(cmd).ok) editor.exec(cmd);
+      if (editor.can(cmd).ok) withToolbarInput(editor, () => editor.exec(cmd));
     };
 
     const dismiss = (refocus: boolean) => {
@@ -211,6 +214,7 @@ export const ToolbarFontSize = defineComponent({
                     open.value = true;
                   }}
                   onKeydown={(event: KeyboardEvent) => {
+                    if (isComposingKeyEvent(event)) return;
                     if (event.key === 'Enter') {
                       event.preventDefault();
                       commitDraft();

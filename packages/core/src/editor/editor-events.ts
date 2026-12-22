@@ -4,6 +4,7 @@ import type {
   EditorError,
   EditorEvents,
   EditorHostChange,
+  EditorRefusalEvent,
   EditorSnapshot,
   ParagraphsChangeEvent,
   ReviewChangesResolvedEvent,
@@ -15,6 +16,9 @@ import type { EditorDiagnostic } from '../contracts/diagnostics.ts';
 import type { ResolvedRevisionMarkup } from '../contracts/revision-markup.ts';
 import type { Editor } from '../contracts/editor.ts';
 
+// Adapter state subscriptions read the next snapshot. They do not handle errors.
+const STATE_OBSERVER = Symbol.for('docx-editor.dev/state-observer');
+
 /**
  * Public reads that can land buffered typing outside the snapshot derive: each reads layout,
  * the caret's page, or the ordered selection. The reads that derive from `snapshot()` hold
@@ -25,6 +29,7 @@ export const HELD_EDITOR_READS = [
   'canExecuteImageCommand',
   'isActive',
   'getCurrentPage',
+  'getNoteDisplayMark',
   'getPageGeometry',
   'getSelectedTable',
   'getSelectionRange',
@@ -56,6 +61,7 @@ export function createEditorEvents(
     reviewItemReveal: new Set(),
     reviewChangesResolved: new Set(),
     hostChange: new Set(),
+    refusal: new Set(),
   };
   /**
    * Report a new host document. Every attach, move, heal and detach also re-publishes the
@@ -70,7 +76,17 @@ export function createEditorEvents(
     const value: EditorHostChange = Object.freeze({ document: current });
     for (const handler of [...handlers.hostChange]) handler(value);
   };
+  /**
+   * Internal listeners told of every document change and selection report. Unlike a
+   * `selectionChange` listener, one does not make the report derive the snapshot, which would
+   * land buffered typing on each tick.
+   */
+  const stateTicks = new Set<() => void>();
+  const tick = (): void => {
+    for (const handler of [...stateTicks]) handler();
+  };
   let deferring = 0;
+  let queuingRemoteNotifications = false;
   let draining = false;
   /** Depth of listeners that run directly from `dispatch`; see there. */
   let notifying = 0;
@@ -81,7 +97,10 @@ export function createEditorEvents(
   let readDrainScheduled = false;
   const dispatch = (notify: () => void): void => {
     if (deferring > 0 || draining) {
-      pending.push(notify);
+      // Keep the error with the notification that produced it. A remote update can queue
+      // selection or host notifications as well as document changes, and a read or a local
+      // edit can drain them later. A receiver listener must never fail the provider's apply.
+      pending.push(queuingRemoteNotifications ? () => runRemoteNotification(notify) : notify);
     } else if (activeReads > 0) {
       // Another editor's read is in progress: hold this one too.
       pending.push(notify);
@@ -184,6 +203,11 @@ export function createEditorEvents(
     });
   }
   return {
+    /** Listen to every state tick without deriving the snapshot. Returns the unsubscribe. */
+    onStateTick(handler: () => void): () => void {
+      stateTicks.add(handler);
+      return () => stateTicks.delete(handler);
+    },
     emitDragEvent(kind: 'dragOver' | 'drop', event: EditorDropEvent) {
       // Acceptance must finish before the browser returns from the native event.
       for (const handler of [...handlers[kind]]) handler(event);
@@ -191,10 +215,12 @@ export function createEditorEvents(
     /**
      * Keep host listeners outside a synchronous commit. Preview commits suppress listener
      * errors; ordinary commits propagate the first error after every queued event runs.
-     * The outermost deferral owns this policy.
+     * Remote notifications report their errors as uncaught, even if a later scope drains them.
      */
-    defer<T>(run: () => T, propagateListenerErrors = false): T {
-      const propagate = propagateListenerErrors && deferring === 0 && !draining;
+    defer<T>(run: () => T, listenerErrors: boolean | 'remote' = false): T {
+      const propagate = listenerErrors === true && deferring === 0 && !draining;
+      const previousRemote = queuingRemoteNotifications;
+      queuingRemoteNotifications = listenerErrors === 'remote';
       let runFailed = false;
       deferring += 1;
       try {
@@ -203,6 +229,7 @@ export function createEditorEvents(
         runFailed = true;
         throw error;
       } finally {
+        queuingRemoteNotifications = previousRemote;
         deferring -= 1;
         if (deferring === 0 && !draining) {
           // A commit inside another editor's read: its listeners wait for that read too.
@@ -252,6 +279,7 @@ export function createEditorEvents(
     },
     emitDocumentChange(change: DocumentChange) {
       dispatch(() => {
+        tick();
         for (const handler of [...handlers.change]) handler(change);
       });
     },
@@ -268,6 +296,7 @@ export function createEditorEvents(
         // `hostChange` rides on this: every mount, move, heal and detach reports the selection,
         // so do not drop a "redundant" selection report from those paths.
         syncHost();
+        tick();
         if (!handlers.selectionChange.size) return;
         const value = snapshot();
         for (const handler of [...handlers.selectionChange]) handler(value);
@@ -294,13 +323,24 @@ export function createEditorEvents(
         for (const handler of [...handlers.reviewChangesResolved]) handler(value);
       });
     },
+    emitRefusal(event: EditorRefusalEvent) {
+      dispatch(() => {
+        const value = Object.freeze({ ...event });
+        for (const handler of [...handlers.refusal]) handler(value);
+      });
+    },
     emitReviewItemReveal(event: ReviewItemRevealEvent) {
       dispatch(() => {
         const value = Object.freeze({ ...event });
         for (const handler of [...handlers.reviewItemReveal]) handler(value);
       });
     },
-    hasErrorHandlers: () => handlers.error.size > 0,
+    hasErrorHandlers: () => {
+      for (const listener of handlers.error) {
+        if (!(STATE_OBSERVER in listener)) return true;
+      }
+      return false;
+    },
     hasParagraphsChangeHandlers: () => handlers.paragraphsChange.size > 0,
     hasDiagnosticHandlers: () => handlers.diagnostic.size > 0,
     hasReviewChangesResolvedHandlers: () => handlers.reviewChangesResolved.size > 0,
@@ -317,4 +357,14 @@ export function createEditorEvents(
       };
     },
   };
+}
+
+function runRemoteNotification(notify: () => void): void {
+  try {
+    notify();
+  } catch (error) {
+    queueMicrotask(() => {
+      throw error;
+    });
+  }
 }

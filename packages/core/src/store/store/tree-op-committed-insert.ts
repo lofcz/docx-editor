@@ -3,6 +3,7 @@ import { findNode, type EditOptions } from '../package/ooxml-edit.ts';
 import type { OoxmlNode, OoxmlParagraphNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { segmentAncestryNodeId, type InsertionSite } from './tree-op-segments.ts';
 import { applyInsertCommittedPayload } from './tree-op-tracked.ts';
+import type { TextInsertionBias } from './text-edit-op-types.ts';
 import type { TreeOpResult } from './tree-op-types.ts';
 
 /** Untracked content does not join an existing insertion's review ownership. */
@@ -15,7 +16,7 @@ export function committedInsertionWithinRevision(
   site: InsertionSite,
   options: EditOptions | undefined,
   owner: OoxmlNode | null,
-  bias?: 'left' | 'right'
+  bias?: TextInsertionBias
 ): TreeOpResult | null {
   if (length === 0) return null;
   const landing =

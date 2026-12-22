@@ -72,13 +72,7 @@ function inlineItems(
       if (!entry && !slot) return;
       const item = following.items[index];
       entries.push({
-        item:
-          entry?.item?.kind === 'char' && following.attributesOverride
-            ? {
-                ...entry.item,
-                attributes: decodeAttributes(following.attributesOverride, limits, paragraphId),
-              }
-            : entry?.item,
+        item: entry?.item,
         placement: entry?.placement,
         ...(slot ? { slot: slotOf(slot) } : {}),
         ...(item !== undefined
@@ -96,7 +90,6 @@ function inlineItems(
   for (const [position, slot] of placement.atPosition) at.set(position, slotOf(slot));
   return decodeItems(delta, embedOf, limits, paragraphId, {
     hidden: shown.hidden,
-    attributeOverrides: shown.attributeOverrides,
     following: {
       at,
       atEnd: placement.atEnd.map(pieceOf),
@@ -229,10 +222,7 @@ export function inlineChildren(
 export function writeInlineText(record: Y.Map<unknown>, ops: readonly InlineDeltaOp[]): Y.Text {
   const text = new Y.Text();
   record.set(INLINE_FIELD, text);
-  // A permanent, nonprinting boundary separates paragraph prefixes from ordinary typing.
-  // It survives removal of all visible content, so concurrent first edits have distinct sides.
-  text.insertEmbed(0, { p: 1 });
-  let at = 1;
+  let at = 0;
   for (const op of ops) {
     if (typeof op.insert === 'string') {
       text.insert(at, op.insert, { ...op.attributes });

@@ -42,17 +42,35 @@ const allowedElements = new Set([
   'shd',
   'highlight',
 ]);
-const paragraphCaches = {
-  ordinary: new WeakMap<OoxmlNode, boolean>(),
-  drawing: new WeakMap<OoxmlNode, boolean>(),
-  revisions: new WeakMap<OoxmlNode, boolean>(),
-  probe: new WeakMap<OoxmlNode, boolean>(),
-};
-const controlMetadata = new Set(['alias', 'tag', 'id', 'lock']);
+const ordinaryParagraphs = new WeakMap<OoxmlNode, boolean>();
+const drawingParagraphs = new WeakMap<OoxmlNode, boolean>();
+const revisionParagraphs = new WeakMap<OoxmlNode, boolean>();
+const numberedRevisions = new WeakMap<OoxmlNode, boolean>();
 const numberingElements = new Set(['numPr', 'numId', 'ilvl']);
 
-function ordinaryParagraph(root: OoxmlNode, policy: keyof typeof paragraphCaches): boolean {
-  const cache = paragraphCaches[policy];
+// These properties affect text appearance or paragraph edges. They
+// enter the exact comparison for line breaking, never the independent
+// tests for row reuse. w:iCs (CT_OnOff, ECMA-376 Part 1 §17.3.2.17),
+// w:pBdr (CT_PBdr, §17.3.1.24) and its w:top, w:left, w:bottom and
+// w:right (CT_Border, §§17.3.1.42, 17.3.1.17, 17.3.1.7, 17.3.1.28).
+const breakProperties = new Set(['iCs', 'pBdr', 'top', 'left', 'bottom', 'right']);
+const breakParagraphs = new WeakMap<OoxmlNode, boolean>();
+
+function ordinaryParagraph(
+  root: OoxmlNode,
+  numbering: boolean,
+  revisions = false,
+  breaking = false
+): boolean {
+  const cache = breaking
+    ? breakParagraphs
+    : revisions
+      ? numbering
+        ? numberedRevisions
+        : revisionParagraphs
+      : numbering
+        ? drawingParagraphs
+        : ordinaryParagraphs;
   const known = cache.get(root);
   if (known !== undefined) return known;
   let visited = 0;
@@ -60,35 +78,14 @@ function ordinaryParagraph(root: OoxmlNode, policy: keyof typeof paragraphCaches
     if (++visited > MAX_PART_SCAN_ELEMENTS || depth > MAX_XML_DEPTH) return false;
     if (node.kind === 'textValue') return true;
     if (node.namespaceUri !== WML_NAMESPACE_URI) return false;
-    if (policy === 'probe' && node.kind === 'contentControl' && parent === 'p') {
-      const [props, content] = node.children;
-      if (
-        node.children.length !== 2 ||
-        props?.kind !== 'contentControlProperties' ||
-        content?.kind !== 'contentControlContent'
-      )
-        return false;
-      visited += 2 + props.children.length;
-      if (visited > MAX_PART_SCAN_ELEMENTS) return false;
-      if (
-        !props.children.every(
-          (c: OoxmlNode) =>
-            c.kind !== 'textValue' &&
-            c.namespaceUri === WML_NAMESPACE_URI &&
-            controlMetadata.has(c.localName) &&
-            c.children.length === 0
-        )
-      )
-        return false;
-      return content.children.every((c) => c.kind === 'run' && visit(c, depth + 2, 'sdtContent'));
-    }
     // A saved pagination marker carries no content or break instruction.
     if (node.localName === 'lastRenderedPageBreak') return node.children.length === 0;
     if (
       !allowedElements.has(node.localName) &&
-      !(policy === 'drawing' && numberingElements.has(node.localName)) &&
+      !(breaking && breakProperties.has(node.localName)) &&
+      !(numbering && numberingElements.has(node.localName)) &&
       !(
-        policy === 'revisions' &&
+        revisions &&
         ((['ins', 'del'].includes(node.localName) && ['p', 'ins', 'del'].includes(parent)) ||
           node.localName === 'delText')
       )
@@ -101,21 +98,21 @@ function ordinaryParagraph(root: OoxmlNode, policy: keyof typeof paragraphCaches
   return result;
 }
 
+/** Numbering is safe for breaks only when the marker inputs also match. */
+export function ordinaryBreakParagraph(root: OoxmlNode): boolean {
+  return ordinaryParagraph(root, true, false, true);
+}
+
 export function ordinaryTableParagraph(root: OoxmlNode): boolean {
-  return ordinaryParagraph(root, 'ordinary');
+  return ordinaryParagraph(root, false);
 }
 
 /** Numbering affects paragraph flow, but does not introduce projected drawing atoms. */
 export function ordinaryDrawingParagraph(root: OoxmlNode): boolean {
-  return ordinaryParagraph(root, 'drawing');
+  return ordinaryParagraph(root, true);
 }
 
 /** Ordinary cell content with inline insertion and deletion wrappers. */
-export function editableTableParagraph(root: OoxmlNode): boolean {
-  return ordinaryParagraph(root, 'revisions');
-}
-
-/** Plain inline content controls can share a row measurement within one layout pass. */
-export function ordinaryRowProbeParagraph(root: OoxmlNode): boolean {
-  return ordinaryParagraph(root, 'probe');
+export function editableTableParagraph(root: OoxmlNode, allowNumbering = false): boolean {
+  return ordinaryParagraph(root, allowNumbering, true);
 }

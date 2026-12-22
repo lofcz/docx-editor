@@ -4,7 +4,7 @@ name: Office.js compatibility drift check
 # a temporary directory, verifies its integrity, and regenerates the
 # normalized reference fixture (packages/editor-api/compat/reference/word.reference.json)
 # to see whether it differs from what's checked in. This is the ONLY
-# workflow in this repository that needs network access to Microsoft-derived
+# workflow in this repository that needs network access to vendor-published
 # material; normal CI (ci.yml) never fetches it and never depends on it.
 #
 # What happens on drift depends on what actually drifted:
@@ -15,7 +15,7 @@ name: Office.js compatibility drift check
 #     normal PR (`compat:adopt`). The source commit that PR pins is proved
 #     against the published bytes, not assumed: see
 #     packages/editor-api/scripts/lib/definitely-typed-commit.mjs.
-#   * A symbol or member moved — that is a fact about the Word API and needs
+#   * A symbol or member moved — that is a fact about the Office.js API and needs
 #     a maintainer. This job opens (or updates) a single tracking issue with
 #     the delta and changes nothing in the repository.
 #
@@ -53,15 +53,15 @@ jobs:
         working-directory: packages/editor-api
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
           # Downloading the binary takes seconds; caching it only fills the cache.
@@ -87,7 +87,7 @@ jobs:
           # set +e: the check exits 1 on drift by design, and drift is the
           # case this workflow exists to handle, not a step failure.
           set +e
-          node scripts/fetch-office-reference.mjs --check --json "$DRIFT_RESULT" > drift-output.txt 2>&1
+          bun scripts/fetch-office-reference.mjs --check --json "$DRIFT_RESULT" > drift-output.txt 2>&1
           echo "drift check exited $?"
           cat drift-output.txt
 
@@ -114,7 +114,7 @@ jobs:
 
       - name: Upload regenerated reference (drift only)
         if: steps.decision.outputs.drift == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: office-compat-drift-regenerated
           path: /tmp/office-compat-drift-*/
@@ -128,7 +128,7 @@ jobs:
       - name: Mint release-pal App token
         if: steps.decision.outputs.drift == 'true' && steps.decision.outputs.shape_changed == 'false'
         id: pal-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.RELEASE_PAL_APP_ID }}
           private-key: ${{ secrets.RELEASE_PAL_PRIVATE_KEY }}
@@ -151,7 +151,7 @@ jobs:
           GITHUB_TOKEN: ${{ steps.pal-token.outputs.token }}
           VERSION: ${{ steps.decision.outputs.upstream_version }}
         run: |
-          node scripts/fetch-office-reference.mjs --adopt --version "$VERSION"
+          bun scripts/fetch-office-reference.mjs --adopt --version "$VERSION"
           bun run compat:generate
 
       - name: Verify the adopted reference offline
@@ -237,7 +237,7 @@ jobs:
           steps.adopt.outcome == 'failure' ||
           steps.verify.outcome == 'failure' ||
           steps.pr.outcome == 'failure')
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           ADOPT_FAILED: ${{ steps.decision.outputs.shape_changed != 'true' }}
         with:
@@ -259,7 +259,7 @@ jobs:
                   'no longer matches `packages/editor-api/compat/reference/word.reference.json`, and the',
                   'delta is a **shape change**: the reference moved beyond the version string.',
                   'Provenance-only republishes are adopted automatically by PR; this one is not,',
-                  'because it is a fact about the Word API.',
+                  'because it is a fact about the Office.js API.',
                 ];
             // A fence long enough to survive whatever the delta contains:
             // upstream type strings are attacker-controlled, and a ``` inside

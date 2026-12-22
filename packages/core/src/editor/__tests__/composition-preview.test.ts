@@ -196,9 +196,15 @@ describe('a composition after the space that ends a line', () => {
       expect(clipped(space)).toBe(false);
       await nextTasks();
       expect(surface.session.bodyText()).toBe('우리나라 알');
-      // Put back the way it was painted, whether or not the paint kept the element.
-      expect(space.style.width).toBe(width);
-      expect(clipped(space)).toBe(true);
+      // The paint keeps the element, and the space no longer ends the line. Nothing the
+      // composition changed is left on it: it matches the paint of a fresh surface.
+      expect(space.isConnected).toBe(true);
+      expect(space.style.width).not.toBe(width);
+      await withSurfaceAsync(surface.session.save(), async (_fresh, cold) => {
+        const same = cold.querySelector<HTMLElement>('.layout-run[data-start="4"]')!;
+        expect(same.textContent).toBe(' ');
+        expect(space.style.cssText).toBe(same.style.cssText);
+      });
     });
   });
 

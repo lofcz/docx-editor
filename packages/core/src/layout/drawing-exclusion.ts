@@ -6,9 +6,10 @@ import { revisionMarkupHidesDrawing } from './revision-markup-projection.ts';
 //
 // Wrap exclusions feed paragraph line breaking; behind/inFront wrapNone produce none.
 
-import type { DrawingProjection, ImageWrapTarget } from '../store/package/drawing-projection.ts';
+import type { DrawingProjection } from '../store/package/drawing-projection.ts';
 import {
   anchoredDrawingAtomsInParagraph,
+  emuToPointsSafe,
   drawingModelOffsetsInParagraph,
   measureInlineDrawing,
   resolveAnchoredDrawingPosition,
@@ -16,7 +17,11 @@ import {
   type AnchoredDrawingRecord,
   type InlineDrawingLayoutContext,
 } from './drawing-layout.ts';
-import { anchoredOutOfCell, type CellAnchorScope } from './cell-anchor-layout.ts';
+import {
+  anchoredOutOfCell,
+  breakTimeCellPlacement,
+  type CellAnchorScope,
+} from './cell-anchor-layout.ts';
 import { followsParagraphTop } from './following-anchor-tops.ts';
 import { drawingGeometryFromProjection } from './drawing-geometry.ts';
 import { paintLayerOf, sortDrawingsForPaint, type DrawingPaintLayer } from './drawing-overlap.ts';
@@ -28,18 +33,19 @@ import {
   type RevisionDisplayMode,
 } from './revision-projection.ts';
 import type { OoxmlNode } from '@docx-editor.dev/core/store';
-import type { DrawingGeometry } from './drawing-geometry.ts';
 import {
   paragraphTextIntervalsOverBand,
   verticalBandOfExclusion,
   type ScanlineInterval,
   type WrapExclusionInput,
-  wrapExclusionFromProjection,
 } from './drawing-wrap.ts';
 import type { LayoutBox } from './semantic-records.ts';
 import type { TextboxStoryLayouter } from './inline-textbox-flow.ts';
-import { textboxPlacementProjection } from './textbox-placement.ts';
-import { turnedWrapBox } from './textbox-wrap-box.ts';
+import { textSizedProjection } from './textbox-placement.ts';
+import { layoutBoxSize } from './turned-float-layout.ts';
+import { wrapExclusionInputForProjection, wrapProducesExclusion } from './float-wrap-input.ts';
+
+export { wrapExclusionInputForProjection, wrapProducesExclusion } from './float-wrap-input.ts';
 
 export { compareDrawingPaintOrder, paintLayerOf, sortDrawingsForPaint } from './drawing-overlap.ts';
 export type { DrawingPaintLayer } from './drawing-overlap.ts';
@@ -65,6 +71,11 @@ export const MAX_DRAWING_EXCLUSION_REFLOW_PASSES = 16;
 
 /** Passages of a quarter inch or less beside a floating table hold no text. */
 export const TABLE_WRAP_MIN_PASSAGE_PT = 18;
+/**
+ * The narrowest passage beside a drawing with square wrap (`wp:wrapSquare`, CT_WrapSquare,
+ * ECMA-376 Part 1 §20.4.2.17) that holds text: a quarter inch. The standard gives no minimum.
+ */
+export const SQUARE_WRAP_MIN_PASSAGE_PT = 18;
 
 /**
  * A layout refusal. A body wrap reflow that does not settle raises it only inside a
@@ -105,10 +116,11 @@ export function exclusionZoneIdentity(zone: ExclusionZone): string {
 export interface ExclusionZone {
   /** Objects outside body drawing flow publish their exclusion directly instead of synthesizing it. */
   readonly sourceKind?: 'table' | 'frame' | 'furniture';
-  /**
-   * Placed by an earlier section on the sheet a `continuous` section continues on. Its anchor
-   * is not in the continued section, so the zone reaches every line and column there.
-   */
+  /** Minimum usable passage beside a text frame. Drop caps impose no minimum. */
+  readonly minPassagePt?: number;
+  /** Body table whose visible fragment cites a footnote on this page. */
+  readonly footnoteTableId?: string;
+  /** An earlier section on a shared sheet reaches every line and column here. */
   readonly earlierSection?: boolean;
   /**
    * The header or footer object a `furniture` zone comes from. Node ids are unique only within
@@ -137,6 +149,16 @@ export interface ExclusionZone {
    */
   readonly reachesEarlierLines?: boolean;
   /**
+   * A page-framed text frame's or floating table's anchor top on the zone's page, where the
+   * text after the float resumes. `cycleZones` uses it to keep the anchor off a page that the
+   * float leaves.
+   */
+  readonly frameAnchorTop?: number;
+  /** Bottom of the anchor paragraph when it fits above its page-framed table. */
+  readonly frameAnchorBottom?: number;
+  /** A departing table moves its own anchor without displacing earlier paragraphs. */
+  readonly anchorOnlyTail?: true;
+  /**
    * A text-anchored table, beside which text passes, whose band rises above its anchor top: a
    * negative `w:tblpY`, or a `w:topFromText` larger than the offset. The earlier lines on its page
    * that the band crosses wrap beside it. Its own position leaves out the lines that wrap adds
@@ -159,6 +181,10 @@ export interface ExclusionZone {
   readonly input: WrapExclusionInput;
   /** A header or footer paragraph's own object, carved where it is (`story-own-anchors.ts`). */
   readonly storyPlaced?: true;
+  /** A square that the cell paragraph mark must clear when no space remains beside it. */
+  readonly cellPlaced?: true;
+  /** The table cell that lays the object out (`AnchoredDrawingRecord.cellSpan`). */
+  readonly cellSpan?: { readonly left: number; readonly right: number };
 }
 
 export interface ExclusionColumnLayout {
@@ -193,75 +219,6 @@ export function columnIndexForDrawing(
     if (centerX >= left - 0.001 && centerX < right + 0.001) return index;
   }
   return count - 1;
-}
-
-export function wrapProducesExclusion(wrap: ImageWrapTarget): boolean {
-  return wrap !== 'inline' && wrap !== 'behind' && wrap !== 'inFront';
-}
-
-function exclusionModeFromWrap(wrap: ImageWrapTarget): WrapExclusionInput['mode'] | null {
-  switch (wrap) {
-    case 'inline':
-    case 'behind':
-    case 'inFront':
-      return null;
-    case 'square':
-    case 'squareLeft':
-    case 'squareRight':
-      return 'square';
-    case 'tight':
-      return 'tight';
-    case 'through':
-      return 'through';
-    case 'topAndBottom':
-      return 'topAndBottom';
-    default:
-      return null;
-  }
-}
-
-export function wrapExclusionInputForProjection(options: {
-  readonly projection: DrawingProjection;
-  readonly geometry: DrawingGeometry;
-  readonly contentLeft: number;
-  readonly contentRight: number;
-  readonly anchorX: number;
-  readonly anchorY: number;
-}): WrapExclusionInput | null {
-  const mode = exclusionModeFromWrap(options.projection.wrap);
-  if (!mode || !options.projection.wrapGeometry) return null;
-  const wrap = options.projection.wrapGeometry;
-  const box = {
-    x: options.anchorX,
-    y: options.anchorY,
-    width: options.geometry.contentBounds.width,
-    height: options.geometry.contentBounds.height,
-  };
-  // A turned legacy text box keeps text off both its box and the box turned about its centre.
-  const turn = options.projection.textboxStory?.legacyFrame?.rotationDegrees ?? 0;
-  const contentBounds = Object.freeze(turn ? turnedWrapBox(box, turn, wrap.distancesEmu) : box);
-  return wrapExclusionFromProjection({
-    mode,
-    contentBounds,
-    geometry: options.geometry,
-    wrapDistancesEmu: wrap.distancesEmu,
-    polygonEmu: wrap.polygon,
-    crop: options.projection.picture?.crop ?? { left: 0, top: 0, right: 0, bottom: 0 },
-    transform: options.projection.picture?.transform ?? {
-      rotationDegrees: 0,
-      flipHorizontal: false,
-      flipVertical: false,
-      offsetEmu: { x: 0, y: 0 },
-      extentEmu: { cx: 0, cy: 0 },
-    },
-    extentWidthPt: options.geometry.contentBounds.width,
-    extentHeightPt: options.geometry.contentBounds.height,
-    // The wrap element's own `wrapText`: the menu target has no `largest`, which keeps text on
-    // the wider side of the float only.
-    textSide: wrap.textSide,
-    contentLeft: options.contentLeft,
-    contentRight: options.contentRight,
-  });
 }
 
 export { verticalBandOfExclusion };
@@ -309,6 +266,7 @@ export function exclusionZoneFromAnchoredDrawing(options: {
       : {}),
     verticalBand: verticalBandOfExclusion(input),
     input,
+    ...(options.drawing.cellSpan ? { cellSpan: options.drawing.cellSpan } : {}),
   });
 }
 
@@ -327,6 +285,7 @@ export function mergeAvailableIntervalsAtY(
 ): readonly ScanlineInterval[] {
   let available: ScanlineInterval[] = [{ start: contentLeft, end: contentRight }];
   let wrapsTable = false;
+  let minPassagePt = 0;
   for (const zone of zones) {
     const band = zone.verticalBand;
     // Square wrap excludes the glyph band; polygon wrap clears its contour across the band.
@@ -344,11 +303,19 @@ export function mergeAvailableIntervalsAtY(
       contentLeft,
       contentRight
     );
-    if (
-      zone.sourceKind === 'table' &&
-      !atY.some((interval) => interval.start <= contentLeft && interval.end >= contentRight)
-    )
-      wrapsTable = true;
+    // A floating table, or a drawing with square wrap (`wp:wrapSquare`, CT_WrapSquare,
+    // §20.4.2.17), that narrows the line keeps it from narrow passages.
+    const narrows = !atY.some(
+      (interval) => interval.start <= contentLeft && interval.end >= contentRight
+    );
+    if (zone.sourceKind === 'table' && narrows) wrapsTable = true;
+    if (narrows) {
+      const minimum =
+        zone.sourceKind === undefined && zone.input.mode === 'square'
+          ? SQUARE_WRAP_MIN_PASSAGE_PT
+          : zone.minPassagePt;
+      if (minimum) minPassagePt = Math.max(minPassagePt, minimum);
+    }
     const next: ScanlineInterval[] = [];
     for (const base of available) {
       for (const clip of atY) {
@@ -360,12 +327,15 @@ export function mergeAvailableIntervalsAtY(
     available = next;
     if (available.length === 0) break;
   }
-  // Word leaves passages of a quarter inch or less beside floating tables empty,
-  // even when individual letters fit. Apply this after all exclusions intersect,
-  // so a second float cannot reduce an admitted passage to a column of letters.
-  if (wrapsTable)
+  // Check the final intersection. Two wide passages can leave a narrow gap.
+  // Tables require more than a quarter inch. Drawings and frames accept equality.
+  if (wrapsTable && minPassagePt <= TABLE_WRAP_MIN_PASSAGE_PT)
     available = available.filter(
       (interval) => interval.end - interval.start > TABLE_WRAP_MIN_PASSAGE_PT + 0.001
+    );
+  else if (minPassagePt)
+    available = available.filter(
+      (interval) => interval.end - interval.start >= minPassagePt - 0.001
     );
   return Object.freeze(available);
 }
@@ -377,6 +347,22 @@ export function remainingWidthAtX(x: number, intervals: readonly ScanlineInterva
     }
   }
   return 0;
+}
+
+/** The passage after the one that holds `x` on the same line, or null when none follows. */
+export function nextPassageAfterX(
+  x: number,
+  intervals: readonly ScanlineInterval[]
+): ScanlineInterval | null {
+  let foundCurrent = false;
+  for (const interval of intervals) {
+    if (!foundCurrent) {
+      foundCurrent = x >= interval.start - 0.000_001 && x < interval.end - 0.000_001;
+      continue;
+    }
+    if (interval.end - interval.start > 0.001) return interval;
+  }
+  return null;
 }
 
 /** First text passage whose right edge is strictly past `x`. */
@@ -470,49 +456,22 @@ export function localizeExclusionZones(
   );
 }
 
-/** Keep only zones whose anchor paragraph is at or before `paragraphOrder` in document order. */
+/** Keep earlier zones and the fixed squares of the paragraph’s own cell. */
 export function filterExclusionZonesForParagraphOrder(
   zones: readonly ExclusionZone[],
   paragraphOrder: number,
-  orderOfParagraph: (paragraphId: string) => number | undefined
+  orderOfParagraph: (paragraphId: string) => number | undefined,
+  fixedSquares?: ReadonlySet<ExclusionZone>
 ): readonly ExclusionZone[] {
   return Object.freeze(
     zones.filter((zone) => {
-      if (zone.sourceKind === 'furniture' || zone.earlierSection) return true;
+      if (zone.sourceKind === 'furniture' || zone.earlierSection || fixedSquares?.has(zone))
+        return true;
       const anchorOrder = orderOfParagraph(zone.anchorParagraphId);
       if (anchorOrder === undefined) return zone.sourceOrder <= paragraphOrder;
       return anchorOrder <= paragraphOrder;
     })
   );
-}
-
-/**
- * Placed projections per layouter. Break synthesizes a paragraph's zones once per line, and
- * one layouter serves one layout pass, so the unwrapped story lays out once per drawing.
- */
-const placedByLayouter = new WeakMap<
-  TextboxStoryLayouter,
-  WeakMap<DrawingProjection, DrawingProjection>
->();
-
-export function placedTextboxProjection(
-  projection: DrawingProjection,
-  layoutTextboxStory: TextboxStoryLayouter | undefined
-): DrawingProjection {
-  // A story that sizes its box, unwrapped or fitted to its text, sizes the exclusion too.
-  const story = projection.textboxStory;
-  if (!(story?.noWrap || story?.fitHeightToText) || !layoutTextboxStory) return projection;
-  let placed = placedByLayouter.get(layoutTextboxStory);
-  if (!placed) {
-    placed = new WeakMap();
-    placedByLayouter.set(layoutTextboxStory, placed);
-  }
-  let result = placed.get(projection);
-  if (!result) {
-    result = textboxPlacementProjection(projection, layoutTextboxStory(projection));
-    placed.set(projection, result);
-  }
-  return result;
 }
 
 /** Paragraph-local square/tight/through zones synthesized during break. */
@@ -553,7 +512,7 @@ export function synthesizeParagraphWrapExclusionZones(options: {
       atom.projection.wrap !== 'topAndBottom'
   );
   const placed = (atom: (typeof atoms)[number]) =>
-    placedTextboxProjection(atom.projection, options.layoutTextboxStory);
+    textSizedProjection(atom.projection, options.layoutTextboxStory);
   const storyOwn = storyOwnAnchorsCarved(carving.map(placed), options) && options.storyOwn;
   for (const atom of carving) {
     const modelStart = offsets.get(atom.atomId);
@@ -567,10 +526,38 @@ export function synthesizeParagraphWrapExclusionZones(options: {
       contentRight: options.contentRight,
       lineY: options.frameBase ? options.paragraphStartY + lineTop : lineTop,
       ownerPartName: options.drawingLayout.ownerPartName,
-      cellBox: options.anchorCellBox ?? null,
+      ...breakTimeCellPlacement(projection, options),
     });
     const ownTop = storyOwn ? storyOwnAnchorTop(projection, options) : null;
-    const anchorY = options.frameBase ? resolved.y : (ownTop ?? options.paragraphStartY + lineTop);
+    // ECMA-376 Part 1, w:tc (CT_Tc, §17.4.65), wp:anchor (CT_Anchor, §20.4.2.3),
+    // wp:wrapSquare (CT_WrapSquare, §20.4.2.17). Measure wp:posOffset
+    // (ST_PositionOffset, §20.4.2.12, §20.4.3.3) from the wp:positionV base
+    // (CT_PosV, §20.4.2.11, ST_RelFromV, §20.4.3.5), even for a zero offset.
+    // The margin starts at the cell content top. Neither base follows the anchor line.
+    const vertical = projection.position?.vertical;
+    const offset =
+      options.cellAnchorScope?.inTableCell &&
+      projection.wrap === 'square' &&
+      !projection.anchor?.simplePos &&
+      (vertical?.relativeFrom === 'paragraph' || vertical?.relativeFrom === 'margin') &&
+      vertical.align == null &&
+      vertical.offsetEmu != null &&
+      vertical.offsetEmu >= 0
+        ? emuToPointsSafe(vertical.offsetEmu)
+        : null;
+    const cellOffset =
+      offset !== null && vertical?.relativeFrom === 'margin'
+        ? offset - (options.cellAnchorScope?.contentAbove ?? 0)
+        : offset;
+    // In w:hdr and w:ftr (CT_HdrFtr, ECMA-376 Part 1, §§17.10.4 and 17.10.3),
+    // a zero paragraph offset leaves the empty cell mark at the anchor. Text still wraps.
+    const keepMark =
+      options.cellAnchorScope?.headerFooterCell &&
+      vertical?.relativeFrom === 'paragraph' &&
+      offset === 0;
+    const anchorY = options.frameBase
+      ? resolved.y
+      : (ownTop ?? options.paragraphStartY + (cellOffset ?? lineTop));
     const measure = measureInlineDrawing(projection);
     const geometry = drawingGeometryFromProjection({
       projection,
@@ -602,6 +589,7 @@ export function synthesizeParagraphWrapExclusionZones(options: {
         allowOverlap: atom.projection.anchor?.allowOverlap ?? true,
         columnIndex: 0,
         y: anchorY,
+        ...(cellOffset !== null && !keepMark ? { cellPlaced: true as const } : {}),
         ...storyOwnBand(input, verticalBandOfExclusion(input), ownTop !== null && storyOwn),
       })
     );
@@ -621,7 +609,7 @@ export function synthesizeParagraphTopAndBottomZones(options: {
   readonly anchorLineTopByModelStart: ReadonlyMap<number, number>;
   readonly sourceOrderOf?: (drawingNodeId: string) => number | undefined;
   readonly columnIndex?: number;
-  /** Set inside a table cell; with the scope, drops the anchors Word lays out off the cell. */
+  /** Set inside a table cell; with the scope, drops the anchors laid out off the cell. */
   readonly anchorCellBox?: LayoutBox | null;
   readonly cellAnchorScope?: CellAnchorScope;
   /** Which revisions this pass resolves away — see {@link publishAnchoredDrawingsForParagraph}. */
@@ -629,6 +617,8 @@ export function synthesizeParagraphTopAndBottomZones(options: {
   readonly revisionAuthorFilter?: RevisionAuthorFilter;
   /** The body page's frames, which place a page- or margin-framed band at its own position. */
   readonly frameBase?: BodyAnchorFrameBase;
+  /** Lays out text box stories, so a box or group that fits its text bands at that size. */
+  readonly layoutTextboxStory?: TextboxStoryLayouter;
 }): readonly ExclusionZone[] {
   const atoms = anchoredDrawingAtomsInParagraph(options.paragraph, options.drawingLayout);
   if (atoms.length === 0) return Object.freeze([]);
@@ -653,21 +643,30 @@ export function synthesizeParagraphTopAndBottomZones(options: {
     if (modelStart === undefined) continue;
     const lineTop = options.anchorLineTopByModelStart.get(modelStart);
     if (lineTop === undefined) continue;
-    const pageFramed = pageFramedBandY(atom.projection, options);
+    // A box or group that fits its text bands at its fitted size, and aligns by it.
+    const projection = textSizedProjection(atom.projection, options.layoutTextboxStory);
+    const pageFramed = pageFramedBandY(projection, options);
     const paragraphY = options.paragraphStartY;
-    const vertical = atom.projection.position?.vertical ?? null;
+    const vertical = projection.position?.vertical ?? null;
     const authoredY = topAndBottomBandAnchorY(paragraphY + lineTop, vertical, paragraphY);
-    const anchorY = pageFramed ?? paragraphBandTop(authoredY, atom.projection, options);
-    const measure = measureInlineDrawing(atom.projection);
+    const measure = measureInlineDrawing(projection);
+    // An aligned band puts the box the float lays out by at the anchor line. For a turned float
+    // that box is the turned box about the extent centre, so the extent starts above or below
+    // it (`turned-float-layout.ts`). An unturned box is the extent, and nothing moves.
+    const alignedShift =
+      pageFramed === null && vertical?.align != null
+        ? (measure.height - layoutBoxSize(projection, measure).height) / 2
+        : 0;
+    const anchorY = (pageFramed ?? paragraphBandTop(authoredY, projection, options)) - alignedShift;
     const geometry = drawingGeometryFromProjection({
-      projection: atom.projection,
+      projection,
       anchorX: options.contentLeft,
       anchorY,
       extentWidth: measure.width,
       extentHeight: measure.height,
     });
     const input = wrapExclusionInputForProjection({
-      projection: atom.projection,
+      projection,
       geometry,
       contentLeft: options.contentLeft,
       contentRight: options.contentRight,
@@ -717,11 +716,19 @@ function pageFramedBandY(
   const vertical = projection.position?.vertical;
   if (!options.frameBase || !vertical) return null;
   // Header paragraphs use cell flow, but their top-margin bands use the sheet origin.
-  const headerTopMargin =
-    options.frameBase.storyKind === 'header' &&
-    options.cellAnchorScope?.inTableCell === false &&
-    vertical.relativeFrom === 'topMargin';
-  if (options.anchorCellBox != null && !headerTopMargin) return null;
+  const headerParagraph =
+    options.frameBase.storyKind === 'header' && options.cellAnchorScope?.inTableCell === false;
+  const headerTopMargin = headerParagraph && vertical.relativeFrom === 'topMargin';
+  // A `relativeFrom="page"` top-and-bottom band (§20.4.3.5 ST_RelFromV, §20.4.2.20
+  // wrapTopAndBottom) of a header paragraph sits where the page places it, not at its anchor line. It resolves in page-content space, and the story
+  // starts at the sheet top `topMarginFrameOrigin` below the page edge.
+  const sheetTop = options.frameBase.topMarginFrameOrigin;
+  const headerPage =
+    headerParagraph &&
+    projection.wrap === 'topAndBottom' &&
+    vertical.relativeFrom === 'page' &&
+    sheetTop !== undefined;
+  if (options.anchorCellBox != null && !headerTopMargin && !headerPage) return null;
   if (!pageFramedVertically(vertical.relativeFrom) || projection.anchor?.simplePos) return null;
   const box = Object.freeze({
     x: options.contentLeft,
@@ -738,7 +745,8 @@ function pageFramedBandY(
     cellBox: null,
     layoutInCell: false,
   });
-  return resolved.layoutFallback ? null : resolved.y;
+  if (resolved.layoutFallback) return null;
+  return headerPage ? resolved.y + options.frameBase.contentInsetTop + sheetTop : resolved.y;
 }
 
 function intervalToken(intervals: readonly ScanlineInterval[]): string {
@@ -776,9 +784,36 @@ function wrapInputToken(input: WrapExclusionInput): string {
   ].join(':');
 }
 
+/** Side wraps whose origin follows the paragraph top (wp:positionV, CT_PosV, §20.4.2.11). */
+export function paragraphSideWrap(zone: ExclusionZone): boolean {
+  return (
+    !zone.sourceKind &&
+    zone.paragraphTop !== undefined &&
+    zone.input.mode !== 'topAndBottom' &&
+    !zone.cellPlaced &&
+    !zone.cellSpan &&
+    !zone.storyPlaced
+  );
+}
+
+/**
+ * Which lines a zone reaches. A page-framed band (`pageFramedBand`) and a table that
+ * reaches earlier lines (`reachesEarlierLines`) also move the lines before their anchor.
+ * A paragraph- or line-relative band moves only the lines after it. `wp:positionV/@relativeFrom`
+ * (CT_PosV, ECMA-376 Part 1 §20.4.2.11; ST_RelFromV, §20.4.3.5) selects the frame, so an
+ * edit that changes only that attribute can leave the band at the same place.
+ */
+function zoneReachToken(zone: ExclusionZone): string {
+  return (zone.pageFramedBand ? '+page' : '') + (zone.reachesEarlierLines ? '+earlier-lines' : '');
+}
+
 /**
  * A token for the zones a break sees. `regionBottomY`, when given, joins it: an opening line
  * that would clear its own float past the region bottom keeps to the passages beside it.
+ *
+ * It includes the reach of each zone (`zoneReachToken`). Two maps with the same bands but a
+ * different reach wrap different lines. A seeded exclusion reflow that compared them as equal
+ * kept the lines that an earlier page-framed band had moved.
  */
 export function exclusionLayoutToken(
   zones: readonly ExclusionZone[],
@@ -797,7 +832,16 @@ export function exclusionLayoutToken(
       );
       return [
         exclusionZoneIdentity(zone),
-        `${zone.sourceKind ?? ''}${zone.earlierSection ? '+earlier' : ''}`,
+        // The anchor decides which paragraphs a band reaches
+        // (`filterExclusionZonesForParagraphOrder`). A w:p split (CT_P, ECMA-376
+        // Part 1 §17.3.1.22) can move the w:drawing (CT_Drawing, §17.3.3.9) to a
+        // new paragraph and keep the same band.
+        zone.anchorParagraphId,
+        // A paragraph-relative side wrap already reaches every line in its
+        // paragraph. Only offset zero can also wrap the preceding paragraph.
+        // Other frames can depend on the exact line that holds the drawing.
+        paragraphSideWrap(zone) && zone.anchorModelStart > 0 ? 1 : zone.anchorModelStart,
+        `${zone.sourceKind ?? ''}${zone.earlierSection ? '+earlier' : ''}${zone.footnoteTableId ? '+note' : ''}${zone.anchorOnlyTail ? '+anchor' : ''}${zoneReachToken(zone)}`,
         String(zone.sourceOrder),
         String(zone.columnIndex),
         zone.y.toFixed(3),
@@ -805,6 +849,7 @@ export function exclusionLayoutToken(
         band.y.toFixed(3),
         band.width.toFixed(3),
         band.height.toFixed(3),
+        zone.minPassagePt ?? '',
         wrapInputToken(zone.input),
         intervalToken(intervals),
       ].join('|');
@@ -898,81 +943,6 @@ export function observeExclusionZoneCollectionsForTest(
   return () => {
     if (exclusionZoneCollectionObserver === observer) exclusionZoneCollectionObserver = previous;
   };
-}
-
-/**
- * Zone maps memoized on the pages array plus every input that can move a zone.
- *
- * The wrap-exclusion wrapper collects zones from each section's PREVIOUS pages before every
- * pass, and a multi-section document runs that wrapper once per section per keystroke — for
- * unchanged sections the pages array comes back by identity, so the collection is a replay.
- * The column layout is a fresh object per call, so it keys by content, not identity.
- */
-interface ExclusionZonesMemoEntry {
-  readonly drawingLayout: import('./drawing-layout.ts').InlineDrawingLayoutContext;
-  readonly drawingLayoutEpoch: string | undefined;
-  readonly contentWidth: number;
-  readonly drawingSourceOrder: ReadonlyMap<string, number> | undefined;
-  readonly columnToken: string;
-  readonly zones: ReadonlyMap<number, readonly ExclusionZone[]>;
-}
-
-const exclusionZonesByPageMemos = new WeakMap<
-  readonly import('./semantic-records.ts').PageRecord[],
-  ExclusionZonesMemoEntry
->();
-
-function columnLayoutToken(layout: ExclusionColumnLayout | undefined): string {
-  if (!layout) return '';
-  return `${layout.columnCount};${layout.columnGapPt};${layout.contentWidth};${(layout.columnLefts ?? []).join(',')};${(layout.columnWidths ?? []).join(',')}`;
-}
-
-export function collectExclusionZonesByPageMemoized(
-  pages: readonly import('./semantic-records.ts').PageRecord[],
-  drawingLayout: import('./drawing-layout.ts').InlineDrawingLayoutContext,
-  /** Projection epoch of the owning part — the context object keeps identity across it. */
-  drawingLayoutEpoch: string | undefined,
-  contentWidth: number,
-  // The source-order LOOKUP is derived here from the keyed map, never passed in: a caller-
-  // supplied closure could disagree with the map the memo keys on, and the key could not see
-  // it — warm passes would then serve zones computed under a different drawing order.
-  drawingSourceOrder: ReadonlyMap<string, number> | undefined,
-  columnLayout?: ExclusionColumnLayout
-): ReadonlyMap<number, readonly ExclusionZone[]> {
-  const columnToken = columnLayoutToken(columnLayout);
-  const cached = exclusionZonesByPageMemos.get(pages);
-  if (
-    cached &&
-    cached.drawingLayout === drawingLayout &&
-    cached.drawingLayoutEpoch === drawingLayoutEpoch &&
-    cached.contentWidth === contentWidth &&
-    cached.drawingSourceOrder === drawingSourceOrder &&
-    cached.columnToken === columnToken
-  ) {
-    return cached.zones;
-  }
-  const zones = collectExclusionZonesByPage(
-    pages,
-    drawingLayout,
-    contentWidth,
-    drawingSourceOrder
-      ? (drawingNodeId: string) => {
-          const projectedId =
-            drawingLayout.projectionForAtom?.(drawingNodeId)?.drawingNodeId ?? drawingNodeId;
-          return drawingSourceOrder.get(projectedId);
-        }
-      : undefined,
-    columnLayout
-  );
-  exclusionZonesByPageMemos.set(pages, {
-    drawingLayout,
-    drawingLayoutEpoch,
-    contentWidth,
-    drawingSourceOrder,
-    columnToken,
-    zones,
-  });
-  return zones;
 }
 
 export function exclusionMapsEqual(

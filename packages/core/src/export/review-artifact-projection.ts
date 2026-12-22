@@ -50,7 +50,7 @@ interface ParagraphOccurrence {
   readonly textboxPath: readonly string[];
   readonly noteScopeId: string | null;
   readonly noteAreaKind: 'footnotes' | 'endnotes' | null;
-  /** Authored Word story lane, including note scope and exact nested textbox path. */
+  /** Authored document story lane, including note scope and exact nested textbox path. */
   readonly laneKey: string;
   readonly intervals: Array<{ readonly start: number; readonly end: number }>;
   intervalKeys?: Set<string>;
@@ -295,25 +295,22 @@ function paragraphOccurrences(
       const textboxPath =
         context.textboxDepth > 0 ? context.textboxPath.map((drawing) => drawing.drawingNodeId) : [];
       const held: Array<{ paragraphId: string; start: number; end: number }> = [];
+      // Combine adjacent visible words before indexing their paragraph and story.
+      // A hidden w:del or w:ins (CT_RunTrackChange, ECMA-376 Part 1 §17.13.5.14
+      // and §17.13.5.18) leaves a gap. Never bridge it with the line's full range.
+      const hold = (paragraphId: string, start: number, end: number): void => {
+        const previous = held.at(-1);
+        if (previous && previous.paragraphId === paragraphId && previous.end === start)
+          previous.end = end;
+        else held.push({ paragraphId, start, end });
+      };
       for (const line of fragment.lines) {
-        // Index only atoms physically published by this display mode. `line.range` can bridge a
-        // projected-away deletion/insertion and would falsely place hidden review artifacts.
-        for (const span of line.spans) held.push(span.range);
-        for (const drawing of line.drawings ?? []) {
-          held.push({
-            paragraphId: drawing.paragraphId,
-            start: drawing.start,
-            end: drawing.start + 1,
-          });
-        }
+        for (const { range } of line.spans) hold(range.paragraphId, range.start, range.end);
+        for (const drawing of line.drawings ?? [])
+          hold(drawing.paragraphId, drawing.start, drawing.start + 1);
       }
-      if (held.length === 0) {
-        held.push({
-          paragraphId: fragment.range.paragraphId,
-          start: fragment.range.start,
-          end: fragment.range.end,
-        });
-      }
+      if (held.length === 0)
+        hold(fragment.range.paragraphId, fragment.range.start, fragment.range.end);
       for (const { paragraphId, start, end } of held) {
         addInterval(partName, root, rootLane, story, textboxPath, paragraphId, start, end);
       }
@@ -782,7 +779,15 @@ function exportReviewQueue(
   return { parts, deepParagraphOrderOfPart: deepOrder, items, unlistedSites };
 }
 
-/** Only the site ids are kept per package, so no derivation outlives the call that needed it. */
+/**
+ * The derivation that `unlistedReviewSites` made for a package, kept until the projection of the
+ * same package takes it. Layout asks for the unlisted sites first and for the artifacts after
+ * the pages settle, and deriving the review items of a heavily revised document twice costs as
+ * much as its layout. The entry leaves with the projection, or with the package.
+ */
+const queueForProjection = new WeakMap<OoxmlPackage, ExportReviewQueue>();
+
+/** Only the site ids are kept per package once the projection has run. */
 const NO_REFERENCE_ORDER: ReadonlyMap<string, number> = new Map();
 const unlistedSitesByPackage = new WeakMap<OoxmlPackage, UnlistedRevisionSites>();
 const NO_SITES: UnlistedRevisionSites = { sites: new Set(), paragraphs: new Map(), key: '' };
@@ -798,7 +803,9 @@ export function unlistedReviewSites(pkg: OoxmlPackage): UnlistedRevisionSites {
       [main, ...storyParts(pkg, main)].some((part) =>
         collectRevisionSites(part).some((site) => site.propertyChange)
       );
-    sites = (holdsPropertyChanges && exportReviewQueue(pkg)?.unlistedSites) || NO_SITES;
+    const queue = holdsPropertyChanges ? exportReviewQueue(pkg) : null;
+    if (queue) queueForProjection.set(pkg, queue);
+    sites = queue?.unlistedSites ?? NO_SITES;
     unlistedSitesByPackage.set(pkg, sites);
   }
   return sites;
@@ -810,7 +817,8 @@ export function projectReviewArtifacts(
   pkg: OoxmlPackage,
   reuseAcrossRevisions = false
 ): readonly SemanticReviewArtifactRecord[] {
-  const queue = exportReviewQueue(pkg, reuseAcrossRevisions);
+  const queue = queueForProjection.get(pkg) ?? exportReviewQueue(pkg, reuseAcrossRevisions);
+  queueForProjection.delete(pkg);
   if (!queue) return [];
   const { parts, deepParagraphOrderOfPart: deepOrder, items } = queue;
   // The overwhelmingly common export has no review artifacts. Do not build a paragraph/page

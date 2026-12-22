@@ -18,10 +18,12 @@ import { paragraphFragmentsOf } from './semantic-record-queries.ts';
 import { lineSegments } from './line-segments.ts';
 import { projectRevisionFormatting } from './revision-formatting-projection.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
-import type { SemanticLayout } from './semantic-records.ts';
+import { sameCharacterStyleValues } from './character-style-tokens.ts';
+import type { PageRecord, SemanticLayout } from './semantic-records.ts';
 import type { SemanticLayoutOptions } from './semantic-layout-options.ts';
 import type { CharacterStyleField } from './field-character-style.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
+import { formatRefText } from './field-ref-format.ts';
 import { listItemReferenceNumber } from './list-reference-number.ts';
 
 const MAX_CHARACTER_STYLE_SCAN_NODES = 200_000;
@@ -43,7 +45,7 @@ function paragraphStyleOf(paragraph: OoxmlNode, styles: StyleCascadeTable): stri
     : styles.defaultParagraphStyleId;
 }
 
-interface Occurrence {
+export interface Occurrence {
   readonly paragraphId: string;
   readonly start: number;
   end: number;
@@ -68,7 +70,8 @@ function paragraphOccurrence(
   for (const piece of pieces) {
     start ??= piece.start;
     end = Math.max(end, piece.end);
-    if (piece.inlineDrawing || piece.equation || piece.noteNav) continue;
+    // An ADVANCE field's marker (17.16.5.2) is no text: the field has no value.
+    if (piece.inlineDrawing || piece.equation || piece.noteNav || piece.advance) continue;
     if (piece.breakKind === 'page' || piece.breakKind === 'column') {
       pendingBreak = true;
       continue;
@@ -120,12 +123,13 @@ const paragraphMemo = new WeakMap<
  */
 export function characterStyleIndex(
   part: OoxmlPart,
-  options: SemanticLayoutOptions,
-  paragraphStyles: ReadonlySet<string> = new Set()
+  options: Pick<SemanticLayoutOptions, 'styleCascade' | 'displayMode' | 'revisionAuthorFilter'>,
+  paragraphStyles: ReadonlySet<string> | 'all' = new Set()
 ): CharacterStyleIndex | undefined {
   const styles = options.styleCascade;
   if (!styles) return undefined;
-  const paragraphStylesKey = [...paragraphStyles].sort().join('\u0000');
+  const paragraphStylesKey =
+    paragraphStyles === 'all' ? '\u0000all' : [...paragraphStyles].sort().join('\u0000');
   const cached = indexes.get(part);
   if (
     cached?.styles === styles &&
@@ -187,7 +191,7 @@ export function characterStyleIndex(
         options.revisionAuthorFilter
       );
       const paragraphStyle = paragraphStyleOf(shown, styles);
-      if (paragraphStyle && paragraphStyles.has(paragraphStyle))
+      if (paragraphStyle && (paragraphStyles === 'all' || paragraphStyles.has(paragraphStyle)))
         found.push(paragraphOccurrence(node.id, paragraphStyle, pieces));
       let previous: Occurrence | undefined;
       for (const piece of pieces) {
@@ -249,6 +253,46 @@ export function characterStyleIndex(
   return index;
 }
 
+interface SourceRange {
+  paragraphId: string;
+  start: number;
+  end: number;
+}
+const rangesByFragments = new WeakMap<PageRecord['fragments'], readonly SourceRange[]>();
+
+// STYLEREF (ECMA-376 Part 1 §17.16.5.59) uses the text on each physical page.
+// Only the source ranges belong to the immutable fragments. A new style index
+// or a change on a preceding page can still change the selected text.
+function sourceRanges(record: PageRecord): readonly SourceRange[] {
+  const known = rangesByFragments.get(record.fragments);
+  if (known) return known;
+  const result: SourceRange[] = [];
+  for (const fragment of paragraphFragmentsOf(record)) {
+    if (fragment.positionedFrame || fragment.outOfFlow) continue;
+    // Joined display fragments retain several source paragraphs. Aggregate their
+    // page-local ranges before testing occurrences, so wrapping adds no repeated scan.
+    const ranges = new Map<string, SourceRange>();
+    for (const line of fragment.lines) {
+      for (const segment of lineSegments(line)) {
+        const range = ranges.get(segment.paragraphId);
+        if (range) {
+          range.start = Math.min(range.start, segment.start);
+          range.end = Math.max(range.end, segment.end);
+        } else {
+          const { paragraphId, start, end } = segment;
+          const next = { paragraphId, start, end };
+          ranges.set(paragraphId, next);
+          result.push(next);
+        }
+      }
+    }
+    if (!ranges.size && fragment.paragraphId)
+      result.push({ paragraphId: fragment.paragraphId, start: 0, end: 0 });
+  }
+  rangesByFragments.set(record.fragments, result);
+  return result;
+}
+
 /**
  * Page arrays retain document order. Lookup costs depend on occurrences, not body node count.
  * `listItems` is the body's resolved numbering; without it, number switches keep saved results.
@@ -261,31 +305,16 @@ export function characterStylePageValues(
 ): readonly ReadonlyMap<string, string>[] {
   const locations = new Map<Occurrence, { first: number; last: number }>();
   for (const [page, record] of layout.pages.entries()) {
-    for (const fragment of paragraphFragmentsOf(record)) {
-      if (fragment.positionedFrame || fragment.outOfFlow) continue;
-      // Joined display fragments retain several source paragraphs. Aggregate their
-      // page-local ranges before testing occurrences, so wrapping adds no repeated scan.
-      const ranges = new Map<string, { start: number; end: number }>();
-      if (fragment.paragraphId && !fragment.lines.some((line) => lineSegments(line).length))
-        ranges.set(fragment.paragraphId, { start: 0, end: 0 });
-      for (const line of fragment.lines) {
-        for (const segment of lineSegments(line)) {
-          const range = ranges.get(segment.paragraphId);
-          if (range) {
-            range.start = Math.min(range.start, segment.start);
-            range.end = Math.max(range.end, segment.end);
-          } else ranges.set(segment.paragraphId, { start: segment.start, end: segment.end });
-        }
-      }
-      for (const [paragraphId, range] of ranges) {
-        for (const occurrence of index.byParagraph.get(paragraphId) ?? []) {
-          const empty = occurrence.start === occurrence.end;
-          if (empty ? range.start !== range.end : occurrence.end <= range.start) continue;
-          if (!empty && occurrence.start >= range.end) continue;
-          const previous = locations.get(occurrence);
-          if (previous) previous.last = page;
-          else locations.set(occurrence, { first: page, last: page });
-        }
+    for (const range of sourceRanges(record)) {
+      const matches = index.byParagraph.get(range.paragraphId);
+      if (!matches) continue;
+      for (const occurrence of matches) {
+        const empty = occurrence.start === occurrence.end;
+        if (empty ? range.start !== range.end : occurrence.end <= range.start) continue;
+        if (!empty && occurrence.start >= range.end) continue;
+        const previous = locations.get(occurrence);
+        if (previous) previous.last = page;
+        else locations.set(occurrence, { first: page, last: page });
       }
     }
   }
@@ -325,14 +354,21 @@ export function characterStylePageValues(
       const selected = active[0] ?? (previous >= 0 ? previous : starts[start]);
       const occurrence = selected === undefined ? undefined : occurrences[selected]![0];
       const text = occurrence && occurrenceValue(occurrence, query, listItems);
-      if (text != null) result[page]!.set(query.key, text);
+      if (text != null) {
+        const value = formatRefText(text, query.textCase);
+        if (value.length <= MAX_OCCURRENCE_TEXT) result[page]!.set(query.key, value);
+      }
     }
+  }
+  // A run of pages can display the same preceding occurrence. Hash its fields once.
+  for (let i = 1; i < result.length; i++) {
+    if (sameCharacterStyleValues(result[i - 1]!, result[i]!)) result[i] = result[i - 1]!;
   }
   return result;
 }
 
 /** What a query shows for its selected occurrence. Null keeps the saved result. */
-function occurrenceValue(
+export function occurrenceValue(
   occurrence: Occurrence,
   query: CharacterStyleField,
   listItems: ReadonlyMap<string, ResolvedListItem> | undefined
@@ -340,7 +376,7 @@ function occurrenceValue(
   if (query.numberSwitch === null) return occurrence.text;
   const item = listItems?.get(occurrence.paragraphId);
   // A paragraph without a number reads as number zero.
-  return item ? listItemReferenceNumber(item, query.numberSwitch === 'n') : '0';
+  return item ? listItemReferenceNumber(item, query.numberSwitch === 'n', query.suppress) : '0';
 }
 
 /** The style a reference names: a paragraph style outranks a character style of that name. */
@@ -354,7 +390,20 @@ export function styleNamed(
     if (style.type === 'paragraph') return style;
     if (style.type === 'character') character ??= style;
   }
-  return character;
+  if (character) return character;
+  // STYLEREF (§17.16.5.59) first uses the primary name (name, CT_String,
+  // §17.7.4.9). A built-in heading level can also name its numbered
+  // style (CT_Style, §17.7.4.17). Never substitute arbitrary internal IDs.
+  if (!/^(?:heading)?[1-9]$/.test(name)) return undefined;
+  const key = /^[1-9]$/.test(name) ? 'heading' + name : name;
+  let byId: { readonly styleId: string; readonly type: string } | undefined;
+  for (const style of styles.styles.values()) {
+    if (style.type !== 'paragraph') continue;
+    if (style.styleId.toLowerCase() !== key) continue;
+    if (byId) return undefined;
+    byId = style;
+  }
+  return byId;
 }
 
 /** Source-order priority with lazy expiry keeps page lookup bounded by occurrence count. */

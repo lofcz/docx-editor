@@ -1,8 +1,10 @@
+import { documentOrder, paragraphIndexIn } from '../layout/document-order.ts';
+import type { RangeFormat } from './surface-format-batch.ts';
 import {
   createContextualRunFormatting,
   runFontSizeFormattingContext,
 } from '../layout/complex-script-formatting.ts';
-import { paragraphMarkFace } from '../layout/paragraph-mark-face.ts';
+import { unplacedParagraphFace, paragraphMarkFace } from '../layout/paragraph-mark-face.ts';
 import { caretWordAt as layoutCaretWordAt, hiddenRevisionRanges } from '../layout/caret-word.ts';
 
 // Run and paragraph property edits at the selection (paginated-surface seam).
@@ -43,9 +45,7 @@ import {
 import { findNode } from '../store/package/ooxml-edit.ts';
 import { isEastAsianFontFamily } from '../store/package/default-font-faces.ts';
 import { formattingRangeBesideRestrictedControl } from '../store/store/direct-properties.ts';
-import { wmlChildNamed, wmlAttributeValue } from '../store/store/tree-op-table-shared.ts';
-import { formattingRunAt, propertyContainer } from '../store/store/direct-properties.ts';
-import { clearsRunValue } from '../store/store/direct-properties.ts';
+import { armedWith, armedOverMarkFace, fontsBehindClears } from './surface-armed-format.ts';
 import {
   noteReferenceEndingAt,
   noteTypingSourceRange,
@@ -55,12 +55,15 @@ import type {
   FormattingRevisionAuthorFilter,
   TreeDocOp,
 } from '@docx-editor.dev/core/store';
-import { paragraphsInCells } from '@docx-editor.dev/core/layout';
+import { paragraphsInCells, type SourceRange } from '@docx-editor.dev/core/layout';
+import { tocHoldsSpan } from './surface-toc-ranges.ts';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
-import { directionalParagraphEntry } from './paragraph-direction-writes.ts';
+import { createDirectionReader, directionalParagraphEntry } from './paragraph-direction-writes.ts';
 
 /** What the composition root lends this lane. */
 export interface SurfaceFormatDeps {
+  stage?(plan: RangeFormat): boolean;
+  clearedLayout?(): SemanticLayout | undefined;
   runFormatRefusal?(): string | null;
   readonly session: TreeDocxSessionView;
   /**
@@ -89,10 +92,11 @@ export interface SurfaceFormatDeps {
   /** Reviewer visibility projected into the formatting walk. */
   authorFilter(): FormattingRevisionAuthorFilter | undefined;
   /**
-   * True when this paragraph's mark must not change, such as a TOC closing line. A format
-   * picked in it empty is armed for the next typed text instead of written to the mark.
+   * True when paragraph-level writes (its properties or its mark) skip this paragraph, as in a
+   * generated TOC. A format picked in it empty is armed for the next typed text instead of
+   * written to the mark, and the toolbar's paragraph values do not read it.
    */
-  paragraphMarkProtected?(paragraphId: string): boolean;
+  paragraphWriteProtected?(paragraphId: string): boolean;
   /** False when this paragraph's pilcrow is absorbed by the active revision projection. */
   paragraphMarkVisible(paragraphId: string): boolean;
   commit(
@@ -100,7 +104,9 @@ export interface SurfaceFormatDeps {
     nextSelection?: () => SemanticSelection | null,
     options?: { readonly keepCellSelection?: boolean }
   ): string | null;
-  orderedRange(): { from: SemanticPosition; to: SemanticPosition };
+  openingSelection?(): boolean;
+  settleSelectionLayout?(): void;
+  orderedRange(format?: 'run'): { from: SemanticPosition; to: SemanticPosition };
   selectionMark(): { paragraphId: string; start: number; end: number } | null;
   textOf(paragraphId: string): string;
   /** Paragraph ids in reading order for the active scope (body or open furniture story). */
@@ -159,6 +165,18 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
   const displayMode = (): FormattingDisplayMode => deps.displayMode();
   const authorFilter = (): FormattingRevisionAuthorFilter | undefined => deps.authorFilter();
   const storyPart = () => session.partFor(deps.storyScope()) ?? session.part();
+  // The reads that decide a toggle skip the spans a format write does not change: generated
+  // TOC text, and a span that holds no model text. An absolute position tab (`w:ptab`,
+  // §17.3.3.23) is such a span: it takes no offset, so no write over a range reaches its run.
+  const readOnlySpan = () => {
+    const part = storyPart();
+    return (range: SourceRange): boolean => range.end <= range.start || tocHoldsSpan(part, range);
+  };
+  // Paragraph formats skip the paragraphs that hold generated TOC field text (§17.16.5.68):
+  // `applyOutsideToc` drops their `w:pPr` (`CT_PPr`, §17.3.1.26) writes. The toolbar's
+  // paragraph values skip the same paragraphs, by the same predicate.
+  const readOnlyParagraph = (paragraphId: string): boolean =>
+    deps.paragraphWriteProtected?.(paragraphId) ?? false;
   // A caret beside a control that typing cannot enter reads the run that typing will copy,
   // outside the control, rather than the control's own run; or no run, when typing copies none.
   // After a note reference it reads the run whose face typing takes, never the reference run.
@@ -178,8 +196,9 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     const paragraph = findNode(storyPart(), head.paragraphId);
     if (paragraph?.kind !== 'paragraph') return { selection, caretSpan: true };
     const afterNote = noteReferenceEndingAt(paragraph, head.offset) !== undefined;
+    const noteRun = afterNote ? noteTypingSourceRange(paragraph, head.offset) : undefined;
     const run = afterNote
-      ? noteTypingSourceRange(paragraph, head.offset)
+      ? noteRun
       : formattingRangeBesideRestrictedControl(paragraph, head.offset);
     if (run === undefined) return { selection, caretSpan: !afterNote };
     if (run === null && afterNote) {
@@ -187,6 +206,14 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       return { selection, caretSpan: false, markFace };
     }
     if (run === null) return { selection, caretSpan: false };
+    if (noteRun && noteRun.start === noteRun.end) {
+      const markFace = unplacedParagraphFace(
+        paragraph,
+        session.stylesRoot(),
+        session.settingsRoot()
+      ).run(noteRun.source);
+      return { selection, caretSpan: false, markFace };
+    }
     const start = run.end <= head.offset ? run.end - 1 : run.start;
     return {
       selection: {
@@ -257,96 +284,130 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     to: SemanticPosition,
     incoming: RunPropertyIncoming
   ): string | null => {
-    const part = storyPart();
     if (from.paragraphId === to.paragraphId) {
-      const edits = runPropertyEdits(
-        part,
-        from.paragraphId,
-        from.offset,
-        to.offset,
-        incoming,
-        displayMode(),
-        authorFilter()
-      );
-      // No run in range means nothing was formatted, so the mark must not move either.
-      if (edits.length === 0) return null;
-      const markProperties = mergedParagraphMarkProperties(part, from.paragraphId, incoming);
-      return commit(() =>
-        applyOps(
-          [
-            ...edits.map((edit) => ({
-              op: 'setRunProperties' as const,
-              paragraphId: from.paragraphId,
-              start: edit.start,
-              end: edit.end,
-              properties: edit.properties,
-              ...(edit.targetRunIds ? { targetRunIds: edit.targetRunIds } : {}),
-            })),
-            ...(deps.paragraphMarkVisible(from.paragraphId)
-              ? paragraphMarkOps(textOf(from.paragraphId), from, to, markProperties)
-              : []),
-          ],
-          selectionMark()
-        )
-      );
+      const build = (part: ReturnType<typeof storyPart>): TreeDocOp[] => {
+        const edits = runPropertyEdits(
+          part,
+          from.paragraphId,
+          from.offset,
+          to.offset,
+          incoming,
+          displayMode(),
+          authorFilter()
+        );
+        // No run in range means nothing was formatted, so the mark must not move either.
+        if (edits.length === 0) return [];
+        const markProperties = mergedParagraphMarkProperties(part, from.paragraphId, incoming);
+        return [
+          ...edits.map((edit) => ({
+            op: 'setRunProperties' as const,
+            paragraphId: from.paragraphId,
+            start: edit.start,
+            end: edit.end,
+            properties: edit.properties,
+            ...(edit.targetRunIds ? { targetRunIds: edit.targetRunIds } : {}),
+          })),
+          ...(deps.paragraphMarkVisible(from.paragraphId)
+            ? paragraphMarkOps(textOf(from.paragraphId), from, to, markProperties)
+            : []),
+        ];
+      };
+      const publish = (ops: readonly TreeDocOp[]) => commit(() => applyOps(ops, selectionMark()));
+      if (
+        deps.stage?.({
+          ids: [from.paragraphId],
+          ops: (_from, _to, part) => build(part),
+          commit: publish,
+        })
+      )
+        return null;
+      const ops = build(storyPart());
+      return ops.length ? publish(ops) : null;
     }
+    const part = storyPart();
     const order = deps.paragraphOrder();
-    const firstIndex = order.indexOf(from.paragraphId);
-    const lastIndex = order.indexOf(to.paragraphId);
+    const firstIndex = paragraphIndexIn(order, from.paragraphId);
+    const lastIndex = paragraphIndexIn(order, to.paragraphId);
     // An endpoint the published order does not know is a layout that has not caught up;
     // writing a partial range would be worse than writing none.
     if (firstIndex === -1 || lastIndex === -1) return null;
-    const ops: TreeDocOp[] = [];
-    for (let index = firstIndex; index <= lastIndex; index += 1) {
-      const paragraphId = order[index]!;
-      const text = textOf(paragraphId);
-      const start = index === firstIndex ? from.offset : 0;
-      const end = index === lastIndex ? to.offset : text.length;
-      const edits =
-        start < end
-          ? runPropertyEdits(part, paragraphId, start, end, incoming, displayMode(), authorFilter())
-          : [];
-      for (const edit of edits) {
-        ops.push({
-          op: 'setRunProperties',
-          paragraphId,
-          start: edit.start,
-          end: edit.end,
-          properties: edit.properties,
-          ...(edit.targetRunIds ? { targetRunIds: edit.targetRunIds } : {}),
-        });
+    const build = (begin: number, limit: number, source = part) => {
+      const ops: TreeDocOp[] = [];
+      for (let index = begin; index < limit; index += 1) {
+        const paragraphId = order[index]!;
+        const text = textOf(paragraphId);
+        const start = index === firstIndex ? from.offset : 0;
+        const end = index === lastIndex ? to.offset : text.length;
+        const edits =
+          start < end
+            ? runPropertyEdits(
+                source,
+                paragraphId,
+                start,
+                end,
+                incoming,
+                displayMode(),
+                authorFilter()
+              )
+            : [];
+        for (const edit of edits) {
+          ops.push({
+            op: 'setRunProperties',
+            paragraphId,
+            start: edit.start,
+            end: edit.end,
+            properties: edit.properties,
+            ...(edit.targetRunIds ? { targetRunIds: edit.targetRunIds } : {}),
+          });
+        }
+        // The mark follows a paragraph whose PILCROW the selection contains, which is what a
+        // list marker inherits its face from.
+        //
+        // The pilcrow is a character in the stream, so a selection cannot reach the
+        // next paragraph without passing through this one's: every paragraph before the last
+        // has its mark inside the range no matter where the range started. Requiring whole
+        // coverage instead missed the FIRST paragraph of a drag that began mid-text — bolding
+        // from the middle of a bulleted item through the next one left that item's bullet
+        // unbolded while the one below it grew.
+        //
+        // The last paragraph is the one whose pilcrow is genuinely outside the range, so it
+        // keeps the conservative whole-text rule `paragraphMarkOps` applies to a
+        // single-paragraph edit: formatting source of a paragraph must not restyle its mark.
+        //
+        // A paragraph before the last takes its mark whether or not any TEXT of it was
+        // covered, and that is not a detail: dragging from the very end of one paragraph to
+        // the very start of the next selects nothing but the pilcrow between them, and
+        // requiring an edit first left that press with no ops at all — `can` said yes, `exec`
+        // reported `changed: false`, and the document did not move. Same reasoning for an
+        // empty paragraph inside the range, which has no run to carry the change at all.
+        const covered =
+          index < lastIndex || (start === 0 && end === text.length && text.length > 0);
+        if (covered && deps.paragraphMarkVisible(paragraphId)) {
+          ops.push({
+            op: 'setParagraphMarkProperties',
+            paragraphId,
+            properties: mergedParagraphMarkProperties(source, paragraphId, incoming),
+          });
+        }
       }
-      // The mark follows a paragraph whose PILCROW the selection contains, which is what a
-      // list marker inherits its face from.
-      //
-      // In Word the pilcrow is a character in the stream, so a selection cannot reach the
-      // next paragraph without passing through this one's: every paragraph before the last
-      // has its mark inside the range no matter where the range started. Requiring whole
-      // coverage instead missed the FIRST paragraph of a drag that began mid-text — bolding
-      // from the middle of a bulleted item through the next one left that item's bullet
-      // unbolded while the one below it grew.
-      //
-      // The last paragraph is the one whose pilcrow is genuinely outside the range, so it
-      // keeps the conservative whole-text rule `paragraphMarkOps` applies to a
-      // single-paragraph edit: formatting part of a paragraph must not restyle its mark.
-      //
-      // A paragraph before the last takes its mark whether or not any TEXT of it was
-      // covered, and that is not a detail: dragging from the very end of one paragraph to
-      // the very start of the next selects nothing but the pilcrow between them, and
-      // requiring an edit first left that press with no ops at all — `can` said yes, `exec`
-      // reported `changed: false`, and the document did not move. Same reasoning for an
-      // empty paragraph inside the range, which has no run to carry the change at all.
-      const covered = index < lastIndex || (start === 0 && end === text.length && text.length > 0);
-      if (covered && deps.paragraphMarkVisible(paragraphId)) {
-        ops.push({
-          op: 'setParagraphMarkProperties',
-          paragraphId,
-          properties: mergedParagraphMarkProperties(part, paragraphId, incoming),
-        });
-      }
-    }
-    if (ops.length === 0) return null;
-    return commit(() => applyOps(ops, selectionMark()));
+
+      return ops;
+    };
+    const publish = (ops: readonly TreeDocOp[]) => commit(() => applyOps(ops, selectionMark()));
+    if (
+      deps.stage?.({
+        ids:
+          firstIndex === 0 && lastIndex === order.length - 1
+            ? order
+            : order.slice(firstIndex, lastIndex + 1),
+        ops: (begin, limit, source) => build(firstIndex + begin, firstIndex + limit, source),
+        commit: publish,
+        properties: typeof incoming === 'function' ? undefined : incoming,
+      })
+    )
+      return null;
+    const ops = build(firstIndex, lastIndex + 1);
+    return ops.length === 0 ? null : publish(ops);
   };
 
   /**
@@ -396,7 +457,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       }
     }
     if (ops.length === 0) return null;
-    // Word leaves the cells selected after formatting them, so the rectangle survives.
+    // Cells stay selected after formatting, so the rectangle survives.
     return commit(() => applyOps(ops, selectionMark()), undefined, {
       keepCellSelection: true,
     });
@@ -415,17 +476,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     // Character styles use the operation's separate characterStyle field, never the
     // replaceable property vocabulary. A caret can still arm that explicit identity.
     if (!isAuthorableRunProperty(incoming.localName) && incoming.localName !== 'rStyle') return;
-    const pending = deps.pendingFormats() ?? [];
-    let next = clearsRunValue(incoming)
-      ? [...pending.filter((p) => p.localName !== incoming.localName), incoming]
-      : mergedProperties(pending, incoming);
-    if (incoming.localName === 'shd') {
-      const highlight: SurfaceProperty = clearsRunValue(incoming)
-        ? { localName: 'highlight' }
-        : { localName: 'highlight', attributes: { val: 'none' } };
-      next = [...next.filter((p) => p.localName !== 'highlight'), highlight];
-    }
-    deps.setPendingFormats(next);
+    deps.setPendingFormats(armedWith(deps.pendingFormats() ?? [], incoming));
   };
 
   /**
@@ -442,7 +493,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     from.offset === to.offset &&
     textOf(from.paragraphId).length === 0 &&
     deps.paragraphMarkVisible(from.paragraphId) &&
-    !deps.paragraphMarkProtected?.(from.paragraphId) &&
+    !deps.paragraphWriteProtected?.(from.paragraphId) &&
     !deps.pendingFormats()?.length
       ? from.paragraphId
       : null;
@@ -511,7 +562,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     });
     const cells = deps.selectedCells?.();
     const style = incoming.find((entry) => entry.localName === 'rStyle');
-    const { from, to } = orderedRange();
+    const { from, to } = orderedRange('run');
     if (style) {
       if (typeof style.attributes?.val !== 'string' || style.attributes.val.length > 512)
         return 'A character style needs a bounded style identity.';
@@ -534,7 +585,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     }
     if (from.paragraphId === to.paragraphId && from.offset === to.offset) {
       // A collapsed caret arms the value for the NEXT characters typed — picking a font
-      // with nothing selected is how Word starts typing in that font.
+      // with nothing selected is how typing in that font starts.
       incoming.forEach(armPending);
       return null;
     }
@@ -561,8 +612,10 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       cells && cells.length > 0 ? [...paragraphsInCells(currentLayout.value, cells)] : null;
     const { from, to } = orderedRange();
     const order = rectangle ?? deps.paragraphOrder();
-    const firstIndex = rectangle ? 0 : order.indexOf(from.paragraphId);
-    const lastIndex = rectangle ? order.length - 1 : order.indexOf(to.paragraphId);
+    // The order's shared position index answers both ends without a scan. It keeps the
+    // first-occurrence result of indexOf, and an absent id still reads -1.
+    const firstIndex = rectangle ? 0 : paragraphIndexIn(order, from.paragraphId);
+    const lastIndex = rectangle ? order.length - 1 : paragraphIndexIn(order, to.paragraphId);
     if (firstIndex === -1 || lastIndex === -1) return;
     // EVERY paragraph the selection touches, not just the one the caret is in: selecting
     // three paragraphs and pressing centre must centre three paragraphs.
@@ -571,85 +624,92 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     // publishes: the op replaces the properties it names and drops the ones it does not,
     // so its base has to be the paragraph's own `w:pPr` — see `directParagraphProperties`.
     const part = storyPart();
-    const ops = order
-      .slice(firstIndex, lastIndex + 1)
-      .filter((paragraphId) => deps.paragraphMarkVisible(paragraphId))
-      .flatMap((paragraphId) => {
-        // Folded in order over the paragraph's OWN properties, so a batch that names the
-        // same element twice ends with the last word and every entry sees the ones before it.
-        const original = directParagraphProperties(part, paragraphId);
-        let properties = original;
-        const cascaded = paragraphPropertiesOf(currentLayout.value, paragraphId);
-        // A paragraph every entry leaves as it is gets no op, so a direction press over
-        // text already in that direction is not an undo step.
-        let wrote = false;
-        for (const rawEntry of entries) {
-          const entry = directionalParagraphEntry(rawEntry, cascaded, properties, original);
-          if (!entry) continue;
-          wrote = true;
-          if (entry.remove) {
-            properties = properties.filter((property) => property.localName !== entry.localName);
-            continue;
+    const directional = entries.some(
+      (entry) => entry.physicalAlignment || entry.paragraphDirection
+    );
+    let readDirection: ReturnType<typeof createDirectionReader> | undefined;
+    const build = (begin: number, limit: number, source = part, staged = false) =>
+      order
+        .slice(begin, limit)
+        .filter((paragraphId) => deps.paragraphMarkVisible(paragraphId))
+        .flatMap((paragraphId) => {
+          // Folded in order over the paragraph's OWN properties, so a batch that names the
+          // same element twice ends with the last word and every entry sees the ones before it.
+          const original = directParagraphProperties(source, paragraphId);
+          let properties = original;
+          const cascaded = !directional
+            ? []
+            : staged
+              ? (readDirection ??= createDirectionReader(session, displayMode(), authorFilter()))(
+                  source,
+                  paragraphId
+                )
+              : paragraphPropertiesOf(currentLayout.value, paragraphId);
+          // A paragraph every entry leaves as it is gets no op, so a direction press over
+          // text already in that direction is not an undo step.
+          let wrote = false;
+          for (const rawEntry of entries) {
+            const entry = directionalParagraphEntry(rawEntry, cascaded, properties, original);
+            if (!entry) continue;
+            wrote = true;
+            if (entry.remove) {
+              properties = properties.filter((property) => property.localName !== entry.localName);
+              continue;
+            }
+            // `mergeAttributes` is for the properties that carry SEVERAL independent settings
+            // in one element. `w:spacing` holds the line rule, the space before and the space
+            // after; replacing it wholesale meant picking a line spacing deleted the
+            // paragraph's space-before, and adding space after deleted the line spacing. A
+            // null-valued attribute REMOVES that one, which is how "Remove space before
+            // paragraph" differs from setting it to zero.
+            const merged = entry.mergeAttributes
+              ? {
+                  ...(properties.find((property) => property.localName === entry.localName)
+                    ?.attributes ?? {}),
+                  ...entry.attributes,
+                }
+              : (entry.attributes ?? {});
+            const kept = Object.fromEntries(
+              Object.entries(merged).filter(([, value]) => value !== null && value !== undefined)
+            ) as Record<string, string>;
+            properties = mergedProperties(properties, {
+              localName: entry.localName,
+              ...(Object.keys(kept).length > 0 ? { attributes: kept } : {}),
+            });
           }
-          // `mergeAttributes` is for the properties that carry SEVERAL independent settings
-          // in one element. `w:spacing` holds the line rule, the space before and the space
-          // after; replacing it wholesale meant picking a line spacing deleted the
-          // paragraph's space-before, and adding space after deleted the line spacing. A
-          // null-valued attribute REMOVES that one, which is how Word's "Remove space before
-          // paragraph" differs from setting it to zero.
-          const merged = entry.mergeAttributes
-            ? {
-                ...(properties.find((property) => property.localName === entry.localName)
-                  ?.attributes ?? {}),
-                ...entry.attributes,
-              }
-            : (entry.attributes ?? {});
-          const kept = Object.fromEntries(
-            Object.entries(merged).filter(([, value]) => value !== null && value !== undefined)
-          ) as Record<string, string>;
-          properties = mergedProperties(properties, {
-            localName: entry.localName,
-            ...(Object.keys(kept).length > 0 ? { attributes: kept } : {}),
-          });
-        }
-        return wrote ? [{ op: 'setParagraphProperties' as const, paragraphId, properties }] : [];
+          return wrote ? [{ op: 'setParagraphProperties' as const, paragraphId, properties }] : [];
+        });
+    const publish = (ops: readonly TreeDocOp[]) =>
+      commit(() => applyOps(ops, selectionMark()), undefined, {
+        keepCellSelection: rectangle !== null,
       });
-    if (ops.length === 0) return;
-    // Word leaves the cells selected after a paragraph command, exactly as it does after
-    // Bold — the run-property writes above already say so.
-    commit(() => applyOps(ops, selectionMark()), undefined, {
-      keepCellSelection: rectangle !== null,
-    });
+    if (
+      !rectangle &&
+      deps.stage?.({
+        ids:
+          firstIndex === 0 && lastIndex === order.length - 1
+            ? order
+            : order.slice(firstIndex, lastIndex + 1),
+        ops: (begin, limit, source) => build(firstIndex + begin, firstIndex + limit, source, true),
+        commit: publish,
+      })
+    )
+      return;
+    const ops = build(firstIndex, lastIndex + 1);
+    if (ops.length) publish(ops);
   };
 
   /** The toolbar's formatting read: the document's answer with any armed format over it. */
   const readFormatting = () => {
+    const cleared = deps.clearedLayout?.();
     const read = formattingSelection(selectionNow.value);
     const pending = deps.pendingFormats();
-    const resetFonts = pending?.some(
-      (p) => ['rFonts', 'sz', 'szCs'].includes(p.localName) && clearsRunValue(p)
-    );
-    const inheritedFonts = (() => {
-      if (!resetFonts) return undefined;
-      const point = read.selection.head;
-      const paragraph = findNode(storyPart(), point.paragraphId);
-      const run = paragraph
-        ? formattingRunAt(paragraph, point.offset, displayMode(), authorFilter())
-        : null;
-      const properties = propertyContainer(run ?? paragraph, 'runProperties', 'rPr');
-      const character =
-        properties && properties.kind !== 'textValue' && wmlChildNamed(properties, 'rStyle');
-      const styleId = character && wmlAttributeValue(character, 'val');
-      return session.effectiveRunDefaults(
-        point.paragraphId,
-        styleId ? [{ localName: 'rStyle', attributes: { val: styleId } }] : []
-      );
-    })();
+    const fallbackFont = (): string | null => deps.defaultFontFamily?.() ?? null;
     // Pending caret formatting overlays the document's answer, so the toolbar shows what
     // the next character typed will look like while a stored format is armed.
     return withPendingFormatting(
       formattingAt(
-        currentLayout.value,
+        cleared ?? currentLayout.value,
         read.selection,
         (paragraphId: string, runProperties) => {
           const resolved = session.effectiveRunDefaults(paragraphId, runProperties);
@@ -665,26 +725,24 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
         deps.defaultParagraphStyleId?.() ?? null,
         selectionNow.value.anchor.paragraphId === selectionNow.value.head.paragraphId
           ? [selectionNow.value.head.paragraphId]
-          : deps.paragraphOrder(),
+          : cleared
+            ? documentOrder(cleared)
+            : deps.paragraphOrder(),
         deps.defaultFontFamily?.() ?? null,
-        read.caretSpan
+        read.caretSpan,
+        readOnlySpan(),
+        readOnlyParagraph
       ),
-      // The mark's face first, so an armed format still answers over it. Pending clears
-      // stay in the list: they restore the inherited face, which `mergedProperties` drops.
-      read.markFace
-        ? [
-            ...read.markFace.filter(
-              (face) => !pending?.some((entry) => entry.localName === face.localName)
-            ),
-            ...(pending ?? []),
-          ]
-        : pending,
-      inheritedFonts
-        ? {
-            ...inheritedFonts,
-            fontFamily: inheritedFonts.fontFamily ?? deps.defaultFontFamily?.() ?? null,
-          }
-        : undefined
+      armedOverMarkFace(read.markFace, pending),
+      fontsBehindClears(
+        pending,
+        session,
+        storyPart(),
+        read.selection.head,
+        displayMode(),
+        authorFilter(),
+        fallbackFont
+      )
     );
   };
 
@@ -727,7 +785,9 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     stepFontSize(direction) {
       // One agreed size steps as one value through the ordinary write, which already knows
       // the caret's word, an empty paragraph's mark, and the armed format at a bare caret.
-      const agreed = readFormatting().fontSizeHalfPoints;
+      // An opening page cannot establish one w:sz (CT_HpsMeasure,
+      // §17.3.2.38) for later runs. Resolve each size in its own slice.
+      const agreed = deps.openingSelection?.() ? null : readFormatting().fontSizeHalfPoints;
       if (agreed !== null) {
         const next = steppedFontSizeHalfPoints(agreed, direction);
         return next === agreed
@@ -741,7 +801,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       const step = fontSizeStep(direction);
       const cells = deps.selectedCells?.();
       if (cells && cells.length > 0) return writeRunPropertyOverCells(cells, step);
-      const { from, to } = orderedRange();
+      const { from, to } = orderedRange('run');
       if (from.paragraphId === to.paragraphId && from.offset === to.offset) return null;
       return writeRunProperty(from, to, step);
     },
@@ -749,6 +809,9 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     toggleRunProperty(localName, attributes) {
       const refused = refuseRunFormat();
       if (refused) return refused;
+      // Resolving a run range can commit pending typing and caret moves.
+      // Read the w:rPr (CT_RPr, §17.3.2.28) at that resulting selection.
+      const { from, to } = orderedRange('run');
       const cells = deps.selectedCells?.();
       // The VALUE this press means, for a property whose on-state is one member of an
       // enumeration rather than a boolean: `w:vertAlign` carries superscript AND subscript,
@@ -757,29 +820,40 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       // The document answers from the same selection the toolbar reads, so a press after a
       // note reference toggles the face typing takes there, not the reference's face.
       const read = formattingSelection(selectionNow.value);
-      const { from, to } = orderedRange();
       // Inside a word the press formats the whole word, but the caret answers for its state,
       // as the toolbar shows it: in a partly bold word, a press after a bold letter turns bold
       // off for the whole word, and a press after a plain letter turns it on.
       const word = cells && cells.length > 0 ? null : caretWordAt(from, to);
-      const documentActive = read.caretSpan
-        ? isRunPropertyActive(
-            currentLayout.value,
-            read.selection,
-            localName,
-            cells,
-            value,
-            deps.paragraphOrder()
-          )
-        : pendingPropertyState(read.markFace ?? null, localName, value) === true;
+      const readActive = () => {
+        const cleared = deps.clearedLayout?.();
+        return read.caretSpan
+          ? isRunPropertyActive(
+              cleared ?? currentLayout.value,
+              read.selection,
+              localName,
+              cells,
+              value,
+              cleared ? documentOrder(cleared) : deps.paragraphOrder(),
+              readOnlySpan()
+            )
+          : pendingPropertyState(read.markFace ?? null, localName, value) === true;
+      };
       // A pending entry answers for the toggle state ahead of the document — pressing Bold
       // twice at a caret must cancel, not double-arm.
-      const active =
-        pendingPropertyState(deps.pendingFormats(), localName, value) ?? documentActive;
+      let active = pendingPropertyState(deps.pendingFormats(), localName, value);
+      if (active == null) {
+        const visible = readActive();
+        // One inactive span proves a mixed selection. An all-active or empty
+        // prefix cannot decide the toggle for the unopened paragraphs.
+        if (visible !== false && deps.openingSelection?.()) {
+          deps.settleSelectionLayout?.();
+          active = readActive() ?? false;
+        } else active = visible ?? false;
+      }
       // Toggling OFF sends an explicit off value rather than dropping the element: the
       // property may be inherited from a style, and removing the local override would let the
       // inherited value come back. Two of these are closed enumerations, not booleans, and
-      // `val="0"` is a value Word rejects in both: `w:u` turns off as `none`, `w:vertAlign`
+      // `val="0"` is not a valid value in either: `w:u` turns off as `none`, `w:vertAlign`
       // as `baseline`.
       const incoming = active
         ? { localName, attributes: { val: OFF_VALUES[localName] ?? '0' } }
@@ -790,14 +864,14 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       if (word) return writeRunProperty(word.from, word.to, incoming);
       if (from.paragraphId === to.paragraphId && from.offset === to.offset) {
         // The stored-marks lane: a collapsed caret has no range to format, so the toggle is
-        // remembered and applied to the next characters typed at this position (Word's
+        // remembered and applied to the next characters typed at this position (the expected
         // behavior). Moving the caret discards it — the composition root owns that rule.
         //
         // A toggle that lands BACK on what the document already gives disarms the entry
         // rather than arming an explicit override: Bold pressed twice must leave nothing
         // pending, or typing would split the run to write a redundant `b val="0"`.
         const pending = deps.pendingFormats() ?? [];
-        if (!active === documentActive) {
+        if (!active === (readActive() ?? false)) {
           const kept = pending.filter((property) => property.localName !== localName);
           deps.setPendingFormats(kept.length > 0 ? kept : null);
         } else {
@@ -810,7 +884,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
 
     clearFormatting() {
       if (refuseRunFormat()) return;
-      // Word's eraser, and Word's split: character formatting is a RANGE, paragraph
+      // The eraser, and the split: character formatting is a RANGE, paragraph
       // formatting is not. The selected text loses its direct `w:rPr`; every paragraph the
       // selection touches loses its direct `w:pPr` — which includes `w:pStyle`, so the
       // paragraph falls back to the document's default style — and its mark.
@@ -827,89 +901,97 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       // the armed format standing, and the next characters typed came out in exactly the
       // formatting the user had just asked to be rid of.
       deps.setPendingFormats(null);
+      const range = orderedRange();
       const layout = currentLayout.value;
       const order = deps.paragraphOrder();
       const cells = deps.selectedCells?.();
       const paragraphIds =
         cells && cells.length > 0
           ? [...paragraphsInCells(layout, cells)]
-          : paragraphsInRange(order, orderedRange());
+          : paragraphsInRange(order, range);
       if (paragraphIds.length === 0) return;
       const rectangular = cells !== undefined && cells.length > 0;
       // A caret inside a word clears the word's character formatting, as a format there
       // formats the whole word.
-      const range = orderedRange();
       const { from, to } = (!rectangular && caretWordAt(range.from, range.to)) || range;
       const part = storyPart();
-      const ops: TreeDocOp[] = [];
-      for (const paragraphId of paragraphIds) {
-        const text = textOf(paragraphId);
-        // A rectangle stands for whole cells, so every paragraph in it clears entirely.
-        const start = rectangular || paragraphId !== from.paragraphId ? 0 : from.offset;
-        const end = rectangular || paragraphId !== to.paragraphId ? text.length : to.offset;
-        // ONE op per SLICE rather than one per run: the other writes split per run so each
-        // keeps its own bag, and here there is no bag to keep — clearing is the one change
-        // that legitimately homogenises what it covers. A slice, though, and not the whole
-        // range: the applier derives its run set from `segmentsOf`, which knows nothing about
-        // display modes, so one op end to end reached the hidden revision halves sitting at
-        // the same offsets. `formattableRanges` leaves a gap where one of those sits.
-        //
-        // Each op is emitted only where there is something to drop. An op that names nothing
-        // still counts as APPLIED — the store publishes a revision and pushes an undo entry
-        // for it even though the tree comes back identical — so an unconditional three ops
-        // per paragraph made the eraser report `changed: true` over clean text and cost an
-        // undo press that undid nothing.
-        for (const slice of formattableRanges(
-          part,
-          paragraphId,
-          start,
-          end,
-          displayMode(),
-          authorFilter()
-        )) {
-          if (
-            !hasAuthoredRunProperties(
-              part,
-              paragraphId,
-              slice.start,
-              slice.end,
-              displayMode(),
-              authorFilter()
-            )
-          ) {
-            continue;
-          }
-          ops.push({
-            op: 'setRunProperties',
+      const build = (begin: number, limit: number, source = part) => {
+        const ops: TreeDocOp[] = [];
+        for (const paragraphId of paragraphIds.slice(begin, limit)) {
+          const text = textOf(paragraphId);
+          // A rectangle stands for whole cells, so every paragraph in it clears entirely.
+          const start = rectangular || paragraphId !== from.paragraphId ? 0 : from.offset;
+          const end = rectangular || paragraphId !== to.paragraphId ? text.length : to.offset;
+          // ONE op per SLICE rather than one per run: the other writes split per run so each
+          // keeps its own bag, and here there is no bag to keep — clearing is the one change
+          // that legitimately homogenises what it covers. A slice, though, and not the whole
+          // range: the applier derives its run set from `segmentsOf`, which knows nothing about
+          // display modes, so one op end to end reached the hidden revision halves sitting at
+          // the same offsets. `formattableRanges` leaves a gap where one of those sits.
+          //
+          // Each op is emitted only where there is something to drop. An op that names nothing
+          // still counts as APPLIED — the store publishes a revision and pushes an undo entry
+          // for it even though the tree comes back identical — so an unconditional three ops
+          // per paragraph made the eraser report `changed: true` over clean text and cost an
+          // undo press that undid nothing.
+          for (const slice of formattableRanges(
+            source,
             paragraphId,
-            start: slice.start,
-            end: slice.end,
-            properties: [],
-          });
+            start,
+            end,
+            displayMode(),
+            authorFilter()
+          )) {
+            if (
+              !hasAuthoredRunProperties(
+                source,
+                paragraphId,
+                slice.start,
+                slice.end,
+                displayMode(),
+                authorFilter()
+              )
+            ) {
+              continue;
+            }
+            ops.push({
+              op: 'setRunProperties',
+              paragraphId,
+              start: slice.start,
+              end: slice.end,
+              properties: [],
+            });
+          }
+          // The MARK first: `setParagraphProperties` cannot name `w:rPr`, so it preserves the
+          // mark and leaves the container non-empty, and the applier drops a `w:pPr` only once
+          // it has no children left. Clearing the paragraph first therefore left an empty
+          // `<w:pPr/>` behind, which is not what a paragraph that never had properties
+          // serialises as.
+          if (
+            deps.paragraphMarkVisible(paragraphId) &&
+            directParagraphMarkProperties(source, paragraphId).length > 0
+          ) {
+            ops.push({ op: 'setParagraphMarkProperties', paragraphId, properties: [] });
+          }
+          // Direction is not formatting to erase: the paragraph keeps its `w:bidi`, the way
+          // it kept it before the property was nameable, so Arabic stays right-to-left.
+          const direct = directParagraphProperties(source, paragraphId);
+          const kept = direct.filter((property) => property.localName === 'bidi');
+          if (deps.paragraphMarkVisible(paragraphId) && direct.length > kept.length) {
+            ops.push({ op: 'setParagraphProperties', paragraphId, properties: kept });
+          }
         }
-        // The MARK first: `setParagraphProperties` cannot name `w:rPr`, so it preserves the
-        // mark and leaves the container non-empty, and the applier drops a `w:pPr` only once
-        // it has no children left. Clearing the paragraph first therefore left an empty
-        // `<w:pPr/>` behind, which is not what a paragraph that never had properties
-        // serialises as.
-        if (
-          deps.paragraphMarkVisible(paragraphId) &&
-          directParagraphMarkProperties(part, paragraphId).length > 0
-        ) {
-          ops.push({ op: 'setParagraphMarkProperties', paragraphId, properties: [] });
-        }
-        // Direction is not formatting to erase: the paragraph keeps its `w:bidi`, the way
-        // it kept it before the property was nameable, so Arabic stays right-to-left.
-        const direct = directParagraphProperties(part, paragraphId);
-        const kept = direct.filter((property) => property.localName === 'bidi');
-        if (deps.paragraphMarkVisible(paragraphId) && direct.length > kept.length) {
-          ops.push({ op: 'setParagraphProperties', paragraphId, properties: kept });
-        }
-      }
-      if (ops.length === 0) return;
-      commit(() => applyOps(ops, selectionMark()), undefined, {
-        keepCellSelection: rectangular,
-      });
+        return ops;
+      };
+      const publish = (ops: readonly TreeDocOp[]) =>
+        commit(() => applyOps(ops, selectionMark()), undefined, { keepCellSelection: rectangular });
+      if (
+        !rectangular &&
+        deps.stage?.({ ids: paragraphIds, ops: build, commit: publish, clearsFormatting: true })
+      )
+        return;
+      const ops = build(0, paragraphIds.length);
+      if (ops.length) publish(ops);
     },
   };
 }

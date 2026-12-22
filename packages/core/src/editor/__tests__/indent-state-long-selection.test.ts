@@ -37,7 +37,7 @@ function docx(body: string): Uint8Array {
 
 const FIXTURE = new Uint8Array(
   readFileSync(
-    new URL('../../../../../e2e/fixtures/comprehensive-word-element-test.docx', import.meta.url)
+    new URL('../../../../../e2e/fixtures/comprehensive-element-test.docx', import.meta.url)
   )
 );
 
@@ -118,6 +118,11 @@ describe('the fragment that holds a paragraph', () => {
       for (const id of ids) fragmentHolding(counted.layout, id);
       // One read per page to load it. A scan per paragraph reads about ids x pages / 2.
       expect(counted.reads()).toBeLessThanOrEqual(real.pages.length);
+      const backwards = countingPageReads(real);
+      for (const id of ids.slice().reverse()) {
+        expect(fragmentHolding(backwards.layout, id)).toBe(scanned(real, id));
+      }
+      expect(backwards.reads()).toBeLessThanOrEqual(real.pages.length);
     });
   });
 });

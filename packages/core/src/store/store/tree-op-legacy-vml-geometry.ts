@@ -4,10 +4,10 @@
 // `margin-left` and `margin-top` for the offset from the frames that
 // `mso-position-horizontal-relative` and `mso-position-vertical-relative` name. A resize or a
 // move rewrites exactly those entries in points, alt text rewrites the shape's `title` and
-// `alt` attributes, and every other entry, attribute and child stays as it was. Only the text
-// box shapes the projection reads as movable take these ops; any other legacy drawing keeps
-// refusing them, and an edit whose result the projection would not read back is refused.
+// `alt` attributes, and every other entry, attribute and child stays as it was. Inline embedded
+// objects take only a resize. Refuse an edit the projection cannot read back.
 
+import { inlineObjectFrame } from './inline-object-frame.ts';
 import { findNode, removeNode, replaceNode, type EditOptions } from '../package/ooxml-edit.ts';
 import { isLegacyVmlAtom, projectLegacyVml } from '../package/legacy-vml-projection.ts';
 import { attribute, children, named, VML } from '../package/legacy-vml-values.ts';
@@ -89,7 +89,9 @@ export function legacyVmlDrawingOp(
   )
     return null;
   const node = findNode(part, op.drawingNodeId);
-  return node && node.kind !== 'textValue' && named(node, WML_NAMESPACE_URI, 'pict') ? op : null;
+  if (!node || node.kind === 'textValue') return null;
+  if (op.op === 'resizeDrawing' && named(node, WML_NAMESPACE_URI, 'object')) return op;
+  return named(node, WML_NAMESPACE_URI, 'pict') ? op : null;
 }
 
 /** Why the op's values are out of bounds, before the target is looked at. */
@@ -131,6 +133,20 @@ export function legacyVmlGeometryRejection(
 ): TreeOpRejection | null {
   const value = valueRejection(op);
   if (value) return value;
+  if (op.op === 'resizeDrawing') {
+    const frame = inlineObjectFrame(part, op.drawingNodeId);
+    if (frame) {
+      if (frame.locks.resize) return 'drawing-locked';
+      const { cx, cy } = frame.projection.extentEmu;
+      // Permit rounding to the nearest EMU on either axis.
+      if (
+        frame.locks.changeAspect &&
+        Math.abs(op.extentEmu.cx * cy - op.extentEmu.cy * cx) > cx + cy
+      )
+        return 'drawing-locked';
+      return null;
+    }
+  }
   const target = legacyTextbox(part, op.drawingNodeId);
   // Every other legacy drawing is read-only.
   if (!target) return 'drawing-locked';
@@ -143,10 +159,10 @@ export function legacyVmlGeometryRejection(
 }
 
 /** Points written for EMU, to the hundredth. */
-const pointsOf = (emu: number): string => `${Math.round((emu / 12700) * 100) / 100}pt`;
+export const pointsOfEmu = (emu: number): string => `${Math.round((emu / 12700) * 100) / 100}pt`;
 
 /** `style` with `set` entries written in place (or appended) and `drop` entries removed. */
-function restyled(
+export function restyledVml(
   style: string,
   set: ReadonlyMap<string, string>,
   drop: ReadonlySet<string>
@@ -197,17 +213,17 @@ function shapeAttributes(shape: OoxmlElement, op: LegacyVmlDrawingOp): OoxmlAttr
   const set = new Map<string, string>();
   const drop = new Set<string>();
   if (op.op === 'resizeDrawing') {
-    set.set('width', pointsOf(op.extentEmu.cx));
-    set.set('height', pointsOf(op.extentEmu.cy));
+    set.set('width', pointsOfEmu(op.extentEmu.cx));
+    set.set('height', pointsOfEmu(op.extentEmu.cy));
   } else if (op.op === 'positionDrawing') {
     const { horizontalEmu, verticalEmu, relativeToH, relativeToV } = op.position;
     // An offset replaces an alignment, as a modern drawing's `wp:posOffset` replaces `wp:align`.
     if (horizontalEmu !== undefined) {
-      set.set('margin-left', pointsOf(horizontalEmu));
+      set.set('margin-left', pointsOfEmu(horizontalEmu));
       drop.add('mso-position-horizontal').add('left');
     }
     if (verticalEmu !== undefined) {
-      set.set('margin-top', pointsOf(verticalEmu));
+      set.set('margin-top', pointsOfEmu(verticalEmu));
       drop.add('mso-position-vertical').add('top');
     }
     if (relativeToH !== undefined)
@@ -218,7 +234,7 @@ function shapeAttributes(shape: OoxmlElement, op: LegacyVmlDrawingOp): OoxmlAttr
   // A shape the projection reads has a `style`: its extent comes from it.
   return withAttributes(
     shape.attributes,
-    new Map([['style', restyled(attribute(shape, 'style')!, set, drop)]])
+    new Map([['style', restyledVml(attribute(shape, 'style')!, set, drop)]])
   );
 }
 
@@ -230,7 +246,10 @@ export function applyLegacyVmlGeometryOp(
 ): TreeOpResult {
   const rejection = legacyVmlGeometryRejection(part, op);
   if (rejection) return { ok: false, reason: rejection };
-  const { pict, shape } = legacyTextbox(part, op.drawingNodeId)!;
+  // Write only v:shape style (CT_Shape, ECMA-376 Part 4 §19.1.2.19). Preserve
+  // w:object natural dimensions (CT_Object, Part 1 §17.3.3.19, ST_TwipsMeasure §22.9.2.14).
+  const frame = op.op === 'resizeDrawing' ? inlineObjectFrame(part, op.drawingNodeId) : null;
+  const { pict, shape } = frame ?? legacyTextbox(part, op.drawingNodeId)!;
   if (op.op === 'deleteDrawing') {
     const effect = drawingEffect(part, pict.id, op);
     return fromEdit(removeNode(part, pict.id, options), { ...effect, deleted: [pict.id] });
@@ -241,7 +260,8 @@ export function applyLegacyVmlGeometryOp(
     children: pict.children.map((child) => (child.id === shape.id ? updatedShape : child)),
   } as OoxmlElement;
   // Refuse rather than write a shape the projection would no longer read: it would vanish.
-  if (!projectLegacyVml(updatedPict, part.name)?.textboxStory)
+  const updated = projectLegacyVml(updatedPict, part.name);
+  if (!(frame ? updated?.legacyGraphic : updated?.textboxStory))
     return { ok: false, reason: 'invalid-drawing-value' };
   return fromEdit(
     replaceNode(part, pict.id, updatedPict, options),

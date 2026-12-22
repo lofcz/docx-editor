@@ -12,6 +12,7 @@ import {
   imageMarkdown,
   remainingAnchors,
 } from './markdown-media.ts';
+import { closingRule, rulesOfNextParagraph } from './markdown-horizontal-rule.ts';
 import { markdownWarnings } from './markdown-warnings.ts';
 import type { MarkdownImageAsset, MarkdownLayoutOptions } from './media-types.ts';
 // Record-only Markdown translation. No OOXML or package reads belong in this file.
@@ -453,14 +454,12 @@ function paragraphMarkdown(
   } else if (marker) {
     const bullet = marker.numFmt === 'bullet' ? '-' : `${marker.ordinal ?? 1}.`;
     // CommonMark permits a heading as list-item content. Preserve both authored semantics so a
-    // numbered Word heading remains navigable without losing its visible ordinal.
+    // numbered DOCX heading remains navigable without losing its visible ordinal.
     projected = wrapMarkdown(body, `${indent}${bullet} ${heading}`);
   } else projected = wrapMarkdown(body, heading);
   // A border alone is ambiguous. Only the caller's explicit style identity opts into rules.
   // Retain a zero-width native paragraph extent; the thematic-break syntax is generated.
-  const edge = fragments
-    .flatMap((fragment) => fragment.borders ?? [])
-    .find((border) => border.side === 'bottom' || border.side === 'between')?.edge;
+  const edge = closingRule(fragments, context.nextParagraphRules);
   if (
     !context.tableCell &&
     !marker &&
@@ -897,7 +896,9 @@ export function exportMarkdownLayout(
     tableSyntax: options.tableSyntax ?? 'gfm',
     ...(codeCharacterStyles ? { codeCharacterStyles } : {}),
     ...(inlineControlRanges.size ? { inlineControlRanges } : {}),
-    ...(horizontalRuleParagraphStyles ? { horizontalRuleParagraphStyles } : {}),
+    ...(horizontalRuleParagraphStyles
+      ? { horizontalRuleParagraphStyles, nextParagraphRules: rulesOfNextParagraph(layout) }
+      : {}),
     displayMode,
     sourceScope: markdownSourceScope('body', '', null),
     sourceCapture: options.sourceMap

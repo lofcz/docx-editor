@@ -3,20 +3,18 @@ Copyright (c) 2026 Eigenpal, Inc. All rights reserved.
 Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/pro/LICENSE.md.
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
-import { RetiredImageResources } from './retired-image-resources.ts';
-import { BirthProjection } from './materialize-births.ts';
 import {
-  relsPartNameFor,
   CUSTOM_XML_PROPS_TYPE,
+  type ContentTypeIndex,
   type OoxmlElement,
   type OoxmlNode,
   type OoxmlPackage,
   type OoxmlPart,
 } from '@docx-editor.dev/core/store';
 import { withChildren } from './node-shapes.ts';
-import { idOf, type LogicalId } from './identity.ts';
+import { asLogicalId, idOf, type LogicalId } from './identity.ts';
 import { awaitingUpdates } from './yjs-items.ts';
-import { rejectDangerousKey, rejectPartName } from './limits.ts';
+import { rejectDangerousKey } from './limits.ts';
 import {
   isElementRecord,
   isTextRecord,
@@ -29,14 +27,8 @@ import {
 } from './schema.ts';
 import type { DocumentRegistry } from './registry.ts';
 import type { BlobBytesStore } from './seed.ts';
-import {
-  childrenMatchRecords,
-  emptyRelsPart,
-  isRelsPartName,
-  relationshipChildrenOf,
-  relsOwnerOf,
-  relsShellMatches,
-} from './materialize-rels.ts';
+import { projectRelsParts } from './materialize-rels.ts';
+import { opaquePartReaderOf } from './opaque-parts.ts';
 import {
   customXmlDirectoryChanged,
   customXmlPropsOverrides,
@@ -47,24 +39,33 @@ import {
   planCustomXmlStores,
 } from './materialize-custom-xml.ts';
 import { partMemberSpecFor, shownMemberChildren } from './materialize-part-members.ts';
-import { adoptLooseMembers } from './materialize-orphans.ts';
-import { rescuedPartEntries } from './materialize-rescued-parts.ts';
+import { adoptLooseMembers, orderPartMembers, reportOrphans } from './materialize-orphans.ts';
+import { rescuedPartEntries, typeUntypedParts } from './materialize-rescued-parts.ts';
 import { PackageProjectionCache } from './materialize-package-cache.ts';
-import { assembleMaterializedPackage } from './materialize-package.ts';
 import { MaterializeSplitProjection } from './materialize-split-projection.ts';
-import { hasSingletonRules, partitionWithMerges, sharedChildShell } from './singleton-children.ts';
+import { appendMergedChildren, shownRecord } from './section-merged-record.ts';
+import {
+  hasSingletonRules,
+  partitionWithMerges,
+  sharedChildShell,
+  type ShownThreadEntries,
+} from './singleton-children.ts';
+import { isThreadPartRoot, ThreadEntryView } from './thread-entry-liveness.ts';
 import { spineChildren } from './materialize-spine.ts';
+import { StructureWatch } from './materialize-structure.ts';
 import { NodeCache } from './materialize-node-cache.ts';
 import { dedupeIssues, ListingContests } from './materialize-contests.ts';
 import { splitWinnerOrder } from './split-dedup.ts';
 import { splitSiblingOrder } from './split-sibling-order.ts';
 import { splitMarkMoves, splitSiblingChanges } from './split-mark-moves.ts';
 import { AdoptionTracker } from './materialize-adoption.ts';
+import { UnwrappedContent } from './materialize-unwrapped-content.ts';
 import { inlineChildren, reuseEqualNodes } from './paragraph-text-view.ts';
-import { reportOrphans } from './materialize-orphans.ts';
+import { noteRestoredResultText } from './restored-result-text.ts';
+import { dropRelsOfRemovedParts } from './removed-part-relationships.ts';
 import {
   addShownAncestors,
-  attributesMatch,
+  ownFieldsMatch,
   countPass,
   countRecordRead,
   expandAncestors,
@@ -73,28 +74,18 @@ import {
   markPlaced,
   payloadIdOfNode,
   replaceChildRange,
-  withRelsChildren,
 } from './materialize-freeze.ts';
 
+export { markPlaced, replaceChildRange } from './materialize-freeze.ts';
 export {
-  markPlaced,
   materializedBlobBytesRead,
   materializedNodeBuilds,
   materializedNodeReads,
-  materializedPassCounts,
-  materializedPlacementClaims,
-  replaceChildRange,
 } from './materialize-freeze.ts';
+export { materializedPassCounts, materializedPlacementClaims } from './materialize-freeze.ts';
 
-export type MaterializeFailureCode = 'missing-blob' | 'missing-root' | 'invalid-relationships';
-
-export type MaterializeResult =
-  | { readonly ok: true; readonly package: OoxmlPackage; readonly issues: readonly RepairIssue[] }
-  | {
-      readonly ok: false;
-      readonly code: MaterializeFailureCode;
-      readonly issues: readonly RepairIssue[];
-    };
+import type { MaterializeResult } from './materialize-result.ts';
+export type { MaterializeFailureCode, MaterializeResult } from './materialize-result.ts';
 
 /**
  * Incremental package materializer. Repair is pure: it does not write Yjs.
@@ -119,10 +110,16 @@ export class PackageMaterializer {
   private forceFull = false;
   /** Adoptee signature per survivor at the end of the last pass. */
   private readonly adoption = new AdoptionTracker();
+  /** Blocks a peer put into a wrapper another peer removed, shown where the wrapper was. */
+  private readonly unwrapped = new UnwrappedContent();
   /** Hidden property-container copies each shown winner also shows the children of. */
   private readonly mergeSources = new Map<LogicalId, readonly LogicalId[]>();
   /** The copies each winner showed in its cached build, to know when that build is stale. */
   private readonly builtMerges = new Map<LogicalId, string>();
+  /** Adopted part members each part root hides as repeats of members it shows. */
+  private readonly hiddenMembers = new Map<LogicalId, readonly LogicalId[]>();
+  /** The comments whose thread entries show. */
+  private readonly threads = new ThreadEntryView();
   private readonly contests: ListingContests;
   private readonly splitProjection = new MaterializeSplitProjection();
   /**
@@ -149,6 +146,7 @@ export class PackageMaterializer {
   private lastDuplicateParents: readonly LogicalId[] = [];
   /** Ids that left a parent's child array during this pass. Reset per pass. */
   private readonly droppedChildren = new Set<LogicalId>();
+  private readonly structure = new StructureWatch();
   /**
    * Ids a previous pass could not reach from any part, or found stranded content beneath.
    *
@@ -160,8 +158,6 @@ export class PackageMaterializer {
    * actually broken rather than growing with the document.
    */
   private looseCandidates = new Set<LogicalId>();
-  private readonly birthProjection: BirthProjection;
-  private readonly retiredImages: RetiredImageResources;
   private pkg: OoxmlPackage | null = null;
   private customXmlRels: readonly EncodedRelationship[] = [];
   private customXmlOverrides = new Map<string, string>();
@@ -172,13 +168,10 @@ export class PackageMaterializer {
     readonly registry: DocumentRegistry,
     readonly blobs: BlobBytesStore
   ) {
-    this.birthProjection = new BirthProjection(registry);
-    this.retiredImages = new RetiredImageResources(registry, blobs);
     this.packageCache = new PackageProjectionCache(registry);
     this.contests = new ListingContests(registry);
     this.stop = registry.observeDirty((paths) => {
       for (const id of paths.logicalIds) this.pendingDirty.add(id);
-      this.retiredImages.invalidateNodes(paths.logicalIds);
       if (paths.membershipChanged) this.pendingMembership = true;
       if (paths.packageChanged) this.pendingPackage = true;
     });
@@ -227,21 +220,18 @@ export class PackageMaterializer {
     this.pendingDirty.clear();
     this.pendingMembership = false;
     this.pendingPackage = false;
-    // A write whose Yjs events are still queued is invisible to every derived index and to
-    // the dirty set: shared state already holds the edit, while `parentOf` and the adoption
-    // index still describe the tree without it. That happens on the one path that matters
-    // most — a queued local keystroke flushed the moment a remote update arrives. Reusing a
-    // cached subtree there would publish the document as it was BEFORE the author's own
-    // character, so the pass rebuilds the indexes and reads everything from shared state.
+    // A write whose Yjs events are still queued is invisible to the derived indexes and to the
+    // dirty set. A queued local keystroke that flushes as a remote update arrives is one. A
+    // cached subtree there would publish the document without the author's own character, so
+    // the pass rebuilds the indexes and reads everything from shared state.
     const unobserved = this.registry.hasUnobservedWrites();
     if (unobserved) this.registry.rebuildDerivedIndexes();
     // An unobserved write can be a package write whose `packageChanged` flag has not been
     // delivered yet, so it disqualifies the package projections exactly as the flag does.
-    if (packageChanged || unobserved) {
-      this.packageCache.invalidate();
-      this.retiredImages.invalidate();
-    }
+    if (packageChanged || unobserved) this.packageCache.invalidate();
     for (const survivor of this.adoption.changes(this.registry)) rawDirty.add(survivor);
+    const cold = this.forceFull || !this.pkg || unobserved;
+    for (const id of this.unwrapped.update(this.registry, rawDirty, cold)) rawDirty.add(id);
     // A paragraph shows other IDs, or hides other moved text, when another paragraph's text
     // changes what they share.
     for (const paragraph of this.registry.inline.takeAffected()) rawDirty.add(paragraph);
@@ -258,7 +248,6 @@ export class PackageMaterializer {
       }
     }
     for (const id of this.splitProjection.update(this.registry)) rawDirty.add(id);
-    for (const parent of this.birthProjection.prepare(rawDirty)) rawDirty.add(parent);
     // Concurrent split siblings: a new order, and proposals shown on another paragraph mark.
     splitSiblingChanges(this.registry, rawDirty);
     const dirty = expandAncestors(this.registry, rawDirty);
@@ -268,32 +257,27 @@ export class PackageMaterializer {
     // Membership does NOT disqualify the cache. Every child array that moved names its own
     // parent, `expandAncestors` names that parent's ancestors, and both the adoption index
     // and the recorded subtree heights are checked, so a rebuilt spine over cached children
-    // reaches the same tree a full pass does — proven by the equivalence oracle in
-    // `remote-receive-equivalence.test.ts`.
+    // reaches the same tree a full pass does (`remote-receive-equivalence.test.ts`).
     // Concurrent first-create of a part is the one case that still earns a full pass, which is
     // also what it used to get. `parts.set(name, …)` and `nodes.set(rootId, …)` are both
     // last-write-wins, so the loser's root — or its child array — leaves shared state before
     // any pass could have seen it. Its members are then reachable from nothing, and neither a
     // comparison against the previous pass nor a derived index is guaranteed to say so.
-    //
-    // Two shapes signal it: a part root was written, or a written node has no parent at all.
-    // Note both read `rawDirty`, the ids shared state actually reported. The condition this
-    // replaces asked the ancestor-EXPANDED set whether anything lacked a parent — and every
-    // edit expands up to a part root, which by definition has none, so it answered yes to
-    // every keystroke ever typed and no pass has been incremental since.
     const partRoots = (this.partRoots = new Set(
       this.registry.partEntries().map((entry) => entry.rootLogicalId)
     ));
-    const structureArrived = [...rawDirty].some(
-      (id) =>
-        partRoots.has(id) ||
-        (this.registry.parentOf(id) === null && !this.registry.isTombstoned(id))
-    );
+    const view = {
+      registry: this.registry,
+      partRoots,
+      shownUnder: this.shownUnder,
+      loose: this.looseCandidates,
+      built: (id: LogicalId) => this.cache.get(id),
+    };
     const incremental =
       !this.forceFull &&
       this.pkg !== null &&
       !unobserved &&
-      !structureArrived &&
+      !this.structure.arrived(view, rawDirty) &&
       (dirty.size > 0 || packageChanged);
     this.rawDirty = rawDirty;
     let first = this.materializePass(dirty, packageChanged, incremental);
@@ -321,6 +305,7 @@ export class PackageMaterializer {
     incremental: boolean
   ): MaterializeResult {
     this.issues.length = 0;
+    this.threads.start();
     this.lastDirty = dirty;
     this.contests.reset();
     // A full pass builds the tree from shared state alone, so it is the only one that can
@@ -340,41 +325,64 @@ export class PackageMaterializer {
     const parts = new Map<string, OoxmlPart>();
     const entries = this.registry.partEntries();
     const relationships = [...this.packageCache.groupedByOwner(this.customXmlRels).values()].flat();
-    for (const entry of [
-      ...entries,
-      ...rescuedPartEntries(this.registry, entries, relationships),
-    ]) {
-      const path = new Set<LogicalId>();
-      const root = this.materialize(entry.rootLogicalId, placed, path, incremental);
-      if (!root || root.kind === 'textValue') {
-        return { ok: false, code: 'missing-root', issues: [...this.issues] };
-      }
-      const previous = this.partCache.get(entry.name);
-      if (previous && previous.root === root && previous.contentType === entry.contentType) {
-        parts.set(entry.name, previous);
-        continue;
-      }
-      const part = Object.freeze({
-        id: entry.id || entry.name,
-        name: entry.name,
-        contentType: entry.contentType,
-        root,
-      });
-      parts.set(entry.name, part);
-      this.partCache.set(entry.name, part);
-    }
+    const all = [...entries, ...rescuedPartEntries(this.registry, entries, relationships)];
+    // Thread parts go last: an entry shows only for a comment the comments parts show, after
+    // they adopt the members a concurrent create left without a parent.
+    const threads = all.filter((entry) => isThreadPartRoot(this.registry, entry.rootLogicalId));
+    const built = new Map<string, OoxmlPart>();
     // Reachability candidates. A full pass has to consider every node, because it knows
     // nothing about what came before. An incremental pass saw every child that left a parent
     // — no other id can have lost its last parent while it was running — plus whatever an
     // earlier pass already found loose, since that verdict has to be reached again to hold.
     // An undo mark that comes or goes changes whether its record may be given an edge back.
     const marked = this.registry.history.takeMarkChanges();
-    const candidates = incremental
-      ? new Set([...this.droppedChildren, ...this.looseCandidates, ...marked])
-      : this.registry.allLogicalIds();
+    const everyId = incremental ? null : this.registry.allLogicalIds();
+    const candidatesNow = () =>
+      everyId ?? new Set([...this.droppedChildren, ...this.looseCandidates, ...marked]);
     const loose = new Set<LogicalId>();
-    this.projectRelsParts(parts);
-    this.adoptOrphanPartMembers(parts, placed, incremental, candidates, loose);
+    for (const phase of [all.filter((entry) => !threads.includes(entry)), threads]) {
+      // A changed set of comments lays out each thread part root again, though no entry in it
+      // changed: a deleted comment hides its entries, and an undone delete shows them again.
+      const roots = phase === threads ? threads.map((entry) => entry.rootLogicalId) : [];
+      if (phase === threads && this.threads.begin(built, roots) && roots.length > 0) {
+        this.lastDirty = new Set([...this.lastDirty, ...roots]);
+      }
+      const phaseParts = new Map<string, OoxmlPart>();
+      for (const entry of phase) {
+        const path = new Set<LogicalId>();
+        const root = this.materialize(entry.rootLogicalId, placed, path, incremental);
+        if (!root || root.kind === 'textValue') {
+          return { ok: false, code: 'missing-root', issues: [...this.issues] };
+        }
+        const previous = this.partCache.get(entry.name);
+        if (previous && previous.root === root && previous.contentType === entry.contentType) {
+          phaseParts.set(entry.name, previous);
+          continue;
+        }
+        const part = Object.freeze({
+          id: entry.id || entry.name,
+          name: entry.name,
+          contentType: entry.contentType,
+          root,
+        });
+        phaseParts.set(entry.name, part);
+        this.partCache.set(entry.name, part);
+      }
+      this.adoptOrphanPartMembers(phaseParts, placed, incremental, candidatesNow(), loose);
+      for (const [name, part] of phaseParts) built.set(name, part);
+    }
+    for (const entry of all) parts.set(entry.name, built.get(entry.name)!);
+    const opaque = opaquePartReaderOf(this.registry).addTo(this.registry, parts);
+    for (const name of opaque.unreadable) this.push('unreadable-part', asLogicalId(name));
+    if (opaque.overBudget) return { ok: false, code: 'too-many-nodes', issues: [...this.issues] };
+    dropRelsOfRemovedParts(this.registry.schema, parts, this.partCache);
+    projectRelsParts(
+      parts,
+      this.packageCache.groupedByOwner(this.customXmlRels, parts),
+      this.relsProjection,
+      this.partCache
+    );
+    const candidates = candidatesNow();
     this.applyCustomXmlStores(parts, placed, incremental);
     for (const name of [...this.partCache.keys()]) {
       if (!parts.has(name)) this.partCache.delete(name);
@@ -399,6 +407,7 @@ export class PackageMaterializer {
     }
     const assembled = this.assemblePackage(parts);
     if (!assembled.ok) return assembled;
+    this.threads.commit();
     if (
       this.pkg &&
       !packageChanged &&
@@ -461,7 +470,11 @@ export class PackageMaterializer {
     if (spine) return spine;
     placed.add(logicalId);
     countRecordRead();
-    let record = this.registry.record(logicalId);
+    const record = shownRecord(
+      this.registry.record(logicalId),
+      this.mergeSources.get(logicalId),
+      (id) => this.registry.record(id)
+    );
     if (!record) {
       this.push('missing-node', logicalId);
       return null;
@@ -476,25 +489,19 @@ export class PackageMaterializer {
       this.cache.remember(logicalId, next);
       return next;
     }
-    record = this.birthProjection.project(record);
     path.add(logicalId);
     const issuesAtStart = this.issues.length;
     const seenChildren = new Set<LogicalId>();
     let childIds = splitMarkMoves(this.registry).shownChildIds(logicalId, record.childIds);
-    // A set for membership: a peer can give a merged copy as many children as a record holds.
-    const listed = new Set(childIds);
-    const addChild = (extra: LogicalId): void => {
-      if (listed.has(extra)) return;
-      listed.add(extra);
-      childIds.push(extra);
-    };
-    for (const extra of this.registry.adoptedChildren(logicalId)) addChild(extra);
-    // A winning property container shows the properties its hidden copies hold that it lacks.
-    for (const copy of this.mergeSources.get(logicalId) ?? []) {
-      const copyRecord = this.registry.record(copy);
-      if (!copyRecord || !isElementRecord(copyRecord)) continue;
-      for (const extra of copyRecord.childIds) addChild(extra);
-    }
+    // A block from a removed wrapper goes in after the adopted children and before the
+    // children of the hidden property copies, so both rules keep their own order.
+    childIds = appendMergedChildren(
+      childIds,
+      this.registry,
+      logicalId,
+      this.mergeSources.get(logicalId),
+      (ids, listed) => this.unwrapped.insertInto(logicalId, ids, listed)
+    );
     if (mergeKey) this.builtMerges.set(logicalId, mergeKey);
     else this.builtMerges.delete(logicalId);
     const losers = this.splitProjection.losers;
@@ -511,11 +518,16 @@ export class PackageMaterializer {
     if (siblings) childIds = siblings.map((index) => childIds[index]!);
     const children: OoxmlNode[] = [];
     // Concurrent peers can each write a child OOXML allows once; show one, in one order.
-    const order = partitionWithMerges(record, childIds, (id) =>
-      this.splitProjection.losers.has(id) || !this.birthProjection.shown(logicalId, id)
-        ? null
-        : sharedChildShell(this.registry, id)
+    const shellOf = (id: LogicalId) =>
+      this.splitProjection.losers.has(id) ? null : sharedChildShell(this.registry, id);
+    const order = partitionWithMerges(
+      record,
+      childIds,
+      shellOf,
+      this.threads.layoutFor(logicalId),
+      record.kind === 'paragraphProperties' && this.mergeSources.has(logicalId)
     );
+    this.threads.noteHidden(logicalId, order.hidden, shellOf, false);
     for (const id of order.hidden) placed.add(id);
     for (const id of childIds) this.mergeSources.delete(id);
     for (const [winner, copies] of order.merges ?? []) {
@@ -524,7 +536,6 @@ export class PackageMaterializer {
       for (const copy of copies) this.shownUnder.set(copy, winner);
     }
     for (const childId of order.shown) {
-      if (!this.birthProjection.shown(logicalId, childId)) continue;
       if (childId === logicalId) {
         this.push('self-child', childId);
         continue;
@@ -593,9 +604,9 @@ export class PackageMaterializer {
       const view = this.registry.inline.viewOf(logicalId);
       const built = inlineChildren(logicalId, inlineText, embedOf, this.registry.limits, view);
       const cached = this.cache.get(logicalId);
-      children.push(
-        ...reuseEqualNodes(cached?.kind === 'textValue' ? [] : (cached?.children ?? []), built)
-      );
+      const prior = cached?.kind === 'textValue' ? [] : (cached?.children ?? []);
+      const shown = reuseEqualNodes(prior, built);
+      children.push(...noteRestoredResultText(logicalId, inlineText, shown, this.registry.limits));
     }
     path.delete(logicalId);
     const previous = this.cache.get(logicalId);
@@ -604,7 +615,7 @@ export class PackageMaterializer {
       previous.kind !== 'textValue' &&
       previous.children.length === children.length &&
       previous.children.every((child, index) => child === children[index]) &&
-      attributesMatch(previous, record)
+      ownFieldsMatch(previous, record)
     ) {
       this.cache.markComplete(logicalId, complete);
       return previous;
@@ -620,7 +631,8 @@ export class PackageMaterializer {
   /**
    * Rebuild a node whose own record did not change by its dirty children only. Null when the
    * full rebuild has to decide: see `spineChildren`. A node with singleton rules, merged
-   * copies, adopted children or an issue in its last build always takes the full rebuild.
+   * copies, adopted children or an issue in its last build always takes the full rebuild. The
+   * body is the exception: its rule reads only its own child list, which a change marks dirty.
    */
   private rebuildSpine(
     logicalId: LogicalId,
@@ -633,11 +645,12 @@ export class PackageMaterializer {
       previous.kind === 'textValue' ||
       this.rawDirty.has(logicalId) ||
       !this.cache.isComplete(logicalId) ||
-      hasSingletonRules(previous) ||
+      (hasSingletonRules(previous) && previous.kind !== 'body') ||
       this.builtMerges.has(logicalId) ||
       this.mergeSources.has(logicalId) ||
       this.splitProjection.losers.size > 0 ||
-      this.registry.adoptedChildren(logicalId).length > 0
+      this.registry.adoptedChildren(logicalId).length > 0 ||
+      this.unwrapped.placementsFor(logicalId).length > 0
     ) {
       return null;
     }
@@ -728,57 +741,6 @@ export class PackageMaterializer {
     return this.cache.ids();
   }
 
-  /**
-   * Project each `.rels` part from the relationship map.
-   *
-   * The map is the replicated source of truth. The node tree is not, because
-   * `putRelationship` does not splice a Relationship child.
-   */
-  private projectRelsParts(parts: Map<string, OoxmlPart>): void {
-    const byOwner = this.packageCache.groupedByOwner(this.customXmlRels);
-    const projected = new Set<string>();
-    for (const [owner, records] of byOwner) {
-      const relsName = relsPartNameFor(owner);
-      if (relsName !== '/_rels/.rels' && rejectPartName(relsName)) continue;
-      projected.add(relsName);
-      const next = this.projectOneRelsPart(relsName, parts.get(relsName), records);
-      if (!next) continue;
-      parts.set(relsName, next);
-      this.partCache.set(relsName, next);
-    }
-    for (const [name, part] of parts) {
-      if (projected.has(name) || !isRelsPartName(name)) continue;
-      const owner = relsOwnerOf(name);
-      if (owner === null) continue;
-      const next = this.projectOneRelsPart(name, part, byOwner.get(owner) ?? []);
-      if (!next || next === part) continue;
-      parts.set(name, next);
-      this.partCache.set(name, next);
-    }
-  }
-
-  private projectOneRelsPart(
-    relsName: string,
-    existing: OoxmlPart | undefined,
-    records: readonly EncodedRelationship[]
-  ): OoxmlPart | null {
-    if (!existing && records.length === 0) {
-      this.relsProjection.delete(relsName);
-      return null;
-    }
-    const cached = this.relsProjection.get(relsName);
-    const shellOk = !!cached && (!existing || relsShellMatches(cached.root, existing.root));
-    const base = shellOk && cached ? cached : (existing ?? emptyRelsPart(relsName));
-    if (childrenMatchRecords(base.root, records)) {
-      this.relsProjection.set(relsName, base);
-      return base;
-    }
-    const previous = base.root.children;
-    const next = withRelsChildren(base, relationshipChildrenOf(previous, records, relsName));
-    this.relsProjection.set(relsName, next);
-    return next;
-  }
-
   /** The node the last pass built for `id`, or null. Reads the cache only; builds nothing. */
   builtNode(id: LogicalId): OoxmlNode | null {
     return this.cache.get(id) ?? null;
@@ -792,6 +754,17 @@ export class PackageMaterializer {
   /** The children a member part's root shows, in order, or null (`shownMemberChildren`). */
   shownPartChildren(rootId: LogicalId): readonly LogicalId[] | null {
     return shownMemberChildren(this.partCache.values(), rootId);
+  }
+
+  /** The members a part root adopted and hides as repeats of ones it shows, in order. */
+  hiddenPartChildren(rootId: LogicalId): readonly LogicalId[] {
+    return this.hiddenMembers.get(rootId) ?? [];
+  }
+
+  /** The thread entries the last complete pass showed (`ShownThreadEntries`). */
+  shownThreadEntries(): ShownThreadEntries | null {
+    const pending = this.pendingDirty.size > 0 || this.pendingPackage || this.pendingMembership;
+    return this.threads.read(pending || this.registry.hasUnobservedWrites());
   }
 
   /**
@@ -814,6 +787,7 @@ export class PackageMaterializer {
     for (const [name, part] of parts) {
       const spec = partMemberSpecFor(part.root);
       if (!spec) continue;
+      this.hiddenMembers.delete(idOf(part.root));
       const isMember = (record: ElementRecord): boolean =>
         record.logicalId !== part.root.id && spec.isMember(record);
       const members: OoxmlElement[] = [];
@@ -853,16 +827,21 @@ export class PackageMaterializer {
         loose
       );
       if (adopted === 0 && gone.size === 0) continue;
-      const bySortKey = (left: OoxmlElement, right: OoxmlElement): number =>
-        spec.sortKey(left).localeCompare(spec.sortKey(right));
-      if (spec.adoptedAfterListed) {
-        // Listed members keep their order and adopted ones follow, sorted, so a pass that
-        // adopts nothing and reuses this order agrees with a full pass.
-        const listed = members.length - adopted;
-        members.splice(listed, adopted, ...members.slice(listed).sort(bySortKey));
-      } else {
-        members.sort(bySortKey);
-      }
+      const repeats = orderPartMembers(
+        this.registry,
+        spec,
+        part.root,
+        members,
+        adopted,
+        this.threads.layoutFor(idOf(part.root))
+      );
+      this.threads.noteHidden(
+        idOf(part.root),
+        repeats,
+        (id) => sharedChildShell(this.registry, id),
+        true
+      );
+      if (repeats.length > 0) this.hiddenMembers.set(idOf(part.root), repeats);
       const kept: OoxmlNode[] = [];
       for (const child of part.root.children) {
         if (seen.has(idOf(child)) || gone.has(idOf(child))) continue;
@@ -979,21 +958,42 @@ export class PackageMaterializer {
     }
     this.customXmlRels = customXmlRepairRelationships(this.registry, stores);
     this.customXmlOverrides = customXmlPropsOverrides(stores);
-    this.projectRelsParts(parts);
+    dropRelsOfRemovedParts(this.registry.schema, parts, this.partCache);
+    projectRelsParts(
+      parts,
+      this.packageCache.groupedByOwner(this.customXmlRels, parts),
+      this.relsProjection,
+      this.partCache
+    );
   }
 
   private assemblePackage(parts: Map<string, OoxmlPart>): MaterializeResult {
-    return assembleMaterializedPackage(
-      {
-        registry: this.registry,
-        blobs: this.blobs,
-        packageCache: this.packageCache,
-        retiredImages: this.retiredImages,
-        customXmlRels: this.customXmlRels,
-        customXmlOverrides: this.customXmlOverrides,
-        issues: this.issues,
-      },
-      parts
-    );
+    const assembly = this.packageCache.relationshipAssembly(this.customXmlRels, parts);
+    if (!assembly) return { ok: false, code: 'invalid-relationships', issues: [...this.issues] };
+    const partBytes = this.packageCache.resolvePartBytes(this.blobs);
+    if (!partBytes) return { ok: false, code: 'missing-blob', issues: [...this.issues] };
+    const overrides = new Map(this.packageCache.contentTypeOverrides());
+    for (const [name, mediaType] of this.customXmlOverrides) overrides.set(name, mediaType);
+    const contentTypes: ContentTypeIndex = {
+      defaults: this.packageCache.contentTypeDefaults(),
+      overrides,
+    };
+    typeUntypedParts(parts, contentTypes, overrides);
+    const mainDocumentPart =
+      this.registry.mainDocumentPart() ||
+      [...parts.keys()].find((name) => name.endsWith('document.xml')) ||
+      '';
+    return {
+      ok: true,
+      package: Object.freeze({
+        parts,
+        partBytes,
+        relationships: assembly.byOwner,
+        externalTargets: assembly.externalTargets,
+        contentTypes,
+        mainDocumentPart,
+      }),
+      issues: [...this.issues],
+    };
   }
 }

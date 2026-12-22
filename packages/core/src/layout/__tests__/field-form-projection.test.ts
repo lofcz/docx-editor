@@ -1,9 +1,9 @@
 // FORMCHECKBOX / FORMDROPDOWN legacy form fields render from their `w:ffData` state.
 //
-// The checkbox state is the authority — Word paints ☐/☒ from `w:checked`, never from a stale
-// cached glyph. The dropdown prefers its cached result (what Word last painted) and falls back
-// to the selected `w:listEntry` only when the cache is empty. Everything hostile or malformed
-// falls back to the previous behavior (cached text or nothing), never a throw.
+// The checkbox state is the authority — ☐/☒ paints from `w:checked`, never from a stale
+// cached glyph. The dropdown prefers its cached result (the last saved display) and
+// falls back to the selected `w:listEntry` only when the cache is empty. Everything hostile or
+// malformed falls back to the previous behavior (cached text or nothing), never a throw.
 
 import { describe, expect, test } from 'bun:test';
 import {
@@ -45,7 +45,7 @@ function project(body: string, mode: RevisionDisplayMode = 'all-markup') {
   return piecesOfParagraph(paragraphOf(body), [], undefined, undefined, undefined, undefined, mode);
 }
 
-/** FORMCHECKBOX the way Word writes it: begin(ffData)/instr/end, NO separate. */
+/** FORMCHECKBOX as files store it: begin(ffData)/instr/end, NO separate. */
 function checkboxField(checkBoxInner: string, chromeRpr = ''): string {
   return (
     `<w:r>${chromeRpr}<w:fldChar w:fldCharType="begin">` +
@@ -57,7 +57,7 @@ function checkboxField(checkBoxInner: string, chromeRpr = ''): string {
   );
 }
 
-/** FORMDROPDOWN the way Word writes it: begin(ffData)/instr/separate/result/end. */
+/** FORMDROPDOWN as files store it: begin(ffData)/instr/separate/result/end. */
 function dropdownField(ddListInner: string, result = ''): string {
   return (
     `<w:r><w:fldChar w:fldCharType="begin">` +
@@ -88,6 +88,37 @@ describe('a FORMCHECKBOX field', () => {
     });
     expect(pieces[2]).toMatchObject({ start: 2, end: 3 });
   });
+
+  test('a separated blank marker keeps a checkbox and the next text offset', () => {
+    const field = checkboxField('<w:checked/>').replace(
+      'FORMCHECKBOX',
+      'FormCheckBox </w:instrText></w:r><w:r><w:instrText>__'
+    );
+    const pieces = project(`<w:p><w:r><w:t>A</w:t></w:r>${field}<w:r><w:t>B</w:t></w:r></w:p>`);
+    expect(pieces[1]).toMatchObject({
+      text: '☒',
+      start: 1,
+      end: 2,
+      fieldAtom: { formControl: { kind: 'checkbox', checked: true } },
+    });
+    expect(pieces[2]).toMatchObject({ text: 'B', start: 2, end: 3 });
+  });
+
+  test('a blank marker still requires checkbox data', () => {
+    const field = dropdownField('<w:listEntry w:val="Other"/>').replace(
+      'FORMDROPDOWN',
+      'FORMCHECKBOX ____'
+    );
+    expect(project(`<w:p>${field}</w:p>`)).toHaveLength(0);
+  });
+
+  test.each(['__', ' __ other', ' _ _', ' \\x', ' ' + '_'.repeat(4096)])(
+    'a malformed checkbox instruction stays inert (case %#)',
+    (suffix) => {
+      const field = checkboxField('<w:checked/>').replace('FORMCHECKBOX', 'FORMCHECKBOX' + suffix);
+      expect(project(`<w:p>${field}</w:p>`)).toHaveLength(0);
+    }
+  );
 
   test('w:checked paints the checked box', () => {
     const pieces = project(`<w:p>${checkboxField('<w:checked/><w:sizeAuto/>')}</w:p>`);
@@ -217,7 +248,22 @@ describe('a FORMCHECKBOX field', () => {
 });
 
 describe('a FORMDROPDOWN field', () => {
-  test('a non-empty cached result wins — it is what Word last painted', () => {
+  test('the selected entry uses the first nonblank instruction run', () => {
+    for (const suffix of ['', ' \\* CHARFORMAT', ' \\* MERGEFORMAT']) {
+      const field = (saved: string) =>
+        dropdownField(ENTRIES, `<w:r><w:rPr><w:i/></w:rPr><w:t>${saved}</w:t></w:r>`).replace(
+          '<w:instrText> FORMDROPDOWN </w:instrText>',
+          `<w:instrText> </w:instrText></w:r><w:r><w:rPr><w:b/></w:rPr><w:instrText> FORMDROPDOWN${suffix} </w:instrText>`
+        );
+      const [selected] = project(`<w:p>${field('Red')}</w:p>`);
+      expect(selected!.style).toMatchObject({ bold: true, italic: false });
+      const [stale] = project(`<w:p>${field('Other')}</w:p>`);
+      expect(stale!.text).toBe('Other');
+      expect(stale!.style).toMatchObject({ bold: false, italic: true });
+    }
+  });
+
+  test('a non-empty cached result wins — it is what the producer last painted', () => {
     const pieces = project(
       `<w:p>${dropdownField(`<w:result w:val="1"/>${ENTRIES}`, '<w:r><w:t>Cached</w:t></w:r>')}</w:p>`
     );
@@ -296,7 +342,7 @@ describe('a FORMDROPDOWN field', () => {
   });
 
   test('a w:del-wrapped cached result synthesizes in the proposed view only', () => {
-    // The proposed view resolves the deletion away — after accepting, Word shows the
+    // The proposed view resolves the deletion away — after accepting, the view shows the
     // selected entry there. The views that keep the deletion keep the cached pick.
     const field = dropdownField(
       `<w:result w:val="1"/>${ENTRIES}`,

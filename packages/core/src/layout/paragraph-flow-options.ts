@@ -1,6 +1,7 @@
 // Options for `breakParagraph`. Re-exported from `paragraph-flow.ts`.
 
 import type { DocumentProperties, OoxmlProperty } from '@docx-editor.dev/core/store';
+import type { AdvanceShiftPlan } from './advance-field-flow.ts';
 import type { CellAnchorScope } from './cell-anchor-layout.ts';
 import type { CjkParagraphTypography } from './cjk-typography.ts';
 import type { ExclusionZone } from './drawing-exclusion.ts';
@@ -11,6 +12,7 @@ import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-proje
 import type { ThemeFonts } from './run-style.ts';
 import type { LayoutBox } from './semantic-records.ts';
 import type { SpaceShrinkRule } from './space-shrink-rule.ts';
+import type { ParagraphHyphenation } from './hyphenation/automatic-hyphen-break.ts';
 
 /** Paragraph geometry affects line starts and heights, so callers must include it in cache keys. */
 export interface ParagraphFlowOptions {
@@ -20,6 +22,8 @@ export interface ParagraphFlowOptions {
    * (`resolveSpaceShrinkRule`). Absent, lines keep natural spaces.
    */
   readonly spaceShrink?: SpaceShrinkRule;
+  /** Automatic hyphenation of words at line ends (`paragraphHyphenation`). Absent, none. */
+  readonly hyphenation?: ParagraphHyphenation;
   /** A left tab stop past the margin is honoured, and its text may run past the margin. */
   readonly leftTabsPastMargin?: boolean;
   /**
@@ -33,8 +37,8 @@ export interface ParagraphFlowOptions {
    */
   readonly edgeStopKeepsTrailingTabs?: boolean;
   /**
-   * A tab after content whose next stop is a custom left stop past the margin opens the next
-   * line. Table cells and lines beside a wrapped object ignore it.
+   * A tab after content whose next stop is a custom left stop past the margin, or past the text
+   * edge of its table cell, opens the next line. Lines beside a wrapped object ignore it.
    */
   readonly customStopPastMarginOpensLine?: boolean;
   /** An inline object opening its line stays on it beside a float, however wide. */
@@ -73,14 +77,23 @@ export interface ParagraphFlowOptions {
   /**
    * The list marker face's own ascent, reserved above the FIRST line's baseline.
    *
-   * Word sets the number or bullet on that baseline, so a level `w:rFonts`/`w:sz` taller
+   * Layout sets the number or bullet on that baseline, so a level `w:rFonts`/`w:sz` taller
    * than the paragraph's own font pushes the line down by the excess. It applies BEFORE line
    * spacing, because the marker grows the natural line that an `auto` multiple then scales.
    * The marker never deepens the line below its baseline ({@link listMarkerFirstLineMetrics}).
    */
   readonly firstLineMarkerAscent?: number;
+  /** Marker depth for floating object clearance only. It does not change the line pitch. */
+  readonly firstLineMarkerDescent?: number;
   /** The part of {@link firstLineMarkerAscent} that is room for the marker's text effects. */
   readonly firstLineMarkerEffectRoom?: number;
+  /**
+   * How far the middle of the first-line marker's face sits above its baseline. Lines that
+   * center their runs (`centersLineRuns`) center the marker with it.
+   */
+  readonly firstLineMarkerCenter?: number;
+  /** The paragraph centers the runs of each line (`w:textAlignment` `center`, 17.3.1.39). */
+  readonly centersLineRuns?: boolean;
   /**
    * Page breaks that open the paragraph pass the first-line slot (offset and marker floors) on
    * to the first line after them, where body layout publishes the list marker. A continuation
@@ -100,7 +113,7 @@ export interface ParagraphFlowOptions {
   readonly showFieldCodes?: boolean;
   /** @internal */
   readonly fieldCodeRanges?: readonly import('./field-code-toc.ts').FieldCodeRange[];
-  /** @internal Word TOC character-style suppression. */
+  /** @internal TOC character-style suppression. */
   readonly tocLinkStyleRanges?: readonly import('./toc-link-formatting.ts').TocLinkRange[];
   /**
    * The document's parsed metadata, for document-property fields (TITLE, AUTHOR, …).
@@ -219,6 +232,11 @@ export interface ParagraphFlowOptions {
    * When omitted, falls back to the content `inheritedRunProperties` argument.
    */
   readonly markRunProperties?: readonly OoxmlProperty[];
+  /**
+   * The text ranges that ADVANCE fields move vertically, from an earlier break of the same
+   * paragraph. Set only by `breakParagraph` for its later passes; see `advance-field-flow.ts`.
+   */
+  readonly advanceShifts?: AdvanceShiftPlan;
 }
 
 /**

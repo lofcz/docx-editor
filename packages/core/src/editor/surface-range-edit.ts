@@ -42,13 +42,17 @@ import {
   type SemanticPosition,
   type SemanticSelection,
 } from '@docx-editor.dev/core/layout';
-import { directParagraphsInCells } from '../layout/semantic-cell-selection.ts';
+import { cellSelectionGrid, directParagraphsInCells } from '../layout/semantic-cell-selection.ts';
+import { cellRectangleClearOps, firstCellOf, type CellLanding } from './cell-rectangle-clear.ts';
+export type { CellLanding } from './cell-rectangle-clear.ts';
+import { paragraphLinesFor } from '../layout/paragraph-lines.ts';
 import { retractedLengthOf, retractedRangesOf } from '../store/store/tree-op-retraction.ts';
 import { trackedReplacementLanding } from './surface-tracked-ops.ts';
 import { retractsOwnParagraphMark } from '../store/store/tree-op-tracked-marks.ts';
 import { contentControlPropertiesOf } from '../store/package/content-control-nodes.ts';
 import { findContentControl } from '../store/store/tree-op-nodes.ts';
-import { enclosedBookmarkDeletions } from '../store/store/tree-op-bookmarks.ts';
+import { indexPositions, paragraphIndexIn } from '../layout/document-order.ts';
+import { enclosedBookmarkDeletionsByIndex } from '../store/store/tree-op-bookmarks.ts';
 import { fieldCodeInsertLanding, type RevisionView } from './hidden-mark-joins.ts';
 import { partOfNodeId } from './surface-scope.ts';
 import { coveredControlDeleteOps } from '../store/store/covered-control-delete.ts';
@@ -66,7 +70,9 @@ import {
   type InlineControlBesideCaret,
 } from './surface-locked-control-delete.ts';
 import {
+  forgetEmptiedPrompt,
   keepPromptsWhole,
+  reachedPromptPress,
   promptRemoval,
   promptSelected,
   promptsIn,
@@ -98,8 +104,13 @@ export interface SurfaceRangeEditDeps {
    * plan built from the pre-buffer selection edits beside text the user has already typed.
    */
   flushPendingInputAndLayout(): void;
-  /** Reveal a local edit's hidden destination before reading its visible text and order. */
+  /** Reveals collapsed content at the range before its text and order are read. */
   beforeRangeEdit?(selection: SemanticSelection): void;
+  /** Lays out a selection made during opening; `force` also inside a store-ordered edit. */
+  settleSelectionLayout?(force?: boolean): void;
+  /** For an untracked plan: plain w:p text past the opening prefix, or null to lay out. */
+  storeRangeTexts?(): ReadonlyMap<string, string> | null;
+  wholeReplacement?(): RangeDeletionPlan | null;
   /** The author a tracked edit is attributed to, or undefined when the edit lands direct. */
   trackedAuthorOrNone(): string | undefined;
   /** `w:next` lane: whether an offset sits at the end of a paragraph's MODEL text. */
@@ -135,13 +146,22 @@ export interface SurfaceRangeEditOps {
   /** Whether the selection is exactly one prompt: a word deletion then leaves it as it is. */
   promptIsSelected(): boolean;
   splitEndsTheParagraph(position: SemanticPosition): boolean;
-  deleteSelectionPlan(trackedAuthor?: string): RangeDeletionPlan;
+  /**
+   * The plan that removes the selection. `removal` says the gesture only deletes (Backspace,
+   * Delete, Cut): a `contentLocked` control whose whole content it holds then goes whole, and
+   * it removes a paragraph mark only with its whole paragraph, so a range from inside a
+   * paragraph keeps the first and last paragraphs apart.
+   */
+  deleteSelectionPlan(trackedAuthor?: string, removal?: boolean): RangeDeletionPlan;
   /**
    * Typing keeps an ending prompt when the range starts outside that prompt. `composesAsTyping`
    * says a composition there must commit through typing: past such a prompt, or at the start of
    * a field's result side, where the insert lands at the end of the first side instead.
    */
-  typingSelectionPlan(): TypingSelectionPlan;
+  typingSelectionPlan(options?: {
+    /** Clear every selected cell, not only the first one, and name where a paste fills each. */
+    readonly everyCell?: boolean;
+  }): TypingSelectionPlan;
   retainPromptBoundary(controlId?: string): void;
   clearPromptBoundary(): void;
   promptBoundary(): string | undefined;
@@ -158,6 +178,11 @@ export interface SurfaceRangeEditOps {
 export type TypingSelectionPlan = RangeDeletionPlan & {
   readonly outsidePromptId?: string;
   readonly composesAsTyping?: true;
+  /**
+   * With `everyCell` over a cell rectangle: every selected cell, its place in the rectangle,
+   * and where text that replaces its content goes once `ops` apply.
+   */
+  readonly cellLandings?: readonly CellLanding[];
 };
 
 export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRangeEditOps {
@@ -177,8 +202,12 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
    * {@link deleteRangePlan}. The selection itself never moves, so nothing is published.
    */
   let rangeOverride: SemanticSelection | null = null;
+  /** Set while typing or paste plans its replacement of the selection. */
+  let replacingText = false;
   const planSelection = (): SemanticSelection => rangeOverride ?? deps.selection();
   const planCells = (): CellSelection | null => (rangeOverride ? null : deps.cellSelection());
+  /** Set only inside a typing plan over a rectangle: clear the first cell, not every cell. */
+  let typingIntoCells = false;
 
   /** The current selection as a history mark — one paragraph or nothing. */
   function selectionMark(): { paragraphId: string; start: number; end: number } | null {
@@ -230,17 +259,14 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
     if (!span) return null;
     // Only an ATOM goes as one unit: a measured host widget, a content-locked chip, a checkbox,
     // or a picture. Other text, date or list controls are typed into, so an edge takes one
-    // character, as in Word, and a control emptied that way shows its prompt again instead of
+    // character, and a control emptied that way shows its prompt again instead of
     // vanishing with its wrapper.
     const control = findContentControl(part, span.controlId);
     const summary = control ? contentControlPropertiesOf(control) : null;
     if (!summary) return null;
     const contentLocked = summary.lock === 'contentLocked' || summary.lock === 'sdtContentLocked';
-    const atom =
-      contentLocked ||
-      summary.type === 'checkbox' ||
-      summary.type === 'picture' ||
-      isMeasuredInlineControl(deps.layout(), span.controlId);
+    const object = summary.type === 'checkbox' || summary.type === 'picture';
+    const atom = contentLocked || object || isMeasuredInlineControl(deps.layout(), span.controlId);
     if (!atom || !control) return null;
     // A control already proposed for deletion is struck text the key steps over, not a unit
     // to select again: selecting it would leave the caret where it was, press after press.
@@ -347,7 +373,7 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
     }
     let plan: PlannedDeletion;
     if (ranged) {
-      plan = deleteSelectionPlan();
+      plan = deleteSelectionPlan(undefined, true);
     } else {
       // One character, or a word when `reach` names where the word ends.
       const caret = reach === undefined ? shown(selection.head) : selection.head;
@@ -360,33 +386,12 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
         collapseTo: { paragraphId, offset: start },
       };
     }
-    const press = keepPromptsWhole(part, plan, tracked);
+    const key = ranged || reach !== undefined ? undefined : direction;
+    const press = keepPromptsWhole(part, plan, tracked, key);
     if (!press) return ranged ? { kind: 'plan', plan } : { kind: 'plan' };
     if (press.kind === 'refused') return unchanged;
     if (press.kind === 'plan') return { kind: 'remove', ...press.plan };
-    return reachedPrompt(press.prompt, direction, tracked);
-  }
-
-  /** A press from a caret that reached only `prompt`: select it, or propose its deletion. */
-  function reachedPrompt(
-    prompt: Prompt,
-    direction: 'backward' | 'forward',
-    tracked: boolean
-  ): AtomicControlDeletion {
-    const start = { paragraphId: prompt.paragraphId, offset: prompt.start };
-    const end = { paragraphId: prompt.paragraphId, offset: prompt.end };
-    const backward = direction === 'backward';
-    if (tracked && prompt.struck) {
-      // Already proposed for deletion: the key steps over it.
-      const past = backward ? start : end;
-      return { kind: 'select', selection: { anchor: past, head: past } };
-    }
-    const removal = tracked ? removalOf(prompt, true, direction) : null;
-    if (removal) return { kind: 'remove', ...removal };
-    return {
-      kind: 'select',
-      selection: backward ? { anchor: end, head: start } : { anchor: start, head: end },
-    };
+    return reachedPromptPress(press.prompt, direction, tracked, !!press.fromStart, removalOf);
   }
 
   /**
@@ -425,20 +430,20 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
   }
 
   /**
-   * Whether this Enter ends the paragraph it leaves behind, so Word's follower style applies
+   * Whether this Enter ends the paragraph it leaves behind, so the follower style applies
    * to the one it starts.
    *
    * A REPLACING Enter has two positions, not one: the split point, and the end of the text
    * the same transaction deletes. Everything between them goes — including whole paragraphs,
    * which the plan joins into the first — so what survives after the break is whatever
-   * followed the range's END. Select a heading's last word and press Enter, and Word gives
-   * you a body paragraph; reading only the split point said "not at the end" and gave a
+   * followed the range's END. Select a heading's last word and press Enter, and the result is
+   * a body paragraph; reading only the split point said "not at the end" and gave a
    * second heading.
    *
    * Declines outright for a SUGGESTED break and for a CELL RECTANGLE. A suggested break
    * proposes a `w:ins` mark on the head, and rejecting it merges the paragraphs back keeping
    * the SURVIVING tail's `w:pPr` — a tail in the follower style would demote the heading the
-   * reviewer took the break back from. Word records a `w:pPrChange` for that case, and this
+   * reviewer took the break back from. The format records a `w:pPrChange` for that case, and this
    * engine has no tracked paragraph-property write. A rectangle is not the range it stands
    * in for, so its ends do not describe what the plan deletes.
    */
@@ -462,16 +467,20 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
    * one has no start left to insert at, and an op naming a paragraph the same transaction
    * deleted vetoes the whole transaction.
    */
-  function deleteSelectionPlan(trackedAuthor?: string): RangeDeletionPlan {
-    // Every replacing lane reads `replaceAt` from the plan it already holds, so the landing
-    // rule cannot be skipped by a lane that never heard of it — that is how tabs, breaks and
-    // the PAGE field each kept landing in FRONT of the words a suggestion strikes.
-    // `trackedAuthor` is the automation lane's: its deletion is tracked whatever the editing
-    // mode is, and under an author who may not be the configured one. Normalized here so
-    // every reader below sees either a non-empty author or undefined, never a blank.
+  function deleteSelectionPlan(trackedAuthor?: string, removal = false): RangeDeletionPlan {
+    if (!removal && !trackedAuthor && !rangeOverride && !planCells()) {
+      const whole = deps.wholeReplacement?.();
+      if (whole) return { ops: whole.ops, collapseTo: whole.collapseTo };
+    }
     const author = trackedAuthor?.trim() || undefined;
+    const tracked = author !== undefined || deps.trackedAuthorOrNone() !== undefined;
+    const texts = tracked || rangeOverride || planCells() ? null : deps.storeRangeTexts?.();
+    if (!texts) deps.settleSelectionLayout?.(true);
+    // Each replacement uses `replaceAt` to insert after a tracked deletion.
+    // Automation can supply a different author and track a deletion in any mode.
+    // Treat a blank author as absent.
     const planned = withEnclosedBookmarks(
-      rangeDeletionPlan(author !== undefined || deps.trackedAuthorOrNone() !== undefined),
+      rangeDeletionPlan(tracked, removal, texts ?? undefined),
       !author && deps.editingMode() !== 'suggest'
     );
     // A collapsed caret at the start of a field's result side inserts at the end of the first
@@ -512,19 +521,61 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
     );
   }
 
-  function typingSelectionPlan(): TypingSelectionPlan {
-    const plan: TypingSelectionPlan = promptTypingPlan();
+  function typingSelectionPlan(options?: { readonly everyCell?: boolean }): TypingSelectionPlan {
+    // Typing and paste replace a `contentLocked` control whose whole content the selection
+    // holds (`locked-control-replacement.ts`); other insertions keep the lock's refusal.
+    const outer = replacingText;
+    replacingText = true;
+    let plan: TypingSelectionPlan;
+    try {
+      plan = promptTypingPlan(options?.everyCell === true);
+    } finally {
+      replacingText = outer;
+    }
+    const rectangle = options?.everyCell ? planCells() : null;
+    // Read NOW, from the layout before the ops apply: the landings name pre-edit offsets.
+    if (rectangle) Object.assign(plan, { cellLandings: cellLandingsOf(rectangle) });
     const { anchor, head } = deps.selection();
     const collapsed = anchor.paragraphId === head.paragraphId && anchor.offset === head.offset;
     const landed = collapsed && !planCells() && insertLanding(head) !== null;
     // Assigned, not spread: a spread would read the plan's lazy `replaceAt` getter.
-    if (plan.outsidePromptId !== undefined || landed)
+    if (plan.outsidePromptId !== undefined || landed || (!collapsed && rangeHoldsInlineDrawing()))
       Object.assign(plan, { composesAsTyping: true });
     return plan;
   }
 
-  function promptTypingPlan(): RangeDeletionPlan & { readonly outsidePromptId?: string } {
+  /**
+   * Whether the selection, in one paragraph, holds an inline drawing (`wp:inline`, ECMA-376
+   * Part 1 §20.4.2.8). The browser composes over such a range without removing the drawing's
+   * painted element, so the readback cannot see the drawing go: the composition commits through
+   * typing instead, which replaces the whole range.
+   */
+  function rangeHoldsInlineDrawing(): boolean {
+    const { anchor, head } = deps.selection();
+    if (anchor.paragraphId !== head.paragraphId) return false;
+    const from = Math.min(anchor.offset, head.offset);
+    const to = Math.max(anchor.offset, head.offset);
+    return paragraphLinesFor(deps.layout(), head.paragraphId).some(({ line }) =>
+      (line.drawings ?? []).some(
+        (drawing) =>
+          drawing.paragraphId === head.paragraphId && drawing.start >= from && drawing.start < to
+      )
+    );
+  }
+
+  function promptTypingPlan(
+    everyCell: boolean
+  ): RangeDeletionPlan & { readonly outsidePromptId?: string } {
     const { from, to } = orderedRange();
+    if (planCells() && !everyCell) {
+      // Typed text replaces the FIRST selected cell only; the other cells keep their content.
+      typingIntoCells = true;
+      try {
+        return deleteSelectionPlan();
+      } finally {
+        typingIntoCells = false;
+      }
+    }
     if (planCells()) return deleteSelectionPlan();
     if (typingOutsidePrompt()) return { ...deleteSelectionPlan(), outsidePromptId };
     const part = partOfNodeId(session, to.paragraphId) ?? session.part();
@@ -560,12 +611,19 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
     if (from.paragraphId === to.paragraphId) return plan;
     // A pure ancestry read: `partOfNodeId`, never `partFor`, which would retain a story store.
     const part = partOfNodeId(session, from.paragraphId) ?? session.part();
-    const drops = enclosedBookmarkDeletions(part, from, to, deps.paragraphOrder());
+    const drops = enclosedBookmarkDeletionsByIndex(
+      part,
+      from,
+      to,
+      indexPositions(deps.paragraphOrder())
+    );
     return drops.length === 0 ? plan : { ...plan, ops: [...drops, ...plan.ops] };
   }
 
   function rangeDeletionPlan(
-    tracked = deps.trackedAuthorOrNone() !== undefined
+    tracked = deps.trackedAuthorOrNone() !== undefined,
+    removal = false,
+    texts?: ReadonlyMap<string, string>
   ): RangeDeletionPlan {
     // Every edit op builds its plan from here first, so this is where queued
     // typing must land: a plan computed against the pre-buffer selection would
@@ -578,23 +636,23 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
     // A RECTANGLE is not the range it stands in for. Rows one and two of column one, read as
     // a range, run through every cell between them — so deleting through the range empties
     // cells the drag never covered, which is the exact failure the rectangle exists to
-    // prevent. Clear each selected cell's own paragraphs instead, and join nothing: Word
-    // empties the cells and never merges them.
+    // prevent. Clear the selected cells instead (`cell-rectangle-clear.ts`): every cell for
+    // Delete, only the first one for typing. The cells are emptied and never merged.
     if (rectangle) {
-      const ops: TreeDocOp[] = [];
-      for (const paragraphId of paragraphsInCells(deps.layout(), rectangle.cellIds)) {
-        const length = paragraphTextFromLayout(deps.layout(), paragraphId).length;
-        if (length > 0) ops.push({ op: 'deleteText', paragraphId, start: 0, end: length });
-      }
-      // Nothing structural goes, so the range start is still there to collapse onto.
-      return { ops, collapseTo: orderedStart() };
+      const cells = typingIntoCells
+        ? firstCellOf(deps.layout(), rectangle.cellIds)
+        : rectangle.cellIds;
+      const partOf = (id: string) => partOfNodeId(session, id) ?? session.part();
+      const ops = cellRectangleClearOps(deps.layout(), partOf, cells, !tracked);
+      const first = typingIntoCells ? directParagraphsInCells(deps.layout(), cells)[0] : undefined;
+      return { ops, collapseTo: first ? { paragraphId: first, offset: 0 } : orderedStart() };
     }
     const selection = planSelection();
     if (
       selection.anchor.paragraphId === selection.head.paragraphId &&
       selection.anchor.offset === selection.head.offset
     ) {
-      // The caret may rest anywhere in struck text — Word's rule — but new content must
+      // The caret may rest anywhere in struck text, but new content must
       // never land INSIDE the `w:del`, so an insert aimed at an interior offset relocates
       // past the deletion. The store enforces the same rule; adjusting here as well lands
       // the post-edit caret beside the typed text instead of back among the struck words.
@@ -608,7 +666,10 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
       to,
       deps.paragraphOrder(),
       deps.revisionView(),
-      tracked
+      tracked,
+      texts,
+      removal,
+      replacingText && !removal
     );
   }
 
@@ -674,6 +735,104 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
   }
 
   /**
+   * Where text that replaces each selected cell's content goes. Direct editing clears each
+   * cell to one paragraph, so the text goes at its start. Suggesting keeps the struck text, so
+   * the text goes after it, as typing over the rectangle does in the first cell.
+   */
+  function cellLandingsOf(rectangle: CellSelection): CellLanding[] {
+    // The same test as the clear ops: an untracked clear joins each cell into one paragraph.
+    const tracked = deps.trackedAuthorOrNone() !== undefined;
+    return cellSelectionGrid(deps.layout(), rectangle).flatMap((place) => {
+      if (tracked) {
+        const landing = trackedCellLanding(place.cellId, undefined);
+        return landing ? [{ ...place, landing }] : [];
+      }
+      const direct = directParagraphsInCells(deps.layout(), [place.cellId]);
+      const first = direct[0] ?? paragraphsInCells(deps.layout(), [place.cellId])[0];
+      return first === undefined ? [] : [{ ...place, landing: { paragraphId: first, offset: 0 } }];
+    });
+  }
+
+  /**
+   * Where a tracked replacement lands in one cell of a rectangle: past the struck text of the
+   * cell's last paragraph that keeps a word. Null when the cell holds no paragraph.
+   */
+  function trackedCellLanding(
+    cellId: string,
+    trackedAuthor: string | undefined
+  ): SemanticPosition | null {
+    // The cell's OWN paragraphs: the recursive walk drifted the landing into a nested
+    // table whenever one sat past the cell's last direct paragraph. A cell with no
+    // direct paragraph at all (schema-edge) falls back to whatever it does hold.
+    const direct = directParagraphsInCells(deps.layout(), [cellId]);
+    const cellParagraphs = direct.length > 0 ? direct : paragraphsInCells(deps.layout(), [cellId]);
+    if (cellParagraphs.length === 0) return null;
+    const offsets = new Map<string, number>();
+    const landingOffset = (id: string): number => {
+      let value = offsets.get(id);
+      if (value === undefined) {
+        value = replacementOffset(
+          { paragraphId: id, offset: 0 },
+          { paragraphId: id, offset: textOf(id).length },
+          trackedAuthor
+        );
+        offsets.set(id, value);
+      }
+      return value;
+    };
+    // Whether at least one non-whitespace character SURVIVES the plan's strike: the
+    // LAYOUT text — the same visibility oracle every offset here reads, so an image's
+    // object character and a painted field result count as content — minus the ranges
+    // this author's own pending insertion retracts. Judging the raw text let a
+    // paragraph whose words were all pending insertion win over a worded one, and no
+    // length arithmetic can tell a surviving word from retracted whitespace.
+    const author = (trackedAuthor ?? deps.author())?.trim();
+    const survivesWorded = (id: string): boolean => {
+      const text = textOf(id);
+      // No author: nothing retracts, the same bail the retraction helpers take.
+      if (!author) return /\S/.test(text);
+      // A pure ancestry read: `partOfNodeId`, never `partFor`, which would permanently
+      // retain a story store for what is only a lookup.
+      const node = findNode(partOfNodeId(session, id) ?? session.part(), id);
+      if (!node || node.kind !== 'paragraph') return /\S/.test(text);
+      let surviving = '';
+      let cursor = 0;
+      for (const range of retractedRangesOf(node, 0, text.length, author)) {
+        surviving += text.slice(cursor, Math.max(cursor, range.start));
+        cursor = Math.max(cursor, range.end);
+      }
+      surviving += text.slice(cursor);
+      return /\S/.test(surviving);
+    };
+    // ADJACENT to the struck words, so the pane can fold strike and insert into one
+    // card: the last paragraph whose SURVIVING text is more than whitespace. A trailing
+    // empty or spacer paragraph — or one holding only this author's own pending
+    // insertion, which the plan retracts — would strand the replacement a line below
+    // the strike. When no paragraph qualifies, RELAX rather than jump to the blind
+    // last: whitespace-only content still beats an empty paragraph as a neighbour, and
+    // only a cell with nothing surviving at all keeps its last paragraph. The linear
+    // branch below needs none of this: a spanning range proposes its marks away, so
+    // accepting the merge restores adjacency — a rectangle never merges anything.
+    let landing: string | null = null;
+    for (let index = cellParagraphs.length - 1; index >= 0; index -= 1) {
+      const id = cellParagraphs[index]!;
+      if (!survivesWorded(id)) continue;
+      landing = id;
+      break;
+    }
+    if (landing === null) {
+      for (let index = cellParagraphs.length - 1; index >= 0; index -= 1) {
+        const id = cellParagraphs[index]!;
+        if (landingOffset(id) === 0) continue;
+        landing = id;
+        break;
+      }
+    }
+    landing ??= cellParagraphs[cellParagraphs.length - 1]!;
+    return { paragraphId: landing, offset: landingOffset(landing) };
+  }
+
+  /**
    * Where a replacement for the current selection lands, as a full position.
    *
    * In editing mode the range simply goes and `collapseTo` is the spot. In suggesting the
@@ -697,7 +856,7 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
     const start = plan.collapseTo;
     if (trackedAuthor === undefined && deps.editingMode() !== 'suggest') return start;
     if (rectangle) {
-      // A RECTANGLE strikes every selected cell in place and, as Word does, hands the
+      // A RECTANGLE strikes every selected cell in place and hands the
       // replacement to the FIRST cell — after that cell's struck content, like every other
       // tracked replacement. Nothing merges, so the landing is simply the first cell's last
       // paragraph, past its struck text. Landing at `collapseTo` (offset 0 of the first
@@ -709,76 +868,8 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
       // across pages can re-open as a placed cell with no blocks at all, and a landing that
       // silently fell back to `collapseTo` would be the front-of-strike misplacement again.
       for (const cellId of rectangle.cellIds) {
-        // The cell's OWN paragraphs: the recursive walk drifted the landing into a nested
-        // table whenever one sat past the cell's last direct paragraph. A cell with no
-        // direct paragraph at all (schema-edge) falls back to whatever it does hold.
-        const direct = directParagraphsInCells(deps.layout(), [cellId]);
-        const cellParagraphs =
-          direct.length > 0 ? direct : paragraphsInCells(deps.layout(), [cellId]);
-        if (cellParagraphs.length === 0) continue;
-        const offsets = new Map<string, number>();
-        const landingOffset = (id: string): number => {
-          let value = offsets.get(id);
-          if (value === undefined) {
-            value = replacementOffset(
-              { paragraphId: id, offset: 0 },
-              { paragraphId: id, offset: textOf(id).length },
-              trackedAuthor
-            );
-            offsets.set(id, value);
-          }
-          return value;
-        };
-        // Whether at least one non-whitespace character SURVIVES the plan's strike: the
-        // LAYOUT text — the same visibility oracle every offset here reads, so an image's
-        // object character and a painted field result count as content — minus the ranges
-        // this author's own pending insertion retracts. Judging the raw text let a
-        // paragraph whose words were all pending insertion win over a worded one, and no
-        // length arithmetic can tell a surviving word from retracted whitespace.
-        const author = (trackedAuthor ?? deps.author())?.trim();
-        const survivesWorded = (id: string): boolean => {
-          const text = textOf(id);
-          // No author: nothing retracts, the same bail the retraction helpers take.
-          if (!author) return /\S/.test(text);
-          // A pure ancestry read: `partOfNodeId`, never `partFor`, which would permanently
-          // retain a story store for what is only a lookup.
-          const node = findNode(partOfNodeId(session, id) ?? session.part(), id);
-          if (!node || node.kind !== 'paragraph') return /\S/.test(text);
-          let surviving = '';
-          let cursor = 0;
-          for (const range of retractedRangesOf(node, 0, text.length, author)) {
-            surviving += text.slice(cursor, Math.max(cursor, range.start));
-            cursor = Math.max(cursor, range.end);
-          }
-          surviving += text.slice(cursor);
-          return /\S/.test(surviving);
-        };
-        // ADJACENT to the struck words, so the pane can fold strike and insert into one
-        // card: the last paragraph whose SURVIVING text is more than whitespace. A trailing
-        // empty or spacer paragraph — or one holding only this author's own pending
-        // insertion, which the plan retracts — would strand the replacement a line below
-        // the strike. When no paragraph qualifies, RELAX rather than jump to the blind
-        // last: whitespace-only content still beats an empty paragraph as a neighbour, and
-        // only a cell with nothing surviving at all keeps its last paragraph. The linear
-        // branch below needs none of this: a spanning range proposes its marks away, so
-        // accepting the merge restores adjacency — a rectangle never merges anything.
-        let landing: string | null = null;
-        for (let index = cellParagraphs.length - 1; index >= 0; index -= 1) {
-          const id = cellParagraphs[index]!;
-          if (!survivesWorded(id)) continue;
-          landing = id;
-          break;
-        }
-        if (landing === null) {
-          for (let index = cellParagraphs.length - 1; index >= 0; index -= 1) {
-            const id = cellParagraphs[index]!;
-            if (landingOffset(id) === 0) continue;
-            landing = id;
-            break;
-          }
-        }
-        landing ??= cellParagraphs[cellParagraphs.length - 1]!;
-        return { paragraphId: landing, offset: landingOffset(landing) };
+        const landing = trackedCellLanding(cellId, trackedAuthor);
+        if (landing) return landing;
       }
       return start;
     }
@@ -830,9 +921,11 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
     const joinedSecondIds = new Set(
       plan.ops.flatMap((op) => (op.op === 'joinParagraphs' ? [op.secondId] : []))
     );
+    // The body order carries its index (`paragraphIndexIn`), so a tracked replacement near the
+    // end of a long document finds both w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) without a scan.
     const order = deps.paragraphOrder();
-    const fromIndex = order.indexOf(from.paragraphId);
-    const toIndex = order.indexOf(to.paragraphId);
+    const fromIndex = paragraphIndexIn(order, from.paragraphId);
+    const toIndex = paragraphIndexIn(order, to.paragraphId);
     if (fromIndex === -1 || toIndex === -1) return start;
     const markRetracts = (paragraphId: string): boolean => {
       const node = findNode(part, paragraphId);
@@ -902,21 +995,11 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
     },
     clearPromptBoundary: () => {
       outsidePromptId = undefined;
+      forgetEmptiedPrompt();
     },
     promptBoundary: () => (typingOutsidePrompt() ? outsidePromptId : undefined),
     deleteSelectionOps,
     deleteRangePlan,
     replacementOffset,
-  };
-}
-
-/** Compose native range reads with the live surface's ordinary attribution rules. */
-export function attributedRangePlanner(
-  plan: SurfaceRangeEditOps['deleteRangePlan'],
-  attribute: (ops: readonly TreeDocOp[]) => readonly TreeDocOp[]
-): SurfaceRangeEditOps['deleteRangePlan'] {
-  return (range) => {
-    const planned = plan(range);
-    return { ...planned, ops: attribute(planned.ops) };
   };
 }

@@ -11,7 +11,12 @@
 // The shape projector comes in as a parameter, so this module does not import the shape
 // projection that calls it.
 
-import { readDrawingGroupFrame, supportedMemberVisibility } from './drawing-group-frame.ts';
+import { visitPathBounds } from './drawing-vector-point.ts';
+import {
+  groupCurveMargin,
+  readDrawingGroupFrame,
+  supportedMemberVisibility,
+} from './drawing-group-frame.ts';
 import {
   flattenGroupMembers,
   groupSpacePlacement,
@@ -48,27 +53,31 @@ type Extent = Readonly<{ cx: number; cy: number }>;
 function withinGroupReach(component: VectorShapeComponent, extent: Extent): boolean {
   const stroked = component.strokeHex !== null;
   if (stroked && !(component.strokeWidthEmu <= Math.max(extent.cx, extent.cy))) return false;
-  for (const paths of [component.subpathsEmu, component.arrowheadsEmu ?? []]) {
-    for (const path of paths) {
-      for (const { x, y } of path) {
-        if (!(x >= -extent.cx && x <= 2 * extent.cx && y >= -extent.cy && y <= 2 * extent.cy))
-          return false;
-      }
-    }
-  }
-  return true;
+  return !reachesPastExtent(component, extent, extent, groupCurveMargin(extent));
 }
 
 /** How far past the extent a point must lie to count as outside it: 0.01pt, in EMU. */
-const PAST = 127;
+const PAST = { cx: 127, cy: 127 };
 
-/** Whether a point of the component's geometry, in extent EMU, lies outside the extent. */
-function reachesPastExtent(component: VectorShapeComponent, extent: Extent): boolean {
+/** Include peaks of a:cubicBezTo (ECMA-376 Part 1, 20.1.9.7, CT_Path2DCubicBezierTo). */
+function reachesPastExtent(
+  component: VectorShapeComponent,
+  extent: Extent,
+  margin: Extent = PAST,
+  peakMargin: Extent = margin
+): boolean {
+  let outside = false;
+  const check =
+    ({ cx, cy }: Extent) =>
+    (x: number, y: number) => {
+      if (!(x >= -cx && y >= -cy && x <= extent.cx + cx && y <= extent.cy + cy)) outside = true;
+    };
+  const sample = check(margin);
+  const peak = check(peakMargin);
   for (const paths of [component.subpathsEmu, component.arrowheadsEmu ?? []]) {
     for (const path of paths) {
-      for (const { x, y } of path) {
-        if (x < -PAST || y < -PAST || x > extent.cx + PAST || y > extent.cy + PAST) return true;
-      }
+      visitPathBounds(path, sample, peak);
+      if (outside) return true;
     }
   }
   return false;
@@ -158,7 +167,9 @@ export function projectGroupVectorMembers(
         components[ordered] = { ...components[ordered]!, picturesBelow };
     }
   };
-  for (const { member, space, groupFill, groupFillBox } of members) {
+  // `memberIndex` counts as `projectGroupTextboxes` does (`memberIndex`), so layout can find
+  // the components of a member whose box fits its text.
+  for (const [memberIndex, { member, space, groupFill, groupFillBox }] of members.entries()) {
     orderAmongPictures();
     if (pictureNodeIds?.has(member.id)) {
       // The group picture paints the raster. The member's fill paints under it and its outline
@@ -242,7 +253,10 @@ export function projectGroupVectorMembers(
     // One gradient spans the box of the group that sets it; each member shows its own part.
     const spanning = spanningGroupGradient(member, groupFill, groupFillBox, resolveSchemeColor);
     const placed = memberComponents.map((component) => {
-      const moved = transformComponent(component, place.offset, place.scaleX, place.scaleY);
+      const moved = {
+        ...transformComponent(component, place.offset, place.scaleX, place.scaleY),
+        groupMemberIndex: memberIndex,
+      };
       return spanning && moved.fillGradient ? { ...moved, fillGradient: spanning } : moved;
     });
     // Members of a turned nested group turn with it.

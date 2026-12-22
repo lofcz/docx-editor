@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { blankDocumentBytes } from '../../../index.ts';
+import { blankDocumentBytes } from '../blank-document.ts';
 import { canonicalOoxmlFingerprint } from '../index.ts';
 import { readOoxmlPackage, writeOoxmlPackage, withPart } from '../ooxml-package.ts';
 import { readOoxmlPart } from '../ooxml-tree.ts';

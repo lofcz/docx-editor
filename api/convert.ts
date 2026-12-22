@@ -3,6 +3,10 @@ Copyright (c) 2026 Eigenpal, Inc. All rights reserved.
 Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/docx-to-pdf/LICENSE.md.
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
+// The deployment compiler checks this file without the root tsconfig.
+// Load the workspace types, including the Node declarations for this handler.
+/// <reference types="bun" />
+
 /**
  * `POST /api/convert` for the combined demo deployment.
  *
@@ -23,8 +27,26 @@ Production use requires a commercial agreement: licensing@eigenpal.com
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolveRevisionMarkup, type ResolvedRevisionMarkup } from '@docx-editor.dev/core/editor';
+import { fileURLToPath } from 'node:url';
+import { localEmojiFonts } from '@docx-editor.dev/fonts/server/node';
 import { exportPdf } from '@docx-editor.dev/docx-to-pdf';
+import { installHyphenation } from '@docx-editor.dev/pro/hyphenation';
 
+// The export hyphenates with the same patterns as the demo editors, so the PDF breaks its lines
+// as the editor does. The exporter installs no hyphenation of its own. Each specifier is a
+// literal, so the function bundle traces the three pattern modules.
+const norwegian = () => import('@docx-editor.dev/hyphenation-patterns/no');
+void installHyphenation({
+  patterns: {
+    da: () => import('@docx-editor.dev/hyphenation-patterns/da'),
+    de: () => import('@docx-editor.dev/hyphenation-patterns/de'),
+    nb: norwegian,
+    nn: norwegian,
+    no: norwegian,
+  },
+});
+
+const emoji = localEmojiFonts(fileURLToPath(new URL('../.cache/pdf/emoji/', import.meta.url)));
 const MAX_UPLOAD = 20 * 1024 * 1024;
 const DEADLINE_MS = 60_000;
 
@@ -69,7 +91,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const url = new URL(req.url ?? '/', `https://${host || 'localhost'}`);
   const displayMode = url.searchParams.get('displayMode') ?? 'proposed';
   const comments = url.searchParams.get('comments') ?? 'true';
-  const fidelityPolicy = url.searchParams.get('fidelityPolicy') ?? 'strict';
+  const fidelityPolicy = url.searchParams.get('fidelityPolicy') ?? 'best-effort';
   if (
     !['proposed', 'original', 'all-markup', 'simple-markup'].includes(displayMode) ||
     !['true', 'false'].includes(comments) ||
@@ -126,13 +148,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
     const generationStarted = performance.now();
     const result = await exportPdf(bytes, {
+      fallbackFonts: emoji,
       displayMode: displayMode as 'proposed' | 'original' | 'all-markup' | 'simple-markup',
       comments: comments === 'true',
       revisionMarkup,
       revisionAuthorSlots,
       fidelityPolicy: fidelityPolicy as 'strict' | 'best-effort',
       timeoutMs: DEADLINE_MS,
-      // The platform has no installed Word fonts; the packaged faces are the whole set here.
+      // Use only packaged fonts and the local emoji mirror.
       useSystemFonts: false,
     });
     return json(res, 200, {

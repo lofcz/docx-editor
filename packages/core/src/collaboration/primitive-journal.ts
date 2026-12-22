@@ -14,18 +14,30 @@ export {
   storeHasPendingCanonicalJournals,
 } from '../store/package/canonical-primitive-publish.ts';
 export {
+  cutLinksOfJournal,
+  clipboardMoveOfJournal,
   historyGroupOfJournal,
+  splitCutsOfJournal,
   isJournalOutsideUndo,
+  isNewCommentJournal,
 } from '../store/package/canonical-primitive-journal.ts';
 
 export type {
   CanonicalAttributeName,
   CanonicalBinaryDescriptor,
+  CanonicalClipboardMove,
+  CanonicalCutLinks,
+  CanonicalCutPaste,
+  CanonicalCutSource,
+  CanonicalLandedParagraph,
   CanonicalElementNodeDescriptor,
   CanonicalNodeDescriptor,
   CanonicalPrimitiveEffect,
   CanonicalPrimitiveJournal,
   CanonicalRelationshipRecord,
+  CanonicalJoinedCut,
+  CanonicalOldText,
+  CanonicalSplitCut,
   CanonicalTextNodeDescriptor,
 } from '../store/package/canonical-primitive-journal.ts';
 

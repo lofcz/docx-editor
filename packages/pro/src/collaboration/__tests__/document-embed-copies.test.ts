@@ -50,12 +50,7 @@ function embedAgain(peer: Peer, paragraphId: string, offset: number): void {
       at += op.insert.length;
       continue;
     }
-    // A paragraph boundary is also an embed. Only a node record can appear in two paragraphs.
-    if (!op.insert || typeof op.insert !== 'object' || !('n' in op.insert)) {
-      at += 1;
-      continue;
-    }
-    const embed = op.insert;
+    const embed = op.insert as object;
     const attributes = { ...op.attributes };
     peer.ydoc.transact(() => text.insertEmbed(at + 1 + offset, embed, attributes));
     return;

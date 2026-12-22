@@ -6,38 +6,44 @@
 // the little state it cannot own — so React, Vue and a plain page get identical behaviour
 // instead of three hand-written keymaps that drift.
 
+import { COMPOSITION_INPUT_TYPES } from './input-method-keys.ts';
 import { chordLetter, isGoToChord, isPlainPasteChord } from './chord-letter.ts';
 import type { TreeDocxSessionView } from '@docx-editor.dev/core/binding';
-import type { NavigationCommand } from '@docx-editor.dev/core/layout';
 import { paragraphTextOf } from '@docx-editor.dev/core/store';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
 
-type CopyFlavours = ReturnType<PaginatedSurface['copyFlavours']>;
+import type { CopyFlavours } from './clipboard-copy-payload.ts';
 import { plainTextFromTransfer } from './clipboard-plain-text.ts';
 import { rememberEditorCopy } from './clipboard-editor-copy.ts';
+import {
+  copyFlavoursForClipboard,
+  cancelDeferredClipboardWrite,
+  writeDeferredClipboardHtml,
+} from './clipboard-deferred-write.ts';
 import { hostWindowOf, isDomNode } from './host-realm.ts';
-import { documentInputHandler, selectionsEqual, spanSearchRoots } from './dom-selection.ts';
+import { positionFromDomPoint, selectionsEqual, spanSearchRoots } from './dom-selection.ts';
+import { documentInputHandler } from './surface-host-ui.ts';
 import { partOfNodeId } from './surface-scope.ts';
+import type { BreakCommand } from './surface-format-batch.ts';
+import { insertBreak, controlWidgetKey } from './content-control-keys.ts';
 import { collapsedAt } from './surface-selection-ops.ts';
 import { paintedTextIn, type CompositionSpanChanges } from './surface-composition-readback.ts';
 import type { ImeDeletionPlan } from './surface-ime-deletion.ts';
+import type { SurfaceSelectionSync } from './surface-selection-sync-types.ts';
 import { historyShortcutOf } from './history-shortcut.ts';
 import { prepareCollapsedBrowserInput } from './surface-input-collapse.ts';
+import { caretKeyCommand } from './caret-key-command.ts';
 import { surfaceCrossNoteRefusal } from './surface-note-story.ts';
+import { selectionCutsRows } from './surface-cut-rows.ts';
+import { linkSurfaceCut, type LinkedCut } from './clipboard-cut-link.ts';
 import {
   moveByTabInTable,
+  isRowMoveChord,
+  moveRowByKey,
   selectionHeadInTableCell,
   tabTypesTabInCell,
+  type ReportTableKeyRefusal,
 } from './surface-table-tab.ts';
-
-const NAVIGATION: Record<string, NavigationCommand> = {
-  ArrowLeft: 'left',
-  ArrowRight: 'right',
-  ArrowUp: 'up',
-  ArrowDown: 'down',
-  Home: 'lineStart',
-  End: 'lineEnd',
-};
 
 /**
  * Whether the keymap answers this key on read-only pages: a selection extended with Shift, or
@@ -45,13 +51,11 @@ const NAVIGATION: Record<string, NavigationCommand> = {
  * and scrolls the document, as it does on any page that is not editable.
  */
 function keySelectsReadOnly(event: KeyboardEvent): boolean {
-  if (NAVIGATION[event.key] || event.key === 'PageUp' || event.key === 'PageDown') {
-    return event.shiftKey;
-  }
+  if (caretKeyCommand(event)) return event.shiftKey;
   return (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a';
 }
 
-/** Paragraph alignment shortcuts (`w:jc`), matching Word. */
+/** Paragraph alignment shortcuts (`w:jc`). */
 const ALIGNMENT: Record<string, string> = {
   l: 'left',
   e: 'center',
@@ -60,7 +64,7 @@ const ALIGNMENT: Record<string, string> = {
 };
 
 /**
- * Line-spacing shortcuts, in 240ths of a line — Word's Ctrl+1 / Ctrl+5 / Ctrl+2.
+ * Line-spacing shortcuts, in 240ths of a line — Ctrl+1 / Ctrl+5 / Ctrl+2.
  *
  * `w:lineRule="auto"` is what makes these MULTIPLES rather than fixed heights.
  */
@@ -70,7 +74,7 @@ const LINE_SPACING: Record<string, string> = {
   '2': '480',
 };
 
-/** Run-property shortcuts, matching Word and every browser editor. */
+/** Run-property shortcuts, matching every browser editor. */
 const FORMATTING: Record<string, { localName: string; attributes?: Record<string, string> }> = {
   b: { localName: 'b' },
   i: { localName: 'i' },
@@ -124,11 +128,27 @@ function isAltAccelerator(event: KeyboardEvent, letter: string): boolean {
   return event.key.toLowerCase() === letter;
 }
 
+/** Match keys that can edit a word or its formatting before the next input event.
+ * Tab can insert a character or a row. A row move uses an arrow key. */
+export function keyMayEdit(event: KeyboardEvent): boolean {
+  const key = event.key.toLowerCase();
+  if (isRowMoveChord(event)) return true;
+  if (key === 'delete' || key === 'backspace' || key === 'enter' || key === 'tab' || key === 'f9')
+    return true;
+  if (event.key.length !== 1) return false;
+  if ((!event.metaKey && !event.ctrlKey) || event.altKey) return true;
+  if (key === 'm' || key === '=' || key === '+' || event.code === 'Equal') return true;
+  if (event.shiftKey) return fontSizeStepOf(event) !== null;
+  if (event.metaKey && key === 'r') return false;
+  return !!(FORMATTING[key] || ALIGNMENT[key] || LINE_SPACING[key] || key === 'k');
+}
+
 export function createKeyDownHandler(
   surface: PaginatedSurface,
   hooks: {
+    readonly pendingBreak?: (command: BreakCommand, fromKey?: boolean) => boolean;
     /**
-     * Ctrl/Cmd+K — Word's Insert Hyperlink. The keymap does not know what a link dialog
+     * Ctrl/Cmd+K — Insert Hyperlink. The keymap does not know what a link dialog
      * looks like, so it reports the request and the host's chrome answers it; a host with
      * no hyperlink UI simply does not pass this, and the key falls through to the browser
      * rather than doing something surprising. Answering `false` (no link UI took it) lets
@@ -145,9 +165,16 @@ export function createKeyDownHandler(
      * the request; when none did, the key is left to the browser.
      */
     readonly onRequestGoTo?: () => boolean;
+    /**
+     * Backspace over a block of selected cells: delete whole rows or columns, or open the
+     * host's Delete cells dialog. Answers whether it took the key; else the cells are cleared.
+     */
+    readonly onBackspaceOverCells?: () => boolean;
     readonly onToggleParagraphMarks?: () => void;
     /** @internal */
     readonly onToggleFieldCodes?: () => void;
+    /** A table key (row move, Tab in the last cell) that the engine refused. @internal */
+    readonly onTableKeyRefusal?: ReportTableKeyRefusal;
   } = {}
 ): (event: KeyboardEvent) => void {
   return (event: KeyboardEvent): void => {
@@ -155,10 +182,15 @@ export function createKeyDownHandler(
     //
     // This keymap is wired to the painted pages, which sit inside the host's own chrome, and
     // hosts bind accelerators of their own — React's live zoom takes Ctrl/Cmd+`=`/`-`/`0` in
-    // the CAPTURE phase, and Word's subscript/superscript is bound to the same `=` chord
+    // the CAPTURE phase, and subscript/superscript is bound to the same `=` chord
     // below. Both firing made one keystroke zoom AND rewrite the selection's run properties.
     // A prevented event has an owner, so there is nothing left here to do.
     if (event.defaultPrevented) return;
+    // An active composition owns every key until it ends: Backspace edits the composed text,
+    // Enter and Tab commit it, Escape cancels it. Acting on the key as well ran it twice, so
+    // Backspace that emptied a composition also deleted the committed character before it.
+    // The surface also skips the commit key that follows `compositionend` (`noteKeyDown`).
+    if (event.isComposing) return;
     // Viewing, or pages a refresh holds read-only for a moment.
     const readOnly =
       surface.editingMode() === 'view' ||
@@ -168,7 +200,6 @@ export function createKeyDownHandler(
       event.shiftKey &&
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
-      !event.isComposing &&
       hooks.onRequestBookmark?.()
     ) {
       event.preventDefault();
@@ -185,7 +216,6 @@ export function createKeyDownHandler(
       !event.ctrlKey &&
       !event.metaKey &&
       !event.shiftKey &&
-      !event.isComposing &&
       hooks.onToggleFieldCodes
     ) {
       event.preventDefault();
@@ -194,7 +224,6 @@ export function createKeyDownHandler(
     }
     if (
       !event.altKey &&
-      !event.isComposing &&
       ((event.metaKey && !event.ctrlKey && !event.shiftKey && event.key === '8') ||
         (event.ctrlKey &&
           !event.metaKey &&
@@ -210,6 +239,18 @@ export function createKeyDownHandler(
     // here would be a refused write, and Tab has to leave the pages, which stay focusable for
     // selection, rather than be swallowed. Ctrl/Cmd+C is the browser's, through `copy`.
     if (readOnly && !keySelectsReadOnly(event)) return;
+    // F9 updates supported fields that the selection touches in one undo step.
+    if (
+      event.key === 'F9' &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      event.preventDefault();
+      surface.updateFields('selection');
+      return;
+    }
     // Escape releases the transient modes, innermost first. The format painter is the
     // innermost of all: it is armed ON TOP of whatever scope is open, so a press that closed
     // a header instead would leave the painter armed with no way left to release it.
@@ -228,7 +269,7 @@ export function createKeyDownHandler(
       event.preventDefault();
       return;
     }
-    // Word: Ctrl/Cmd+Alt+F footnote, Ctrl/Cmd+Alt+D endnote, and the Format Painter pair.
+    // Ctrl/Cmd+Alt+F footnote, Ctrl/Cmd+Alt+D endnote, and the Format Painter pair.
     const altLetter = chordLetter(event);
     if (isAltAccelerator(event, altLetter) && !event.shiftKey) {
       const key = altLetter;
@@ -242,9 +283,9 @@ export function createKeyDownHandler(
         surface.insertNote('endnote');
         return;
       }
-      // The Format Painter, on Alt rather than on the desktop word processor's Shift pair.
+      // The Format Painter, on Alt rather than on the usual Shift pair.
       //
-      // Ctrl+Shift+C / Ctrl+Shift+V is what a desktop application binds, and neither half is
+      // Ctrl+Shift+C / Ctrl+Shift+V is the usual desktop binding, and neither half is
       // available to a page: Ctrl+Shift+C opens the browser's element inspector, which
       // `preventDefault` does not cancel, and Ctrl/Cmd+Shift+V is already
       // paste-without-formatting below — a browser-native paste chord, and the only one the
@@ -272,51 +313,36 @@ export function createKeyDownHandler(
     // Engine-driven navigation owns caret motion in body AND open furniture. Furniture
     // stops come from story-scoped layout geometry (tab advances, projected fields), so
     // the browser never walks a painted `\t` width as if it were model offsets.
-    const command = NAVIGATION[event.key];
-    if (command) {
-      let scoped: NavigationCommand = command;
-      if (event.key === 'Home' || event.key === 'End') {
-        // Ctrl/Cmd+Home and End address the document rather than the line.
-        if (accel) scoped = event.key === 'Home' ? 'documentStart' : 'documentEnd';
-      } else if (
-        (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
-        // Word-wise motion: Alt on macOS, Ctrl elsewhere. Both are accepted rather than
-        // sniffing the platform, so a mac keyboard on Linux still behaves.
-        (event.altKey || event.ctrlKey)
-      ) {
-        scoped = event.key === 'ArrowLeft' ? 'wordLeft' : 'wordRight';
-      } else if (event.metaKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-        // Cmd+Arrow is the LINE gesture on macOS, where most keyboards carry no Home/End
-        // key — binding line motion to those alone left it unreachable, and this branch
-        // fell through to character motion that then preventDefault'd the native one.
-        // Keyed on Cmd specifically, not on `accel`: Ctrl+Arrow is word motion above.
-        scoped = event.key === 'ArrowLeft' ? 'lineStart' : 'lineEnd';
-      } else if (accel && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-        scoped = event.key === 'ArrowUp' ? 'documentStart' : 'documentEnd';
-      }
-      surface.navigate(scoped, event.shiftKey);
+    // The row-move chord (Control+Shift+Up/Down on Apple platforms, Alt+Shift+Up/Down
+    // elsewhere) moves the selected table rows. Outside a table the keys keep their meaning.
+    const rowMove = event.key === 'ArrowUp' ? 'up' : 'down';
+    if (isRowMoveChord(event) && moveRowByKey(surface, rowMove, hooks.onTableKeyRefusal)) {
       event.preventDefault();
       return;
     }
-    if (event.key === 'PageUp' || event.key === 'PageDown') {
-      // A page is a real unit here — every caret stop knows its sheet — so this moves ONE
-      // page. Ctrl/Cmd is Word's jump to the document edge. Open furniture stays within the
-      // story stops (single-sheet furniture → document edge of that story).
-      surface.navigate(
-        accel
-          ? event.key === 'PageUp'
-            ? 'documentStart'
-            : 'documentEnd'
-          : event.key === 'PageUp'
-            ? 'pageUp'
-            : 'pageDown',
-        event.shiftKey
-      );
+    // Alt+ArrowDown on a list or date control opens it before it can move the caret.
+    if (controlWidgetKey(surface, event)) {
+      event.preventDefault();
+      return;
+    }
+    const command = caretKeyCommand(event);
+    if (command) {
+      surface.navigate(command, event.shiftKey);
       event.preventDefault();
       return;
     }
     if (event.key === 'Backspace') {
-      // Ctrl/Alt+Backspace deletes the word before the caret — Word, and every native
+      if (
+        !accel &&
+        !event.altKey &&
+        !readOnly &&
+        surface.state().cellSelection &&
+        hooks.onBackspaceOverCells?.()
+      ) {
+        event.preventDefault();
+        return;
+      }
+      // Ctrl/Alt+Backspace deletes the word before the caret, like every native
       // text field on both platforms.
       if (accel || event.altKey) surface.deleteWordBackward();
       else surface.deleteBackward();
@@ -338,9 +364,16 @@ export function createKeyDownHandler(
           return;
         }
       }
+      // From inside a control that is not rich text, Tab goes to the next control, even in a
+      // table cell (`content-control-tab.ts`). Queued typing lands first: it moves the caret.
+      surface.flushPendingInput();
+      if (surface.contentControls.tab(event.shiftKey ? 'previous' : 'next')) {
+        event.preventDefault();
+        return;
+      }
       // In a table cell, Tab and Shift+Tab move between cells; Option+Tab (Ctrl+Tab) types a
       // tab character there.
-      if (tabTypesTabInCell(event) && !event.isComposing) {
+      if (tabTypesTabInCell(event)) {
         if (selectionHeadInTableCell(surface)) {
           // Over several selected cells it does nothing: typing would clear them all.
           if ((surface.state().cellSelection?.cellIds.length ?? 0) <= 1) surface.insertTab();
@@ -348,8 +381,7 @@ export function createKeyDownHandler(
           return;
         }
       } else if (
-        !event.isComposing &&
-        moveByTabInTable(surface, event.shiftKey ? 'previous' : 'next')
+        moveByTabInTable(surface, event.shiftKey ? 'previous' : 'next', hooks.onTableKeyRefusal)
       ) {
         event.preventDefault();
         return;
@@ -369,14 +401,12 @@ export function createKeyDownHandler(
       return;
     }
     if (event.key === 'Enter') {
-      // Three different breaks on one key, exactly as Word maps them:
-      //   Enter        end the paragraph and start a new one
-      //   Shift+Enter  a line break INSIDE the paragraph (`w:br`)
-      //   Ctrl+Enter   a hard page break (`w:br w:type="page"`)
-      if (accel) surface.insertPageBreak();
-      else if (event.shiftKey) surface.insertLineBreak();
-      // Enter on an empty list item ends the list rather than making another empty one.
-      else if (!surface.exitListOnEmptyItem()) surface.splitParagraph();
+      const command = accel
+        ? 'insertPageBreak'
+        : event.shiftKey
+          ? 'insertLineBreak'
+          : 'splitParagraph';
+      if (!hooks.pendingBreak?.(command, true)) insertBreak(surface, command, true);
       event.preventDefault();
       return;
     }
@@ -394,7 +424,7 @@ export function createKeyDownHandler(
       return;
     }
     if (accel && !event.shiftKey && event.key.toLowerCase() === 'k' && hooks.onRequestHyperlink) {
-      // Word's Insert Hyperlink. On an existing link this opens EDIT mode seeded from it,
+      // Insert Hyperlink. On an existing link this opens EDIT mode seeded from it,
       // which is the host's job — the keymap only says the user asked.
       if (hooks.onRequestHyperlink() === false) return;
       event.preventDefault();
@@ -406,7 +436,7 @@ export function createKeyDownHandler(
       event.preventDefault();
       return;
     }
-    // Word's Ctrl+= / Ctrl+Shift+=, kept for hosts that leave the chord to this keymap.
+    // Ctrl+= / Ctrl+Shift+=, kept for hosts that leave the chord to this keymap.
     //
     // The two controls' tooltips no longer advertise it: React's live zoom claims the same
     // chord in the capture phase (the `defaultPrevented` return at the top of this handler),
@@ -498,31 +528,46 @@ export function createKeyDownHandler(
  * through `readOoxmlPackage`, external HTML through the inert `DOMParser` projection.
  * Nothing from the clipboard ever reaches an HTML sink; see clipboard-paste-router.ts.
  */
-export function createClipboardHandlers(surface: PaginatedSurface): {
+export function createClipboardHandlers(
+  surface: PaginatedSurface,
+  sync?: Pick<SurfaceSelectionSync, 'adoptBeforeInput'>,
+  pendingCut?: (remove: () => boolean, word?: LinkedCut['word']) => boolean
+): {
   onCopy: (event: ClipboardEvent) => void;
   onCut: (event: ClipboardEvent) => void;
   onPaste: (event: ClipboardEvent) => void;
 } {
   /** The flavours to write, or null when there is nothing to copy or the copy refused. */
   const flavoursFor = (event: ClipboardEvent): CopyFlavours | null => {
-    const flavours = surface.copyFlavours();
+    const flavours = copyFlavoursForClipboard(surface, windowOf(event));
     if (flavours.reason) {
       event.preventDefault();
       return null;
     }
     // A selected drawing copies no text; its HTML flavour carries the copy.
-    if ((!flavours.text && !flavours.drawingNodeId) || !event.clipboardData) return null;
+    if ((!flavours.text && !flavours.drawingNodeId) || !event.clipboardData) {
+      // Nothing writes this copy, so its HTML build stops.
+      if (flavours.pendingHtml) cancelDeferredClipboardWrite(windowOf(event));
+      return null;
+    }
     return flavours;
   };
   const write = (event: ClipboardEvent, flavours: CopyFlavours): void => {
     event.clipboardData?.setData('text/plain', flavours.text);
     if (flavours.html) event.clipboardData?.setData('text/html', flavours.html);
     // A menu Paste uses this copy when the browser refuses its clipboard read.
-    const target = event.target;
-    rememberEditorCopy(isDomNode(target) ? hostWindowOf(target) : undefined, flavours);
+    const view = windowOf(event);
+    rememberEditorCopy(view, flavours);
+    // A large copy writes its HTML later; until then a paste gets the plain text.
+    if (flavours.pendingHtml && view)
+      writeDeferredClipboardHtml(view, flavours.text, flavours.pendingHtml, { afterEvent: true });
   };
 
+  // A clipboard command can precede selectionchange, even without a keydown.
+  // Never copy or cut the prior w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31)
+  // when a user or proofing extension has selected a different word.
   const onCopy = (event: ClipboardEvent): void => {
+    if (sync && !sync.adoptBeforeInput('copy')) return event.preventDefault();
     const flavours = flavoursFor(event);
     if (!flavours) return;
     write(event, flavours);
@@ -535,6 +580,7 @@ export function createClipboardHandlers(surface: PaginatedSurface): {
       event.preventDefault();
       return;
     }
+    if (sync && !sync.adoptBeforeInput('deleteByCut')) return event.preventDefault();
     // Across notes the delete is refused, so the cut copies nothing either.
     if (surfaceCrossNoteRefusal(surface)) {
       event.preventDefault();
@@ -546,12 +592,23 @@ export function createClipboardHandlers(surface: PaginatedSurface): {
     event.preventDefault();
     // A cut of one selected drawing deletes that drawing; there is no text range to delete.
     // The clipboard is written only when the delete lands, so a refused cut is not a copy.
+    // A refused cut also stops a deferred HTML build (`clipboard-deferred-write.ts`).
     if (flavours.drawingNodeId) {
       if (surface.deleteImage(flavours.drawingNodeId).ok) write(event, flavours);
+      else cancelDeferredClipboardWrite(windowOf(event));
       return;
     }
-    write(event, flavours);
-    surface.deleteSelection();
+    // The fragment names the cut, so a paste of it moves the cut content.
+    const cut = linkSurfaceCut(surface, flavours);
+    // A cut of whole rows removes them, and is a copy only when they go.
+    if (selectionCutsRows(surface)) {
+      if (cut.remove(() => surface.deleteSelection({ cut: true }))) write(event, cut.flavours);
+      else cancelDeferredClipboardWrite(windowOf(event));
+      return;
+    }
+    write(event, cut.flavours);
+    const remove = () => cut.remove(() => surface.deleteSelection({ cut: true }));
+    if (!pendingCut?.(remove, cut.word)) remove();
   };
 
   const onPaste = (event: ClipboardEvent): void => {
@@ -559,6 +616,7 @@ export function createClipboardHandlers(surface: PaginatedSurface): {
     const html = event.clipboardData?.getData('text/html') ?? '';
     event.preventDefault();
     if (!text && !html) return;
+    if (sync && !sync.adoptBeforeInput('insertFromPaste')) return;
     surface.pasteRich(text, html.length > 0 ? html : null);
   };
 
@@ -567,6 +625,12 @@ export function createClipboardHandlers(surface: PaginatedSurface): {
     onCut: documentInputHandler(onCut),
     onPaste: documentInputHandler(onPaste),
   };
+}
+
+/** The window of a clipboard event's target. */
+function windowOf(event: ClipboardEvent): Window | undefined {
+  const target = event.target;
+  return isDomNode(target) ? hostWindowOf(target) : undefined;
 }
 
 /** Plain text from an input event's data transfer, if it carries any. */
@@ -582,6 +646,7 @@ function dataTransferText(event: InputEvent): string | null {
 export function createBeforeInputHandler(
   surface: PaginatedSurface,
   hooks: {
+    readonly pendingBreak?: (command: BreakCommand, fromKey?: boolean) => boolean;
     readonly isComposing: () => boolean;
     readonly insertPlainText: (text: string) => void;
     /**
@@ -590,7 +655,7 @@ export function createBeforeInputHandler(
      * paint that can be a commit behind the model. The selection mirror re-asserts the model
      * selection and treats the queued echo as the browser's, not the user's.
      */
-    readonly onBrowserSelectionFixup?: () => void;
+    readonly onBrowserSelectionFixup?: (park: boolean) => void;
     /**
      * How a `deleteContentBackward` / `deleteContentForward` event deletes: the steps its
      * target range names at the caret, or a range the browser shows selected. Without it,
@@ -621,6 +686,11 @@ export function createBeforeInputHandler(
     hooks.onInputMethodDeletion?.();
   };
   return (event: InputEvent): void => {
+    const composing = hooks.isComposing();
+    // WebKit can cancel insertFromComposition. Allow only writes that compositionend
+    // will read back into w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31).
+    if (composing && COMPOSITION_INPUT_TYPES.has(event.inputType)) return;
+
     // PREVENTED FIRST, dispatched second.
     //
     // The pages are editable, so anything this handler does not recognise is a mutation the
@@ -629,11 +699,7 @@ export function createBeforeInputHandler(
     // a `data-start` that no longer matches its text — so the NEXT keystroke commits at the
     // wrong offset. An unknown input type must be dropped, never passed through.
     event.preventDefault();
-
-    if (hooks.isComposing()) {
-      // The IME owns the DOM until it finishes; reconciliation happens at composition end.
-      return;
-    }
+    if (composing) return;
 
     if (event.inputType === 'insertText' && event.data != null) {
       // Queued, not committed: a keystroke burst aggregates into one transaction
@@ -653,8 +719,12 @@ export function createBeforeInputHandler(
       // instead of being silently dropped.
       const replacement = event.data ?? dataTransferText(event);
       if (!replacement) return;
-      applyReplacementText(surface, replacementTarget(event), replacement);
-      hooks.onBrowserSelectionFixup?.();
+      const target = replacementTarget(event);
+      applyReplacementText(surface, target, replacement);
+      // A script can select and replace successive w:t values (CT_Text,
+      // ECMA-376 Part 1 §17.3.3.31). A synthetic event without a target
+      // does not park a native range over the first correction.
+      hooks.onBrowserSelectionFixup?.(event.isTrusted || target !== null);
       return;
     }
     if (event.inputType === 'deleteContentBackward') {
@@ -676,7 +746,7 @@ export function createBeforeInputHandler(
       return;
     }
     if (event.inputType === 'insertLineBreak') {
-      surface.insertLineBreak();
+      if (!hooks.pendingBreak?.('insertLineBreak')) insertBreak(surface, 'insertLineBreak');
       return;
     }
     if (event.inputType === 'insertFromDrop' || event.inputType === 'insertFromPasteAsQuotation') {
@@ -685,13 +755,14 @@ export function createBeforeInputHandler(
       // lanes. A drop's `text/html` is read for its visible text and nothing else.
       const dropped = dataTransferText(event);
       // A quoted paste is a paste: with a drawing selected it goes where every paste goes.
-      if (dropped && event.inputType === 'insertFromPasteAsQuotation')
+      if (dropped && event.inputType === 'insertFromPasteAsQuotation') {
+        surface.armForcePlainPaste();
         surface.pasteRich(dropped, null);
-      else if (dropped) hooks.insertPlainText(dropped);
+      } else if (dropped) hooks.insertPlainText(dropped);
       return;
     }
     if (event.inputType === 'insertParagraph') {
-      surface.splitParagraph();
+      if (!hooks.pendingBreak?.('splitParagraph')) insertBreak(surface, 'splitParagraph');
     }
   };
 }
@@ -719,6 +790,12 @@ interface ReplacementTarget {
   readonly text: string;
   /** The `data-paragraph-id` a CONNECTED target sits in; null for a detached (stale) node. */
   readonly paragraphId: string | null;
+  /** The model range that a connected target maps to through the painted spans, if any. */
+  readonly mapped: {
+    readonly paragraphId: string;
+    readonly start: number;
+    readonly end: number;
+  } | null;
 }
 
 /** The target of a replacement event, or null when it names none the model could act on. */
@@ -731,7 +808,30 @@ function replacementTarget(event: InputEvent): ReplacementTarget | null {
   const range = ranges[0]!;
   const text = staticRangeText(range);
   if (!text) return null;
-  return { text, paragraphId: targetParagraphId(range) };
+  return { text, paragraphId: targetParagraphId(range), mapped: mappedTargetRange(range) };
+}
+
+/**
+ * The model range of a connected target range, mapped through `data-paragraph-id` and
+ * `data-start` like a DOM selection. Null when an end maps to nothing or the ends name two
+ * paragraphs. The painted spans can be a paint behind the model, so the caller uses the range
+ * only when the model text in it is the target text.
+ */
+function mappedTargetRange(range: StaticRange): ReplacementTarget['mapped'] {
+  const { startContainer, endContainer } = range;
+  if (!startContainer.isConnected || !endContainer.isConnected) return null;
+  const element =
+    startContainer.nodeType === Node.ELEMENT_NODE
+      ? (startContainer as Element)
+      : startContainer.parentElement;
+  const root = element?.closest('.docx-pages');
+  if (!root) return null;
+  const start = positionFromDomPoint(startContainer, range.startOffset, root);
+  const end = positionFromDomPoint(endContainer, range.endOffset, root);
+  if (!start || !end || start.paragraphId !== end.paragraphId || end.offset <= start.offset) {
+    return null;
+  }
+  return { paragraphId: start.paragraphId, start: start.offset, end: end.offset };
 }
 
 /** The paragraph a connected target range sits in, or null when it cannot say. */
@@ -750,8 +850,10 @@ function targetParagraphId(range: StaticRange): string | null {
  * painted DOM, which sits a paint behind the model during a typing burst — mapping them would
  * edit characters the substitution never meant. Its TEXT is matched instead, against the model
  * characters before the caret once the buffered burst has landed: on agreement the substitution
- * replaces them (double space becomes "word. ", not "word . "); on anything else the
- * replacement inserts at the caret, which never edits text the browser did not target. A
+ * replaces them (double space becomes "word. ", not "word . "). Otherwise a target that maps
+ * through the painted spans replaces its range when the model text there is the target text,
+ * and is dropped when the model text differs. With no mapped target, the replacement inserts
+ * at the caret. Neither path edits text the browser did not target. A
  * connected target that names ANOTHER paragraph is never matched — same characters in the
  * caret's paragraph would be a coincidence, not the browser's target.
  */
@@ -785,7 +887,30 @@ function applyReplacementText(
           anchor: { paragraphId: caret.paragraphId, offset: caret.offset - replaced.length },
           head: caret,
         });
+        surface.type(replacement);
+        return;
       }
+    }
+    // A spelling suggestion from the browser's menu targets a word that need not end at the
+    // caret: the caret can sit inside the word. The target range then maps through the painted
+    // spans, and the replacement takes that range when the model text in it is the target
+    // text. As above, a target in another paragraph than the selection is never matched.
+    const { mapped } = target;
+    if (
+      mapped !== null &&
+      state.pendingFormat === null &&
+      mapped.paragraphId === caret.paragraphId &&
+      state.selection.anchor.paragraphId === caret.paragraphId
+    ) {
+      const part = partOfNodeId(surface.session, mapped.paragraphId) ?? surface.session.part();
+      const text = paragraphTextOf(part, mapped.paragraphId);
+      // The model text there differs: the paint is behind the model. Typing the suggestion
+      // at the caret would put it inside another word, so the suggestion is not applied.
+      if (text === null || text.slice(mapped.start, mapped.end) !== replaced) return;
+      surface.setSelection({
+        anchor: { paragraphId: mapped.paragraphId, offset: mapped.start },
+        head: { paragraphId: mapped.paragraphId, offset: mapped.end },
+      });
     }
   }
   surface.type(replacement);
@@ -862,3 +987,5 @@ export function paragraphReplacePlan(
   if (ops.length === 0) return null;
   return { ops, caret: prefix + inserted.length };
 }
+
+/** What a break key does at a collapsed caret in a plain text control, or null. */

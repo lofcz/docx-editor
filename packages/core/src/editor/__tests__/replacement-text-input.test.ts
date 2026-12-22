@@ -41,6 +41,16 @@ function putCaret(surface: PaginatedSurface, offset: number): string {
   return paragraphId;
 }
 
+/** The painted text node that holds `word`, and where: paint can join a line's plain spans. */
+function paintedWord(container: HTMLElement, id: string, word: string) {
+  for (const span of container.querySelectorAll(`span[data-paragraph-id="${id}"][data-start]`)) {
+    const node = span.firstChild as Text | null;
+    const at = node?.data?.indexOf(word) ?? -1;
+    if (at >= 0) return { node: node!, at };
+  }
+  throw new Error(`"${word}" is not painted`);
+}
+
 function rangeOver(node: Node, start: number, end: number): unknown {
   return { startContainer: node, startOffset: start, endContainer: node, endOffset: end };
 }
@@ -282,6 +292,42 @@ describe("the browser's selection fix-up around a substitution is not a gesture"
       await new Promise((resolve) => setTimeout(resolve, 0));
 
       expect(surface.state().selection.head).toEqual({ paragraphId: id, offset: 1 });
+    } finally {
+      surface.destroy();
+      container.remove();
+    }
+  });
+});
+
+// A spelling suggestion from the browser's menu targets a whole word, and the caret can be
+// inside it. The target range maps through the painted spans to the model range.
+describe('a menu suggestion with the caret inside the word', () => {
+  const MISSPELLED = '<w:p><w:r><w:t xml:space="preserve">I recieve it</w:t></w:r></w:p>';
+
+  test('replaces the mapped word, not the text before the caret', () => {
+    const { surface, container } = mounted(MISSPELLED);
+    try {
+      const id = putCaret(surface, 5);
+      const { node, at } = paintedWord(container, id, 'recieve');
+      dispatchReplacementRanges(container, 'receive', [rangeOver(node, at, at + 7)]);
+      expect(paragraphTextOf(surface.session.part(), id)).toBe('I receive it');
+    } finally {
+      surface.destroy();
+      container.remove();
+    }
+  });
+
+  test('is not applied when the model text in the mapped range differs', () => {
+    const { surface, container } = mounted(MISSPELLED);
+    try {
+      const id = putCaret(surface, 5);
+      const { node, at } = paintedWord(container, id, 'recieve');
+      // A stale paint: the node holds "recieve" one place later, so the range maps onto the
+      // model text "ecieve ", which is not the target.
+      node.data = node.data.replace('recieve', 'xrecieve');
+      dispatchReplacementRanges(container, 'receive', [rangeOver(node, at + 1, at + 8)]);
+      // Typed at the caret, the suggestion would land inside the word: "I recreceiveieve it".
+      expect(paragraphTextOf(surface.session.part(), id)).toBe('I recieve it');
     } finally {
       surface.destroy();
       container.remove();

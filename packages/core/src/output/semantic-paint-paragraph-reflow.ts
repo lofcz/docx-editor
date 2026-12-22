@@ -11,8 +11,8 @@
 // borders, picture bullets) repaints the paragraph, as does any difference in run data,
 // line height, line count or the painted structure.
 
+import { hasPaginationMark } from './semantic-pagination-mark.ts';
 import type { LayoutBox, LineRecord, ParagraphFragmentRecord } from '../layout/semantic-records.ts';
-import { sameBodyLineAtAnotherTop } from '../layout/body-line-placement.ts';
 import { paragraphIsRtl } from '../layout/rtl-paragraph.ts';
 import { lineTerminatorEdge } from './semantic-paragraph-marks.ts';
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
@@ -46,34 +46,41 @@ export function sameParagraphAtAnotherTop(
 ): boolean {
   const firstTop = before.box.y;
   const nextTop = after.box.y;
+  const moved = (a: LayoutBox | undefined, b: LayoutBox | undefined) =>
+    sameRelativeBox(a, b, firstTop, nextTop);
   if (
     firstTop === nextTop ||
-    !sameRelativeBox(before.box, after.box, firstTop, nextTop) ||
+    !moved(before.box, after.box) ||
     before.lines.length !== after.lines.length ||
     !after.lines.length ||
     before.borders ||
     after.borders ||
     before.bottomBorder ||
-    after.bottomBorder
+    after.bottomBorder ||
+    before.marker?.picture ||
+    after.marker?.picture
   )
     return false;
-  for (let i = 0; i < after.lines.length; i++) {
-    const previous = before.lines[i]!;
-    const next = after.lines[i]!;
-    if (
-      !sameBodyLineAtAnotherTop(previous, next) ||
-      previous.box.y - firstTop !== next.box.y - nextTop
-    )
-      return false;
-  }
-  if (!sameRelativeBox(before.shadingBox, after.shadingBox, firstTop, nextTop)) return false;
-  if (before.marker || after.marker) {
-    if (!before.marker || !after.marker || before.marker.picture || after.marker.picture)
-      return false;
-    if (!sameRelativeBox(before.marker.box, after.marker.box, firstTop, nextTop)) return false;
-    if (!sameRecordExcept(before.marker, after.marker, BOX_ONLY)) return false;
-  }
-  return sameRecordExcept(before, after, FRAGMENT_GEOMETRY);
+  const sameLines = before.lines.every((line, index) => {
+    const next = after.lines[index]!;
+    return (
+      line.contentX === next.contentX &&
+      moved(line.box, next.box) &&
+      line.spans.length === next.spans.length &&
+      line.spans.every((span, at) => {
+        const other = next.spans[at]!;
+        return moved(span.box, other.box) && sameRecordExcept(span, other, BOX_ONLY);
+      }) &&
+      sameRecordExcept(line, next, LINE_GEOMETRY)
+    );
+  });
+  return (
+    sameLines &&
+    moved(before.shadingBox, after.shadingBox) &&
+    moved(before.marker?.box, after.marker?.box) &&
+    (!before.marker || sameRecordExcept(before.marker, after.marker!, BOX_ONLY)) &&
+    sameRecordExcept(before, after, FRAGMENT_GEOMETRY)
+  );
 }
 
 /** What the paragraph painter derives beyond the records themselves. */
@@ -96,14 +103,15 @@ export function moveRelativeBox(
   beforeOrigin: { readonly x: number; readonly y: number },
   after: LayoutBox,
   afterOrigin: { readonly x: number; readonly y: number },
-  scale: number
+  scale: number,
+  sizeScale = scale
 ): void {
   const left = (after.x - afterOrigin.x) * scale;
   if (left !== (before.x - beforeOrigin.x) * scale) style.left = `${left}px`;
   const top = (after.y - afterOrigin.y) * scale;
   if (top !== (before.y - beforeOrigin.y) * scale) style.top = `${top}px`;
-  if (after.width !== before.width) style.width = `${after.width * scale}px`;
-  if (after.height !== before.height) style.height = `${after.height * scale}px`;
+  if (after.width !== before.width) style.width = `${after.width * sizeScale}px`;
+  if (after.height !== before.height) style.height = `${after.height * sizeScale}px`;
 }
 
 function terminatorOffset(line: LineRecord, rtl: boolean): number {
@@ -140,7 +148,6 @@ function sameParagraphPaint(
   paint: ParagraphReflowPaint
 ): boolean {
   if (after.borders || after.bottomBorder || after.marker?.picture) return false;
-  // The container writes the outer box. Line, shading and marker heights are checked below.
   if (before.lines.length !== after.lines.length) return false;
   if (!sameRecordExcept(before, after, FRAGMENT_GEOMETRY)) return false;
   if ((before.shadingBox === undefined) !== (after.shadingBox === undefined)) return false;
@@ -164,6 +171,12 @@ function sameParagraphPaint(
       (index === last && markOnLast);
     if (!sameLinePaint(before.lines[index]!, line, paint.gapOf, terminator, rtl)) return false;
   }
+  // The pagination mark sits at the column edge, relative to the first line's aligned origin.
+  if (paint.showParagraphMarks && after.fragmentIndex === 0 && hasPaginationMark(after.props)) {
+    const edge = (line: LineRecord) =>
+      (rtl ? line.box.x + line.box.width : line.box.x) - line.contentX;
+    if (edge(before.lines[0]!) !== edge(after.lines[0]!)) return false;
+  }
   return true;
 }
 
@@ -172,17 +185,22 @@ function sameParagraphPaint(
  *
  * `element` must be the element painted for `before` at the same scale and paint parameters.
  * The paragraph's own box belongs to its container, which places and sizes it after this
- * succeeds. Every child still has to match, including its painted height.
+ * succeeds. The lines keep their own height.
  * Returns false, without touching the element, when anything painted would differ.
  */
 export function reflowParagraph(
   element: HTMLElement,
   before: ParagraphFragmentRecord,
   after: ParagraphFragmentRecord,
-  paint: ParagraphReflowPaint
+  paint: ParagraphReflowPaint,
+  scale = paint.scale
 ): boolean {
+  // A shifted w:tr can change the outer height of a w:p by a rounding
+  // residual (CT_Row and CT_P, ECMA-376 Part 1 §§17.4.78 and 17.3.1.22).
+  // Only the empty TOC hint sizes its text from that height.
+  if (before.box.height !== after.box.height && element.hasAttribute('data-docx-toc-empty'))
+    return false;
   if (!sameParagraphPaint(before, after, paint)) return false;
-  const scale = paint.scale;
   // The painted children, in paint order: shading band, list marker, then one per line. The
   // refused features above are the only other children a paragraph paints.
   const shaded = Boolean(after.shading && HEX.test(after.shading) && after.shadingBox);

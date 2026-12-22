@@ -2,6 +2,7 @@
 
 import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
 import { attachContentControlBoundaries } from './content-control-boundary-layout.ts';
+import { withoutContentControls, type PassControls } from './content-control-quiet-pass.ts';
 import { withSectionBreakMarks } from './section-break-marks.ts';
 import type { DocumentSection } from './section-properties.ts';
 import { alignSectionPagesVertically, sectionsAlignVertically } from './section-vertical-align.ts';
@@ -18,14 +19,16 @@ import type { SemanticLayout } from './semantic-records.ts';
 export function publishLayoutPass(
   layout: SemanticLayout,
   part: OoxmlPart,
-  controlToken: string,
+  controls: PassControls,
   allBlocks: readonly OoxmlElement[],
   sections: readonly DocumentSection[],
   blocks: readonly OoxmlElement[]
 ): { readonly published: SemanticLayout; readonly retained: SemanticLayout } {
   const publish = (pages: SemanticLayout): SemanticLayout =>
     withSectionBreakMarks(
-      attachContentControlBoundaries(pages, part, controlToken),
+      controls.empty
+        ? withoutContentControls(pages)
+        : attachContentControlBoundaries(pages, part, controls.token),
       part,
       allBlocks
     );
@@ -55,5 +58,20 @@ export function interimSectionAligner(
     return aligned === layout
       ? layout
       : attachContentControlBoundaries(aligned, part, controlToken);
+  };
+}
+
+/** `layout` labelled with the revision `displayMode` it shows. */
+export function withLayoutDisplayMode(
+  layout: SemanticLayout,
+  displayMode: SemanticLayout['displayMode']
+): SemanticLayout {
+  if (layout.displayMode === displayMode) return layout;
+  const { contentControls, controlContextToken, ...base } = layout;
+  return {
+    ...base,
+    displayMode,
+    ...(contentControls !== undefined ? { contentControls } : {}),
+    ...(controlContextToken !== undefined ? { controlContextToken } : {}),
   };
 }

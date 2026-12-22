@@ -4,9 +4,13 @@
 // navigation built ON these: everything here is a pure read of one immutable layout,
 // memoized per revision, with no knowledge of stops or selections.
 
-import { lineNamesParagraph, lineSegments } from './line-segments.ts';
-import { placedLiteral } from './literal-line-geometry.ts';
-import { paragraphFragmentsOnPage } from './story-fragments.ts';
+import { lineSegments } from './line-segments.ts';
+import {
+  carryPageParagraphNames,
+  hasSingleOwner,
+  pageNamedParagraphs,
+  paragraphFragmentsOnPage,
+} from './story-fragments.ts';
 import type { LayoutBox, LineRecord, PageRecord, SemanticLayout } from './semantic-records.ts';
 import { lineAtPosition, paragraphFragmentsOf } from './semantic-records.ts';
 import type { SemanticPosition } from './semantic-interaction.ts';
@@ -59,6 +63,7 @@ export function paragraphLinesIndex(layout: SemanticLayout): Map<string, PlacedL
     }
     requestedParagraphLines.delete(layout);
   }
+  pagesByParagraph.delete(layout);
   paragraphLinesCache.set(layout, index);
   return index;
 }
@@ -79,14 +84,33 @@ export function carryParagraphPageRoutes(previous: SemanticLayout, next: Semanti
   paragraphPageRoutes.set(next, routes);
 }
 
-/**
- * Distinct paragraphs one layout answers by page scan before it builds the complete index.
- *
- * A single read visits every page, which beats building the whole index for the handful of
- * paragraphs a keystroke asks about. A range operation asks about every paragraph it spans,
- * and per-paragraph scans would cost paragraphs × pages; past this many the index wins.
- */
+// After a few reads, route each w:p (CT_P, ECMA-376 Part 1 §17.3.1.22)
+// to the pages that name it. A drag across the first page must not build
+// line segments for every table cell in the document. Split paragraphs
+// and repeated furniture can appear on several pages.
 const LAZY_PARAGRAPH_READS = 32;
+const pagesByParagraph = new WeakMap<SemanticLayout, Map<string, PageRecord | PageRecord[]>>();
+
+function pagesForParagraph(
+  layout: SemanticLayout,
+  id: string
+): PageRecord | PageRecord[] | undefined {
+  let index = pagesByParagraph.get(layout);
+  if (!index) {
+    index = new Map();
+    for (const page of layout.pages) {
+      pageTraversals++;
+      for (const name of pageNamedParagraphs(page)) {
+        const previous = index.get(name);
+        if (!previous) index.set(name, page);
+        else if (Array.isArray(previous)) previous.push(page);
+        else index.set(name, [previous, page]);
+      }
+    }
+    pagesByParagraph.set(layout, index);
+  }
+  return index.get(id);
+}
 
 let pageTraversals = 0;
 
@@ -122,11 +146,13 @@ export function paragraphLinesFor(
   const known = requested.get(paragraphId);
   if (known) return rememberParagraphRoute(layout, paragraphId, known);
   if (requested.size >= LAZY_PARAGRAPH_READS) {
-    return rememberParagraphRoute(
-      layout,
-      paragraphId,
-      paragraphLinesIndex(layout).get(paragraphId) ?? []
-    );
+    const pages = pagesForParagraph(layout, paragraphId);
+    if (!pages) return [];
+    const lines = Array.isArray(pages)
+      ? pages.flatMap((page) => pageLines(page).get(paragraphId) ?? [])
+      : [...(pageLines(pages).get(paragraphId) ?? [])];
+    requested.set(paragraphId, lines);
+    return rememberParagraphRoute(layout, paragraphId, lines);
   }
   const result: PlacedLine[] = [];
   const route = paragraphPageRoutes.get(layout)?.get(paragraphId);
@@ -151,59 +177,31 @@ export function carryPageLines(from: PageRecord, to: PageRecord): void {
   if (complete) pageLinesCache.set(to, complete);
   const requested = requestedPageLines.get(from);
   if (requested) requestedPageLines.set(to, new Map(requested));
-  const named = namedParagraphsCache.get(from);
-  if (named) namedParagraphsCache.set(to, named);
-}
-
-/**
- * Every paragraph id a line on the page names, through its range, a span, or a drawing.
- *
- * A superset of the paragraphs the page draws. A read for a paragraph the page never names,
- * such as the one Enter just created, then skips the page in one lookup. Without it, each new
- * paragraph walked every line of every page before the caret could be placed.
- */
-const namedParagraphsCache = new WeakMap<PageRecord, ReadonlySet<string>>();
-
-/** @internal Caller proves that every line names the same paragraphs on this page. */
-export function carryPageParagraphNames(from: PageRecord, to: PageRecord): void {
-  const named = namedParagraphsCache.get(from);
-  if (named) namedParagraphsCache.set(to, named);
-}
-
-function pageNamedParagraphs(page: PageRecord): ReadonlySet<string> {
-  const cached = namedParagraphsCache.get(page);
-  if (cached) return cached;
-  const named = new Set<string>();
-  for (const fragment of paragraphFragmentsOnPage(page)) {
-    for (const line of fragment.lines) {
-      named.add(line.range.paragraphId);
-      if (placedLiteral(line)) continue;
-      for (const span of line.spans) named.add(span.range.paragraphId);
-      for (const drawing of line.drawings ?? []) named.add(drawing.paragraphId);
-    }
-  }
-  namedParagraphsCache.set(page, named);
-  return named;
+  carryPageParagraphNames(from, to);
 }
 
 /** A caret read must not allocate entries for every other paragraph on a changed page. */
 function pageLinesFor(page: PageRecord, paragraphId: string): readonly PlacedLine[] | undefined {
   const complete = pageLinesCache.get(page);
   if (complete) return complete.get(paragraphId);
+  // Page membership already records misses. Counting them toward the
+  // threshold would index distant pages when the next layout reuses them.
+  if (!pageNamedParagraphs(page).has(paragraphId)) return undefined;
   let requested = requestedPageLines.get(page);
   if (requested?.has(paragraphId)) return requested.get(paragraphId);
   if (requested && requested.size >= LAZY_PARAGRAPH_READS) return pageLines(page).get(paragraphId);
   let found: PlacedLine[] | undefined;
-  if (!pageNamedParagraphs(page).has(paragraphId)) {
-    if (!requested) requestedPageLines.set(page, (requested = new Map()));
-    requested.set(paragraphId, found);
-    return found;
-  }
   for (const fragment of paragraphFragmentsOnPage(page)) {
+    if (fragment.paragraphId !== paragraphId && hasSingleOwner(fragment)) continue;
     for (const line of fragment.lines) {
       // Merged paragraphs can draw a member whose id differs from the fragment and line.
       // Inspect ownership without building segment arrays for unrelated ordinary lines.
-      if (!lineNamesParagraph(line, paragraphId)) continue;
+      if (
+        line.range.paragraphId !== paragraphId &&
+        !line.spans.some((span) => span.range.paragraphId === paragraphId) &&
+        !line.drawings?.some((drawing) => drawing.paragraphId === paragraphId)
+      )
+        continue;
       if (!lineSegments(line).some((segment) => segment.paragraphId === paragraphId)) continue;
       (found ??= []).push({
         line,
@@ -373,7 +371,7 @@ export function insideDeletedContent(
 /**
  * Where an INSERT aimed at this position actually lands: past any deletion it sits inside.
  *
- * The caret may rest anywhere in struck text — Word's rule, and the tracked lane's
+ * The caret may rest anywhere in struck text — the tracked lane's rule
  * (`tree-op-tracked.ts`): all-markup shows the words, so the reader can put the caret
  * between two of them. What may NOT happen is new content landing inside the `w:del`,
  * where it would serialize as `w:t` under a wrapper that requires `w:delText` and be taken
@@ -393,4 +391,13 @@ export function positionPastDeletion(
     }
   }
   return position;
+}
+
+/** {@link positionPastDeletion} for one offset of one paragraph. */
+export function offsetPastDeletion(
+  layout: SemanticLayout,
+  paragraphId: string,
+  offset: number
+): number {
+  return positionPastDeletion(layout, { paragraphId, offset }).offset;
 }

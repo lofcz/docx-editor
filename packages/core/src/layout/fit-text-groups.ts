@@ -88,6 +88,7 @@ function fittablePiece(piece: FieldAwarePiece): boolean {
     piece.unsupported ||
     piece.inlineWidget ||
     piece.anchoredAtom ||
+    piece.advance ||
     /[\n\r\f]/.test(piece.text)
   )
     return false;

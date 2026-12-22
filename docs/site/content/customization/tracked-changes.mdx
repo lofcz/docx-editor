@@ -60,11 +60,11 @@ const modules = [reviewModule({ pane })];
 </Framework>
 </FrameworkTabs>
 
-`DocxEditorReview` renders the pane, its cards, its markers, and the tracked change balloons. Omit a setting to keep its default.
+`DocxEditorReview` renders the pane, its cards, its markers, and the tracked change balloons. Omit a setting to keep its default. In the React and Vue demos, open **Comments & Changes** to list tracked edits.
 
 | Setting | Values | Default | Effect |
 | --- | --- | --- | --- |
-| `revisionsIn` | `'pane'`, `'balloons'` | `'pane'` | `'balloons'` lists only comments in the pane and opens each tracked change in a balloon at its text. |
+| `revisionsIn` | `'pane'`, `'balloons'` | `'pane'` | `'balloons'` lists only comments in the pane and opens each tracked change in a balloon at its text. An empty pane explains where visible changes open. |
 | `commentMarkers` | `'initials'`, `'icon'` | `'icon'` | `'initials'` shows the thread author's initials, a reply count, and a check mark when resolved. An `icon` on `DocxEditorReview.Markers` overrides both values. |
 | `opening` | `'auto'`, `'manual'` | `'auto'` | `'auto'` opens the pane when a document with listed review items loads. With `revisionsIn: 'pane'`, a new tracked change also opens it. `'manual'` keeps the pane closed until your app or the user opens it. |
 | `overflow` | `'float'`, `'shrinkPage'`, `'scroll'` | `'float'` | What the open pane does when it does not fit. |
@@ -309,7 +309,9 @@ For replacement pairing, see [Show a replacement as one item](/docs/2.x/pro/trac
 
 - Tracked change balloons open only in **All Markup**.
 - Moving the caret into a change does not open its balloon. Do not open your balloon from `activeKey`, which follows the caret.
-- Escape, typing in the document, or a click elsewhere closes the built-in balloon.
+- Press **Escape**, type in the document, or click elsewhere to close the built-in balloon. **Escape** also cancels a balloon before it opens.
+- If **Next Change** or **Previous Change** returns to the same change, the balloon keeps your unsent reply.
+- If another reviewer resolves the change, you can copy your reply. Select **Cancel** to discard it.
 - With `revisionsIn: 'balloons'`, a document with tracked changes and no comments does not open the pane.
 - Switching to `'balloons'` closes an open pane that has nothing left to list.
 - With `opening: 'manual'`, **Next Change** and **Previous Change** do not open the pane.

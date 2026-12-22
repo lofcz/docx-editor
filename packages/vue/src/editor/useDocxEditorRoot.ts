@@ -4,12 +4,17 @@ import type {
   ReviewDisplayMode,
   FieldResultsMode,
   ContentLockPolicy,
+  OoxmlPackageLimits,
   FontShapingOptions,
+  LocalFontsMode,
   LockedControlNavigation,
+  LanguageOption,
+  MeasurementUnit,
 } from '@docx-editor.dev/core/editor';
 import { formControlTranslateKey } from './form-control-translate';
 import { warnFieldResultsChanged } from './field-results-warning';
 import { warnContentLockPolicyChanged } from './content-lock-policy-warning';
+import { warnLimitsChanged } from './limits-warning';
 import { warnFieldDateChanged } from './field-date-warning';
 import { warnLockedControlNavigationChanged } from './locked-control-navigation-warning';
 import {
@@ -18,11 +23,13 @@ import {
 } from './unsupported-element-registry';
 import {
   computed,
+  getCurrentInstance,
   inject,
   onMounted,
   onUnmounted,
   provide,
   shallowRef,
+  ssrContextKey,
   watch,
   type ComputedRef,
   type InjectionKey,
@@ -40,6 +47,8 @@ import type {
 } from '@docx-editor.dev/core/contracts/editor';
 import {
   createDocxEditor,
+  normalizeLanguageOptions,
+  defaultMeasurementUnit,
   defaultTableLabel,
   resolveZoomMode,
   resolveRevisionMarkup,
@@ -61,6 +70,8 @@ import {
   type ReviewRailRegistry,
 } from './context';
 import { deferredTick } from './deferred-notifier';
+import { MeasurementUnitContext } from './measurement-unit-context';
+import { LanguageOptionsContext } from './language-options-context';
 import type { DocxEditorChildren } from '../docx-editor-children';
 import { createNavigationLayoutStore, navigationLayoutKey } from './navigation/navigation-layout';
 import {
@@ -68,14 +79,30 @@ import {
   RevisionStyleRegistryContext,
 } from './revision-style-registry';
 
+/** Whether `value` is an empty list: the `fonts` value that chooses no font files. */
+const isEmptyList = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
+
 /** @public */
 export interface DocxEditorRootProps {
   popups?: import('./popup-config').DocxEditorPopups;
   document?: DocumentSource;
-  /** Font sources. A new value replaces them in place (`setFonts`), keeping edits and history. */
-  fonts?: FontConfiguration | FontConfigurationFragment | FontResolver;
+  /**
+   * Font sources. A new value replaces them in place (`setFonts`), keeping edits and history.
+   * Omitted, the editor prints a console error for text without a font file. Pass `[]` to use
+   * no font files on purpose: every empty list counts as the same value.
+   */
+  fonts?: FontConfiguration | FontConfigurationFragment | FontResolver | readonly [];
   /** Explicit shaping byte ceiling; a changed maxFontBytes value remounts. */
   fontShaping?: FontShapingOptions;
+  /**
+   * How the editor uses fonts installed on the reader's computer, for a family that no font
+   * source and no metric-compatible substitute serves. `'detect'` (default) uses the installed
+   * font. `'off'` never draws the declared family from the computer: it renders in its fallback
+   * face and the font notice lists it. `'read'` also reads the font file when the origin already
+   * has the `local-fonts` permission. A changed value applies in place (`setLocalFonts`), so
+   * edits, selection and undo history stay.
+   */
+  localFonts?: LocalFontsMode;
   /** Author for later comments, replies, and tracked changes. Changes apply without a remount. */
   author?: string;
   /**
@@ -84,6 +111,21 @@ export interface DocxEditorRootProps {
    * For UI translations, wrap Root and its chrome in LocaleProvider with an i18n catalog.
    */
   locale?: string;
+  /**
+   * The unit the chrome shows lengths in: the Paragraph, Page Setup, and header and footer
+   * distance fields, and the rulers when they have no `unit` of their own. Omitted, it follows
+   * `locale`, else the `_lang` of the catalog from `LocaleProvider`: inches for `en-US`, a bare
+   * `en`, or neither, and centimeters for most others (see `defaultMeasurementUnit`). Display
+   * only: the document and dialog field values stay in twips. Changes apply without a remount.
+   */
+  measurementUnit?: MeasurementUnit;
+  /**
+   * The languages the Language picker offers (`review.language`, which sets `w:lang`): tags
+   * such as `'de-DE'`, or `{ tag, label }` options. Omitted, the picker offers
+   * `LANGUAGE_CHOICES`. Malformed and duplicate tags are dropped with a console warning. Rows
+   * without a `label` show the language name in the UI locale.
+   */
+  languages?: ReadonlyArray<string | LanguageOption>;
   /** Live drawing and form-control labels. Defaults to the active catalogue. */
   translate?: (key: string, params?: Record<string, string | number>) => string;
   /** Construction-time capability modules. Later array changes need a remount. */
@@ -110,13 +152,11 @@ export interface DocxEditorRootProps {
    */
   fieldResults?: FieldResultsMode;
   /**
-   * Show DATE and TIME fields that have a `\@` date-time picture at this moment, in its local time.
-   * The saved document keeps the saved results. Print and PDF export from the File menu pass the
-   * date to the PDF handler as `ChromeExportView.fieldDate`. Absent (the default), fields show
-   * their saved results. Read once, when the editor is created: a later
-   * change to a different time is ignored, with a development warning. A new `Date` with the same
-   * time does nothing. Refused with a `TypeError` when it is not a valid `Date`, or with
-   * `fieldResults: 'editable'`.
+   * Use a fixed local date and time for DATE and TIME fields. Field pictures are optional.
+   * Without this option, the editor shows saved results and samples the local clock on F9.
+   * Only explicit updates change saved results. Print and PDF export pass this value
+   * to the PDF handler as `ChromeExportView.fieldDate`.
+   * Set this option at creation. An invalid date or editable field results cause a `TypeError`.
    */
   fieldDate?: Date;
   /**
@@ -127,8 +167,17 @@ export interface DocxEditorRootProps {
    */
   contentLockPolicy?: ContentLockPolicy;
   /**
+   * Budgets for the bounded read of each document: archive entries and size, XML parts,
+   * relationships, and XML bytes and elements. Omitted, the engine defaults apply. Raise one
+   * for a trusted document that a default refuses, or lower them for untrusted input. An
+   * invalid value throws a `TypeError` that names the field. Read when the editor instance is
+   * created. A new `document` value creates a new instance, which reads the current `limits`.
+   * A change in value alone is ignored, with a development warning.
+   */
+  limits?: OoxmlPackageLimits;
+  /**
    * How the caret moves through an inline content control whose content is locked.
-   * `'characters'` (the default) walks through its characters, as Word does. `'atomic'` makes
+   * `'characters'` (the default) walks through its characters. `'atomic'` makes
    * the control one caret unit. Read once, when the editor is created: a later change is
    * ignored, with a development warning.
    */
@@ -160,7 +209,7 @@ export const docxEditorRootHostEmitKey: InjectionKey<ShallowRef<DocxEditorRootEm
 export interface DocxEditorRootEmit {
   ready: (editor: Editor) => void;
   change: (change: DocumentChange) => void;
-  fontError: (error: EditorFontError) => void;
+  fontError?: (error: EditorFontError) => void;
   revisionMarkupChange?: (settings: ResolvedRevisionMarkup) => void;
 }
 
@@ -193,10 +242,14 @@ export function useDocxEditorRootOwner(
   let createdFieldDate: DocxEditorRootProps['fieldDate'];
   /** The `contentLockPolicy` the current instance was created with. */
   let createdContentLockPolicy: DocxEditorRootProps['contentLockPolicy'];
+  /** The `limits` the current instance was created with. */
+  let createdLimits: DocxEditorRootProps['limits'];
   /** The `lockedControlNavigation` the current instance was created with. */
   let createdLockedControlNavigation: DocxEditorRootProps['lockedControlNavigation'];
   /** The `fonts` the current instance holds: created with, or last handed to `setFonts`. */
   let createdFonts: DocxEditorRootProps['fonts'];
+  /** The `localFonts` mode the current instance holds. */
+  let createdLocalFonts: DocxEditorRootProps['localFonts'];
   const markupRevision = shallowRef(0);
   let applyingMarkup = false;
   const tick = shallowRef(0);
@@ -211,6 +264,24 @@ export function useDocxEditorRootOwner(
   provide(RevisionStyleRegistryContext, revisionStyleRegistry);
 
   const translation = useTranslation();
+  // The catalog language stands in for a missing `locale`, so `i18n={de}` alone shows
+  // centimeters in German number format. A stray unit from plain JavaScript falls back too.
+  provide(
+    MeasurementUnitContext,
+    computed(() => {
+      const { measurementUnit, locale } = toValue(props);
+      const lengthLocale = locale ?? translation.lang;
+      const unit =
+        measurementUnit === 'inch' || measurementUnit === 'cm'
+          ? measurementUnit
+          : defaultMeasurementUnit(lengthLocale);
+      return { unit, locale: lengthLocale };
+    })
+  );
+  provide(
+    LanguageOptionsContext,
+    computed(() => normalizeLanguageOptions(toValue(props).languages))
+  );
   const translateResolver = computed(() => {
     translation.catalogue.value;
     const custom = toValue(props).translate;
@@ -309,10 +380,6 @@ export function useDocxEditorRootOwner(
     emit.change(change);
   };
 
-  const fireFontError = (error: EditorFontError) => {
-    emit.fontError(error);
-  };
-
   const createEditor = () => {
     if (typeof globalThis.window === 'undefined') return;
     destroyEditor();
@@ -320,13 +387,16 @@ export function useDocxEditorRootOwner(
     createdFieldResults = p.fieldResults;
     createdFieldDate = p.fieldDate;
     createdContentLockPolicy = p.contentLockPolicy;
+    createdLimits = p.limits;
     createdLockedControlNavigation = p.lockedControlNavigation;
     createdFonts = p.fonts;
+    createdLocalFonts = p.localFonts;
     const instance = createDocxEditor({
       unsupportedElementRules: unsupportedRegistry.current(),
       ...(p.document !== undefined ? { document: p.document } : {}),
       ...(p.fonts ? { fonts: p.fonts } : {}),
       ...(p.fontShaping ? { fontShaping: p.fontShaping } : {}),
+      ...(p.localFonts !== undefined ? { localFonts: p.localFonts } : {}),
       ...(p.author !== undefined ? { author: p.author } : {}),
       ...(p.locale !== undefined ? { locale: p.locale } : {}),
       translate: translateResolver.value,
@@ -335,6 +405,7 @@ export function useDocxEditorRootOwner(
       ...(p.fieldResults !== undefined ? { fieldResults: p.fieldResults } : {}),
       ...(p.fieldDate !== undefined ? { fieldDate: p.fieldDate } : {}),
       ...(p.contentLockPolicy !== undefined ? { contentLockPolicy: p.contentLockPolicy } : {}),
+      ...(p.limits !== undefined ? { limits: p.limits } : {}),
       ...(p.lockedControlNavigation !== undefined
         ? { lockedControlNavigation: p.lockedControlNavigation }
         : {}),
@@ -347,7 +418,9 @@ export function useDocxEditorRootOwner(
       ...(p.zoomMode !== undefined ? { zoomMode: p.zoomMode } : {}),
       ...(p.tableInteractionLabel ? { tableInteractionLabel: p.tableInteractionLabel } : {}),
       ...(p.imageDecodePort ? { imageDecodePort: p.imageDecodePort } : {}),
-      onFontError: fireFontError,
+      get onFontError() {
+        return activeFontErrorListener(emit.fontError);
+      },
     });
     const notify = deferredTick(() => {
       tick.value++;
@@ -383,7 +456,11 @@ export function useDocxEditorRootOwner(
           fireReady(instance);
           return;
         }
-        const off = instance.on('change', () => {
+        // A refused open publishes completion without a document change.
+        // Detaching before mount leaves neither a page nor an open failure.
+        const off = instance.on('selectionChange', () => {
+          const snapshot = instance.snapshot();
+          if (snapshot.isOpening || (snapshot.page.total === 0 && !snapshot.openFailure)) return;
           off();
           fireReady(instance);
         });
@@ -393,16 +470,24 @@ export function useDocxEditorRootOwner(
     );
   });
 
-  if (typeof globalThis.window !== 'undefined') {
-    watch(
-      [
-        () => toValue(props).document,
-        () => toValue(props).fontShaping?.maxFontBytes,
-        () => toValue(props).imageDecodePort,
-      ],
-      createEditor,
-      { immediate: true, flush: 'post' }
-    );
+  // A server renderer can run with a DOM shim. It must not open the document.
+  if (typeof globalThis.window !== 'undefined' && !inject(ssrContextKey, null)) {
+    const watchDocument = () => {
+      watch(
+        [
+          () => toValue(props).document,
+          () => toValue(props).fontShaping?.maxFontBytes,
+          () => toValue(props).imageDecodePort,
+        ],
+        createEditor,
+        { immediate: true, flush: 'post' }
+      );
+    };
+    // During hydration Vue supplies a node in the server markup, even in a
+    // detached container. A reused vnode can point at a removed node instead.
+    // Keep the server's loading snapshot only until hydration completes.
+    if (getCurrentInstance()?.vnode.el?.parentNode) onMounted(watchDocument);
+    else watchDocument();
   }
 
   // A new `fonts` value replaces the instance's fonts in place. The instance a remount just
@@ -410,10 +495,28 @@ export function useDocxEditorRootOwner(
   watch(
     () => [editorRef.value, toValue(props).fonts] as const,
     ([editor, fonts]) => {
-      if (!editor || createdFonts === fonts) return;
+      // Every `[]` is the same choice, so an inline `:fonts="[]"` does not replace the fonts.
+      const same = createdFonts === fonts || (isEmptyList(createdFonts) && isEmptyList(fonts));
+      if (!editor || same) return;
       createdFonts = fonts;
       // Rejects only after destroy; font failures report through `fontError`.
       editor.setFonts(fonts).catch(() => {});
+    },
+    { flush: 'post' }
+  );
+
+  // A new `localFonts` mode applies to the live document, like `fonts`.
+  watch(
+    () => [editorRef.value, toValue(props).localFonts] as const,
+    ([editor, localFonts]) => {
+      if (!editor || createdLocalFonts === localFonts) return;
+      createdLocalFonts = localFonts;
+      // A value that is not a mode keeps the current one: say so, as the constructor does.
+      editor
+        .setLocalFonts(localFonts ?? 'detect')
+        .catch((error: { code?: string; message?: string }) => {
+          if (error?.code === 'invalidArgs') console.warn(`[docx-editor] ${error.message}`);
+        });
     },
     { flush: 'post' }
   );
@@ -529,6 +632,15 @@ export function useDocxEditorRootOwner(
     { flush: 'post' }
   );
 
+  // Compared by value, so an inline limits object re-created on each render does not warn.
+  watch(
+    () => [editorRef.value, toValue(props).limits] as const,
+    ([editor, limits]) => {
+      if (editor) warnLimitsChanged(createdLimits, limits);
+    },
+    { flush: 'post' }
+  );
+
   // Read once at creation, like `fieldResults`.
   watch(
     () => [editorRef.value, toValue(props).lockedControlNavigation] as const,
@@ -562,4 +674,29 @@ export function useDocxEditorRootOwner(
 /** @internal Returns true when a parent setup already owns the root. */
 export function useDocxEditorRootOwned(): boolean {
   return inject(docxEditorRootOwnerKey, false);
+}
+
+type FontErrorListener = NonNullable<DocxEditorRootEmit['fontError']>;
+
+// Vue removes declared event listeners from attrs. Read the current vnode so
+// replacing a listener does not rebuild the editor. A component that forwards
+// the event only handles it when the application listens at the other end.
+const forwardedFontErrors = new WeakMap<FontErrorListener, () => boolean>();
+
+function activeFontErrorListener(listener?: FontErrorListener): FontErrorListener | undefined {
+  return listener && forwardedFontErrors.get(listener)?.() !== false ? listener : undefined;
+}
+
+/** @internal Forward a component event only when its application listener exists. */
+export function useFontErrorForwarder(emit: FontErrorListener): FontErrorListener {
+  const owner = getCurrentInstance();
+  forwardedFontErrors.set(emit, () => {
+    const props = owner?.vnode.props;
+    return !!(
+      props?.onFontErrorOnce ||
+      props?.['onFont-errorOnce'] ||
+      activeFontErrorListener(props?.onFontError ?? props?.['onFont-error'])
+    );
+  });
+  return emit;
 }

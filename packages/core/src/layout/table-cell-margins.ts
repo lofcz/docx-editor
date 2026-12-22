@@ -1,7 +1,7 @@
 // `w:tblCellMar` and `w:tcMar` (17.4.42, 17.4.68): the padding inside a table cell.
 //
 // One unit, because a resolved margin is a four-way per-side fallback and every step of it
-// lives here: what Word defaults each side to, how a side is read from a file (both the
+// lives here: what each side defaults to, how a side is read from a file (both the
 // `w:left`/`w:right` and the ISO Strict `w:start`/`w:end` spellings), and how a cell's own
 // override merges over the table's. Layout reads the answer; the table structure lane owns
 // the order the sources are consulted in.
@@ -31,15 +31,15 @@ function attributeValue(node: OoxmlElement, localName: string): string | undefin
 /**
  * The uniform 3 pt (60 twip) inset this lane used to apply on every side.
  *
- * Word's defaults are not uniform — see {@link DEFAULT_CELL_MARGINS} — so nothing resolves
+ * The defaults are not uniform — see {@link DEFAULT_CELL_MARGINS} — so nothing resolves
  * against this any more. Kept because it is published.
  */
 export const CELL_PAD = 3;
 
 /**
- * Word's default left and right cell margin: 108 twips, which its UI rounds to 0.08".
+ * The default left and right cell margin: 108 twips, which common UIs round to 0.08".
  *
- * This is what `TableNormal` states, and `TableNormal` is what every Word-authored table
+ * This is what `TableNormal` states, and `TableNormal` is what every table from the standard styles
  * ultimately derives from. It is not the fallback for an omitted margin.
  */
 const DEFAULT_CELL_MARGIN_SIDE_PT = 108 / 20;
@@ -126,20 +126,28 @@ export function readMarginSides(container: OoxmlElement | undefined): StatedMarg
 }
 
 /**
- * Give every cell of one row the row's largest top margin, in place.
+ * Give every cell of one row the row's largest top and largest bottom margin, in place.
  *
- * A row lays out its content below one top padding: a cell whose own `w:tcMar` top is
- * smaller still starts its text where the cell with the largest top margin does (0, 100
- * and 300 twips against 300 twips, with and without paragraph spacing, measured). Bottom
- * margins stay per cell.
+ * A row lays out its content between one top padding and one bottom padding. A cell whose
+ * own `w:tcMar` (ECMA-376 Part 1 §17.4.68, `CT_TcMar`) top (§17.4.77) is smaller still
+ * starts its text where the cell with the largest top margin does (0, 100 and 300 twips
+ * against 300 twips, with and without paragraph spacing, measured). The bottom margin
+ * (§17.4.2, `CT_TblWidth`) works the same way: the row is as tall as its tallest content
+ * plus the largest bottom margin, and a bottom-aligned cell ends its text above that margin
+ * (measured in compatibility modes 12 and 15).
  */
-export function raiseRowTopMargins<Cell extends { readonly margins: CellMarginsPt }>(
+export function raiseRowMargins<Cell extends { readonly margins: CellMarginsPt }>(
   cells: Cell[]
 ): void {
   let top = 0;
-  for (const cell of cells) top = Math.max(top, cell.margins.top);
+  let bottom = 0;
+  for (const cell of cells) {
+    top = Math.max(top, cell.margins.top);
+    bottom = Math.max(bottom, cell.margins.bottom);
+  }
   for (const [index, cell] of cells.entries())
-    if (cell.margins.top < top) cells[index] = { ...cell, margins: { ...cell.margins, top } };
+    if (cell.margins.top < top || cell.margins.bottom < bottom)
+      cells[index] = { ...cell, margins: { ...cell.margins, top, bottom } };
 }
 
 /**

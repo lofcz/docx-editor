@@ -1,3 +1,5 @@
+// Evaluate w:kinsoku (CT_OnOff, ECMA-376 Part 1 §17.3.1.16) at each w:t boundary
+// (CT_Text, §17.3.3.31), including the boundaries between runs.
 // Line-break opportunities: Latin word boundaries and CJK ideographic breaking
 // (UAX #14, minimal ideographic form).
 //
@@ -91,7 +93,7 @@ export function lastCodePointOf(text: string): number | undefined {
 }
 
 /**
- * Dashes a line may break AFTER, the way Word wraps "ALPHA-PRIME" as "ALPHA-" / "PRIME":
+ * Dashes a line may break AFTER, so "ALPHA-PRIME" wraps as "ALPHA-" / "PRIME":
  * hyphen-minus, hyphen, en dash, em dash. U+2011 NON-BREAKING HYPHEN is deliberately
  * absent — its whole meaning is "no wrap here".
  */
@@ -144,9 +146,14 @@ export function isCombiningMark(cp: number | undefined): boolean {
  */
 export function marksContinue(before: number | undefined): boolean {
   if (before === undefined || before === 0x200b || before === 0x09) return false;
-  const char = String.fromCharCode(before);
-  return !ENDS_WITH_BREAKING_SPACE.test(char) && !BREAK_AFTER_DASH.has(char);
+  // The code unit `String.fromCharCode` keeps (ToUint16), as the character tests saw it.
+  const unit = before & 0xffff;
+  return !isBreakingSpaceUnit(unit) && !isBreakAfterDashUnit(unit);
 }
+
+/** {@link BREAK_AFTER_DASH} for one UTF-16 code unit. */
+const isBreakAfterDashUnit = (unit: number): boolean =>
+  unit === 0x2d || unit === 0x2010 || unit === 0x2013 || unit === 0x2014;
 
 /** U+200B ZERO WIDTH SPACE: an invisible break opportunity, common in Thai and Khmer text. */
 export const ZERO_WIDTH_SPACE = '\u200b';
@@ -156,6 +163,58 @@ export const ZERO_WIDTH_SPACE = '\u200b';
 /** A breaking space at a run's end or start: the break opportunities a run seam offers. */
 export const ENDS_WITH_BREAKING_SPACE = /[^\S\u00a0\u2007\u202f\ufeff]$/;
 export const STARTS_WITH_BREAKING_SPACE = /^[^\S\u00a0\u2007\u202f\ufeff]/;
+
+/**
+ * Whether one UTF-16 code unit is a breaking space: the class the two patterns above test at
+ * a run's end or start, JavaScript `\s` less U+00A0, U+2007, U+202F and U+FEFF. The line
+ * breaker asks it for every candidate, where a pattern match over the candidate costs more
+ * than the answer. Not a unit (NaN, from an empty string) is no space, as the patterns say.
+ */
+export function isBreakingSpaceUnit(unit: number): boolean {
+  if (unit <= 0x20) return unit === 0x20 || (unit >= 0x09 && unit <= 0x0d);
+  if (unit < 0x1680) return false;
+  return (
+    unit === 0x1680 ||
+    (unit >= 0x2000 && unit <= 0x200a && unit !== 0x2007) ||
+    unit === 0x2028 ||
+    unit === 0x2029 ||
+    unit === 0x205f ||
+    unit === 0x3000
+  );
+}
+
+/**
+ * Marks that never open a line after a space, so a space before one is no break opportunity
+ * (UAX #14 LB13): closing brackets, `!` and `?`, and the separators `,` `.` `:` `;`. A French
+ * `mot :` therefore wraps as one unit. The percent sign `%` (class PO) is held the same way.
+ * A tab before them still breaks, and so does a space before a leader: a mark followed by the
+ * same mark, a period, or an ellipsis, such as `.....` or `:……`. A label then ends its line and
+ * the leader opens the next.
+ */
+const GLUED_AFTER_SPACE = new Set(['!', '?', ',', '.', ':', ';', ')', ']', '}', '%']);
+
+/** Whether the mark at `text[at]` opens a leader (above). */
+const opensLeader = (text: string, at: number): boolean => {
+  const next = text[at + 1];
+  return next === text[at] || next === '.' || next === '\u2026';
+};
+
+/**
+ * In literal w:t text (CT_Text, ECMA-376 Part 1 §17.3.3.31), a period followed
+ * by an ASCII digit starts a number after a space. The space can end a line.
+ * This is a layout rule. The text element itself defines no line breaks.
+ */
+export function startsDecimal(mark: string | undefined, digit: string | undefined): boolean {
+  return mark === '.' && digit !== undefined && digit >= '0' && digit <= '9';
+}
+
+/** Whether the space that ends `candidate` holds to a mark at `text[at]` (LB13 above). */
+export const spaceHoldsToMark = (candidate: string, text: string, at: number): boolean =>
+  GLUED_AFTER_SPACE.has(text[at] ?? '') &&
+  !opensLeader(text, at) &&
+  !startsDecimal(text[at], text[at + 1]) &&
+  !candidate.endsWith('\t') &&
+  isBreakingSpaceUnit(candidate.charCodeAt(candidate.length - 1));
 
 /** Every kinsoku member and every ideographic range sits at or above this code unit. */
 const FIRST_IDEOGRAPHIC_UNIT = 0x2e80;
@@ -215,8 +274,20 @@ function mergeBoundaries(latin: readonly number[], cjk: readonly number[]): numb
  * A dash run breaks only after its LAST dash, mirroring how a run of spaces is one
  * boundary; a dash beside a space adds nothing the space boundary does not already give.
  */
-export function wordBoundaries(text: string, ideographic: boolean): number[] {
+export function wordBoundaries(
+  text: string,
+  ideographic: boolean,
+  breakAfterInitialHyphen = false
+): number[] {
   const boundaries: number[] = [];
+  // ECMA-376 Part 1 §17.3.3.31 w:t (CT_Text). Below U+2E80, no ideographic
+  // pair can break. With no tab, dash or zero-width space, only spaces split a run.
+  if (!/[\t\-\u2010\u2013\u2014\u200b\u2e80-\uffff]/.test(text)) {
+    for (let at = text.indexOf(' '); at !== -1; at = text.indexOf(' ', at + 1))
+      boundaries.push(at + 1);
+    if (boundaries.at(-1) !== text.length) boundaries.push(text.length);
+    return boundaries;
+  }
   for (let index = 0; index < text.length; index += 1) {
     const ch = text[index]!;
     if (ch === '\t') {
@@ -232,10 +303,15 @@ export function wordBoundaries(text: string, ideographic: boolean): number[] {
     } else if (
       BREAK_AFTER_DASH.has(ch) &&
       index > 0 &&
-      // A dash after a space opens its word ("-word") and stays with it, except before a
-      // right-to-left letter: there the dash may end the line alone, as the reference
-      // renders "... -word" in Arabic.
-      (text[index - 1] !== ' ' || RIGHT_TO_LEFT_LETTER.test(text[index + 1] ?? '')) &&
+      // After a space, a dash can end a line before a right-to-left letter.
+      // Modern lines also allow a literal hyphen-minus in w:t (CT_Text,
+      // ECMA-376 Part 1 §17.3.3.31) before a Latin letter. A minus sign
+      // before digits and w:noBreakHyphen (CT_Empty, §17.3.3.18) stay attached.
+      (text[index - 1] !== ' ' ||
+        RIGHT_TO_LEFT_LETTER.test(text[index + 1] ?? '') ||
+        (breakAfterInitialHyphen &&
+          ch === '-' &&
+          /\p{Script=Latin}/u.test(text[index + 1] ?? ''))) &&
       index + 1 < text.length &&
       text[index + 1] !== ' ' &&
       text[index + 1] !== ZERO_WIDTH_SPACE &&
@@ -280,6 +356,24 @@ export function cjkCutAllowedBetween(
 }
 
 /**
+ * The cut rule for a field result (`w:fldSimple`, `CT_SimpleField`, ECMA-376 §17.16.19, or a
+ * `w:fldChar` field, `CT_FldChar`, §17.16.18) that divides at the margin because lines break
+ * at characters (`breaksAtCharacters`). The emergency vetoes of {@link cjkChopCutAllowedAt} hold, a space may
+ * open the next line, and with `kinsoku` (`w:kinsoku`, `CT_OnOff`, §17.3.1.16) the kinsoku sets
+ * veto the cut as they do for other text.
+ */
+export function characterCutAllowedAt(kinsoku: boolean): (text: string, index: number) => boolean {
+  return (text, index) => {
+    if (index <= 0 || index >= text.length) return true;
+    if (emergencyCutVetoed(text, index)) return false;
+    return (
+      !kinsoku ||
+      cjkCutAllowedBetween(lastCodePointOf(text.slice(0, index)), text.codePointAt(index))
+    );
+  };
+}
+
+/**
  * Whether the oversized-word chop may cut `text` at `index`.
  *
  * The chop runs only for a word or protected group wider than its whole line. Such a group is
@@ -294,14 +388,21 @@ export function cjkChopCutAllowedAt(text: string, index: number): boolean {
   // No line starts with a zero-width space or a combining mark, even after an emergency cut,
   // nor right after a stacking sign before a letter, nor with a space that ink follows. A cut where only
   // line-end whitespace remains hangs that whitespace.
-  const next = text.charCodeAt(index);
-  if (
-    next === 0x200b ||
-    (isCombiningMark(text.codePointAt(index)) && marksContinue(text.charCodeAt(index - 1))) ||
-    stacksNext(text.charCodeAt(index - 1), text.codePointAt(index))
-  )
-    return false;
-  return !(next === 0x20 && withoutLineEndWhitespace(text).length > index);
+  if (emergencyCutVetoed(text, index)) return false;
+  return !(text.charCodeAt(index) === 0x20 && withoutLineEndWhitespace(text).length > index);
+}
+
+/**
+ * The seams no cut may take: before a zero-width space, before a combining mark that continues
+ * its base, and after a stacking sign before a letter.
+ */
+function emergencyCutVetoed(text: string, index: number): boolean {
+  const after = text.codePointAt(index);
+  return (
+    after === 0x200b ||
+    (isCombiningMark(after) && marksContinue(text.charCodeAt(index - 1))) ||
+    stacksNext(text.charCodeAt(index - 1), after)
+  );
 }
 
 /**
@@ -371,35 +472,44 @@ export type LineOpenDecision =
 export function lineOpenDecisionAt(
   lastEmitted: string,
   candidate: string,
-  afterIntraPieceCut: boolean
+  afterIntraPieceCut: boolean,
+  /** False under the rule `spaceBreaksBeforeClosingMark`: no space holds to a mark. */
+  spaceHoldsMarks = true
 ): LineOpenDecision {
+  const lastUnit = lastEmitted.length === 0 ? 0 : lastEmitted.charCodeAt(lastEmitted.length - 1);
+  const firstUnit = candidate.charCodeAt(0);
+  // The seam tests read the two code units beside it, as the seam patterns read the
+  // characters there (`isBreakingSpaceUnit`).
   const opportunity =
     afterIntraPieceCut ||
     lastEmitted === '' ||
-    ENDS_WITH_BREAKING_SPACE.test(lastEmitted) ||
-    lastEmitted.endsWith(ZERO_WIDTH_SPACE) ||
-    STARTS_WITH_BREAKING_SPACE.test(candidate) ||
-    (BREAK_AFTER_DASH.has(lastEmitted[lastEmitted.length - 1]!) &&
-      !BREAK_AFTER_DASH.has(candidate[0]!));
-  // Both seam units below the first ideographic range: no CJK rule can observe the seam,
-  // so the pre-ideographic decision above is final. This is the hot path for pure-Latin
-  // text — no decode, no set lookups. (A surrogate unit is above the threshold.)
-  const lastUnit = lastEmitted.length === 0 ? 0 : lastEmitted.charCodeAt(lastEmitted.length - 1);
-  const firstUnit = candidate.charCodeAt(0);
+    isBreakingSpaceUnit(lastUnit) ||
+    lastUnit === 0x200b ||
+    isBreakingSpaceUnit(firstUnit) ||
+    (isBreakAfterDashUnit(lastUnit) && !isBreakAfterDashUnit(firstUnit));
+  // Both seam units below the first combining mark: neither a zero-width space, a stacking
+  // sign nor a combining mark stands at the seam, so only the mark and break rules decide.
+  if (lastUnit < FIRST_CLUSTER_EXTENDER_UNIT && firstUnit < FIRST_CLUSTER_EXTENDER_UNIT) {
+    if (spaceHoldsMarks && spaceHoldsToMark(lastEmitted, candidate, 0)) return 'continues';
+    return opportunity ? 'opens' : 'continues';
+  }
   // UAX #14 LB7: never break before a zero-width space, even after a space.
   if ((firstUnit === 0x200b && lastUnit !== 0) || stacksNext(lastUnit, candidate.codePointAt(0)))
     return 'forbidden';
   // A combining mark never opens a line, even where grapheme rules end a cluster before it.
-  if (marksContinue(lastUnit || undefined) && isCombiningMark(candidate.codePointAt(0)))
+  if (isCombiningMark(candidate.codePointAt(0)) && marksContinue(lastUnit || undefined))
     return 'forbidden';
+  if (spaceHoldsMarks && spaceHoldsToMark(lastEmitted, candidate, 0)) return 'continues';
+  // Below the first ideographic range, only the cluster check remains.
+  // A surrogate unit is above this threshold.
   if (lastUnit < FIRST_IDEOGRAPHIC_UNIT && firstUnit < FIRST_IDEOGRAPHIC_UNIT) {
     // A run seam can split a combining mark, tone mark, or vowel sign from its base. Below
     // U+0300 no code point extends a cluster, so ASCII seams skip the check.
     // After a breaking space, a zero-width space, or a tab a mark starts a word, though
     // grapheme rules join it to the space.
     if (
-      marksContinue(lastUnit || undefined) &&
       firstUnit >= FIRST_CLUSTER_EXTENDER_UNIT &&
+      marksContinue(lastUnit || undefined) &&
       !clusterBreaksBetween(lastUnit, firstUnit)
     )
       return 'forbidden';

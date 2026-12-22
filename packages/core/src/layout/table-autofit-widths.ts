@@ -1,3 +1,4 @@
+import { drainLayoutSteps, TABLE_CELLS_PER_STEP, type LayoutSteps } from './layout-steps.ts';
 import { memoizedNestedNeed, type NestedTableNeed } from './nested-table-need-memo.ts';
 import { cachedAutofitCellWidths, widenedCellInsets } from './table-autofit-cell-cache.ts';
 import { rowForWidenedMeasurement } from './legacy-table-side-rules.ts';
@@ -30,13 +31,14 @@ import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { PAGE_BREAK_CHAR } from '../store/package/hard-break.ts';
 import { paragraphIsRtl } from './rtl-paragraph.ts';
 import { autofitPieces } from './table-autofit-pieces.ts';
+import { legacyCheckboxAdvancePt } from './field-pieces.ts';
 import {
   BREAK_AFTER_DASH,
   ENDS_WITH_BREAKING_SPACE,
   wordBoundaries,
   ZERO_WIDTH_SPACE,
 } from './cjk-line-break.ts';
-import { opensWithBreakingSpace, visibleWordCuts } from './paragraph-word-cuts.ts';
+import { opensWithBreakingSpace, holdsSpace, visibleWordCuts } from './paragraph-word-cuts.ts';
 import {
   automaticAutofitSpacing,
   cjkAutofitBreaks,
@@ -52,7 +54,11 @@ import type { FieldPageContext } from './field-projection.ts';
 import type { RefFieldContext } from './field-ref.ts';
 import type { NoteMarkContext } from './note-projection.ts';
 import { tocLinkRangesOf, type TocLinkRanges } from './toc-link-formatting.ts';
-import { cellStyleKey } from './autofit-value-token.ts';
+import {
+  cachedParagraphWidths,
+  type MinimumInputs,
+  type ParagraphWidths,
+} from './table-autofit-paragraph-cache.ts';
 import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
 import { piecesOfParagraphForDisplay } from './field-projection-display.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
@@ -62,7 +68,7 @@ import { fitTextGroupOf, opensWithoutBreak } from './fit-text-groups.ts';
 import * as fixedSpaces from './fixed-width-spaces.ts';
 import { styleForFontSlot } from './script-itemization.ts';
 import type { TextMeasurer } from './semantic-records.ts';
-import type { SemanticTableCell, SemanticTableStructure } from './semantic-table.ts';
+import type { SemanticTableStructure } from './semantic-table.ts';
 import {
   cascadeRunProperties,
   resolveParagraphLayoutInputs,
@@ -72,6 +78,7 @@ import { cellContentInsets } from './table-cell-geometry.ts';
 import { centeredLegacyReachPt, contentAlignedReachPt, leadingIndentPt } from './table-origin.ts';
 import {
   fixedNestedWidths,
+  legacyProportionalGrid,
   percentShareWidths,
   preferredSpreadWidths,
 } from './table-autofit-spread.ts';
@@ -169,76 +176,10 @@ export interface AutofitView {
 /** Below this a column is already as wide as its content needs. */
 const WIDTH_EPSILON_PT = 0.01;
 
-interface MinimumInputs {
-  readonly context: TableAutofitContext;
-  readonly view: AutofitView;
-  readonly tableCellStyle: SemanticTableCell['styleFormatting'] | undefined;
-}
-
-/** What a cached minimum was measured under: view identities and string tokens only. */
-interface MinimumKey {
-  readonly styleCascade: StyleCascadeTable | undefined;
-  readonly displayMode: RevisionDisplayMode;
-  readonly authorFilter: string;
-  readonly cellStyle: string;
-  /** Shared by every paragraph of a pass, so it usually compares by pointer. */
-  readonly passToken: string;
-  readonly paragraphToken: string;
-}
-
-/**
- * The last minimum per measurer and paragraph node, so an edit re-measures only the paragraphs
- * it changed. Keyed by the measurer first and holding only tokens in its values: neither a
- * disposed export measurer nor an earlier pass's field and drawing contexts live on through
- * the document's nodes.
- */
-const paragraphMinimums = new WeakMap<
-  TextMeasurer,
-  WeakMap<
-    OoxmlElement,
-    { readonly key: MinimumKey; readonly widths: ParagraphWidths; scope?: object }
-  >
->();
-
 /** A paragraph's narrowest and widest width: unbreakable segments, and lines left unwrapped. */
 export interface ContentWidths {
   readonly min: number;
   readonly max: number;
-}
-
-/** {@link ContentWidths} with the minimum a column that has to widen keeps. */
-interface ParagraphWidths extends ContentWidths {
-  /**
-   * The minimum once the column has to widen anyway: the first word after spaces that open the
-   * paragraph keeps its first-line indent, so it stays on the first line. `min` lets that word
-   * start the next line, which decides whether the column widens at all.
-   */
-  readonly minWidened: number;
-}
-
-function minimumKey(paragraph: OoxmlElement, inputs: MinimumInputs): MinimumKey | null {
-  const { context, view } = inputs;
-  // Both tokens or no cache: a paragraph token alone cannot see the pass inputs change.
-  if (!context.paragraphToken || context.passToken === undefined) return null;
-  return {
-    styleCascade: view.styleCascade,
-    displayMode: view.displayMode,
-    authorFilter: view.authorFilter?.cacheKey ?? '',
-    cellStyle: cellStyleKey(inputs.tableCellStyle),
-    passToken: context.passToken,
-    paragraphToken: context.paragraphToken(paragraph),
-  };
-}
-
-function sameKey(a: MinimumKey, b: MinimumKey): boolean {
-  return (
-    a.styleCascade === b.styleCascade &&
-    a.displayMode === b.displayMode &&
-    a.authorFilter === b.authorFilter &&
-    a.cellStyle === b.cellStyle &&
-    a.passToken === b.passToken &&
-    a.paragraphToken === b.paragraphToken
-  );
 }
 
 /**
@@ -268,32 +209,19 @@ export function paragraphContentWidthsPt(
 }
 
 function paragraphWidthsPt(paragraph: OoxmlElement, inputs: MinimumInputs): ParagraphWidths {
+  return cachedParagraphWidths(paragraph, inputs, measureParagraphWidths);
+}
+
+function measureParagraphWidths(paragraph: OoxmlElement, inputs: MinimumInputs): ParagraphWidths {
   const { context, view } = inputs;
   const { measurer } = context;
   const { styleCascade, displayMode } = view;
-  const scope = autofitReuseScope(context);
-  let byParagraph = paragraphMinimums.get(measurer);
-  if (!byParagraph) paragraphMinimums.set(measurer, (byParagraph = new WeakMap()));
-  const cached = byParagraph.get(paragraph);
-  if (
-    scope &&
-    cached?.scope === scope &&
-    cached.key.styleCascade === view.styleCascade &&
-    cached.key.displayMode === view.displayMode &&
-    cached.key.authorFilter === (view.authorFilter?.cacheKey ?? '') &&
-    cached.key.cellStyle === cellStyleKey(inputs.tableCellStyle)
-  )
-    return cached.widths;
-  const key = minimumKey(paragraph, inputs);
-  if (key && cached && sameKey(cached.key, key)) {
-    cached.scope = scope;
-    return cached.widths;
-  }
+  const listItem = context.listItems?.get(paragraph.id);
   const layoutInputs = resolveParagraphLayoutInputs(
     paragraph,
     Number.MAX_SAFE_INTEGER,
     styleCascade,
-    context.listItems?.get(paragraph.id),
+    listItem,
     inputs.tableCellStyle,
     true
   );
@@ -340,7 +268,6 @@ function paragraphWidthsPt(paragraph: OoxmlElement, inputs: MinimumInputs): Para
   const nextTabStop = (at: number): number => nextAutofitTabStop(tabs, at);
   // Where each line starts: the first one shifted by its first-line indent or hanging. A list
   // item's hanging slot belongs to its marker; its text starts back at the left indent.
-  const listItem = context.listItems?.get(paragraph.id);
   const firstShift = listItem ? Math.max(0, firstLine) : hanging > 0 ? -hanging : firstLine;
   // In legacy modes a word too wide for the first line breaks there, so the minimum leaves a
   // positive first-line indent out. A list item's marker slot still counts.
@@ -389,7 +316,7 @@ function paragraphWidthsPt(paragraph: OoxmlElement, inputs: MinimumInputs): Para
   let dashPending = false;
   // A dash that opens a run breaks after itself when text precedes it, as line breaking reads it.
   const wordCuts = visibleWordCuts(pieces, typography);
-  for (const piece of pieces) {
+  for (const [pieceIndex, piece] of pieces.entries()) {
     if (piece.style.hidden) continue;
     // A drawing that is not an inline atom (anchored, hidden, unresolved) takes no width in
     // the line, exactly as the line breaker skips its placeholder.
@@ -398,7 +325,8 @@ function paragraphWidthsPt(paragraph: OoxmlElement, inputs: MinimumInputs): Para
     const joined = BREAK_AFTER_DASH.has(piece.text[0] ?? '') || cjkBreaks?.opens(piece) === false;
     if (dashPending && !joined) close();
     dashPending = false;
-    // A table cell lays out as though page breaks were absent: the words around one join.
+    // A page break (w:br, CT_Br, ECMA-376 Part 1 §17.3.3.1) joins the surrounding
+    // words in a cell. It still makes the paragraph nonempty for the indent minimum.
     if (piece.text === PAGE_BREAK_CHAR) continue;
     if (piece.text === '\n') {
       // A break ends the first line, and with it the first-line indent.
@@ -431,9 +359,19 @@ function paragraphWidthsPt(paragraph: OoxmlElement, inputs: MinimumInputs): Para
     if (opensWithBreakingSpace(wordCuts, piece) && !opensWithoutBreak(piece)) close();
     const style = styleForFontSlot(piece.style, piece.fontSlot);
     const measure = (text: string): number => measureDisplayText(text, style, measurer);
-    if (piece.measureText !== undefined) {
-      advance(measure(piece.measureText));
-      segment += measure(piece.measureText);
+    // A legacy check box (`FORMCHECKBOX`, §17.16.5.20) takes the advance the line gives it,
+    // not the width of its placeholder glyph.
+    const fixedWidth =
+      piece.noteAdvancePt ??
+      (piece.fieldAtom?.formControl?.kind === 'checkbox'
+        ? legacyCheckboxAdvancePt(measurer, piece.style)
+        : // A text form field placeholder is one unit at its own advance.
+          piece.measureText !== undefined || fixedSpaces.isFormFieldPlaceholder(piece)
+          ? measure(piece.measureText ?? fixedSpaces.placeholderMeasureText(piece, piece.text))
+          : undefined);
+    if (fixedWidth !== undefined) {
+      advance(fixedWidth);
+      segment += fixedWidth;
       continue;
     }
     const boundaries =
@@ -470,9 +408,8 @@ function paragraphWidthsPt(paragraph: OoxmlElement, inputs: MinimumInputs): Para
         firstAfterSpaces = false;
         continue;
       }
-      // Joined text follows: the candidate's spaces are word text, and the segment goes on.
-      const groupContinues = wordCuts?.joined(piece, to) === true;
-      const ink = groupContinues
+      const held = holdsSpace(wordCuts, pieces, pieceIndex, candidate, to, typography);
+      const ink = held
         ? candidate
         : fixedSpaces.hangsWhole(piece)
           ? ''
@@ -494,7 +431,7 @@ function paragraphWidthsPt(paragraph: OoxmlElement, inputs: MinimumInputs): Para
       if (hyphen) segment += measure('-');
       // A space or a dash ends the segment, including a dash that ends its run; a plain run
       // seam does not.
-      if (groupContinues) continue;
+      if (held) continue;
       if (
         ink.length < candidate.length ||
         to < piece.text.length ||
@@ -509,13 +446,24 @@ function paragraphWidthsPt(paragraph: OoxmlElement, inputs: MinimumInputs): Para
   }
   close();
   endLine();
-  // An empty paragraph keeps its side indents and a list marker slot, never a first-line indent.
-  const emptyShift = listItem ? firstShift : Math.min(0, firstShift);
-  const min = widest > 0 ? widest : Math.max(0, left + right + emptyShift);
+  // For AutoFit (w:tblLayout, CT_TblLayoutType, ECMA-376 Part 1 §17.4.52,
+  // ST_TblLayoutType §17.18.87), a paragraph mark or preserved space can
+  // carry both w:ind offsets (CT_Ind, §17.3.1.12). Mode 15 measures each
+  // side separately after the first-line shift. Earlier modes add them.
+  // Keep the trailing indent when a short first word starts outside the
+  // cell. Typing one more character must not remove the mark's minimum.
+  const separate =
+    !listItem && hasCompatibilityRule(context.compatibilityMode, 'autofitMarkClampsIndents');
+  const trailing = Math.max(0, rtl ? left : right);
+  let min = separate ? Math.max(widest, trailing) : widest;
+  if (widest === 0) {
+    min = separate
+      ? Math.max(0, (rtl ? right : left) + minimumShift) + trailing
+      : Math.max(0, left + right + minimumShift);
+    if (!pieces.length && !listItem) return { min: 0, minWidened: 0, max: 0, markWidth: min };
+  }
   const minWidened = Math.max(min, widestWidened);
-  const widths = { min, max: Math.max(minWidened, longest), minWidened };
-  if (key) byParagraph.set(paragraph, { key, widths, scope });
-  return widths;
+  return { min, max: Math.max(minWidened, longest), minWidened };
 }
 
 function nestedTableMinimumPt(
@@ -673,6 +621,19 @@ export function autofitColumnMinimumsPt(
    */
   widenedKeepsFirstLine = true
 ): number[] {
+  return drainLayoutSteps(
+    autofitColumnMinimumSteps(structure, context, view, ifWidened, content, widenedKeepsFirstLine)
+  );
+}
+
+function* autofitColumnMinimumSteps(
+  structure: SemanticTableStructure,
+  context: TableAutofitContext,
+  view: AutofitView,
+  ifWidened?: number[],
+  content?: AutofitColumnContent,
+  widenedKeepsFirstLine = true
+): LayoutSteps<number[]> {
   const columnCount = structure.columnWidthsPt.length;
   // -1 marks a column no single-column cell measured; a measured empty column may be 0.
   const minimums = new Array<number>(columnCount).fill(-1);
@@ -684,12 +645,20 @@ export function autofitColumnMinimumsPt(
   const gapPt = cellSpacingGapPt(structure.cellSpacingPt);
   const cellWidths = spacedCellWidths(structure);
   // The margins a column keeps whole should its minimums overflow. These are the current
-  // margins, not the widened ones: the current ones matched the reference renderings.
+  // margins, not the widened ones: the current ones give the expected widths.
   const noteInsets = (column: number, insets: { left: number; right: number }): void => {
     if (content)
       content.insets[column] = Math.max(content.insets[column] ?? 0, insets.left + insets.right);
   };
+  // w:tblLayout (CT_TblLayoutType, §17.4.52) and w:tcW (CT_TblWidth, §17.4.71).
+  // Keep the column minima across pauses. No column can be sized until the last row.
+  let cells = 0;
   for (const row of structure.rows) {
+    if (cells >= TABLE_CELLS_PER_STEP) {
+      cells = 0;
+      yield;
+    }
+    cells += row.cells.length;
     const widenedRow =
       structure.outerRuleOffsetPt !== undefined && !structure.legacyContentAlignment
         ? rowForWidenedMeasurement(row, columnCount, content !== undefined)
@@ -739,9 +708,13 @@ export function autofitColumnMinimumsPt(
             view,
             tableCellStyle: cell.styleFormatting,
           });
-          least = Math.max(least, widths.min);
-          leastWidened = Math.max(leastWidened, widths.minWidened);
-          most = Math.max(most, widths.max);
+          // A final empty w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) ends
+          // the w:tc (CT_Tc, §17.4.65). Its end mark adds no width.
+          // Decide here so the paragraph cache stays independent of order.
+          const mark = block === cell.blocks.at(-1) ? 0 : (widths.markWidth ?? 0);
+          least = Math.max(least, widths.min, mark);
+          leastWidened = Math.max(leastWidened, widths.minWidened, mark);
+          most = Math.max(most, widths.max, mark);
         }
         const widened = widenedCellInsets(cell, collapsed, insets, widenedRow?.cells[cellIndex]);
         return {
@@ -766,6 +739,7 @@ export function autofitColumnMinimumsPt(
         content?.spans.push({
           from: cell.gridColumn,
           count: cell.gridSpan,
+          maximum: Math.max(0, most + around - covered),
           minimum: Math.max(0, (widenedKeepsFirstLine ? leastWidened : least) + around - covered),
           current: Math.max(0, least + measured.left + measured.right - covered),
         });
@@ -820,27 +794,51 @@ export function autofitColumnWidthsPt(
   context: TableAutofitContext,
   view: AutofitView
 ): readonly number[] {
+  return drainLayoutSteps(autofitColumnWidthsSteps(structure, contentWidthPt, context, view));
+}
+
+export function* autofitColumnWidthsSteps(
+  structure: SemanticTableStructure,
+  contentWidthPt: number,
+  context: TableAutofitContext,
+  view: AutofitView
+): LayoutSteps<readonly number[]> {
   const owner = autofitReuseScope(context) ?? context;
   let byStructure = passWidths.get(owner);
   if (!byStructure) passWidths.set(owner, (byStructure = new WeakMap()));
   const known = byStructure.get(structure);
   if (known && known.contentWidthPt === contentWidthPt) return known.widths;
-  if (structure.layoutFixed) {
-    // Only a nested fixed table reaches here: its columns give way down to their own minimums.
-    const widths = fixedNestedWidths(structure, contentWidthPt, () =>
-      fixedTableCellMinimums(structure, context, view)
-    );
-    byStructure.set(structure, { contentWidthPt, widths });
-    return widths;
-  }
+  const widths = structure.layoutFixed
+    ? fixedNestedWidths(structure, contentWidthPt, () =>
+        fixedTableCellMinimums(structure, context, view)
+      )
+    : yield* columnFit.fitWithinSharedGrid(structure, context.compatibilityMode, (table) =>
+        fitAutofitColumns(table, contentWidthPt, context, view)
+      );
+  byStructure.set(structure, { contentWidthPt, widths });
+  return widths;
+}
+
+function* fitAutofitColumns(
+  structure: SemanticTableStructure,
+  contentWidthPt: number,
+  context: TableAutofitContext,
+  view: AutofitView
+): LayoutSteps<readonly number[]> {
   // Whether the table widens is decided in its current geometry. Widening rebuilds every cell
   // and can change its insets, so a widened table sizes every column for that geometry.
   const ifWidened: number[] = [];
   const content = emptyColumnContent();
-  const minimumsNow = autofitColumnMinimumsPt(structure, context, view, ifWidened, content);
+  const minimumsNow = yield* autofitColumnMinimumSteps(
+    structure,
+    context,
+    view,
+    ifWidened,
+    content
+  );
   // Deleted content widens a column too: take the larger need of the two readings.
-  const markup = view.markupStructure;
-  if (markup && markup.columnWidthsPt.length === structure.columnWidthsPt.length) {
+  const markup = columnFit.markupForGrid(structure, view.markupStructure);
+  if (markup) {
     const markupView: AutofitView = { ...view, displayMode: 'all-markup' };
     mergeMarkupNeeds({ minimumsNow, ifWidened, content }, (widened, into) =>
       autofitColumnMinimumsPt(markup, context, markupView, widened, into)
@@ -854,7 +852,6 @@ export function autofitColumnWidthsPt(
   columnFit.keepFirstLineWhereWidening(ifWidened, minimumsNow, cellWidths, (plain) =>
     autofitColumnMinimumsPt(structure, context, view, plain, undefined, false)
   );
-  // A column a cell gives a preferred width starts from that width, not from the grid.
   const preferredWidths = cellWidths.map((width, column) =>
     content.preferredWidths[column] === undefined ? width : content.preferredWidths[column]! * scale
   );
@@ -878,22 +875,15 @@ export function autofitColumnWidthsPt(
       ? undefined
       : columnFit.autofitRefit(structure, content, cellWidths, minimumsNow, {
           depth: view.depth ?? 0,
+          markup: view.markupStructure,
           compatibilityMode: context.compatibilityMode,
         });
   const stretched =
     refit || sizedByContent || gaps > 0 || content.spans.length > 0
       ? undefined
       : columnFit.stretchAboveMinimums(structure.statedColumnWidthsPt, cellWidths, minimumsNow);
-  if (stretched) {
-    const widths = sameOrComputed(structure, stretched);
-    byStructure.set(structure, { contentWidthPt, widths });
-    return widths;
-  }
-  if (refit) {
-    const widths = sameOrComputed(structure, gaps > 0 ? columnsAroundCells(refit, gaps) : refit);
-    byStructure.set(structure, { contentWidthPt, widths });
-    return widths;
-  }
+  if (stretched) return sameOrComputed(structure, stretched);
+  if (refit) return sameOrComputed(structure, gaps > 0 ? columnsAroundCells(refit, gaps) : refit);
   // Widening may end shared grid lines, but not legacy content alignment, whose minimums hold.
   const spread = sizedByContent
     ? undefined
@@ -909,7 +899,7 @@ export function autofitColumnWidthsPt(
     const rule = structure.autoOuterRulePt ?? 0;
     const settledPt = cellWidths.reduce((sum, width) => sum + width, 0);
     const shrinkTo = Math.max(availableFor(roomWidthPt), settledPt - rule);
-    const widths = spread
+    return spread
       ? sameOrComputed(structure, spread)
       : rule > 0
         ? sameOrComputed(
@@ -921,8 +911,6 @@ export function autofitColumnWidthsPt(
             })
           )
         : structure.columnWidthsPt;
-    byStructure.set(structure, { contentWidthPt, widths });
-    return widths;
   }
   let minimums = spanAdjustedMinimums(preferredWidths, ifWidened, content.maximums, content.spans);
   // The table indent moves a leading-aligned table into the text column's room, and a table
@@ -959,14 +947,13 @@ export function autofitColumnWidthsPt(
         )
       : (percentShareWidths(structure, content, from, minimums, targetPt, view.depth ?? 0) ??
         widenAutofitColumns(from, minimums, targetPt, roomPt, { insets: content.insets }));
-  let cells = settle();
+  let cells = legacyProportionalGrid(structure, content, minimums, roomPt) ?? settle();
   const unstretched = columnFit.unstretchedBase(structure, cellWidths, cells, targetPt);
   if (unstretched) {
     minimums = columnFit.keepUnmeasured(minimums, content.measured, unstretched);
     cells = settle((base = unstretched));
   }
-  // A span the preferred widths held may lose its room as columns settle: hold it against
-  // the settled widths and settle again.
+  // A span may lose room as columns settle. Hold it against the settled widths and settle again.
   for (let round = 0; round < MAX_SPAN_ROUNDS; round++) {
     const short = content.spans.filter((span) => {
       let held = 0;
@@ -981,7 +968,5 @@ export function autofitColumnWidthsPt(
     minimums = raised;
     cells = settle();
   }
-  const widths = sameOrComputed(structure, gaps > 0 ? columnsAroundCells(cells, gaps) : cells);
-  byStructure.set(structure, { contentWidthPt, widths });
-  return widths;
+  return sameOrComputed(structure, gaps > 0 ? columnsAroundCells(cells, gaps) : cells);
 }

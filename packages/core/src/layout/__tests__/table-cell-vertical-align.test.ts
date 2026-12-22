@@ -13,7 +13,7 @@ const style = (id: string, properties: string, base = '') =>
   `<w:style w:type="table" w:styleId="${id}">${base ? `<w:basedOn w:val="${base}"/>` : ''}${properties}</w:style>`;
 function render(styles: string, direct = '') {
   const document = part(
-    `<w:document xmlns:w="${W}"><w:body><w:tbl><w:tblPr><w:tblStyle w:val="Child"/><w:tblLook w:firstRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="2000" w:hRule="atLeast"/></w:trPr><w:tc><w:tcPr>${direct}</w:tcPr><w:p><w:r><w:t>Aligned</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>`
+    `<w:document xmlns:w="${W}"><w:body><w:tbl><w:tblPr><w:tblStyle w:val="Child"/><w:tblLook w:firstRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="2000" w:hRule="atLeast"/></w:trPr><w:tc><w:tcPr>${direct}</w:tcPr><w:p><w:r><w:t>Aligned</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:body></w:document>`
   );
   const source = serializeOoxmlPart(document);
   const styleCascade = buildStyleCascadeTable(
@@ -45,8 +45,10 @@ test('a direct top value overrides inherited bottom alignment', () => {
 test('conditional alignment survives an inherited condition layer that omits it', () => {
   const styles =
     style(
+      // A whole-table `center` or `bottom` would hold against the condition
+      // (`styleCellVerticalAlign`), so the base style states only the condition.
       'Base',
-      '<w:tcPr><w:vAlign w:val="bottom"/></w:tcPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:vAlign w:val="center"/></w:tcPr></w:tblStylePr>'
+      '<w:tblStylePr w:type="firstRow"><w:tcPr><w:vAlign w:val="center"/></w:tcPr></w:tblStylePr>'
     ) +
     style(
       'Child',

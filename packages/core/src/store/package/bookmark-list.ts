@@ -16,6 +16,9 @@
 import { MAX_INLINE_CONTAINER_DEPTH, WML_NAMESPACE_URI } from './ooxml-shared.ts';
 import type { OoxmlNode, OoxmlParagraphNode, OoxmlPart } from './ooxml-tree.ts';
 import { paragraphOffsetIndex } from '../store/tree-op-segments.ts';
+import { currentFieldResultsMode } from './field-result-mode.ts';
+import { DESCENDANT_ID, paragraphContentFlags } from './paragraph-content-flags.ts';
+import { createRecentRootCache } from '../store/recent-root-cache.ts';
 import { bookmarkNameKey, isHiddenBookmarkName } from './bookmark-names.ts';
 
 /** File names longer than this are not listed. Bounds a hostile name, not an authored one. */
@@ -63,10 +66,201 @@ function wmlAttribute(node: OoxmlNode, localName: string): string | undefined {
   return undefined;
 }
 
+// Reuse pairs during selection previews and validation. A change to either
+// w:bookmarkStart (CT_Bookmark, ECMA-376 Part 1 §17.13.6.2) or w:bookmarkEnd
+// (CT_MarkupRange, §17.13.6.1) replaces the root. Field mode affects offsets.
+//
+// A scan keeps its records in a ledger. A root that only lost whole pairs gets a view of that
+// ledger with those pairs removed, so a range deletion that drops many enclosed bookmarks one
+// op at a time reads one scan, not one scan per op (`retainBookmarkPairsWithout`).
+//
+// An end pairs with the open start of its w:id (§17.13.6.1). The scan keeps at most one open
+// start per w:id, and a later start of an open w:id is ignored. So a w:id has no open start
+// after one of its ends. A listed pair is "detachable" when its start is the first marker of
+// its w:id or follows an end of it, and its end is the next marker of that w:id. Then no open
+// start exists before the pair or after it, and its removal pairs no other marker differently.
+// Removing a detachable pair keeps every other detachable pair detachable. Other pairs, such as
+// one whose start follows any start of its w:id, leave op by op with a full scan for each root.
+interface PairLedger {
+  /** Every record of the scanned root, with copies counted at that root. */
+  readonly base: readonly BookmarkRecord[];
+  /** Base index of each record, by its start marker's node id. */
+  readonly byStart: ReadonlyMap<string, number>;
+  /** Base index of each detachable pair. Empty for a capped scan. */
+  readonly detachable: ReadonlySet<number>;
+  /** Base index of each removed record, mapped to its removal sequence number. */
+  readonly removed: Map<number, number>;
+}
+
+interface PairView {
+  readonly ledger: PairLedger;
+  /** Removals at this root: the entries of `ledger.removed` with a lower sequence number. */
+  readonly removedCount: number;
+  list?: readonly BookmarkRecord[];
+}
+
+const pairsByMode = {
+  atomic: createRecentRootCache<PairView>(8),
+  editable: createRecentRootCache<PairView>(8),
+};
+
+let pairScans = 0;
+
+/** @internal Count complete pair scans in tests and action checks. */
+export function bookmarkPairScanTestRecorder(): { readonly scans: number; reset(): void } {
+  return {
+    get scans() {
+      return pairScans;
+    },
+    reset() {
+      pairScans = 0;
+    },
+  };
+}
+
+function isRemoved(view: PairView, index: number): boolean {
+  const at = view.ledger.removed.get(index);
+  return at !== undefined && at < view.removedCount;
+}
+
+/** The view's records, with copies recounted when names lost pairs. */
+function materialize(view: PairView): readonly BookmarkRecord[] {
+  const { base } = view.ledger;
+  if (view.removedCount === 0) return base;
+  const kept = base.filter((_, index) => !isRemoved(view, index));
+  const copies = new Map<string, number>();
+  for (const record of kept) {
+    const key = bookmarkNameKey(record.name);
+    copies.set(key, (copies.get(key) ?? 0) + 1);
+  }
+  return Object.freeze(
+    kept.map((record) => {
+      const count = copies.get(bookmarkNameKey(record.name)) ?? 1;
+      return count === record.copies ? record : Object.freeze({ ...record, copies: count });
+    })
+  );
+}
+
+function pairView(part: OoxmlPart): PairView {
+  const cache = pairsByMode[currentFieldResultsMode()];
+  const cached = cache.get(part.root);
+  if (cached) return cached;
+  const view = scanBookmarkPairs(part);
+  cache.set(part.root, view);
+  return view;
+}
+
+/**
+ * The pair a start and end marker form in this part, or undefined when they form none. Reads
+ * the cached pairs by start marker, so a removal can check its pair without a list search.
+ * `copies` counts the pairs at the last scan.
+ *
+ * @internal
+ */
+export function bookmarkPairAt(
+  part: OoxmlPart,
+  startNodeId: string,
+  endNodeId: string
+): BookmarkRecord | undefined {
+  const view = pairView(part);
+  const index = view.ledger.byStart.get(startNodeId);
+  if (index === undefined || isRemoved(view, index)) return undefined;
+  const record = view.ledger.base[index]!;
+  return record.endNodeId === endNodeId ? record : undefined;
+}
+
+/** Base indexes of these pairs when each is a distinct detachable pair listed at this root. */
+function detachablePairIndexes(view: PairView, startNodeIds: readonly string[]): number[] | null {
+  const { ledger } = view;
+  const indexes: number[] = [];
+  const seen = new Set<number>();
+  for (const startNodeId of startNodeIds) {
+    const index = ledger.byStart.get(startNodeId);
+    if (index === undefined || seen.has(index) || isRemoved(view, index)) return null;
+    if (!ledger.detachable.has(index)) return null;
+    seen.add(index);
+    indexes.push(index);
+  }
+  return indexes;
+}
+
+/**
+ * Whether the pairs that start at these markers are distinct, listed in this part, and each
+ * detachable: the start is the first marker of its w:id or follows an end of it, and the end is
+ * the next marker of that w:id. Removing such pairs pairs no other marker differently
+ * (§17.13.6.1), so each removal is the same in any order. False for a capped scan.
+ *
+ * @internal
+ */
+export function bookmarkPairsRemovableTogether(
+  part: OoxmlPart,
+  startNodeIds: readonly string[]
+): boolean {
+  return detachablePairIndexes(pairView(part), startNodeIds) !== null;
+}
+
+/**
+ * Record that `after` is `before` without the pairs that start at `startNodeIds`, and has no
+ * other change that a pair scan reads. Markers have no width, so every other record keeps its
+ * positions. Pairs match by w:id (§17.13.6.1), so removing detachable pairs cannot pair any
+ * other marker differently, and every other detachable pair stays detachable. A pair that is
+ * not detachable, or a scan that reached the listing cap, leaves `after` to a full scan.
+ *
+ * @internal
+ */
+export function retainBookmarkPairsWithout(
+  before: OoxmlPart,
+  after: OoxmlPart,
+  startNodeIds: readonly string[]
+): void {
+  for (const cache of [pairsByMode.atomic, pairsByMode.editable]) {
+    const view = cache.get(before.root);
+    if (!view || cache.get(after.root)) continue;
+    const indexes = detachablePairIndexes(view, startNodeIds);
+    if (!indexes) continue;
+    const { ledger } = view;
+    // Removals append to one shared map. A second edit of an older root copies its prefix.
+    const shared = view.removedCount === ledger.removed.size;
+    const next: PairLedger = shared
+      ? ledger
+      : {
+          ...ledger,
+          removed: new Map([...ledger.removed].filter(([, at]) => at < view.removedCount)),
+        };
+    let removedCount = view.removedCount;
+    for (const index of indexes) next.removed.set(index, removedCount++);
+    cache.set(after.root, { ledger: next, removedCount });
+  }
+}
+
+// A w:tbl (CT_Tbl, ECMA-376 Part 1 §17.4.37) without markers only
+// resolves pending starts at its first w:p (CT_P, §17.3.1.22) and supplies
+// its last paragraph for a following end. Reuse those edges across edits.
+interface TableEdges {
+  readonly depth: number;
+  readonly first: OoxmlParagraphNode;
+  readonly last: OoxmlParagraphNode;
+}
+const unmarkedTables = new WeakMap<OoxmlNode, TableEdges>();
+
+// Clearing text keeps every paragraph id and cannot introduce a marker.
+// The first edge always has offset zero. The last edge uses the text
+// length, so rescan if the edit reached the final paragraph.
+export function retainUnmarkedTable(
+  before: OoxmlNode,
+  after: OoxmlNode,
+  cleared: ReadonlySet<string>
+): void {
+  const edges = unmarkedTables.get(before);
+  if (edges && !cleared.has(edges.last.id)) unmarkedTables.set(after, edges);
+}
+
 interface OpenStart {
   readonly name: string;
   readonly nodeId: string;
   readonly start: BookmarkPosition | null;
+  /** No marker of the w:id precedes this start, or an end does. */
+  readonly afterEnd: boolean;
 }
 
 /**
@@ -75,27 +269,48 @@ interface OpenStart {
  * @internal Includes each duplicate pair so range edits address only the enclosed markers.
  */
 export function listBookmarkPairs(part: OoxmlPart): readonly BookmarkRecord[] {
+  const view = pairView(part);
+  return (view.list ??= materialize(view));
+}
+
+/** One complete walk of the part, bounded by the listing cap and the depth limits. */
+function scanBookmarkPairs(part: OoxmlPart): PairView {
+  pairScans += 1;
+  /** The last visited marker of each w:id, listed or not. */
+  const lastMarker = new Map<string, OoxmlNode>();
+  let capped = false;
   const open = new Map<string, OpenStart>();
   /** Starts between blocks, waiting for the paragraph that follows them. */
   const pendingStarts: string[] = [];
   const closed: {
     readonly order: number;
     readonly key: string;
+    readonly detachable: boolean;
     readonly record: Omit<BookmarkRecord, 'copies'>;
   }[] = [];
   const copies = new Map<string, number>();
   const startOrder = new Map<string, number>();
   let order = 0;
-  let previous: BookmarkPosition | null = null;
+  let previous: OoxmlParagraphNode | null = null;
+  let table: { first?: OoxmlParagraphNode; marked: boolean } | undefined;
+  const previousEnd = (): BookmarkPosition | null =>
+    previous && { paragraphId: previous.id, offset: paragraphOffsetIndex(previous).length };
 
   const openStart = (node: OoxmlNode, at: BookmarkPosition | null): void => {
-    if (open.size >= MAX_LISTED_BOOKMARKS || closed.length >= MAX_LISTED_BOOKMARKS) return;
+    if (table) table.marked = true;
     const id = wmlAttribute(node, 'id');
+    const before = id === undefined ? undefined : lastMarker.get(id);
+    if (id !== undefined) lastMarker.set(id, node);
+    if (open.size >= MAX_LISTED_BOOKMARKS || closed.length >= MAX_LISTED_BOOKMARKS) {
+      capped = true;
+      return;
+    }
     const name = wmlAttribute(node, 'name');
     if (id === undefined || name === undefined) return;
     if (name.length === 0 || name.length > MAX_LISTED_NAME_LENGTH) return;
     if (open.has(id)) return;
-    open.set(id, { name, nodeId: node.id, start: at });
+    const afterEnd = before === undefined || before.kind === 'bookmarkEnd';
+    open.set(id, { name, nodeId: node.id, start: at, afterEnd });
     startOrder.set(id, order++);
     if (at === null) pendingStarts.push(id);
   };
@@ -103,9 +318,13 @@ export function listBookmarkPairs(part: OoxmlPart): readonly BookmarkRecord[] {
   const closeEnd = (node: OoxmlNode, at: BookmarkPosition | null): void => {
     const id = wmlAttribute(node, 'id');
     if (id === undefined) return;
+    if (table) table.marked = true;
+    const before = lastMarker.get(id);
+    lastMarker.set(id, node);
     const started = open.get(id);
     if (!started) return;
     open.delete(id);
+    const detachable = started.afterEnd && before?.id === started.nodeId;
     const start = started.start ?? at;
     const end = at ?? started.start;
     if (!start || !end) return;
@@ -114,6 +333,7 @@ export function listBookmarkPairs(part: OoxmlPart): readonly BookmarkRecord[] {
     closed.push({
       order: startOrder.get(id) ?? 0,
       key,
+      detachable,
       record: {
         name: started.name,
         hidden: isHiddenBookmarkName(started.name),
@@ -134,7 +354,14 @@ export function listBookmarkPairs(part: OoxmlPart): readonly BookmarkRecord[] {
   };
 
   const visitParagraph = (paragraph: OoxmlParagraphNode): void => {
-    resolvePending({ paragraphId: paragraph.id, offset: 0 });
+    if (table) table.first ??= paragraph;
+    if (pendingStarts.length) resolvePending({ paragraphId: paragraph.id, offset: 0 });
+    // Both markers require w:id (CT_Bookmark, §17.13.6.2 and
+    // CT_MarkupRange, §17.13.6.1). Reuse the paragraph scan from layout.
+    if (!(paragraphContentFlags(paragraph) & DESCENDANT_ID)) {
+      previous = paragraph;
+      return;
+    }
     let offsets: ReturnType<typeof paragraphOffsetIndex> | undefined;
     const positionOf = (marker: OoxmlNode): BookmarkPosition => ({
       paragraphId: paragraph.id,
@@ -149,27 +376,55 @@ export function listBookmarkPairs(part: OoxmlPart): readonly BookmarkRecord[] {
       for (const child of node.children) walk(child, depth + 1);
     };
     for (const child of paragraph.children) walk(child, 0);
-    previous = {
-      paragraphId: paragraph.id,
-      offset: (offsets ??= paragraphOffsetIndex(paragraph)).length,
-    };
+    previous = paragraph;
   };
 
   const visitBlock = (node: OoxmlNode, depth: number): void => {
     if (node.kind === 'textValue' || depth > MAX_BLOCK_DEPTH) return;
     if (node.kind === 'paragraph') return visitParagraph(node);
     if (node.kind === 'bookmarkStart') return openStart(node, null);
-    if (node.kind === 'bookmarkEnd') return closeEnd(node, previous);
+    if (node.kind === 'bookmarkEnd') return closeEnd(node, previousEnd());
+    if (node.kind === 'table' && !table) {
+      const edges = unmarkedTables.get(node);
+      if (edges?.depth === depth) {
+        if (pendingStarts.length) resolvePending({ paragraphId: edges.first.id, offset: 0 });
+        previous = edges.last;
+        return;
+      }
+      table = { marked: false };
+      for (const child of node.children) visitBlock(child, depth + 1);
+      if (!table.marked && table.first && previous) {
+        unmarkedTables.set(node, { depth, first: table.first, last: previous });
+      }
+      table = undefined;
+      return;
+    }
     for (const child of node.children) visitBlock(child, depth + 1);
   };
 
   visitBlock(part.root, 0);
   // Starts that no paragraph followed close against the last paragraph in the part.
-  if (previous) resolvePending(previous);
+  if (pendingStarts.length && previous) resolvePending(previousEnd()!);
   closed.sort((a, b) => a.order - b.order);
-  return Object.freeze(
-    closed.map((entry) => Object.freeze({ ...entry.record, copies: copies.get(entry.key) ?? 1 }))
+  const pairs = Object.freeze(
+    closed.map(({ record, key }) =>
+      Object.freeze({
+        ...record,
+        start: Object.freeze(record.start),
+        end: Object.freeze(record.end),
+        copies: copies.get(key) ?? 1,
+      })
+    )
   );
+  // A capped scan dropped starts that a removal could expose, so nothing derives from it.
+  const detachable = new Set<number>();
+  if (!capped) closed.forEach((entry, index) => entry.detachable && detachable.add(index));
+  const byStart = new Map(pairs.map((record, index) => [record.startNodeId, index]));
+  return {
+    ledger: { base: pairs, byStart, detachable, removed: new Map() },
+    removedCount: 0,
+    list: pairs,
+  };
 }
 
 /** List each name once, using its first marker pair in document order. @public */

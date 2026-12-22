@@ -97,18 +97,19 @@ function progressLayouts(
 
 describe('section vertical alignment before a pass ends', () => {
   // Every fifth line sits in a content control; 40 lines fill four pages.
-  const lines = (edited: number) =>
+  const lines = (...edited: readonly number[]) =>
     Array.from({ length: 40 }, (_, index) => {
-      const paragraph = p(index === edited ? 'edited' : `line ${index}`);
+      const paragraph = p(edited.includes(index) ? 'edited' : `line ${index}`);
       return index % 5 === 0 ? control(index + 1, paragraph) : paragraph;
     }).join('');
   const numbered = (body: string, start?: number) =>
     start ? body.replace('<w:vAlign', `<w:pgNumType w:start="${start}"/><w:vAlign`) : body;
 
   for (const [name, edited, start] of [
-    ['an edit on the first page', 0, undefined],
-    ['an edit on a later page', 25, undefined],
-    ['an edit that also renumbers the pages', 25, 2],
+    // Two paragraphs: a pass that changes the text of one ends on that page, with no report.
+    ['an edit on the first page', [0, 1], undefined],
+    ['an edit on a later page', [25], undefined],
+    ['an edit that also renumbers the pages', [25], 2],
   ] as const)
     test(`reports match the finished pass, bounds too: ${name}`, () => {
       const session = createLayoutSession();
@@ -117,7 +118,7 @@ describe('section vertical alignment before a pass ends', () => {
       // The reports show the previous pass's pages after the ones this pass completed.
       const edit = readOoxmlPart(
         numbered(
-          `<w:document xmlns:w="${W}"><w:body>${lines(edited)}${SECT}</w:body></w:document>`,
+          `<w:document xmlns:w="${W}"><w:body>${lines(...edited)}${SECT}</w:body></w:document>`,
           start
         ),
         { name: '/word/document.xml', contentType: 'application/xml' }

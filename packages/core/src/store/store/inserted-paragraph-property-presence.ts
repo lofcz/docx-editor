@@ -1,8 +1,9 @@
-import { secureRandomUuid } from '../package/random-uuid.ts';
 import type { OoxmlElement, OoxmlNode } from '../package/ooxml-tree.ts';
 
 export const INSERTED_PARAGRAPH_PROPERTY_NS =
   'urn:docx-editor:inserted-paragraph-property-presence:1';
+/** Bound on the mark itself, so the name is fixed and equal edits write equal documents. */
+const PREFIX = 'paragraphOrigin';
 
 /** Retain only source container presence, never formatting or document text. */
 export function withInsertedParagraphPropertyPresence(
@@ -26,19 +27,18 @@ function withPropertyPresence(
   mark: OoxmlElement,
   properties: 'pPr' | 'pPr rPr' | 'absent pPr' | 'trPr' | 'tcPr' | 'absent trPr' | 'absent tcPr'
 ): OoxmlElement {
-  const prefix = `paragraphOrigin${secureRandomUuid().replace(/-/g, '')}`;
   return {
     ...mark,
     namespaceBindings: [
       ...mark.namespaceBindings,
-      { prefix, namespaceUri: INSERTED_PARAGRAPH_PROPERTY_NS },
+      { prefix: PREFIX, namespaceUri: INSERTED_PARAGRAPH_PROPERTY_NS },
     ],
     attributes: [
       ...mark.attributes,
       {
         kind: 'genericExtension',
         namespaceUri: INSERTED_PARAGRAPH_PROPERTY_NS,
-        prefix,
+        prefix: PREFIX,
         localName: 'properties',
         value: properties,
       },

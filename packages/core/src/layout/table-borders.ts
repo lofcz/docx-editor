@@ -72,7 +72,7 @@ export type TableBorderSide =
       readonly color: string | null;
       /**
        * Painted band in points: `w:sz` (eighths of a point), or the whole band of `line`.
-       * Every layout dimension reads this width: content insets, row bands, table origin.
+       * Layout reserves whole twips through borderExtentPt.
        */
       readonly widthPt: number;
       /**
@@ -226,7 +226,7 @@ const STYLE_FROM_VAL = new Map<string, TableBorderStyle>([
   ['dashSmallGap', 'dashed'],
   ['dotDash', 'dashed'],
   ['dotDotDash', 'dashed'],
-  // Common Word aliases → nearest CSS-representable style.
+  // Common aliases → nearest CSS-representable style.
   ['wave', 'single'],
   ['hairline', 'single'],
   ['inset', 'single'],
@@ -359,7 +359,7 @@ export function readCellBorders(tcPr: OoxmlElement | undefined): CellBorderBox {
   };
 }
 
-/** Word's weighted border selection (MS-OI29500 §2.1.169, tcBorders).
+/** Weighted border selection (MS-OI29500 §2.1.169, tcBorders).
  * https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/7c791c5d-44c3-4fe8-abdd-8f136761bb93
  */
 export function borderWeight(side: TableBorderSide): number {
@@ -697,7 +697,7 @@ export function publishFromIntervals(
       ) {
         // Multi-interval simple edges cannot use CSS border-*; publish stroke geometry.
         // A full simple RIGHT edge publishes it too: CSS draws a right border INSIDE its
-        // element, and the reference draws every vertical rule from the grid line
+        // element, and every vertical rule draws from the grid line
         // rightward. A left, top or separated bottom edge already starts at its own line,
         // which is exactly what CSS border-box draws, so those stay on CSS. A patterned or
         // multi-stroke line style always publishes, split into its own strokes.
@@ -808,11 +808,26 @@ export function resolveTableCellBorderGrid(
       const isTop = rowIndex === 0;
       const isBottom = lastMergeRow === rowCount - 1;
       const lastCol = cell.gridColumn + cell.gridSpan - 1;
+      // A vertically merged cell (`w:vMerge`, ECMA-376 Part 1 §17.4.84) keeps each member's
+      // own `w:tcBorders` (§17.4.66): the restart cell gives the top edge, each row's member
+      // gives the left and right edges beside that row, and the last member gives the bottom.
+      const member = (r: number): BorderGridCell => {
+        if (r === rowIndex) return cell;
+        const owner = ownerAt(ownership, r, cell.gridColumn, work);
+        return owner?.cell.vMergeContinue && owner.cell.gridColumn === cell.gridColumn
+          ? owner.cell
+          : cell;
+      };
+      const last = member(lastMergeRow);
 
-      // --- top (outer only; interior owned by row above) — per grid column ---
+      // --- top (outer; interior owned by row above) — per grid column ---
+      // A column with no cell above (`gridBefore`/`gridAfter` in the row above, ECMA-376 Part 1
+      // §17.4.15/§17.4.14) is an outer edge too, so the cell draws the table's top border there.
+      // A row's cells are contiguous, so the row above covers exactly its extent.
       const top: RawInterval[] = [];
-      if (isTop) {
-        for (let col = cell.gridColumn; col <= lastCol; col += 1) {
+      const above = isTop ? undefined : rowExtents[rowIndex - 1];
+      for (let col = cell.gridColumn; col <= lastCol; col += 1) {
+        if (isTop || !above || col < above.start || col >= above.end) {
           appendInterval(top, col, col + 1, effective(cell, 'top', false));
         }
       }
@@ -821,7 +836,7 @@ export function resolveTableCellBorderGrid(
       const left: RawInterval[] = [];
       for (let r = rowIndex; r <= lastMergeRow; r += 1) {
         if (cell.gridColumn !== rowExtents[r]?.start) continue;
-        appendInterval(left, r, r + 1, effective(cell, 'left', false));
+        appendInterval(left, r, r + 1, effective(member(r), 'left', false));
       }
 
       // --- bottom (owned here; conflict with below.top per grid column) ---
@@ -829,16 +844,19 @@ export function resolveTableCellBorderGrid(
       for (let col = cell.gridColumn; col <= lastCol; col += 1) {
         let edge: TableBorderSide;
         if (isBottom) {
-          edge = effective(cell, 'bottom', false);
+          edge = effective(last, 'bottom', false);
         } else {
           const below = ownerAt(ownership, lastMergeRow + 1, col, work);
           // Suppress only intervals whose below cell is a vMerge continue covering this col.
           if (below?.cell.vMergeContinue) {
             edge = OMITTED;
+          } else if (!below) {
+            // No cell below this column: an outer edge, as the top edge above.
+            edge = effective(last, 'bottom', false);
           } else {
             edge = resolveBorderConflict(
-              effective(cell, 'bottom', true),
-              below ? effective(below.cell, 'top', true) : (cell.rowTableBorders ?? table).insideH
+              effective(last, 'bottom', true),
+              effective(below.cell, 'top', true)
             );
           }
         }
@@ -849,15 +867,16 @@ export function resolveTableCellBorderGrid(
       const right: RawInterval[] = [];
       for (let r = rowIndex; r <= lastMergeRow; r += 1) {
         let edge: TableBorderSide;
+        const own = member(r);
         if (lastCol >= (rowExtents[r]?.end ?? columnCount) - 1) {
-          edge = effective(cell, 'right', false);
+          edge = effective(own, 'right', false);
         } else {
           const neighbor = ownerAt(ownership, r, lastCol + 1, work);
           edge = resolveBorderConflict(
-            effective(cell, 'right', true),
+            effective(own, 'right', true),
             neighbor
               ? effective(neighbor.cell, 'left', true)
-              : (cell.rowTableBorders ?? table).insideV
+              : (own.rowTableBorders ?? table).insideV
           );
         }
         appendInterval(right, r, r + 1, edge);
@@ -949,14 +968,22 @@ export function resolveTableCellBorderGrid(
 }
 
 /**
- * The painted band of an edge in points, else `0`. A compound line style reports its whole
- * band, the width every layout dimension reads.
+ * Space reserved for a table or cell border (w:tblBorders, CT_TblBorders,
+ * ECMA-376 Part 1 §17.4.38 and w:tcBorders, CT_TcBorders, §17.4.66).
+ * Layout truncates w:sz (CT_Border, §17.3.4, ST_EighthPointMeasure,
+ * §17.18.23) to whole twips before building a compound band (ST_Border,
+ * §17.18.2). Conflict resolution and paint retain the authored stroke.
  */
 export function borderExtentPt(
   edge: ResolvedTableBorderEdge | TableBorderSide | undefined
 ): number {
   if (!edge || ('state' in edge && edge.state !== 'edge')) return 0;
-  return edge.widthPt;
+  const stroke = edge.sizePt ?? edge.widthPt;
+  const reserved = Math.floor(stroke * 20 + 1e-8) / 20;
+  if (reserved === stroke) return edge.widthPt;
+  return edge.line && edge.sizePt !== undefined
+    ? borderStrokeWidthPt(edge.line, reserved)
+    : reserved;
 }
 
 export const EMPTY_TABLE_BORDER_BOX = EMPTY_TABLE_BORDERS;

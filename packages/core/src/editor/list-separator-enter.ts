@@ -20,7 +20,7 @@ import { propertyElement } from '../store/store/tree-op-properties.ts';
 import type { RevisionAttributionInput } from '../store/store/tree-op-types.ts';
 import { nextRevisionId } from '../store/store/tree-op-revision-ids.ts';
 
-/** Continue Word's single blank-paragraph separator between items of an existing list. */
+/** Continue the single blank-paragraph separator between items of an existing list. */
 export function listSeparatorEnter(
   part: OoxmlPart,
   layout: SemanticLayout,
@@ -37,9 +37,11 @@ export function listSeparatorEnter(
   if (gap?.kind !== 'paragraph' || previous?.kind !== 'paragraph') return null;
   if (!isBlankListSeparator(gap)) return null;
   const marker = markerHolding(layout, paragraph.id);
+  // A plain w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) cannot continue
+  // a w:numPr list (CT_NumPr, §17.3.1.19). Avoid indexing its neighbours.
+  if (!marker) return null;
   const priorMarker = markerHolding(layout, previous.id);
-  if (!marker || marker.numId !== priorMarker?.numId || marker.level !== priorMarker.level)
-    return null;
+  if (marker.numId !== priorMarker?.numId || marker.level !== priorMarker.level) return null;
   if (markerHolding(layout, gap.id)) return null;
 
   const element = (
@@ -86,7 +88,7 @@ export function listSeparatorEnter(
       )
     );
   const mark = element('separator-mark', 'runProperties', 'rPr', markChildren);
-  // Word gives the separator List Paragraph and the typing face, not the previous gap's
+  // The separator gets List Paragraph and the typing face, not the previous gap's
   // indents, numbering, spacing, bookmarks, or section properties.
   const separatorProperties = element('separator-properties', 'paragraphProperties', 'pPr', [
     ...(style ? [style] : []),

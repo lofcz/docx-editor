@@ -13,16 +13,30 @@
 // interleaved `let`s reset from three places, and the omission had no obvious home.
 
 import type { PaginatedSurface, PaginatedSurfaceState } from './paginated-surface-contract.ts';
-import type { SemanticSelection as SurfaceSelection } from '@docx-editor.dev/core/layout';
+import type {
+  SemanticLayout,
+  SemanticSelection as SurfaceSelection,
+} from '@docx-editor.dev/core/layout';
 import { resolveSelectedDrawingRecord } from './docx-editor-images.ts';
 import { drawingSelectionIntentKey } from './group-member-selection.ts';
 import { selectionsMatch } from './docx-editor-support.ts';
+import { noteDisplayMarkOf } from './surface-note-state.ts';
+
+// Retaining the last layout in a subscriber would also retain all its pages after
+// the subscriber stops reading. The token can outlive the layout without keeping it alive.
+const layoutKeys = new WeakMap<SemanticLayout, { readonly revision: number }>();
+
+export function publishedLayoutKey(layout: SemanticLayout) {
+  let key = layoutKeys.get(layout);
+  if (!key) layoutKeys.set(layout, (key = { revision: layout.revision }));
+  return key;
+}
 
 /** The observable surface state one publish reported, reduced to comparable keys. */
 interface PublishKeys {
   selection: SurfaceSelection | null;
   /**
-   * The armed typing format (Word's stored marks).
+   * The armed typing format (stored marks).
    *
    * Arming moves NO document revision and NO caret, so neither of the facade's two change
    * signals fires for it — and a host that only ever hears events would leave its Bold
@@ -59,6 +73,16 @@ interface PublishKeys {
    * caret, so a page counter kept the partial total until something else moved.
    */
   pageCount: number;
+  layout: ReturnType<typeof publishedLayoutKey> | null;
+  /**
+   * The mark the pages show for the open note, or null when no note is open.
+   *
+   * With numbering that restarts on each page (numRestart, CT_NumRestart; ECMA-376 Part 1,
+   * 17.11.19), any relayout can renumber the open note: a font that finishes loading, or pages
+   * laid out in background tasks. That moves no revision and no caret, so the label that names
+   * the note kept the old mark until something else moved.
+   */
+  noteMark: string | null;
 }
 
 const EMPTY: PublishKeys = {
@@ -70,11 +94,23 @@ const EMPTY: PublishKeys = {
   formatPainter: 'off/none',
   collaborationStatus: 'inactive',
   pageCount: 0,
+  layout: null,
+  noteMark: null,
 };
+
+/**
+ * The open note's mark in the published layout. No flush: a read that flushes pending input in
+ * a render would defeat the input yield, and a relayout that moves the mark publishes again.
+ */
+export function openNoteMarkOf(surface: PaginatedSurface): string | null {
+  const scope = surface.activeScope();
+  return scope.kind === 'note' ? noteDisplayMarkOf(surface.publishedLayout(), scope.id) : null;
+}
 
 function keysOf(state: PaginatedSurfaceState, surface: PaginatedSurface): PublishKeys {
   const hf = surface.headerFooterState?.();
-  const resource = resolveSelectedDrawingRecord(surface)?.resource;
+  const layout = surface.publishedLayout();
+  const resource = resolveSelectedDrawingRecord(surface, () => layout)?.resource;
   return {
     selection: state.selection,
     pendingFormat: state.pendingFormat,
@@ -86,11 +122,15 @@ function keysOf(state: PaginatedSurfaceState, surface: PaginatedSurface): Publis
     formatPainter: `${state.formatPainter.mode}/${state.formatPainter.level}`,
     collaborationStatus: state.collaborationStatus,
     pageCount: state.pageCount,
+    layout: publishedLayoutKey(layout),
+    noteMark: openNoteMarkOf(surface),
   };
 }
 
-/** What a publish moved. @internal */
-export type PublishMove = 'nothing' | 'pages' | 'state';
+/**
+ * Whether a publish moved geometry, other observable state, or neither. @internal
+ */
+export type PublishMove = 'nothing' | 'layout' | 'state';
 
 /**
  * Tracks what the last emitted tick reported, and answers whether this one differs.
@@ -99,7 +139,7 @@ export type PublishMove = 'nothing' | 'pages' | 'state';
  */
 export interface PublishSignal {
   /**
-   * What this publish moved — nothing, only the page count, or other observable state — and
+   * What this publish moved — nothing, only layout reads, or other observable state — and
    * adopt it as the new baseline either way: a publish that is not emitted is still the most
    * recent truth, so the NEXT one must be compared against it rather than against the last
    * one a host happened to hear.
@@ -124,9 +164,20 @@ export function createPublishSignal(): PublishSignal {
         next.drawingResource === last.drawingResource &&
         next.formatPainter === last.formatPainter &&
         next.collaborationStatus === last.collaborationStatus;
-      const pages = next.pageCount !== last.pageCount;
+      // A published read (the snapshot, `isActive`) answered from the layout this pass replaced.
+      const settled = surface.takeSettledPublishedRead?.() === true;
+      // Font metrics (rFonts, CT_Fonts, ECMA-376 Part 1, 17.3.2.26) can move the
+      // caret and review anchors without an edit, a pending read or a page count change.
+      // An edit already emits change. Only a second layout of the same revision needs
+      // an independent notice. A scroll or a repaint keeps the layout.
+      const reflow =
+        last.layout !== null &&
+        next.layout !== last.layout &&
+        next.layout?.revision === last.layout.revision;
+      const layout =
+        reflow || settled || next.pageCount !== last.pageCount || next.noteMark !== last.noteMark;
       last = next;
-      return !quiet ? 'state' : pages ? 'pages' : 'nothing';
+      return !quiet ? 'state' : layout ? 'layout' : 'nothing';
     },
     adopt(surface) {
       last = keysOf(surface.state(), surface);
@@ -134,5 +185,22 @@ export function createPublishSignal(): PublishSignal {
     reset() {
       last = { ...EMPTY };
     },
+  };
+}
+
+/**
+ * One layout notice per task, after the render that moved the geometry.
+ * The relayout is still inside its render, so a host read that heard it there could commit
+ * buffered typing in the middle of one.
+ */
+export function createLayoutNotice(emit: () => void): () => void {
+  let queued = false;
+  return () => {
+    if (queued) return;
+    queued = true;
+    globalThis.queueMicrotask(() => {
+      queued = false;
+      emit();
+    });
   };
 }

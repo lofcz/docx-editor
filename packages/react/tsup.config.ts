@@ -5,6 +5,15 @@ export default defineConfig(
   withDeclarations(import.meta.url, {
     entry: {
       index: 'src/index.ts',
+      // Give plain values their own chunks. Next.js must not evaluate React
+      // contexts when a Server Component reads a constant from the package.
+      'server-values': 'src/server-values.ts',
+      // The parent route can fetch the file while the editor module loads.
+      'document-source': 'src/editor/useDocxSource.ts',
+      // Keep the standalone Toolbar and its Radix pickers in a separate module.
+      // Consumers of DocxEditor can drop it without delaying any toolbar action.
+      'composed-editor': 'src/components/DocxEditor.tsx',
+      standalone: 'src/components/standalone.ts',
     },
     // The adapter runs in the browser. tsup's default platform is `node`, which
     // resolves bundled deps through their `node` export condition — fflate then
@@ -23,7 +32,9 @@ export default defineConfig(
     // it is.
     platform: 'browser',
     format: ['cjs', 'esm'],
-    splitting: false,
+    splitting: true,
+    // Only the package root is public. Keep its declarations in one program.
+    declarations: [{ entry: { index: 'src/index.ts' } }],
     sourcemap: false,
     clean: true,
     treeshake: true,

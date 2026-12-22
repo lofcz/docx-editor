@@ -1,7 +1,7 @@
 import type { InlineWidgetMetrics } from '../contracts/inline-widget-metrics.ts';
-import { forwardWidthPreparation } from '../layout/prepare-text-widths.ts';
 import { captureInlineWidgetMetrics } from '../layout/indexed-inline-widget-metrics.ts';
 import type { TextMeasurer } from '../layout/text-measurer.ts';
+import { delegateMeasurer } from './font-face-usage.ts';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
 import { refreshCompositionActive } from './refresh-write-guard.ts';
 
@@ -46,23 +46,11 @@ export class SurfaceInlineWidgetMetrics {
     if (!snapshot) return base;
     const cached = this.wrappers.get(base);
     if (cached?.snapshot === snapshot) return cached.measurer;
-    const measured: TextMeasurer = {
-      measure: (text, style) => base.measure(text, style),
-      lineMetrics: (style, text) => base.lineMetrics(style, text),
-      ...(base.caretAdvances
-        ? { caretAdvances: (text, style) => base.caretAdvances!(text, style) }
-        : {}),
-      ...(base.inkBounds ? { inkBounds: (text, style) => base.inkBounds!(text, style) } : {}),
-      ...(base.textOutline ? { textOutline: (text, style) => base.textOutline!(text, style) } : {}),
-      ...(base.hasResolvedFont ? { hasResolvedFont: (style) => base.hasResolvedFont!(style) } : {}),
-      ...(base.strikeoutMetrics
-        ? { strikeoutMetrics: (style) => base.strikeoutMetrics!(style) }
-        : {}),
+    const measured = Object.assign(delegateMeasurer(base), {
       inlineWidgets: snapshot,
-    };
+    }) as unknown as TextMeasurer;
     this.wrappers.set(base, { snapshot, measurer: measured });
     this.originals.set(measured, base);
-    forwardWidthPreparation(base, measured);
     return measured;
   }
 }

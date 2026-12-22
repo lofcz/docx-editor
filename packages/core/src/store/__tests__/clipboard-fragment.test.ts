@@ -6,6 +6,7 @@
 // and maps every remapped identifier namespace (numbering, notes, bookmarks, rels,
 // `wp:docPr`, SDT ids) by order of first appearance, so fresh target ids compare equal.
 
+import { partialTableBlocks } from '../store/clipboard-fragment-tables.ts';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { zipSync, strToU8 } from 'fflate';
@@ -21,7 +22,6 @@ import {
   extractFragmentPackage,
   type FragmentCoverage,
 } from '../store/clipboard-fragment-extract.ts';
-import { carriesRevisionId } from '../store/tree-op-revision-ids.ts';
 import { normalizedBodySignatures, referencedNoteSignatures } from './clipboard-fragment-oracle.ts';
 import { paragraphLength } from '../store/tree-op-segments.ts';
 import { attributeValueOf } from '../store/tree-op-nodes.ts';
@@ -284,6 +284,27 @@ describe('clipboard fragment extract', () => {
     expect(documentXml).not.toContain('w:sdt');
   });
 
+  test('a range ending inside a row visits its table a bounded number of times', () => {
+    const cell = '<w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>';
+    const row = `<w:tr>${cell}${cell}</w:tr>`;
+    const pkg = buildPackage(`<w:tbl>${row.repeat(120)}</w:tbl><w:p/>`);
+    const table = bodyOf(pkg.parts.get(pkg.mainDocumentPart)!).children[0]!;
+    if (table.kind !== 'table') throw new Error('Missing table');
+    const ids = paragraphIdsUnder(table).slice(0, -1);
+    let visits = 0;
+    const counted = {
+      ...table,
+      get children() {
+        visits++;
+        return table.children;
+      },
+    };
+    const out: OoxmlNode[] = [];
+    partialTableBlocks(counted, { inRange: new Set(ids), covered: new Set(ids) }, out);
+    expect(out.map((n) => n.id)).toEqual(ids);
+    expect(visits).toBeLessThan(10);
+  });
+
   test('row-aligned partial coverage restarts a vertical merge', () => {
     const cell = (content: string, tcPr = ''): string =>
       `<w:tc>${tcPr}<w:p>${content}</w:p></w:tc>`;
@@ -352,7 +373,7 @@ describe('clipboard fragment round trip', () => {
     const source = normalizedBodySignatures(sample, sample.mainDocumentPart);
     let landed = normalizedBodySignatures(after, after.mainDocumentPart);
 
-    // The host's own empty paragraph survives at the end (Word's Ctrl+A paste shape).
+    // The host's own empty paragraph survives at the end (the Ctrl+A paste shape).
     const targetPart = after.parts.get(after.mainDocumentPart)!;
     const blocks = bodyOf(targetPart).children.filter(
       (child) =>
@@ -747,7 +768,7 @@ describe('clipboard fragment round trip', () => {
     expect(stylesOut).toContain('<w:b/>');
   });
 
-  test('mid-paragraph paste assigns paragraph marks like Word', () => {
+  test('mid-paragraph paste assigns paragraph marks to the right paragraphs', () => {
     const fragment = buildPackage(
       '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>ONE</w:t></w:r></w:p>' +
         '<w:p><w:r><w:t>TWO</w:t></w:r></w:p>'

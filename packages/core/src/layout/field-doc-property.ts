@@ -12,8 +12,8 @@
 // nondeterministic value.
 //
 // DEVIATION: a `\* Upper` / `\* Lower` / `\* FirstCap` / `\* Caps` casing switch is STRIPPED for
-// recognition but its transform is NOT applied — the raw property value paints. Word would
-// re-case it; this renders the stored string verbatim.
+// recognition but its transform is NOT applied — the raw property value paints. A full renderer
+// would re-case it; this renders the stored string verbatim.
 
 import type { DocumentProperties } from '@docx-editor.dev/core/store';
 import { normalizeFieldInstruction } from './field-instruction.ts';
@@ -57,6 +57,19 @@ function stripTrailingSwitches(s: string): string {
     if (next === out) return out;
     out = next;
   }
+}
+
+const PROPERTY_KEYWORDS = Object.freeze(Object.keys(KEYWORD_TO_PROPERTY));
+
+/**
+ * Whether upper-cased instruction text can hold a document-property field. Each form that
+ * {@link parseDocPropertyInstruction} recognizes contains one table keyword: the bare field
+ * (TITLE §17.16.5.66, AUTHOR §17.16.5.4, SUBJECT §17.16.5.60, KEYWORDS §17.16.5.30,
+ * LASTSAVEDBY §17.16.5.31, COMMENTS §17.16.5.9) or the DOCPROPERTY (§17.16.5.14) name.
+ * False proves that no field in the text reads a property.
+ */
+export function mayNameDocumentProperty(upperCased: string): boolean {
+  return PROPERTY_KEYWORDS.some((keyword) => upperCased.includes(keyword));
 }
 
 /** The first whitespace- or quote-delimited token of `s`, unquoted, or null when empty. */

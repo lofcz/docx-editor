@@ -1,3 +1,4 @@
+import { DRAWING, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
 import { sameResourceSubstrate } from './package-resource-substrate.ts';
 import { stylesPartOf } from '../store/package/ooxml-indexes.ts';
 import { drawingInputsUnchangedByParagraphEdit } from './drawing-paragraph-change.ts';
@@ -26,6 +27,7 @@ import {
 } from '../store/package/drawing-projection.ts';
 import {
   createOwnedImageResourceLookup,
+  peekImageResource,
   type ImageDecodePort,
   type ImageResourceLookup,
   type ImageResourceState,
@@ -44,6 +46,10 @@ import { createPictureBulletResourceResolver } from './numbering-picture-bullet-
 import type { OoxmlPackage } from '../store/package/ooxml-package.ts';
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
 import { walkDrawingAtoms } from './drawing-inline-walk.ts';
+import { markTurnedFloats, rememberMarkedFloats } from './turned-float-layout.ts';
+import { unwrapZeroHeightObjects, zeroHeightLegacyShapesWrap } from './zero-height-line-wrap.ts';
+import { compatibilityProfileFromSettings } from './compatibility/compatibility-profile.ts';
+import { settingsPartOf } from '../store/package/note-properties.ts';
 import { framedTokenJoin } from './framed-token.ts';
 import {
   chartRecordProjection,
@@ -133,6 +139,23 @@ const EMPTY_ATOMS: ReadonlyMap<string, OoxmlNode> = new Map();
 const ATOM_COMPOSE_CHILD_THRESHOLD = 16;
 const MAX_ATOM_COMPOSE_DEPTH = 32;
 
+const drawingFreeLists = new WeakSet<readonly OoxmlNode[]>();
+
+/** No w:drawing (CT_Drawing, ECMA-376 Part 1 §17.3.3.9) or legacy
+ * equivalent can wrap these blocks. For w:tbl (CT_Tbl, §17.4.37)
+ * trust only a complete scan of the table, including nested cells. */
+export function knownDrawingFreeBlocks(blocks: readonly OoxmlNode[]): boolean {
+  if (drawingFreeLists.has(blocks)) return true;
+  for (const block of blocks) {
+    if (block.kind === 'paragraph' && !(paragraphContentFlags(block) & DRAWING)) continue;
+    if (block.kind !== 'table') return false;
+    const facts = subtreeDrawingAtomMemos.get(block);
+    if (!facts || facts.visited > MAX_PART_SCAN_ELEMENTS || facts.atoms.size) return false;
+  }
+  drawingFreeLists.add(blocks);
+  return true;
+}
+
 function subtreeDrawingAtoms(node: OoxmlNode, composeDepth: number): SubtreeDrawingAtoms {
   const cached = subtreeDrawingAtomMemos.get(node);
   if (cached) return cached;
@@ -191,6 +214,14 @@ function subtreeDrawingAtoms(node: OoxmlNode, composeDepth: number): SubtreeDraw
   }
   subtreeDrawingAtomMemos.set(node, result);
   return result;
+}
+
+/** Whether the package's compatibility mode lays quarter-turned floats out by their turned box. */
+function turnedFloatsApply(pkg: OoxmlPackage): boolean {
+  const settings = settingsPartOf(pkg);
+  return compatibilityProfileFromSettings(settings?.root ?? null).has(
+    'quarterTurnedFloatsLayOutTurned'
+  );
 }
 
 /** @internal Exposed for bounded traversal regression tests. */
@@ -355,11 +386,38 @@ function createPartDrawingContextSlot(options: {
   const theme = createPackageShapeThemeResolvers(pkg);
   const diagramToken = diagramPartsToken(pkg);
   const stylesPart = stylesPartOf(pkg);
-  const atomProjections = indexInlineDrawingProjectionsInPart(
-    part,
-    packageDrawingProjectionContext(pkg, ownerPartName)
-  );
   const atomIdentities = drawingAtomIdentities(part);
+  const turnedFloats = turnedFloatsApply(pkg);
+  const wrapLegacyShapes = zeroHeightLegacyShapesWrap(pkg);
+  const layoutProjections = (
+    source: OoxmlPart,
+    sourcePkg: OoxmlPackage,
+    atoms: ReadonlyMap<string, OoxmlNode> | null
+  ) => {
+    // The complete atom walk already checked for w:drawing (CT_Drawing,
+    // §17.3.3.9), alternate content and legacy objects. A bounded walk
+    // returns null, never evidence that there are no projections.
+    if (atoms?.size === 0) return new Map<string, DrawingProjection>();
+    return markTurnedFloats(
+      unwrapZeroHeightObjects(
+        indexInlineDrawingProjectionsInPart(
+          source,
+          packageDrawingProjectionContext(sourcePkg, ownerPartName)
+        ),
+        atoms,
+        wrapLegacyShapes
+      ),
+      atoms,
+      turnedFloats
+    );
+  };
+  const atomProjections = layoutProjections(part, pkg, atomIdentities);
+  rememberMarkedFloats(part, atomProjections);
+  /** A compatible next part lays out with this slot's marked projections too. */
+  const keepsLayout = (nextPart: OoxmlPart): true => {
+    rememberMarkedFloats(nextPart, atomProjections);
+    return true;
+  };
   const hasObjects = atomIdentities
     ? Array.from(atomIdentities.values()).some(
         (node) => node.kind !== 'textValue' && node.localName === 'object'
@@ -444,6 +502,18 @@ function createPartDrawingContextSlot(options: {
       return linkedState;
     }
 
+    // Bytes this editor decoded before (the same document loaded again) paint at once instead
+    // of showing the pending placeholder for the length of a decode. The key is the content of
+    // the part the `a:blip` (CT_Blip, §20.1.8.13) embeds, never its name or relationship id.
+    const known = peekImageResource(lookup, projection);
+    if (known) {
+      resourceByKey.set(key, known);
+      if (known.kind === 'ready') rememberReadyHandle(known.validatedHandle);
+      resourceEpoch += 1;
+      resourceEpochByKey.set(key, resourceEpoch);
+      return known;
+    }
+
     const pending = Object.freeze({
       kind: 'pending' as const,
       resourceKey: key,
@@ -523,6 +593,7 @@ function createPartDrawingContextSlot(options: {
   };
 
   const drawingTokenForParagraph = (paragraph: OoxmlNode): string => {
+    if (!(paragraphContentFlags(paragraph) & DRAWING)) return '';
     const cached = drawingTokensByParagraph.get(paragraph);
     if (cached?.resourceEpoch === resourceEpoch) return cached.token;
     const atoms = atomsWithHostedStories(paragraph);
@@ -556,16 +627,19 @@ function createPartDrawingContextSlot(options: {
       const nextTheme = createPackageShapeThemeResolvers(nextPkg);
       if (nextTheme.cacheToken !== theme.cacheToken) return false;
       if (diagramPartsToken(nextPkg) !== diagramToken) return false;
+      // A settings-only edit can change wrapping without replacing any drawing node.
+      if (zeroHeightLegacyShapesWrap(nextPkg) !== wrapLegacyShapes) return false;
+      if (turnedFloatsApply(nextPkg) !== turnedFloats) return false;
       if (nextPart === part && stylesPartOf(nextPkg) === stylesPart) {
         lastCompatiblePart = nextPart;
-        return true;
+        return keepsLayout(nextPart);
       }
       if (
         stylesPartOf(nextPkg) === stylesPart &&
         drawingInputsUnchangedByParagraphEdit(lastCompatiblePart.root, nextPart.root)
       ) {
         lastCompatiblePart = nextPart;
-        return true;
+        return keepsLayout(nextPart);
       }
       const nextAtomIdentities = drawingAtomIdentities(nextPart);
       if (
@@ -583,13 +657,10 @@ function createPartDrawingContextSlot(options: {
         }
         if (unchanged) {
           lastCompatiblePart = nextPart;
-          return true;
+          return keepsLayout(nextPart);
         }
       }
-      const nextProjections = indexInlineDrawingProjectionsInPart(
-        nextPart,
-        packageDrawingProjectionContext(nextPkg, ownerPartName)
-      );
+      const nextProjections = layoutProjections(nextPart, nextPkg, nextAtomIdentities);
       if (nextProjections.size !== atomProjections.size) return false;
       for (const [atomId, projection] of atomProjections) {
         const next = nextProjections.get(atomId);
@@ -601,7 +672,7 @@ function createPartDrawingContextSlot(options: {
         }
       }
       lastCompatiblePart = nextPart;
-      return true;
+      return keepsLayout(nextPart);
     },
     takeSettledResources: () => {
       const taken = new Map<string, ImageResourceState>();
@@ -657,20 +728,30 @@ export function createInlineDrawingLayoutBundle(
   const slots = new Map<string, PartDrawingContextSlot>();
   const partByName = new Map<string, OoxmlPart>();
   const slotMintBySlot = new WeakMap<PartDrawingContextSlot, number>();
-  const handlesByKey = new Map<string, ValidatedImageBytesHandle>();
-  const releaseTokensByKey = new Map<string, ValidatedImageBytesReleaseToken>();
+  // Multiple a:blip elements (CT_Blip, ECMA-376 Part 1, 20.1.8.13) can refer
+  // to the same part. Each retained handle must remain usable until its last owner leaves.
+  const handles = new Map<
+    ValidatedImageBytesHandle,
+    { owners: number; token: ValidatedImageBytesReleaseToken }
+  >();
   const rememberReadyHandle = (handle: ValidatedImageBytesHandle): void => {
-    handlesByKey.set(handle.resourceKey, handle);
+    const known = handles.get(handle);
+    if (known) {
+      known.owners++;
+      return;
+    }
     const token = retainValidatedImageBytes(handle);
-    if (token) releaseTokensByKey.set(handle.resourceKey, token);
+    if (token) handles.set(handle, { owners: 1, token });
   };
   const forgetReadyHandle = (handle: ValidatedImageBytesHandle): void => {
-    handlesByKey.delete(handle.resourceKey);
-    const token = releaseTokensByKey.get(handle.resourceKey);
-    if (token) {
-      releaseValidatedImageBytesToken(token);
-      releaseTokensByKey.delete(handle.resourceKey);
-    }
+    const known = handles.get(handle);
+    if (!known || --known.owners > 0) return;
+    releaseValidatedImageBytesToken(known.token);
+    handles.delete(handle);
+  };
+  const releaseHandles = (): void => {
+    for (const { token } of handles.values()) releaseValidatedImageBytesToken(token);
+    handles.clear();
   };
   /** Settled pictures handed from a replaced part slot to the next slot for that part. */
   const carriedByPart = new Map<string, ReadonlyMap<string, ImageResourceState>>();
@@ -764,9 +845,7 @@ export function createInlineDrawingLayoutBundle(
     for (const slot of slots.values()) slot.dispose();
     slots.clear();
     partByName.clear();
-    for (const token of releaseTokensByKey.values()) releaseValidatedImageBytesToken(token);
-    releaseTokensByKey.clear();
-    handlesByKey.clear();
+    releaseHandles();
     pictureBullets.reset();
     if (!options.resourceLookup) lookup.dispose();
     pkgRevision = reader.packageRevision();
@@ -811,7 +890,7 @@ export function createInlineDrawingLayoutBundle(
       // A validated handle is a capability owned by the bundle that discovered and retained
       // it. The process registry can still mint a live handle belonging to another export
       // session, so check exact ownership before crossing the byte boundary.
-      if (handlesByKey.get(handle.resourceKey) !== handle) return null;
+      if (!handles.has(handle)) return null;
       return mintValidatedImageBytes(handle, expectedContentId);
     },
     sync(reader: InlineDrawingPackageReader) {
@@ -825,9 +904,7 @@ export function createInlineDrawingLayoutBundle(
       for (const slot of slots.values()) slot.dispose();
       slots.clear();
       partByName.clear();
-      for (const token of releaseTokensByKey.values()) releaseValidatedImageBytesToken(token);
-      releaseTokensByKey.clear();
-      handlesByKey.clear();
+      releaseHandles();
       if (!options.resourceLookup) lookup.dispose();
     },
   });

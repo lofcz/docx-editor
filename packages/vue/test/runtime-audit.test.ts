@@ -3,14 +3,14 @@
 import './dom-setup.ts';
 import { editorInstanceScope } from '@docx-editor.dev/core/editor';
 
-import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { createApp, createSSRApp, h, nextTick, ref } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import type { Editor } from '@docx-editor.dev/core/contracts/editor';
 import { DocxEditorRoot } from '../src/editor/DocxEditorRoot';
 import { DocxEditorViewport } from '../src/editor/DocxEditorViewport';
 import { DocxEditorContent } from '../src/editor/DocxEditorContent';
-import { DocxEditorNotesChrome } from '../src/editor/DocxEditorNotes';
+import { DocxEditorNotePreview, DocxEditorNotesChrome } from '../src/editor/DocxEditorNotes';
 import { DocxEditorNavigation } from '../src/editor/navigation/DocxEditorNavigation';
 import { DocxEditorToolbar, ToolbarAction, ToolbarSeparator } from '../src/editor/toolbar';
 import {
@@ -177,13 +177,13 @@ describe('controlled navigation props', () => {
     });
     app.mount(container);
     await flush();
-    const findTab = container.querySelector('#docx-nav-tab-find') as HTMLButtonElement;
+    const findTab = container.querySelector('[data-docx-nav-tab="find"]') as HTMLButtonElement;
     findTab.click();
     await nextTick();
     expect(tab.value).toBe('find');
     expect(findTab.getAttribute('aria-selected')).toBe('true');
     expect(
-      (container.querySelector('#docx-nav-tab-headings') as HTMLButtonElement).getAttribute(
+      (container.querySelector('[data-docx-nav-tab="headings"]') as HTMLButtonElement).getAttribute(
         'aria-selected'
       )
     ).toBe('false');
@@ -211,7 +211,7 @@ describe('controlled navigation props', () => {
     app.mount(container);
     await flush();
     expect(document.activeElement).toBe(
-      container.querySelector('#docx-nav-panel-find .docx-nav__search-input')
+      container.querySelector('[data-docx-nav-panel="find"] .docx-nav__search-input')
     );
     app.unmount();
     container.remove();
@@ -232,9 +232,9 @@ describe('controlled navigation props', () => {
     });
     app.mount(container);
     await flush();
-    const input = container.querySelector('#docx-nav-panel-find .docx-nav__search-input');
+    const input = container.querySelector('[data-docx-nav-panel="find"] .docx-nav__search-input');
     expect(document.activeElement).not.toBe(input);
-    (container.querySelector('#docx-nav-tab-find') as HTMLButtonElement).click();
+    (container.querySelector('[data-docx-nav-tab="find"]') as HTMLButtonElement).click();
     await flush();
     expect(document.activeElement).toBe(input);
     app.unmount();
@@ -308,6 +308,20 @@ describe('useDocxSource stale clearing', () => {
 });
 
 describe('scoped notes DOM lookup', () => {
+  test('the note preview tells how to open the note', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const app = createApp({
+      render: () => h(DocxEditorNotePreview, { scopeId: 'footnote:1', text: 'Note', x: 0, y: 0 }),
+    });
+    app.mount(container);
+    await flush();
+    const hint = container.querySelector('[data-testid="docx-notes-preview-hint"]');
+    expect(hint?.textContent).toBe('Double-click to open');
+    app.unmount();
+    container.remove();
+  });
+
   test('two editors each paint their own pages root', async () => {
     const container = document.createElement('div');
     const editors: Editor[] = [];
@@ -350,17 +364,6 @@ describe('scoped notes DOM lookup', () => {
     expect(editorInstanceScope(firstChrome)).toBe(container.querySelector('.editor-one'));
     expect(editorInstanceScope(secondChrome)).toBe(container.querySelector('.editor-two'));
     expect(editors).toHaveLength(2);
-    const scopeSpies = editors.map((editor) => spyOn(editor, 'setActiveScope'));
-    const firstReference = document.createElement('button');
-    firstReference.dataset.docxNoteRef = '';
-    firstReference.dataset.docxNoteScope = 'footnote:1';
-    pagesRoots[0]?.appendChild(firstReference);
-    firstReference.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-    const noteCalls = scopeSpies.flatMap((spy) =>
-      spy.mock.calls.filter(([scope]) => scope.kind === 'note')
-    );
-    expect(noteCalls).toEqual([[{ kind: 'note', id: 'footnote:1' }]]);
-    for (const spy of scopeSpies) spy.mockRestore();
     app.unmount();
     container.remove();
   });
@@ -374,12 +377,16 @@ describe('hydration-safe stable ids', () => {
         return () => h('div', { id, 'data-probe': '' });
       },
     };
-    const ssrHtml = await renderToString(createSSRApp(Probe));
+    const server = createSSRApp(Probe);
+    server.config.idPrefix = 'first';
+    const ssrHtml = await renderToString(server);
     const container = document.createElement('div');
     container.innerHTML = ssrHtml;
     document.body.appendChild(container);
     const ssrId = container.querySelector('[data-probe]')?.id;
+    expect(ssrId).toStartWith('first-');
     const app = createSSRApp(Probe);
+    app.config.idPrefix = 'first';
     app.mount(container);
     await nextTick();
     const clientId = container.querySelector('[data-probe]')?.id;

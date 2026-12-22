@@ -1,4 +1,5 @@
-import { recordedLineBoxFamily } from './authored-line-boxes.ts';
+import { genericStandInKind } from './failed-slot-stand-ins.ts';
+import { substituteLineBox } from './authored-line-boxes.ts';
 import type {
   FontConfiguration,
   FontFaceRequest,
@@ -17,7 +18,8 @@ import type { OoxmlElement, OoxmlNode } from '../store/package/ooxml-tree.ts';
 import { WML_NAMESPACE_URI } from '../store/package/ooxml-shared.ts';
 import { SYMBOL_ENCODED_FAMILIES } from '../store/package/symbol-encoding.ts';
 import { englishFamily } from '../store/package/default-font-faces.ts';
-import { servedFontFamilies } from './served-font-families.ts';
+import { fallbackMatchField, reportsSubstitution } from './font-fallback-rules.ts';
+import { servedFontFamilies, unavailableFontFaces } from './served-font-families.ts';
 import { applicationRunDefaults } from './application-run-defaults.ts';
 import { readDocDefaults } from './style-definition-reader.ts';
 import { resolveRunStyle } from './run-style.ts';
@@ -40,6 +42,8 @@ export interface DocumentFontSubstitutionPlan {
   readonly alternates: ReadonlyMap<string, string>;
   readonly fallbacks: ReadonlyMap<string, string>;
   readonly ambiguousFamilies: readonly string[];
+  readonly preferDocumentDefault?: ReadonlySet<string>;
+  readonly latinSymbols?: ReadonlySet<string>;
   /**
    * The families that can stand in for each requested family, case-folded key: its English
    * name, its font-table alternate, and its script or class defaults. A face that text uses
@@ -48,7 +52,20 @@ export interface DocumentFontSubstitutionPlan {
   readonly standIns?: ReadonlyMap<string, readonly string[]>;
 }
 
-/** Report admitted document substitutions without reporting generic host metric twins. */
+/**
+ * ECMA-376 Part 1, 17.3.2.26, w:rFonts (CT_Fonts) selects the requested
+ * face. For a missing display variant, try the base family already loaded
+ * by the host. This fallback does not request font data or promise equal widths.
+ */
+function displayBase(key: string): string | undefined {
+  const suffix = ' display';
+  return key.endsWith(suffix) ? key.slice(0, -suffix.length).trimEnd() : undefined;
+}
+
+/**
+ * Report admitted document substitutions without reporting generic host metric twins, and the
+ * host substitutions to a face of only similar widths.
+ */
 export function admittedDocumentSubstitutions(
   configuration: FontConfiguration,
   plan: DocumentFontSubstitutionPlan,
@@ -64,7 +81,7 @@ export function admittedDocumentSubstitutions(
   const hostServed = new Set(
     (hostSubstitutions ?? []).map((substitution) => substitution.from.family.trim().toLowerCase())
   );
-  // A document fallback named by its Word family reaches its face through the host's own
+  // A document fallback named by its document family reaches its face through the host's own
   // substitution (Times New Roman to Liberation Serif), so either name is the planned target.
   const hostTargets = new Map<string, string>();
   for (const substitution of configuration.substitutions ?? []) {
@@ -74,7 +91,11 @@ export function admittedDocumentSubstitutions(
   for (const substitution of configuration.substitutions ?? []) {
     const key = substitution.from.family.trim().toLowerCase();
     const target = substitution.to.family.trim().toLowerCase();
-    const documentTarget = [plan.alternates.get(key), plan.fallbacks.get(key)].some((candidate) => {
+    const documentTarget = [
+      plan.alternates.get(key),
+      displayBase(key),
+      plan.fallbacks.get(key),
+    ].some((candidate) => {
       const planned = candidate?.trim().toLowerCase();
       // A family planned onto itself (Calibri, the slot default) is the host's own metric
       // twin, not a document substitution.
@@ -93,13 +114,19 @@ export function admittedDocumentSubstitutions(
       families.add(substitution.from.family.toLowerCase());
     }
   }
+  // A host face that only resembles the family draws its text, but its lines can break at
+  // other places than the original's. The rule that PDF and Markdown conversion use too.
+  for (const substitution of hostSubstitutions ?? [])
+    if (reportsSubstitution(substitution.from.family, substitution.to.family, substitution.match))
+      families.add(substitution.from.family.trim().toLowerCase());
   return families;
 }
 
 function wordAttribute(node: OoxmlElement, name: string): string | undefined {
-  return node.attributes.find(
-    (attribute) => attribute.localName === name && attribute.namespaceUri === WML_NAMESPACE_URI
-  )?.value;
+  for (const attribute of node.attributes)
+    if (attribute.localName === name && attribute.namespaceUri === WML_NAMESPACE_URI)
+      return attribute.value;
+  return undefined;
 }
 
 /** Root elements of the WordprocessingML parts that can carry `w:rFonts`. */
@@ -121,19 +148,69 @@ const TEXT_ONLY_ELEMENTS = new Set(['t', 'delText', 'instrText', 'delInstrText']
 /** Bounds the script-default scan. The scanned prefix still yields its defaults. */
 const MAX_SCRIPT_DEFAULT_SCAN_NODES = 2_000_000;
 
+type FontView = Pick<HeadlessDocumentView, 'currentPackage' | 'stylesRoot' | 'documentThemeFonts'>;
+type Package = ReturnType<FontView['currentPackage']>;
+type Styles = ReturnType<FontView['stylesRoot']>;
+type Theme = ReturnType<FontView['documentThemeFonts']>;
+
+// Later page slices request more faces from the same w:rFonts declarations
+// (CT_Fonts, ECMA-376 Part 1, 17.3.2.26). Reuse the package scan, but always
+// build the requested family and face lists for the current slice.
+interface FontInputs {
+  styles: Styles;
+  theme: Theme;
+  defaultFamily: string;
+  alternates: ReturnType<typeof fontTableAlternates>;
+  scripts: ReturnType<typeof scriptDefaults>;
+}
+
+const scans = new WeakMap<FontView, WeakMap<Package, FontInputs>>();
+
+function fontInputs(view: FontView, defaultFamily: string): FontInputs {
+  const pkg = view.currentPackage();
+  const styles = view.stylesRoot();
+  const theme = view.documentThemeFonts();
+  const known = scans.get(view)?.get(pkg);
+  if (
+    known &&
+    known.styles === styles &&
+    known.theme === theme &&
+    known.defaultFamily === defaultFamily
+  )
+    return known;
+  const inputs = {
+    styles,
+    theme,
+    defaultFamily,
+    alternates: fontTableAlternates(pkg),
+    scripts: scriptDefaults(pkg, styles, theme, defaultFamily),
+  };
+  // Keep only this view's latest scan. Do not pin an older package or an undo history.
+  scans.set(view, new WeakMap([[pkg, inputs]]));
+  return inputs;
+}
+
 /** Avoid assigning one global substitute when a whole name needs different script defaults. */
 function scriptDefaults(
-  view: Pick<HeadlessDocumentView, 'currentPackage' | 'stylesRoot' | 'documentThemeFonts'>,
+  pkg: Package,
+  styles: Styles,
+  theme: Theme,
   defaultFamily: string
 ): {
   fallbacks: ReadonlyMap<string, string>;
   ambiguousFamilies: readonly string[];
+  preferDocumentDefault: ReadonlySet<string>;
+  latinSymbols: ReadonlySet<string>;
   defaults: ReadonlyMap<string, readonly string[]>;
 } {
-  const styles = view.stylesRoot();
-  const theme = view.documentThemeFonts();
   // Use the same format/application profile and authored cascade as layout.
-  const props = [...applicationRunDefaults(styles), ...(styles ? readDocDefaults(styles).run : [])];
+  const authored = styles ? readDocDefaults(styles).run : [];
+  const props = [...applicationRunDefaults(styles), ...authored];
+  // ECMA-376 Part 1, w:docDefaults (CT_DocDefaults, §17.7.5.1), w:rPrDefault
+  // (CT_RPrDefault, §17.7.5.5), w:rFonts (CT_Fonts, §17.3.2.26). Our policy
+  // prefers an authored Latin default over generic sans for unclassified text.
+  const authoredLatin = resolveRunStyle(authored, theme).fontFamily;
+  const preferDocumentDefault = new Set<string>();
   const style = resolveRunStyle(props, theme);
   const latin = fontFamilyName(style.fontFamily ?? undefined) ?? defaultFamily;
   const highAnsi =
@@ -147,7 +224,10 @@ function scriptDefaults(
   // A missing Latin family falls back to a face of its own class: the slot default when that
   // is of the same class (or either class is unknown), else the class's standard face. A
   // serif family set in the document's sans-serif default changed the look of every line.
-  const classes = fontTableClasses(view.currentPackage());
+  const proportionalText = new Set<string>();
+  const latinText = new Set<string>();
+  const latinSymbols = new Set<string>();
+  const classes = fontTableClasses(pkg, proportionalText, latinText);
   const classOf = (family: string): FontFamilyClass | undefined =>
     classes.get(family.trim().toLowerCase()) ?? fontFamilyClassFromName(family);
   const latinTarget = (family: string, slotDefault: string): string => {
@@ -161,8 +241,16 @@ function scriptDefaults(
   const needs = new Map<string, Set<string>>();
   /** Targets from the Latin slots alone, for families of a known class. */
   const latinNeeds = new Map<string, Set<string>>();
+  // ECMA-376 Part 1, w:rFonts (CT_Fonts, §17.3.2.26). A repeated name contributes
+  // the same target within a slot. The same name in another slot can be ambiguous.
+  const slots = [
+    ['ascii', latin, new Set<string>()],
+    ['hAnsi', highAnsi, new Set<string>()],
+    ['eastAsia', eastAsia, new Set<string>()],
+    ['cs', complex, new Set<string>()],
+  ] as const;
   let inspected = 0;
-  for (const part of view.currentPackage().parts.values()) {
+  for (const part of pkg.parts.values()) {
     // Only story, style, and numbering parts carry run fonts. Charts, themes, and
     // custom XML never spend the scan budget.
     if (part.root.namespaceUri !== WML_NAMESPACE_URI) continue;
@@ -176,22 +264,35 @@ function scriptDefaults(
       if (node.kind === 'textValue') continue;
       if (node.namespaceUri === WML_NAMESPACE_URI) {
         if (TEXT_ONLY_ELEMENTS.has(node.localName)) continue;
+        // w:sym (CT_Sym, ECMA-376 Part 1 §17.3.3.30) selects its own
+        // face. Use a text substitute only for printable ASCII codes in a
+        // declared Latin face. One private or malformed code rules it out.
+        if (node.localName === 'sym' && latinText.size) {
+          const family = fontFamilyName(wordAttribute(node, 'font'))?.toLowerCase();
+          if (family && latinText.has(family)) {
+            const code = wordAttribute(node, 'char') ?? '';
+            const value = /^[\da-f]{4}$/i.test(code) ? Number.parseInt(code, 16) : -1;
+            if (value >= 0x20 && value <= 0x7e) latinSymbols.add(family);
+            else latinText.delete(family);
+          }
+          continue;
+        }
         if (node.localName === 'rFonts') {
-          for (const [slot, target] of [
-            ['ascii', latin],
-            ['hAnsi', highAnsi],
-            ['eastAsia', eastAsia],
-            ['cs', complex],
-          ] as const) {
-            // The family the slot paints in: a list's first item, or the unmatched face.
-            const family = fontFamilyName(
-              paintedFontFamilyName(wordAttribute(node, slot)) ?? undefined
-            );
-            if (!family || !target) continue;
+          for (const [slot, target, seen] of slots) {
+            if (!target && !latinText.size) continue;
+            const name = wordAttribute(node, slot);
+            if (!name || seen.has(name)) continue;
+            if (seen.size < MAX_RESOLVER_FAMILIES) seen.add(name);
+            const family = fontFamilyName(paintedFontFamilyName(name) ?? undefined);
+            if (!family) continue;
             const key = family.trim().toLowerCase();
+            if (latinText.size) latinText.delete(key);
+            if (!target) continue;
             const targets = needs.get(key) ?? new Set<string>();
             const latinSlot = slot === 'ascii' || slot === 'hAnsi';
             const slotTarget = latinSlot ? latinTarget(family, target) : target;
+            if (latinSlot && authoredLatin && proportionalText.has(key) && !classOf(family))
+              preferDocumentDefault.add(key);
             targets.add(slotTarget);
             needs.set(key, targets);
             if (latinSlot && classOf(family)) {
@@ -205,6 +306,15 @@ function scriptDefaults(
       }
       for (const next of node.children) stack.push(next);
     }
+  }
+  // For a missing face, try the minor Latin typeface (a:minorFont,
+  // CT_FontCollection, §20.1.4.1.25 and a:latin, CT_TextFont, §21.1.2.3.7).
+  // A partial scan cannot establish that the face has no other use.
+  const minor = fontFamilyName(theme.minor ?? undefined);
+  for (const family of latinSymbols) {
+    if (minor && inspected < MAX_SCRIPT_DEFAULT_SCAN_NODES && latinText.has(family)) {
+      needs.set(family, new Set([minor]));
+    } else latinSymbols.delete(family);
   }
   // A symbol-encoded face draws private-use codes that no text face carries. A text default
   // would paint missing glyphs and size the line by the wrong face, so these stay unresolved.
@@ -223,6 +333,8 @@ function scriptDefaults(
   }
   return {
     fallbacks,
+    latinSymbols,
+    preferDocumentDefault,
     ambiguousFamilies,
     defaults: new Map([...needs].map(([family, targets]) => [family, [...targets]])),
   };
@@ -230,13 +342,12 @@ function scriptDefaults(
 
 /** Request complete table aliases without interpreting punctuation as a list. */
 export function documentFontSubstitutionPlan(
-  view: Pick<HeadlessDocumentView, 'currentPackage' | 'stylesRoot' | 'documentThemeFonts'>,
+  view: FontView,
   families: readonly string[],
   defaults: readonly string[] = [],
   defaultFamily = 'Calibri'
 ): DocumentFontSubstitutionPlan {
-  const alternates = fontTableAlternates(view.currentPackage());
-  const scripts = scriptDefaults(view, defaultFamily);
+  const { alternates, scripts } = fontInputs(view, defaultFamily);
   const targets = families.flatMap((family) => {
     const alternate = alternates.get(family.trim().toLowerCase());
     return alternate ? [alternate] : [];
@@ -266,6 +377,8 @@ export function documentFontSubstitutionPlan(
     families: [...requested.values()],
     alternates,
     fallbacks: scripts.fallbacks,
+    preferDocumentDefault: scripts.preferDocumentDefault,
+    latinSymbols: scripts.latinSymbols,
     ambiguousFamilies: scripts.ambiguousFamilies,
     standIns,
   };
@@ -278,7 +391,7 @@ export function documentFontSubstitutionPlan(
  * few families, but the document's substitutions still cover every family it uses.
  */
 export function documentFontResolutionRequest(
-  view: Pick<HeadlessDocumentView, 'currentPackage' | 'stylesRoot' | 'documentThemeFonts'>,
+  view: FontView,
   asked: {
     readonly families: readonly string[];
     readonly faces?: readonly FontFaceRequest[];
@@ -304,11 +417,18 @@ export function documentFontResolutionRequest(
   };
 }
 
-/** A direct face wins. A whole table alias precedes a host's generic substitute. */
+/**
+ * A direct face wins. A whole table alias precedes a host's generic substitute.
+ *
+ * `failed` lists the faces that a source declared but did not supply: failed loads, and refused
+ * or dropped sources. No other weight or style of the family stands in for such a face, or for a
+ * face behind it in CSS font matching; see `unavailableFontFaces`.
+ */
 export function applyDocumentFontSubstitutions(
   configuration: FontConfiguration,
   plan: DocumentFontSubstitutionPlan,
-  fallbackFamilies: ReadonlyMap<string, string> = plan.fallbacks
+  fallbackFamilies: ReadonlyMap<string, string> = plan.fallbacks,
+  failed: Iterable<unknown> = []
 ): FontConfiguration {
   const sources = new Map(
     configuration.sources.map((source) => [fontRequestKey(source.request), source.request])
@@ -317,9 +437,9 @@ export function applyDocumentFontSubstitutions(
   const existing = new Set(
     (configuration.substitutions ?? []).map((substitution) => fontRequestKey(substitution.from))
   );
-  // A fallback named by its Word family (Times New Roman, Calibri) reaches bytes through the
+  // A fallback named by its document family (Times New Roman, Calibri) reaches bytes through the
   // host's own substitution (Liberation Serif, Carlito), with that substitution's line box.
-  // Looking for a source of the Word name alone dropped every such fallback, and the text
+  // Looking for a source of the document name alone dropped every such fallback, and the text
   // then painted in whatever face the browser picked.
   const hostSubstitutions = new Map(
     (configuration.substitutions ?? []).map((substitution) => [
@@ -329,23 +449,29 @@ export function applyDocumentFontSubstitutions(
   );
   const supply = (
     request: FontSourceSubstitution['from']
-  ): Pick<FontSourceSubstitution, 'to' | 'lineMetrics'> | undefined => {
+  ): Pick<FontSourceSubstitution, 'to' | 'lineMetrics' | 'match'> | undefined => {
     const direct = sources.get(fontRequestKey(request));
     if (direct) return { to: direct };
     const hosted = hostSubstitutions.get(fontRequestKey(request));
     const target = hosted && sources.get(fontRequestKey(hosted.to));
     if (!hosted || !target) return undefined;
-    return hosted.lineMetrics ? { to: target, lineMetrics: hosted.lineMetrics } : { to: target };
+    return {
+      to: target,
+      ...(hosted.lineMetrics ? { lineMetrics: hosted.lineMetrics } : {}),
+      ...(hosted.match ? { match: hosted.match } : {}),
+    };
   };
   // A family that the configuration serves for any face is available, so it gets no class
   // fallback; see `served-font-families.ts`.
-  const served = servedFontFamilies(configuration);
+  const unavailable = unavailableFontFaces(configuration, failed);
+  const served = servedFontFamilies(configuration, unavailable);
   const standIns = new Set<string>();
   let remaining = Math.max(0, HARD_MAX_FONT_SOURCES - existing.size);
   for (const family of plan.families) {
     const key = family.trim().toLowerCase();
     const alternate = plan.alternates.get(key);
-    const fallback = fallbackFamilies.get(key);
+    const classFallback = fallbackFamilies.get(key);
+    const base = displayBase(key);
     // A localized East Asian name (`メイリオ`) is its English family (`Meiryo`), so a face the
     // host supplies under that name comes before any other candidate.
     const english = englishFamily(family);
@@ -355,13 +481,15 @@ export function applyDocumentFontSubstitutions(
       for (const style of ['normal', 'italic'] as const) {
         const from = { family, weight, style };
         if (sources.has(fontRequestKey(from))) continue;
-        const push = (supplied: Pick<FontSourceSubstitution, 'to' | 'lineMetrics'>): boolean => {
+        const push = (
+          supplied: Pick<FontSourceSubstitution, 'to' | 'lineMetrics' | 'match'>
+        ): boolean => {
           if (!existing.has(fontRequestKey(from))) {
             if (remaining === 0) return false;
             remaining--;
           }
           // A recorded family keeps its authored line box on the face that stands in for it.
-          const authored = recordedLineBoxFamily(family)?.em;
+          const authored = substituteLineBox(family, supplied.to.family);
           substitutions.push({ from, ...supplied, ...(authored ? { lineMetrics: authored } : {}) });
           return true;
         };
@@ -376,14 +504,26 @@ export function applyDocumentFontSubstitutions(
             standIns.add(fontRequestKey(from));
           continue;
         }
+        const related =
+          base && !unavailable.has(fontRequestKey(from))
+            ? served.ownNearestFace(base, from)
+            : undefined;
         if (servingName === undefined) {
-          // Nothing serves the family: its English name, its font table alternate, then its
-          // class fallback, each directly or through the host's substitute for that name.
+          // Explicit names take precedence over the base family and class fallback.
+          const fallback = related ? base : classFallback;
           for (const candidate of [english, alternate, fallback]) {
             if (!candidate || candidate.trim().toLowerCase() === key) continue;
-            const supplied = supply({ family: candidate, weight, style });
+            const supplied =
+              candidate === fallback && related
+                ? related
+                : supply({ family: candidate, weight, style });
             if (supplied) {
-              push(supplied);
+              // A fallback face states how closely it keeps the family's widths.
+              push(
+                candidate === fallback && !supplied.match
+                  ? { ...supplied, ...fallbackMatchField(family, supplied.to.family) }
+                  : supplied
+              );
               break;
             }
           }
@@ -400,6 +540,25 @@ export function applyDocumentFontSubstitutions(
         if (direct) {
           push({ to: direct });
           continue;
+        }
+        const current = hostSubstitutions.get(fontRequestKey(from));
+        const generic = current && genericStandInKind(current);
+        if (generic === 'text' && related) {
+          push({ ...related, match: 'coverage' });
+          continue;
+        }
+        if (
+          classFallback &&
+          ((generic === 'text' && plan.preferDocumentDefault?.has(key)) ||
+            (generic === 'symbol' && plan.latinSymbols?.has(key)))
+        ) {
+          const request = { family: classFallback, weight, style };
+          const mapped = hostSubstitutions.get(fontRequestKey(request));
+          const supplied = supply(request);
+          if (supplied && !(mapped && genericStandInKind(mapped))) {
+            push({ ...supplied, ...fallbackMatchField(family, supplied.to.family) });
+            continue;
+          }
         }
         // A face that the host serves under the document name keeps the host's answer.
         if (supply(from)) continue;
@@ -419,7 +578,21 @@ export function applyDocumentFontSubstitutions(
     substitutions: [...substitutions, ...(configuration.substitutions ?? [])],
   });
   if (standIns.size > 0) standInFacesOf.set(result, standIns);
+  if (unavailable.size > 0) unavailableFacesOf.set(result, [...unavailable.values()]);
   return result;
+}
+
+const unavailableFacesOf = new WeakMap<FontConfiguration, readonly FontFaceRequest[]>();
+
+/**
+ * The faces that a source declared but did not supply when `applyDocumentFontSubstitutions`
+ * built `configuration`. Paint holds a placeholder for each in the family's alias, so CSS font
+ * matching does not draw the face in another weight or style (`registerEmbeddedFontFaces`).
+ */
+export function documentUnavailableFaces(
+  configuration: FontConfiguration
+): readonly FontFaceRequest[] {
+  return unavailableFacesOf.get(configuration) ?? [];
 }
 
 const standInFacesOf = new WeakMap<FontConfiguration, ReadonlySet<string>>();

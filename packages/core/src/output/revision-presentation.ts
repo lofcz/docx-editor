@@ -1,18 +1,20 @@
 // How a tracked change LOOKS.
 //
-// OOXML says nothing about this. A revision carries `@w:author` and no colour: Word assigns
-// colours per author, in the application, and the choice never reaches the file. So this is
+// OOXML says nothing about this. A revision carries `@w:author` and no colour: the viewer assigns
+// colours per author, and the choice never reaches the file. So this is
 // presentation policy, and it belongs where a host can replace it — the colours resolve through
 // `--doc-review-author-N` tokens rather than literals, and the author-to-slot mapping is one
 // pure function.
 //
-// The decorations follow Word: an insertion is underlined, a deletion struck through, and the
-// two halves of a MOVE are drawn distinguishably from an ordinary delete/insert pair, because
-// they are one decision and a reviewer resolving one half resolves both.
+// The decorations follow review convention: an insertion is underlined, a deletion struck
+// through, and the two halves of a MOVE are drawn distinguishably from an ordinary
+// delete/insert pair, because they are one decision and a reviewer resolving one half resolves
+// both.
 
 import type { RevisionAttribution } from '../layout/revision-projection.ts';
 import type { BlockFragmentRecord, SemanticLayout } from '../layout/semantic-records.ts';
 import { blockContentSummary } from './block-content-summary.ts';
+import { noteAreaSeparators } from '../layout/note-area-boxes.ts';
 
 /** How many author slots the token ramp defines. */
 export const REVIEW_AUTHOR_SLOTS = 8;
@@ -77,9 +79,9 @@ export interface RevisionAuthorAssignments {
  *
  * - `'author'` (the DEFAULT) — every change takes its author's colour from the
  *   `--doc-review-author-N` ramp. An attached document seeds slots by order of first
- *   appearance, then keeps those assignments stable for that session. Word's own default,
- *   and the reason it is this engine's: a paragraph three people edited has to read as three
- *   people. Restyle a slot under `.docx-editor` to change the ramp.
+ *   appearance, then keeps those assignments stable for that session. It is the default
+ *   because a paragraph three people edited has to read as three people. Restyle a slot under
+ *   `.docx-editor` to change the ramp.
  * - `'kind'` — insertions and deletions take the two kind colours
  *   (`--doc-revision-insertion` / `--doc-revision-deletion`), so "added" and "removed" are
  *   what a reader tells apart at a glance, whoever proposed them.
@@ -298,6 +300,13 @@ function hashText(hash: number, text: string, cap = DIGEST_MAX_CHARS): number {
   return Math.imul(next ^ text.length, 0x01000193);
 }
 
+// For w:ins and w:del (CT_RunTrackChange, ECMA-376 Part 1, 17.13.5.18
+// and 17.13.5.14), a surface reserves each author's slot for the session.
+// Adding or removing another author cannot recolor unchanged content.
+// Only maps from that resolver carry this identity, never standalone paints.
+const slotSessions = new WeakMap<ReadonlyMap<string, number>, number>();
+let nextSlotSession = 0;
+
 /**
  * The paint-reuse key for a resolved context.
  *
@@ -314,7 +323,12 @@ function computeContextKey(
   // Seeded by the scheme, then fed the author list IN SLOT ORDER (so a reordering moves the
   // key) and every declared style field.
   let hash = hashText(0x811c9dc5, others);
-  for (const author of authorSlots.keys()) hash = hashText(hash, author);
+  const session = slotSessions.get(authorSlots);
+  if (session === undefined) {
+    for (const [author, slot] of authorSlots) {
+      hash = hashText(hashText(hash, author), String(slot));
+    }
+  }
   for (const [author, style] of styles) {
     hash = hashText(hash, author);
     // UNCAPPED. These are host-supplied and bounded by the host, and two long class lists
@@ -322,7 +336,8 @@ function computeContextKey(
     // the old classes are reused verbatim.
     for (const field of PAINTED_STYLE_KEYS) hash = hashText(hash, style[field] ?? '', Infinity);
   }
-  return `${authorSlots.size}.${styles.size}.${(hash >>> 0).toString(36)}`;
+  const slots = session === undefined ? authorSlots.size : `session-${session}`;
+  return `${slots}.${styles.size}.${(hash >>> 0).toString(36)}`;
 }
 
 /** The key for a context, or the constant for the default scheme. */
@@ -358,7 +373,7 @@ export function revisionStyleContextOf(
   layout: SemanticLayout,
   authorSlots?: ReadonlyMap<string, number>
 ): RevisionStyleContext | null {
-  // OMITTED MEANS BY AUTHOR. Word's default, and the one this engine takes: colour answers
+  // OMITTED MEANS BY AUTHOR, the default this engine takes: colour answers
   // who proposed the change, decoration answers what it was. `'kind'` is the opt-out.
   if (option === 'kind') return null;
   const cached = contextCache.get(layout);
@@ -440,7 +455,7 @@ const slotCache = new WeakMap<SemanticLayout, ReadonlyMap<string, number>>();
 /**
  * Which colour slot each author gets, by ORDER OF FIRST APPEARANCE in the document.
  *
- * Word's model, and the reason it is worth the walk: a hash of the name is stable but collides,
+ * This is worth the walk: a hash of the name is stable but collides,
  * and two reviewers drawn in one colour is not a cosmetic defect — it tells the reader the wrong
  * thing about who proposed what. Two ordinary names collide in an eight-slot hash often enough
  * to hit on the first document you try.
@@ -468,8 +483,7 @@ export function authorSlotsOf(layout: SemanticLayout): ReadonlyMap<string, numbe
     for (const area of [page.footnotes, page.endnotes]) {
       if (!area) continue;
       // The separator is an authored story too, and `paintPageNoteAreas` paints it.
-      if (area.separator) fold(area.separator.fragments);
-      if (area.continuationNotice) fold(area.continuationNotice.fragments);
+      for (const separator of noteAreaSeparators(area)) fold(separator.fragments);
       for (const note of area.notes) fold(note.fragments);
     }
     // Text boxes: anchored on the page, and on the furniture stories that carry their own.
@@ -542,6 +556,7 @@ export interface StableReviewAuthorSlots {
 }
 
 export function createStableReviewAuthorSlots(): StableReviewAuthorSlots {
+  const session = ++nextSlotSession;
   const reserved = new Map<string, number>();
   let nextSlot = 0;
   return {
@@ -552,11 +567,13 @@ export function createStableReviewAuthorSlots(): StableReviewAuthorSlots {
         reserved.set(author, nextSlot);
         nextSlot += 1;
       }
-      return new Map(
+      const visible = new Map(
         [...current.keys()]
           .map((author) => [author, reserved.get(author)!] as const)
           .sort((left, right) => left[1] - right[1])
       );
+      slotSessions.set(visible, session);
+      return visible;
     },
   };
 }
@@ -591,13 +608,12 @@ export function revisionPresentationOf(
     // A deletion nested in an insertion still reads as removed: the strike wins over the
     // underline its container would have drawn.
     line: deleted && line === 'underline' ? 'line-through' : line,
-    // An insertion follows Word with a solid rule. Colour and the revision wash distinguish it
+    // An insertion takes a solid rule. Colour and the revision wash distinguish it
     // from an authored `w:u`; a move stays double because it is one decision with two halves.
     decorationStyle: kind === 'moveFrom' || kind === 'moveTo' ? 'double' : 'solid',
     // Coloured by KIND, not by author: a reader scanning a page needs "added" and "removed"
-    // to be the two things they can tell apart at a glance, and Word's own default view draws
-    // them that way. The per-author ramp stays available for the review cards, where the
-    // question is "who" rather than "what".
+    // to be the two things they can tell apart at a glance. The per-author ramp stays available
+    // for the review cards, where the question is "who" rather than "what".
     color: deleted ? 'var(--doc-revision-deletion)' : 'var(--doc-revision-insertion)',
     // The author's colour, for a surface that colours by person instead: the host's when
     // their style names one, otherwise the author's ramp slot.

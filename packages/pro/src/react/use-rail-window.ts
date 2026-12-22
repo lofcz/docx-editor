@@ -12,9 +12,10 @@ import {
   observeRailWindow,
   type RailWindow,
 } from '../review/rail-window.ts';
+import { observeOpeningLayout, openingScroller } from '../review/rail-awaiting-layout.ts';
 
-/** The measure runs before paint in a browser; a server render has nothing to measure. */
-const useBeforePaintEffect =
+/** The rail measures before paint in a browser. A server render has nothing to measure. */
+export const useBeforePaintEffect =
   typeof globalThis.document === 'undefined' ? useEffect : useLayoutEffect;
 
 /**
@@ -64,4 +65,25 @@ export function useRailWindow(
     );
   }, [editor, railRef, mounted, exact]);
   return band;
+}
+
+/**
+ * Whether the editor beside the rail still lays out the pages of a progressive open, after
+ * its mount. False while the rail is not mounted. The twin of the Vue `useOpeningLayout`.
+ */
+export function useOpeningLayout(
+  editor: unknown,
+  railRef: React.RefObject<HTMLElement | null>,
+  mounted: boolean
+): boolean {
+  const [opening, setOpening] = useState(false);
+  useBeforePaintEffect(() => {
+    const scroller = mounted ? openingScroller(railRef.current) : null;
+    if (!scroller) {
+      setOpening(false);
+      return undefined;
+    }
+    return observeOpeningLayout(scroller, setOpening);
+  }, [editor, railRef, mounted]);
+  return opening;
 }

@@ -3,7 +3,6 @@ Copyright (c) 2026 Eigenpal, Inc. All rights reserved.
 Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/pro/LICENSE.md.
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
-import { undoneBirth } from './materialize-births.ts';
 /**
  * Report nodes that no part can reach.
  *
@@ -17,7 +16,8 @@ import { undoneBirth } from './materialize-births.ts';
  * useful signal anyway: one issue names the break instead of one per node below it.
  */
 
-import type { LogicalId } from './identity.ts';
+import { idOf, type LogicalId } from './identity.ts';
+import type { PartMemberSpec } from './materialize-part-members.ts';
 import type { DocumentRegistry } from './registry.ts';
 import {
   isElementRecord,
@@ -26,6 +26,7 @@ import {
   type ElementRecord,
   type RepairIssueCode,
 } from './schema.ts';
+import { partitionChildIds, sharedChildShell, type LiveThreadKeys } from './singleton-children.ts';
 import type { OoxmlElement, OoxmlNode } from '@docx-editor.dev/core/store';
 
 type Push = (code: RepairIssueCode, logicalId?: LogicalId) => void;
@@ -76,7 +77,7 @@ export function reportOrphans(
 ): void {
   if (!incremental) {
     for (const id of candidates) {
-      if (registry.isTombstoned(id) || undoneBirth(registry, id) || placed.has(id)) continue;
+      if (registry.isTombstoned(id) || placed.has(id)) continue;
       pushOrphan(registry, push, id);
       loose.add(id);
     }
@@ -121,7 +122,7 @@ function reportOrphansUnder(
       }
       continue;
     }
-    if (partRoots.has(id) || undoneBirth(registry, id)) continue;
+    if (partRoots.has(id)) continue;
     // Beneath a tombstone the listings index cannot answer reachability: the dead parent
     // still names the child, and `stillListed` counts that deliberately, because the
     // registry re-homes an adopted child onto the survivor. Placement is the authority
@@ -174,4 +175,42 @@ export function adoptLooseMembers(
     adopted += 1;
   }
   return adopted;
+}
+
+/**
+ * Put a part's members in the order it shows them, after a pass adopted `adopted` of them,
+ * and take out the repeats the singleton rule hides. Returns the ids it took out.
+ *
+ * Each peer that made the part wrote its own members, so two can stand for one comment's
+ * thread: the rule that hides a repeat in one child list hides it here too, as it hides an
+ * entry whose comment is gone.
+ */
+export function orderPartMembers(
+  registry: DocumentRegistry,
+  spec: PartMemberSpec,
+  root: OoxmlElement,
+  members: OoxmlElement[],
+  adopted: number,
+  liveThreadKeys: LiveThreadKeys
+): readonly LogicalId[] {
+  const bySortKey = (left: OoxmlElement, right: OoxmlElement): number =>
+    spec.sortKey(left).localeCompare(spec.sortKey(right));
+  if (spec.adoptedAfterListed) {
+    // Listed members keep their order and adopted ones follow, sorted, so a pass that
+    // adopts nothing and reuses this order agrees with a full pass.
+    const listed = members.length - adopted;
+    members.splice(listed, adopted, ...members.slice(listed).sort(bySortKey));
+  } else {
+    members.sort(bySortKey);
+  }
+  const { hidden } = partitionChildIds(
+    root,
+    members.map(idOf),
+    (id) => sharedChildShell(registry, id),
+    liveThreadKeys
+  );
+  if (hidden.length === 0) return hidden;
+  const losers = new Set(hidden);
+  members.splice(0, members.length, ...members.filter((member) => !losers.has(idOf(member))));
+  return hidden;
 }

@@ -71,7 +71,14 @@ export interface ReviewRailValue extends Omit<ReviewCardRailValue, 'review'> {
   readonly drafting: boolean;
   readonly review: ReviewActions;
   readonly allItems: readonly ReviewItemView[];
+  /** The synchronous activation under the same replacement pairing as allItems. */
+  readonly unfilteredActivatedKey: string | null;
   readonly byId: ReadonlyMap<string, ReviewItemView>;
+  /**
+   * The cards that wait for a progressive open to lay out their pages. The list draws them
+   * when their anchors resolve (`cardsAwaitingLayout` in `review/rail-awaiting-layout.ts`).
+   */
+  readonly awaitingLayout: ReadonlySet<string>;
   readonly measure: (node: HTMLElement | null, key: string) => void;
 }
 
@@ -124,12 +131,14 @@ const INERT_RAIL: ReviewRailValue = {
   drafting: false,
   review: INERT_REVIEW,
   allItems: [],
+  unfilteredActivatedKey: null,
   authorSlots: new Map(),
   authorInfo: new Map(),
   draftAuthor: null,
   draftAuthorInfo: undefined,
   draftAuthorSlot: 0,
   byId: new Map(),
+  awaitingLayout: new Set(),
   measure: () => {},
   beginDraft: () => {},
   endDraft: () => {},

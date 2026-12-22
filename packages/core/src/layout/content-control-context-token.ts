@@ -1,10 +1,10 @@
 // The content-control context token: a fingerprint of every control wrapper's chrome.
 //
-// Extracted from `content-control-boundary-layout.ts` to keep it under the line cap. Pure
-// functions over immutable parts; the memos are the point — the token is folded into the
-// layout producer, so it is asked for on every pass over every fresh part revision.
+// Publish metadata separately from line breaks. The immutable subtrees carry
+// their own tokens through edits in other parts of the document.
 
-import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
+import { CONTROL, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
+import { elementTreeKey } from '../store/package/subtree-memo-policy.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import {
   MAX_CONTENT_CONTROL_NESTING as MAX_SDT_NESTING,
@@ -23,31 +23,22 @@ import {
  * Fingerprint of every control wrapper's chrome metadata — not its content.
  *
  * Changing alias/tag/lock/type/placeholder/binding without touching nested paragraphs still
- * changes this token, which is folded into the layout producer.
+ * changes this token. Publication checks it even when pagination keeps every page.
  */
 export function contentControlContextToken(part: OoxmlPart): string {
   // Parts are immutable (edits publish a new part object), so the token is a pure function
   // of the part reference. Without the memo this whole-tree walk ran on EVERY layout pass —
   // including no-change passes that reuse every page.
-  const cached = contentControlContextTokens.get(part);
+  // Only element ids and properties enter the token. Control text can change independently.
+  const key = elementTreeKey(part.root);
+  const cached = contentControlContextTokens.get(key);
   if (cached !== undefined) return cached;
-  let token = contentControlSubtreeToken(part.root, 0);
-  // Hand back the PREVIOUS string object when the content is unchanged (one compare per
-  // fresh part). A control-heavy document's token runs to kilobytes, and it is embedded in
-  // the layout producer — identity-stable tokens keep every downstream string comparison a
-  // pointer check instead of a memcmp per section per pass.
-  if (lastContextTokenObject !== null && lastContextTokenObject === token) {
-    token = lastContextTokenObject;
-  } else {
-    lastContextTokenObject = token;
-  }
-  contentControlContextTokens.set(part, token);
+  const token = contentControlSubtreeToken(part.root, 0);
+  contentControlContextTokens.set(key, token);
   return token;
 }
 
-let lastContextTokenObject: string | null = null;
-
-const contentControlContextTokens = new WeakMap<OoxmlPart, string>();
+const contentControlContextTokens = new WeakMap<object, string>();
 /**
  * Subtree tokens memoized per immutable node, remembering the DEPTH they were computed at:
  * the walk clips content controls at {@link MAX_SDT_NESTING}, so a subtree's token is a pure
@@ -59,16 +50,9 @@ const contentControlSubtreeTokens = new WeakMap<
   { readonly depth: number; readonly token: string }
 >();
 
-interface LastContainerControlToken {
-  readonly children: WeakRefOf<readonly OoxmlNode[]>;
-  readonly depth: number;
-  readonly token: string;
-}
-const lastContainerControlTokens = new Map<string, LastContainerControlToken>();
-const MAX_CONTAINER_CONTROL_TOKENS = 32;
-
 export function contentControlSubtreeToken(node: OoxmlNode, depth: number): string {
   if (node.kind === 'textValue') return '';
+  if (node.kind === 'paragraph' && !(paragraphContentFlags(node) & CONTROL)) return '';
   // Paragraph, table and control wrappers are immutable and structurally shared across
   // text edits. Caching only at depth zero left every paragraph INSIDE a block control
   // (a TOC wrapped in `w:sdt` is the common shape) re-walked per part revision.
@@ -94,63 +78,15 @@ export function contentControlSubtreeToken(node: OoxmlNode, depth: number): stri
       propertyChild(properties, 'showingPlcHdr') ? '1' : '0',
       propertyChild(properties, 'dataBinding') ? '1' : '0',
     ].join(':');
-    const nestedChildren = contentControlContentChildren(node);
-    const parts: string[] = [own];
-    for (let i = 0; i < nestedChildren.length; i += 1) {
-      const entry = contentControlSubtreeToken(nestedChildren[i]!, depth + 1);
-      if (entry.length > 0) parts.push(entry);
-    }
-    token = parts.length === 1 ? own : parts.join('|');
+    const nested = contentControlContentChildren(node)
+      .map((inner) => contentControlSubtreeToken(inner, depth + 1))
+      .filter((entry) => entry.length > 0);
+    token = [own, ...nested].join('|');
   } else {
-    const children = node.children;
-    if (children.length >= 16) {
-      const previous = lastContainerControlTokens.get(node.id);
-      const previousChildren = previous?.children.deref();
-      if (
-        previous &&
-        previousChildren &&
-        previous.depth === depth &&
-        previousChildren.length === children.length
-      ) {
-        let changedCount = 0;
-        let canCarry = true;
-        for (let i = 0; i < children.length; i += 1) {
-          const child = children[i]!;
-          const before = previousChildren[i]!;
-          if (child === before) continue;
-          changedCount += 1;
-          if (
-            changedCount > 4 ||
-            contentControlSubtreeToken(child, depth) !== contentControlSubtreeToken(before, depth)
-          ) {
-            canCarry = false;
-            break;
-          }
-        }
-        if (canCarry) {
-          lastContainerControlTokens.delete(node.id);
-          lastContainerControlTokens.set(node.id, {
-            children: weakRefOf(children),
-            depth,
-            token: previous.token,
-          });
-          return previous.token;
-        }
-      }
-    }
-    let parts: string[] | null = null;
-    for (let i = 0; i < children.length; i += 1) {
-      const entry = contentControlSubtreeToken(children[i]!, depth);
-      if (entry.length > 0) (parts ??= []).push(entry);
-    }
-    token = parts === null ? '' : parts.length === 1 ? parts[0]! : parts.join('|');
-    if (children.length >= 16) {
-      lastContainerControlTokens.delete(node.id);
-      lastContainerControlTokens.set(node.id, { children: weakRefOf(children), depth, token });
-      if (lastContainerControlTokens.size > MAX_CONTAINER_CONTROL_TOKENS) {
-        lastContainerControlTokens.delete(lastContainerControlTokens.keys().next().value!);
-      }
-    }
+    token = node.children
+      .map((child) => contentControlSubtreeToken(child, depth))
+      .filter((entry) => entry.length > 0)
+      .join('|');
   }
   if (memoizable) {
     contentControlSubtreeTokens.set(node as OoxmlElement, { depth, token });

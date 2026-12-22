@@ -1,4 +1,4 @@
-import { isInHostUi } from './dom-selection.ts';
+import { isInHostUi } from './surface-host-ui.ts';
 
 /**
  * Which surface work the performance diagnostics time: the presses a person makes and the

@@ -184,7 +184,7 @@ describe('a click above or below the lines', () => {
 describe('the nearest-block rule weights the vertical axis', () => {
   // An indented first paragraph and a full-width second one. A point in the left margin,
   // LEVEL with the first line, is horizontally nearer the second paragraph's box and
-  // vertically nearer the first. Word puts the caret on the line you are level with.
+  // vertically nearer the first. The caret goes on the line you are level with.
   const layout = lay(
     `<w:p><w:pPr><w:ind w:left="1440"/></w:pPr><w:r><w:t>first</w:t></w:r></w:p>` + p('second')
   );
@@ -231,6 +231,31 @@ describe('pages', () => {
 
   test('the fixture really does span several sheets', () => {
     expect(layout.pages.length).toBeGreaterThan(3);
+  });
+
+  test('a hit past ordinary text on the first page leaves later fragments unread', () => {
+    let reads = 0;
+    const first = layout.pages[0]!;
+    const pages = layout.pages.map((page) =>
+      page === first
+        ? page
+        : {
+            ...page,
+            get fragments() {
+              reads++;
+              return page.fragments;
+            },
+          }
+    );
+    const found = hitTestSheet(
+      { ...layout, pages },
+      {
+        x: first.contentBox.x + first.contentBox.width,
+        y: first.contentBox.y + 5,
+      }
+    );
+    expect(found?.position).toEqual({ paragraphId: P0, offset: 1 });
+    expect(reads).toBe(0);
   });
 
   test('the gutter between two sheets belongs to the sheet ABOVE it', () => {
@@ -307,6 +332,25 @@ describe('tables', () => {
   test('a click past the last column still names the last column', () => {
     const found = hit(layout, 9999, table.rows[0]!.box.y + 5)!;
     expect(found.cell!.gridColumn).toBe(1);
+  });
+
+  test('a hit in an ordinary cell reads its row number without inspecting later pages', () => {
+    const multi = lay(grid + p('later').repeat(200));
+    expect(multi.pages.length).toBeGreaterThan(1);
+    const pages = multi.pages.map((page, i) =>
+      i === 0
+        ? page
+        : {
+            ...page,
+            get fragments(): never {
+              throw new Error('read a later page');
+            },
+          }
+    );
+    const row = table.rows[1]!;
+    expect(hit({ ...multi, pages }, row.cells[1]!.box.x + 5, row.box.y + 5)?.cell?.rowIndex).toBe(
+      1
+    );
   });
 
   test('a row ordinal counts the table, not the page', () => {
@@ -584,7 +628,7 @@ describe('the caches key on everything their answer depends on', () => {
 
 describe('the caret x of a trimmed line end', () => {
   test('comes from the span that holds the offset, not from the right edge', () => {
-    // Two runs each contributing one trailing space — ordinary in producer-split text. The
+    // Two runs each contributing one trailing space — ordinary in run-split text. The
     // caret used to paint at the far right edge, past the space it had just stepped back over.
     const layout = lay(
       `<w:p><w:r><w:t xml:space="preserve">${'word '.repeat(14)}word</w:t></w:r>` +
@@ -824,8 +868,8 @@ describe('the caret is aligned the way the text is', () => {
   });
 
   test('and a superscript caret is lifted exactly as far as its glyphs', () => {
-    // The painter raises superscript by a third of the font size without moving the box.
-    expect(line.baseline - baselineOf(10)).toBeCloseTo(11 * 0.33, 5);
+    // An 11 pt superscript moves up by eight half points.
+    expect(line.baseline - baselineOf(10)).toBeCloseTo(4, 5);
   });
 
   test('without a measurer it falls back to the line, rather than guessing', () => {

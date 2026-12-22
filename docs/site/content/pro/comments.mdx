@@ -76,6 +76,20 @@ A refused write returns `false` and does not throw. `selectionAnchorY` is the se
 
 The packaged `DocxEditorReview.AddComment` and `DocxEditorReview.Draft` parts provide this workflow. For placement in custom cards, see [Custom cards in the review rail](/docs/2.x/recipes/custom-review-cards).
 
+## Follow a comment in the review rail
+
+The rail places each card beside the line where its range starts, even when a paragraph spans pages. When pages finish loading or text moves, the cards follow the text. Open a card to align it with its line. Scroll up to reach earlier cards on a crowded first page.
+
+In a narrow viewport, select a marker to open its card. The card switches sides when the other edge leaves the caret visible. On small screens, the card can cover part of the text.
+
+If your app places controls over the document, set `scroll-padding-bottom` in pixels on the viewport. The editor uses this space when it scrolls a focused draft or reply into view. Leave enough scroll space below the last card for the controls.
+
+When someone replies, the rail keeps your active reply field in view. If you scroll away to read earlier replies, the rail keeps your place.
+
+The packaged draft follows the original selection when the page layout changes or a collaborator inserts text before it. If you leave the range or a collaborator removes the selected text, the editor keeps your draft and refuses submission. Copy your draft, cancel it, and select the intended text before you start another comment.
+
+Each card keeps its unsent reply when you scroll, change zoom, or switch cards. If the thread disappears, copy your reply from the recovery panel. Loading another document clears unsaved drafts.
+
 ## Read and update threads
 
 `useReview().items` holds comments and revisions. This example lists comments with a reply button:
@@ -235,7 +249,7 @@ Each comment or reply write emits the editor's `change` event. Use it for autosa
 useEditorEvent('change', (change) => void autosave(change.revision));
 ```
 
-The editor saves author, initials, date, reply threading, and resolved state in the comments part. Other DOCX applications can continue these threads.
+The editor saves author, initials, date, reply threading, and resolved state in the comments part. A reopened file keeps these threads.
 
 ## Limits
 
@@ -245,6 +259,7 @@ The editor saves author, initials, date, reply threading, and resolved state in 
 - **Ranges:** Empty comment text and cross-cell anchors are refused, never approximated.
 - **Revisions:** A reply to a revision becomes a comment over the revision range, because `w:ins` and `w:del` have no body.
 - **Undo:** Resolve and reopen write one transaction and one **Undo** entry. A repeated call creates none.
+- **Collaboration undo:** An undo of a comment that another participant replied to or deleted changes nothing, and that undo step is used up. To remove the thread, delete it. A reply whose comment is not in the document, for example after an undo at the same time, shows as a separate comment until the comment comes back. A comment that another participant restores at the same time as its author's undo keeps its text.
 - **Suggesting mode:** Resolve and reopen work in suggesting mode and create no tracked change.
 - **Security:** Render file-derived comment text as text, never as HTML.
 

@@ -1,4 +1,5 @@
 import { characterStyleFieldValue } from './field-character-style.ts';
+import { ADVANCE_MARKER_TEXT, type AdvanceFieldSpec } from './advance-field.ts';
 // The synthesis dispatch for one committed atomic complex field: given the pending state and the
 // document-global context, decide the single glyph run the field's reserved model unit paints.
 //
@@ -7,7 +8,7 @@ import { characterStyleFieldValue } from './field-character-style.ts';
 // machinery. The caller keeps offset ownership, visibility guards, link/attribution carry and
 // the actual `push`.
 //
-// Branch order (mutually exclusive keywords, cached result winning where Word trusts it):
+// Branch order (mutually exclusive keywords, cached result winning where it is trusted):
 //   1. SYMBOL — synthesized glyph wins over any stale cached text.
 //   2. legacy form field — checkbox from ffData state, dropdown from the selected entry.
 //   3. allowlisted PAGE-family — live value from the page context, or in the body a placeholder
@@ -58,6 +59,8 @@ export interface AtomicFieldSynthesis {
   readonly text: string;
   readonly props: readonly OoxmlProperty[];
   readonly style: ResolvedRunStyle;
+  /** The header or footer already supplies the decimal page value. */
+  readonly resolvedPageNumber?: true;
   /**
    * Present when this is a BODY page-field placeholder: {@link text} is the measurement digit and
    * document finalize substitutes the real value for this kind. The caller carries the marker onto
@@ -70,6 +73,8 @@ export interface AtomicFieldSynthesis {
    * the page the resolved target lands on. The caller carries this onto the span marker.
    */
   readonly pageRefField?: PageRefFieldProjection;
+  /** Present for an ADVANCE field: {@link text} is its zero-width marker, not a result. */
+  readonly advance?: AdvanceFieldSpec;
 }
 
 /** Document-global inputs the synthesis reads, none of them per-run. */
@@ -101,6 +106,19 @@ export function synthesizeAtomicField(
   pending: PendingFieldProjection,
   ctx: AtomicSynthesisContext
 ): AtomicFieldSynthesis | null {
+  // A locked fldChar (CT_FldChar, ECMA-376 Part 1, 17.16.18, fldLock ST_OnOff,
+  // Part 1, 22.9.2.7) keeps even an empty result. Form controls display their
+  // stored ffData (CT_FFData, Part 1, 17.16.17).
+  if (pending.locked && !pending.formSpec) {
+    const { cachedText, props, style } = pending;
+    return cachedText ? { text: cachedText, props, style } : null;
+  }
+  // ADVANCE has no value (17.16.5.2): a saved result never shows, and the marker moves the text
+  // after it. A nested field in its code is not modeled and leaves the field as before.
+  if (pending.advanceSpec && !pending.hasNestedField) {
+    const { props, style } = pending;
+    return { text: ADVANCE_MARKER_TEXT, props, style, advance: pending.advanceSpec };
+  }
   const characterValue = characterStyleFieldValue(
     pending.hasNestedField ? null : pending.characterStyleSpec,
     ctx.pageContext
@@ -108,7 +126,7 @@ export function synthesizeAtomicField(
   if (characterValue !== undefined) {
     return { text: characterValue, props: pending.props, style: pending.style };
   }
-  // SYMBOL renders from its instruction — Word never trusts a cached result for it.
+  // SYMBOL renders from its instruction — a cached result for it is never trusted.
   if (pending.symbolSpec) {
     const glyph = symbolFieldGlyph(pending.symbolSpec, pending.props, ctx.themeFonts);
     if (glyph) return { text: glyph.text, props: glyph.props, style: glyph.style };
@@ -131,7 +149,15 @@ export function synthesizeAtomicField(
     pageKind && ctx.pageContext
       ? pageFieldText({ ...pending.pageSwitches, kind: pageKind }, ctx.pageContext)
       : null;
-  if (liveText !== null) return { text: liveText, props: pending.props, style: pending.style };
+  // A resolved w:fldChar (CT_FldChar, ECMA-376 Part 1 §17.16.18) can
+  // supply a decimal PAGE (§17.16.5.44), NUMPAGES (§17.16.5.42), or
+  // SECTIONPAGES (§17.16.5.55). Keep this distinction for space balancing.
+  if (liveText !== null)
+    return {
+      text: liveText,
+      ...pageResultFormatting(pending),
+      ...(/^[0-9]+$/.test(liveText) ? { resolvedPageNumber: true as const } : {}),
+    };
   // A BODY page field (no page context) paints the page it lands on, whatever the file cached:
   // the value is a property of pagination, so a saved result is stale as soon as the layout
   // moves. Paint a placeholder now and record the kind so document finalize substitutes the
@@ -156,8 +182,7 @@ export function synthesizeAtomicField(
     const savedResult = measured === pending.cachedText ? pending.cachedText : '';
     return {
       text: measured,
-      props: pending.props,
-      style: pending.style,
+      ...pageResultFormatting(pending),
       pageField: pageFieldMarker(pageKind, pending.pageSwitches, savedResult),
     };
   }
@@ -199,9 +224,9 @@ export function synthesizeAtomicField(
       }
     }
   }
-  // An AUTONUM-family field has no separator and no cached result — Word computes the number
+  // An AUTONUM-family field has no separator and no cached result — the number is computed
   // at display time and never stores it — so the synthesized sequential value is its only
-  // display, and it wins over whatever stray cache a producer wrote. An anchor the scan never
+  // display, and it wins over whatever stray cache the file holds. An anchor the scan never
   // saw paints nothing, the field's historical rendering.
   if (pending.autonumSpec && ctx.refFields?.autonumValueOf) {
     const value = ctx.refFields.autonumValueOf(pending.beginId);
@@ -227,7 +252,7 @@ export function synthesizeAtomicField(
         )
       : null;
   if (dateText !== null) return { text: dateText, props: pending.props, style: pending.style };
-  // A non-empty cached result is what the producer last painted; it wins over synthesis. In
+  // A non-empty cached result is the last saved display; it wins over synthesis. In
   // the body, page fields nested in it get a marker, so document finalize fills each page's
   // value in place.
   if (pending.cachedText.length > 0) {
@@ -258,7 +283,7 @@ export function synthesizeAtomicField(
 }
 
 /**
- * Capture what the outermost `separate` of `pending` decides, while the machine still holds the
+ * Capture the outer instruction at its separator or, without one, at its end. Read the
  * instruction (`onFldCharEnd` resets the buffer before the flush reads anything).
  *
  * The allowlisted page-field match is captured whether or not a page context is present. With
@@ -273,7 +298,7 @@ export function synthesizeAtomicField(
  * ({@link trackedDeletionLeavesNoInstruction}), unless the whole field is a tracked deletion or
  * the view shows the original document, where the field keeps its earlier behavior.
  */
-export function captureSeparatedInstruction(
+export function captureFieldInstruction(
   pending: PendingFieldProjection,
   field: ComplexFieldParseState,
   match: AllowlistedPageFieldMatch | null,
@@ -301,14 +326,39 @@ export function captureSeparatedInstruction(
  * Part 1, 17.16.4.1): the first run with text of the buffer the field evaluates, live, else
  * deleted. Runs of nested fields and runs after the separator do not count.
  */
-export function noteInstructionLanguage(
+export function captureInstructionRun(
   pending: PendingFieldProjection,
   field: ComplexFieldParseState,
   instrText: OoxmlNode,
-  props: readonly OoxmlProperty[]
+  props: readonly OoxmlProperty[],
+  style: ResolvedRunStyle
 ): void {
   if (field.nesting !== 1 || field.phase !== 'instruction') return;
   if (!/\S/.test(instrTextValue(instrText))) return;
-  if (!isDeletedInstrText(instrText)) pending.instructionProps ??= props;
-  else pending.deletedInstructionProps ??= props;
+  if (isDeletedInstrText(instrText)) pending.deletedInstructionProps ??= props;
+  else if (!pending.instructionProps) {
+    pending.instructionProps = props;
+    pending.instructionStyle = style;
+  }
+}
+
+/**
+ * For an updated w:fldChar field (CT_FldChar, ECMA-376 Part 1, 17.16.18),
+ * CHARFORMAT takes w:rPr (CT_RPr, 17.3.2.28) from the instruction.
+ * MERGEFORMAT keeps the result formatting (17.16.4.3). Measured page
+ * numbers also use the first nonblank w:instrText (CT_Text, 17.16.23)
+ * by default. Keep formulas and nested fields on their own result runs.
+ */
+function pageResultFormatting(
+  pending: PendingFieldProjection
+): Pick<AtomicFieldSynthesis, 'props' | 'style'> {
+  if (
+    !pending.hasNestedField &&
+    !pending.pageSwitches.formula &&
+    !(pending.pageSwitches.mergeFormat && pending.capturedResultStyle) &&
+    pending.instructionProps &&
+    pending.instructionStyle
+  )
+    return { props: pending.instructionProps, style: pending.instructionStyle };
+  return { props: pending.props, style: pending.style };
 }

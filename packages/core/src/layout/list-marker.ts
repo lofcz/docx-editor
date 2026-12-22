@@ -6,15 +6,22 @@ import type { TextMeasurer } from './semantic-records.ts';
 import type { ImageResourceState } from '../store/package/image-resources.ts';
 import type { LayoutBox, ListMarkerRecord } from './semantic-records.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
+import type { LineMarkerDrop } from './run-vertical-alignment.ts';
 import type { OoxmlProperty } from '../store/store/tree-op-types.ts';
 import {
   firstLineShift,
   listMarkerBox,
-  listMarkerAscent,
+  listMarkerExtents,
+  listMarkerCenter,
   listMarkerEffectRoom,
   listMarkerWidth,
 } from './list-marker-geometry.ts';
 import { rtlListMarkerPieces } from './list-marker-bidi.ts';
+import { markerComplexStyle, rememberMarkerComplexStyle } from './list-marker-complex-face.ts';
+import { carryViewNumber } from './list-view-number-state.ts';
+import { ltrListMarkerPieces } from './list-marker-script.ts';
+import { changedMarkerPieces, listNumberChangeOf } from './list-view-number.ts';
+import type { RevisionAttribution } from './revision-projection.ts';
 import { paragraphIsRtl } from './rtl-paragraph.ts';
 import { holdsOnlyPageBreak, type PendingLine } from './pending-line.ts';
 
@@ -36,7 +43,15 @@ export type ListPictureBulletResolver = (
  */
 function directionalItem(item: ResolvedListItem, rtl: boolean): ResolvedListItem {
   if (!rtl) return item;
-  return { ...item, indent: { ...item.indent, left: item.indent.right, right: item.indent.left } };
+  const mirrored = {
+    ...item,
+    indent: { ...item.indent, left: item.indent.right, right: item.indent.left },
+  };
+  // The marker measures as it paints: in its complex-script face, and for a number that
+  // tracked changes move, as both of its numbers.
+  rememberMarkerComplexStyle(mirrored, markerComplexStyle(item));
+  carryViewNumber(item, mirrored);
+  return mirrored;
 }
 
 export function directionalListFirstLineShift(
@@ -64,7 +79,7 @@ export function directionalListFirstLineShift(
 /**
  * What a list marker contributes to its paragraph's FIRST line, as flow options.
  *
- * The marker is furniture the paragraph flow never sees, yet Word sets it on the first
+ * The marker is furniture the paragraph flow never sees, yet it sits on the first
  * line's baseline like any other run, so it sizes that line:
  *
  * - A picture bullet sits ON the baseline, so it imposes a baseline floor — the same floor
@@ -74,7 +89,7 @@ export function directionalListFirstLineShift(
  *   `w:rFonts`/`w:sz` with a taller face pushes the whole line down. It does NOT deepen the
  *   line below the baseline: a captured control sets a 12pt list in a 12pt face whose
  *   descent is 2.27pt and markers in two faces that descend further (2.53pt and 3.60pt),
- *   and both of those lines keep the plain line's height to within the reference's paint
+ *   and both of those lines keep the plain line's height to within the paint
  *   grid, while the one marker face with a taller ascent grows its line by the excess.
  *
  * The face is the RESOLVED one. When an unavailable symbol font was translated to its
@@ -89,17 +104,23 @@ export function listMarkerFirstLineMetrics(
 ): {
   readonly firstLineMinimumBaseline?: number;
   readonly firstLineMarkerAscent?: number;
+  readonly firstLineMarkerDescent?: number;
   readonly firstLineMarkerEffectRoom?: number;
+  readonly firstLineMarkerCenter?: number;
 } {
   if (!item) return {};
   // A picture bullet REPLACES `w:lvlText`, so the glyph metrics never apply beside it.
   if (item.picBullet) return { firstLineMinimumBaseline: item.picBullet.height };
-  const baseline = listMarkerAscent(item, measurer);
+  const { ascent: baseline, descent } = listMarkerExtents(item, measurer);
   if (!(baseline > 0)) return {};
   const room = listMarkerEffectRoom(item);
-  return room > 0
-    ? { firstLineMarkerAscent: baseline, firstLineMarkerEffectRoom: room }
-    : { firstLineMarkerAscent: baseline };
+  const center = listMarkerCenter(item, measurer);
+  return {
+    firstLineMarkerAscent: baseline,
+    firstLineMarkerDescent: descent,
+    ...(room > 0 ? { firstLineMarkerEffectRoom: room } : {}),
+    ...(center === undefined ? {} : { firstLineMarkerCenter: center }),
+  };
 }
 
 /** What the first-line metrics read off one prepared paragraph. */
@@ -132,6 +153,7 @@ export function createListFirstLineMetrics(
   readonly firstLineOffset: number;
   readonly firstLineMinimumBaseline?: number;
   readonly firstLineMarkerAscent?: number;
+  readonly firstLineMarkerDescent?: number;
   readonly firstLineMarkerEffectRoom?: number;
   readonly firstLineAfterLeadingBreaks?: true;
 } {
@@ -191,18 +213,23 @@ export function listMarkerAlignShift(
  * Build a marker record for the first fragment of a list paragraph.
  *
  * `originX` shifts cell-relative markers into page/content space (0 for body).
+ * `markRevisions` are the paragraph mark's shown revisions, in All Markup.
  * Returns undefined when the marker is empty, vanished, or has no geometry.
  */
 export function publishListMarker(
   item: ResolvedListItem | undefined,
   measurer: TextMeasurer,
-  firstLine: { readonly box: LayoutBox; readonly baseline: number } | undefined,
+  firstLine: (LineMarkerDrop & { readonly box: LayoutBox; readonly baseline: number }) | undefined,
   originX = 0,
   rtlExtent?: number,
-  resolvePictureBullet?: ListPictureBulletResolver
+  resolvePictureBullet?: ListPictureBulletResolver,
+  markRevisions?: readonly RevisionAttribution[]
 ): ListMarkerRecord | undefined {
   if (!item || !firstLine) return undefined;
   if (!item.markerText && !item.picBullet) return undefined;
+  const change = listNumberChangeOf(item);
+  // A line that centers its runs moves the marker glyphs off the text's baseline (17.3.1.39).
+  if (firstLine.markerDrop) item = droppedMarker(item, firstLine.markerDrop);
   const width = listMarkerWidth(item, measurer);
   const box = listMarkerBox(
     directionalItem(item, rtlExtent !== undefined),
@@ -212,7 +239,7 @@ export function publishListMarker(
   );
   if (!box) return undefined;
   const x = originX + (rtlExtent === undefined ? box.x : rtlExtent - box.x - box.width);
-  // The image sits with its BOTTOM on the first line's baseline, which is where Word puts it
+  // The image sits with its BOTTOM on the first line's baseline, which is where it belongs
   // and why `firstLineMinimumBaseline` made the line tall enough for it.
   const picBullet = item.picBullet;
   const resolved =
@@ -235,9 +262,19 @@ export function publishListMarker(
       : {};
   const markerBox = { x, y: box.y, width: box.width, height: box.height };
   const pieces =
-    rtlExtent !== undefined && !('picture' in picture)
-      ? rtlListMarkerPieces(item.markerText, item.markerStyle, markerBox, measurer)
-      : undefined;
+    'picture' in picture
+      ? undefined
+      : change
+        ? changedMarkerPieces(change, item, markerBox, measurer, rtlExtent !== undefined)
+        : rtlExtent !== undefined
+          ? rtlListMarkerPieces(
+              item.markerText,
+              item.markerStyle,
+              markerBox,
+              measurer,
+              markerComplexStyle(item)
+            )
+          : ltrListMarkerPieces(item.markerText, item.markerStyle, markerBox, measurer);
   return {
     text: item.markerText,
     style: item.markerStyle,
@@ -248,6 +285,22 @@ export function publishListMarker(
     numFmt: item.numFmt,
     ...(item.ordinal === undefined ? {} : { ordinal: item.ordinal }),
     ...picture,
+    ...(change ? { change } : {}),
+    // A changed number shows the mark's own revision, which the last fragment holds.
+    ...(change && markRevisions?.length ? { markRevisions } : {}),
     ...(pieces ? { pieces } : {}),
   };
+}
+
+/** The item with its marker glyphs lowered by `drop` points. */
+function droppedMarker(item: ResolvedListItem, drop: number): ResolvedListItem {
+  const style = item.markerStyle;
+  const dropped = {
+    ...item,
+    markerStyle: { ...style, baselineShiftPt: style.baselineShiftPt - drop },
+  };
+  // The copy keeps what the marker measures and paints with beside the item.
+  rememberMarkerComplexStyle(dropped, markerComplexStyle(item));
+  carryViewNumber(item, dropped);
+  return dropped;
 }

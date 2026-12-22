@@ -1,6 +1,11 @@
+import { stylesPartOf } from '../package/ooxml-indexes.ts';
+import { applySplitTrackedOp, forgetChangedParts } from './split-cut-tracker.ts';
+import { boundWriteBack, noteBoundStoreWrite } from './bound-value-write-back.ts';
+import { commitInvariantRefusal } from './transaction-commit-invariants.ts';
 import { isTrackedTableOp } from './table-transaction-state.ts';
 import { createFormsTextReplacementContext } from './forms-text-replacement.ts';
 import { restoreHistoryPackage } from './history-package-index.ts';
+import { unchangedPackage } from './ooxml-node-equality.ts';
 import { reportHistoryGroup, type HistoryGroup } from './history-group.ts';
 import { withFieldResultsMode } from '../package/field-result-mode.ts';
 import type { TransactOptions, TreeDocumentStoreOptions } from './tree-store-options.ts';
@@ -15,20 +20,18 @@ import { applyProtectedTextFormEdit } from './tree-op-field-results.ts';
 // a working part; nothing is visible until `transact` returns, so a rejected op mid-batch
 // leaves revision, tree, indexes and subscribers exactly as they were.
 //
-// HISTORY IS SCOPED BY INTENT, NOT BY A TIMER (design D10). A wall-clock coalescing window
-// is the approach D10 rejects: it cannot reliably group an IME composition, whose
-// transactions span an unbounded interval, and it just as easily merges across a projection
-// reconciliation that should not be an entry at all. Here the caller states the scope — a
-// transaction is one entry, a composition is one entry however many transactions it
-// contains, and a projection-origin commit is none.
-//
+// A command or composition groups the ops for one user gesture.
 // Entries retain package snapshots and share unchanged tree nodes. History restores the
 // package reference and transfers its node index instead of rebuilding complete lookup maps.
 
 import { runWithTransactionActor } from '../package/actor-scoped-ids.ts';
-import { validateOoxmlPartDelta, type OoxmlPart } from '../package/ooxml-tree.ts';
-import { singlePartPackage, withPart, type OoxmlPackage } from '../package/ooxml-package.ts';
-import { validatePackageInvariants } from '../package/package-edit.ts';
+import type { OoxmlPart } from '../package/ooxml-tree.ts';
+import {
+  createStagedPackageWriter,
+  singlePartPackage,
+  withPart,
+  type OoxmlPackage,
+} from '../package/ooxml-package.ts';
 import { settingsPartOf } from '../package/note-properties.ts';
 import { placeholderTextOf } from '../package/building-blocks.ts';
 import { documentProtectionRefusal, lifecycleProtectionRefusal } from './forms-protection.ts';
@@ -42,7 +45,11 @@ import {
 } from './tree-op-content-controls.ts';
 import { nextRevisionId } from './tree-op-revision-ids.ts';
 import { PROPERTY_CHANGE_WRAPPER_OF_OP } from './tree-op-tracked-properties.ts';
-import type { ContentLockPolicy, TransactionRevisionIds } from '../package/ooxml-edit.ts';
+import {
+  carryIndexToHistoryRoot,
+  type ContentLockPolicy,
+  type TransactionRevisionIds,
+} from '../package/ooxml-edit.ts';
 
 import {
   IMPORTS_REVISION_IDS,
@@ -50,6 +57,7 @@ import {
   TRACKED_WRAPPER_OPS,
 } from './tree-store-revision-counter.ts';
 import { applyTreeOp } from './tree-ops.ts';
+import { bodyBatchHandler, preparedBatch } from './prepared-body-ops.ts';
 import { contentLockPolicyOf } from './content-lock-policy.ts';
 import type { ImpactClass, TreeDocOp, TreeOpRejection } from './tree-op-types.ts';
 
@@ -307,6 +315,7 @@ export class TreeDocumentStore {
   replacePart(part: OoxmlPart): void {
     const existing = this.current.parts.get(part.name);
     if (part === existing) return;
+    if (existing && existing.root !== part.root) carryIndexToHistoryRoot(existing.root, part.root);
     this.current = withPart(this.current, part);
     this.rev += 1;
   }
@@ -419,8 +428,8 @@ export class TreeDocumentStore {
      * emits an op per RUN — so a Select All + Bold in suggesting mode paid a document-wide
      * walk thousands of times over, quadratic in document size. And one press is ONE decision:
      * cards group on `localName` plus the address, so a fresh id per record turned a two-
-     * paragraph Bold into seven cards the reviewer had to answer one at a time, where Word
-     * writes one. A revision spanning many elements that share an id is the shape this module
+     * paragraph Bold into seven cards the reviewer had to answer one at a time, where saved
+     * files hold one. A revision spanning many elements that share an id is the shape this module
      * is built around.
      *
      * PER WRAPPER NAME because the grouping is, and the CARD is not. `w:rPrChange` and
@@ -529,24 +538,31 @@ export class TreeDocumentStore {
       return writes ? revisionIdsFor(part) : null;
     };
 
+    // One copy of the parts map for the whole transaction, not one per op.
+    const stagePart = createStagedPackageWriter();
     const retainFormControl = createFormsTextReplacementContext();
     let fillingField: { partName: string; paragraphId: string; fieldNodeId: string } | null = null;
-    const applyToPart = (partName: string, op: TreeDocOp): boolean => {
+    const applyToPart = (
+      partName: string,
+      op: TreeDocOp,
+      batch?: readonly TreeDocOp[]
+    ): boolean => {
       if (failure) return false;
       const target = working.parts.get(partName);
       if (!target) {
         failure = { reason: 'unknown-part', detail: partName };
         return false;
       }
-      op = retainFormControl(target, this.settingsPartOverride?.() ?? settingsPartOf(working), op);
-      // Forms protection lives in `settings.xml`, one part up from the op, so it is resolved
-      // HERE rather than in the per-part applier: a part alone cannot see whether the document
-      // it belongs to is protected.
+      const settings = this.settingsPartOverride?.() ?? settingsPartOf(working);
+      const prepared = batch && preparedBatch(target, settings, batch, this.contentLockPolicy);
+      if (batch && !prepared) return false;
+      op = retainFormControl(target, settings, op);
+      // Forms protection needs the package settings, unavailable to the per-part applier.
       const protection =
-        documentProtectionRefusal(this.settingsPartOverride?.() ?? settingsPartOf(working), op) ??
+        documentProtectionRefusal(settings, op) ??
         formsProtectionRefusal(
           target,
-          this.settingsPartOverride?.() ?? settingsPartOf(working),
+          settings,
           op,
           fillingField?.partName === partName &&
             'paragraphId' in op &&
@@ -558,13 +574,9 @@ export class TreeDocumentStore {
         failure = { reason: protection };
         return false;
       }
-      // Validation of the whole part is DEFERRED to the commit below: per-op it made a
-      // many-op transaction quadratic in document size, and nothing between here and the
-      // commit can observe the intermediate parts. Op-level input validation still runs
-      // inside `applyTreeOp` before any tree work.
+      // Both paths stage validated ops. The commit validates the resulting part once.
       const revisionIds = sharedRevisionIds(op, target);
       const trackedRevisionIds = trackedRevisionIdsFor(op, target);
-      const settings = this.settingsPartOverride?.() ?? settingsPartOf(working);
       const formField =
         enforcesFormsProtection(settings) &&
         'paragraphId' in op &&
@@ -583,6 +595,9 @@ export class TreeDocumentStore {
           : null;
       const editOptions = {
         deferValidation: true,
+        ...(op.op === 'replaceTocResult' || op.op === 'insertToc'
+          ? { tocStyles: stylesPartOf(working)?.root }
+          : {}),
         placeholderText:
           this.placeholderTextOverride ??
           ((docPart: string) => placeholderTextOf(working, docPart)),
@@ -590,19 +605,20 @@ export class TreeDocumentStore {
         ...(revisionIds ? { revisionIds } : {}),
         ...(trackedRevisionIds ? { trackedRevisionIds } : {}),
       };
-      const result = formField
-        ? applyProtectedTextFormEdit(target, op, formField, editOptions)
-        : applyTreeOp(target, op, editOptions);
+      const result =
+        prepared ??
+        applySplitTrackedOp(partName, op, target, () =>
+          formField
+            ? applyProtectedTextFormEdit(target, op, formField, editOptions)
+            : applyTreeOp(target, op, editOptions)
+        );
       if (!result.ok) {
         failure = { reason: result.reason, ...(result.detail ? { detail: result.detail } : {}) };
         return false;
       }
-      // AFTER an importing op, not only before it: the op writes a wrapper of its own, so it
-      // re-establishes the counter while it runs — against the part as it stood before its
-      // own content arrived. Left standing, the next op would mint from a walk that never saw
-      // the ids that came in with it.
+      // An import can mint its own wrapper before it installs the imported ids.
       if (IMPORTS_REVISION_IDS.has(op.op)) resetRevisionCounters();
-      working = withPart(working, result.part);
+      working = stagePart(working, result.part);
       const identityNoOp =
         result.part === target &&
         result.effect.dirty.length === 0 &&
@@ -632,6 +648,9 @@ export class TreeDocumentStore {
 
     build({
       currentPackage: () => working,
+      ...bodyBatchHandler(
+        (ops) => !applied && !options.actorId && applyToPart(this.storyPartName, ops[0]!, ops)
+      ),
       apply: (op) => applyToPart(this.storyPartName, op),
       applyTo: (partName, op) => applyToPart(partName, op),
       applyPackage: (edit) => {
@@ -667,9 +686,7 @@ export class TreeDocumentStore {
           return false;
         }
         if (next === working) return true;
-        for (const [name, part] of next.parts) {
-          if (working.parts.get(name) !== part) touched.add(name);
-        }
+        for (const name of forgetChangedParts(working, next)) touched.add(name);
         working = next;
         applied += 1;
         // A new or removed part re-flows nothing by itself, but the caller pairs it with the
@@ -694,7 +711,31 @@ export class TreeDocumentStore {
         ...(rejection.detail ? { detail: rejection.detail } : {}),
       };
     }
+    // A two-way bound control writes its value back to its store node (`w:dataBinding`,
+    // §17.5.2.6), in this transaction: one revision and one undo step.
+    const bound = applied > 0 ? boundWriteBack(before, working, touched, this.storyPartName) : null;
+    noteBoundStoreWrite(this, bound?.shellWritten ?? false);
+    if (bound) {
+      for (const name of bound.changed) touched.add(name);
+      working = bound.pkg;
+      if (bound.storyChanged && IMPACT_RANK['flow-structural'] > IMPACT_RANK[impact]) {
+        impact = 'flow-structural';
+      }
+    }
+
+    // Ops that left every part as it was change nothing: no revision, no undo step, no update.
     if (applied === 0) return { ok: true, change: null };
+    if (unchangedPackage(before, working)) {
+      // Reapplying the same w:rPr (CT_RPr, ECMA-376 Part 1 §17.3.2.28)
+      // can move the index to a discarded root. Restore the original
+      // pointers before the next command reads the unchanged part.
+      for (const name of touched) {
+        const from = working.parts.get(name);
+        const to = before.parts.get(name);
+        if (from && to && from.root !== to.root) carryIndexToHistoryRoot(from.root, to.root);
+      }
+      return { ok: true, change: null };
+    }
 
     const selectionAfter = selectionAfterExplicit ? explicitSelectionAfter : opCaret;
 
@@ -702,44 +743,9 @@ export class TreeDocumentStore {
       ? collapsedSelection(explicitSelectionAfter)
       : (opCaret ?? undefined);
 
-    // The commit boundary is where fail-closed lives now: the SAME invariant rules the
-    // primitives used to run each, applied once to the final tree. Validated as a DELTA
-    // against the tree this transaction started from — that tree was validated when it was
-    // published, and structural sharing means everything the ops did not touch is object-
-    // identical to it, so only the changed subtrees need walking. An invalid result
-    // abandons the whole transaction — no revision, no history entry, no notification —
-    // exactly as a per-op rejection would have, so nothing invalid is ever published.
-    for (const name of touched) {
-      const previous = before.parts.get(name);
-      const next = working.parts.get(name);
-      if (next === undefined) continue;
-      // A part this transaction CREATED has no previous tree to diff against, so it is
-      // validated whole; an edited part is validated as a delta, because everything the ops
-      // did not touch is object-identical to a tree that was already validated.
-      const validation = previous
-        ? validateOoxmlPartDelta(previous, next)
-        : validateOoxmlPartDelta(next, next);
-      if (!validation.ok) {
-        return {
-          ok: false,
-          reason: 'tree-invariant',
-          detail: JSON.stringify(validation.issues),
-        };
-      }
-    }
-
-    // Package invariants are checked HERE and nowhere else, for the same reason part
-    // validation moved to the commit: a transaction may pass through a package that has a
-    // relationship to a part it has not created yet, as long as nothing can observe it. What
-    // must never be published is a package Word refuses to open.
-    const packageValidation = validatePackageInvariants(working);
-    if (!packageValidation.ok) {
-      return {
-        ok: false,
-        reason: 'package-invariant',
-        detail: JSON.stringify(packageValidation.issues),
-      };
-    }
+    // Fail closed at the commit boundary: an invalid part or package abandons the transaction.
+    const invalid = commitInvariantRefusal(before, working, touched, this.undoStack.at(-1)?.pkg);
+    if (invalid) return invalid;
 
     if (recordsHistory) {
       if (this.composition) {

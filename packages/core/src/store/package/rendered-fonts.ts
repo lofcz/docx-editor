@@ -1,10 +1,7 @@
 // Which font families the document's RENDERED text resolves to.
 //
-// `collectDocumentFonts` answers what the document DECLARES — every `w:rFonts` anywhere,
-// including styles no paragraph references. That is what a font picker wants and exactly
-// what a substitution notice must not use: Word writes latent styles (`BalloonText` names
-// Segoe UI in nearly every file) into documents that never render a character in them, and
-// a notice built on declarations warns about faces with no glyph behind them.
+// A picker lists every declared face. A substitution notice needs only the faces
+// behind rendered glyphs, so unused styles must not contribute to its answer.
 //
 // This derivation mirrors what layout will actually ask the measurer for. A run renders in
 // ONE Latin family (`run-style.ts`: theme slot ?? `w:ascii` ?? `w:hAnsi`), resolved through
@@ -33,6 +30,7 @@
 //   the one mark that does NOT count, because layout paints it in that face instead of the
 //   run's — see `GLYPH_MARKS` below. The broad export answer adds marks (`applyMark`).
 
+import { composeFontSubtrees } from './subtree-memo-policy.ts';
 import { isEastAsianCodePoint } from './east-asian-code-points.ts';
 import { defaultParagraphStyleIdOfElements } from './default-paragraph-style.ts';
 import type { OoxmlElement, OoxmlNode } from './ooxml-tree.ts';
@@ -53,13 +51,6 @@ import { weakRefOf, type WeakRefOf } from './weak-ref.ts';
 
 /** `basedOn` walk cap, matching `run-defaults`. */
 const CHAIN_CAP = 16;
-/**
- * Containers at least this wide compose from their children's memos instead of walking —
- * the same shape as `collectDocumentFonts`, so a keystroke re-derives only the edited path.
- */
-const COMPOSE_CHILD_THRESHOLD = 16;
-/** Compose recursion stops here; deeper subtrees take the iterative terminal walk. */
-const MAX_COMPOSE_DEPTH = 32;
 /**
  * Direct `w:style` children cap — the same bound as `MAX_STYLE_DEFINITIONS` in
  * `layout/style-cascade.ts` (kept by value: `binding` does not import the layout lane).
@@ -185,7 +176,7 @@ function addFamily(families: Map<string, string>, family: string | null): void {
  *
  * `w:sym` is NOT one of them when it names a face of its own. `layout/symbol-run.ts`
  * overrides the run's `rFonts` with `w:sym/@w:font`, so the run's own face draws nothing
- * there — and Word writes that face on the run as well (a checkbox content control is
+ * there — and files often name that face on the run as well (a checkbox content control is
  * `w:rFonts ascii="MS Gothic"` beside `w:sym w:font="MS Gothic"`), which would put a
  * symbol face in this answer through the back door. It is ONE glyph whose code point
  * `layout/symbol-encoding.ts` resolves to a real Unicode character wherever it can, so the
@@ -425,6 +416,15 @@ interface SummaryMemo {
 }
 const summaryMemos = new WeakMap<OoxmlElement, SummaryMemo>();
 
+/** Spread the w:rFonts (CT_Fonts, §17.3.2.26) scan over the opening's blocks and table rows. */
+export function warmRenderedFontSubtrees(
+  nodes: readonly OoxmlNode[],
+  theme: DocumentThemeFonts,
+  depth: number
+): void {
+  for (const node of nodes) if (isElement(node)) summaryOf(node, theme, depth);
+}
+
 function summaryOf(
   subtree: OoxmlElement,
   themeFonts: DocumentThemeFonts,
@@ -435,16 +435,7 @@ function summaryOf(
     return cached.summary;
   }
   let summary: MutableSummary;
-  // A body with a few content controls can still contain thousands of runs.
-  // Compose across those boundaries so typing reuses the other controls' profiles.
-  const blockContainer =
-    subtree.kind === 'body' ||
-    subtree.kind === 'contentControl' ||
-    subtree.kind === 'contentControlContent';
-  if (
-    (blockContainer || subtree.children.length >= COMPOSE_CHILD_THRESHOLD) &&
-    depth < MAX_COMPOSE_DEPTH
-  ) {
+  if (composeFontSubtrees(subtree, depth)) {
     summary = composedSummary(subtree, themeFonts, depth);
   } else {
     summary = walkSummary(subtree, themeFonts);

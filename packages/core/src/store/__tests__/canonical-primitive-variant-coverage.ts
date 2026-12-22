@@ -178,6 +178,10 @@ const RUN_PROPERTY_FIXTURES: readonly VariantFixture[] = [
   runProp('strike', { localName: 'strike' }),
   runProp('dstrike', { localName: 'dstrike' }),
   runProp('highlight', { localName: 'highlight', attributes: { val: 'yellow' } }),
+  runProp('shd', {
+    localName: 'shd',
+    attributes: { val: 'clear', color: 'auto', fill: 'FFEEAA' },
+  }),
   runProp('vertAlign', { localName: 'vertAlign', attributes: { val: 'superscript' } }),
   runProp('position', { localName: 'position', attributes: { val: '6' } }),
   runProp('caps', { localName: 'caps' }),

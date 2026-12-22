@@ -162,6 +162,8 @@ export function memoizedSingleParagraphMarkdown(
   const id = fragment.paragraphId;
   if (context.anchors?.byParagraph.has(id)) return compute();
   if (context.inlineControlRanges?.has(id)) return compute();
+  // The next paragraph can change while this record stays the same.
+  if (context.nextParagraphRules?.has(id)) return compute();
   const capture = context.sourceCapture;
   if (
     capture &&

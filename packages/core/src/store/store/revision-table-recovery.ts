@@ -1,6 +1,5 @@
 import { preservesInsertedParagraphProperty } from './inserted-paragraph-property-presence.ts';
 // A decided table structure must not discard an offline peer's future paragraph text.
-import { transactionActorId } from '../package/actor-scoped-ids.ts';
 import {
   createNodeIdAllocator,
   findNode,
@@ -30,6 +29,8 @@ const CONTAINERS = new Set([
   'customXml',
 ]);
 
+const REVISION_WRAPPERS = new Set(['ins', 'del', 'moveFrom', 'moveTo']);
+
 /** Retain removed cell addresses at the nearest surviving story boundary, without their decided content. */
 export function retainRemovedTableParagraphs(
   before: OoxmlPart,
@@ -38,7 +39,6 @@ export function retainRemovedTableParagraphs(
   options?: EditOptions,
   resolveParagraph?: (paragraph: OoxmlParagraphNode) => OoxmlParagraphNode | undefined
 ): OoxmlPart | null {
-  const shared = transactionActorId() !== undefined;
   const roots = new Map<string, OoxmlElement>();
   for (const id of decided) {
     const mark = findNode(before, id);
@@ -94,8 +94,7 @@ export function retainRemovedTableParagraphs(
             ...node,
             children: node.children.filter((child) => child.kind === 'paragraphProperties'),
           };
-          const content = survivor.children.some((child) => child.kind !== 'paragraphProperties');
-          if (!shared && !content) return;
+          if (!holdsUntrackedText(node)) return;
           const retired = retireParagraph(withoutSpentRunHolder(node, survivor, decided), mint);
           paragraphs.push(retired);
         }
@@ -130,6 +129,19 @@ export function retainRemovedTableParagraphs(
     result = inserted.part;
   }
   return result;
+}
+
+/**
+ * Whether a paragraph holds text no tracked change covers: a reader typed it into the removed
+ * row. Tracked content, another author's too, goes with the row.
+ */
+function holdsUntrackedText(node: OoxmlNode): boolean {
+  if (node.kind === 'textValue') return false;
+  if (node.namespaceUri === WML_NAMESPACE_URI) {
+    if (REVISION_WRAPPERS.has(node.localName)) return false;
+    if (node.localName === 't') return node.children.length > 0;
+  }
+  return node.children.some(holdsUntrackedText);
 }
 
 /** A removed insertion cannot leave its generated paragraph-mark holder on recovered text. */

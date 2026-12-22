@@ -24,23 +24,23 @@ export interface FontAssetManifestEntry {
 export const FONT_ASSET_MANIFEST: readonly FontAssetManifestEntry[] = [
   {
     file: 'Caladea-Bold.ttf',
-    byteLength: 84492,
-    hash: 'sha256:ae3cb2dcbc925809dd29d2a44e9802211cab66be541bacbfc9c08c74b27c3742',
+    byteLength: 58892,
+    hash: 'sha256:74eda4fc5ffba0d8dc4aa76d41499f5ab76168d9ed6141c6417064c6244db9b6',
   },
   {
     file: 'Caladea-BoldItalic.ttf',
-    byteLength: 83356,
-    hash: 'sha256:ccabaa7b7e2fdf253d2b1a5fa699dd8a3df8d835a9eb285ad82631a677eb76c0',
+    byteLength: 61828,
+    hash: 'sha256:f47a35ad6cd0efa9914d93f9d03c93e30c55da43674bccfabac73b3c0d522c01',
   },
   {
     file: 'Caladea-Italic.ttf',
-    byteLength: 83780,
-    hash: 'sha256:4359a8e24f748b6447b1ff6d7a174febe70961d29f8bb8634b56dacd740a3deb',
+    byteLength: 61860,
+    hash: 'sha256:9c968bf60ba1e851cdfea77c71e3540c57792f77482dd241acc29d1425569c4e',
   },
   {
     file: 'Caladea-Regular.ttf',
-    byteLength: 81600,
-    hash: 'sha256:f1e899278b7b4491aba5b6a8253c4b04c050cc59b21865be5c37559a775153cd',
+    byteLength: 58964,
+    hash: 'sha256:d2f6cad33f191e65b68bd74e6d4f7708080a41b32db635866109df3090265d91',
   },
   {
     file: 'Carlito-Bold.ttf',
@@ -123,11 +123,6 @@ export const FONT_ASSET_MANIFEST: readonly FontAssetManifestEntry[] = [
     hash: 'sha256:058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74',
   },
   {
-    file: 'NotoEmoji-Regular.ttf',
-    byteLength: 886628,
-    hash: 'sha256:8db3470f6990515b6c3303667c133d41c94a6465797ff27b88a07595378d5f07',
-  },
-  {
     file: 'NotoSansArabic-Regular.ttf',
     byteLength: 194336,
     hash: 'sha256:97ad7c9db540d795730cda54885e1e5741a0494ef13681d78a73f8a0fbc60b9f',
@@ -171,11 +166,6 @@ export const FONT_ASSET_MANIFEST: readonly FontAssetManifestEntry[] = [
     file: 'TeXGyreAdventor-Regular.otf',
     byteLength: 174340,
     hash: 'sha256:17bfc0a97d48393453f28422f109d47099d54875600ea88a8d61c5ddd2dbffc4',
-  },
-  {
-    file: 'TwemojiMozilla.ttf',
-    byteLength: 1474284,
-    hash: 'sha256:6d90152ee0d29e82fe2a87793af5aa4b7ad13e6538360889e141e81ed299ee8e',
   },
 ];
 
@@ -224,7 +214,6 @@ export const FONT_ASSET_URLS: Readonly<Record<string, URL | string>> = {
   ),
   'LiberationSerif-Italic.ttf': new URL('../assets/LiberationSerif-Italic.ttf', import.meta.url),
   'LiberationSerif-Regular.ttf': new URL('../assets/LiberationSerif-Regular.ttf', import.meta.url),
-  'NotoEmoji-Regular.ttf': new URL('../assets/NotoEmoji-Regular.ttf', import.meta.url),
   'NotoSansArabic-Regular.ttf': new URL('../assets/NotoSansArabic-Regular.ttf', import.meta.url),
   'NotoSansMath-Regular.ttf': new URL('../assets/NotoSansMath-Regular.ttf', import.meta.url),
   'NotoSansSymbols2-Regular.ttf': new URL(
@@ -240,5 +229,4 @@ export const FONT_ASSET_URLS: Readonly<Record<string, URL | string>> = {
   ),
   'TeXGyreAdventor-Italic.otf': new URL('../assets/TeXGyreAdventor-Italic.otf', import.meta.url),
   'TeXGyreAdventor-Regular.otf': new URL('../assets/TeXGyreAdventor-Regular.otf', import.meta.url),
-  'TwemojiMozilla.ttf': new URL('../assets/TwemojiMozilla.ttf', import.meta.url),
 };

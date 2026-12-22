@@ -1,8 +1,16 @@
+import { repeatedParagraphLines } from './paragraph-repeat.ts';
+import {
+  editedParagraphLines,
+  noteCachedParagraphLines,
+  rememberEditedParagraph,
+} from './paragraph-edit-reuse.ts';
 import { storePendingLines } from './paragraph-break-cache-store.ts';
 import { paragraphAlignment } from './paragraph-alignment.ts';
+import { centersLineRuns } from './run-vertical-alignment.ts';
 import { paragraphIsRtl } from './rtl-paragraph.ts';
 /** Internal contract shared by body flow and bounded/table stories. */
 import type { OoxmlNode, OoxmlProperty } from '@docx-editor.dev/core/store';
+import { withSectionMarkTail } from './section-mark-tail.ts';
 import type { FieldPageContext } from './field-projection.ts';
 import type { ParagraphLayoutCache } from './layout-cache.ts';
 import { breakParagraph, type ParagraphFlowOptions, type PendingLine } from './paragraph-flow.ts';
@@ -22,6 +30,7 @@ import { resolveCjkTypography } from './cjk-typography.ts';
 import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
 import { holdsOnlyColumnBreak } from './body-flow-helpers.ts';
 import { resolveSpaceShrinkRule } from './space-shrink-rule.ts';
+import { paragraphHyphenation } from './hyphenation/automatic-hyphen-break.ts';
 
 /**
  * External values can change while the source paragraph retains its identity.
@@ -52,15 +61,16 @@ export function prepareParagraphBreakInputs(
       stops: tabStops.stops.map(({ numberingOnly: _num, ...stop }) => stop),
     };
   }
-  // A hanging paragraph has an implied left tab at its text origin. An authored stop
-  // at that position takes precedence; later custom stops must not swallow this tab.
+  // A hanging paragraph has an implied left tab at its text origin (`w:ind`, ECMA-376 Part 1
+  // 17.3.1.12), also when a negative indent puts that origin left of the margin. An authored
+  // stop at that position takes precedence; later custom stops must not swallow this tab.
   // It stays marked as implied: the numbering suffix places the indent by its own rule.
   // Stops count from the leading margin, which is the right one in a right-to-left paragraph.
   const { hanging, firstLine } = inputs.indent;
   const leading = paragraphIsRtl(inputs.props) ? inputs.indent.right : inputs.indent.left;
   if (
     (hanging > 0 || firstLine < 0) &&
-    leading > 0 &&
+    leading !== 0 &&
     !tabStops.stops.some((stop) => stop.positionPt === leading && !stop.numberingOnly)
   ) {
     tabStops = {
@@ -169,6 +179,8 @@ export function bodyParagraphBreakKey(
 
 /** Named internal boundary; the exported positional breakParagraph API remains compatible. */
 export interface ParagraphBreakRequest {
+  /** Body projection input independent of a link target. Omitted in cell flows. */
+  readonly bodyLineUnit?: number | null;
   readonly paragraph: OoxmlNode;
   readonly paragraphId: string;
   readonly indentLeft: number;
@@ -222,15 +234,37 @@ export function breakPreparedParagraphLazily(
   reuse?: () => readonly PendingLine[] | undefined
 ): readonly PendingLine[] {
   const cached = cache && cacheKey !== null ? cache.get(cacheKey) : undefined;
-  if (cached) return cached;
+  if (cached) {
+    // After Undo, the edit index compares the next edit with these lines.
+    if (cache) noteCachedParagraphLines(cache, cached);
+    return cached;
+  }
   const reused = reuse?.();
   if (reused) return reused;
   const request = prepare();
+  if (cache && cacheKey !== null) {
+    const repeated = repeatedParagraphLines(cache, cacheKey, request);
+    if (repeated) {
+      cache.set(cacheKey, repeated);
+      return repeated;
+    }
+  }
   if (measuredParagraphs) measuredParagraphs.push(request.paragraphId);
+  if (cache && cacheKey !== null) {
+    const edited = editedParagraphLines(cache, cacheKey, request, (tail) =>
+      breakPreparedParagraph({ ...tail, cache: undefined, cacheKey: null })
+    );
+    if (edited) {
+      cache.set(cacheKey, edited);
+      return edited;
+    }
+  }
   const lines = breakPreparedParagraph({ ...request, cache: undefined, cacheKey: null });
   // Preserve the breaker's snapshot ownership and single lookup on a cache miss. The caller
   // takes the snapshot the cache holds, which is what every later pass reads back.
-  return storePendingLines(cache, cacheKey, lines);
+  const stored = storePendingLines(cache, cacheKey, lines);
+  if (cache && cacheKey !== null) rememberEditedParagraph(cache, cacheKey, request, stored);
+  return stored;
 }
 
 /**
@@ -248,7 +282,7 @@ function withOpeningColumnBreakCollapsed(lines: readonly PendingLine[]): readonl
 }
 
 export function breakPreparedParagraph(request: ParagraphBreakRequest): readonly PendingLine[] {
-  const lines = breakPreparedParagraphLines(request);
+  const lines = withSectionMarkTail(request.paragraph, breakPreparedParagraphLines(request));
   return request.flow.columnBreaksEndColumns &&
     hasCompatibilityRule(request.compatibilityMode, 'openingColumnBreakTakesNoLine')
     ? withOpeningColumnBreakCollapsed(lines)
@@ -280,6 +314,7 @@ function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly P
         formatting.props,
         styleCascade?.typography
       ),
+      hyphenation: paragraphHyphenation(styleCascade, formatting.props),
       leftTabsPastMargin: hasCompatibilityRule(request.compatibilityMode, 'leftTabStopsPastMargin'),
       alignedTabsPastIndent: hasCompatibilityRule(
         request.compatibilityMode,
@@ -302,6 +337,7 @@ function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly P
         request.compatibilityMode,
         'koreanHangingLineFills'
       ),
+      ...(centersLineRuns(formatting.props) ? { centersLineRuns: true } : {}),
       cjkPunctuationFit: justified,
       justified,
       lineSpacing:
@@ -313,7 +349,8 @@ function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly P
       typography: resolveCjkTypography(
         formatting.props,
         styleCascade?.typography,
-        formatting.markRunProperties
+        formatting.markRunProperties,
+        request.flow?.cellAnchorScope?.inTableCell
       ),
       equationCacheToken: request.producer,
       ...(styleCascade ? { themeFonts: styleCascade.themeFonts } : {}),
@@ -325,8 +362,15 @@ function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly P
 
 /** Track releasable one-shot break entries until their paragraph has been placed. */
 export function createParagraphBreakRetention(
-  cache: ParagraphLayoutCache<readonly PendingLine[]> | undefined
+  cache: ParagraphLayoutCache<readonly PendingLine[]> | undefined,
+  /**
+   * A round of a footnote reserve walk can lay out the same section again with the same
+   * break keys (`w:footnoteReference`, CT_FtnEdnRef, ECMA-376 Part 1, 17.11.14). The breaks
+   * then stay until the owner clears the cache. The cache byte budget bounds them.
+   */
+  round: { readonly noteRoundContext?: object } = {}
 ) {
+  const keepPlacedBreaks = round.noteRoundContext !== undefined;
   // A one-shot cache releases a paragraph only after its final placement. This preserves
   // keep-with-next lookahead hits without retaining a second document-sized line tree beside
   // the published layout. Live caches implement `release` as a no-op.
@@ -342,7 +386,7 @@ export function createParagraphBreakRetention(
   const releasePlacedBreaks = (paragraphId: string): void => {
     const keys = breakKeysByParagraph.get(paragraphId);
     if (!keys || !cache) return;
-    for (const key of keys) cache.release?.(key);
+    if (!keepPlacedBreaks) for (const key of keys) cache.release?.(key);
     breakKeysByParagraph.delete(paragraphId);
   };
 

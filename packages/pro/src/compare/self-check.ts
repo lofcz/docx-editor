@@ -28,8 +28,17 @@ import {
   type ParagraphDigest,
 } from '@docx-editor.dev/core/store';
 import { pushAll } from './arrays.ts';
-import { comparedStoryParts } from './stories.ts';
-import { attributeOf, elementChildren, isElement, type ElementNode } from './xml-fragments.ts';
+import { markupFingerprint, rangePositions, storyUnits } from './kept-markup.ts';
+import { comparedStoryParts, earlierFurnitureShown } from './stories.ts';
+import { relatedPart } from './related-parts.ts';
+import { defaultParagraphStyle, propertySet } from './document-defaults.ts';
+import {
+  attributeOf,
+  childNamed,
+  elementChildren,
+  isElement,
+  type ElementNode,
+} from './xml-fragments.ts';
 
 /** The compared story parts of `pkg`, the main story first. */
 const storyParts = comparedStoryParts;
@@ -315,6 +324,14 @@ export function hasRevision(node: OoxmlPart['root'] | ElementNode): boolean {
 const GUARDS = new Set(['locked', 'bound']);
 /** A decision refused for another reason, or one that left a revision behind. */
 const UNDECIDED = 'undecided';
+/** A rejected default paragraph style with other properties than the original's. */
+const DEFAULT_STYLE = 'default-style';
+
+/** The default paragraph style of a package's styles part. */
+function defaultStyleOf(pkg: OoxmlPackage): ElementNode | undefined {
+  const styles = relatedPart(pkg, 'styles');
+  return styles ? defaultParagraphStyle(styles.root as ElementNode) : undefined;
+}
 
 function resolved(
   pkg: OoxmlPackage,
@@ -421,6 +438,8 @@ export interface SelfCheckResult {
   readonly reject: boolean;
   /** Paragraph properties also agree in both directions. */
   readonly properties: boolean;
+  /** False when the text agrees but a section shows other headers or footers. */
+  readonly furniture?: boolean;
   /**
    * Why some revisions cannot be accepted or rejected, comma-separated: `locked` or `bound` for
    * a lock or a data binding on a content control, `undecided` for any other refusal or a
@@ -439,11 +458,33 @@ function firstDifference(a: string, b: string): string {
 export function selfCheck(
   output: OoxmlPackage,
   original: OoxmlPackage,
-  revised: OoxmlPackage
+  revised: OoxmlPackage,
+  /**
+   * For sections that do not pair: the revised part each output header or footer part shows
+   * after accept. The check then also compares all of each earlier section's parts.
+   */
+  furnitureSources?: ReadonlyMap<string, string | null>
 ): SelfCheckResult {
   const guards = new Set<string>();
   const accepted = resolved(output, 'acceptAllRevisions', guards);
   const rejected = resolved(output, 'rejectAllRevisions', guards);
+  // The default paragraph style can hold the revised defaults with a record of the original
+  // style's properties, `w:pPrChange` (§17.13.5.29) and `w:rPrChange` (§17.13.5.31). It must
+  // resolve both ways, and reject must give the original style's properties back.
+  const styles = relatedPart(output, 'styles');
+  const before = defaultStyleOf(original);
+  const recorded = styles && defaultStyleOf(output);
+  if (styles && recorded && hasRevision(recorded) && !(before && hasRevision(before))) {
+    decide(styles, 'acceptAllRevisions', guards);
+    const undone = defaultParagraphStyle(
+      decide(styles, 'rejectAllRevisions', guards).root as ElementNode
+    );
+    const sets = (style: ElementNode | undefined) =>
+      (['pPr', 'rPr'] as const)
+        .map((half) => propertySet(style && childNamed(style, half), half).key)
+        .join('|');
+    if (sets(undone) !== sets(before)) guards.add(DEFAULT_STYLE);
+  }
   const check = (level: Level) => {
     const a = fingerprint(accepted, level);
     const r = fingerprint(rejected, level);
@@ -461,9 +502,17 @@ export function selfCheck(
     };
   };
   const furniture = (): ReturnType<typeof check> => {
+    const main = accepted[0];
     const accept =
-      sectionFurniture(output, 'acceptAllRevisions', accepted[0], guards) ===
-      sectionFurniture(revised);
+      sectionFurniture(output, 'acceptAllRevisions', main, guards) === sectionFurniture(revised) &&
+      (!furnitureSources ||
+        !main ||
+        main.name !== output.mainDocumentPart ||
+        earlierFurnitureShown(
+          { ...output, parts: new Map(output.parts).set(main.name, main) },
+          revised,
+          furnitureSources
+        ));
     const reject =
       sectionFurniture(output, 'rejectAllRevisions', rejected[0], guards) ===
       sectionFurniture(original);
@@ -475,14 +524,233 @@ export function selfCheck(
     };
   };
   const stories = check('text');
-  const text = stories.accept && stories.reject ? furniture() : stories;
+  const sections = stories.accept && stories.reject ? furniture() : undefined;
+  const text = sections ?? stories;
   const properties = text.accept && text.reject ? check('properties') : text;
   const detail = text.detail ?? properties.detail;
   return {
     accept: text.accept,
     reject: text.reject,
     properties: properties.accept && properties.reject,
+    ...(sections ? { furniture: sections.accept && sections.reject } : {}),
     ...(guards.size > 0 ? { guard: [...guards].sort().join(',') } : {}),
     ...(detail === undefined ? {} : { detail }),
   };
+}
+
+/** Move range markers, which take revision ids. */
+const MOVE_RANGES = new Set([
+  'moveFromRangeStart',
+  'moveFromRangeEnd',
+  'moveToRangeStart',
+  'moveToRangeEnd',
+]);
+
+/** Node ids of the revision sites in `node` whose `w:id` is one of `ids`. */
+function sitesWithIds(node: ElementNode, ids: ReadonlySet<string>, out: string[]): string[] {
+  if (
+    node.namespaceUri === W_NS &&
+    (REVISION_NAMES.has(node.localName) || MOVE_RANGES.has(node.localName)) &&
+    ids.has(attributeOf(node, 'id', W_NS) ?? '')
+  )
+    out.push(node.id);
+  for (const child of elementChildren(node)) sitesWithIds(child, ids, out);
+  return out;
+}
+
+/**
+ * Every revision of the compared stories, as `name|author|date|id`, sorted and without
+ * repeats: one revision split over several elements counts once.
+ */
+function revisionIdentities(parts: readonly OoxmlPart[]): string {
+  const out = new Set<string>();
+  const visit = (node: ElementNode) => {
+    if (node.namespaceUri === W_NS && REVISION_NAMES.has(node.localName))
+      out.add(
+        ['', 'author', 'date', 'id']
+          .map((name) => (name ? (attributeOf(node, name, W_NS) ?? '') : node.localName))
+          .join('|')
+      );
+    for (const child of elementChildren(node)) visit(child);
+  };
+  for (const part of parts) visit(part.root as ElementNode);
+  return [...out].sort().join('\n');
+}
+
+/** Story roots whose revisions a compare that keeps the original's revisions writes. */
+const KEPT_STORY_ROOTS = new Set(['document', 'hdr', 'ftr', 'footnotes', 'endnotes', 'comments']);
+
+/** Every story part of `pkg`: the body, all headers and footers, notes, and comments. */
+function keptStoryParts(pkg: OoxmlPackage): OoxmlPart[] {
+  return [...pkg.parts.values()]
+    .filter((part) => {
+      const root = part.root;
+      return isElement(root) && root.namespaceUri === W_NS && KEPT_STORY_ROOTS.has(root.localName);
+    })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** The text of each paragraph of `part`, one per line, for parts the digest does not read. */
+function plainText(part: OoxmlPart): string {
+  const out: string[] = [];
+  const visit = (node: ElementNode) => {
+    if (node.namespaceUri === W_NS && node.localName === 'p') out.push(textOf(node));
+    else for (const child of elementChildren(node)) visit(child);
+  };
+  visit(part.root as ElementNode);
+  return out.join('\n');
+}
+
+/**
+ * Proves a compare that keeps the original's tracked changes. `compared` is the compare of the
+ * accepted original with the revised document, and `ours` holds the ids its revisions take in
+ * `output`. These views must hold, each with every decision resolved:
+ *
+ * - accepting every revision gives the revised document, as accepting `compared` does;
+ * - in the compared stories, rejecting every revision gives the original with its own
+ *   revisions rejected;
+ * - rejecting only the compare's revisions keeps every revision of the original, with its
+ *   author, date, and id, and accepting those then gives what rejecting `compared` gives.
+ *
+ * The compared stories also keep their properties: a view that resolves `compared` the same
+ * way must show the same paragraph and run properties.
+ */
+export function keptRevisionsCheck(
+  output: OoxmlPackage,
+  original: OoxmlPackage,
+  revised: OoxmlPackage,
+  compared: OoxmlPackage,
+  ours: ReadonlySet<string>
+): { readonly ok: boolean; readonly detail?: string } {
+  const guards = new Set<string>();
+  // Decisions on the reference documents: their guards say nothing about the output.
+  const reference = new Set<string>();
+  const fail = (view: string, a: string, b: string) => ({
+    ok: false,
+    detail: `${view}: ${firstDifference(a, b)}`,
+  });
+  const accepted = resolved(output, 'acceptAllRevisions', guards);
+  const acceptedText = fingerprint(accepted, 'text');
+  const expectedAccepted = fingerprint(storyParts(revised), 'text');
+  if (acceptedText !== expectedAccepted) return fail('accept', acceptedText, expectedAccepted);
+  const rejected = resolved(output, 'rejectAllRevisions', guards);
+  const rejectedText = fingerprint(rejected, 'text');
+  const originalRejected = resolved(original, 'rejectAllRevisions', reference);
+  const expectedRejected = fingerprint(originalRejected, 'text');
+  if (rejectedText !== expectedRejected) return fail('reject', rejectedText, expectedRejected);
+  // Every story part with only the compare's revisions rejected.
+  const theirs = new Map<string, OoxmlPart>();
+  for (const part of keptStoryParts(output)) {
+    const sites = hasRevision(part.root) ? sitesWithIds(part.root as ElementNode, ours, []) : [];
+    if (sites.length === 0) {
+      theirs.set(part.name, part);
+      continue;
+    }
+    const result = applyTreeOp(part, { op: 'rejectAllRevisions', siteNodeIds: sites });
+    if (!result.ok) {
+      guards.add(GUARDS.has(result.reason) ? result.reason : UNDECIDED);
+      continue;
+    }
+    const reread = readOoxmlPart(serializeOoxmlPart(result.part), {
+      name: part.name,
+      contentType: part.contentType,
+    });
+    theirs.set(part.name, reread.ok ? reread.part : result.part);
+  }
+  if (guards.size > 0) return { ok: false, detail: `undecided: ${[...guards].sort().join(',')}` };
+  const kept = revisionIdentities([...theirs.values()]);
+  const expectedKept = revisionIdentities(keptStoryParts(original));
+  if (kept !== expectedKept) return fail('revisions', kept, expectedKept);
+  const accept = (part: OoxmlPart, into: Set<string>) =>
+    hasRevision(part.root) ? decide(part, 'acceptAllRevisions', into) : part;
+  const stories = storyParts(output).map((part) => theirs.get(part.name) ?? part);
+  const theirsAccepted = stories.map((part) => accept(part, guards));
+  const comparedRejected = resolved(compared, 'rejectAllRevisions', reference);
+  const theirsText = fingerprint(theirsAccepted, 'text');
+  const expectedTheirs = fingerprint(resolved(original, 'acceptAllRevisions', reference), 'text');
+  if (theirsText !== expectedTheirs) return fail('original', theirsText, expectedTheirs);
+  // Headers and footers of earlier sections and comments: each part against the same views.
+  const named = new Set(storyParts(output).map((part) => part.name));
+  for (const part of keptStoryParts(output)) {
+    if (named.has(part.name)) continue;
+    // A compare can merge these parts, such as the comments of both documents, so each view
+    // is checked against `compared` resolved the same way. Rejecting everything must resolve.
+    const before = compared.parts.get(part.name);
+    if (!before) return { ok: false, detail: `part: ${part.name}` };
+    if (hasRevision(part.root)) decide(part, 'rejectAllRevisions', guards);
+    const views: [string, OoxmlPart, OoxmlPart][] = [
+      ['accept', accept(part, guards), accept(before, reference)],
+      [
+        'original',
+        accept(theirs.get(part.name)!, guards),
+        decide(before, 'rejectAllRevisions', reference),
+      ],
+    ];
+    for (const [view, actual, expected] of views) {
+      const a = plainText(actual);
+      const b = plainText(expected);
+      if (a !== b) return fail(`${view} ${part.name}`, a, b);
+    }
+  }
+  // Each story of the original, by unit (the body, a header, a note, or a comment): when
+  // rejecting `compared` gives it accepted, with the same properties, rejecting only the
+  // compare's revisions gives its exact markup, and rejecting all gives it rejected.
+  const units = (parts: readonly OoxmlPart[]) =>
+    new Map(parts.flatMap((part) => [...storyUnits(part)]));
+  const decided = (pkg: OoxmlPackage, op: 'acceptAllRevisions' | 'rejectAllRevisions') =>
+    units(
+      keptStoryParts(pkg).map((part) =>
+        hasRevision(part.root) ? decide(part, op, pkg === output ? guards : reference) : part
+      )
+    );
+  const theirsUnits = units([...theirs.values()]);
+  const comparedRejectedUnits = decided(compared, 'rejectAllRevisions');
+  const acceptedUnits = decided(original, 'acceptAllRevisions');
+  const rejectedUnits = decided(original, 'rejectAllRevisions');
+  const outputRejectedUnits = decided(output, 'rejectAllRevisions');
+  for (const [key, source] of units(keptStoryParts(original))) {
+    if (hasRevision(source)) {
+      const expected = rangePositions(source);
+      if (expected.size) {
+        const restored = theirsUnits.get(key);
+        if (!restored) return { ok: false, detail: `story: ${key}` };
+        const actual = rangePositions(restored);
+        for (const [marker, offset] of expected)
+          if (actual.get(marker) !== offset)
+            return { ok: false, detail: `range: ${key} ${marker}` };
+      }
+    }
+    const before = comparedRejectedUnits.get(key);
+    const accepted = acceptedUnits.get(key);
+    if (
+      !before ||
+      !accepted ||
+      markupFingerprint(before, false) !== markupFingerprint(accepted, false)
+    )
+      continue;
+    const mine = theirsUnits.get(key);
+    const all = outputRejectedUnits.get(key);
+    if (!mine || !all) return { ok: false, detail: `story: ${key}` };
+    const views: [string, string, string][] = [
+      ['markup', markupFingerprint(mine), markupFingerprint(source)],
+      ['reject', markupFingerprint(all, false), markupFingerprint(rejectedUnits.get(key)!, false)],
+    ];
+    for (const [view, a, b] of views) if (a !== b) return fail(`${view} ${key}`, a, b);
+  }
+  // Properties: each view against `compared` resolved the same way.
+  const properties = (list: readonly OoxmlPart[]) => fingerprint(list, 'properties');
+  const comparedAccepted = resolved(compared, 'acceptAllRevisions', reference);
+  const pairs: [string, string, string][] = [
+    ['accept properties', properties(accepted), properties(comparedAccepted)],
+    ['original properties', properties(theirsAccepted), properties(comparedRejected)],
+  ];
+  // When rejecting `compared` gives the accepted original's properties, rejecting everything
+  // must give the original's rejected properties.
+  const acceptedOriginal = resolved(original, 'acceptAllRevisions', reference);
+  if (properties(comparedRejected) === properties(acceptedOriginal))
+    pairs.push(['reject properties', properties(rejected), properties(originalRejected)]);
+  for (const [view, a, b] of pairs) if (a !== b) return fail(view, a, b);
+  return guards.size > 0
+    ? { ok: false, detail: `undecided: ${[...guards].sort().join(',')}` }
+    : { ok: true };
 }

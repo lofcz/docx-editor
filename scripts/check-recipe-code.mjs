@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Type-check the code in `docs/site/content/recipes/*.mdx` against the package sources.
  *
@@ -18,7 +18,7 @@
  * Recipes leave a few inputs to the reader, such as the document `bytes` and the search text.
  * `PLACEHOLDERS` declares them. Add a name there only for a value the reader supplies.
  *
- * Usage: node scripts/check-recipe-code.mjs
+ * Usage: bun scripts/check-recipe-code.mjs
  */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -45,6 +45,7 @@ const PLACEHOLDERS = {
  */
 const RECIPE_PATHS = {
   '@docx-editor.dev/pro': 'src/index.ts',
+  '@docx-editor.dev/pro/collaboration': 'src/collaboration/index.ts',
   '@docx-editor.dev/pro/react': 'src/react/index.ts',
   '@docx-editor.dev/pro/vue': 'src/vue/index.ts',
   '@docx-editor.dev/react': '../react/src/index.ts',
@@ -53,6 +54,15 @@ const RECIPE_PATHS = {
   '@docx-editor.dev/editor-api/browser': '../editor-api/src/browser.ts',
   '@docx-editor.dev/editor-api/agent': '../editor-api/src/agent.ts',
   '@docx-editor.dev/i18n': '../i18n/src/index.ts',
+  '@docx-editor.dev/fonts': '../fonts/src/index.ts',
+  '@docx-editor.dev/fonts/emoji': '../fonts/src/emoji.ts',
+  '@docx-editor.dev/fonts/google': '../fonts/src/google-fonts.ts',
+  '@docx-editor.dev/fonts-cjk': '../fonts-cjk/src/index.ts',
+  '@docx-editor.dev/docx-to-pdf': '../docx-to-pdf/src/index.ts',
+  '@docx-editor.dev/docx-to-markdown': '../docx-to-markdown/src/index.ts',
+  // The converters import these; without an entry they would read core's dist.
+  '@docx-editor.dev/core/export': '../core/src/export/index.ts',
+  '@docx-editor.dev/pro/drawing': 'src/drawing/index.ts',
 };
 
 const PROGRAMS = {
@@ -131,7 +141,8 @@ function writeProgram(name, files) {
     .map(([id, type]) => `declare const ${id}: ${type};`)
     .join('\n');
   writeFileSync(join(dir, 'placeholders.d.ts'), `${declarations}\n`);
-  const names = ['placeholders.d.ts'];
+  // The PDF converter's ambient declarations, for the recipes that import it from source.
+  const names = ['placeholders.d.ts', join(root, 'packages/docx-to-pdf/src/fontkit.d.ts')];
   if (name === 'vue') {
     writeFileSync(
       join(dir, 'shims.d.ts'),

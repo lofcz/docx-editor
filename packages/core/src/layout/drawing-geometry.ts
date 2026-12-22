@@ -4,11 +4,13 @@
 // transforms (`a:xfrm`, preset clip) affect paint/hit/wrap geometry. `a:srcRect` crops
 // image pixels only — it must not shrink or remap `a:prstGeom` clip or wrap contours.
 
+import type { VectorShapePoint } from '../store/package/drawing-vector-point.ts';
 import type { DrawingTransform, SourceCrop } from '../store/package/drawing-projection.ts';
 import { DEFAULT_IMAGE_RESOURCE_LIMITS } from '../store/runtime/limits.ts';
 import { clipBoxToRegion, EMU_PER_POINT, emuToPointsSafe } from './drawing-layout.ts';
 import type { LayoutBox } from './semantic-records.ts';
 import { turnedPictureCorners } from './drawing-group-picture-layers.ts';
+import { turnedPicturePaintBox } from './turned-float-layout.ts';
 
 export const ROTATION_UNITS_PER_DEGREE = 60_000;
 export const CROP_PERCENT_MAX = 100_000;
@@ -43,6 +45,8 @@ export interface DrawingGeometry {
   /** Unclipped image corners for affine encoding; clipping must not stretch the image. */
   readonly imageTransformCorners?: readonly DrawingPoint[];
   readonly clipPolygon: readonly DrawingPoint[] | null;
+  /** Curved picture outline in the unit square of the uncut frame, for vector output. */
+  readonly curveClipUnit?: readonly VectorShapePoint[];
   readonly clipFallback: DrawingClipFallback;
   readonly effectInsets: DrawingInsets;
   /**
@@ -51,6 +55,11 @@ export interface DrawingGeometry {
    * A shape that paints past its extent stays cut at the region edge on these sides.
    */
   readonly regionCuts?: DrawingRegionCuts;
+  /**
+   * Set for a floating picture with a turn: the geometry is built in the box its turned extent
+   * covers (`turnedPicturePaintBox`), so that box is the frame the picture shows.
+   */
+  readonly turnedPaintBox?: true;
 }
 
 /**
@@ -99,7 +108,7 @@ export interface DrawingGeometryInput {
   readonly transform: DrawingTransform;
   readonly presetGeometry: string | null;
   /** The geometry's clip ring in the unit square of the frame; it overrides the preset. */
-  readonly clipUnit?: readonly DrawingPoint[];
+  readonly clipUnit?: readonly VectorShapePoint[];
 }
 
 const EMPTY_INSETS: DrawingInsets = Object.freeze({ top: 0, right: 0, bottom: 0, left: 0 });
@@ -282,7 +291,7 @@ function cropLocalPoints(
   const visibleWidth = visible.right - visible.left;
   const visibleHeight = visible.bottom - visible.top;
   // Guard division by zero only. `Math.max(dim, 1)` used to force a 1pt floor, which
-  // silently scaled every sub-1pt source axis (Word's ~0.75pt form-rule bars) down by
+  // silently scaled every sub-1pt source axis (the common ~0.75pt form-rule bars) down by
   // `dim/1` — paintBounds came out 0.5625pt tall for a 0.75pt extent and the SVG clipped
   // to a sub-pixel box that disappeared on screen.
   const safeWidth = sourceWidth > 0 ? sourceWidth : 1;
@@ -767,6 +776,15 @@ export function computeDrawingGeometry(input: DrawingGeometryInput): DrawingGeom
   const paintBounds = expandBoxByInsets(clipBounds, effectInsets);
   const hitBounds = paintBounds;
 
+  // Allow rounding at ellipse extrema. A clamped or truncated ring keeps its polygon.
+  const preserveCurve =
+    input.clipUnit &&
+    input.clipUnit.length === clipPolygon.length &&
+    clipPolygon.length >= 3 &&
+    input.clipUnit.some((point) => point.cubicTo) &&
+    input.clipUnit.every(
+      ({ x, y }) => x >= -1e-12 && x <= 1 + 1e-12 && y >= -1e-12 && y <= 1 + 1e-12
+    );
   return Object.freeze({
     contentBounds,
     paintBounds,
@@ -774,6 +792,7 @@ export function computeDrawingGeometry(input: DrawingGeometryInput): DrawingGeom
     transformedCorners,
     imageTransformCorners: transformedCorners,
     clipPolygon: clipPolygon.length >= 3 ? clipPolygon : transformedCorners,
+    ...(preserveCurve ? { curveClipUnit: input.clipUnit } : {}),
     clipFallback,
     effectInsets,
   });
@@ -825,17 +844,26 @@ export function drawingGeometryFromProjection(options: {
     );
     return Object.freeze({ ...frame, imageTransformCorners: corners });
   }
-  return computeDrawingGeometry({
-    extentWidth: options.extentWidth,
-    extentHeight: options.extentHeight,
-    anchorX: options.anchorX,
-    anchorY: options.anchorY,
+  // A floating picture with a turn keeps its size and turns about the extent centre: it paints
+  // in the box its turned extent covers (`turned-float-layout.ts`).
+  const box = turnedPicturePaintBox(options.projection, {
+    x: options.anchorX,
+    y: options.anchorY,
+    width: options.extentWidth,
+    height: options.extentHeight,
+  });
+  const geometry = computeDrawingGeometry({
+    extentWidth: box?.width ?? options.extentWidth,
+    extentHeight: box?.height ?? options.extentHeight,
+    anchorX: box?.x ?? options.anchorX,
+    anchorY: box?.y ?? options.anchorY,
     effectExtentEmu: options.projection.effectExtentEmu,
     crop: picture?.crop ?? { left: 0, top: 0, right: 0, bottom: 0 },
     transform: picture?.transform ?? defaultTransform,
     presetGeometry: picture?.presetGeometry ?? null,
     ...(picture?.clipUnit ? { clipUnit: picture.clipUnit } : {}),
   });
+  return box ? Object.freeze({ ...geometry, turnedPaintBox: true as const }) : geometry;
 }
 
 /** Affine matrix mapping img-local coords into wp:extent content space (transform-origin 0 0). */
@@ -931,15 +959,22 @@ export function computeCssImageAffine(options: {
   });
 }
 
-/** CSS `matrix(...)` for paint-time pixel transform; use transform-origin `0 0`. */
+/**
+ * CSS `matrix(...)` for paint-time pixel transform; use transform-origin `0 0`. The affine is in
+ * points; the stage it applies to is `scale` CSS pixels per point, so the translation scales by
+ * it. The linear part maps the stage onto itself and has no unit.
+ */
 export function cssTransformForDrawingImage(options: {
   readonly transform: DrawingTransform;
   readonly contentWidth: number;
   readonly contentHeight: number;
+  /** CSS pixels per point of the painted stage. Defaults to 1. */
+  readonly scale?: number;
 }): string | undefined {
   const affine = computeCssImageAffine(options);
   if (!affine) return undefined;
-  return `matrix(${finiteStyle(affine.a)}, ${finiteStyle(affine.b)}, ${finiteStyle(affine.c)}, ${finiteStyle(affine.d)}, ${finiteStyle(affine.e)}, ${finiteStyle(affine.f)})`;
+  const scale = Number.isFinite(options.scale) && options.scale! > 0 ? options.scale! : 1;
+  return `matrix(${finiteStyle(affine.a)}, ${finiteStyle(affine.b)}, ${finiteStyle(affine.c)}, ${finiteStyle(affine.d)}, ${finiteStyle(affine.e * scale)}, ${finiteStyle(affine.f * scale)})`;
 }
 
 function finiteStyle(value: number): string {

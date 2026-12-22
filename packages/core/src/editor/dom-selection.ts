@@ -1,3 +1,4 @@
+import { retainedPaints } from '../output/semantic-paint-retained.ts';
 // Reading a native browser selection back as MODEL positions.
 //
 // The paginated surface paints layout records, so every interaction it does not implement
@@ -16,8 +17,16 @@
 // style. Nothing here derives geometry, so the layout records remain the only answer to
 // where anything is; this only decides WHICH characters the user gestured over.
 
-import { PARAGRAPH_BOUNDARY_CLASS } from '../output/semantic-paragraph-boundary.ts';
-import type { SemanticPosition, SemanticSelection } from '@docx-editor.dev/core/layout';
+import {
+  ATOM_CARET_ANCHOR_CLASS,
+  PARAGRAPH_BOUNDARY_CLASS,
+} from '../output/semantic-paragraph-boundary.ts';
+import { paintedCaretLine } from './painted-caret-line.ts';
+import type {
+  CaretGeometry,
+  SemanticPosition,
+  SemanticSelection,
+} from '@docx-editor.dev/core/layout';
 
 /** A painted span carries the source range it was laid out from. */
 interface SpanIdentity {
@@ -156,6 +165,10 @@ export function paintedSpanRange(
 
 /** The header/footer container open for editing, when any. */
 function activeHeaderFooterRoot(root: Element): Element | null {
+  // w:hdr and w:ftr (CT_HdrFtr, ECMA-376 Part 1 §§17.10.4, 17.10.3)
+  // become active only during furniture editing on a complete paint.
+  const paint = retainedPaints.get(root);
+  if (paint?.visible && !paint.activeHeaderFooterRId) return null;
   return root.querySelector('[data-docx-hf-active]');
 }
 
@@ -178,6 +191,8 @@ export function pageIndexOfNode(node: Node | null | undefined, root?: Element): 
 /** The painted sheet for a page index, or null when that sheet is not in this tree. */
 function pageRoot(root: Element, pageIndex: number | undefined): Element | null {
   if (pageIndex === undefined || !Number.isInteger(pageIndex) || pageIndex < 0) return null;
+  const page = retainedPaints.get(root)?.pages[pageIndex];
+  if (page?.record.index === pageIndex && page.element.parentElement === root) return page.element;
   return root.querySelector(`[data-page-index="${pageIndex}"]`);
 }
 
@@ -307,7 +322,7 @@ export function positionFromDomPoint(
 
   // A LIST MARKER is furniture with one honest answer. It carries no source range, so it
   // cannot be mapped through a child index — but it is painted at the paragraph's own start,
-  // inside the hanging indent, which is exactly the position Word gives a click on a bullet.
+  // inside the hanging indent, which is exactly the position a click on a bullet gets.
   //
   // Returning nothing instead is what made this worth changing: a double-click on the first
   // word of a list item can anchor in the marker, the whole selection then failed to map,
@@ -453,36 +468,6 @@ export function semanticSelectionFromDom(
 }
 
 /**
- * Host-owned interactive UI that a host places inside the painted pages.
- *
- * Mark the container with `data-docx-host-ui`. Form controls in it keep their own focus and
- * text selection. Their selections are never document positions, so the selection mirror
- * neither adopts them nor writes the document selection over them.
- */
-export const HOST_UI_ATTRIBUTE = 'data-docx-host-ui';
-
-/** Whether a DOM node lies inside host-owned UI. Text, element, or null. */
-export function isInHostUi(node: Node | null | undefined): boolean {
-  const element = node?.nodeType === 1 ? (node as Element) : (node?.parentElement ?? null);
-  return !!element?.closest(`[${HOST_UI_ATTRIBUTE}]`);
-}
-
-/** Pass document input to the engine while host controls keep their native events. */
-export function documentInputHandler<E extends Event>(
-  handle: (event: E) => void
-): (event: E) => void {
-  return (event) => {
-    if (!isInHostUi(event.target as Node | null)) handle(event);
-  };
-}
-
-/** Whether either end of a native selection lies inside host-owned UI. */
-export function domSelectionInHostUi(domSelection: Selection | null): boolean {
-  if (!domSelection || domSelection.rangeCount === 0) return false;
-  return isInHostUi(domSelection.anchorNode) || isInHostUi(domSelection.focusNode);
-}
-
-/**
  * Whether a native selection has an end inside a painted field result that maps to its edge.
  *
  * `semanticSelectionFromDom` maps such an end to the atom's edge, so the band the browser shows
@@ -563,6 +548,31 @@ export function domSelectionTouchesPages(root: Element, domSelection: Selection 
   return (!!anchorNode && root.contains(anchorNode)) || (!!focusNode && root.contains(focusNode));
 }
 
+// After Enter the preferred sheet can still be the old one. A complete
+// top-level w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) has just one sheet.
+// Keep the full search for split paragraphs and repeated table rows.
+function completeParagraphPage(
+  root: Element,
+  paragraphId: string,
+  preferredPageIndex?: number
+): Element | undefined {
+  const paint = retainedPaints.get(root);
+  if (!paint?.visible || paint.visible.length < 2 || paint.activeHeaderFooterRId) return;
+  for (const { record, element } of paint.visible) {
+    if (record.index === preferredPageIndex) continue;
+    if (
+      record.fragments.some(
+        (block) =>
+          block.kind === 'paragraph' &&
+          block.paragraphId === paragraphId &&
+          block.fragmentIndex === 0 &&
+          block.paragraphEnd
+      )
+    )
+      return element.parentElement === root ? element : undefined;
+  }
+}
+
 /**
  * The DOM point for a model position.
  *
@@ -589,12 +599,31 @@ function domPointFromPosition(
       }
     }
   }
+  // A point right after a break is the weakest answer: the text after the break, on another
+  // page or column, is the same model position and is where the caret is drawn (#2286).
+  let afterBreak: DomPoint | null = null;
   for (const searchRoot of spanSearchRoots(root, preferredPageIndex)) {
+    if (searchRoot === root) {
+      const page = completeParagraphPage(root, position.paragraphId, preferredPageIndex);
+      const local = page && domPointFromPositionIn(page, position);
+      if (local && !local.afterBreak) return local;
+    }
     const point = domPointFromPositionIn(searchRoot, position);
-    if (point) return point;
+    if (point && !point.afterBreak) return point;
+    afterBreak ??= point;
   }
-  return null;
+  return afterBreak && { node: afterBreak.node, offset: afterBreak.offset };
 }
+
+/** A DOM point, flagged when it only sits at the end of a line, column, or page break span. */
+interface DomPoint {
+  readonly node: Node;
+  readonly offset: number;
+  readonly afterBreak?: boolean;
+}
+
+/** The painted text of a `w:br` (ECMA-376 Part 1 §17.3.3.1): `\n`, or `\f` for a page break. */
+const BREAK_TEXT_END = /[\n\f]$/;
 
 /** Keep field endpoints outside their inert cache, including a field-only paragraph. */
 function fieldBoundaryPoint(
@@ -625,19 +654,19 @@ function fieldBoundaryPoint(
         ending = span;
     }
   }
+  // An atom that ends its paragraph has an editable anchor after it: the caret goes inside.
+  const anchor = ending?.nextElementSibling;
+  if (anchor?.classList.contains(ATOM_CARET_ANCHOR_CLASS)) return { node: anchor, offset: 0 };
   return ending?.parentNode
     ? { node: ending.parentNode, offset: [...ending.parentNode.childNodes].indexOf(ending) + 1 }
     : null;
 }
 
-function domPointFromPositionIn(
-  searchRoot: Element,
-  position: SemanticPosition
-): { node: Node; offset: number } | null {
+function domPointFromPositionIn(searchRoot: Element, position: SemanticPosition): DomPoint | null {
   const { spans, spacers } = paragraphSpansAndSpacers(searchRoot, position.paragraphId);
   const fieldBoundary = fieldBoundaryPoint(spans, position);
   if (fieldBoundary) return fieldBoundary;
-  let fallback: { node: Node; offset: number } | null = null;
+  let fallback: DomPoint | null = null;
   let painted = false;
   for (const span of spans) {
     const identity = identityOf(span);
@@ -668,7 +697,9 @@ function domPointFromPositionIn(
         offset: Math.min(position.offset - identity.start, length),
       };
       if (position.offset < end) return point;
-      fallback = point;
+      fallback = BREAK_TEXT_END.test(span.textContent ?? '')
+        ? { ...point, afterBreak: true }
+        : point;
     }
   }
   const spacerAt = (start: number) =>
@@ -710,7 +741,7 @@ function domPointFromPositionIn(
   // An EMPTY paragraph paints a line with no spans, so there is no text node to point at —
   // yet it still has exactly one caret position. Without this the caret vanished after every
   // Enter, and Select All drew no highlight at all on a document ending in a blank
-  // paragraph, which is nearly every document Word writes.
+  // paragraph, which is nearly every saved document.
   const emptyLine = lineOfParagraph(searchRoot, position.paragraphId);
   return emptyLine ? { node: emptyLine, offset: 0 } : null;
 }
@@ -778,21 +809,58 @@ function emptyLinePosition(element: Element): SemanticPosition | null {
  * currently rendered, once virtualization lands. `preferredPageIndex` picks among painted
  * copies of the same paragraph — a repeating `w:tblHeader` row — when the model cannot.
  */
+/** Whether a native selection endpoint is inside a painted line. */
+function endpointInLine(node: Node | null): boolean {
+  const element = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : node?.parentElement;
+  return element?.closest('.docx-line') != null;
+}
+
+// The painted w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) must map back to
+// this exact position. A missing span or an inert target needs the full lookup.
+function pointOnCaretLine(root: Element, position: SemanticPosition, caret: CaretGeometry) {
+  const line = paintedCaretLine(root, position, caret);
+  if (!line) return;
+  const point = domPointFromPositionIn(line, position);
+  if (!point || point.afterBreak || point.node.nodeType !== Node.TEXT_NODE) return;
+  const actual = positionFromDomPoint(point.node, point.offset, root);
+  if (actual?.paragraphId === position.paragraphId && actual.offset === position.offset)
+    return point;
+}
+
 export function applySelectionToDom(
   root: Element,
   selection: SemanticSelection,
   domSelection: Selection | null,
-  options?: { readonly preferredPageIndex?: number; readonly preferredLineId?: string }
+  options?: {
+    readonly preferredPageIndex?: number;
+    readonly preferredLineId?: string;
+    readonly paintedCaret?: CaretGeometry;
+  }
 ): boolean {
   if (!domSelection) return false;
   const preferredPageIndex =
     options?.preferredPageIndex ?? pageIndexOfNode(domSelection.anchorNode, root);
   const collapsed = selectionsEqual(selection, { anchor: selection.head, head: selection.head });
   const preferredLineId = collapsed ? options?.preferredLineId : undefined;
-  const anchor = domPointFromPosition(root, selection.anchor, preferredPageIndex, preferredLineId);
-  const head = collapsed
+  const caret = collapsed && preferredLineId === undefined ? options?.paintedCaret : undefined;
+  let anchor =
+    (caret && pointOnCaretLine(root, selection.anchor, caret)) ??
+    domPointFromPosition(root, selection.anchor, preferredPageIndex, preferredLineId);
+  let head = collapsed
     ? anchor
     : domPointFromPosition(root, selection.head, preferredPageIndex, preferredLineId);
+  if (!collapsed && (!anchor || !head)) {
+    // A RANGE end with no painted place, such as offset 0 before an anchored drawing
+    // (`wp:anchor`, ECMA-376 Part 1, 20.4.2.3), which paints outside the line: highlight from
+    // the nearest painted position inside the range. The model range is unchanged, and the
+    // echo of this write is ignored, so the drawing stays selected. A collapsed caret keeps
+    // the refusal above.
+    const forward = anchorLeads(root, selection, preferredPageIndex);
+    anchor ??= insidePoint(root, selection.anchor, forward, preferredPageIndex);
+    head ??= insidePoint(root, selection.head, !forward, preferredPageIndex);
+    // A range that holds nothing painted, such as the drawing alone, has no highlight to show.
+    if (anchor && head && rangeIsEmpty(anchor, head, forward)) return false;
+  }
   if (!anchor || !head) return false;
   if (
     domSelection.anchorNode === anchor.node &&
@@ -807,10 +875,16 @@ export function applySelectionToDom(
   // Same model offsets on a DIFFERENT sheet are not correct — a repeating header paints
   // those offsets on every page, and leaving the native range on page 0 is the bug. An end
   // inside a field result maps to the atom's edge but shows less than the atom: not correct.
+  // An endpoint outside every painted line is a position between blocks, which the browser
+  // moves to the nearest text on its own later. It only maps to the model position by child
+  // index, so it is not correct: after an edit removed the paragraph it sat in, keeping it let
+  // the browser move the caret to the previous paragraph.
   if (
     current &&
     selectionsEqual(current, selection) &&
-    !domSelectionEndsInFieldAtom(root, domSelection)
+    !domSelectionEndsInFieldAtom(root, domSelection) &&
+    endpointInLine(domSelection.anchorNode) &&
+    endpointInLine(domSelection.focusNode)
   ) {
     const currentPage = pageIndexOfNode(domSelection.anchorNode, root);
     const focusElement =
@@ -834,6 +908,67 @@ export function applySelectionToDom(
     // A detached or replaced node between paint and sync: the next paint re-syncs.
     return false;
   }
+}
+
+/** Whether snapped range ends meet or cross, so the DOM range would be empty. */
+function rangeIsEmpty(anchor: DomPoint, head: DomPoint, forward: boolean): boolean {
+  const range = anchor.node.ownerDocument!.createRange();
+  const [start, end] = forward ? [anchor, head] : [head, anchor];
+  range.setStart(start.node, start.offset);
+  return range.comparePoint(end.node, end.offset) <= 0;
+}
+
+/** Whether the anchor of a range comes before its head in painted order. */
+function anchorLeads(
+  root: Element,
+  selection: SemanticSelection,
+  preferredPageIndex: number | undefined
+): boolean {
+  const { anchor, head } = selection;
+  if (anchor.paragraphId === head.paragraphId) return anchor.offset <= head.offset;
+  const first = (paragraphId: string) => {
+    for (const searchRoot of spanSearchRoots(root, preferredPageIndex)) {
+      const element = paragraphElements(searchRoot, paragraphId, '').item(0);
+      if (element) return element;
+    }
+    return null;
+  };
+  const a = first(anchor.paragraphId);
+  const h = first(head.paragraphId);
+  if (!a || !h) return true;
+  return (a.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_PRECEDING) === 0;
+}
+
+/**
+ * The DOM point of the nearest painted offset in a position's paragraph, after it when
+ * `forward`, else before it. Null when the paragraph paints nothing on that side.
+ */
+function insidePoint(
+  root: Element,
+  position: SemanticPosition,
+  forward: boolean,
+  preferredPageIndex: number | undefined
+): { node: Node; offset: number } | null {
+  let best: number | undefined;
+  for (const searchRoot of spanSearchRoots(root, preferredPageIndex)) {
+    const { spans, spacers } = paragraphSpansAndSpacers(searchRoot, position.paragraphId);
+    const offsets: number[] = [];
+    for (const span of spans) {
+      const identity = identityOf(span);
+      if (identity?.paragraphId === position.paragraphId)
+        offsets.push(forward ? identity.start : identity.end);
+    }
+    for (const spacer of spacers) {
+      const at = drawingSpacerIdentity(spacer)?.offset;
+      if (at !== undefined) offsets.push(forward ? at : at + 1);
+    }
+    for (const offset of offsets) {
+      if (forward ? offset <= position.offset : offset >= position.offset) continue;
+      if (best === undefined || (forward ? offset < best : offset > best)) best = offset;
+    }
+  }
+  if (best === undefined) return null;
+  return domPointFromPosition(root, { ...position, offset: best }, preferredPageIndex);
 }
 
 /** Whether two selections address the same range, so a no-op event can be ignored. */

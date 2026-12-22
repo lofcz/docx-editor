@@ -221,13 +221,15 @@ describe('selectTableRegion', () => {
     }
   );
 
-  test('all regions refuse a caret outside a table', () => {
+  test("'row', 'column', and 'cell' select in a table; a caret outside a table refuses", () => {
     const { editor, caretIn } = mount('editing');
+    caretIn(1);
+    for (const region of ['row', 'column', 'cell'] as const)
+      expect(editor.can({ type: 'selectTableRegion', region })).toMatchObject({ ok: true });
     caretIn(0);
-    for (const region of ['table', 'row', 'column'] as const)
-      expect(editor.exec({ type: 'selectTableRegion', region })).toMatchObject({
-        ok: false,
-        code: 'unsupported',
-      });
+    expect(editor.exec({ type: 'selectTableRegion', region: 'table' })).toMatchObject({
+      ok: false,
+      code: 'unsupported',
+    });
   });
 });

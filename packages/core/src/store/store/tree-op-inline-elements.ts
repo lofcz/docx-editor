@@ -1,4 +1,3 @@
-import { recordNativeFreshText } from '../package/canonical-primitive-capture.ts';
 import { isValidXmlText } from '../package/sinks.ts';
 import { hardBreakAttributes } from '../package/hard-break.ts';
 import { NON_BREAKING_HYPHEN_TEXT, OPTIONAL_HYPHEN_TEXT } from '../package/hyphen-text.ts';
@@ -11,7 +10,7 @@ import type { ContentControlProperties } from '../package/content-control-nodes.
  * SPLITTING a run must not change what the run is. This built a `w:t` unconditionally, so
  * every ordinary gesture that splits a run inside a `w:del` — commenting on struck text,
  * bolding across it — silently re-labelled the deletion as live text (§17.3.3.7 requires
- * `w:delText` there), and the damage only showed when the file reached Word.
+ * `w:delText` there), and the damage only showed after save and reopen.
  */
 export function textElement(
   nextId: () => string,
@@ -19,8 +18,6 @@ export function textElement(
   kind: 'text' | 'deletedText' = 'text'
 ): OoxmlNode {
   const valueId = nextId();
-  const leaf = { id: valueId, kind: 'textValue' as const, value: text };
-  recordNativeFreshText(leaf);
   return {
     id: nextId(),
     kind,
@@ -31,7 +28,7 @@ export function textElement(
     // `xml:space="preserve"` is not added here: the serializer owns lexical form, and a
     // leading/trailing space is preserved by the tree regardless of the attribute.
     attributes: [],
-    children: [leaf],
+    children: [{ id: valueId, kind: 'textValue', value: text }],
   } as unknown as OoxmlNode;
 }
 

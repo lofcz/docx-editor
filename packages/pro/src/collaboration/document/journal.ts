@@ -3,17 +3,9 @@ Copyright (c) 2026 Eigenpal, Inc. All rights reserved.
 Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/pro/LICENSE.md.
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
-import {
-  applyBirthChildSplice,
-  applyChildMove,
-  type BirthChildSplice,
-  type ChildMovePlan,
-} from './birth-journal-splice.ts';
-import { prepareBirthTableGeometry, prepareBirthGeometryWrites } from './birth-table-geometry.ts';
-import { BirthProjection } from './materialize-births.ts';
 import { projectedTextTarget } from './projected-text-target.ts';
+import { forgetRelationshipsOfRemovedPart } from './removed-part-relationships.ts';
 import { routeInlineEffects, type InlinePlan } from './paragraph-text-writer.ts';
-import { atomicRecordOwnership } from './atomic-record-ownership.ts';
 import { recordRelocatedMarkers } from './relocated-markers.ts';
 import { textOfRemovedContainers } from './removed-container-text.ts';
 import { writeTypedInsert, type TypedInsert } from './paragraph-text-typing.ts';
@@ -32,6 +24,15 @@ import {
   splitProductsOf,
 } from './split-text-recording.ts';
 import type { CanonicalPrimitiveJournal } from '@docx-editor.dev/core/collaboration/replication';
+import {
+  type SharedClipboardMove,
+  cutRecordKeys,
+  readCutSource,
+  cutStructureText,
+  releasePastedCut,
+  rememberCut,
+} from './paragraph-text-cut-moves.ts';
+import type { SplitCut } from './paragraph-text-split-diff.ts';
 import type { LogicalId } from './identity.ts';
 import { sharedEffect, type SharedEffect, type SharedNodeDescriptor } from './shared-effect.ts';
 import {
@@ -54,6 +55,7 @@ import { INLINE_FIELD } from './paragraph-text.ts';
 import { SharedTextValueRefused } from './paragraph-text-codec.ts';
 import { tokensOfParagraph, type Token } from './paragraph-text-diff.ts';
 import { JournalProjection, projectEffect } from './journal-projection.ts';
+import { JournalPackageCaps } from './journal-package-caps.ts';
 import type { DocumentRegistry } from './registry.ts';
 import { itemsWrittenSince } from './yjs-items.ts';
 import {
@@ -63,6 +65,7 @@ import {
   lastShownIdentityOf,
   noteMintedParagraph,
 } from './split-points.ts';
+import { totalNodeCount } from './opaque-parts.ts';
 
 export type JournalRefusalCode =
   LimitCode | 'unknown-logical-id' | 'invalid-bound' | 'partial-apply-forbidden';
@@ -133,11 +136,6 @@ export function validateEffect(
       }
       const node = projection.node(effect.logicalId);
       if (node && node.isText) {
-        if (
-          node.atomicEntries !== undefined &&
-          node.atomicEntries - (node.atomicOwnedEntries ?? 0) >= registry.limits.maxChildren
-        )
-          return { ok: false, code: 'too-many-children' };
         if (effect.utf16Start + effect.deleteCount > node.textLength) {
           return { ok: false, code: 'invalid-bound', detail: effect.logicalId };
         }
@@ -202,9 +200,7 @@ export function validateEffect(
           return { ok: false, code: 'invalid-bound', detail: effect.parentLogicalId };
         }
         if (
-          projection.sharedChildCount(effect.parentLogicalId) -
-            effect.deleteCount +
-            effect.childLogicalIds.length >
+          parent.children.length - effect.deleteCount + effect.childLogicalIds.length >
           registry.limits.maxChildren
         ) {
           return { ok: false, code: 'too-many-children' };
@@ -219,15 +215,6 @@ export function validateEffect(
       if (missing) return missing;
       const dest = requireKnown(projection, effect.destinationParentLogicalId);
       if (dest) return dest;
-      const parent = projection.node(effect.destinationParentLogicalId);
-      if (!parent || parent.isText)
-        return { ok: false, code: 'invalid-bound', detail: effect.destinationParentLogicalId };
-      if (
-        projection.sharedChildCount(effect.destinationParentLogicalId) +
-          (parent.children.includes(effect.logicalId) ? 0 : 1) >
-        registry.limits.maxChildren
-      )
-        return { ok: false, code: 'too-many-children' };
       if (!Number.isSafeInteger(effect.destinationIndex) || effect.destinationIndex < 0) {
         return { ok: false, code: 'invalid-bound' };
       }
@@ -237,11 +224,8 @@ export function validateEffect(
       const partError = rejectPartName(effect.name);
       if (partError) return { ok: false, code: partError, detail: effect.name };
       const missing = requireKnown(projection, effect.rootLogicalId);
-      if (missing) return missing;
-      if (registry.partCount() >= registry.limits.maxParts) {
-        return { ok: false, code: 'too-many-parts' };
-      }
-      return null;
+      // The part cap holds for the state the whole journal leaves (`JournalPackageCaps`).
+      return missing;
     }
     case 'deleteXmlPart': {
       const partError = rejectPartName(effect.name);
@@ -252,11 +236,8 @@ export function validateEffect(
         const ownerError = rejectPartName(effect.owner);
         if (ownerError) return { ok: false, code: ownerError };
       }
-      if (rejectDangerousKey(effect.record.id)) return { ok: false, code: 'prototype-key' };
-      if (registry.relationshipCount() >= registry.limits.maxRelationships) {
-        return { ok: false, code: 'too-many-relationships' };
-      }
-      return null;
+      // The relationship cap holds for the state the whole journal leaves (`JournalPackageCaps`).
+      return rejectDangerousKey(effect.record.id) ? { ok: false, code: 'prototype-key' } : null;
     }
     case 'deleteRelationship':
       if (rejectDangerousKey(effect.relationshipId)) return { ok: false, code: 'prototype-key' };
@@ -319,20 +300,13 @@ function mergeTextReplacements(effects: readonly SharedEffect[]): SharedEffect[]
 function applyEffect(
   registry: DocumentRegistry,
   effect: SharedEffect,
-  initialText: ReadonlySet<string>,
-  birthSplice?: BirthChildSplice,
-  move?: ChildMovePlan,
-  atomic: ReadonlySet<LogicalId> = new Set()
+  initialText: ReadonlySet<string>
 ): void {
   switch (effect.kind) {
     case 'putNode':
       if (effect.descriptor.kind === 'textValue') {
         if (!registry.hasNode(effect.descriptor.logicalId)) {
-          registry.putText(
-            effect.descriptor.logicalId,
-            '',
-            atomic.has(effect.descriptor.logicalId)
-          );
+          registry.putText(effect.descriptor.logicalId, '');
         }
       } else if (registry.hasNode(effect.descriptor.logicalId)) {
         registry.updateElementShell(effect.descriptor.logicalId, {
@@ -369,8 +343,7 @@ function applyEffect(
         initialText.has(effect.logicalId) &&
         effect.utf16Start === 0 &&
         effect.deleteCount === 0 &&
-        registry.record(effect.logicalId)?.kind === 'textValue' &&
-        (registry.record(effect.logicalId) as { value: string }).value === effect.insert
+        registry.textOf(effect.logicalId).toString() === effect.insert
       ) {
         return;
       }
@@ -379,8 +352,7 @@ function applyEffect(
         target?.logicalId ?? effect.logicalId,
         target?.utf16Start ?? effect.utf16Start,
         effect.deleteCount,
-        effect.insert,
-        atomic.has(target?.logicalId ?? effect.logicalId)
+        effect.insert
       );
       return;
     case 'setAttribute':
@@ -390,10 +362,6 @@ function applyEffect(
       registry.setNamespaceBinding(effect.logicalId, effect.prefix, effect.uri);
       return;
     case 'spliceChildren': {
-      if (birthSplice) {
-        applyBirthChildSplice(registry, effect, birthSplice);
-        return;
-      }
       const listed = registry.record(effect.parentLogicalId);
       const length = listed && 'childIds' in listed ? listed.childIds.length : effect.start;
       const children = childArrayOf(registry.schema.nodes.get(effect.parentLogicalId));
@@ -429,10 +397,6 @@ function applyEffect(
       return;
     }
     case 'moveNode':
-      if (move) {
-        applyChildMove(registry, effect, move);
-        return;
-      }
       registry.moveNode(
         effect.logicalId,
         effect.destinationParentLogicalId,
@@ -440,6 +404,7 @@ function applyEffect(
       );
       return;
     case 'putXmlPart':
+      forgetRelationshipsOfRemovedPart(registry, effect.name);
       registry.putXmlPart({
         name: effect.name,
         id: effect.name,
@@ -530,8 +495,6 @@ interface JournalPlan {
    * one run can be de-duplicated deterministically instead of duplicating the text (#581).
    */
   readonly replacementsByEffect: ReadonlyMap<SharedEffect, readonly LogicalId[]>;
-  readonly birthSplices: ReadonlyMap<SharedEffect, BirthChildSplice>;
-  readonly moves: ReadonlyMap<SharedEffect, ChildMovePlan>;
 }
 
 /**
@@ -551,39 +514,18 @@ function planJournal(
   registry: DocumentRegistry,
   effects: readonly SharedEffect[]
 ): ApplyJournalResult | JournalPlan {
-  const projection = new JournalProjection(registry, atomicRecordOwnership(registry, effects));
+  const projection = new JournalProjection(registry);
   const removed: LogicalId[] = [];
   const reinserted = new Set<LogicalId>();
   const unlistedAtEnd = new Set<LogicalId>();
   const mintedText = new Set<string>();
   const mintedNodes = new Set<string>();
   const replacementsByEffect = new Map<SharedEffect, LogicalId[]>();
-  const birthSplices = new Map<SharedEffect, BirthChildSplice>();
-  const moves = new Map<SharedEffect, ChildMovePlan>();
+  const caps = new JournalPackageCaps(registry);
   for (const effect of effects) {
     const refusal = validateEffect(registry, effect, projection);
     if (refusal) return refusal;
-    if (effect.kind === 'moveNode') {
-      const parent = projection.node(effect.destinationParentLogicalId)!;
-      const children = parent.children.filter((id) => id !== effect.logicalId);
-      const at = Math.min(effect.destinationIndex, children.length);
-      moves.set(effect, {
-        source: projection.parentOf(effect.logicalId),
-        gap: projection.hasHiddenChildren(effect.destinationParentLogicalId)
-          ? { left: children[at - 1] ?? null, right: children[at] ?? null }
-          : null,
-      });
-    }
-    if (effect.kind === 'spliceChildren' && projection.hasHiddenChildren(effect.parentLogicalId)) {
-      const parent = projection.node(effect.parentLogicalId)!;
-      const start = Math.min(effect.start, parent.children.length),
-        end = start + effect.deleteCount;
-      birthSplices.set(effect, {
-        removed: parent.children.slice(start, end),
-        left: parent.children[start - 1] ?? null,
-        right: parent.children[end] ?? null,
-      });
-    }
+    caps.count(effect);
     if (effect.kind === 'spliceChildren') {
       const parent = effect.deleteCount > 0 ? projection.node(effect.parentLogicalId) : null;
       if (parent && !parent.isText) {
@@ -614,20 +556,9 @@ function planJournal(
     }
     projectEffect(projection, effect);
   }
-  // Canonical wrapping writes the new parent's children before removing the old listing.
-  // The final graph owns the node; the last edited child array does not decide its lifetime.
-  for (const id of unlistedAtEnd)
-    if (reinserted.has(id) && projection.hasListing(id)) unlistedAtEnd.delete(id);
-  return {
-    removed,
-    reinserted,
-    unlistedAtEnd,
-    mintedText,
-    mintedNodes,
-    replacementsByEffect,
-    birthSplices,
-    moves,
-  };
+  const overCap = caps.refusal();
+  if (overCap) return overCap;
+  return { removed, reinserted, unlistedAtEnd, mintedText, mintedNodes, replacementsByEffect };
 }
 
 function mintedNodeCount(effects: readonly SharedEffect[]): number {
@@ -649,7 +580,11 @@ export function applyPrimitiveJournal(
   given: CanonicalPrimitiveJournal,
   routed?: InlinePlan | null,
   /** Typing the projection found it can write straight to its paragraph's text. */
-  typed?: TypedInsert
+  typed?: TypedInsert,
+  /** Where the edit split paragraphs, as the store recorded it (`splitCutsOfJournal`). */
+  cuts: readonly SplitCut[] = [],
+  /** The cut, or the paste of it, the edit is (`clipboardMoveOfJournal`). */
+  move?: SharedClipboardMove
 ): ApplyJournalResult {
   if (typed) {
     let written = false;
@@ -675,7 +610,7 @@ export function applyPrimitiveJournal(
     if (plan) journal = { ...given, effects: routed.passThrough };
   }
   const effects = journal.effects.map(sharedEffect);
-  if (registry.nodeCount() + mintedNodeCount(effects) > registry.limits.maxNodes) {
+  if (totalNodeCount(registry) + mintedNodeCount(effects) > registry.limits.maxNodes) {
     return { ok: false, code: 'too-many-nodes' };
   }
   // Nothing is written until every effect is admitted.
@@ -710,17 +645,14 @@ export function applyPrimitiveJournal(
   let tokens: ReadonlyMap<LogicalId, Token[]>;
   try {
     tokens = new Map(
-      plan?.paragraphs.map(({ id, after, sourceOf }) => [
-        id,
-        tokensOfParagraph(after, registry.limits, sourceOf),
-      ])
+      plan?.paragraphs.map(({ id, after }) => [id, tokensOfParagraph(after, registry.limits)])
     );
   } catch (error) {
     if (!(error instanceof SharedTextValueRefused)) throw error;
     return { ok: false, code: error.code, detail: error.detail };
   }
   try {
-    applyPlannedJournal(registry, effects, planned, plan, tokens);
+    applyPlannedJournal(registry, effects, planned, plan, tokens, cuts, move);
   } finally {
     endSplitPointEdit();
   }
@@ -732,25 +664,17 @@ function applyPlannedJournal(
   effects: ReturnType<typeof sharedEffect>[],
   planned: Exclude<ReturnType<typeof planJournal>, { ok: unknown }>,
   plan: InlinePlan | null | undefined,
-  tokens: ReadonlyMap<LogicalId, Token[]>
+  tokens: ReadonlyMap<LogicalId, Token[]>,
+  cuts: readonly SplitCut[],
+  move: SharedClipboardMove | undefined
 ): void {
-  const atomic = atomicRecordOwnership(registry, effects);
-  // A record moved from a block list into paragraph text remains the same object.
-  // The inline plan owns its new listing, so a record-only plan must not tombstone it.
-  const embedded = new Set<string>();
-  for (const [paragraphId, values] of tokens) {
-    if (planned.removed.includes(paragraphId) && !planned.reinserted.has(paragraphId)) continue;
-    for (const token of values)
-      if (typeof token.insert !== 'string' && 'n' in token.insert) embedded.add(token.insert.n);
-  }
-  if (embedded.size)
-    planned = { ...planned, removed: planned.removed.filter((id) => !embedded.has(id)) };
-  const recordBirthGeometry = prepareBirthTableGeometry(
-    registry,
-    effects,
-    new BirthProjection(registry)
-  );
-  const recordGeometryWrites = prepareBirthGeometryWrites(registry, effects);
+  // A cut is read before it writes: the paste of it pairs with what it removed.
+  const cutSource =
+    move?.kind === 'cut'
+      ? readCutSource(registry, planned.removed, plan?.paragraphs.map(({ id }) => id) ?? [])
+      : null;
+  const pasted = move?.kind === 'paste' ? move.id : undefined;
+  const pastedKeys = pasted === undefined ? [] : cutRecordKeys(registry, pasted);
   registry.doc.transact(() => {
     // Inside the transaction, so the flag is set before Yjs can deliver the events that clear
     // it. A flush that runs while a remote update is still being processed opens a DEFERRED
@@ -761,14 +685,7 @@ function applyPlannedJournal(
     const unaliased: { removedId: LogicalId; runs: LogicalId[] }[] = [];
     const insertedRuns: LogicalId[] = [];
     for (const effect of mergeTextReplacements(effects)) {
-      applyEffect(
-        registry,
-        effect,
-        planned.mintedText,
-        planned.birthSplices.get(effect),
-        planned.moves.get(effect),
-        atomic
-      );
+      applyEffect(registry, effect, planned.mintedText);
       if (effect.kind === 'spliceChildren') {
         // Only a split that moves the tail into a paragraph this journal created (Enter) can
         // carry a run's text across parents; formatting splits stay within one parent.
@@ -808,13 +725,15 @@ function applyPlannedJournal(
     tombstoneRemoved(registry, effects, planned, formerChildren);
     const removed = deleteCopiesOfRemoved(registry, planned.removed);
     const nested = textOfRemovedContainers(registry, planned, formerChildren);
-    // Child-list indexes update after this transaction. A promoted embed already has a
-    // live record placement even when listingParents still reports its former inline owner.
-    const placedRecords = new Set(
-      [...planned.reinserted].filter((id) => !planned.unlistedAtEnd.has(id))
-    );
     const written: InlineWritten = plan
-      ? applyInlinePlan(registry, plan, tokens, new Set(planned.removed), placedRecords)
+      ? applyInlinePlan(
+          registry,
+          plan,
+          tokens,
+          new Set(planned.removed),
+          cuts,
+          move?.kind === 'paste' ? move : undefined
+        )
       : { copied: new Set<string>(), deleted: new Set<string>(), embedded: new Set<string>() };
     recordRelocatedMarkers(
       registry,
@@ -824,10 +743,25 @@ function applyPlannedJournal(
       plan?.paragraphs.map(({ after }) => after) ?? []
     );
     deleteHeldOriginals(registry, removed.held, written.copied);
-    recordDeletions(registry, written, new Map([...removed.shown, ...nested]));
-    deleteEmbedsOfRemoved(registry, removed.embeds, planned.removed, written, placedRecords);
-    recordBirthGeometry();
-    recordGeometryWrites();
+    const removedShown = new Map([...removed.shown, ...nested]);
+    const keys = recordDeletions(registry, written, removedShown);
+    if (move?.kind === 'cut') {
+      const gone = new Set(written.deleted);
+      for (const identities of removedShown.values()) for (const id of identities) gone.add(id);
+      // Rows and cells keep their text out of the deletion records; the cut still took it.
+      for (const id of cutStructureText(registry, cutSource, planned.reinserted)) gone.add(id);
+      rememberCut(
+        registry,
+        move.id,
+        cutSource,
+        gone,
+        keys,
+        move.drag === true,
+        move.sourceParagraphs
+      );
+    }
+    if (written.pastedCut) releasePastedCut(registry, pastedKeys, written.pastedCut);
+    deleteEmbedsOfRemoved(registry, removed.embeds, planned.removed, written);
   }, JOURNAL_ORIGIN);
 }
 

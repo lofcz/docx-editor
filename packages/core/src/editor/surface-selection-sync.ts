@@ -13,16 +13,16 @@
 // from the DOM is which CHARACTERS were gestured over, never where they are.
 
 import type { SemanticSelection, CaretGeometry } from '@docx-editor.dev/core/layout';
+import type { TreeDocOp } from '@docx-editor.dev/core/store';
 import {
   applySelectionToDom,
-  domSelectionInHostUi,
   domSelectionEndsInFieldAtom,
   domSelectionTouchesPages,
-  isInHostUi,
   pageIndexOfNode,
   selectionsEqual,
   semanticSelectionFromDom,
 } from './dom-selection.ts';
+import { domSelectionInHostUi, isInHostUi } from './surface-host-ui.ts';
 import {
   compositionSpanChanges,
   type CompositionSpanChanges,
@@ -30,6 +30,7 @@ import {
   type PaintedSpanSnapshot,
 } from './surface-composition-readback.ts';
 import { createCompositionPreview } from './surface-composition-preview.ts';
+import { capturePrunedComposition } from './surface-pruned-composition.ts';
 import { composedEdit, rebaseComposedText, rebaseOffset } from './surface-composition-rebase.ts';
 import {
   composingBaseOf,
@@ -38,8 +39,10 @@ import {
   type ComposingBase,
 } from './surface-composition-commit.ts';
 import { paintedTextOf, paragraphReplacePlan } from './surface-input.ts';
+import { hostDocumentOf } from './host-realm.ts';
+import { isComposingKeyEvent, trackInputMethodCommits } from './input-method-keys.ts';
 import { collapsedAt } from './surface-selection-ops.ts';
-import { pagesOwnSelection } from './surface-selection-owner.ts';
+import { pagesOwnSelection, unmirroredSelection } from './surface-selection-owner.ts';
 import type {
   SurfaceSelectionSync,
   SurfaceSelectionSyncDeps,
@@ -57,9 +60,13 @@ export type {
  * keyboard moves on purpose (a cursor swipe) is taken up once the user pauses.
  */
 const INPUT_METHOD_ECHO_MS = 250;
+/** The longest time after a replacement that a DOM range can be read as the browser's park. */
+const PARKED_RANGE_MS = 1000;
 
 export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): SurfaceSelectionSync {
   const { pagesLayer, session } = deps;
+  // The key that commits a composition after `compositionend` is classified on the document.
+  trackInputMethodCommits(hostDocumentOf(pagesLayer));
   /** The selection's document is the pages' own, wherever they are now. */
   const hostDocument = (): Document => pagesLayer.ownerDocument;
 
@@ -67,7 +74,18 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
   // A newly mounted surface has a model caret but no browser selection to maintain.
   // Writing that caret during passive paint can force layout and focus the editor.
   let selectionActivated = false;
-  let lastMirroredSelection: SemanticSelection | null = null;
+  // See `holdDomSelection`.
+  let domSelectionHeld = false;
+  // Undefined before the first write. Null after a refused write.
+  let lastMirroredSelection: SemanticSelection | null | undefined;
+  let paintedRevision: number | undefined;
+  /**
+   * What the browser reports for the last write when it differs from the model: a range end
+   * with no painted place (offset 0 before an anchored drawing) lands on the nearest painted
+   * offset inside the range. Its `selectionchange` arrives on a later task, after
+   * `applyingSelection` clears, and adopting it dropped the drawing from the selection.
+   */
+  let mirroredEcho: SemanticSelection | null = null;
   /**
    * The sheet the last mapped gesture sat on.
    *
@@ -136,8 +154,13 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
    * anchor and aborts or duplicates the session) and reconciles once when it ends.
    */
   let composing = false;
+  /** Temporary browser input target while a drawing owns the keyboard. */
+  let drawingComposition: HTMLElement | null = null;
   /** The paragraph the composition started in, so the right one is reconciled. */
   let composingParagraph: string | null = null;
+  // The story the composition started in, as a key: a note that another participant removes
+  // closes under the composition, and its text then has nowhere to go.
+  let composingStory: string | null = null;
   /**
    * Whether this composition began over a range spanning more than one paragraph.
    *
@@ -158,6 +181,7 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
   /** What the page showed at the start: text, collapsed caret, revision. The page is not
    * repainted until the end, so a collaborator's edit in between is not on the page. */
   let composingBase: ComposingBase | null = null;
+  let recoverPruned: ReturnType<typeof capturePrunedComposition> = null;
   /** Whether the input method has written yet: the page is held from that write on. */
   let composingWritten = false;
   const packageRevision = () => session.packageRevision();
@@ -283,12 +307,30 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     const insert = plan.ops.find(
       (op): op is Extract<(typeof plan.ops)[number], { op: 'insertText' }> => op.op === 'insertText'
     );
+    // A plain insertion inside struck text lands past the deletion, as typed text does
+    // (`w:del`, ECMA-376 Part 1, 17.13.5.14). The diff takes the longest common prefix, which
+    // runs past the deletion's end when the composed text repeats the live text after it, so
+    // the insert is taken from the caret whenever that gives the same paragraph text.
+    const caret = base?.caret ?? null;
+    const struck =
+      insert && !remove && owner === null && caret !== null && modelText === baseText
+        ? (deps.insertionLanding?.(paragraphId, caret) ?? caret) !== caret
+        : false;
+    const fromCaret = struck ? painted.slice(caret!, caret! + insert!.text.length) : null;
+    const aim =
+      fromCaret !== null &&
+      modelText.slice(0, caret!) + fromCaret + modelText.slice(caret!) === painted
+        ? { ...insert!, offset: caret!, text: fromCaret }
+        : insert;
     // The diff's offset is the pre-delete one. Suggesting keeps the struck characters, so
-    // that offset now points in FRONT of them.
+    // that offset now points in FRONT of them. An insertion is aimed where it lands, so the
+    // store does not move it, and the caret and the armed format follow it.
     const landing =
       insert && remove
         ? deps.replacementOffset?.(paragraphId, remove.start, remove.end)
-        : undefined;
+        : aim && owner === null
+          ? deps.insertionLanding?.(paragraphId, aim.offset)
+          : undefined;
     // Text composed at a text control's trailing edge belongs to the control, as typed text
     // does. An offset alone gives that boundary to the run after the control, which forms
     // protection refuses. The diff takes the longest common prefix, so composed text that
@@ -307,17 +349,26 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
         ? { ...insert, offset: owner.offset, text: anchored, inside: owner.controlId }
         : null;
     const ops =
-      insert && landing !== undefined && landing !== insert.offset
-        ? plan.ops.map((op) => (op === insert ? { ...insert, offset: landing } : op))
+      insert && landing !== undefined && (aim !== insert || landing !== insert.offset)
+        ? (deps.orderReplacement?.(
+            paragraphId,
+            relanded(plan.ops, insert, aim ?? insert, landing)
+          ) ?? relanded(plan.ops, insert, aim ?? insert, landing))
         : named
           ? plan.ops.map((op) => (op === insert ? named : op))
-          : plan.ops;
+          : remove && insert
+            ? (deps.orderReplacement?.(paragraphId, plan.ops) ?? plan.ops)
+            : plan.ops.map((op) =>
+                // Composed text at the caret the last keystroke left continues where it went.
+                op === insert && !remove ? (deps.typingContinuation?.continued(op, true) ?? op) : op
+              );
     const formatOps = insert
       ? (deps.pendingFormatOps?.(
           paragraphId,
           named?.offset ?? landing ?? insert.offset,
           insert.text.length,
-          remove ? { start: remove.start, end: remove.end } : undefined
+          remove ? { start: remove.start, end: remove.end } : undefined,
+          remove ? ops : undefined
         ) ?? [])
       : [];
     // Read before the write: the store clears the prompt flag that the landing rule reads.
@@ -328,12 +379,16 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     const scope = deps.storyScope();
     // Opened here, after any queued text landed: each composition is its own history entry.
     session.beginComposition(scope);
+    let committed = false;
     deps.commit(() => {
       const result = deps.applyOps([...ops, ...formatOps], deps.selectionMark(), scope);
+      committed = result.committed;
       // The composed text is not the armed format's hostage: a refused format op must not
       // take the IME's own edit down with it (the same rule `type()` follows).
       if (formatOps.length === 0 || !result.rejected) return result;
-      return deps.applyOps(ops, deps.selectionMark(), scope);
+      const retried = deps.applyOps(ops, deps.selectionMark(), scope);
+      committed = retried.committed;
+      return retried;
     });
     deps.setSelection(
       collapsedAt({
@@ -346,6 +401,13 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
               : plan.caret,
       })
     );
+    if (insert && committed) deps.typingContinuation?.landed(deps.selection(), insert.text.length);
+    return false;
+  }
+
+  function declineProofingEdit(): false {
+    if (!composing) deps.flushToPaint();
+    deps.refuseProofingRange?.('the proofing selection changed');
     return false;
   }
 
@@ -356,12 +418,16 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
    * same reason: both are about to decide what a command edits, and `selectionchange` is
    * queued, so the model can still hold the range from before a click or a drag.
    */
-  function adoptPendingUserSelection(): void {
+  function adoptPendingUserSelection(inputType?: string): boolean {
     // Engine-owned pointer drags and cell rectangles deliberately outrank the browser's
     // native selection. A composition already in flight has its own DOM readback.
-    if (applyingSelection || composing) return;
-    if (deps.isGesturing?.()) return;
-    if (deps.holdsCellSelection?.()) return;
+    if (domSelectionHeld || composing) return true;
+    // A key command, composition, or beforeinput can replace selected w:t
+    // (CT_Text, ECMA-376 Part 1 §17.3.3.31) before selectionchange arrives.
+    const canReplaceRange = inputType !== undefined;
+    if (applyingSelection && !canReplaceRange) return true;
+    if (deps.isGesturing?.()) return true;
+    if (deps.holdsCellSelection?.()) return true;
     // Same window `onSelectionChange` guards: a deferred paint leaves the DOM caret at
     // the last mirrored (pre-edit) offset. Adopting it here — so a click that has not
     // yet produced `selectionchange` still edits the clicked point — would otherwise
@@ -370,14 +436,43 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     // same pre-edit offset; a queued echo has no such provenance and is skipped.
     // `adoptDomSelection` spends the one-shot once it sees a mapped caret, so a click on
     // the already-current caret cannot authorize a later stale echo.
-    if (isStaleMirroredCaret()) return;
+    if (isStaleMirroredCaret()) return true;
     // A KEYSTROKE IS NOT A SELECTION GESTURE. This reader exists for one case — a click or
     // a drag whose `selectionchange` is still queued when the next key arrives — and that
     // case always arms the flag first. Without the check, every keystroke re-read a browser
     // selection nobody had moved, so a caret the DOM had resolved onto a container after a
     // repaint pulled the model to the paragraph start on key after key.
-    if (!userSelectionGesture) return;
+    // After a replacement, until the park's echo or the time limit, a range is the browser's
+    // park, not a script range. See `scriptRangesBlockedUntil`.
+    const blocked = browserSelectionFixup && deps.now() < scriptRangesBlockedUntil;
+    if (!userSelectionGesture || applyingSelection) {
+      // A proofing extension can select and replace w:t (CT_Text, ECMA-376 Part 1
+      // §17.3.3.31) before the mirror guard clears. Only take a different range,
+      // never the mirror's echo. Refuse stale offsets instead of typing over another
+      // participant's text or the previous selection in a different w:p (CT_P, §17.3.1.22).
+      // A completed composition still owns its caret until the next paint.
+      // Detect a different script range then only to refuse it, never to adopt it.
+      const queued = canReplaceRange && composed.pending();
+      if (blocked || (modelMoved && !queued)) return true;
+      const range = newScriptRange();
+      if (!range) return true;
+      if (queued || (canReplaceRange && deps.proofingRangeStale?.(range))) {
+        // Navigation can use the current model position. Never adopt stale offsets.
+        return inputType === 'nonEditingKey' || declineProofingEdit();
+      }
+    }
     adoptDomSelection();
+    return true;
+  }
+
+  /**
+   * Read the word an extension selected before `selectionchange`. When the
+   * model has moved, the caller can only use this result to refuse the edit.
+   */
+  function newScriptRange(): SemanticSelection | null {
+    if (!deps.adoptsScriptRanges) return null;
+    if (lastMirroredSelection === undefined && paintedRevision !== packageRevision()) return null;
+    return unmirroredSelection(pagesLayer, lastMirroredSelection, mirroredEcho);
   }
 
   /**
@@ -406,6 +501,10 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
   function noteUserSelectionGesture(event: Event): void {
     if (event.type.startsWith('pointer') && (event as PointerEvent).button !== 0) return;
     if (isInHostUi(event.target as Node | null)) return;
+    // Widget buttons keep the document caret. Opening a menu can move the
+    // browser selection to the start of the pages during a pending repaint.
+    // That temporary selection must never replace the model selection.
+    if ((event.target as Element | null)?.closest?.('[data-docx-cc-widget]')) return;
     userSelectionGesture = true;
     gestureSinceInputMethodEdit = true;
   }
@@ -416,8 +515,17 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
    * `selectionchange` that touches the pages. See `noteBrowserSelectionFixup`.
    */
   let browserSelectionFixup = false;
+  /**
+   * While `browserSelectionFixup` is set and until this time, `newScriptRange` is not
+   * asked. A replacement sets both: the browser can park its selection over the replaced text
+   * after the mirror, and a key before the park's `selectionchange` must not take the park up.
+   * That `selectionchange` clears the flag. The time limit ends the block when the browser
+   * does not park at all, which leaves the flag set.
+   */
+  let scriptRangesBlockedUntil = 0;
   /** Until when (on `deps.now()`) a gesture-less selection change may be an IME correction. */
   let inputMethodEchoUntil = Number.NEGATIVE_INFINITY;
+  let retryAfterRefusal = false;
   /**
    * Whether a pointer or `selectstart` gesture began since the last input method edit. Kept
    * apart from `userSelectionGesture`, which every mirror spends: a tap whose `selectionchange`
@@ -431,10 +539,12 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     // Ahead of the ownership guard: the caret is this engine's own, painted whether or not
     // the browser's selection lives here. It is repainted BEFORE the write and settles its
     // native counterpart after it.
-    deps.repaintCaretAround(() => writeSelectionToDom(claim));
+    deps.repaintCaretAround((caret) => writeSelectionToDom(claim, caret));
   }
 
-  function writeSelectionToDom(claim: boolean): void {
+  function writeSelectionToDom(claim: boolean, paintedCaret?: CaretGeometry): void {
+    // A host can repeat the model selection while the browser still owns its input target.
+    if (drawingComposition) return;
     // Only when this surface owns the selection. A render runs on mount and on every commit
     // — including one from another editor sharing the store — and writing unconditionally
     // yanked the caret out of whatever the user was actually typing in. A CLAIMED write is
@@ -450,6 +560,7 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     const preferredPageIndex = preferredSelectionPage(native);
     const preferredLineId = selectionLineId();
     const wrote = applySelectionToDom(pagesLayer, next, native, {
+      ...(paintedCaret ? { paintedCaret } : {}),
       ...(preferredPageIndex !== undefined ? { preferredPageIndex } : {}),
       ...(preferredLineId !== undefined ? { preferredLineId } : {}),
     });
@@ -462,6 +573,10 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     // fresh gesture, and the stale caret won the next echo. The model is still the newer of
     // the two here, which is exactly what `modelMoved` says.
     lastMirroredSelection = wrote ? next : null;
+    const echo = wrote ? semanticSelectionFromDom(pagesLayer, native) : null;
+    // A selection of w:body (CT_Body, ECMA-376 §17.2.2) may reach past the
+    // published pages. Its shorter DOM range is an echo of the full model range.
+    mirroredEcho = echo && !selectionsEqual(echo, deps.selection()) ? echo : null;
     if (!wrote) modelMoved = true;
     deps.recordSelectionMs(deps.now() - began);
     // Cleared on a LATER task, because `selectionchange` is queued rather than dispatched
@@ -483,7 +598,7 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
   // The composing text stays visible in a run painted to a clipped advance.
   const preview = createCompositionPreview(pagesLayer);
   const trackComposition = (): void => {
-    if (!composing) return;
+    if (!composing || drawingComposition) return;
     preview.track();
     if (composingWritten) return;
     // The first write: from here the page is the input method's. A paint that landed since
@@ -526,15 +641,31 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
       // of a paragraph landed, the caret went home to offset 0, and every character after it
       // was inserted in front of the one before: "Hello" arrived as "elloH".
       //
-      // The provenance is the whole test. A gesture arms `userSelectionGesture` on
-      // pointerdown/selectstart before `selectionchange` is queued, which is exactly the
-      // window this reader exists to close; a browser fix-up after a repaint arms nothing.
+      // An extension can select a word in w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31)
+      // just before a background paint. Carry that range only within the same revision.
+      // Never carry a bare caret, a temporary spellcheck move, or a browser's parked range.
       const holdOff =
         deps.holdsCellSelection?.() === true ||
         deps.isGesturing?.() === true ||
         deps.hasPendingInput?.() === true;
+      const revision = deps.adoptsScriptRanges ? packageRevision() : undefined;
+      const scriptRange =
+        !modelMoved &&
+        revision !== undefined &&
+        revision === paintedRevision &&
+        !domSelectionHeld &&
+        !composing &&
+        !composed.pending() &&
+        (!inputMethodEchoing() || retryAfterRefusal) &&
+        !(browserSelectionFixup && deps.now() < scriptRangesBlockedUntil) &&
+        !deps.proofingRangeStale?.() &&
+        newScriptRange() !== null;
+      paintedRevision = revision;
       const adopted =
-        modelMoved || holdOff || !userSelectionGesture ? false : adoptPendingDomSelection();
+        !modelMoved &&
+        !holdOff &&
+        (userSelectionGesture || scriptRange) &&
+        adoptPendingDomSelection();
       // Before the paint, so a run it keeps is clipped as painted. Not at `compositionend`:
       // composed text stays visible where it was written until this paint replaces it.
       if (!composing) {
@@ -554,6 +685,15 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     },
 
     noteSelectionSettled() {
+      // A committed w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) can still lack painted
+      // offsets. Before a w:drawing (CT_Drawing, §17.3.3.9) with wp:inline (CT_Inline,
+      // §20.4.2.8), the old offsets can put the caret on the far side of the picture.
+      // Paint before mirroring a deliberate move. An active composition owns its nodes.
+      const shown = composed.unpainted();
+      if (!composing && shown && !shown.queued) {
+        modelMoved = true;
+        deps.flushToPaint();
+      }
       // SEPARATE from `mirrorToDom`, which is where this obviously belongs and where it
       // would be wrong: the mirror refuses to write when this surface does not own the
       // selection, and in that case the model IS still the newer of the two. The flag is
@@ -566,9 +706,38 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
       if (selectionActivated) mirrorToDom();
     },
 
-    adoptBeforeInput: adoptPendingUserSelection,
+    adoptBeforeInput(inputType, requireRange) {
+      if (!requireRange) return adoptPendingUserSelection(inputType);
+      // A custom proofing callback must never type at a caret or over the
+      // previous selection when the browser's range cannot be taken up.
+      const dom = hostDocument().getSelection();
+      const range = semanticSelectionFromDom(pagesLayer, dom);
+      if (
+        !range ||
+        !pagesLayer.contains(dom?.anchorNode ?? null) ||
+        !pagesLayer.contains(dom?.focusNode ?? null) ||
+        domSelectionHeld ||
+        composing ||
+        composed.pending() ||
+        range.anchor.paragraphId !== range.head.paragraphId ||
+        range.anchor.offset === range.head.offset ||
+        deps.holdsCellSelection?.() ||
+        deps.isGesturing?.() ||
+        deps.proofingRangeStale?.(range)
+      )
+        return declineProofingEdit();
+      if (!adoptPendingUserSelection(inputType)) return false;
+      return selectionsEqual(range, deps.selection()) || declineProofingEdit();
+    },
+
+    refuseProofingRange: declineProofingEdit,
+    composedPending: () => composed.pending(),
+    holdDomSelection(hold) {
+      domSelectionHeld = hold;
+    },
 
     isComposing: () => composing,
+    hasDrawingComposition: () => drawingComposition !== null,
 
     continuesComposition: () => composed.carried(baseOf) !== null,
 
@@ -576,9 +745,11 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
 
     noteBrowserSelectionFixup() {
       browserSelectionFixup = true;
+      scriptRangesBlockedUntil = deps.now() + PARKED_RANGE_MS;
     },
 
-    noteInputMethodEdit() {
+    noteInputMethodEdit(source) {
+      retryAfterRefusal = source === 'refused-insertion';
       inputMethodEchoUntil = deps.now() + INPUT_METHOD_ECHO_MS;
       gestureSinceInputMethodEdit = false;
     },
@@ -586,6 +757,7 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     noteKeyDown(event) {
       if (event.key !== 'Unidentified' && event.keyCode !== 229 && !event.isComposing)
         inputMethodEchoUntil = Number.NEGATIVE_INFINITY;
+      return composing || isComposingKeyEvent(event);
     },
 
     browserSelectionTrusted: () => !inputMethodEchoing() || gestureSinceInputMethodEdit,
@@ -596,7 +768,7 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
       // rather than firing it from `setBaseAndExtent`, so clearing it in a `finally` would
       // leave it false by the time the echo arrives — and every programmatic selection would
       // be read straight back, fighting the user mid-drag.
-      if (applyingSelection) return;
+      if (applyingSelection || domSelectionHeld) return;
       if (composing) return;
       // Focus in other chrome (an open context menu, a popover field): a change here is a
       // repaint replacing the nodes the selection sat in, never a gesture. Adopting that
@@ -639,6 +811,10 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
         !gestureSinceInputMethodEdit &&
         domSelectionTouchesPages(pagesLayer, hostDocument().getSelection())
       ) {
+        // After a refused insertion the browser can still move its caret. Leave
+        // a different selected w:t range (CT_Text, ECMA-376 Part 1 §17.3.3.31)
+        // intact for the retry. Validate it at the next edit, never on this echo.
+        if (retryAfterRefusal && newScriptRange()) return;
         // With a paint still owed, the model's offsets do not address these spans yet; that
         // paint writes the model selection back itself.
         if (modelMoved) return;
@@ -648,11 +824,16 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
       }
       // The browser's own caret just past unpainted composed text (`ComposedLane.echo`).
       if (!userSelectionGesture && composed.echo(hostDocument().getSelection())) return;
+      // The late echo of a write the browser could only show narrower: the model keeps its own.
+      if (!userSelectionGesture && mirroredEcho) {
+        const reported = semanticSelectionFromDom(pagesLayer, hostDocument().getSelection());
+        if (reported !== null && selectionsEqual(reported, mirroredEcho)) return;
+      }
       adoptDomSelection();
     },
 
-    onCompositionStart: (): void => {
-      // NOTHING IS TOUCHED HERE. Not the model, not the DOM, not the selection.
+    onCompositionStart: (refused = false): void => {
+      // Leave the text selection and its painted nodes intact for text input.
       //
       // The tempting fix for #383 is to delete the range now, so the composition starts
       // collapsed inside one paragraph. It does not hold: `commit` may DEFER its paint
@@ -671,8 +852,30 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
       // NOT COVERED BY THE SUITE, deliberately noted rather than quietly assumed: happy-dom
       // dispatches `selectionchange` synchronously, so the model is never stale there and a
       // test of this would pass with the call removed.
-      adoptPendingUserSelection();
+      if (!refused) adoptPendingUserSelection();
       composing = true;
+      drawingComposition?.remove();
+      drawingComposition = null;
+      if (refused || deps.compositionDropped?.()) {
+        // A refused range must also keep the composition away from the previous word.
+        // A selected w:drawing (CT_Drawing, ECMA-376 Part 1 §17.3.3.9) ignores typing.
+        // Give the browser a clipped target inside the same editing host. Otherwise it
+        // writes into adjacent w:t (CT_Text, §17.3.3.31) and moves the wp:inline picture
+        // (CT_Inline, §20.4.2.8) until the composition ends.
+        // Put it before the pages. Chromium can resolve the first composition offset
+        // inside a noneditable picture if the target follows that picture. Keep the
+        // caret between two zero-width spaces so it stays inside the target.
+        deps.holdPaint?.(true);
+        drawingComposition = hostDocument().createElement('div');
+        drawingComposition.setAttribute('aria-hidden', 'true');
+        drawingComposition.style.cssText =
+          'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none';
+        const anchor = hostDocument().createTextNode('\u200b\u200b');
+        drawingComposition.append(anchor);
+        pagesLayer.prepend(drawingComposition);
+        hostDocument().getSelection()?.collapse(anchor, 1);
+        return;
+      }
       const selection = deps.selection();
       // Over the last composition's unpainted commit the layout is a pass behind; the caret is
       // just past text that commit placed, so neither a prompt nor a control can claim it.
@@ -681,6 +884,7 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
         selection.anchor.paragraphId !== selection.head.paragraphId ||
         (!carried && deps.compositionUsesTyping?.() === true);
       composingParagraph = selection.head.paragraphId;
+      composingStory = JSON.stringify(deps.storyScope());
       const collapsed =
         !composingAcrossParagraphs && selection.anchor.offset === selection.head.offset;
       const controlId = collapsed && !carried ? deps.insertOwner?.() : undefined;
@@ -690,11 +894,18 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
         ? []
         : snapshotPaintedSpans(pagesLayer, composingParagraph);
       composingBase = composingAcrossParagraphs ? null : baseOf(composingParagraph);
+      recoverPruned?.stop?.();
+      recoverPruned = composingBase
+        ? capturePrunedComposition(deps, selection, composingBase, hostDocument().getSelection())
+        : null;
       composingWritten = false;
       preview.track();
     },
 
     onCompositionEnd: (event?: CompositionEvent): void => {
+      const composingDropped = drawingComposition !== null;
+      drawingComposition?.remove();
+      drawingComposition = null;
       composing = false;
       composingWritten = false;
       deps.holdPaint?.(false);
@@ -705,6 +916,9 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
       const acrossParagraphs = composingAcrossParagraphs;
       composingAcrossParagraphs = false;
       const changes = compositionSpanChanges(composingSpans);
+      recoverPruned?.stop?.();
+      const recover = recoverPruned?.recover;
+      recoverPruned = null;
       const base = composingBase;
       composingBase = null;
       composingSpans = [];
@@ -714,8 +928,16 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
       const scope = deps.storyScope();
       const before = session.revisionFor(scope);
       let queued = false;
+      const startedIn = composingStory;
+      composingStory = null;
 
-      if (acrossParagraphs) {
+      // The story closed under the composition (a removed note), or a drawing selected as an
+      // object keeps the keys (`compositionDropped`): commit nothing, and the repaint below
+      // clears what the browser wrote.
+      const dropped =
+        composingDropped || (startedIn !== null && startedIn !== JSON.stringify(scope));
+
+      if (!dropped && acrossParagraphs) {
         // THE EVENT CARRIES THE ANSWER, so the painted DOM never has to be asked. `data` on
         // `compositionend` is the finished composed string, which is the one thing a
         // two-paragraph readback would have had to recover from a page the browser rewrote
@@ -729,11 +951,13 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
         landComposed();
         session.beginComposition(scope);
         if (text.length > 0) deps.replaceSelectionWith?.(text);
-      } else {
-        // The composed text is in the DOM and nowhere else. Read it back, diff it against
-        // what the model holds for that paragraph, and commit the difference — the only
-        // route by which an IME edit can reach the tree, since it could not be intercepted.
+      } else if (!dropped) {
+        // Prefer the actual edit in the paragraph, including conversions and cancellations.
         queued = reconcileParagraphFromDom(paragraphId, owner, changes, base);
+        // A missing painted w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) has no readback.
+        if (recover && !queued && event?.data && session.revisionFor(scope) === before) {
+          recover(event.data, hostDocument().getSelection(), landComposed);
+        }
       }
 
       session.endComposition();
@@ -766,11 +990,26 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     },
     destroy() {
       pagesLayer.removeEventListener('focusin', onFocusIn);
+      recoverPruned?.stop?.();
       pagesLayer.removeEventListener('pointerdown', noteUserSelectionGesture, true);
       pagesLayer.removeEventListener('selectstart', noteUserSelectionGesture, true);
       pagesLayer.removeEventListener('input', trackComposition);
+      drawingComposition?.remove();
       preview.restore();
       userSelectionGesture = false;
     },
   };
+}
+
+/**
+ * `ops` with `insert` replaced by `aimed` at `offset`: where a suggested replacement lands, or
+ * where text composed inside struck text lands past the deletion.
+ */
+function relanded(
+  ops: readonly TreeDocOp[],
+  insert: Extract<TreeDocOp, { op: 'insertText' }>,
+  aimed: Extract<TreeDocOp, { op: 'insertText' }>,
+  offset: number
+): readonly TreeDocOp[] {
+  return ops.map((op) => (op === insert ? { ...aimed, offset } : op));
 }

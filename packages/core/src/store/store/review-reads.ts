@@ -1,7 +1,10 @@
-import { unboundTableHistories } from './revision-table-unbound-history.ts';
+import { breakParentCycles, linkInferredParents } from './comment-parent-cycles.ts';
+import { tableHistoryDecisions } from './revision-table-unbound-history.ts';
 import { ordinaryMoveRanges, ordinaryMoveInsertionSites } from './revision-move-ranges.ts';
 import { mergeAdjacentSameKindEdits } from './review-inline-groups.ts';
+import { reviewFormattingReader } from './review-run-format-groups.ts';
 import { groupTableRevisions } from './review-table-groups.ts';
+import { groupMovedRowCards } from './review-moved-row-cards.ts';
 import { structuralChangeOf } from './review-structural-details.ts';
 import { reviewCardText } from './review-text.ts';
 export { commentBodyText, commentInitials } from './review-text.ts';
@@ -14,11 +17,7 @@ import type { OoxmlElement, OoxmlPart } from '../package/ooxml-tree.ts';
 import { mergeParagraphBreakEdits } from './review-paragraph-breaks.ts';
 import { mergeParagraphMarkFormatting } from './review-paragraph-mark-formatting.ts';
 import { mergeConsecutiveParagraphPropertyChanges } from './review-paragraph-property-groups.ts';
-import {
-  changedLanguages,
-  changedFormatting,
-  type ReviewFormattingChange,
-} from './review-formatting.ts';
+import { type ReviewFormattingChange } from './review-formatting.ts';
 import { collectRevisionSites } from './tree-op-revisions.ts';
 import { sourcelessMoveSites } from './review-sourceless-moves.ts';
 import type { RevisionAddress } from './tree-op-types.ts';
@@ -31,8 +30,9 @@ import {
 } from './comment-reads.ts';
 import { locateSites } from './review-site-locations.ts';
 import { createRecentRootCache } from './recent-root-cache.ts';
+import { repositionTextReviews } from './review-text-change.ts';
 import { withStableCards } from './review-item-identity.ts';
-import { rememberRevisionRoot, unchangedRevisionItems } from './review-items-reuse.ts';
+import { rememberRevisionRoot, reusedRevisionItems } from './review-items-reuse.ts';
 import { deepParagraphOrderOfPart } from './review-paragraph-order.ts';
 // The vocabulary this derivation speaks — the item shapes and their pure helpers — lives in
 // `review-items.ts`, where the binding and layout lanes can reach it too.
@@ -136,45 +136,65 @@ function revisionItemsOfWith(
   part: OoxmlPart,
   dependencies: ReviewDerivationDependencies
 ): readonly ReviewRevisionItem[] {
-  const cacheable = part.root.kind !== 'paragraph';
-  if (cacheable && dependencies.retainRevisionItems) {
-    const cached = revisionItemsCache.get(part.root);
-    // The name rides along because the items embed it (`ranges[*].partName`): a root is
-    // the cache key, and serving one part's items to another part that shares the root
-    // under a different name would stamp every range with the wrong part.
-    if (cached && cached.name === part.name) {
-      rememberRevisionRoot(part);
-      return cached.items;
-    }
-    const unchanged = unchangedRevisionItems(part, (root) => {
-      const previous = revisionItemsCache.get(root);
-      return previous?.name === part.name ? previous.items : undefined;
-    });
-    if (unchanged) {
-      revisionItemsCache.set(part.root, { name: part.name, items: unchanged });
-      rememberRevisionRoot(part);
-      return unchanged;
-    }
+  if (part.root.kind === 'paragraph' || !dependencies.retainRevisionItems)
+    return computeRevisionItemsOf(part, dependencies);
+
+  const cached = revisionItemsCache.get(part.root) ?? latestBody.get(part.root);
+  // The name rides along because the items embed it (ranges[*].partName).
+  // A root shared by two different parts still needs two sets of ranges.
+  let entry = cached;
+  if (entry?.name !== part.name) {
+    const reused = reusedRevisionItems(
+      part,
+      (root) => {
+        const previous = revisionItemsCache.get(root) ?? latestBody.get(root);
+        return previous?.name === part.name ? previous.items : undefined;
+      },
+      (slice, sort) => computeRevisionItemsOf(slice, dependencies, sort)
+    );
+    const items = reused ?? withStableCards(part.name, computeRevisionItemsOf(part, dependencies));
+    entry = { name: part.name, items };
+    revisionItemsCache.set(part.root, entry);
   }
-  const computed = computeRevisionItemsOf(part, dependencies);
-  const items =
-    cacheable && dependencies.retainRevisionItems ? withStableCards(part.name, computed) : computed;
-  if (cacheable && dependencies.retainRevisionItems) {
-    revisionItemsCache.set(part.root, { name: part.name, items });
-    rememberRevisionRoot(part);
-  }
-  return items;
+  if (part.root.kind === 'document') latestBody.set(part.root, entry);
+  rememberRevisionRoot(part);
+  return entry.items;
 }
 
 /** Revision cards per part root, bounded like the site index above. */
-const revisionItemsCache = createRecentRootCache<{
+type RevisionQueue = {
   readonly name: string;
   readonly items: readonly ReviewRevisionItem[];
-}>(8);
+};
+const revisionItemsCache = createRecentRootCache<RevisionQueue>(8);
+// A document can have more header and footer stories than the cache has slots.
+// Keep the last body available to the next edit without retaining its root.
+const latestBody = createRecentRootCache<RevisionQueue>(1);
+
+/**
+ * A session can move visible ranges without asking the story to derive its
+ * decisions. Carry the unfiltered body queue separately so starting a run in
+ * another paragraph still compares two consecutive revisions. Never publish
+ * the visible queue here: it can omit hidden changes, or include comments.
+ */
+export function carryBodyRevisionItems(before: OoxmlPart, after: OoxmlPart, id: string): void {
+  const old = latestBody.get(before.root);
+  if (!old || old.name !== after.name || old.items.length < 64) return;
+  const items = repositionTextReviews(before, after, id, old.items);
+  if (!items) return;
+  latestBody.set(after.root, { name: after.name, items });
+  rememberRevisionRoot(after);
+}
+
+/** One key per distinct range: its part, and both ends. */
+function rangeKeyOf(range: ReviewRange): string {
+  return `${range.partName}\u0000${range.start.paragraphId}\u0000${range.start.offset}\u0000${range.end.paragraphId}\u0000${range.end.offset}`;
+}
 
 function computeRevisionItemsOf(
   part: OoxmlPart,
-  dependencies: ReviewDerivationDependencies
+  dependencies: ReviewDerivationDependencies,
+  sortByPosition = false
 ): readonly ReviewRevisionItem[] {
   // Sites FIRST, and the site index only when there is at least one. `locateSites` merges
   // an O(document) index per fresh root, and a structural keystroke on an untracked
@@ -212,23 +232,25 @@ function computeRevisionItemsOf(
     }
   >();
 
+  /** Each group's ranges by `rangeKeyOf`, built when the group takes its second site. */
+  const rangeKeys = new Map<object, Set<string>>();
   const currentInlineGroup = new Map<string, string>();
-  const segments = revisionSegments(part);
-  const unboundHistories = unboundTableHistories(part, sites);
+  const segments = revisionSegments(part, sites.length);
+  const { read: readFormatting, signatures: runSignatures } = reviewFormattingReader();
+  const { unboundHistories, boundAlignments } = tableHistoryDecisions(part, sites);
   for (const site of sites) {
     // Unused history, and the legacy list history, lists as no change; bulk decisions drop it.
     if (unboundHistories.has(site.node.id) || site.node.localName === 'numberingChange') continue;
     const moveRange = moveRanges.get(site.node.id);
-    const siteText = reviewCardText(moveRange ? moveRange.content : [site.node]);
     const sourceId = wmlAttribute(site.node, 'id');
     const id = sourceId ?? `missing-${site.node.id}`;
     // `@w:author` is REQUIRED by `CT_TrackChange`, and files from other generators omit it
     // anyway. Skipping those made the revision invisible in the pane AND invisible to
     // Accept All, which then reported success over a document that still held tracked
     // markup. It is listed instead, read-only, because there is no author to resolve it as.
-    const author = wmlAttribute(site.node, 'author') ?? '';
-    const authorless =
-      wmlAttribute(site.node, 'author') === undefined && site.node.localName !== 'tblGridChange';
+    const sourceAuthor = wmlAttribute(site.node, 'author');
+    const author = sourceAuthor ?? '';
+    const authorless = sourceAuthor === undefined && site.node.localName !== 'tblGridChange';
     const date = wmlAttribute(site.node, 'date');
     const address: RevisionAddress = date === undefined ? { id, author } : { id, author, date };
 
@@ -243,6 +265,12 @@ function computeRevisionItemsOf(
     // survives: `w:pPr/w:rPr` holds the revision as a bare element, not as a wrapper kind.
     const markDirection = site.paragraphMark ? MARK_DIRECTIONS[site.node.localName] : undefined;
 
+    // Property changes such as w:rPrChange (CT_RPrChange, §17.13.5.31)
+    // have formatting summaries. Only content contributes preview text.
+    const siteText =
+      kind === 'format' || kind === 'paragraphMark'
+        ? ''
+        : reviewCardText(moveRange ? moveRange.content : [site.node]);
     const structuralChange = kind === 'structural' ? structuralChangeOf(site) : undefined;
     // A change inside an equation sits where the equation does.
     // A change inside a complex field's result sits where the field does: the field reads as
@@ -276,7 +304,7 @@ function computeRevisionItemsOf(
       });
     }
 
-    // Keyed on the ELEMENT too. `@w:id` has no uniqueness constraint and Word writes one
+    // Keyed on the ELEMENT too. `@w:id` has no uniqueness constraint and files carry one
     // date per editing burst, so an insertion and a deletion can legally share the triple —
     // and grouping on it alone showed them as one `insert` card with both texts run together,
     // whose Accept deleted the half the card claimed to be inserting.
@@ -284,7 +312,7 @@ function computeRevisionItemsOf(
     const segment =
       kind === 'paragraphMark'
         ? segments.markSegmentOf(site.node.id, site.parent)
-        : segments.segmentOf(site.node.id, site.parent);
+        : segments.segmentOf(site.node.id, site.parent, own?.paragraphId);
     const sourceKey = `${sourceKeyOf(site.node, kind, address)}\u0000${segment}`;
     // Same attributes do not join text across an unchanged character.
     let key = currentInlineGroup.get(sourceKey) ?? sourceKey;
@@ -300,37 +328,38 @@ function computeRevisionItemsOf(
       key = `${sourceKey}\u0000site-${site.node.id}`;
     }
     if (kind === 'insert' || kind === 'delete') currentInlineGroup.set(sourceKey, key);
+    const formatting = readFormatting(site);
     const existing = byAddress.get(key);
     if (existing) {
       existing.siteNodeIds.push(site.node.id);
       if (structuralChange && !existing.structuralChanges?.includes(structuralChange)) {
         (existing.structuralChanges ??= []).push(structuralChange);
       }
-      if (site.propertyChange) {
+      if (formatting) {
         existing.formattingLanguages = [
-          ...new Set([...(existing.formattingLanguages ?? []), ...changedLanguages(site)]),
+          ...new Set([...(existing.formattingLanguages ?? []), ...formatting.formattingLanguages]),
         ];
         existing.formattingChanges = [
           ...new Map(
-            [...(existing.formattingChanges ?? []), ...changedFormatting(site)].map((change) => [
-              JSON.stringify(change),
-              change,
-            ])
+            [...(existing.formattingChanges ?? []), ...formatting.formattingChanges].map(
+              (change) => [JSON.stringify(change), change]
+            )
           ).values(),
         ];
       }
-      if (
-        range &&
-        !existing.ranges.some(
-          (candidate) =>
-            candidate.partName === range.partName &&
-            candidate.start.paragraphId === range.start.paragraphId &&
-            candidate.start.offset === range.start.offset &&
-            candidate.end.paragraphId === range.end.paragraphId &&
-            candidate.end.offset === range.end.offset
-        )
-      ) {
-        existing.ranges.push(range);
+      // A set, not a scan of the ranges so far: a tracked format change over a whole document
+      // is one decision with a range per run, and the scan made that derivation quadratic.
+      if (range) {
+        let seen = rangeKeys.get(existing);
+        if (!seen) {
+          seen = new Set(existing.ranges.map(rangeKeyOf));
+          rangeKeys.set(existing, seen);
+        }
+        const rangeKey = rangeKeyOf(range);
+        if (!seen.has(rangeKey)) {
+          seen.add(rangeKey);
+          existing.ranges.push(range);
+        }
       }
       if (kind !== 'structural' && existing.revisionKind === 'structural') {
         existing.revisionKind = kind;
@@ -356,12 +385,7 @@ function computeRevisionItemsOf(
         ? { identitySuffix: `\u0000site-${site.node.id}` }
         : {}),
       ...(structuralChange ? { structuralChanges: [structuralChange] } : {}),
-      ...(site.propertyChange
-        ? {
-            formattingLanguages: changedLanguages(site),
-            formattingChanges: changedFormatting(site),
-          }
-        : {}),
+      ...formatting,
       revisionKind: kind,
       ...(markDirection ? { markDirection } : {}),
       author,
@@ -418,12 +442,21 @@ function computeRevisionItemsOf(
   // Formatting on text and on the paragraph mark it reaches is one decision.
   const firstSite = (item: ReviewRevisionItem) => revisionSiteNodeIdsOf(item)[0] ?? '';
   const tableItems = mergeParagraphMarkFormatting(
-    groupTableRevisions(part, items, sites, located, order, (item) =>
-      segments.segmentOf(firstSite(item))
+    groupTableRevisions(
+      part,
+      items,
+      sites,
+      located,
+      order,
+      runSignatures,
+      boundAlignments,
+      (item) => segments.segmentOf(firstSite(item)),
+      sortByPosition
     ),
     part,
     sites,
-    order
+    order,
+    runSignatures
   );
   // Finish inline chains before a paragraph mark connects their endpoints. Otherwise a
   // cross-paragraph group jumps past the zero-width instruction/result wrappers inside
@@ -440,7 +473,21 @@ function computeRevisionItemsOf(
         : segments.containerOf(firstSite(item)),
     sourceless
   );
-  return mergeConsecutiveParagraphPropertyChanges(textItems, part, sites, order);
+  // A tracked row move lists two cards, one per half.
+  return groupMovedRowCards(
+    part,
+    mergeConsecutiveParagraphPropertyChanges(textItems, part, sites, order),
+    sites
+  );
+}
+
+/**
+ * A nonempty span can imply a reply. Two empty comments can sit together by chance.
+ * Use the same rule for a fresh read and a local update (w:comment, CT_Comment, §17.13.4.2).
+ */
+export function commentSpanKey({ start, end }: ReviewRange): string | null {
+  if (start.paragraphId === end.paragraphId && start.offset === end.offset) return null;
+  return `${start.paragraphId}:${start.offset}|${end.paragraphId}:${end.offset}`;
 }
 
 /**
@@ -450,8 +497,8 @@ function computeRevisionItemsOf(
  * the standard states outright. Three sources, strongest first: `@w15:paraIdParent`, then
  * `@w16cid:parentId` — both in namespaces outside Part 1 — and finally a COINCIDENT anchor, a
  * comment whose `w:commentRangeStart`/`End` cover exactly the characters an earlier comment's
- * cover. The ranges are Part 1's own vocabulary and the only part of a thread that survives a
- * producer dropping the extension parts. Coincidence is the last resort and never overrides a
+ * cover. The ranges are Part 1's own vocabulary and the only part of a thread that survives the
+ * loss of the extension parts. Coincidence is the last resort and never overrides a
  * stated link.
  *
  * Deliberately not containment. A remark on one word inside another remark's sentence nests
@@ -469,90 +516,107 @@ export function commentItemsOf(
   }[],
   threadState: ReadonlyMap<string, CommentThreadState>
 ): ReviewCommentItem[] {
-  const anchorById = new Map(anchors.map((anchor) => [anchor.commentId, anchor]));
+  // A later anchor for the same id replaces an earlier one, as the map constructor did.
+  const anchorById = new Map<string, (typeof anchors)[number]>();
+  for (const anchor of anchors) anchorById.set(anchor.commentId, anchor);
   const byParaId = new Map<string, CommentRecord>();
   const byId = new Map<string, CommentRecord>();
+  // Each comment's anchor and `w15:commentEx` record, by its index in `comments`. A
+  // reply-rich thread otherwise upper-cased each paraId and looked up each record three times.
+  const anchorAt: ((typeof anchors)[number] | undefined)[] = [];
+  const stateAt: (CommentThreadState | undefined)[] = [];
   for (const comment of comments) {
-    if (comment.paraId) byParaId.set(comment.paraId.toUpperCase(), comment);
+    let state: CommentThreadState | undefined;
+    if (comment.paraId) {
+      const key = comment.paraId.toUpperCase();
+      byParaId.set(key, comment);
+      state = threadState.get(key);
+    }
+    stateAt.push(state);
     byId.set(comment.id, comment);
+    anchorAt.push(anchorById.get(comment.id));
   }
 
   // First comment authored on each exact span, in `comments.xml` order — a later comment on
   // that same span replies to it. Orphans are excluded: an unusable range is not a match.
   const firstOnSpan = new Map<string, string>();
   const coincidentParent = new Map<string, string>();
-  for (const comment of comments) {
-    const anchor = anchorById.get(comment.id);
+  for (let index = 0; index < comments.length; index += 1) {
+    const anchor = anchorAt[index];
     if (!anchor || anchor.orphaned) continue;
-    // A ZERO-WIDTH range is evidence of nothing. Two comments that both cover no characters
-    // sit at the same offset for any number of reasons — adjacent markers, a range the
-    // producer wrote empty — and reading that as a thread put two unrelated authors in one
-    // card. Only a range with characters in it can say "these two remarks are about the same
-    // words".
-    if (
-      anchor.start.paragraphId === anchor.end.paragraphId &&
-      anchor.start.offset === anchor.end.offset
-    ) {
-      continue;
-    }
-    const span =
-      `${anchor.start.paragraphId}:${anchor.start.offset}` +
-      `|${anchor.end.paragraphId}:${anchor.end.offset}`;
-    if (!firstOnSpan.has(span)) firstOnSpan.set(span, comment.id);
-    else coincidentParent.set(comment.id, firstOnSpan.get(span)!);
+    const span = commentSpanKey(anchor);
+    if (span === null) continue;
+    const id = comments[index]!.id;
+    const first = firstOnSpan.get(span);
+    if (first === undefined) firstOnSpan.set(span, id);
+    else coincidentParent.set(id, first);
   }
 
   const parentOf = new Map<string, string>();
-  for (const comment of comments) {
-    const state = comment.paraId ? threadState.get(comment.paraId.toUpperCase()) : undefined;
+  const inferredParent = new Map<string, string>();
+  for (let index = 0; index < comments.length; index += 1) {
+    const comment = comments[index]!;
+    const state = stateAt[index];
     const stated = state?.parentParaId ? byParaId.get(state.parentParaId) : undefined;
     // A parent id pointing at a comment the file never defined is dropped, not carried: it
     // would produce a reply nested under a card that will never be rendered.
     const named = comment.parentCommentId ? byId.get(comment.parentCommentId) : undefined;
+    const parent = stated ?? named;
+    if (parent && parent.id !== comment.id) parentOf.set(comment.id, parent.id);
     // A `w15:commentEx` record for this comment settles the question either way: a record with
     // no `@paraIdParent` says top-level, and coincidence must not argue with it. Files exist
     // that carry a record per comment purely to hold `@w15:done` on a flat list.
-    const shared = state === undefined ? coincidentParent.get(comment.id) : undefined;
-    const inferred = shared ? byId.get(shared) : undefined;
-    const parent = stated ?? named ?? inferred;
-    if (parent && parent.id !== comment.id) parentOf.set(comment.id, parent.id);
+    const shared = state === undefined && !parent ? coincidentParent.get(comment.id) : undefined;
+    if (shared !== undefined && byId.has(shared)) inferredParent.set(comment.id, shared);
   }
+  // Check new links in comment order. Skip a link if the proposed parent
+  // already replies to the child through an earlier link.
+  linkInferredParents(parentOf, inferredParent);
   // A file can still describe a cycle (A replies to B, B replies to A). Breaking it here keeps
   // the rail's "top-level cards only" filter from hiding every card in the loop.
-  for (const child of [...parentOf.keys()]) {
-    const seen = new Set<string>([child]);
-    let walk = parentOf.get(child);
-    while (walk !== undefined) {
-      if (seen.has(walk)) {
-        parentOf.delete(child);
-        break;
-      }
-      seen.add(walk);
-      walk = parentOf.get(walk);
-    }
-  }
+  breakParentCycles(parentOf);
+  // Replies in `comments.xml` order, whichever rule linked them, so an inferred reply keeps
+  // its place before a later stated one.
   const repliesOf = new Map<string, string[]>();
-  for (const [child, parent] of parentOf) {
+  // Each comment's final parent, by index, so the cards below do not read `parentOf` again.
+  const parentAt: (string | undefined)[] = [];
+  for (const { id: child } of comments) {
+    const parent = parentOf.get(child);
+    parentAt.push(parent);
+    if (parent === undefined) continue;
     const bucket = repliesOf.get(parent);
     if (bucket) bucket.push(child);
     else repliesOf.set(parent, [child]);
   }
 
-  return comments.map((comment) => {
-    const anchor = anchorById.get(comment.id);
-    const state = comment.paraId ? threadState.get(comment.paraId.toUpperCase()) : undefined;
-    const parentId = parentOf.get(comment.id);
-    return {
-      kind: 'comment' as const,
-      id: comment.id,
-      comment,
-      range: anchor ? { partName: anchor.partName, start: anchor.start, end: anchor.end } : null,
-      resolved: state?.done ?? false,
-      ...(parentId === undefined ? {} : { parentId }),
-      replyIds: repliesOf.get(comment.id) ?? [],
-      orphaned: anchor === undefined || anchor.orphaned,
-    };
-  });
+  // Built in one literal per shape, in the same key order, without a temporary object.
+  const items: ReviewCommentItem[] = [];
+  for (let index = 0; index < comments.length; index += 1) {
+    const comment = comments[index]!;
+    const anchor = anchorAt[index];
+    const range = anchor
+      ? { partName: anchor.partName, start: anchor.start, end: anchor.end }
+      : null;
+    const resolved = stateAt[index]?.done ?? false;
+    const parentId = parentAt[index];
+    const replyIds = repliesOf.get(comment.id) ?? [];
+    const orphaned = anchor === undefined || anchor.orphaned;
+    items.push(
+      parentId === undefined
+        ? { kind: 'comment', id: comment.id, comment, range, resolved, replyIds, orphaned }
+        : {
+            kind: 'comment',
+            id: comment.id,
+            comment,
+            range,
+            resolved,
+            parentId,
+            replyIds,
+            orphaned,
+          }
+    );
+  }
+  return items;
 }
 
 /**
@@ -597,27 +661,36 @@ export function collectReviewItemsWith(
   // orphaned in all the others.
   const revisions: ReviewRevisionItem[] = [];
   const anchors: ReturnType<typeof commentAnchorsOfStory> = [];
-  // With one story there is nothing to merge: the memoized per-part order IS the order,
-  // and copying it entry-by-entry was a measurable slice of every full derivation.
-  const order: ReadonlyMap<string, number> =
-    parts.length === 1 ? dependencies.deepOrder(parts[0]!) : new Map<string, number>();
   for (const part of parts) {
-    // Loops, not `push(...spread)`: a heavily tracked part yields tens of thousands of
-    // items, and spreading them as call arguments overflows the engine's argument limit.
+    // Large documents can have more items than the argument limit for spread.
     for (const item of revisionItemsOfWith(part, dependencies)) revisions.push(item);
-    for (const anchor of dependencies.commentAnchors(part)) anchors.push(anchor);
-    if (parts.length === 1) continue;
-    const merged = order as Map<string, number>;
-    const base = merged.size;
-    for (const [id, position] of dependencies.deepOrder(part)) {
-      if (!merged.has(id)) merged.set(id, base + position);
+    // A w:comment (CT_Comment, ECMA-376 Part 1, 17.13.4.2) supplies the
+    // card. A w:commentRangeStart or w:commentRangeEnd on its own cannot
+    // add one (CT_MarkupRange, Part 1, 17.13.4.4 and 17.13.4.3).
+    if (comments.length) {
+      for (const anchor of dependencies.commentAnchors(part)) anchors.push(anchor);
     }
   }
-
   const items: ReviewItem[] = linkRevisionReplies([
     ...revisions,
     ...commentItemsOf(comments, anchors, threadState),
   ]);
+  if (items.length < 2) return items;
+
+  // Build the paragraph order only when there are cards to sort.
+  let order: ReadonlyMap<string, number>;
+  if (parts.length === 1) {
+    order = dependencies.deepOrder(parts[0]!);
+  } else {
+    const merged = new Map<string, number>();
+    for (const part of parts) {
+      const base = merged.size;
+      for (const [id, position] of dependencies.deepOrder(part)) {
+        if (!merged.has(id)) merged.set(id, base + position);
+      }
+    }
+    order = merged;
+  }
   return items.sort((a, b) => reviewItemPositionRank(a, order) - reviewItemPositionRank(b, order));
 }
 
@@ -649,9 +722,18 @@ function normalizeRetainedCommentLinks<T extends LinkableReviewItem>(
 ): T {
   if (item.kind !== 'comment') return item;
   const replyIds = item.replyIds ?? [];
-  const retainedReplyIds = replyIds.filter((id) => retainedCommentIds.has(id));
+  // Nearly every answer is retained, so check before a filtered copy is made for each card.
+  let allRetained = true;
+  for (const id of replyIds) {
+    if (retainedCommentIds.has(id)) continue;
+    allRetained = false;
+    break;
+  }
   const parentWasRemoved = item.parentId !== undefined && !retainedCommentIds.has(item.parentId);
-  if (!parentWasRemoved && retainedReplyIds.length === replyIds.length) return item;
+  if (!parentWasRemoved && allRetained) return item;
+  const retainedReplyIds = allRetained
+    ? replyIds
+    : replyIds.filter((id) => retainedCommentIds.has(id));
   if (parentWasRemoved) {
     // Promote an answer whose thread head was filtered; rebuild its revision link below.
     const { parentId: _parentId, parentRevisionId: _parentRevisionId, ...rest } = item;
@@ -730,24 +812,36 @@ export function linkRevisionReplies<T extends LinkableReviewItem>(items: readonl
   }
 
   // Comment threads as the derivation stated them, so a claimed head brings its answers.
-  const commentRepliesOf = new Map<string, readonly string[]>();
-  for (const item of retainedItems) {
-    if (item.kind === 'comment' && item.replyIds && item.replyIds.length > 0) {
-      commentRepliesOf.set(item.id, item.replyIds);
+  // Built at the first claim: most queues have no comment on a tracked change's exact span.
+  let commentRepliesOf: Map<string, readonly string[]> | undefined;
+  const repliesOfComment = (id: string): readonly string[] | undefined => {
+    if (commentRepliesOf === undefined) {
+      commentRepliesOf = new Map();
+      for (const item of retainedItems) {
+        if (item.kind === 'comment' && item.replyIds && item.replyIds.length > 0) {
+          commentRepliesOf.set(item.id, item.replyIds);
+        }
+      }
     }
-  }
-  const descendantsOf = (rootId: string): string[] => {
-    const out: string[] = [];
-    const seen = new Set<string>([rootId]);
-    const queue = [...(commentRepliesOf.get(rootId) ?? [])];
-    while (queue.length > 0) {
-      const next = queue.shift()!;
-      if (seen.has(next)) continue;
-      seen.add(next);
-      out.push(next);
-      queue.push(...(commentRepliesOf.get(next) ?? []));
+    return commentRepliesOf.get(id);
+  };
+  // The result is also the breadth-first queue. Mark each answer when
+  // appending it so cycles and duplicate links cannot grow the queue.
+  // Never spread a thread into function arguments. A single conversation
+  // can exceed the browser's argument limit.
+  const threadOf = (rootId: string): string[] => {
+    const thread = [rootId];
+    const seen = new Set(thread);
+    for (let read = 0; read < thread.length; read += 1) {
+      const replies = repliesOfComment(thread[read]!);
+      if (!replies) continue;
+      for (const id of replies) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        thread.push(id);
+      }
     }
-    return out;
+    return thread;
   };
 
   const repliesOf = new Map<string, string[]>();
@@ -757,10 +851,10 @@ export function linkRevisionReplies<T extends LinkableReviewItem>(items: readonl
     if (item.orphaned || !item.range) continue;
     const revisionId = revisionBySpan.get(rangeKey(item.range))?.id;
     if (revisionId === undefined) continue;
-    const thread = [item.id, ...descendantsOf(item.id)];
+    const thread = threadOf(item.id);
     for (const id of thread) parentOf.set(id, revisionId);
     const bucket = repliesOf.get(revisionId);
-    if (bucket) bucket.push(...thread);
+    if (bucket) for (const id of thread) bucket.push(id);
     else repliesOf.set(revisionId, thread);
   }
 

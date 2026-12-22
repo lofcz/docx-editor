@@ -22,9 +22,9 @@ import { styleChain, toggleOn } from './clipboard-html-write-cascade.ts';
 import {
   conditionalCellFormat,
   tableConditionalFormats,
-  wordTableCellCss,
+  desktopTableCellCss,
 } from './clipboard-html-write-table-styles.ts';
-import { wordBorderCss, wordTableRowCss } from './clipboard-html-word-elements.ts';
+import { desktopBorderCss, desktopTableRowCss } from './clipboard-html-desktop-elements.ts';
 import type { FieldState, RenderContext } from './clipboard-html-write.ts';
 
 export interface TableRenderDeps {
@@ -32,7 +32,7 @@ export interface TableRenderDeps {
     ctx: RenderContext,
     children: readonly OoxmlNode[],
     sharedFields?: FieldState
-  ) => string;
+  ) => Generator<void, string>;
   readonly advanceFieldState: (node: OoxmlElement, fields: FieldState) => void;
 }
 
@@ -221,12 +221,12 @@ export function renderedTableCellContexts(
   return cellContextsOf(ctx, conditionalFormats, placements, gridColumnCount(placements));
 }
 
-export function renderHtmlTable(
+export function* renderHtmlTable(
   ctx: RenderContext,
   table: OoxmlElement,
   fields: FieldState,
   deps: TableRenderDeps
-): string {
+): Generator<void, string> {
   const tblPr = table.children.find((child) => child.kind === 'tableProperties');
   const ownTblPr = tblPr && isElement(tblPr) ? tblPr : null;
   let tblBorders: OoxmlElement | null = null;
@@ -279,7 +279,7 @@ export function renderHtmlTable(
     ['insideH', 'insideh'],
     ['insideV', 'insidev'],
   ] as const) {
-    const border = wordBorderCss(wmlChild(tblBorders, xmlName));
+    const border = desktopBorderCss(wmlChild(tblBorders, xmlName));
     if (border) tableRules.push(`mso-border-${cssName}-alt:${border}`);
   }
   // Outer-vs-inside edges classify by GRID COLUMN, not placement index: a ragged
@@ -292,10 +292,13 @@ export function renderHtmlTable(
       deps.advanceFieldState(item.skip, fields);
       continue;
     }
+    // A row boundary (w:tr, CT_Row, ECMA-376 Part 1 §17.4.78) lets
+    // a large copy give input a turn without losing the open table.
+    yield;
     const rowIndex = item.row;
     const height = wmlChild(wmlChild(rows[rowIndex] ?? null, 'trPr'), 'trHeight');
     const heightValue = parseTwipsValue(attrOf(height, 'val', WML_NAMESPACE_URI));
-    const rowCss = wordTableRowCss(heightValue, attrOf(height, 'hRule', WML_NAMESPACE_URI));
+    const rowCss = desktopTableRowCss(heightValue, attrOf(height, 'hRule', WML_NAMESPACE_URI));
     const rowStyle = rowCss === '' ? '' : ` style="${rowCss}"`;
     out += `<tr${rowStyle}>`;
     for (const rowItem of itemsByRow[rowIndex] ?? []) {
@@ -331,7 +334,7 @@ export function renderHtmlTable(
         lastGridColumn,
         placement.startColumn
       );
-      const css = wordTableCellCss(
+      const css = desktopTableCellCss(
         tcPr,
         tblBorders,
         rowIndex,
@@ -340,7 +343,7 @@ export function renderHtmlTable(
         placement.startColumn === 0,
         lastGridColumn,
         // A condition's stated `auto` fill hides the style's own; a `wholeTable` condition's
-        // fill paints nothing in reference renderings, so it never reaches the cell.
+        // fill paints nothing, so it never reaches the cell.
         conditional?.fill !== undefined ? conditional.fill : conditionalFormats.styleFill,
         rtl,
         tableMargins
@@ -352,7 +355,7 @@ export function renderHtmlTable(
       // The condition's rPr/pPr layer under the cell's own styles, so a styled
       // header row keeps its bold and text color in the copied HTML.
       const cellCtx = cellContexts.get(placement.cell) ?? ctx;
-      out += `<td dir="ltr"${attrs}>${deps.renderBlocks(cellCtx, placement.cell.children, fields)}</td>`;
+      out += `<td dir="ltr"${attrs}>${yield* deps.renderBlocks(cellCtx, placement.cell.children, fields)}</td>`;
     }
     out += '</tr>';
   }

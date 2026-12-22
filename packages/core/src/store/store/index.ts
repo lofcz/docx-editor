@@ -31,6 +31,7 @@ export {
   type TabStopWrite,
   type ParagraphOffsetIndex,
   type Segment,
+  type TableHeaderRowFlag,
   type TreeDocOp,
   type TreeDocOpKind,
   type DrawingTreeDocOp,
@@ -59,6 +60,8 @@ export {
   MAX_FRAGMENT_DECODED_BYTES,
   applyFragmentPaste,
   type FragmentPasteInput,
+  type FragmentCellTarget,
+  type FragmentLanding,
   type FragmentPasteEnd,
   type FragmentPasteResult,
 } from './tree-package-fragment.ts';
@@ -237,7 +240,10 @@ export { type InsertBuildingBlockOp } from './building-block-insert.ts';
 export {
   type InsertParagraphBesideTableOp,
   type InsertTableOp,
+  type MoveTableColumnsOp,
   type MoveTableOp,
+  type MoveTableRowsOp,
+  type MoveTableRowsOutOp,
 } from './table-placement-op-types.ts';
 export {
   enclosedBookmarkDeletions,
@@ -250,15 +256,18 @@ export { materializeGlossaryPlaceholders } from './placeholder-materialize.ts';
 
 export { formsProtectionEnabled, sectionProtectsForms } from './tree-op-content-controls.ts';
 
-export type { InsertTextOp, DeleteTextOp } from './text-edit-op-types.ts';
+export type { InsertTextOp, DeleteTextOp, TextInsertionBias } from './text-edit-op-types.ts';
 export type { InsertComplexFieldOp, InsertPageFieldOp } from './tree-op-field-insert.ts';
 export type { SetFieldResultOp } from './tree-op-field-result-write.ts';
+export type { InsertEmbeddedObjectOp } from './tree-op-embedded-object.ts';
 export type { InsertEquationOp } from './tree-op-equation-insert.ts';
+export type { SetMathEquationOp } from './tree-op-math-equation.ts';
 export type {
   ParagraphBorderEdgeName,
   ParagraphBorderEdgeWrite,
   SetParagraphBordersOp,
 } from './tree-op-paragraph-borders.ts';
+export type { PasteTableRowsOp } from './tree-op-paste-table-rows.ts';
 export type { SetTextFormFieldDefaultOp } from './text-form-fields.ts';
 
 export { type TextFormFieldOptions, type TextFormFieldType } from './text-form-field-options.ts';
@@ -291,5 +300,6 @@ export {
   sealTrackedRunOrigins,
   type TrackedRunOriginPreparation,
 } from './run-origin-authoring.ts';
+export type { PageNumberFormat } from './tree-op-section-page-numbering.ts';
 
 export { normalizeCommentBodyText } from './comment-body.ts';

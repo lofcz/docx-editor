@@ -12,6 +12,9 @@ import { withFieldDate } from './field-date.ts';
 /** Body rows a table paginator places between two pause points. */
 export const TABLE_ROWS_PER_STEP = 8;
 
+/** Cell budget between rows while resolving styles or measuring column widths. */
+export const TABLE_CELLS_PER_STEP = 512;
+
 /**
  * The pages a body pass has completed so far, reported between blocks. `finalize` turns a page
  * list into a publishable layout (page fields, list labels) without touching the session, for
@@ -37,6 +40,12 @@ export interface LayoutProgress {
    * drops it for a newer edit without putting anything back, and shows `pages` as they are.
    */
   readonly settled?: boolean;
+  /**
+   * The pass reports these pages from inside a long body w:tbl (CT_Tbl, ECMA-376 Part 1
+   * §17.4.37), between w:tr rows (CT_Row, §17.4.78). An opening shows such pages before the
+   * pass ends, so it need not place every later row first.
+   */
+  readonly inTable?: boolean;
 }
 
 /** Steps that end with a `T`, reporting progress at some pause points. */

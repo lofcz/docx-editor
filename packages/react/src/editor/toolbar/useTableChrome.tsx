@@ -18,7 +18,7 @@ import {
 } from '@docx-editor.dev/core/editor';
 import { useDocxEditor } from '../context';
 import { useEditorEvent } from '../useEditorEvent';
-import { useEditorState } from '../useEditorState';
+import { useEditorState, useMirroredState } from '../useEditorState';
 
 const TABLE_CHROME_SLOT_IDS = [
   'table.borderTarget',
@@ -175,7 +175,7 @@ function deriveTableChromeSlotStates(
 export function TableChromeProvider({ children }: TableChromeProviderProps) {
   const editor = useDocxEditor();
   const [draft, setDraft] = useState<TableChromeDraft>(DEFAULT_TABLE_CHROME_DRAFT);
-  const [admission, setAdmission] = useState<TableAdmissionSlice>(EMPTY_ADMISSION);
+  const [admission, setAdmission] = useMirroredState(EMPTY_ADMISSION, tableAdmissionEqual);
 
   useEffect(() => {
     tableChromeProviderMounts++;
@@ -211,38 +211,24 @@ export function TableChromeProvider({ children }: TableChromeProviderProps) {
   );
 
   const syncAdmission = useCallback(() => {
-    if (!editor) {
-      setAdmission(EMPTY_ADMISSION);
-      return;
-    }
-    const next = buildTableAdmissionSlice(editor, editor.snapshot());
-    setAdmission((prev) => (tableAdmissionEqual(prev, next) ? prev : next));
-  }, [editor]);
+    // ECMA-376 w:p (CT_P §17.3.1.22), w:tbl (CT_Tbl §17.4.37), w:tc (CT_Tc §17.4.65).
+    // The selection event and the snapshot effect can report the same move.
+    setAdmission(editor ? buildTableAdmissionSlice(editor, editor.snapshot()) : EMPTY_ADMISSION);
+  }, [editor, setAdmission]);
 
   useEffect(() => {
     syncAdmission();
   }, [syncAdmission, snapshotGate]);
 
-  useEditorEvent(
-    'selectionChange',
-    useCallback(() => {
-      syncAdmission();
-    }, [syncAdmission])
-  );
+  useEditorEvent('selectionChange', syncAdmission);
 
-  const visible = admission.tableKey !== '';
-
-  const states = useMemo(
-    () => (editor ? deriveTableChromeSlotStates(editor, draft) : ({} as TableChromeSlotStates)),
-    [
-      editor,
-      draft,
-      admission.tableKey,
-      admission.selectionKey,
-      admission.cellSelectionKey,
-      admission.editable,
-      admission.editingMode,
-    ]
+  // useMirroredState keeps the same admission until a selection or editing input changes.
+  const { visible, states } = useMemo(
+    () => ({
+      visible: admission.tableKey !== '',
+      states: editor ? deriveTableChromeSlotStates(editor, draft) : ({} as TableChromeSlotStates),
+    }),
+    [editor, draft, admission]
   );
 
   const apply = useCallback(

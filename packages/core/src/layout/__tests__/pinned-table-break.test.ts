@@ -6,6 +6,12 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart } from '../../store/package/ooxml-tree.ts';
+import { floatingTableBand } from '../table-float-exclusion.ts';
+import { carryTableAutofitScope } from '../table-autofit-context.ts';
+import { registerTableWidthReuseScope } from '../table-width-reuse-scope.ts';
+import { leadingPartHeight, openingHeight, probeTable } from '../table-pinned-break.ts';
+import { squareWrapZone } from './float-over-table-harness.ts';
+import { readTableStructure } from '../semantic-table.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
@@ -83,6 +89,275 @@ function layoutOf(body: string, options: Parameters<typeof layoutSemanticDocumen
     ...options,
   });
 }
+
+test('admission and pagination share a table probe only in the same drawing frame', () => {
+  const node = part(
+    `<w:tbl xmlns:w="${W}"><w:tr><w:tc>${paragraph('body')}</w:tc></w:tr></w:tbl>`,
+    '/word/document.xml'
+  ).root;
+  const structure = readTableStructure(node, 468, 0)!;
+  let frame = '0:0';
+  const deps = {
+    measurer: createFixedMeasurer(),
+    producer: 'table-probe',
+    nextLineId: () => 'unused',
+    tocLinkStyleRanges: undefined,
+    tableProbeFrame: () => frame,
+    inlineDrawingLayout: {
+      ownerPartName: '/word/document.xml',
+      project: () => null,
+      resourceOf: () => {
+        throw new Error('No drawing in the test cell');
+      },
+    },
+  };
+  const probe = () => probeTable(node, structure, 468, deps);
+  const first = probe();
+  expect(first.rows).toHaveLength(1);
+  expect(probe()).toBe(first);
+  frame = '0:1';
+  const next = probe();
+  expect(next).not.toBe(first);
+  expect(next).toEqual(first);
+  frame = '1:0';
+  expect(probe()).not.toBe(next);
+  const unknown = { ...deps, tableProbeFrame: undefined };
+  expect(probeTable(node, structure, 468, unknown)).not.toBe(
+    probeTable(node, structure, 468, unknown)
+  );
+});
+
+test('a text float stops measuring once it outgrows the page, without caching a partial height', () => {
+  const node = part(
+    table({
+      tblpPr: '<w:tblpPr w:vertAnchor="text" w:tblpY="1"/><w:tblLayout w:type="fixed"/>',
+      rows: 80,
+      lines: 1,
+    }).replace('<w:tbl>', `<w:tbl xmlns:w="${W}">`),
+    '/word/document.xml'
+  ).root;
+  const base = createFixedMeasurer();
+  let measures = 0;
+  const deps = {
+    measurer: {
+      ...base,
+      measure(...args: Parameters<typeof base.measure>) {
+        measures++;
+        return base.measure(...args);
+      },
+    },
+    producer: 'text-float',
+    nextLineId: () => 'unused',
+    tocLinkStyleRanges: undefined,
+  };
+  expect(floatingTableBand(node, 468, deps, 120)).toBe(Infinity);
+  const capped = measures;
+  expect(capped).toBeGreaterThan(0);
+  measures = 0;
+  const full = floatingTableBand(node, 468, deps);
+  // w:tblpY adds one twip to the band (w:tblpPr, CT_TblPPr, ECMA-376 Part 1 §17.4.57).
+  expect(full).toBe(80 * 12 + 1 / 20);
+  expect(measures).toBeGreaterThan(capped * 3);
+  expect(floatingTableBand(node, 468, { ...deps }, full)).toBe(full);
+});
+
+test('a full floating band only serves its own drawing frame without other wrap zones', () => {
+  const node = part(
+    table({
+      tblpPr: '<w:tblpPr w:vertAnchor="text"/><w:tblLayout w:type="fixed"/>',
+      rows: 4,
+      lines: 1,
+    }).replace('<w:tbl>', `<w:tbl xmlns:w="${W}">`),
+    '/word/document.xml'
+  ).root;
+  const base = createFixedMeasurer();
+  let measures = 0;
+  let frame = '0:0';
+  let wraps = false;
+  const band = squareWrapZone({
+    anchorParagraphId: 'earlier',
+    top: 0,
+    left: 0,
+    height: 50,
+    width: 100,
+    contentWidth: 468,
+  });
+  const deps = {
+    measurer: {
+      ...base,
+      measure(...args: Parameters<typeof base.measure>) {
+        measures++;
+        return base.measure(...args);
+      },
+    },
+    producer: 'float',
+    nextLineId: () => 'unused',
+    tocLinkStyleRanges: undefined,
+    tableProbeFrame: () => frame,
+    pageExclusionZones: () => (wraps ? [band] : []),
+    inlineDrawingLayout: {
+      ownerPartName: '/word/document.xml',
+      project: () => null,
+      resourceOf: () => {
+        throw new Error('No drawing in this table');
+      },
+    },
+  };
+  const full = floatingTableBand(node, 468, deps);
+  expect(measures).toBeGreaterThan(0);
+  measures = 0;
+  expect(floatingTableBand(node, 468, deps)).toBe(full);
+  expect(measures).toBe(0);
+  expect(floatingTableBand(node, 468, deps, 10)).toBe(Infinity);
+  frame = '0:1';
+  measures = 0;
+  expect(floatingTableBand(node, 468, deps)).toBe(full);
+  expect(measures).toBeGreaterThan(0);
+  wraps = true;
+  measures = 0;
+  const wrapped = floatingTableBand(node, 468, deps);
+  expect(measures).toBeGreaterThan(0);
+  expect(wrapped).toBe(floatingTableBand(node, 468, { ...deps }));
+  wraps = false;
+  const unknown = { ...deps, tableProbeFrame: undefined };
+  floatingTableBand(node, 468, unknown);
+  measures = 0;
+  expect(floatingTableBand(node, 468, unknown)).toBe(full);
+  expect(measures).toBeGreaterThan(0);
+});
+
+test('a partial probe keeps headers and the first body row and never answers a whole-table request', () => {
+  for (const merged of [false, true]) {
+    const tr = (label: string, props: string, tcPr = '') =>
+      `<w:tr><w:trPr>${props}</w:trPr><w:tc><w:tcPr>${tcPr}</w:tcPr>${paragraph(label)}</w:tc></w:tr>`;
+    const node = part(
+      `<w:tbl xmlns:w="${W}">` +
+        tr('header', '<w:tblHeader/>') +
+        tr('first', '', merged ? '<w:vMerge w:val="restart"/><w:vAlign w:val="bottom"/>' : '') +
+        tr('second', '', merged ? '<w:vMerge/>' : '') +
+        tr('last', '') +
+        '</w:tbl>',
+      '/word/document.xml'
+    ).root;
+    const structure = readTableStructure(node, 468, 0)!;
+    const deps = {
+      measurer: createFixedMeasurer(),
+      producer: 'opening',
+      nextLineId: () => 'unused',
+      tocLinkStyleRanges: undefined,
+    };
+    const opening = probeTable(node, structure, 468, deps, 1);
+    expect(opening.rows).toHaveLength(merged ? 4 : 2);
+    const partial = probeTable(node, structure, 468, { ...deps }, { room: 1 });
+    expect(partial.rows).toHaveLength(merged ? 3 : 2);
+    const whole = probeTable(node, structure, 468, deps);
+    expect(partial.rows).toEqual(whole.rows.slice(0, partial.rows.length));
+    expect(partial.box).toEqual(whole.box);
+    expect(openingHeight(partial)).toBe(openingHeight(whole));
+    expect(whole.rows).toHaveLength(4);
+    expect(openingHeight(opening)).toBe(openingHeight(whole));
+    expect(opening.rows.slice(0, 2)).toEqual(whole.rows.slice(0, 2));
+    expect(probeTable(node, structure, 468, deps, 1)).toBe(whole);
+  }
+});
+
+test('a pinned table keeps the first split row and extends the probe for a larger page', () => {
+  const node = part(
+    table({ tblpPr: PAGE, rows: 24, lines: 2 }).replace('<w:tbl>', `<w:tbl xmlns:w="${W}">`),
+    '/word/document.xml'
+  ).root;
+  const structure = readTableStructure(node, 468, 0)!;
+  const deps = {
+    measurer: createFixedMeasurer(),
+    producer: 'pinned',
+    nextLineId: () => 'unused',
+    tocLinkStyleRanges: undefined,
+  };
+  const probe = (room?: number) =>
+    probeTable(node, structure, 468, deps, room === undefined ? undefined : { room });
+  const small = probe(61);
+  expect(small.rows.length).toBeLessThan(24);
+  expect(probe(45)).toBe(small);
+  const larger = probe(171);
+  expect(larger.rows.length).toBeGreaterThan(small.rows.length);
+  const whole = probe();
+  expect(whole.rows).toHaveLength(24);
+  for (const [opening, room] of [
+    [small, 61],
+    [larger, 171],
+  ] as const) {
+    expect(opening.box).toEqual(whole.box);
+    expect(opening.rows).toEqual(whole.rows.slice(0, opening.rows.length));
+    expect(opening.tallest).toBe(12);
+    expect(leadingPartHeight(opening, room)).toBe(leadingPartHeight(whole, room));
+  }
+});
+
+test('later rows reuse heights under the same columns and section inputs', () => {
+  const node = part(
+    table({ tblpPr: PAGE, rows: 25, lines: 1 }).replace('<w:tbl>', `<w:tbl xmlns:w="${W}">`),
+    '/word/document.xml'
+  ).root;
+  const structure = readTableStructure(node, 468, 0)!;
+  const fixed = createFixedMeasurer();
+  let reads = 0;
+  const measurer = {
+    ...fixed,
+    lineMetrics(style: Parameters<typeof fixed.lineMetrics>[0]) {
+      reads++;
+      return fixed.lineMetrics(style);
+    },
+  };
+  let previous: object | null = null;
+  const measure = (value = structure, equal = true) => {
+    const deps = {
+      measurer,
+      producer: 'pinned',
+      nextLineId: () => 'unused',
+      tocLinkStyleRanges: undefined,
+    };
+    const next = {};
+    const shared = carryTableAutofitScope(previous, next, equal, deps);
+    registerTableWidthReuseScope(deps, shared);
+    previous = next;
+    reads = 0;
+    const probe = probeTable(node, value, 468, deps, { room: 25 });
+    const count = reads;
+    const whole = probeTable(node, value, 468, { ...deps });
+    expect(probe.box).toEqual(whole.box);
+    expect(probe.rows).toEqual(whole.rows.slice(0, probe.rows.length));
+    return count;
+  };
+  // The first pass already seeds the rows. The second can read them.
+  const all = measure();
+  const reused = measure();
+  expect(reused).toBeLessThan(all / 2);
+  expect(measure()).toBe(reused);
+  const narrow = { ...structure, columnWidthsPt: [48] };
+  const reflow = measure(narrow);
+  expect(reflow).toBeGreaterThan(reused);
+  const taller = { ...narrow, rows: narrow.rows.slice() };
+  taller.rows[0] = { ...taller.rows[0]!, height: { rule: 'atLeast', valuePt: 160 } };
+  // The lower rows move. Replay their vertical additions at the new
+  // origin, still comparing every answer to a full placement above.
+  const shifted = measure(taller);
+  expect(shifted).toBeLessThan(reflow / 2);
+  expect(measure(taller)).toBeLessThanOrEqual(shifted);
+  expect(measure(taller, false)).toBeGreaterThan(reflow / 2);
+
+  // Exact w:trHeight rows (CT_Height, ECMA-376 Part 1 §17.4.80) have
+  // no such proof. A moved row must measure again.
+  const exact = {
+    ...narrow,
+    rows: narrow.rows.map((row) => ({ ...row, height: { rule: 'exact' as const, valuePt: 36 } })),
+  };
+  const exactReads = measure(exact);
+  const repeated = measure(exact);
+  expect(repeated).toBeLessThan(exactReads / 2);
+  const moved = { ...exact, rows: exact.rows.slice() };
+  moved.rows[0] = { ...moved.rows[0]!, height: { rule: 'exact', valuePt: 47 } };
+  expect(measure(moved)).toBeGreaterThan(repeated);
+});
 
 function tableFragments(layout: SemanticLayout) {
   return layout.pages.flatMap((page, pageIndex) =>
@@ -268,6 +543,42 @@ describe('a page-positioned table taller than the room below it', () => {
   });
 });
 
+const exactRow = (twips: number, text: string) =>
+  `<w:tr><w:trPr><w:trHeight w:val="${twips}" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:type="dxa" w:w="9360"/></w:tcPr>${paragraph(text)}</w:tc></w:tr>`;
+
+describe('a positioned table with exact-height rows', () => {
+  test('breaks, and moves an exact-height row whole to the next page', () => {
+    // A 20-line row, a 600pt exact row, then five 3-line rows. The exact row does not fit below
+    // the first row on page 1, so it opens page 2; the rows after it continue there and on page 3.
+    const rows = table({ tblpPr: PAGE, rows: 6, lines: 3, rowLines: [20] }).replace(
+      /(<\/w:tr>)/,
+      `$1${exactRow(12000, 'exact')}`
+    );
+    const layout = layoutOf(lead + rows + tail);
+    const fragments = tableFragments(layout);
+    expect(fragments.map(({ pageIndex }) => pageIndex)).toEqual([0, 1, 2]);
+    expect(fragments[1]!.fragment.box.y).toBe(0);
+    expect(fragments[0]!.fragment.rows).toHaveLength(1);
+    expect(fragments[1]!.fragment.rows[0]!.box.height).toBeCloseTo(600, 6);
+    expect(paragraphAt(layout, 'tail').pageIndex).toBe(2);
+  });
+
+  test('gives an exact-height row taller than the page band its own page', () => {
+    // A 700pt exact row cannot fit any page band: it fills page 2, cut at the bottom margin, and
+    // the ordinary row after it continues on page 3.
+    const rows = table({ tblpPr: PAGE, lines: 5 }).replace(
+      '<w:tr>',
+      `${exactRow(14000, 'exact')}<w:tr>`
+    );
+    const layout = layoutOf(lead + rows + tail);
+    const fragments = tableFragments(layout);
+    expect(fragments.map(({ pageIndex }) => pageIndex)).toEqual([1, 2]);
+    expect(fragments[0]!.fragment.rows).toHaveLength(1);
+    expect(fragments[1]!.fragment.box.height).toBeCloseTo(60, 6);
+    expect(paragraphAt(layout, 'tail')).toEqual({ pageIndex: 2, y: 60 });
+  });
+});
+
 describe('positioned tables that keep their sheet position', () => {
   const pinned = (layout: SemanticLayout) => {
     const fragments = tableFragments(layout);
@@ -282,9 +593,7 @@ describe('positioned tables that keep their sheet position', () => {
     expect(paragraphAt(layout, 'tail')).toEqual({ pageIndex: 0, y: 24 });
   });
 
-  test('exact-height rows, a text anchor, and the no-break compatibility option are unchanged', () => {
-    const exact = '<w:trHeight w:val="12000" w:hRule="exact"/>';
-    pinned(layoutOf(lead + table({ tblpPr: PAGE, lines: 3, trPr: exact }) + tail));
+  test('a text anchor and the no-break compatibility option are unchanged', () => {
     const settings = part(
       `<w:settings xmlns:w="${W}"><w:compat><w:doNotBreakWrappedTables/></w:compat></w:settings>`,
       '/word/settings.xml'
@@ -294,25 +603,32 @@ describe('positioned tables that keep their sheet position', () => {
     pinned(layoutOf(lead + table({ tblpPr: PAGE }) + tail, { styleCascade }));
     const text = '<w:tblpPr w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="1"/>';
     const flowing = tableFragments(layoutOf(lead + table({ tblpPr: text }) + tail));
-    expect(flowing[0]!.fragment.box.y).toBeCloseTo(24, 6);
+    expect(flowing[0]!.fragment.box.y).toBeCloseTo(24.05, 6);
   });
 
-  test('an anchor that keeps whole-table placement keeps it for a tall table', () => {
+  test('an anchor that keeps whole-table placement still breaks a table taller than the page', () => {
+    // The 1320pt table breaks as below a plain anchor, so none of its rows is cut off.
+    const breaking = shape(layoutOf(lead + table({ tblpPr: PAGE }) + tail));
+    const pageBreakBefore = `<w:p><w:pPr><w:pageBreakBefore/>${EXACT.slice(7, -8)}</w:pPr><w:r><w:t>tail</w:t></w:r></w:p>`;
+    const breakRun = `<w:p>${EXACT}<w:r><w:br w:type="page"/></w:r></w:p>${tail}`;
+    for (const anchor of [pageBreakBefore, breakRun]) {
+      const layout = layoutOf(lead + table({ tblpPr: PAGE }) + anchor);
+      expect(shape(layout)).toEqual(breaking);
+      expect(paragraphAt(layout, 'tail')).toEqual({ pageIndex: 3, y: 0 });
+    }
+    // Another table that shares the anchor does not keep the tall table whole either: all of its
+    // 1320pt continue on later pages. Where its first part starts is not checked here.
+    const shared = shape(
+      layoutOf(lead + table({ tblpPr: PAGE, lines: 1 }) + table({ tblpPr: PAGE }) + tail)
+    ).slice(1);
+    expect(shared.map(([pageIndex]) => pageIndex)).toEqual([0, 1, 2]);
+    expect(shared.reduce((sum, [, , height]) => sum + height!, 0)).toBeCloseTo(1320, 6);
+  });
+
+  test('an anchor that keeps whole-table placement keeps a table that the page band holds', () => {
+    // 40 lines from 225.8 end below the bottom margin, but the page band holds them.
     const anchor = `<w:p><w:pPr><w:pageBreakBefore/>${EXACT.slice(7, -8)}</w:pPr><w:r><w:t>tail</w:t></w:r></w:p>`;
-    pinned(layoutOf(lead + table({ tblpPr: PAGE }) + anchor));
-  });
-
-  test('one exact-height row taller than the page keeps the whole table pinned', () => {
-    const exactRow = table({
-      tblpPr: PAGE,
-      lines: 1,
-      trPr: '<w:trHeight w:val="14000" w:hRule="exact"/>',
-    }).replace(/<\/w:tbl>$/, '');
-    const ordinaryRow =
-      '<w:tr><w:tc><w:tcPr><w:tcW w:type="dxa" w:w="9360"/></w:tcPr>' +
-      paragraphs('body', 5) +
-      '</w:tc></w:tr></w:tbl>';
-    pinned(layoutOf(lead + exactRow + ordinaryRow + tail));
+    pinned(layoutOf(lead + table({ tblpPr: PAGE, lines: 40 }) + anchor));
   });
 
   test('legacy modes keep a table that ends above the page edge pinned', () => {
@@ -337,6 +653,28 @@ describe('positioned tables that keep their sheet position', () => {
       `${nested}<w:p/></w:tc>`
     );
     pinned(layoutOf(lead + nestedRow + tail));
+
+    // The opening fits before these rows. The later rows still decide whether the table can split.
+    const many = table({ tblpPr: PAGE, rows: 65, lines: 1 });
+    for (const addition of [huge, nested + '<w:p/>']) {
+      pinned(
+        layoutOf(
+          lead +
+            many.replace('</w:tbl>', '<w:tr><w:tc>' + addition + '</w:tc></w:tr></w:tbl>') +
+            tail
+        )
+      );
+    }
+    pinned(
+      layoutOf(
+        lead +
+          many.replace(
+            '</w:tbl>',
+            '<w:tr><w:trPr>' + tallRow + '</w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>'
+          ) +
+          tail
+      )
+    );
   });
 
   test('a table entirely outside the text column keeps its sheet position', () => {

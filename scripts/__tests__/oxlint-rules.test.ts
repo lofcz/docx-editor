@@ -1,10 +1,5 @@
-// The lint gates that AGENTS.md relies on — the HTML-sink ban, global `@keyframes` names,
-// varargs spreads in the engine lanes, raw compatibility-mode comparisons, and framework
-// isolation — must keep firing. The
-// repository has no violations, so a clean lint run cannot tell a working rule from one that
-// silently stopped running. oxlint's JavaScript plugins are alpha and outside semver, so this
-// test lints a fixture of every banned shape with the real `.oxlintrc.json`, at the paths its
-// overrides name, and checks the exact reports.
+// A clean lint run cannot detect a missing rule. Run Bun on a fixture for each
+// banned pattern and check the exact findings against the repository configuration.
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -76,7 +71,121 @@ const PRELUDE = [
   'declare function f(...a: number[]): void;',
 ].join('\n');
 
+const BODY_ORDER = [
+  "import { documentOrder as body } from '../layout/document-order.ts';",
+  "import { documentOrder } from '@docx-editor.dev/core/layout';",
+  'const ids = body(layout);',
+  'export const a = ids.indexOf(id);',
+  'export const b = () => ids.includes(id);',
+  'export const c = documentOrder(layout).indexOf(id);',
+  'export const offset = ids.indexOf(id, 1);',
+  'export const sliced = ids.slice(1).includes(id);',
+  'export const local = (ids: string[]) => ids.indexOf(id);',
+  'export const other = (body: Function) => body(layout).includes(id);',
+  'export const indexed = indexPositions(ids).has(id);',
+  "import * as layoutAPI from '../layout/index.js';",
+  "export const member = layoutAPI.documentOrder(layout)['indexOf'](id);",
+  'export const dynamic = ids[method](id);',
+  'export const unrelated = layoutAPI.everyStoryOrder(layout).includes(id);',
+  'export const sameName = (layoutAPI: object) => layoutAPI.documentOrder(layout).includes(id);',
+  'export const spread = ids.indexOf(...args);',
+  'export const nonNull = ids!.indexOf(id);',
+  'export const asserted = (body(layout) as readonly string[]).includes(id);',
+  'const checked = body(layout) satisfies readonly string[];',
+  'export const match = checked.indexOf(id);',
+  'export const cast = (<readonly string[]>layoutAPI!.documentOrder!(layout)).includes!(id);',
+  'export const shifted = checked!.indexOf(id, 1);',
+  'export const otherOrder = (ids.slice(1) as string[]).includes(id);',
+].join('\n');
+
+// Generate consumers from the public declarations independently of the lint
+// rule. A new list query must get the same warning as the existing lists.
+function listQueryCalls() {
+  const report = readFileSync(
+    join(root, 'docs/api/docx-editor-core/contracts-editor.api.md'),
+    'utf8'
+  );
+  const declarations = report.split('```ts\n')[1]?.split('```')[0];
+  if (!declarations) throw new Error('Missing editor API declarations');
+  const source = ts.createSourceFile('editor.d.ts', declarations, ts.ScriptTarget.Latest);
+  const calls: string[] = [];
+  for (const def of source.statements) {
+    if (!ts.isInterfaceDeclaration(def) || !def.name.text.endsWith('QueryResults')) continue;
+    for (const member of def.members) {
+      if (!ts.isPropertySignature(member) || !member.type || !ts.isIdentifier(member.name))
+        continue;
+      const type = ts.isTypeOperatorNode(member.type) ? member.type.type : member.type;
+      if (ts.isArrayTypeNode(type))
+        calls.push(
+          `editor.on('selectionChange', () => editor.query({type: '${member.name.text}'}));`
+        );
+    }
+  }
+  if (!calls.length) throw new Error('Missing editor list queries in the API report');
+  return calls;
+}
+
+const LIST_QUERIES = listQueryCalls();
+const SELECTION_READS = [
+  "editor.on('selectionChange', () => editor.query({type: 'bookmarks'}));",
+  "useEditorEvent('selectionChange', function () { return session.paragraphIdsIn(scope); });",
+  "const sync = () => editor?.query({type: 'paragraphs'});",
+  "editor.on('selectionChange', sync);",
+  "editor.on('selectionChange', refresh);",
+  'function refresh() { surface.bookmarkEditing.list(); }',
+  "editor.on('selectionChange', () => editor.query({type: 'selection'}));",
+  "editor.on('change', () => editor.query({type: 'bookmarks'}));",
+  "editor.on('selectionChange', () => onClick(() => session.paragraphIds()));",
+  "editor.on('selectionChange', () => menu.list());",
+  'function unrelated() { const sync = () => session.storyParts(); return sync; }',
+  "editor.on('selectionChange', () => editor.query(opts));",
+  "editor.on('selectionChange', () => service[query]({type: 'bookmarks'}));",
+  "editor[on]('selectionChange', () => session.paragraphIds());",
+  "editor.on('selectionChange', () => editor.query({[type]: 'bookmarks'}));",
+  "editor.on('selectionChange', () => session.paragraphIds());",
+  "editor['on']('selectionChange', () => session['storyParts']());",
+  "useEditorState(() => editorRef.value?.query({type:'bookmarks'}));",
+  'const select = useCallback(() => editor?.getParagraphs(), [editor]);',
+  'useEditorState(select, equal);',
+  'useEditorState(React.useCallback(() => editor.findMatches(query), [query]));',
+  'function rows() { return editor.getReviewItems(); }',
+  "editor.on('selectionChange', () => rows());",
+  'useEditorState(s => s.page, () => editor.getComments());',
+  'const handleClick = useCallback(() => editor.getOutline(), [editor]);',
+  'onClick(handleClick);',
+  'useEditorState(() => editor.getParagraphText(id));',
+  'useEditorState(() => editor.getAvailableFonts());',
+  'function delayed() { return editor.getTrackedChanges(); }',
+  'useEditorState(() => onClick(() => delayed()));',
+  'function recurse() { return recurse() || editor.getComments(); }',
+  'function panel() { const rows = () => editor.getDocumentFonts(); return rows(); }',
+  'useEditorState(() => editor.getPageGeometry());',
+  "editor.on('selectionChange', () => editor['getComments']());",
+  'function inspectRows() { return editor.getParagraphs(); }',
+  'const selectRows = useCallback(inspectRows, [editor]);',
+  'useEditorState(selectRows);',
+  'const inspectPages = () => editor.getPageGeometry();',
+  'const update = React.useCallback(inspectPages, [editor]);',
+  "useEditorEvent('selectionChange', update);",
+  'function inspectOutline() { return editor.getOutline(); }',
+  'useEditorState(useCallback(inspectOutline, [editor]));',
+  'function unused() { return editor.getReviewItems(); }',
+  'const button = useCallback(unused, [editor]); onClick(button);',
+  'const cycle = useCallback(cycle, [editor]);',
+].join('\n');
+
 const FILES: Record<string, string> = {
+  'packages/core/src/editor/lists.ts': LIST_QUERIES.join('\n'),
+  'packages/core/src/editor/consumer.ts': SELECTION_READS,
+  'packages/react/src/consumer.tsx': SELECTION_READS,
+  'packages/vue/src/consumer.ts': SELECTION_READS,
+  'packages/vue/src/__tests__/consumer.test.ts': SELECTION_READS,
+  'packages/core/src/editor/order.ts': BODY_ORDER,
+  'packages/core/src/layout/__tests__/order.test.ts': BODY_ORDER,
+  'packages/core/src/editor/unrelated.ts': BODY_ORDER.replace(
+    /from '[^']+';/g,
+    "from './other.ts';"
+  ),
   // An engine lane: every sink, every spread except the grandfathered ones.
   'packages/core/src/store/sample.ts': `${PRELUDE}\n${SINKS}\n${ALLOWED}\n${SPREADS}\n`,
   // Tests in the engine are exempt from the sink, keyframes, and spread rules.
@@ -98,12 +207,15 @@ const FILES: Record<string, string> = {
     "export const load = () => import('react-dom/client');",
     'export { useState, createRoot };',
     "export { jsx } from 'react/jsx-runtime';",
+    "import { useId as id } from 'vue';",
+    "import { ref } from 'vue';",
     '',
   ].join('\n'),
   'packages/pro/src/vue/sample.ts': [
     "import { useState } from '@docx-editor.dev/react';",
     'export { useState };',
     "export { jsx } from 'react/jsx-runtime';",
+    "import { useId } from 'vue';",
     '',
   ].join('\n'),
   'packages/editor-api/src/sample.ts': [
@@ -178,18 +290,30 @@ const CHECKED =
 /** `file:line rule` for every finding of a checked rule, sorted. */
 function reports(): string[] {
   const result = spawnSync(
-    join(root, 'node_modules', '.bin', 'oxlint'),
-    ['-f', 'json', '-c', join(workspace, '.oxlintrc.json'), 'packages'],
+    process.execPath,
+    ['lint', '--no-script', '-f', 'json', '-c', join(workspace, '.oxlintrc.json'), 'packages'],
     { cwd: workspace, encoding: 'utf8' }
   );
   if (result.error) throw result.error;
   // Exit 1 is expected: the fixture has errors. Anything on stderr (a plugin that failed to
   // load, an invalid config) is the real failure, so report it rather than a diff.
-  if (result.stderr.trim()) throw new Error(`oxlint failed:\n${result.stderr}`);
+  if (result.stderr.trim()) throw new Error(`bun lint failed:\n${result.stderr}`);
+  expect(result.status).toBe(1);
   const { diagnostics } = JSON.parse(result.stdout) as {
-    diagnostics: { code: string; filename: string; labels: { span: { line: number } }[] }[];
+    diagnostics: {
+      code: string;
+      severity: string;
+      filename: string;
+      labels: { span: { line: number } }[];
+    }[];
   };
-  // oxlint reports a restricted import again where the binding is re-exported; compare
+  for (const diagnostic of diagnostics) {
+    if (
+      ['docx(prefer-document-order-index)', 'docx(review-selection-read)'].includes(diagnostic.code)
+    )
+      expect(diagnostic.severity).toBe('warning');
+  }
+  // Bun reports a restricted import again where the binding is re-exported; compare
   // unique findings.
   const found = diagnostics
     .filter((d) => CHECKED.test(d.code ?? ''))
@@ -199,7 +323,7 @@ function reports(): string[] {
 
 beforeAll(() => {
   // Real path: override globs match paths relative to the config, and on macOS the temporary
-  // directory is a symlink that oxlint resolves, which would put every file outside them.
+  // directory is a symlink that Bun resolves, which would put every file outside them.
   workspace = realpathSync(mkdtempSync(join(tmpdir(), 'docx-oxlint-rules-')));
   // The real config, with its plugin path made absolute so it loads from the workspace.
   const parsed = ts.parseConfigFileTextToJson(
@@ -211,10 +335,8 @@ beforeAll(() => {
   }
   const config = parsed.config as {
     jsPlugins: string[];
-    $schema?: string;
   };
   config.jsPlugins = config.jsPlugins.map((path) => join(root, path));
-  delete config.$schema;
   writeFileSync(join(workspace, '.oxlintrc.json'), JSON.stringify(config));
   for (const [path, text] of Object.entries(FILES)) {
     mkdirSync(join(workspace, dirname(path)), { recursive: true });
@@ -253,6 +375,18 @@ test('every banned shape is reported where the configuration applies it, and now
   const store = 'packages/core/src/store/sample.ts';
   expect(reports()).toEqual(
     [
+      ...LIST_QUERIES.map(
+        (_, i) => `packages/core/src/editor/lists.ts:${i + 1} docx(review-selection-read)`
+      ),
+      ...['core/src/editor/consumer.ts', 'react/src/consumer.tsx', 'vue/src/consumer.ts'].flatMap(
+        (file) =>
+          [1, 2, 3, 6, 16, 17, 18, 19, 21, 22, 33, 34, 35, 38, 41].map(
+            (line) => `packages/${file}:${line} docx(review-selection-read)`
+          )
+      ),
+      ...[4, 5, 6, 13, 18, 19, 21, 22].map(
+        (line) => `packages/core/src/editor/order.ts:${line} docx(prefer-document-order-index)`
+      ),
       'packages/core/src/layout/long.ts:1001 eslint(max-lines)',
       ...realmLines('packages/core/src/editor/realm-sample.ts'),
       ...realmLines('packages/vue/src/realm-sample.ts'),
@@ -272,10 +406,12 @@ test('every banned shape is reported where the configuration applies it, and now
       'packages/editor-api/src/sample.ts:3 ' + restrictedImport,
       'packages/pro/src/vue/sample.ts:1 ' + restrictedImport,
       'packages/pro/src/vue/sample.ts:3 ' + restrictedImport,
+      'packages/pro/src/vue/sample.ts:4 ' + restrictedImport,
       'packages/editor-api/src/sample.ts:5 ' + restrictedImport,
       'packages/editor-api/src/sample.ts:6 ' + restrictedImport,
       'packages/react/src/sample.ts:4 ' + restrictedImport,
       'packages/vue/src/sample.ts:5 ' + restrictedImport,
+      'packages/vue/src/sample.ts:6 ' + restrictedImport,
       ...sinkLines('packages/react/src/__tests__/sample.test.ts', 6),
       'packages/react/src/sample.ts:1 ' + restrictedImport,
       'packages/react/src/sample.ts:2 ' + restrictedImport,

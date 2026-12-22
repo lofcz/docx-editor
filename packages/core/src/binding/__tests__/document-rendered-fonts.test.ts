@@ -1,7 +1,7 @@
 // What `renderedFontFamilies()` — the substitution notice's input — reports.
 //
 // The contract under test: a family joins the answer only when RENDERED text resolves to
-// it through the style cascade. A declaration in a style no paragraph references (Word's
+// it through the style cascade. A declaration in a style no paragraph references (the
 // latent Balloon Text naming Segoe UI, a table style carrying a face name) contributes to
 // `documentFonts()` for the picker, and never here. The cascade half: used `w:pStyle` /
 // `w:rStyle` / `w:tblStyle` chains resolve through `basedOn` with the nearest family
@@ -13,7 +13,7 @@ import { describe, expect, test } from 'bun:test';
 import { zipSync, strToU8 } from 'fflate';
 import { readOoxmlPart } from '../../store/package/ooxml-tree.ts';
 import { collectRenderedFontFamilies } from '../document-rendered-fonts.ts';
-import { openTreeSession, type TreeDocxSession } from '../tree-session.ts';
+import { openTreeSession, type TreeDocxSession } from '../index.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const CT_NS = 'http://schemas.openxmlformats.org/package/2006/content-types';
@@ -99,7 +99,7 @@ describe('collectRenderedFontFamilies', () => {
   });
 
   test('a declaration in an unused style is not rendered', () => {
-    // The false-positive shape from real Word files: latent Balloon Text names Segoe UI,
+    // The false-positive shape from real DOCX files: latent Balloon Text names Segoe UI,
     // an unused table style carries a face name as a family; no paragraph uses either.
     const session = open(
       docx({
@@ -116,7 +116,7 @@ describe('collectRenderedFontFamilies', () => {
   });
 
   test('the eastAsia face renders only when the run carries East Asian text', () => {
-    // CJK-locale Office builds stamp w:eastAsia on nearly every run. A Latin-only run
+    // Files from CJK locales stamp w:eastAsia on nearly every run. A Latin-only run
     // resolves no glyph through it, so reporting it rendered raises a false missing-font
     // notice and burns a resolver slot.
     const latinOnly = open(
@@ -211,7 +211,7 @@ describe('collectRenderedFontFamilies', () => {
   });
 
   test('a w:sym face is not a rendered text face', () => {
-    // Word writes `w:sym w:font="MS Gothic"` for a checkbox and `Wingdings` for a bullet.
+    // Files use `w:sym w:font="MS Gothic"` for a checkbox and `Wingdings` for a bullet.
     // A symbol face paints one glyph, moves no text metrics, and is not a family the picker
     // offers or the editor asks a resolver for — so the substitution notice, which reports
     // faces an app could have supplied, must not name it. The run's own face still counts:
@@ -225,11 +225,11 @@ describe('collectRenderedFontFamilies', () => {
     );
     expect(session.renderedFontFamilies()).toEqual(['Garamond']);
 
-    // Word's own checkbox shape, which `applySetContentControlValue` also mints when the
+    // The standard checkbox shape, which `applySetContentControlValue` also mints when the
     // user ticks a box: the symbol face is repeated on the RUN. Nothing paints in it —
     // `symbolRunStyle` overrides `rFonts` with `w:sym/@w:font` — so it must not come back
     // into the answer through the run.
-    const wordCheckbox = open(
+    const symbolCheckbox = open(
       docx({
         body:
           '<w:p><w:r><w:rPr><w:rFonts w:ascii="MS Gothic" w:eastAsia="MS Gothic" ' +
@@ -237,7 +237,7 @@ describe('collectRenderedFontFamilies', () => {
           '<w:r><w:rPr><w:rFonts w:ascii="Garamond"/></w:rPr><w:t>Task done</w:t></w:r></w:p>',
       })
     );
-    expect(wordCheckbox.renderedFontFamilies()).toEqual(['Garamond']);
+    expect(symbolCheckbox.renderedFontFamilies()).toEqual(['Garamond']);
 
     // A `w:sym` naming no face of its own DOES paint in the run's face, so that one counts.
     const runFaced = open(
@@ -250,7 +250,7 @@ describe('collectRenderedFontFamilies', () => {
     expect(runFaced.renderedFontFamilies()).toEqual(['Garamond']);
 
     // Layout applies any `@w:font` within its length bound, including a name no CSS sink
-    // would take — Word's vertical-writing `@` prefix is the everyday one. The override is
+    // would take — the vertical-writing `@` prefix is the everyday one. The override is
     // real, so the run's own face still paints nothing.
     const verticalWriting = open(
       docx({
@@ -473,6 +473,29 @@ describe('collectRenderedFontFamilies', () => {
     ]);
     expect(applied.committed).toBe(true);
     expect(session.renderedFontFamilies()).toEqual(['Calibri']);
+  });
+
+  test('editing one cell of a table inside a block control updates its rendered fonts', () => {
+    const row = (value: string) => `<w:tr><w:tc><w:p>${value}</w:p></w:tc></w:tr>`;
+    const session = open(
+      docx({
+        body:
+          '<w:sdt><w:sdtContent><w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>' +
+          row('') +
+          row(run('Garamond', 'other')).repeat(36) +
+          '</w:tbl></w:sdtContent></w:sdt>',
+        styles: styles(
+          '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr></w:rPrDefault></w:docDefaults>'
+        ),
+      })
+    );
+    expect(session.renderedFontFamilies()).toEqual(['Garamond']);
+    const [paragraphId] = session.paragraphIds();
+    expect(
+      session.applyTreeOps([{ op: 'insertText', paragraphId: paragraphId!, offset: 0, text: 'Z' }])
+        .committed
+    ).toBe(true);
+    expect([...session.renderedFontFamilies()].sort()).toEqual(['Calibri', 'Garamond']);
   });
 
   test('hostile names never reach the catalog: they render in the unmatched face', () => {

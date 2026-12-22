@@ -32,7 +32,10 @@ import {
   type CellVerticalAlign,
 } from './table-cell-vertical-align.ts';
 
-type TableStyle = Pick<CascadedTableFormatting, 'tableCellPropertyNodes' | 'conditional'>;
+type TableStyle = Pick<
+  CascadedTableFormatting,
+  'tableCellPropertyNodes' | 'conditional' | 'conditionalStyleLayers'
+>;
 
 const NO_SIDES: StatedMarginSides = Object.freeze({});
 
@@ -68,6 +71,8 @@ function wholeTableCellProperties(style: TableStyle): WholeTableCellProperties {
     conditionalMargins ||= childNamed(tcPr, 'tcMar') !== undefined;
     conditionalAlign ||= readStatedCellVerticalAlign(tcPr) !== undefined;
   }
+  for (const condition of style.conditionalStyleLayers?.keys() ?? [])
+    conditionalAlign ||= conditionVerticalAlign(style, condition) !== undefined;
   const resolved = { margins, vAlign, conditionalMargins, conditionalAlign };
   wholeTable.set(style, resolved);
   return resolved;
@@ -121,6 +126,22 @@ export function conditionalLeadingMarginGrowthPt(
   return Number.isFinite(growth) && growth > 0 ? growth : 0;
 }
 
+/**
+ * The alignment one conditional format states. A derived style that repeats the condition
+ * without `w:vAlign` keeps the value of the style it is based on (§17.7.6).
+ */
+function conditionVerticalAlign(
+  style: TableStyle,
+  condition: string
+): CellVerticalAlign | undefined {
+  const format = style.conditional.get(condition);
+  const layers = style.conditionalStyleLayers?.get(condition) ?? (format ? [format] : []);
+  let vAlign: CellVerticalAlign | undefined;
+  for (const layer of layers)
+    vAlign = readStatedCellVerticalAlign(childNamed(layer, 'tcPr')) ?? vAlign;
+  return vAlign;
+}
+
 function conditionalMarginBox(format: OoxmlElement): OoxmlElement | undefined {
   const tcPr = childNamed(format, 'tcPr');
   return tcPr && childNamed(tcPr, 'tcMar');
@@ -143,10 +164,6 @@ export function styleCellVerticalAlign(
   if (whole.vAlign === 'center' || whole.vAlign === 'bottom') return whole.vAlign;
   let vAlign: CellVerticalAlign | undefined = whole.vAlign;
   if (!whole.conditionalAlign) return vAlign;
-  for (const condition of conditions) {
-    const format = style.conditional.get(condition);
-    const tcPr = format && childNamed(format, 'tcPr');
-    vAlign = readStatedCellVerticalAlign(tcPr) ?? vAlign;
-  }
+  for (const condition of conditions) vAlign = conditionVerticalAlign(style, condition) ?? vAlign;
   return vAlign;
 }

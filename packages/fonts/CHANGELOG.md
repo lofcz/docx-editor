@@ -1,5 +1,50 @@
 # @docx-editor.dev/fonts
 
+## 2.46.0
+
+### Patch Changes
+
+- 6d1d63c: Loading many fonts together no longer triggers a Node.js warning about abort listeners. Canceling a request before loading starts prevents the download.
+
+## 2.45.1
+
+No changes in this release.
+
+## 2.45.0
+
+### Minor Changes
+
+- 3d8f945: Custom and hosted font sources accept `{ family, match }` substitutes, and hosted sources accept `null` to disable a built-in substitute. PDF and Markdown converters export `customFonts` and `createPackagedFileFetch` and report `font-substitution` when text widths differ.
+- f1a1825: The editor, the font packages, and PDF export read font substitutes from one table, exported as `FONT_SUBSTITUTIONS` from `@docx-editor.dev/core/layout`. `googleFonts()` adds metric-compatible substitutes for Arial and Helvetica (Arimo) and Georgia (Gelasio), close substitutes for Consolas, Lucida Console, Calibri Light, Corbel, and Constantia, and the font notice reports a family drawn in a face of only similar widths.
+- 9d92ce6: The base font package no longer includes Twemoji Mozilla or Noto Emoji. Use `emojiFonts()` for browser downloads or `prepareEmojiFonts()` to save both fonts for PDF export.
+
+### Patch Changes
+
+- 55f9098: With `emojiFonts()`, keycaps and joined sequences with U+FE0F render as single color emoji. Examples include 1️⃣ and 🏳️‍🌈.
+- 496e8d5: With `emojiFonts()`, joined emoji render as one color glyph even when a sequence omits one of two U+FE0F selectors.
+
+## 2.44.0
+
+### Minor Changes
+
+- 2edc500: `googleFonts({ source })` loads the pinned Google Fonts catalog from your own server instead of the public CDN, and checks the SHA-256 digest of each file. The `docx-editor-fonts mirror` command, `mirrorFonts()`, and `createFontHandler()` from `@docx-editor.dev/fonts/server` download, verify, and serve the catalog. Fixes #2592
+
+### Patch Changes
+
+- e55fe43: Text set in Cambria now wraps and paginates with Cambria's advance widths and line height. The package ships Caladea 1.002 under the Apache License 2.0, and `googleFonts()` serves Cambria from it instead of the Google Fonts Caladea. Fixes #2741
+
+## 2.43.0
+
+No changes in this release.
+
+## 2.42.1
+
+No changes in this release.
+
+## 2.42.0
+
+No changes in this release.
+
 ## 2.41.1
 
 No changes in this release.

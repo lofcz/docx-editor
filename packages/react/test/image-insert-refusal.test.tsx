@@ -67,7 +67,9 @@ describe('picture refusal', () => {
       expect(alerted).toBe(false);
       const dialog = refusalDialog() as HTMLDialogElement;
       expect(dialog.getAttribute('role')).toBe('alertdialog');
-      expect(dialog.textContent).toContain('The file is not a supported PNG, JPEG, or GIF image.');
+      expect(dialog.textContent).toContain(
+        'The file is not a supported PNG, JPEG, GIF, or TIFF image.'
+      );
       expect(editor.surface!.session.packageRevision()).toBe(beforeRevision);
       await act(async () => {
         fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
@@ -99,7 +101,7 @@ describe('picture refusal', () => {
       imageInsertError: ({ message }) => <p data-testid="own-refusal">{message}</p>,
     });
     await chooseNonImage(custom.view);
-    expect(custom.view.getByTestId('own-refusal').textContent).toContain('PNG, JPEG, or GIF');
+    expect(custom.view.getByTestId('own-refusal').textContent).toContain('PNG, JPEG, GIF, or TIFF');
     expect(refusalDialog()).toBeNull();
     cleanup();
     const silent = await mount({ imageInsertError: false });

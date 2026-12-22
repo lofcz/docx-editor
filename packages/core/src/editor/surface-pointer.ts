@@ -1,4 +1,9 @@
-import { behindDrawingAt, repeatedPressOnObject, surfacePointAt } from './surface-point.ts';
+import {
+  behindDrawingAt,
+  placeholderAtHit,
+  repeatedPressOnObject,
+  surfacePointAt,
+} from './surface-point.ts';
 // Pointer gestures over the painted pages.
 //
 // The surface owns this rather than each host, so React, Vue and a plain page get identical
@@ -9,18 +14,19 @@ import { behindDrawingAt, repeatedPressOnObject, surfacePointAt } from './surfac
 // left indent, the right margin, the leading between two lines and a cell's padding are all
 // outside every box it knows about. Clicks there — which is where people aim when they want
 // the start or the end of a line — landed wherever its own fallback chose. Resolving the
-// point against the layout records instead answers all of them the way a word processor does,
+// point against the layout records instead answers all of them correctly,
 // and answers them the same way headlessly.
 //
 // Geometry still comes from ONE place. The only thing measured here is where the pages layer
 // sits on screen, which is the one fact the records cannot carry; every position, band and
 // clamp comes from `semantic-hit-test.ts`.
 
+import { bindNoteClicks } from './surface-pointer-note-clicks.ts';
+import { gestureSettledFinal, type SelectionSettle } from './surface-pointer-settle.ts';
 import { cellSelectionBetween, type CellSelection } from '../layout/semantic-cell-selection.ts';
 import { pressTakenByTextbox } from './surface-drawing-gestures.ts';
 import { createPressCounter } from './surface-multi-click.ts';
 import {
-  contentControlAtPoint,
   hitTestFragments,
   hitTestPage,
   pageAtY,
@@ -28,7 +34,6 @@ import {
   type TableCellAddress,
 } from '../layout/semantic-hit-test.ts';
 import {
-  documentOrder,
   paragraphTextFromLayout,
   type SemanticPosition,
   type CaretGeometry,
@@ -36,35 +41,36 @@ import {
 } from '../layout/semantic-interaction.ts';
 import { controlEdgeSide, wordMotionBoundaries } from '../layout/word-navigation-boundaries.ts';
 import { wordRangeAt } from './surface-selection-ops.ts';
-import { isInHostUi } from './dom-selection.ts';
+import { isInHostUi } from './surface-host-ui.ts';
 import {
   absorbAtomicControls,
   atomicRangeAt,
   placeholderSelectionRange,
   type PositionRange,
 } from './surface-atomic-controls.ts';
-import type {
-  ContentControlBoundaryRecord,
-  SemanticLayout,
-  TextMeasurer,
-} from '../layout/semantic-records.ts';
+import type { SemanticLayout, TextMeasurer } from '../layout/semantic-records.ts';
 import { hostTimers, isHTMLElementNode } from './host-realm.ts';
 import type { SurfaceHostListeners } from './surface-host-listeners.ts';
 import {
-  findEmptyFurnitureBandAtSheetPoint,
-  findNoteAtSheetPoint,
-  findStoryAtSheetPoint,
+  findEmptyFurnitureBandAtPagePoint,
+  pageStoryHits,
+  findStoryAtPagePoint,
+  pagePointAt,
   hitTestStoryAtLocalPoint,
-  activeStoryDrawingAtSheetPoint,
-  isBodyContentPoint,
+  activeStoryDrawingAtPagePoint,
+  pointInBody,
   scopedDocumentOrder,
   storyHitYieldsToBody,
   storyMatchesBinding,
   type HeaderFooterScopeBinding,
 } from './surface-scope.ts';
+import { documentOrderIndex } from '../layout/document-order.ts';
 import { autoScrollDelta } from './surface-drag-autoscroll.ts';
 import { hitNoteStoryAtSheetPoint, sameNoteStory } from './surface-note-story.ts';
-import { isApplePlatform } from '@docx-editor.dev/i18n/runtime';
+import { isContextClick } from './pointer-context-click.ts';
+import { placeCaretAtNoteField, withinSelection } from './surface-pointer-note-field.ts';
+import { placeCaretAtTextboxField } from './surface-pointer-textbox-field.ts';
+import { placeCaretForSecondaryPress as secondaryPressCaret } from './surface-pointer-secondary-press.ts';
 
 /** Active header/footer scope as seen by the pointer layer. */
 export interface ActiveHeaderFooterPointerState {
@@ -104,16 +110,29 @@ export interface PointerHost {
    */
   pageOffsetX(pageIndex: number): number;
   layout(): SemanticLayout;
+  /** The pages with every story, also while a text box is being edited. */
+  pageLayout?(): SemanticLayout;
+  /** Enter the body text box of a drawing. False when it takes no caret. */
+  enterTextbox?(drawingNodeId: string): boolean;
+  /** Leave the text box being edited, if any. */
+  leaveTextbox?(): void;
   measurer(): TextMeasurer | undefined;
   selection(): SemanticSelection;
   setSelection(next: SemanticSelection, caret?: CaretGeometry): void;
   cellSelection(): CellSelection | null;
   setCellSelection(next: CellSelection | null): void;
   focus(): void;
+  /**
+   * Browser spellchecking: true when the browser takes focus from this press, so the press
+   * stays unprevented and the host does not focus the pages itself.
+   */
+  takeNativeFocus?(event: PointerEvent): boolean;
   /** When a header/footer scope is open, the story the pointer should resolve against. */
   activeHeaderFooter?(): ActiveHeaderFooterPointerState | null;
   /** When a footnote/endnote scope is open, the note the pointer should resolve against. */
   activeNote?(): { readonly scopeId: string; readonly pageIndex: number | null } | null;
+  /** Viewing mode: a double press on a note number selects text and opens no note. */
+  viewing?(): boolean;
   /** Double-click enter on painted furniture. */
   enterHeaderFooter?(info: EnterHeaderFooterPointerRequest): void;
   /**
@@ -139,7 +158,7 @@ export interface PointerHost {
    * Called after mousedown is prevented so the caret is not stolen.
    */
   onContentControlWidget?(controlId: string, kind: string): void;
-  /** A change bar was clicked: Word toggles Simple and All Markup. The caret stays put. */
+  /** A change bar was clicked: the view toggles Simple and All Markup. The caret stays put. */
   onChangeBarToggle?(): void;
   /** Options interaction on a legacy text form, before ordinary word selection. */
   onTextFormDoubleClick?(event: PointerEvent): boolean;
@@ -152,10 +171,20 @@ export interface PointerHost {
    * MADE, and every earlier point in the gesture is a selection still being dragged. Reported
    * rather than acted on here, because the pointer lane owns geometry and nothing else.
    */
-  onSelectionSettled?(): void;
-  /** Generated navigation paragraphs refuse caret placement and text selection. */
-  isReadOnlyParagraph?(paragraphId: string): boolean;
+  onSelectionSettled?(settle: SelectionSettle): void;
+  /** A selection press began; `continues` when it is a further click of a multi-click. */
+  onSelectionPress?(continues: boolean): void;
+  /** Take a single press inside a text selection for a text drag (`surface-text-drag.ts`). */
+  beginSelectionDrag?(event: PointerEvent, hit: SemanticHit, layout: SemanticLayout): boolean;
+  /** True while a press taken by {@link PointerHost.beginSelectionDrag} is held. */
+  selectionDragActive?(): boolean;
+  /** Generated text, such as table of contents rows, that takes no drop and no point target. */
   isReadOnlyPosition?(position: SemanticPosition): boolean;
+  /**
+   * Positions that take no caret: the paint-only placeholder of an empty table of contents.
+   * A press there leaves the selection as it was, and a drag does not extend into it.
+   */
+  refusesCaret?(position: SemanticPosition): boolean;
   /**
    * Select a content control's full addressable content atomically.
    *
@@ -168,8 +197,9 @@ export interface PointerHost {
 
 export interface PointerControllerOptions {
   /**
-   * `'engine'` resolves points from the layout records; `'native'` binds nothing and leaves
-   * the browser's own caret placement in charge.
+   * `'engine'` resolves points from the layout records; `'native'` leaves the browser's own
+   * caret placement in charge and binds only the click listeners that open a note from its
+   * number (a tap, a click from assistive technology, and `dblclick`).
    *
    * A switch on the primary input path, so a host that hits trouble in a browser this could
    * not be tested in has somewhere to go that is not "downgrade the package".
@@ -205,6 +235,7 @@ export interface PointerController {
   dragging(): boolean;
   /** End a gesture in progress where it stands: the surface is moving to another window. */
   cancelGesture(): void;
+  rebind(map: (position: SemanticPosition) => SemanticPosition): void;
   destroy(): void;
 }
 
@@ -215,37 +246,16 @@ interface Gesture {
   caret?: CaretGeometry;
   readonly granularity: Granularity;
   /** What the press itself selected — a caret, a word, or a paragraph. */
-  readonly anchorRange: PositionRange;
+  anchorRange: PositionRange;
   /** The cell the press landed in, or null outside a table. */
   readonly anchorCell: TableCellAddress | null;
   /** Set once the drag leaves the cell it started in, and never unset before the release. */
   cellDragging: boolean;
+  /** What the press selected, or `final` for a press no further click can grow. */
+  pressed?: SemanticSelection | 'final';
   /** Last client point, so autoscroll can keep extending while the pointer is still. */
   clientX: number;
   clientY: number;
-}
-
-function controlById(
-  layout: SemanticLayout,
-  controlId: string
-): ContentControlBoundaryRecord | null {
-  return (layout.contentControls ?? []).find((control) => control.id === controlId) ?? null;
-}
-
-function placeholderAtHit(
-  layout: SemanticLayout,
-  hit: SemanticHit
-): ContentControlBoundaryRecord | null {
-  const id = hit.contentControlId;
-  if (!id) {
-    // Hit records may omit the id when resolved through a scoped story path — fall back to
-    // geometry so placeholder expansion still works inside headers/notes.
-    const point = { x: hit.caret.x, y: hit.caret.y + hit.caret.height / 2 };
-    const control = contentControlAtPoint(layout, hit.pageIndex, point);
-    return control?.placeholder ? control : null;
-  }
-  const control = controlById(layout, id);
-  return control?.placeholder ? control : null;
 }
 
 /** Prompts a single press opens the value menu for, beside selecting them. */
@@ -271,6 +281,8 @@ export function createPointerController(
   let layerRect: { left: number; top: number } | null = null;
   const countClick = createPressCounter();
   let autoScrollHandle: number | null = null;
+  let nativeFocus = false;
+  let scrollOrigin: number | undefined;
 
   // ---------------------------------------------------------------------------------
   // Client pixels to model points
@@ -329,7 +341,8 @@ export function createPointerController(
 
     const layout = host.layout();
     const sheet = sheetPoint(clientX, clientY);
-    const storyHit = findStoryAtSheetPoint(layout, sheet, host.pageOffsetX);
+    const point = pagePointAt(layout, sheet, host.pageOffsetX);
+    const storyHit = findStoryAtPagePoint(point);
     if (storyHit && storyMatchesBinding(storyHit.story, scopeBinding(active))) {
       const measurer = host.measurer();
       return hitTestStoryAtLocalPoint(
@@ -342,11 +355,11 @@ export function createPointerController(
     }
     // Open furniture scope: only the active story is a valid hit target during a gesture,
     // past its band through its own drawings alone (a watermark).
-    return activeStoryDrawingAtSheetPoint(layout, scopeBinding(active), sheet, host.pageOffsetX);
+    return activeStoryDrawingAtPagePoint(layout, scopeBinding(active), point);
   }
 
   function enterRequestFromStoryHit(
-    storyHit: NonNullable<ReturnType<typeof findStoryAtSheetPoint>>,
+    storyHit: NonNullable<ReturnType<typeof findStoryAtPagePoint>>,
     position?: SemanticPosition
   ): EnterHeaderFooterPointerRequest {
     const { story, pageIndex, kind } = storyHit;
@@ -361,7 +374,7 @@ export function createPointerController(
   }
 
   function positionInStory(
-    storyHit: NonNullable<ReturnType<typeof findStoryAtSheetPoint>>
+    storyHit: NonNullable<ReturnType<typeof findStoryAtPagePoint>>
   ): SemanticPosition | undefined {
     const measurer = host.measurer();
     return (
@@ -379,8 +392,6 @@ export function createPointerController(
   // Ordering and granularity
   // ---------------------------------------------------------------------------------
 
-  const orderCache = new WeakMap<SemanticLayout, Map<string, number>>();
-
   function paragraphRank(layout: SemanticLayout, paragraphId: string): number {
     const activeNote = host.activeNote?.();
     if (activeNote) {
@@ -394,12 +405,8 @@ export function createPointerController(
       const at = order.indexOf(paragraphId);
       return at === -1 ? -1 : at;
     }
-    let index = orderCache.get(layout);
-    if (!index) {
-      index = new Map(documentOrder(layout).map((id, at) => [id, at]));
-      orderCache.set(layout, index);
-    }
-    return index.get(paragraphId) ?? -1;
+    // Pointer and toolbar share the w:p order (CT_P, ECMA-376 Part 1 §17.3.1.22).
+    return documentOrderIndex(layout).get(paragraphId) ?? -1;
   }
 
   function isBefore(layout: SemanticLayout, a: SemanticPosition, b: SemanticPosition): boolean {
@@ -484,7 +491,10 @@ export function createPointerController(
     const rect = element.getBoundingClientRect();
     const delta = autoScrollDelta(rect.top, rect.bottom, active.clientY);
     if (delta === 0) return;
-    element.scrollTop += delta;
+    // A native press for spellchecking lets Chromium scroll before this
+    // frame too. Apply one step from our last position, including clamping.
+    element.scrollTop = (scrollOrigin ?? element.scrollTop) + delta;
+    if (nativeFocus) scrollOrigin = element.scrollTop;
     // The layer moved under the pointer, so the cached transform is stale by exactly the
     // amount just scrolled. Drop it rather than correcting it: one rect read is cheaper than
     // a second source of truth for where the pages are.
@@ -499,6 +509,7 @@ export function createPointerController(
     if (!element) return;
     const rect = element.getBoundingClientRect();
     if (autoScrollDelta(rect.top, rect.bottom, gesture.clientY) === 0) return;
+    scrollOrigin = nativeFocus ? element.scrollTop : undefined;
     autoScrollHandle = frames.requestAnimationFrame(tickAutoScroll);
   }
 
@@ -512,12 +523,7 @@ export function createPointerController(
     const hit = resolve(clientX, clientY);
     // An unresolvable move is a no-op, never a collapse: a pointer that has left the document
     // should leave the selection where it last was rather than throwing it away.
-    if (!hit) return;
-    if (
-      host.isReadOnlyPosition?.(hit.position) ??
-      host.isReadOnlyParagraph?.(hit.position.paragraphId)
-    )
-      return;
+    if (!hit || host.refusesCaret?.(hit.position)) return;
     if (extendCells(active, hit)) return;
     active.caret = hit.caret;
     host.setSelection(
@@ -555,59 +561,19 @@ export function createPointerController(
 
   const GRANULARITIES: readonly Granularity[] = ['character', 'word', 'paragraph'];
 
-  /** Targets whose own selection a right-click must keep: furniture, widgets and pictures. */
-  const SECONDARY_PRESS_KEEPS_SELECTION =
-    '[data-docx-hf], [data-docx-cc-widget], [data-docx-note-ref], [data-drawing-paragraph-id], ' +
-    '.docx-image-selection-overlay, .docx-drawing-textbox, input, textarea, select';
+  const pressGeometry = {
+    sheetPoint,
+    resolve,
+    resolveBody,
+    scopeBinding,
+    insideSelection: (position: SemanticPosition): boolean =>
+      withinSelection((a, b) => isBefore(host.layout(), a, b), host.selection(), position),
+  };
+  const placeCaretForSecondaryPress = (event: PointerEvent): void =>
+    secondaryPressCaret(event, host, pressGeometry);
 
-  /** On Apple platforms Control with the primary button opens the context menu, as a right-click. */
-  const isContextClick = (event: PointerEvent): boolean =>
-    event.button === 0 && event.ctrlKey && !event.metaKey && isApplePlatform();
-
-  /**
-   * A secondary press in body text outside the selection moves the caret to the press, so the
-   * context menu acts on the text under the pointer and not on a selection the user cannot
-   * see. A press inside a range keeps that range, so Cut and Copy still act on it. This never
-   * prevents the press, so the context menu still opens.
-   */
-  function placeCaretForSecondaryPress(event: PointerEvent): void {
-    if (event.pointerType === 'touch') return;
-    if (event.button !== 2 && !isContextClick(event)) return;
-    if (host.activeHeaderFooter?.() || host.activeNote?.()) return;
-    const target = event.target as Element | null;
-    if (target?.closest?.(SECONDARY_PRESS_KEEPS_SELECTION)) return;
-    const layout = host.layout();
-    if (!isBodyContentPoint(layout, sheetPoint(event.clientX, event.clientY), host.pageOffsetX)) {
-      return;
-    }
-    const hit = resolveBody(event.clientX, event.clientY);
-    if (!hit) return;
-    if (
-      host.isReadOnlyPosition?.(hit.position) ??
-      host.isReadOnlyParagraph?.(hit.position.paragraphId)
-    ) {
-      return;
-    }
-    const current = host.selection();
-    const reversed = isBefore(layout, current.head, current.anchor);
-    const from = reversed ? current.head : current.anchor;
-    const to = reversed ? current.anchor : current.head;
-    if (!isBefore(layout, hit.position, from) && !isBefore(layout, to, hit.position)) return;
-    host.focus();
-    // A placeholder prompt is selected whole, as a primary press selects it.
-    const placeholder = placeholderAtHit(layout, hit);
-    if (placeholder) {
-      if (host.selectContentControl?.(placeholder.id)) return;
-      const unit = placeholderSelectionRange(layout, placeholder);
-      if (unit) {
-        host.setSelection({ anchor: unit.from, head: unit.to });
-        return;
-      }
-    }
-    host.setSelection({ anchor: hit.position, head: hit.position }, hit.caret);
-  }
-
-  const onPointerDown = (event: PointerEvent): void => {
+  // `drag`: the replay of a held press on the open note's reference that moved past the slop.
+  const onPointerDown = (event: PointerEvent, drag = false): void => {
     // Host UI keeps its native press, selection, and controls.
     if (isInHostUi(event.target as Node | null)) return;
     // Other non-primary buttons keep their native behaviour. A right-click, or a Control-click
@@ -628,7 +594,7 @@ export function createPointerController(
     // Content-control widgets: prevent mousedown so chrome does not steal the caret, then
     // dispatch the engine-level interaction (checkbox toggle, dropdown menu, date picker).
     // (Furniture clicks continue below into the scoped header/footer / note enter paths.)
-    // A change bar is furniture in the margin with one job: Word toggles the view on a
+    // A change bar is furniture in the margin with one job: it toggles the view on a
     // click. Prevented like a widget so the press never reaches the caret.
     if (
       host.onChangeBarToggle &&
@@ -664,15 +630,15 @@ export function createPointerController(
     const sheet = sheetPoint(event.clientX, event.clientY);
     const active = host.activeHeaderFooter?.() ?? null;
     const activeNote = host.activeNote?.() ?? null;
-    const bandHit = findStoryAtSheetPoint(layout, sheet, host.pageOffsetX);
+    const point = pagePointAt(layout, sheet, host.pageOffsetX);
+    const hits = pageStoryHits(point);
+    const { bandHit, noteHit } = hits;
     // A story painted over body lines (negative vertical margin) gives the body precedence.
     const yieldsToBody =
       bandHit !== null &&
       storyHitYieldsToBody(
         layout,
-        bandHit,
-        sheet,
-        host.pageOffsetX,
+        hits,
         active !== null && storyMatchesBinding(bandHit.story, scopeBinding(active)),
         host.measurer()
       );
@@ -683,7 +649,6 @@ export function createPointerController(
         '.docx-drawing-textbox[data-docx-textbox-active="true"]'
       );
     const storyHit = yieldsToBody || inEditedBox ? null : bandHit;
-    const noteHit = findNoteAtSheetPoint(layout, sheet, host.pageOffsetX);
     // The painted story can sit in front of the body text, so its element is the target too.
     const furnitureDom =
       yieldsToBody || inEditedBox
@@ -691,24 +656,19 @@ export function createPointerController(
         : (event.target as Element | null)?.closest('[data-docx-hf]');
     const onFurniture = Boolean(furnitureDom || storyHit);
     const target = event.target as Element | null;
-    const noteRefEl = target?.closest<HTMLElement>('[data-docx-note-ref]');
-    const noteMarkBackEl = target?.closest<HTMLElement>('[data-docx-note-mark-back]');
-    let pressClickCount: number | null = null;
+    let pressClickCount: number | null = drag ? 1 : null;
     const clicks = (): number => (pressClickCount ??= countClick(event));
+    // Before any story change: a paint that waits for the multi-click belongs to the old story.
+    if (!drag)
+      host.onSelectionPress?.(pressClickCount === null ? countClick.continues(event) : false);
 
-    // Body citation → note; note mark → body (DOM attrs from paint, not React-only).
-    if (noteRefEl?.dataset.docxNoteScope) {
-      event.preventDefault();
-      host.focus();
-      host.enterNote?.(noteRefEl.dataset.docxNoteScope);
-      return;
-    }
-    if (noteMarkBackEl) {
-      event.preventDefault();
-      host.focus();
-      host.exitNote?.(true);
-      return;
-    }
+    // A double click on a note number navigates; one press places the caret beside it.
+    const startDrag = (move: PointerEvent): void => {
+      onPointerDown(event, true);
+      onPointerMove(move);
+    };
+    const activeNoteId = activeNote?.scopeId ?? null;
+    if (!drag && noteLane.press(event, { clicks, activeNote: activeNoteId, startDrag })) return;
 
     // Clicking a painted note body enters its editing scope (not HF furniture).
     if (noteHit && !onFurniture) {
@@ -724,6 +684,8 @@ export function createPointerController(
         (event.shiftKey || activeNote.pageIndex === noteHit.pageIndex);
       if (!sameStory) {
         event.preventDefault();
+        // Counted, so the next press of a double click selects a word in the note just opened.
+        clicks();
         host.focus();
         host.enterNote?.(
           noteHit.scopeId,
@@ -735,7 +697,7 @@ export function createPointerController(
       // The active note uses the ordinary gesture lane below: drag, shift-click and
       // multi-click must behave like body text rather than reopening the scope each time.
     } else if (activeNote) {
-      if (!isBodyContentPoint(layout, sheet, host.pageOffsetX)) return;
+      if (!pointInBody(point)) return;
       // Clicking body text leaves the note and places a fresh body selection at the click,
       // rather than restoring the citation selection first and requiring a second click.
       host.exitNote?.(false);
@@ -756,22 +718,17 @@ export function createPointerController(
         host.focus();
         host.enterHeaderFooter?.(enterRequestFromStoryHit(storyHit, positionInStory(storyHit)));
         return;
-      } else if (
-        !activeStoryDrawingAtSheetPoint(layout, scopeBinding(active), sheet, host.pageOffsetX)
-      ) {
+      } else if (!activeStoryDrawingAtPagePoint(layout, scopeBinding(active), point)) {
         // The story's own drawing past its band (a watermark) takes the press below.
-        if (isBodyContentPoint(layout, sheet, host.pageOffsetX)) {
+        if (pointInBody(point)) {
           event.preventDefault();
           host.exitHeaderFooter?.(true);
           host.focus();
           return;
         }
         // While a header is open, double-clicking the blank footer band (or vice versa)
-        // creates and opens that story — Word's behaviour — instead of swallowing the press.
-        const empty =
-          clicks() >= 2
-            ? findEmptyFurnitureBandAtSheetPoint(layout, sheet, host.pageOffsetX)
-            : null;
+        // creates and opens that story instead of swallowing the press.
+        const empty = clicks() >= 2 ? findEmptyFurnitureBandAtPagePoint(point) : null;
         if (empty) {
           event.preventDefault();
           host.focus();
@@ -780,7 +737,7 @@ export function createPointerController(
         return;
       }
     } else if (onFurniture && clicks() >= 2) {
-      // Match Word's activation model: an inactive header/footer takes a double click.
+      // The activation model: an inactive header/footer takes a double click.
       // A single press in page-margin whitespace must not dim and lock the body — fall
       // through to body hit-testing below instead.
       // Enter from the activation band / story box (semantic furniture record). When the
@@ -820,10 +777,10 @@ export function createPointerController(
       return;
     } else if (clicks() >= 2 && !inEditedBox) {
       // No painted furniture under the press: a double click in the blank header/footer
-      // margin band creates that story and opens it, matching Word. Single presses keep
+      // margin band creates that story and opens it. Single presses keep
       // falling through to body hit-testing — a click in the top margin still just places
       // the caret in the nearest body line.
-      const empty = findEmptyFurnitureBandAtSheetPoint(layout, sheet, host.pageOffsetX);
+      const empty = findEmptyFurnitureBandAtPagePoint(point);
       if (empty) {
         event.preventDefault();
         host.focus();
@@ -834,21 +791,23 @@ export function createPointerController(
 
     const hit = resolve(event.clientX, event.clientY);
     if (!hit) return;
-    if (
-      host.isReadOnlyPosition?.(hit.position) ??
-      host.isReadOnlyParagraph?.(hit.position.paragraphId)
-    ) {
+    if (host.refusesCaret?.(hit.position)) {
       event.preventDefault();
       return;
     }
 
     if (clicks() === 2 && host.onTextFormDoubleClick?.(event)) return;
 
-    event.preventDefault();
     // Preventing the default cancels the browser's own focus transfer, and the surface only
     // writes the caret into the DOM when it owns the selection — so focus has to be taken
-    // explicitly, and BEFORE the selection is set.
-    host.focus();
+    // explicitly, and BEFORE the selection is set. With browser spellchecking on, the browser
+    // takes the focus instead, and the surface writes the selection at that focus.
+    nativeFocus = host.takeNativeFocus?.(event) ?? false;
+    if (!nativeFocus) {
+      event.preventDefault();
+      host.focus();
+    }
+    if (!event.shiftKey && clicks() === 1 && host.beginSelectionDrag?.(event, hit, layout)) return;
 
     // Before the first `setSelection`: publishing a selection runs the host's own `onChange`,
     // and a host that throws there used to strand the gesture with no `pointerup` listener —
@@ -861,6 +820,8 @@ export function createPointerController(
     }
     // The pages' own document, read now: the surface may have moved since it was created.
     gestureDocument = pagesLayer.ownerDocument;
+    if (nativeFocus)
+      gestureDocument.addEventListener('wheel', onWheel, { passive: true, capture: true });
     gestureDocument.addEventListener('pointermove', onPointerMove);
     gestureDocument.addEventListener('pointerup', onPointerUp);
     gestureDocument.addEventListener('pointercancel', onPointerUp);
@@ -897,6 +858,7 @@ export function createPointerController(
           anchorRange: ordered,
           anchorCell: hit.cell,
           cellDragging: false,
+          pressed: 'final',
           clientX: event.clientX,
           clientY: event.clientY,
         };
@@ -911,6 +873,7 @@ export function createPointerController(
           anchorRange: unit,
           anchorCell: hit.cell,
           cellDragging: false,
+          pressed: 'final',
           clientX: event.clientX,
           clientY: event.clientY,
         };
@@ -931,6 +894,7 @@ export function createPointerController(
         anchorRange: { from: current.anchor, to: current.anchor },
         anchorCell: hit.cell,
         cellDragging: false,
+        pressed: 'final',
         clientX: event.clientX,
         clientY: event.clientY,
       };
@@ -974,6 +938,7 @@ export function createPointerController(
         )
       );
     }
+    if (gesture && !gesture.pressed) gesture.pressed = host.selection();
   };
 
   /** Publish a selection without letting a throwing host strand the gesture. */
@@ -1021,7 +986,8 @@ export function createPointerController(
     // model's answer rather than whatever the browser left behind mid-drag.
     if (event.type === 'pointerup') {
       host.onTextFormPointerUp?.(event);
-      host.onSelectionSettled?.();
+      const cells = host.cellSelection() !== null;
+      host.onSelectionSettled?.({ final: gestureSettledFinal(active, host.selection(), cells) });
     }
   };
 
@@ -1036,19 +1002,35 @@ export function createPointerController(
     gesture = null;
     layerRect = null;
     stopAutoScroll();
+    gestureDocument?.removeEventListener('wheel', onWheel, true);
     gestureDocument?.removeEventListener('pointermove', onPointerMove);
     gestureDocument?.removeEventListener('pointerup', onPointerUp);
     gestureDocument?.removeEventListener('pointercancel', onPointerUp);
     gestureDocument = null;
   }
 
-  // A scroll moves the pages under the pointer, so anything cached about where they are is
-  // stale. Passive: this only invalidates, it never blocks the scroll.
+  // Follow the user's wheel movement from the next animation frame.
+  const onWheel = (): void => {
+    scrollOrigin = undefined;
+  };
+  // Scrolling moves the pages under the pointer. Read the new origin on the next hit.
   const onScroll = (): void => {
     layerRect = null;
   };
 
-  if (options.mode !== 'native') pagesLayer.addEventListener('pointerdown', onPointerDown);
+  // Note numbers: double presses, taps, clicks from assistive technology, and slow double clicks.
+  const noteLane = bindNoteClicks(pagesLayer, host);
+  // A right-click on a field in note text, or in a body text box that is not being edited,
+  // opens that story at `contextmenu`, not at the press.
+  const onContextMenu = (event: MouseEvent): void => {
+    if (event.defaultPrevented) return;
+    if (!placeCaretAtNoteField(event, host, pressGeometry))
+      placeCaretAtTextboxField(event, host, pressGeometry);
+  };
+  if (options.mode !== 'native') {
+    pagesLayer.addEventListener('pointerdown', onPointerDown);
+    pagesLayer.addEventListener('contextmenu', onContextMenu);
+  }
   // Anything that can move the layer under a live pointer invalidates the cached origin: the
   // scroller this surface sits in, an ancestor or the window can scroll, and a resize
   // re-centres the page stack. Capture phase on the window, because a scroll on an inner
@@ -1061,11 +1043,21 @@ export function createPointerController(
   return {
     pointAt: (x, y) => surfacePointAt(host, x, y),
     behindDrawingAt: (x, y) => behindDrawingAt(host, x, y),
-    dragging: () => gesture !== null,
+    dragging: () => gesture !== null || host.selectionDragActive?.() === true,
     cancelGesture: endGesture,
+    rebind(map) {
+      // A split can reach the live document between press and release.
+      if (!gesture) return;
+      const { anchorRange, pressed } = gesture;
+      gesture.anchorRange = { from: map(anchorRange.from), to: map(anchorRange.to) };
+      if (pressed && pressed !== 'final')
+        gesture.pressed = { anchor: map(pressed.anchor), head: map(pressed.head) };
+    },
     destroy() {
       endGesture();
       pagesLayer.removeEventListener('pointerdown', onPointerDown);
+      pagesLayer.removeEventListener('contextmenu', onContextMenu);
+      noteLane.destroy();
       for (const remove of unlisten) remove();
     },
   };

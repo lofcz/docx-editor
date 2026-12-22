@@ -1,6 +1,7 @@
 // Intent-scoped semantic history (tasks 5.4, 5.5, 5.6) and atomic publication (5.2).
 
 import { describe, expect, test } from 'bun:test';
+import { findNode, nodeIndexTestRecorder } from '../package/ooxml-edit.ts';
 import { readOoxmlPart, type OoxmlNode, type OoxmlPart } from '../package/ooxml-tree.ts';
 import { paragraphTextOf } from '../store/tree-ops.ts';
 import { TreeDocumentStore, type TreeModelChange } from '../store/tree-store.ts';
@@ -109,6 +110,33 @@ describe('atomic publication (task 5.2)', () => {
     if (result.ok) expect(result.change).toBeNull();
     expect(s.revision).toBe(0);
     expect(s.canUndo).toBe(false);
+  });
+
+  test('ops that leave the tree as it was publish nothing and record no undo step', () => {
+    const { store: s, id } = store('<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Hello</w:t></w:r></w:p>');
+    const changes: TreeModelChange[] = [];
+    s.subscribe((change) => changes.push(change));
+    const before = s.part;
+    const paragraph = findNode(before, id);
+    const counter = nodeIndexTestRecorder();
+    counter.reset();
+    const result = s.transact((ctx) => {
+      ctx.apply({
+        op: 'setRunProperties',
+        paragraphId: id,
+        start: 0,
+        end: 5,
+        properties: [{ localName: 'b' }],
+      });
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.change).toBeNull();
+    expect(s.part).toBe(before);
+    expect(findNode(s.part, id)).toBe(paragraph);
+    expect(counter.completeBuilds).toBe(0);
+    expect(s.revision).toBe(0);
+    expect(s.canUndo).toBe(false);
+    expect(changes).toHaveLength(0);
   });
 });
 

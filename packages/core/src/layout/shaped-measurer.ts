@@ -1,6 +1,9 @@
 import { withAuthoredCjkGapMetric } from './cjk-auto-spacing-metric-port.ts';
-import { registerWidthPreparation, missingWidthParts } from './prepare-text-widths.ts';
-import { partitionWidthsOf } from './shape-width.ts';
+import {
+  GLYPH_FALLBACK_FAMILIES,
+  standInLineBox,
+  SYMBOL_STAND_IN_FAMILY,
+} from './font-fallback-rules.ts';
 import { authoredLineBox } from './authored-line-boxes.ts';
 import { createResolvedCjkAutoSpacingGapMetric } from './sfnt-auto-spacing-metrics.ts';
 import { isRunKerningEnabled } from './run-kerning.ts';
@@ -8,6 +11,7 @@ import { runLigatureFeatureKey } from './run-ligatures.ts';
 import { fontMapsCodePoint } from './sfnt-cmap-coverage.ts';
 import { createShapedLineMetrics, type LineMetricsSlot } from './shaped-line-metrics.ts';
 import { withSymbolFaceMetrics } from './symbol-face-metrics.ts';
+import { isSymbolEncodedFamily, needsHostAdvances, symbolFaceByteOf } from './symbol-encoding.ts';
 import {
   countAsciiSpaces,
   fallbackCaretAdvances,
@@ -15,32 +19,34 @@ import {
 } from './shaped-caret-advances.ts';
 // Exact line metrics and advances, from the font itself (task 7.7).
 //
-// Every host-side measurement is a fraction out, and the fraction is not cosmetic. Word
-// derives single line spacing from the face's ascent, descent AND `hhea.lineGap` — the same
+// Every host-side measurement is a fraction out, and the fraction is not cosmetic. Single line
+// spacing comes from the face's ascent, descent AND `hhea.lineGap` — the same
 // total GDI reports as `tmHeight + tmExternalLeading`. Dropping the gap makes every line of a
 // face that has one a fraction too short, and that fraction accumulates until text paginates
-// later than Word.
+// later than it should.
 //
 // The font bytes carry the exact numbers, and the shaper already reads them. This adapts
 // that shaper to the semantic layout lane's `TextMeasurer` port, so the lane stays DOM-free
 // and becomes exact at the same time: advances are summed glyph advances, not estimated
-// character widths, and line height is Word's own formula over the real table values.
+// character widths, and line height is the standard formula over the real table values.
 //
-// Order of operations follows Word, and matches the fixed measurer so the two are
+// Order of operations matches the fixed measurer so the two are
 // substitutable: shaped advance, then horizontal scaling, then character spacing as an
 // absolute per-character addition the scaling does not multiply.
 
-import type { FontResourceSnapshot, ResolvedFont } from './font-resource.ts';
+import { fontTableBytes, type FontResourceSnapshot, type ResolvedFont } from './font-resource.ts';
 import type { TextMeasurer } from './semantic-records.ts';
 import { shapedRunOutline } from './text-outline.ts';
 import { shapedClusterInkBounds } from './glyph-ink-bounds.ts';
 import { segmentGraphemes } from './grapheme.ts';
 import type { ResolvedRunStyle } from './run-style.ts';
+import { sfntScriptMetrics, type FontScriptMetrics } from './sfnt-script-metrics.ts';
 import { sfntStrikeoutStrokeEm, type StrikeoutStrokeEm } from './sfnt-strikeout-metrics.ts';
 import type { OperationSnapshot } from './resolved-cache.ts';
 import {
   SYNTHETIC_BOLD_ADVANCE_EM,
   isSyntheticBold,
+  shapedBoldParts,
   syntheticBoldAdvancePt,
   syntheticBoldGraphemeStarts,
   syntheticBoldGlyphCount,
@@ -52,8 +58,6 @@ import {
   layoutRunHalfPointsOf,
   layoutRunSizeFactorOf,
   shapeLayoutStyleRun,
-  layoutShapeInput,
-  measureLayoutStyleRun,
   type LayoutShapingEnvironment,
 } from './layout-run-shape.ts';
 import {
@@ -61,6 +65,7 @@ import {
   substitutesOnlyMissingGlyphs,
   type FixedPointRoundingMode,
   type NormalizationPolicy,
+  type ShapedRun,
   type TextShaper,
   type VersionedShapingLibrary,
 } from './shaped-run.ts';
@@ -152,7 +157,7 @@ const MAX_COVERAGE_ENTRIES_PER_FONT = 4096;
  * Ceiling on a face's own ascent + descent, as a multiple of the size it is drawn at.
  *
  * Measured over the twenty faces this engine ships plus the test corpus, the largest face
- * box is Carlito's 1.2207 em; Caladea is 1.15, Liberation Mono 1.1328, Liberation Sans
+ * box is Carlito's 1.2207 em; Caladea is 1.172, Liberation Mono 1.1328, Liberation Sans
  * 1.1172, Liberation Serif 1.1074. Faces built for scripts with tall ascenders reach about
  * 2 em, so 4 clears every real face by a wide margin — it exists only so a font declaring a
  * huge `hhea.ascender` over a tiny `head.unitsPerEm` cannot make one run a page. With the
@@ -189,7 +194,7 @@ export function createShapedMeasurer(
       shapingLibrary: explicit!.shapingLibrary,
       unicodeDataVersion: explicit!.unicodeDataVersion,
       script: explicit?.script ?? 'Latn',
-      fixedPointScale: explicit?.fixedPointScale ?? 1000,
+      fixedPointScale: explicit?.fixedPointScale ?? 100_000,
       normalization: explicit?.normalization ?? 'none',
       features: explicit?.features ?? {},
       roundingMode: explicit?.roundingMode ?? 'halfToEven',
@@ -202,7 +207,7 @@ export function createShapedMeasurer(
   //   small caps or not   two roots: `smcp` changes the advance of the same text and face
   //   font object         a WeakMap, so a font-epoch swap releases its subtree
   //   half-point size     the base size the run shapes at
-  //   shaping variant     kerning, synthesized bold, ligatures, script and direction
+  //   shaping variant     kerning, requested bold, ligatures, script and direction
   //   text                the measured text, plus the joining context of a run that has one
   //
   // Nested rather than one concatenated string key: `measure` runs once per word-boundary
@@ -253,12 +258,18 @@ export function createShapedMeasurer(
   // Style objects live inside cached broken lines, so one resolution per style OBJECT
   // amortizes the family/weight lookup across every probe of the runs that share it. A
   // style that no font resolves for keeps that answer too.
+  // A line commonly asks for the metrics and advance of the same face.
+  let latestStyle: ResolvedRunStyle | undefined;
+  let latestEntry: StyleEntry;
   const entryOf = (style: ResolvedRunStyle): StyleEntry => {
+    if (style === latestStyle) return latestEntry;
     let entry = entriesByStyle.get(style);
     if (!entry) {
       entry = { font: resolveFont(style) };
       entriesByStyle.set(style, entry);
     }
+    latestStyle = style;
+    latestEntry = entry;
     return entry;
   };
   const resolveFontCached = (style: ResolvedRunStyle): ResolvedFont | null => entryOf(style).font;
@@ -269,7 +280,7 @@ export function createShapedMeasurer(
    * The text-to-advance map of one style: its face, base size and shaping variant.
    *
    * The variant holds every style input of the shaped advance that the font, size and
-   * small-caps levels do not: kerning, synthesized bold, ligatures, and the script and
+   * small-caps levels do not: kerning, requested bold, ligatures, and the script and
    * direction of a shaped run. A run with joining context has a variant of its own, because
    * its text key also carries the context (see `measure`).
    */
@@ -292,7 +303,7 @@ export function createShapedMeasurer(
       bySize.set(halfPoints, byVariant);
     }
     const shaping = style.shaping;
-    const variant = `${isRunKerningEnabled(style) ? 1 : 0}:${isSyntheticBold(style, font) ? 1 : 0}:${runLigatureFeatureKey(style)}:${
+    const variant = `${isRunKerningEnabled(style) ? 1 : 0}:${style.bold ? 1 : 0}:${runLigatureFeatureKey(style)}:${
       shaping
         ? `${shaping.context ? 2 : 1}:${JSON.stringify([shaping.script, shaping.direction])}`
         : 0
@@ -370,6 +381,7 @@ export function createShapedMeasurer(
   };
 
   // Static face numbers, so one read per face serves every size: the em fractions scale.
+  const scriptsByFont = new WeakMap<ResolvedFont, FontScriptMetrics | null>();
   const strikeoutByFont = new WeakMap<ResolvedFont, StrikeoutStrokeEm | null>();
   // Coverage answers per face and text; the callers ask about single hinted characters.
   const coverageByFont = new WeakMap<ResolvedFont, Map<string, boolean>>();
@@ -390,6 +402,14 @@ export function createShapedMeasurer(
     return true;
   };
 
+  const usesPrimaryFace = (font: ResolvedFont, text: string, style: ResolvedRunStyle) =>
+    facePreserving ||
+    (missingGlyphFallback &&
+      !style.smallCaps &&
+      !MAY_ASK_FOR_EMOJI.test(text) &&
+      mapsEveryCharacter(font, text)) ||
+    everyCharacterIsFaceByte(text, style.fontFamily);
+
   const measurer: TextMeasurer = {
     hasResolvedFont(style) {
       return resolveFontCached(style) !== null;
@@ -402,6 +422,22 @@ export function createShapedMeasurer(
     syntheticBold(style) {
       const font = resolveFontCached(style);
       return font !== null && isSyntheticBold(style, font);
+    },
+    syntheticBoldParts(text, style) {
+      const font = resolveFontCached(style);
+      if (!font || !style.bold || usesPrimaryFace(font, text, style)) return undefined;
+      try {
+        if (
+          style.smallCaps &&
+          !layoutFaceHasSmallCaps(shaper, baseEnvironment, font, style, smallCapsSupportByFont)
+        )
+          return undefined;
+        const run = shapeLayoutStyleRun(shaper, baseEnvironment, font, style, text);
+        return needsFallbackAdvances(run, style) ? undefined : shapedBoldParts(run);
+      } catch {
+        // Use the same primary-face fallback as the width and caret paths.
+        return undefined;
+      }
     },
     faceCovers(text, style) {
       const font = resolveFontCached(style);
@@ -427,12 +463,23 @@ export function createShapedMeasurer(
       if (byText.size < MAX_COVERAGE_ENTRIES_PER_FONT) byText.set(text, covered);
       return covered;
     },
+    scriptMetrics(style) {
+      if (style.verticalAlign === 'baseline') return undefined;
+      const font = resolveFontCached(style);
+      if (!font) return undefined;
+      let scripts = scriptsByFont.get(font);
+      if (scripts === undefined) {
+        scripts = sfntScriptMetrics(fontTableBytes(font), font.faceIndex);
+        scriptsByFont.set(font, scripts);
+      }
+      return scripts?.[style.verticalAlign];
+    },
     strikeoutMetrics(style) {
       const font = resolveFontCached(style);
       if (!font) return undefined;
       let stroke = strikeoutByFont.get(font);
       if (stroke === undefined) {
-        stroke = sfntStrikeoutStrokeEm(font.bytes, font.faceIndex);
+        stroke = sfntStrikeoutStrokeEm(fontTableBytes(font), font.faceIndex);
         strikeoutByFont.set(font, stroke);
       }
       if (!stroke) return undefined;
@@ -464,27 +511,16 @@ export function createShapedMeasurer(
           ) {
             return unshapedWidth(text, style, syntheticBold);
           }
-          const shaped = (syntheticBold ? shapeLayoutStyleRun : measureLayoutStyleRun)(
-            shaper,
-            baseEnvironment,
-            font,
-            style,
-            text
-          );
-          if (typeof shaped === 'number') total = shaped;
-          else {
-            // Missing-glyph advances do not describe the browser's fallback ink.
-            if (shaped.glyphs.some((glyph) => glyph.id === 0))
-              return unshapedWidth(text, style, syntheticBold);
-            for (const glyph of shaped.glyphs) total += glyph.advanceX;
-            // A face without bold widens each inked glyph when it draws the bold itself.
-            if (syntheticBold)
-              total +=
-                syntheticBoldGlyphCount(shaped) *
-                (layoutRunHalfPointsOf(style) / 2) *
-                SYNTHETIC_BOLD_ADVANCE_EM *
-                baseEnvironment.fixedPointScale;
-          }
+          const shaped = shapeLayoutStyleRun(shaper, baseEnvironment, font, style, text);
+          if (needsFallbackAdvances(shaped, style))
+            return unshapedWidth(text, style, syntheticBold);
+          for (const glyph of shaped.glyphs) total += glyph.advanceX;
+          if (usesSyntheticBold(style, shaped))
+            total +=
+              syntheticBoldGlyphCount(shaped) *
+              (layoutRunHalfPointsOf(style) / 2) *
+              SYNTHETIC_BOLD_ADVANCE_EM *
+              baseEnvironment.fixedPointScale;
         } catch {
           // Shaping refuses malformed or oversized input by design. Falling back keeps a
           // hostile font from taking the document down with it.
@@ -557,8 +593,7 @@ export function createShapedMeasurer(
         )
           return unshapedAdvances(text, style, syntheticBold);
         const run = shapeLayoutStyleRun(shaper, baseEnvironment, font, style, text);
-        if (run.glyphs.some((glyph) => glyph.id === 0))
-          return unshapedAdvances(text, style, syntheticBold);
+        if (needsFallbackAdvances(run, style)) return unshapedAdvances(text, style, syntheticBold);
         const advances =
           shapedCaretAdvances(
             text,
@@ -577,7 +612,7 @@ export function createShapedMeasurer(
               text.length * style.characterSpacingPt +
               wordSpacingAdvance(text, style)
           );
-        if (!advances || !syntheticBold) return advances;
+        if (!advances || !usesSyntheticBold(style, run)) return advances;
         return withSyntheticBoldCaretAdvances(
           advances,
           syntheticBoldGlyphStarts(run),
@@ -601,13 +636,12 @@ export function createShapedMeasurer(
       // lacks, or for a character that selects emoji presentation. The face's own cmap maps
       // every character here, so no face is substituted unless the text can select emoji.
       // Synthesized small capitals shape other characters than the text holds, so they shape.
-      if (
-        facePreserving ||
-        (missingGlyphFallback &&
-          !style.smallCaps &&
-          !MAY_ASK_FOR_EMOJI.test(text) &&
-          mapsEveryCharacter(font, text))
-      ) {
+      // A legacy symbol-encoded face (a `w:sym` character, CT_Sym, §17.3.3.30, or run text in
+      // such a face) stands for its own bytes. A byte the face carries only as a private-use
+      // code is held as its Unicode twin, which a glyph fallback face paints. The named face
+      // still sets the line box, as the face table does when the face is unavailable, so the
+      // twin of an empty check box keeps the baseline of the face it stands for.
+      if (usesPrimaryFace(font, text, style)) {
         const metrics = faceLineMetrics(font, style, entry);
         const baseline = Math.max(0, metrics.baseline);
         const descent = Math.max(0, metrics.height - metrics.baseline);
@@ -619,6 +653,22 @@ export function createShapedMeasurer(
         const run = shapeLayoutStyleRun(shaper, baseEnvironment, font, style, text);
         let baseline = 0;
         let descent = 0;
+        // A missing U+2060 has no visible glyph, so shaping can discard it
+        // before fallback. Keep the symbol face in automatic
+        // line spacing (w:rFonts, CT_Fonts, ECMA-376 Part 1 §17.3.2.26;
+        // w:spacing, CT_Spacing, §17.3.1.33). Leave the advance at zero.
+        if (
+          missingGlyphFallback &&
+          text.includes('\u2060') &&
+          fontMapsCodePoint(font, 0x2060) === false
+        ) {
+          const box = standInLineBox(GLYPH_FALLBACK_FAMILIES[0]!, SYMBOL_STAND_IN_FAMILY);
+          if (box) {
+            const size = (layoutRunHalfPointsOf(style) / 2) * layoutRunSizeFactorOf(style);
+            baseline = box.baselineEm * size;
+            descent = (box.heightEm - box.baselineEm) * size;
+          }
+        }
         for (const span of run.fontSpans) {
           const metrics = faceLineMetrics(span.font, style, entry);
           baseline = Math.max(baseline, metrics.baseline);
@@ -631,35 +681,40 @@ export function createShapedMeasurer(
       return faceLineMetrics(font, style, entry);
     },
   };
-  const partition = partitionWidthsOf(shaper);
-  if (partition)
-    registerWidthPreparation(measurer, (text, boundaries, first, end, style) => {
-      const entry = entryOf(style);
-      const font = entry.font;
-      if (!font || style.smallCaps || isSyntheticBold(style, font)) return;
-      const cache = widthsFor(entry, font, style);
-      const parts = missingWidthParts(text, boundaries, first, end, style, cache);
-      if (parts.size < 2) return;
-      const ends: number[] = [];
-      let joined = '';
-      for (const part of parts) {
-        joined += part;
-        ends.push(joined.length);
-      }
-      // The joint request can exceed a limit even when its separate words fit.
-      // Each individual request remains authoritative when the joint request cannot prove its widths.
-      try {
-        const widths = partition(layoutShapeInput(baseEnvironment, font, style, joined), ends);
-        if (widths) {
-          let i = 0;
-          for (const part of parts)
-            cacheWidth(cache, part, widths[i++]! / baseEnvironment.fixedPointScale);
-        }
-      } catch {
-        return;
-      }
-    });
   return withAuthoredCjkGapMetric(measurer, automaticTextSpacingGap!);
+}
+
+/**
+ * ECMA-376 Part 1 §17.3.2.1 w:b and §17.3.2.2 w:bCs (CT_OnOff) apply to
+ * each character in their script. A w:rFonts face (CT_Fonts, §17.3.2.26)
+ * can supply real bold while a fallback face needs synthesized bold.
+ * Use the faces that drew the glyphs for both widths and caret positions.
+ */
+function usesSyntheticBold(style: ResolvedRunStyle, run: ShapedRun): boolean {
+  return style.bold && run.fontSpans.some((span) => isSyntheticBold(style, span.font));
+}
+
+/**
+ * A w:sym (CT_Sym, ECMA-376 Part 1, 17.3.3.30) addresses its own face.
+ * A symbol byte in w:t (CT_Text, 17.3.3.31) uses w:rFonts (CT_Fonts, 17.3.2.26).
+ * If another face draws the Unicode equivalent, use the named face's advance
+ * for both wrapping and caret positions, as we do when that face is absent.
+ */
+function needsFallbackAdvances(run: ShapedRun, style: ResolvedRunStyle): boolean {
+  return (
+    needsHostAdvances(run) ||
+    (run.fontSpans.some((span) => span.fallbackIndex !== null) &&
+      everyCharacterIsFaceByte(run.text, style.fontFamily))
+  );
+}
+
+/** Whether a symbol-encoded family names a face byte for each character of the text. */
+function everyCharacterIsFaceByte(text: string, family: string | null | undefined): boolean {
+  if (!isSymbolEncodedFamily(family)) return false;
+  for (let offset = 0; offset < text.length; offset++) {
+    if (symbolFaceByteOf(text.charCodeAt(offset), family!) === null) return false;
+  }
+  return true;
 }
 
 /**

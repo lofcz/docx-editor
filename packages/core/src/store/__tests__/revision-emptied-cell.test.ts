@@ -220,7 +220,7 @@ test('accepting the deleted last paragraph of a cell joins it into the paragraph
 });
 
 for (const how of ['all', 'card'] as const)
-  test(`rejecting an inserted last paragraph of a cell keeps an empty paragraph (${how})`, () => {
+  test(`rejecting an inserted last paragraph of a cell restores the cell (${how})`, () => {
     const inserted =
       `<w:p><w:pPr><w:rPr><w:ins w:id="${next++}" w:author="Ann"/></w:rPr></w:pPr>` +
       `<w:ins w:id="${next++}" w:author="Ann"><w:r><w:t>a2</w:t></w:r></w:ins></w:p>`;
@@ -235,7 +235,7 @@ for (const how of ['all', 'card'] as const)
     const xml = serializeOoxmlPart(part);
     expect(revisionItemsOf(part)).toEqual([]);
     expect(xml).not.toContain('a2');
-    expect(xml.match(/<w:p[ >/]/g)).toHaveLength(4);
+    expect(xml.match(/<w:p[ >/]/g)).toHaveLength(3);
   });
 
 test('rejecting the deletion keeps the cell and its text', () => {

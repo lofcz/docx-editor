@@ -3,13 +3,7 @@ Copyright (c) 2026 Eigenpal, Inc. All rights reserved.
 Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/pro/LICENSE.md.
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
-import {
-  partNameKey,
-  isAtomicContentControl,
-  type OoxmlElement,
-  type OoxmlPackage,
-  type OoxmlTextNode,
-} from '@docx-editor.dev/core/store';
+import type { OoxmlElement, OoxmlPackage, OoxmlTextNode } from '@docx-editor.dev/core/store';
 import type {
   CanonicalBinaryDescriptor,
   CanonicalPrimitiveEffect,
@@ -33,6 +27,12 @@ import { linearizeParagraph } from './paragraph-linear.ts';
 import { SharedTextValueRefused } from './paragraph-text-codec.ts';
 import { writeInlineText } from './paragraph-text-view.ts';
 import { encodeItems } from './paragraph-text.ts';
+import {
+  isOpaquePartType,
+  makeOpaquePartEntry,
+  nodeCountOf,
+  opaquePartXml,
+} from './opaque-parts.ts';
 
 export interface BlobBytesStore {
   get(digest: string): Uint8Array | null;
@@ -159,8 +159,7 @@ function visitNode(
   node: OoxmlElement | OoxmlTextNode,
   parentId: LogicalId | null,
   depth: number,
-  counts: { nodes: number },
-  recordOwned = false
+  counts: { nodes: number }
 ): LimitCode | null {
   if (depth > registry.limits.maxTreeDepth) return 'tree-too-deep';
   if (rejectDangerousKey(node.id)) return 'prototype-key';
@@ -168,7 +167,7 @@ function visitNode(
   if (counts.nodes > registry.limits.maxNodes) return 'too-many-nodes';
   if (node.kind === 'textValue') {
     if (node.value.length > registry.limits.maxTextLength) return 'text-too-long';
-    registry.putText(idOf(node), node.value, recordOwned);
+    registry.putText(idOf(node), node.value);
   } else {
     if (node.attributes.length > registry.limits.maxAttributes) return 'too-many-attributes';
     if (node.children.length > registry.limits.maxChildren) return 'too-many-children';
@@ -194,18 +193,19 @@ function visitNode(
       attributes: encodedAttributesOf(node),
       bindings: encodedBindingsOf(node),
     });
-    const owned = recordOwned || isAtomicContentControl(node);
-    if (node.kind === 'paragraph' && !owned) {
+    if (node.kind === 'paragraph') {
       const error = visitParagraph(registry, node, depth, counts);
       if (error) return error;
     } else {
       for (const child of node.children) {
-        const error = visitNode(registry, child, idOf(node), depth + 1, counts, owned);
+        const error = visitNode(registry, child, idOf(node), depth + 1, counts);
         if (error) return error;
       }
     }
   }
-  if (parentId) registry.childArray(parentId).push([idOf(node)]);
+  if (parentId) {
+    registry.spliceChildren(parentId, registry.childArray(parentId).length, 0, [idOf(node)]);
+  }
   return null;
 }
 
@@ -303,6 +303,23 @@ export async function seedPackage(
           error = 'invalid-string';
           return;
         }
+        // A part longer than one shared value stays records, as every other part.
+        const xml = isOpaquePartType(part.contentType)
+          ? opaquePartXml(part, pkg.partBytes.get(name), registry.limits)
+          : null;
+        if (xml !== null) {
+          // Its nodes count against `maxNodes` as records do: the view builds every one.
+          counts.nodes += nodeCountOf(part);
+          if (counts.nodes > registry.limits.maxNodes) {
+            error = 'too-many-nodes';
+            return;
+          }
+          registry.schema.parts.set(
+            name,
+            makeOpaquePartEntry({ name, id: part.id, contentType: part.contentType, xml })
+          );
+          continue;
+        }
         const visitError = visitNode(registry, part.root, null, 0, counts);
         if (visitError) {
           error = visitError;
@@ -360,12 +377,7 @@ export async function seedPackage(
         registry.putContentTypeOverride(partName, mediaType);
       }
       for (const descriptor of binaries.descriptors) {
-        registry.putBinary(
-          descriptor,
-          pkg.contentTypes.overrides.has(
-            partNameKey('/' + descriptor.storageKey.replace(/^\//, ''))
-          )
-        );
+        registry.putBinary(descriptor);
       }
       // Initialization is the LAST write. Yjs commits everything already written when a limit
       // refusal stops this callback, so marking the room initialized first left a FAILED seed

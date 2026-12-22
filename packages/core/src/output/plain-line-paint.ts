@@ -1,24 +1,37 @@
+// One painted text node for the plain words of a line.
+//
+// Paint only: the published line keeps a span per word for hit testing and exporters.
+
 import type { LineRecord, StyleSpanRecord } from '../layout/semantic-records.ts';
 
+/** What a span of ordinary text records. A span with any other field keeps its own element. */
+const TEXT_FIELDS: ReadonlySet<string> = new Set([
+  'range',
+  'text',
+  'props',
+  'style',
+  'fontSlot',
+  'box',
+  'caretEdges',
+  // The blank after the last visible word: the joined span carries the value of that word.
+  'lineEndBlankPt',
+]);
+
 /** A word boundary can share a DOM range only when the browser can paint its natural advance. */
-function plainText(span: StyleSpanRecord, allowClippedSpace = false): boolean {
-  return (
-    !span.projected &&
-    !span.unsupported &&
-    !span.noteSeparator &&
-    !span.equation &&
-    !span.inlineWidget &&
-    !span.fieldAtom &&
-    !span.link &&
-    !span.revisions?.length &&
-    !span.changeSites?.length &&
-    !span.syntheticBold &&
-    (!span.lineEndWhitespace || allowClippedSpace) &&
-    !span.wrapAdvanceBefore &&
-    span.glyphOffsetPt === undefined &&
-    span.text.length === span.range.end - span.range.start &&
-    /^[\x20-\x7e\u00c0-\u017f]+$/.test(span.text)
-  );
+function plainText(span: StyleSpanRecord, clippedSpace = false): boolean {
+  if (
+    span.text.length !== span.range.end - span.range.start ||
+    !/^[\x20-\x7e\u00c0-\u017f]+$/.test(span.text)
+  )
+    return false;
+  for (const key in span)
+    if (
+      !TEXT_FIELDS.has(key) &&
+      span[key as keyof StyleSpanRecord] !== undefined &&
+      !(clippedSpace && key === 'lineEndWhitespace')
+    )
+      return false;
+  return true;
 }
 
 /** Layout retains each word for hit testing. Plain, contiguous words share one painted text node. */
@@ -72,6 +85,7 @@ export function plainLineForPaint(line: LineRecord): LineRecord {
     text: words.map((span) => span.text).join(''),
     range: { ...first.range, end: end.range.end },
     box: { ...first.box, width: end.box.x + end.box.width - first.box.x },
+    ...(end.lineEndBlankPt === undefined ? {} : { lineEndBlankPt: end.lineEndBlankPt }),
   };
   return {
     ...line,

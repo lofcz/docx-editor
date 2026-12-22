@@ -25,7 +25,8 @@ function measurer(
   codePageBit: number,
   gap = 0,
   ascent = 1760,
-  request: typeof FIXTURE | typeof STAND_IN | typeof BOLD = FIXTURE
+  request: typeof FIXTURE | typeof STAND_IN | typeof BOLD = FIXTURE,
+  unitsPerEm = 2048
 ) {
   const bytes = new Uint8Array(
     readFileSync(new URL('./fixtures/fonts/DejaVuSans.ttf', import.meta.url))
@@ -34,9 +35,10 @@ function measurer(
   for (let index = 0; index < view.getUint16(4); index++) {
     const record = 12 + index * 16;
     const offset = view.getUint32(record + 8);
+    if (view.getUint32(record) === 0x68656164) view.setUint16(offset + 18, unitsPerEm);
     if (view.getUint32(record) === 0x68686561) {
       view.setInt16(offset + 4, ascent);
-      view.setInt16(offset + 6, -288);
+      view.setInt16(offset + 6, (-288 * unitsPerEm) / 2048);
       view.setInt16(offset + 8, gap);
     }
     if (view.getUint32(record) === 0x4f532f32) {
@@ -85,6 +87,29 @@ test.each([17, 18, 19, 20])(
   }
 );
 
+test.each([0, 36])(
+  'round both sides of a one-em face in font units before scaling (gap %s)',
+  (gap) => {
+    const measure = measurer(17, gap, 220, FIXTURE, 256);
+    // 15% of the face on each side is 38.4 font units. Each side takes 38.
+    for (const fontSizePt of [10, 11, 12, 22]) {
+      const style = { ...DEFAULT_RUN_STYLE, fontFamily: FIXTURE.family, fontSizePt };
+      const line = measure.lineMetrics(style, '☐');
+      expect(line.height).toBeCloseTo((fontSizePt * 332) / 256, 4);
+      expect(line.baseline).toBeCloseTo((fontSizePt * 258) / 256, 4);
+      expect(measure.lineMetrics({ ...style, verticalAlign: 'superscript' }).height).toBeCloseTo(
+        line.height * 0.65,
+        4
+      );
+    }
+  }
+);
+
+test('a one-em face without East Asian code pages gets no extra space', () => {
+  const measure = measurer(0, 0, 220, FIXTURE, 256);
+  expect(measure.lineMetrics({ ...DEFAULT_RUN_STYLE, fontSizePt: 11 }).height).toBeCloseTo(11, 4);
+});
+
 test.each([0, 16, 21, 31])('other code pages do not add CJK leading (bit %s)', (bit) => {
   expect(measurer(bit).lineMetrics({ ...DEFAULT_RUN_STYLE, fontSizePt: 11 }).height).toBeCloseTo(
     11,
@@ -93,7 +118,7 @@ test.each([0, 16, 21, 31])('other code pages do not add CJK leading (bit %s)', (
 });
 
 test('a one-em CJK face with a small gap takes the same 1.3em line', () => {
-  // SimSun declares a one-em box plus 36/256 em of leading; Word lays its 12pt lines
+  // SimSun declares a one-em box plus 36/256 em of leading; its 12pt lines lay out
   // 15.6pt apart, the same box as a face with no leading.
   const metrics = measurer(18, 288).lineMetrics({ ...DEFAULT_RUN_STYLE, fontSizePt: 12 });
   expect(metrics.height).toBeCloseTo(12 * 1.3, 2);

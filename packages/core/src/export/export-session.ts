@@ -14,6 +14,7 @@ import {
 
 import {
   openHeadlessDocument,
+  settingsPartOf,
   type HeadlessDocumentRejection,
   type HeadlessDocumentView,
   type ImageDecodePort,
@@ -23,6 +24,11 @@ import {
   createDocumentFurnitureSource,
   type CreateDocumentFurnitureSourceOptions,
 } from '../layout/document-furniture-source.ts';
+import {
+  hyphenationLoadsPendingFor,
+  hyphenationPatternsUnavailableFor,
+  recordHyphenationRequests,
+} from '../layout/hyphenation/hyphenation-languages.ts';
 import { createDocumentLinkProjectors } from '../layout/document-link-projector.ts';
 import { createDocumentStyleDependencies } from '../layout/document-style-deps.ts';
 import { copyValidFieldDate } from '../layout/field-date.ts';
@@ -38,7 +44,11 @@ import { sniffImageMime } from '../store/package/image-resources.ts';
 import { IMAGE_RESOURCE_HARD_CEILINGS } from '../store/runtime/limits.ts';
 import { createInlineDrawingLayoutBundle } from '../layout/inline-drawing-source.ts';
 import { releasePageFieldProjectionState } from '../layout/field-page-furniture.ts';
-import { createParagraphLayoutCache, type ParagraphLayoutCache } from '../layout/layout-cache.ts';
+import {
+  createExportParagraphLayoutCache,
+  createParagraphLayoutCache,
+  type ParagraphLayoutCache,
+} from '../layout/layout-cache.ts';
 import {
   createReadThroughParagraphCache,
   liveSurfaceExportSeedOf,
@@ -93,7 +103,7 @@ export interface OpenDocumentForExportOptions {
   /**
    * Text measurement used for line wrapping and pagination. Omit only when deterministic
    * approximate pagination is acceptable. Core then uses a fixed-width fallback that neither
-   * resolves nor shapes the document's fonts, so line and page breaks can differ from Word.
+   * resolves nor shapes the document's fonts, so line and page breaks can differ.
    * Exporters promising physical-page fidelity must supply a font-backed measurer. For immutable
    * DOCX bytes with document-aware font origins, use {@link openFontBackedDocumentForExport};
    * {@link acquireSharedExportShaping} is for process-static prepared configurations or a live
@@ -116,7 +126,14 @@ export interface OpenDocumentForExportOptions {
   /** Retain incremental state for a live view. Defaults to true for views and false for bytes. */
   readonly reuseAcrossRevisions?: boolean;
   /**
-   * Show DATE and TIME fields that have a `\@` date-time picture at this moment, as the editor's
+   * The caller is the only reader of each layout and does not change it. The session then
+   * returns the layout without the recursive freeze, which visits every record of a long
+   * document. Only for sessions without reuse across revisions.
+   * @internal
+   */
+  readonly singleReaderLayout?: boolean;
+  /**
+   * Show DATE and TIME fields at this moment, as the editor's
    * `fieldDate` option does. This covers complex fields (`w:fldChar`, `CT_FldChar`, ECMA-376
    * Part 1, 17.16.18) and simple fields (`w:fldSimple`, `CT_SimpleField`, 17.16.19): DATE
    * (17.16.5.13), TIME (17.16.5.65), and the picture (17.16.4.1). Pass `ChromeExportView.fieldDate` here to export
@@ -126,6 +143,13 @@ export interface OpenDocumentForExportOptions {
    * not a valid `Date`.
    */
   readonly fieldDate?: Date;
+  /**
+   * The language of text whose `w:lang` (ECMA-376 Part 1, §17.3.2.20) names none at any level
+   * of the style hierarchy, such as `de-DE`. Automatic hyphenation uses it, as the editor's
+   * hyphenation module option `defaultLanguage` does. Optional hyphens work without a language.
+   * Core ignores invalid language tags. PDF export rejects them with a `TypeError`.
+   */
+  readonly defaultLanguage?: string;
 }
 
 /**
@@ -308,7 +332,12 @@ function resourceIsPending(resource: ImageResourceState): boolean {
 function layoutHasPendingImages(layout: SemanticLayout): boolean {
   let pending = false;
   forEachSemanticDrawing(layout, ({ drawing }) => {
-    if (resourceIsPending(drawing.resource)) pending = true;
+    // A group's own picture can settle at once while a layer picture still loads.
+    if (
+      resourceIsPending(drawing.resource) ||
+      drawing.groupPictureLayers?.some((layer) => resourceIsPending(layer.resource))
+    )
+      pending = true;
   });
   return pending;
 }
@@ -365,6 +394,9 @@ export function openDocumentForExport(
 
   const initialView = opened.view;
   const reuseAcrossRevisions = options.reuseAcrossRevisions ?? sourceIsView;
+  if (options.singleReaderLayout && reuseAcrossRevisions)
+    throw new TypeError('singleReaderLayout requires a session without reuse across revisions');
+  const singleReaderLayout = options.singleReaderLayout === true;
   const timeoutMs = normalizedResourceTimeout(options.resourceTimeoutMs);
   const canUseLiveSurfaceSeed =
     reuseAcrossRevisions &&
@@ -384,9 +416,9 @@ export function openDocumentForExport(
     (options.measurer ? 'host-export-measurer' : 'export-fixed-measurer');
   // Byte exports are immutable one-shot snapshots. Their break cache exists only to share work
   // inside the pass, so release entries after placement instead of retaining them across revisions.
-  const localParagraphCache = createParagraphLayoutCache<never>({
-    retainAcrossPasses: reuseAcrossRevisions,
-  });
+  const localParagraphCache = reuseAcrossRevisions
+    ? createParagraphLayoutCache<never>()
+    : createExportParagraphLayoutCache<never>();
   const initialParagraphCache = warmLiveCache
     ? createReadThroughParagraphCache(
         warmLiveCache.paragraphCache as ParagraphLayoutCache<never>,
@@ -445,13 +477,19 @@ export function openDocumentForExport(
     sessions: new Map(),
     completed: new Map(),
     inFlight: new Map(),
-    styles: createDocumentStyleDependencies(initialView),
+    styles: createDocumentStyleDependencies(initialView, {
+      defaultLanguage: options.defaultLanguage,
+    }),
     fieldLinks: new Map(),
     links: createDocumentLinkProjectors(initialView),
     drawingBundle: initialDrawingBundle,
     furniture: new Map(),
   };
   const resourceAbort = new AbortController();
+  // The pattern sets that this session's passes asked for, and those it stopped waiting for at
+  // a time limit. Passes lay out without a set given up; the layout reports a missing set.
+  const requestedPatterns = new Set<string>();
+  const givenUpPatterns = new Set<string>();
   const callerSignal = options.signal;
   let callerAborted = false;
   const unavailableError = (): ExportResourceError =>
@@ -533,7 +571,7 @@ export function openDocumentForExport(
           finish(
             new ExportResourceError(
               'timedOut',
-              `Image resources did not settle within ${timeoutMs}ms`
+              `Image resources exceed the resource time limit: they did not settle within ${timeoutMs} ms (resourceTimeoutMs)`
             )
           );
           return;
@@ -567,7 +605,7 @@ export function openDocumentForExport(
     if (Date.now() >= absoluteDeadline) {
       throw new ExportResourceError(
         'timedOut',
-        `Export layout did not stabilize within ${timeoutMs}ms`
+        `Export layout exceeds the resource time limit: it did not stabilize within ${timeoutMs} ms (resourceTimeoutMs)`
       );
     }
     const state = activeState!;
@@ -674,43 +712,67 @@ export function openDocumentForExport(
       if (!seededLayout) state.drawingBundle.sync(state.view);
       const restartedBeforeLayout = restartOnRevisionDrift();
       if (restartedBeforeLayout) return restartedBeforeLayout;
-      const layout =
-        seededLayout ??
-        layoutDocumentView({
-          view: state.view,
-          revision: state.view.packageRevision(),
-          measurer: state.measurer,
-          cache: state.paragraphCache,
-          session,
-          producer,
-          styleCascade,
-          defaultTabStopPt: state.styles.defaultTabStopPt,
-          numberingIndex: state.styles.numberingIndex,
-          furniture: source,
-          compatibilityMode: state.styles.compatibilityMode,
-          linkProjectors: state.links,
-          projectFieldLink: (spec) => fieldLinks.project(spec),
-          inlineDrawingLayout: state.drawingBundle.bodyContext,
-          inlineDrawingLayoutForPart: (partName) => state.drawingBundle.contextForPart(partName),
-          drawingTokenForParagraph: (paragraph) =>
-            state.drawingBundle.drawingTokenForParagraph(paragraph, state.view.part().name),
-          drawingTokenForParagraphForPart: (partName, paragraph) =>
-            state.drawingBundle.drawingTokenForParagraph(paragraph, partName),
-          drawingLayoutEpoch: state.drawingBundle.cacheTokenForPart(state.view.part().name),
-          drawingLayoutEpochForPart: (partName) => state.drawingBundle.cacheTokenForPart(partName),
-          displayMode: effectiveLayoutMode,
-          revisionAuthorFilter: effectiveViewFilter,
-          showFieldCodes: false,
-          bodyBlockLimit: undefined,
-          // Export paints every field as one unit; the painted text is the same in both modes.
-          fieldResults: 'atomic',
-          // Exported pages follow the document alone, never a live view's widget measurements.
-          blockReservations: undefined,
-          contentControlCollapse: undefined,
-          // Saved DATE and TIME results unless the caller asked for a moment.
-          fieldDate,
-        } satisfies LayoutDocumentViewOptions & Record<keyof LayoutDocumentViewOptions, unknown>);
-      if (!layoutHasPendingImages(layout)) {
+      const layout = recordHyphenationRequests(
+        requestedPatterns,
+        () =>
+          seededLayout ??
+          layoutDocumentView({
+            view: state.view,
+            revision: state.view.packageRevision(),
+            measurer: state.measurer,
+            cache: state.paragraphCache,
+            session,
+            producer,
+            styleCascade,
+            defaultTabStopPt: state.styles.defaultTabStopPt,
+            numberingIndex: state.styles.numberingIndex,
+            furniture: source,
+            compatibilityMode: state.styles.compatibilityMode,
+            linkProjectors: state.links,
+            projectFieldLink: (spec) => fieldLinks.project(spec),
+            inlineDrawingLayout: state.drawingBundle.bodyContext,
+            inlineDrawingLayoutForPart: (partName) => state.drawingBundle.contextForPart(partName),
+            drawingTokenForParagraph: (paragraph) =>
+              state.drawingBundle.drawingTokenForParagraph(paragraph, state.view.part().name),
+            drawingTokenForParagraphForPart: (partName, paragraph) =>
+              state.drawingBundle.drawingTokenForParagraph(paragraph, partName),
+            drawingLayoutEpoch: state.drawingBundle.cacheTokenForPart(state.view.part().name),
+            drawingLayoutEpochForPart: (partName) =>
+              state.drawingBundle.cacheTokenForPart(partName),
+            displayMode: effectiveLayoutMode,
+            revisionAuthorFilter: effectiveViewFilter,
+            showFieldCodes: false,
+            bodyBlockLimit: undefined,
+            // Export paints every field as one unit; the painted text is the same in both modes.
+            fieldResults: 'atomic',
+            // Exported pages follow the document alone, never a live view's widget measurements.
+            blockReservations: undefined,
+            contentControlCollapse: undefined,
+            // Saved DATE and TIME results unless the caller asked for a moment.
+            fieldDate,
+          } satisfies LayoutDocumentViewOptions & Record<keyof LayoutDocumentViewOptions, unknown>)
+      );
+      // The pass started to load hyphenation patterns for a language it needs. The load moves the
+      // layout producer, so the next pass breaks those paragraphs again, headers and footers too.
+      // Only a document that turns on `w:autoHyphenation` waits, only for the sets that its passes
+      // asked for, and for at most half the time left.
+      const hyphenates = state.styles.styleCascade()?.autoHyphenation === true;
+      const awaited = hyphenates
+        ? [...requestedPatterns].filter((key) => !givenUpPatterns.has(key))
+        : [];
+      const patterns = hyphenationLoadsPendingFor(awaited);
+      if (patterns) {
+        const until = Date.now() + Math.max(0, deadline - Date.now()) / 2;
+        if (!(await patternsBefore(patterns, until, resourceAbort.signal)))
+          for (const key of awaited) givenUpPatterns.add(key);
+        assertActive();
+        continue;
+      }
+      // w:lvlPicBulletId (CT_DecimalNumber, ECMA-376 Part 1 §17.9.9) can
+      // reference a w:numPicBullet (CT_NumPicBullet, §17.9.20). A marker
+      // is not a drawing. Wait for the bundle even when no drawing needs
+      // another pass, so a pending marker cannot reach a PDF or print.
+      if (state.drawingBundle.pendingResourceCount() === 0 && !layoutHasPendingImages(layout)) {
         const restartedBeforePublish = restartOnRevisionDrift();
         if (restartedBeforePublish) return restartedBeforePublish;
         if (!reuseAcrossRevisions) {
@@ -749,10 +811,22 @@ export function openDocumentForExport(
                   )
               )
           ),
-          contentWarnings: collectExportContentWarnings(state.view),
+          contentWarnings:
+            hyphenates && hyphenationPatternsUnavailableFor(requestedPatterns)
+              ? Object.freeze([
+                  ...collectExportContentWarnings(state.view),
+                  {
+                    code: 'hyphenation-patterns-unavailable' as const,
+                    partName: settingsPartOf(pkg)?.name ?? '/word/settings.xml',
+                  },
+                ])
+              : collectExportContentWarnings(state.view),
           reviewArtifacts,
         };
-        const published = publishEngineSemanticLayout(enrichedLayout);
+        // No other reader can see a single-reader layout, so it has no shared state to protect.
+        const published = singleReaderLayout
+          ? enrichedLayout
+          : publishEngineSemanticLayout(enrichedLayout);
         state.completed.set(mode, { revision, pkg, internal: layout, published });
         return published;
       }
@@ -773,7 +847,7 @@ export function openDocumentForExport(
     }
     throw new ExportResourceError(
       'nonConvergent',
-      `Image resources did not reach quiescence after ${MAX_CONVERGENCE_PASSES} layout passes`
+      `Export layout exceeds the limit of ${MAX_CONVERGENCE_PASSES} layout passes: image resources did not settle`
     );
   };
 
@@ -866,4 +940,42 @@ export function openDocumentForExport(
     dispose: disposeSession,
   };
   return { ok: true, session: exportSession };
+}
+
+/** The longest delay that timers keep; a longer one fires at once. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/**
+ * Wait for hyphenation patterns until the export deadline: true when they arrived, false at the
+ * deadline. The loads go on for other sessions. An abort rejects with `aborted`. The first check
+ * waits one task, so a load that settles in a microtask arrives after a slow layout pass too.
+ */
+function patternsBefore(
+  patterns: Promise<void>,
+  deadline: number,
+  signal: AbortSignal
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const finish = (arrived: boolean, error?: ExportResourceError): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', aborted);
+      if (error) reject(error);
+      else resolve(arrived);
+    };
+    const aborted = (): void =>
+      finish(false, new ExportResourceError('aborted', 'Export resource settlement was aborted'));
+    const check = (): void => {
+      const remaining = deadline - Date.now();
+      if (remaining > 0) timer = setTimeout(check, Math.min(remaining, MAX_TIMER_DELAY_MS));
+      else finish(false);
+    };
+    if (signal.aborted) return aborted();
+    signal.addEventListener('abort', aborted, { once: true });
+    patterns.then(() => finish(true));
+    timer = setTimeout(check, 0);
+  });
 }

@@ -2,7 +2,7 @@
 # Compromised packages (stolen maintainer tokens) are almost always yanked
 # within hours, well before this window elapses.
 #
-# Two package streams, one grouped PR each per week:
+# Two package streams:
 #
 #   library  — the root workspace minus examples/. It uses the `bun` ecosystem
 #              because the root lockfile is `bun.lock`; the `npm` ecosystem
@@ -22,8 +22,15 @@
 # `tailwindcss` stays on 3: the core dist stylesheet and most examples use a v3
 # config, and v4 needs a config migration, not a version bump.
 #
+# `@embedpdf/*` stays on 2 in the docx-to-pdf example. Version 3 is a rewrite:
+# it drops `models`, `engines`, and `pdfium`, and the 2.x plugins pin
+# `@embedpdf/core` 2.x as a peer. A one-package major bump breaks the viewer;
+# move the whole family together as a viewer migration.
+#
 # Dependabot v2 rejects YAML aliases (dependabot-core#1582), so the cooldown
 # and group blocks are spelled out per entry.
+#
+# update-bun.yml updates the runtime and types together. Ignore only routine version updates.
 version: 2
 updates:
   - package-ecosystem: 'bun'
@@ -42,6 +49,14 @@ updates:
         patterns: ['*']
         update-types: ['minor', 'patch']
     ignore:
+      - dependency-name: '@types/bun'
+        update-types: ['version-update:semver-patch', 'version-update:semver-minor', 'version-update:semver-major']
+      - dependency-name: 'bun-types'
+        update-types: ['version-update:semver-patch', 'version-update:semver-minor', 'version-update:semver-major']
+      # Emit Vue declarations against 3.3. Keep the workspace runtime in sync
+      # with the exact Vue version in the root overrides and resolutions.
+      - dependency-name: 'vue-declaration-runtime'
+        update-types: ['version-update:semver-minor', 'version-update:semver-major']
       - dependency-name: 'typescript'
         update-types: ['version-update:semver-major']
       - dependency-name: 'tailwindcss'
@@ -62,9 +77,15 @@ updates:
         patterns: ['*']
         update-types: ['minor', 'patch']
     ignore:
+      - dependency-name: '@types/bun'
+        update-types: ['version-update:semver-patch', 'version-update:semver-minor', 'version-update:semver-major']
+      - dependency-name: 'bun-types'
+        update-types: ['version-update:semver-patch', 'version-update:semver-minor', 'version-update:semver-major']
       - dependency-name: 'typescript'
         update-types: ['version-update:semver-major']
       - dependency-name: 'tailwindcss'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@embedpdf/*'
         update-types: ['version-update:semver-major']
 
   # Collaboration release fixtures are immutable: scripts/collaboration

@@ -44,6 +44,7 @@ export {
   type OoxmlProperty,
   type ParagraphOffsetIndex,
   type Segment,
+  type TableHeaderRowFlag,
   type TreeDocOp,
   type TreeDocOpKind,
   type DrawingTreeDocOp,

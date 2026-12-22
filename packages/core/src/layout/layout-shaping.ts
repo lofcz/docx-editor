@@ -10,9 +10,11 @@ import {
   prepareFontResourceDefinition,
   prepareFontResourceDefinitionAsync,
   preparedFontResourceActualHash,
+  sampledMatch,
   sha256FontBytes,
   type FontRequest,
 } from './font-resource.ts';
+import type { FontSubstituteMatch } from './font-substitution-table.ts';
 import {
   HARFBUZZ_SHAPING_LIBRARY,
   createHarfBuzzTextShaper,
@@ -41,8 +43,10 @@ const NORMALIZATION_POLICY = 'none' as const;
 // exporters, and future hosts shape the same document identically. Before this composition moved
 // into layout, the browser called createShapedMeasurer without either option and therefore executed
 // these defaults. Changing them is a pagination migration even though the old, ignored shaping
-// metadata happened to claim a different pair.
-const FIXED_POINT_SCALE = 1000;
+// metadata happened to claim a different pair. Advances keep 1/100000 pt: at 1/1000 pt the
+// rounding of each glyph adds up, and a line of many equal glyphs that exactly fills its measure
+// no longer fits it.
+const FIXED_POINT_SCALE = 100_000;
 const ROUNDING_MODE = 'halfToEven' as const;
 const LIGATURE_CARET_POLICY = 'cluster-edges-only' as const;
 const DEFAULT_SHAPING_SCRIPT = 'Latn';
@@ -63,6 +67,8 @@ export interface LayoutFontSubstitution {
   readonly from: FontRequest;
   readonly to: FontRequest;
   readonly lineMetrics?: { readonly heightEm: number; readonly baselineEm: number };
+  /** How closely `to` keeps the widths of `from`. Omitted means `metric`. */
+  readonly match?: FontSubstituteMatch;
 }
 
 /** Structural font configuration shared by browser and server hosts. @public */
@@ -274,6 +280,7 @@ function snapshotLayoutFontConfigurationInternal(
                 }),
               }
             : {}),
+          ...sampledMatch(substitution.match),
         })
       );
     }
@@ -404,6 +411,8 @@ function canonicalFontConfiguration(
                 Record<keyof NonNullable<LayoutFontSubstitution['lineMetrics']>, unknown>
               >)
             : null,
+          // Part of the identity: a cached export must not answer with another match.
+          match: sampledMatch(substitution.match).match ?? null,
         }) satisfies Readonly<Record<keyof LayoutFontSubstitution, unknown>>
     ),
     defaultFont: canonicalDefaultFont(configuration.defaultFont, includeOperationContext),

@@ -7,6 +7,7 @@ import {
   paragraphOffsetIndex,
   insertionLandingNodeId,
 } from './tree-op-segments.ts';
+import { isStruckControl } from './struck-control-owner.ts';
 import type { TreeOpRejection } from './tree-op-types.ts';
 
 /** A named text owner must cover this exact paragraph offset. */
@@ -22,6 +23,8 @@ export function namedOwnerRefusal(
   if (!owner) return 'unknown-content-control';
   if (owner.kind !== 'contentControl' && !(allowHyperlink && owner.kind === 'hyperlink'))
     return 'not-a-content-control';
+  // A control a tracked deletion strikes whole has no live place for text (`isStruckControl`).
+  if (isStruckControl(part, inside)) return 'deleted-content-control';
   const paragraph = findNode(part, paragraphId);
   if (!paragraph || !isParagraph(paragraph)) return null;
   const span = holds(owner, paragraphId)

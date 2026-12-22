@@ -113,7 +113,8 @@ export function putCaret(surface: PaginatedSurface, offset: number, paragraphInd
 export function selectCellRectangle(
   surface: PaginatedSurface,
   from: { row: number; column: number },
-  to: { row: number; column: number }
+  to: { row: number; column: number },
+  options: { readonly asRows?: boolean } = {}
 ): void {
   const table = surface
     .layout()
@@ -139,7 +140,8 @@ export function selectCellRectangle(
     address(to.row, to.column)
   );
   if (!rectangle) throw new Error('cell rectangle failed');
-  surface.setCellSelection(rectangle);
+  // `asRows`: selected as rows, as the row grip and Select row do; otherwise as a drag does.
+  surface.setCellSelection(options.asRows ? { ...rectangle, selectedAsRows: true } : rectangle);
 }
 
 export function mount(body: string): { surface: PaginatedSurface; container: HTMLElement } {
@@ -157,5 +159,18 @@ export function openLayout(bytes: Uint8Array): {
   const part = loaded.package.parts.get(loaded.package.mainDocumentPart)!;
   return {
     layout: layoutSemanticDocument(part, 0, { measurer: createFixedMeasurer() }),
+  };
+}
+
+/** Queued browser input, for as long as the returned restore has not run. */
+export function stubInputPending(): () => void {
+  const descriptor = Object.getOwnPropertyDescriptor(window.navigator, 'scheduling');
+  Object.defineProperty(window.navigator, 'scheduling', {
+    configurable: true,
+    value: { isInputPending: () => true },
+  });
+  return () => {
+    if (descriptor) Object.defineProperty(window.navigator, 'scheduling', descriptor);
+    else delete (window.navigator as Navigator & { scheduling?: unknown }).scheduling;
   };
 }

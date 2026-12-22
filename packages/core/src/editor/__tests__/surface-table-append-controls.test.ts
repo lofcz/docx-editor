@@ -177,7 +177,16 @@ test('append controls stay hidden until their matching outer edge is hovered', a
   const pages = container.querySelector<HTMLElement>('.docx-pages')!;
   Object.defineProperty(pages, 'getBoundingClientRect', {
     configurable: true,
-    value: () => ({ left: 0, top: 0, right: 1000, bottom: 1000, width: 1000, height: 1000, x: 0, y: 0 }),
+    value: () => ({
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 1000,
+      width: 1000,
+      height: 1000,
+      x: 0,
+      y: 0,
+    }),
   });
   const row = control('row');
   const column = control('column');

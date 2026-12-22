@@ -72,6 +72,13 @@ export interface SemanticLayoutOptions {
   /** Header/footer stories to attach per page; absent means no furniture. */
   readonly furniture?: PageFurniture;
   /**
+   * The page count a first pass found, which header and footer page fields show while their
+   * heights size the content box (`furniture-page-count.ts`).
+   *
+   * @internal
+   */
+  readonly furniturePageCount?: number;
+  /**
    * Which tracked revisions this pass resolves away (ECMA-376 §17.13).
    *
    * `all-markup` (the default) lays out both halves of every change. `proposed` lays out what
@@ -140,7 +147,7 @@ export interface SemanticLayoutOptions {
    * here — which is why the prepared-block memo does not key on it.
    */
   readonly defaultTabStopPt?: number;
-  /** Explicit Word compatibility mode; absent retains existing geometry. */
+  /** Explicit compatibility mode; absent retains existing geometry. */
   readonly compatibilityMode?: number;
   /**
    * Turns a typed `w:hyperlink` into the SANITIZED record its spans carry.
@@ -170,7 +177,7 @@ export interface SemanticLayoutOptions {
    */
   readonly fieldResults?: FieldResultsMode;
   /**
-   * The moment DATE and TIME fields with a `\@` date-time picture show, in its local time.
+   * The moment DATE and TIME fields show, in its local time.
    * Absent keeps every saved result, and so does the `editable`
    * {@link SemanticLayoutOptions.fieldResults} mode. Layout never writes the value to the
    * document. The moment is folded into every cache key.
@@ -178,7 +185,7 @@ export interface SemanticLayoutOptions {
   readonly fieldDate?: Date;
   /** @internal */
   readonly fieldCodeRanges?: import('./field-code-toc.ts').FieldCodeRanges;
-  /** @internal Word TOC character-style suppression. */
+  /** @internal TOC character-style suppression. */
   readonly tocLinkStyleRanges?: import('./toc-link-formatting.ts').TocLinkRanges;
   /**
    * The document's parsed metadata, for document-property fields (TITLE, AUTHOR, …). Read once
@@ -282,6 +289,8 @@ export interface SemanticLayoutOptions {
 export type BlockLayoutOptions = ColumnBalanceBlockLayoutOptions<SemanticLayoutOptions> & {
   readonly disabledParagraphFrameIds?: ReadonlySet<string>;
   readonly paragraphFrameFallbackRound?: number;
+  /** Range of pages read, including tentative breaks, in a partial notes pass. */
+  readonly priorZoneReads?: { first: number; last: number };
   /** Set by the one retry of `layoutBlocksWithGeometry`: blocking unsupported furniture zones yield. */
   readonly yieldHiddenFurnitureZones?: boolean;
 };

@@ -2,7 +2,8 @@
 
 import { resolveLocale } from '../store/store/text-form-date-locale.ts';
 
-import { nativeTocTitles, type LocaleCode } from '@docx-editor.dev/i18n/runtime';
+// The generated title table keeps every translation catalogue out of the engine bundle.
+import { DEFAULT_TOC_TITLE, TOC_TITLE_LABELS } from './toc-title-labels.ts';
 import {
   DEFAULT_DRAWING_PAINT_STRINGS,
   drawingPaintStringsCacheToken,
@@ -26,7 +27,7 @@ function localeState(value: string | undefined): { locale: string; labels: TocLa
   // Keep the full regional tag for input, while catalogues fall back by language.
   // Strip Unicode extensions before looking up translated labels.
   let candidate = new Intl.Locale(locale).baseName;
-  while (candidate && !Object.hasOwn(nativeTocTitles, candidate)) {
+  while (candidate && !Object.hasOwn(TOC_TITLE_LABELS, candidate)) {
     const separator = candidate.lastIndexOf('-');
     candidate = separator < 0 ? '' : candidate.slice(0, separator);
   }
@@ -35,12 +36,12 @@ function localeState(value: string | undefined): { locale: string; labels: TocLa
   const requested = new Intl.Locale(locale).maximize();
   const languageMatch = candidate
     ? undefined
-    : Object.keys(nativeTocTitles).find((name) => {
+    : Object.keys(TOC_TITLE_LABELS).find((name) => {
         const available = new Intl.Locale(name).maximize();
         return available.language === requested.language && available.script === requested.script;
       });
-  const code = (candidate || languageMatch || 'en') as LocaleCode;
-  return { locale, labels: { title: nativeTocTitles[code] } };
+  const code = candidate || languageMatch || 'en';
+  return { locale, labels: { title: TOC_TITLE_LABELS[code] ?? DEFAULT_TOC_TITLE } };
 }
 
 /** State that construction config and later instance setters share. */

@@ -1,4 +1,5 @@
 import type { OffsetSpan } from './tree-op-segments.ts';
+import type { TextInsertionBias } from './text-edit-op-types.ts';
 import type { RevisionOpAction } from './tree-op-revisions.ts';
 import type { RevisionAddress } from './tree-op-types.ts';
 
@@ -76,7 +77,7 @@ export interface TreeOpTarget {
   readonly point?:
     'run-content' | 'paragraph-sibling' | 'inline-control-split' | 'container-marker';
   /** Boundary affinity for run-content insertion. */
-  readonly bias?: 'left' | 'right';
+  readonly bias?: TextInsertionBias;
   /**
    * The range is a point at which content is WRITTEN, so the leading edge is inside.
    *
@@ -90,6 +91,12 @@ export interface TreeOpTarget {
   readonly structural?: boolean;
   /** The operation wraps complete controls without editing their content or properties. */
   readonly preservesCovered?: boolean;
+  /**
+   * With `structural`: the node's children only move, so a control inside it keeps its content
+   * and its own lock does not refuse. A table row move is one: a moved row's locked control is
+   * moved, never edited. The controls enclosing the node still answer, and bindings still apply.
+   */
+  readonly relocates?: boolean;
   /** The node and everything under it goes away, so removal locks apply. */
   readonly removes?: boolean;
   /**

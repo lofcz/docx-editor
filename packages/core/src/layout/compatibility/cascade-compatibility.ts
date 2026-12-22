@@ -14,8 +14,10 @@ export interface CascadeCompatibility {
   readonly fixedParagraphSpacing?: true;
   readonly unstretchedManualBreakLines?: true;
   readonly pageBreakLinesStretch?: true;
+  readonly noBreakSpacesStretch?: true;
   readonly pageBreakMarkOnNextPage?: true;
   readonly textBesideBrokenFloatingTable?: true;
+  readonly suppressTopSpacing?: true;
 }
 
 const CASCADE_RULES = [
@@ -28,8 +30,10 @@ const CASCADE_RULES = [
   'fixedParagraphSpacing',
   'unstretchedManualBreakLines',
   'pageBreakLinesStretch',
+  'noBreakSpacesStretch',
   'pageBreakMarkOnNextPage',
   'textBesideBrokenFloatingTable',
+  'suppressTopSpacing',
 ] as const satisfies readonly (keyof CascadeCompatibility)[];
 
 /** The cascade options a profile turns on, in a fixed key order. */

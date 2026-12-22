@@ -1,11 +1,12 @@
 // Schema child orders of the property containers. The read repairs, the property writes and
 // the serializer all emit children in these orders, and the read cannot import the write modules.
 
+import { bodyWithOneFinalSection } from './ooxml-body-section-repair.ts';
 import { WML_NAMESPACE_URI, type OoxmlElement, type OoxmlNode } from './ooxml-tree.ts';
 
 /**
  * `CT_PPr`'s child sequence (ECMA-376 17.3.1.26). A `w:pPr` whose children are out of this
- * order is not merely untidy — Word reports the file as unreadable — and the flat property
+ * order is not merely untidy — it makes the file unreadable — and the flat property
  * list an op carries has no order of its own, so the merge imposes this one.
  */
 export const CT_PPR_SEQUENCE: readonly string[] = [
@@ -178,26 +179,14 @@ export const CT_TBLPREX_SEQUENCE: readonly string[] = [
   'tblPrExChange',
 ];
 
-const SEQUENCE_RANK_CACHE = new WeakMap<readonly string[], ReadonlyMap<string, number>>();
-
-function rankMapOf(sequence: readonly string[]): ReadonlyMap<string, number> {
-  let map = SEQUENCE_RANK_CACHE.get(sequence);
-  if (!map) {
-    const built = new Map<string, number>();
-    for (let i = 0; i < sequence.length; i += 1) built.set(sequence[i]!, i);
-    SEQUENCE_RANK_CACHE.set(sequence, built);
-    map = built;
-  }
-  return map;
-}
-
 /**
  * Position in the container's declared sequence; an unmodelled name sorts last. Only WML
  * children rank: `w14:shadow` is an extension, not the `w:shadow` the sequence names.
  */
 export function rankOf(sequence: readonly string[], node: OoxmlNode): number {
   if (node.kind === 'textValue' || node.namespaceUri !== WML_NAMESPACE_URI) return sequence.length;
-  return rankMapOf(sequence).get(node.localName) ?? sequence.length;
+  const index = sequence.indexOf(node.localName);
+  return index === -1 ? sequence.length : index;
 }
 
 /**
@@ -217,38 +206,57 @@ export function inSchemaOrder(
   children: readonly OoxmlNode[],
   sequence: readonly string[]
 ): readonly OoxmlNode[] {
-  if (children.length <= 1) return children;
-  const ranks = rankMapOf(sequence);
-  let ordered = true;
+  return orderKnownChildren(children, (node) => {
+    const rank = rankOf(sequence, node);
+    return rank === sequence.length ? -1 : rank;
+  });
+}
+
+/** Order merged w:pPr children (CT_PPr, ECMA-376 Part 1 §17.3.1.26). @internal */
+export function orderMergedParagraphProperties<T>(
+  children: readonly T[],
+  wmlNameOf: (child: T) => string | undefined
+): readonly T[] {
+  return orderKnownChildren(children, (child) => {
+    const name = wmlNameOf(child);
+    return name === undefined ? -1 : CT_PPR_SEQUENCE.indexOf(name);
+  });
+}
+
+function orderKnownChildren<T>(
+  children: readonly T[],
+  rankOfChild: (child: T) => number
+): readonly T[] {
+  // Reads already order w:pPr and w:rPr (CT_PPr, CT_RPr, ECMA-376 Part 1
+  // §§17.3.1.26, 17.3.2.28). Allocate sort slots only on an inversion.
   let last = -1;
-  for (let index = 0; index < children.length; index += 1) {
-    const child = children[index]!;
-    if (child.kind === 'textValue' || child.namespaceUri !== WML_NAMESPACE_URI) continue;
-    const rank = ranks.get(child.localName);
-    if (rank === undefined) continue;
-    if (rank < last) {
-      ordered = false;
-      break;
-    }
+  for (const child of children) {
+    const rank = rankOfChild(child);
+    if (rank < 0) continue;
+    if (rank < last) return orderModelledChildren(children, rankOfChild);
     last = rank;
   }
-  if (ordered) return children;
+  return children;
+}
+
+function orderModelledChildren<T>(
+  children: readonly T[],
+  rankOfChild: (child: T) => number
+): readonly T[] {
   const slots: number[] = [];
-  const modelled: { readonly node: OoxmlNode; readonly rank: number }[] = [];
-  for (let index = 0; index < children.length; index += 1) {
-    const child = children[index]!;
-    if (child.kind === 'textValue' || child.namespaceUri !== WML_NAMESPACE_URI) continue;
-    const rank = ranks.get(child.localName);
-    if (rank === undefined) continue;
+  const modelled: { readonly node: T; readonly rank: number }[] = [];
+  children.forEach((child, index) => {
+    const rank = rankOfChild(child);
+    if (rank < 0) return;
     slots.push(index);
     modelled.push({ node: child, rank });
-  }
+  });
   // Stable, so repeats of one name keep their authored order relative to each other.
   modelled.sort((a, b) => a.rank - b.rank);
-  const result = children.slice();
-  for (let index = 0; index < slots.length; index += 1) {
-    result[slots[index]!] = modelled[index]!.node;
-  }
+  const result = [...children];
+  slots.forEach((slot, index) => {
+    result[slot] = modelled[index]!.node;
+  });
   return result;
 }
 
@@ -291,7 +299,7 @@ const isRevisionMark = (node: OoxmlNode): boolean =>
 
 /**
  * The property containers a row or a cell holds at most once. A table's repeated `w:tblPr`
- * merge in `tableChildren`, by the rule reference renderings follow for them.
+ * merge in `tableChildren`, by the same rule.
  */
 const SINGLE_CONTAINERS_OF: Readonly<Record<string, readonly string[]>> = {
   tr: ['tblPrEx', 'trPr'],
@@ -316,7 +324,9 @@ const CELL_MARKUP = new Set(['cellIns', 'cellDel', 'cellMerge']);
  *   wherever it sits, holds its children in schema order, a `w:tcPr` or `w:tblPrEx` the
  *   last of a repeated one;
  * - a row or a cell holds one of each of its property containers, a later one replacing
- *   a property an earlier one states, as reference renderings merge them.
+ *   a property an earlier one states;
+ * - a body holds one final `w:sectPr`, its first, as its last child
+ *   (`ooxml-body-section-repair.ts`).
  *
  * The reader and the serializer both repair through this one function, so a file opens the
  * way a save writes it, and a file saved then reopened keeps its fingerprint. A tree that
@@ -329,7 +339,9 @@ export function repairedPropertyChildren(
   localName: string,
   children: readonly OoxmlNode[]
 ): readonly OoxmlNode[] {
-  if (children.length <= 1 || namespaceUri !== WML_NAMESPACE_URI) return children;
+  // Order, repeats and competing containers all require at least two children.
+  if (children.length < 2 || namespaceUri !== WML_NAMESPACE_URI) return children;
+  if (localName === 'body') return bodyWithOneFinalSection(children);
   if (Object.hasOwn(SINGLE_CONTAINERS_OF, localName)) {
     return mergedPropertyContainers(localName, children);
   }
@@ -347,13 +359,10 @@ export function mergedPropertyContainers(
   localName: string,
   children: readonly OoxmlNode[]
 ): readonly OoxmlNode[] {
-  if (children.length <= 1 || !Object.hasOwn(SINGLE_CONTAINERS_OF, localName)) return children;
-  const containers = SINGLE_CONTAINERS_OF[localName]!;
-  let current = children;
-  for (let i = 0; i < containers.length; i += 1) {
-    current = mergedContainers(current, containers[i]!);
-  }
-  return current;
+  const containers = Object.hasOwn(SINGLE_CONTAINERS_OF, localName)
+    ? SINGLE_CONTAINERS_OF[localName]!
+    : [];
+  return containers.reduce(mergedContainers, children);
 }
 
 /**
@@ -370,22 +379,23 @@ export function withoutRepeatedProperties(
 }
 
 /**
- * `children` keeping only the last WML element of each name, the one reference renderings
- * show, or `children` itself when none repeats. Revision markup and extensions are not the
+ * `children` keeping only the last WML element of each name, the one that
+ * applies, or `children` itself when none repeats. Revision markup and extensions are not the
  * repair's to count.
  */
 function lastOfEachName(children: readonly OoxmlNode[]): readonly OoxmlNode[] {
-  if (children.length <= 1) return children;
+  // A repeat needs two children.
+  if (children.length < 2) return children;
   const seen = new Set<string>();
-  let dropped: Set<OoxmlNode> | null = null;
+  const dropped = new Set<OoxmlNode>();
   for (let index = children.length - 1; index >= 0; index -= 1) {
     const child = children[index]!;
     if (child.kind === 'textValue' || child.namespaceUri !== WML_NAMESPACE_URI) continue;
-    if (REVISION_MARKS.has(child.localName)) continue;
-    if (seen.has(child.localName)) (dropped ??= new Set()).add(child);
+    if (isRevisionMark(child)) continue;
+    if (seen.has(child.localName)) dropped.add(child);
     else seen.add(child.localName);
   }
-  return dropped ? children.filter((child) => !dropped.has(child)) : children;
+  return dropped.size > 0 ? children.filter((child) => !dropped.has(child)) : children;
 }
 
 const isWmlNamed = (node: OoxmlNode, localName: string): node is OoxmlElement =>
@@ -397,28 +407,22 @@ const isWmlNamed = (node: OoxmlNode, localName: string): node is OoxmlElement =>
  * `children` with every `localName` container merged into the first, in schema order.
  *
  * Two collaborators who each give one row a property at once each write a `w:trPr` when it
- * had none, and the merge keeps both, which the schema does not allow. Reference renderings
- * merge such copies: a later copy replaces a property an earlier one states, and adds the
+ * had none, and the merge keeps both, which the schema does not allow. The repair
+ * merges such copies: a later copy replaces a property an earlier one states, and adds the
  * ones it alone states. Extensions all stay, since the schema does not count them. Copies
  * that carry revision markup for one slot stay as authored: which history survives is not
  * the repair's to decide, so that row or cell still saves both, and the revision walks
  * refuse it.
  */
 function mergedContainers(children: readonly OoxmlNode[], localName: string): readonly OoxmlNode[] {
-  if (children.length <= 1) return children;
-  let first: OoxmlElement | undefined;
-  let copies: OoxmlElement[] | null = null;
-  for (let i = 0; i < children.length; i += 1) {
-    const child = children[i]!;
-    if (!isWmlNamed(child, localName)) continue;
-    if (first === undefined) {
-      first = child;
-    } else {
-      copies ??= [first];
-      copies.push(child);
-    }
+  // Most rows and cells state each container once: find a second copy before allocating.
+  let found = 0;
+  for (const child of children) {
+    if (isWmlNamed(child, localName) && ++found === 2) break;
   }
-  if (!first || !copies) return children;
+  if (found < 2) return children;
+  const copies = children.filter((child) => isWmlNamed(child, localName));
+  const first = copies[0]!;
   const at = new Map<string, number>();
   const merged: OoxmlNode[] = [];
   for (const copy of copies) {

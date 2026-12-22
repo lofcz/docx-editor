@@ -9,6 +9,7 @@ import { alternateLineEndAdvance, alternateLineEndDecides } from './hanging-mark
 import type { StyleSpanRecord, TextMeasurer } from './semantic-records.ts';
 import {
   eastAsianLanguage,
+  hasNonEastAsianRunLanguage,
   isKorean,
   isTraditionalChinese,
   kinsokuCharacters,
@@ -55,14 +56,17 @@ export function punctuationSeamClass(
 
 /** A colon cannot borrow an opening bearing across a line or exclusion passage. */
 export function colonLostOpeningBearing(lines: LineSpans): boolean {
-  return lines.some((line) =>
-    line.spans.some(
-      (span, index) =>
-        span.glyphOffsetPt === 0 &&
-        span.text.endsWith('：') &&
-        (!line.spans[index + 1] || (line.spans[index + 1]!.wrapAdvanceBefore ?? 0) > 0)
-    )
-  );
+  // Every line break of a paragraph asks this, so the scan is a plain loop.
+  for (const line of lines) {
+    const spans = line.spans;
+    for (let index = 0; index < spans.length; index += 1) {
+      const span = spans[index]!;
+      if (span.glyphOffsetPt !== 0 || !span.text.endsWith('：')) continue;
+      const next = spans[index + 1];
+      if (!next || (next.wrapAdvanceBefore ?? 0) > 0) return true;
+    }
+  }
+  return false;
 }
 
 type LineSpans = readonly { readonly spans: readonly StyleSpanRecord[] }[];
@@ -90,14 +94,18 @@ export function lineLocalBearingRetry(
   if (!advances.preserveColonAdvances && colonLostOpeningBearing(lines)) {
     return { ...advances, preserveColonAdvances: true };
   }
-  const keep = new Set(advances.keepRightBearings);
-  for (const line of lines.slice(0, -1)) {
-    const span = line.spans.at(-1);
+  // Most paragraphs have no line that ends in compressed punctuation: copy the kept set only
+  // when one does.
+  let keep: Set<number> | undefined;
+  for (let index = 0; index < lines.length - 1; index += 1) {
+    const spans = lines[index]!.spans;
+    const span = spans[spans.length - 1];
     if (span?.glyphOffsetPt !== 0 || span.text.endsWith('：')) continue;
     const last = segmentGraphemes(span.text).at(-1)!;
-    if (RIGHT_BEARING.test(last.text)) keep.add(span.range.end - last.text.length);
+    if (RIGHT_BEARING.test(last.text))
+      (keep ??= new Set(advances.keepRightBearings)).add(span.range.end - last.text.length);
   }
-  if (keep.size === (advances.keepRightBearings?.size ?? 0)) return null;
+  if (!keep || keep.size === (advances.keepRightBearings?.size ?? 0)) return null;
   return { ...advances, keepRightBearings: keep };
 }
 
@@ -311,6 +319,11 @@ function compressionSlices(
   return slices;
 }
 
+// Every mark that can start a pair in OPENING or RIGHT_BEARING is in
+// these ranges. Test before joining runs or segmenting graphemes. Pairs
+// can still cross a w:r boundary (CT_R, ECMA-376 Part 1 §17.3.2.25).
+const possibleBearing = /[\u3000-\u303f\u30fb\uff00-\uff60]/u;
+
 export function compressCjkPieces(
   pieces: readonly FieldAwarePiece[],
   policy: CjkParagraphTypography,
@@ -319,10 +332,13 @@ export function compressCjkPieces(
 ): readonly FieldAwarePiece[] {
   const punctuation =
     policy.settings?.punctuationKerning !== false && policy.settings?.sourceEastAsianFont === true;
-  if (!punctuation) return pieces;
+  // w:noPunctuationKerning (CT_OnOff, §17.15.1.60) and w:kern
+  // (CT_HpsMeasure, §17.3.2.19) still control every candidate pair.
+  if (!punctuation || !pieces.some((piece) => possibleBearing.test(piece.text))) return pieces;
+  const slices = compressionSlices(pieces, punctuation, measurer, advances);
+  if (!slices.size) return pieces;
   const result: FieldAwarePiece[] = [];
   const derived = new WeakMap<ResolvedRunStyle, Map<number, ResolvedRunStyle>>();
-  const slices = compressionSlices(pieces, punctuation, measurer, advances);
   for (const piece of pieces) {
     const compressedSlices = slices.get(piece);
     if (!compressedSlices) {
@@ -436,6 +452,18 @@ export function hangingCjkPunctuationAdvance(
   if (isTraditionalChinese(language) && TRADITIONAL_CHINESE_NON_HANGING === tail) return undefined;
   if (policy && !lineStartForbids(tail, language, policy)) return undefined;
   if (!FULLWIDTH_PUNCTUATION.test(tail) && !language) return undefined;
+  // In a w:tc (CT_Tc, ECMA-376 Part 1 §17.4.65), the East Asian
+  // w:lang (CT_Language, §17.3.2.20) does not extend w:overflowPunct
+  // (CT_OnOff, §17.3.1.21) to a Latin word's final ASCII mark when w:val
+  // explicitly assigns that word a separate language. Apply this policy to legacy
+  // cells and to a mark joined by U+00A0 in w:t (CT_Text, §17.3.3.31).
+  if (
+    policy?.inTableCell &&
+    (policy.settings?.legacyLineEndPunctuation || text.at(-2) === '\u00a0') &&
+    /\p{Script=Latin}\u00a0?[.,:;!?]$/u.test(text) &&
+    hasNonEastAsianRunLanguage(piece.props)
+  )
+    return undefined;
   const last = segmentGraphemes(text).at(-1)?.text;
   if (!last || !HANGING_CLASS.test(last)) return undefined;
   const advance = measureDisplayText(last, styleForFontSlot(piece.style, piece.fontSlot), measurer);

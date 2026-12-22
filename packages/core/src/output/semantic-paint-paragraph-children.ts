@@ -1,7 +1,7 @@
 import { paragraphIsRtl } from '../layout/rtl-paragraph.ts';
 import type { ParagraphFragmentRecord, StyleSpanRecord } from '../layout/semantic-records.ts';
+import { sameRecordExcept } from './semantic-paint-record-equality.ts';
 import { plainLineForPaint } from './plain-line-paint.ts';
-import { sameDataWithin } from './semantic-paint-record-equality.ts';
 import { PARAGRAPH_BOUNDARY_CLASS } from './semantic-paragraph-boundary.ts';
 import { lineTerminatorEdge } from './semantic-paragraph-marks.ts';
 
@@ -10,12 +10,11 @@ const ownedChildren = new WeakMap<HTMLElement, readonly HTMLElement[]>();
 
 const PLAIN_LATIN_SPAN = /^[\x20-\x7e\u00c0-\u017f]+$/;
 
-function sameBox(
-  a: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
-  b: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
-): boolean {
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-}
+// The fields an edit of plain text moves. Every other field must be equal, so a field that
+// paint starts to read, such as a format revision, refuses the patch without a new check here.
+const EDITED_FRAGMENT: ReadonlySet<string> = new Set(['lines', 'range']);
+const EDITED_LINE: ReadonlySet<string> = new Set(['spans', 'range']);
+const EDITED_SPAN: ReadonlySet<string> = new Set(['text', 'range', 'box', 'caretEdges']);
 
 function isSimpleLiteralSpan(span: StyleSpanRecord): boolean {
   const { style } = span;
@@ -59,30 +58,8 @@ export function planPlainParagraphTextPatch(
   to: ParagraphFragmentRecord,
   scale: number
 ): (() => void) | null {
-  if (
-    from.id !== to.id ||
-    from.paragraphId !== to.paragraphId ||
-    from.fragmentIndex !== to.fragmentIndex ||
-    from.paragraphEnd !== to.paragraphEnd ||
-    from.localPlaceholder !== to.localPlaceholder ||
-    from.outOfFlow !== to.outOfFlow ||
-    from.clipToBox !== to.clipToBox ||
-    from.positionedFrame !== to.positionedFrame ||
-    !sameBox(from.box, to.box) ||
-    from.styleId !== to.styleId ||
-    !sameDataWithin(from.props, to.props, 2000) ||
-    !sameDataWithin(from.marker, to.marker, 2000) ||
-    from.shading !== to.shading ||
-    !sameDataWithin(from.shadingBox, to.shadingBox, 200) ||
-    !sameDataWithin(from.borders, to.borders, 2000) ||
-    !sameDataWithin(from.bottomBorder, to.bottomBorder, 200) ||
-    !sameDataWithin(from.markRevisions, to.markRevisions, 200) ||
-    !sameDataWithin(from.markFormatRevision, to.markFormatRevision, 200) ||
-    !sameDataWithin(from.markChangeSites, to.markChangeSites, 200) ||
-    from.lines.length !== to.lines.length
-  ) {
+  if (from.lines.length !== to.lines.length || !sameRecordExcept(from, to, EDITED_FRAGMENT))
     return null;
-  }
   let changedIndex = -1;
   for (let i = 0; i < to.lines.length; i++) {
     if (from.lines[i] === to.lines[i]) continue;
@@ -93,22 +70,12 @@ export function planPlainParagraphTextPatch(
   const oldLine = plainLineForPaint(from.lines[changedIndex]!);
   const newLine = plainLineForPaint(to.lines[changedIndex]!);
   if (
-    oldLine.id !== newLine.id ||
-    !sameBox(oldLine.box, newLine.box) ||
-    oldLine.contentX !== newLine.contentX ||
-    oldLine.baseline !== newLine.baseline ||
-    oldLine.leading !== newLine.leading ||
-    oldLine.drawings?.length ||
+    !sameRecordExcept(oldLine, newLine, EDITED_LINE) ||
     newLine.drawings?.length ||
-    oldLine.hangingMarkBlank ||
     newLine.hangingMarkBlank ||
-    oldLine.deletedRanges?.length ||
     newLine.deletedRanges?.length ||
-    oldLine.anchorRevisions?.length ||
     newLine.anchorRevisions?.length ||
-    oldLine.changeSites?.length ||
     newLine.changeSites?.length ||
-    oldLine.characterFillBand ||
     newLine.characterFillBand ||
     oldLine.spans.length !== 1 ||
     newLine.spans.length !== 1
@@ -120,8 +87,7 @@ export function planPlainParagraphTextPatch(
   if (
     oldSpan.range.paragraphId !== newSpan.range.paragraphId ||
     oldSpan.range.start !== newSpan.range.start ||
-    !sameDataWithin(oldSpan.style, newSpan.style, 500) ||
-    oldSpan.fontSlot !== newSpan.fontSlot ||
+    !sameRecordExcept(oldSpan, newSpan, EDITED_SPAN) ||
     oldSpan.box.x !== newSpan.box.x ||
     oldSpan.box.y !== newSpan.box.y ||
     oldSpan.box.height !== newSpan.box.height ||
@@ -135,7 +101,8 @@ export function planPlainParagraphTextPatch(
   const lineEl = children.find((child) => child.dataset.lineId === newLine.id);
   if (!lineEl || lineEl.parentNode !== root) return null;
   const runs = ownedChildren.get(lineEl);
-  if (!runs || runs.length < 1 || runs.length > 2) return null;
+  if (!runs || runs.length < 1 || runs.length > 2 || runs.length !== lineEl.childNodes.length)
+    return null;
   const spanEl = runs[0]!;
   if (
     !plainRun(spanEl) ||
@@ -246,8 +213,30 @@ function runIdentity(run: HTMLElement): string | undefined {
   return undefined;
 }
 
+/**
+ * Remove what the painter did not put into a line or a link. An input method can write a bare
+ * text node or a copied span beside an inline picture, and the committed text is then in the
+ * fresh paint too. A host marks the elements that it owns.
+ */
+function removeForeignChildren(parent: HTMLElement, owned: readonly HTMLElement[]): void {
+  if (parent.childNodes.length === owned.length) {
+    let at = 0;
+    for (let node = parent.firstChild; node && node === owned[at]; node = node.nextSibling) at++;
+    if (at === owned.length) return;
+  }
+  const painted = new Set<Node>(owned);
+  for (const node of Array.from(parent.childNodes)) {
+    if (painted.has(node)) continue;
+    const element = node.nodeType === 1 ? (node as HTMLElement) : null;
+    if (element?.hasAttribute('data-docx-host-ui') || element?.hasAttribute('data-docx-caret'))
+      continue;
+    node.remove();
+  }
+}
+
 function updateRuns(parent: HTMLElement, fresh: HTMLElement): void {
   const runs = ownedChildren.get(parent)!;
+  removeForeignChildren(parent, runs);
   const keyed = new Map<string, HTMLElement | null>();
   for (const run of runs) {
     const key = runIdentity(run);

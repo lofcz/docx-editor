@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
-import { openTreeSession, type TreeDocxSession } from '../tree-session.ts';
+import { openTreeSession, type TreeDocxSession } from '../index.ts';
 import { paragraphTextOf } from '../../store/store/tree-ops.ts';
-import { allParagraphs } from '../tree-binding.ts';
+import { allParagraphs } from '../story-paragraphs.ts';
 import {
   canonicalOoxmlFingerprint,
   collectRevisionSites,

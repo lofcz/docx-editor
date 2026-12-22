@@ -102,6 +102,13 @@ export type CompareDocumentsRefusalReason =
 /** The result needs a part type that the original document does not declare. */
 | 'packageStructure'
 /**
+* With `keepOriginalRevisions`: the original holds a tracked change that the compare cannot
+* keep, such as a move or a table property change, the revised document changes formatting
+* that the original records a change on, or the result does not prove that it keeps them.
+* Compare again without the option.
+*/
+| 'originalRevisions'
+/**
 * The result fails the check: accepting all changes does not give the revised text, rejecting
 * them does not give the original text, or a tracked change cannot be accepted or rejected.
 */
@@ -269,7 +276,6 @@ export interface DocEdits {
         rows: number;
         target: DocTarget;
     };
-    // (undocumented)
     insertText: {
         target: DocTarget;
         text: string;
@@ -427,6 +433,18 @@ export interface DocumentBody {
     readonly content: readonly Block[];
     readonly sections: readonly Section[];
 }
+
+// @public
+export type DocumentOpenDiagnosticCode = 'open.unsupported-source' | 'open.zip-corrupt' | 'open.legacy-binary-format' | 'open.password-protected' | 'open.zip-invalid-entry-name' | 'open.zip-entry-limit' | 'open.zip-size-limit' | 'open.zip-ratio-limit' | 'open.xml-malformed' | 'open.xml-dtd-forbidden' | 'open.xml-part-size-limit' | 'open.xml-depth-limit' | 'open.xml-element-limit' | 'open.invalid-limits' | 'open.content-types-invalid' | 'open.missing-main-document' | 'open.relationships-invalid' | 'open.relationship-limit' | 'open.part-limit' | 'open.failed';
+
+// @public
+export interface DocumentOpenFailure {
+    readonly code: DocumentOpenDiagnosticCode;
+    readonly reason: DocumentOpenFailureReason;
+}
+
+// @public
+export type DocumentOpenFailureReason = 'damaged' | 'not-docx' | 'legacy-format' | 'password-protected' | 'too-large' | 'blocked' | 'unknown';
 
 // @public
 export interface DocxDocument {
@@ -624,7 +642,11 @@ export type ReplaceDocumentRefusal = {
     readonly code: 'invalidRequest';
     readonly reason?: undefined;
 } | {
-    readonly code: 'invalidDocument' | 'busy';
+    readonly code: 'invalidDocument';
+    readonly openFailure: DocumentOpenFailure;
+    readonly reason?: undefined;
+} | {
+    readonly code: 'busy';
     readonly reason?: undefined;
 });
 
@@ -804,6 +826,7 @@ export interface RunFormatting {
     readonly indent?: IndentFormatting;
     // (undocumented)
     readonly italic?: boolean;
+    readonly language?: string;
     readonly lineSpacing?: {
         readonly rule: 'multiple' | 'exact' | 'atLeast';
         readonly value: number;

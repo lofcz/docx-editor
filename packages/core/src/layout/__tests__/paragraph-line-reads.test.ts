@@ -2,7 +2,7 @@
 //
 // Range operations (delete, cut, copy, rectangle clears) ask about every paragraph they span.
 // Answering each by scanning every page made them cost paragraphs × pages. These tests pin
-// the bound, the identity of answers across the switch to the complete index, every story
+// the bound, the identity of answers across the switch to the page index, every story
 // the index covers, and the merged-member reads copy uses beside it.
 
 import { describe, expect, test } from 'bun:test';
@@ -14,7 +14,9 @@ import {
   paragraphLinesPageTraversals,
   type PlacedLine,
 } from '../paragraph-lines.ts';
-import { fragmentParagraphs, mergedPredecessorsOf } from '../line-segments.ts';
+import { spansInSelection } from '../semantic-interaction.ts';
+import { pageNamedParagraphs } from '../story-fragments.ts';
+import { fragmentHolding, fragmentParagraphs, mergedPredecessorsOf } from '../line-segments.ts';
 import { paragraphFragmentsOf, type SemanticLayout } from '../semantic-records.ts';
 import type { RevisionDisplayMode } from '../revision-projection.ts';
 
@@ -56,6 +58,50 @@ const shape = (lines: readonly PlacedLine[] | undefined) =>
 const MANY = Array.from({ length: 120 }, (_, index) => plain(`paragraph ${index}`)).join('');
 
 describe('bulk paragraph reads', () => {
+  test('one caret read and subsequent range reads use the first fragment of each paragraph', () => {
+    const part = load(MANY + plain('long '.repeat(120)));
+    const layout = lay(part);
+    const ids = paragraphIds(part).reverse();
+    const fragments = layout.pages.flatMap((page) => paragraphFragmentsOf(page));
+    for (const id of [...ids, ids[0]!]) {
+      expect(fragmentHolding(layout, id)).toBe(fragments.find((f) => f.paragraphId === id)!);
+    }
+    expect(fragmentHolding(layout, 'missing')).toBeNull();
+  });
+
+  test('extending a selection reads line geometry only on the pages it reaches', () => {
+    const part = load(MANY);
+    const original = lay(part);
+    const ids = paragraphIds(part);
+    const last = original.pages.at(-1)!;
+    let reads = 0;
+    const distant = {
+      ...last,
+      get fragments() {
+        reads++;
+        return last.fragments;
+      },
+    };
+    const layout = { ...original, pages: [...original.pages.slice(0, -1), distant] };
+    // A caret has already recorded page membership, including the distant page.
+    pageNamedParagraphs(distant);
+    reads = 0;
+    for (const end of [1, 40]) {
+      const anchor = { paragraphId: ids[0]!, offset: 0 };
+      const head = { paragraphId: ids[end]!, offset: 4 };
+      const spans = spansInSelection(layout, { anchor, head }, ids);
+      expect(spans.at(-1)?.range.paragraphId).toBe(head.paragraphId);
+      expect(spansInSelection(layout, { anchor: head, head: anchor }, ids)).toEqual(spans);
+      expect(reads).toBe(0);
+    }
+    // A later layout can retain that page. Unrelated lookups on the first
+    // layout must not make the next caret read build its line geometry.
+    expect(paragraphLinesFor({ ...layout, revision: 2 }, ids[42]!)).toHaveLength(1);
+    expect(reads).toBe(0);
+    expect(paragraphLinesFor(layout, ids.at(-1)!)).toHaveLength(1);
+    expect(reads).toBeGreaterThan(0);
+  });
+
   test('reading every paragraph visits O(pages) pages, not paragraphs × pages', () => {
     const part = load(MANY);
     const ids = paragraphIds(part);
@@ -66,7 +112,7 @@ describe('bulk paragraph reads', () => {
     for (const id of ids) paragraphLinesFor(layout, id);
     for (const id of ids) paragraphLinesFor(layout, id);
     const visited = paragraphLinesPageTraversals() - before;
-    // At most the bounded lazy reads plus one complete build.
+    // At most the bounded lazy reads plus one page membership index.
     expect(visited).toBeLessThanOrEqual(33 * pages);
     expect(visited).toBeLessThan((ids.length * pages) / 2);
   });
@@ -85,7 +131,7 @@ describe('bulk paragraph reads', () => {
     expect(paragraphLinesFor(layout, 'absent')).toEqual([]);
   });
 
-  test('a few reads stay lazy; the complete index is built only past the bound', () => {
+  test('a few reads stay lazy without building the page membership index', () => {
     const part = load(MANY);
     const ids = paragraphIds(part);
     const layout = lay(part);

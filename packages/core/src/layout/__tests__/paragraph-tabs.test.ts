@@ -22,6 +22,7 @@ import {
   type OoxmlPart,
 } from '@docx-editor.dev/core/store';
 import { cascadedTabStops, nextTabDestination, tabAdvanceWidth } from '../paragraph-tabs.ts';
+import { tabContextFor, tabPlacement } from '../paragraph-tab-flow.ts';
 import { cascadeParagraphFormatting } from '../style-cascade.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -51,7 +52,7 @@ const lay = (part: OoxmlPart) =>
 
 const FIXTURE = resolve(
   import.meta.dir,
-  '../../../../../e2e/fixtures/comprehensive-word-element-test.docx'
+  '../../../../../e2e/fixtures/comprehensive-element-test.docx'
 );
 
 describe('paragraphTabStops sanitises authored stops', () => {
@@ -69,7 +70,7 @@ describe('paragraphTabStops sanitises authored stops', () => {
     expect(cascadedTabStops([number, properties('clear')]).stops).toEqual([]);
   });
 
-  test('reads left/center/right/decimal and drops hostile values', () => {
+  test('reads signed stops in order and bounds their distance from the margin', () => {
     const part = load(
       `<w:p><w:pPr><w:tabs>` +
         `<w:tab w:val="left" w:pos="720"/>` +
@@ -78,6 +79,7 @@ describe('paragraphTabStops sanitises authored stops', () => {
         `<w:tab w:val="decimal" w:pos="3600"/>` +
         `<w:tab w:val="bar" w:pos="4000"/>` +
         `<w:tab w:val="left" w:pos="not-a-number"/>` +
+        `<w:tab w:val="right" w:pos="-999999999"/>` +
         `<w:tab w:val="left" w:pos="-100"/>` +
         `<w:tab w:val="left" w:pos="999999999"/>` +
         `</w:tabs></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`
@@ -85,12 +87,17 @@ describe('paragraphTabStops sanitises authored stops', () => {
     const pPr = part.root.children[0]!.children[0]!.children[0]!;
     const tabs = paragraphTabStops(pPr);
     expect(tabs.stops.map((s) => [s.alignment, s.positionPt])).toEqual([
+      ['right', -31680 / 20],
+      ['left', -5],
       ['left', 36],
       ['center', 72],
       ['right', 144],
       ['decimal', 180],
       ['left', 31680 / 20], // clamped ceiling
     ]);
+    expect(nextTabDestination(tabs, -10, 200).positionPt).toBe(-5);
+    expect(nextTabDestination(tabs, -5, 200).positionPt).toBe(36);
+    expect(nextTabDestination(tabs, 0, 200).positionPt).toBe(36);
   });
 
   test('caps stop count', () => {
@@ -375,4 +382,44 @@ test('a right-aligned TOC tab reaches past the right indent without wrapping its
   expect(lines).toHaveLength(1);
   const page = lines[0]!.spans.find((span) => span.text === '33')!;
   expect(page.box.x + page.box.width).toBeCloseTo(450, 6);
+});
+
+test('only an aligned stop reads the following segment, even on retry', () => {
+  let reads = 0;
+  const pieces = new Proxy([], {
+    get(target, key) {
+      if (key === 'length') reads++;
+      return Reflect.get(target, key);
+    },
+  });
+  const context = tabContextFor({
+    pieces,
+    pieceIndex: 0,
+    boundary: 0,
+    measurer,
+    breaks: { boundaries: () => [], opensAt: () => false, joinedAt: () => false },
+    flow: undefined,
+    pageBreaksIgnored: false,
+    positionalTab: undefined,
+    tabs: {
+      defaultIntervalPt: 36,
+      stops: [
+        { positionPt: 36, alignment: 'right' },
+        { positionPt: 72, alignment: 'left' },
+      ],
+    },
+    indentLeft: 0,
+    rightEdge: 100,
+    stopRight: 100,
+    zonesActive: false,
+    rtl: false,
+    equationLayoutOf: () => null,
+  });
+  expect(tabPlacement(context, 40, 40, 100).width).toBe(32);
+  expect(reads).toBe(0);
+  expect(tabPlacement(context, 0, 0, 100).width).toBe(36);
+  expect(reads).toBeGreaterThan(0);
+  const afterRetry = reads;
+  tabPlacement(context, 0, 0, 100);
+  expect(reads).toBe(afterRetry);
 });

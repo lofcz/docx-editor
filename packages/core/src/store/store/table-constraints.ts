@@ -1,10 +1,13 @@
 // Store-owned table editing bounds — shared authority for topology validation and resize.
 
-/** Far above anything Word authors (its UI caps at 63) while keeping allocation bounded. */
+/** Far above the column count of real tables, while keeping allocation bounded. */
 export const MAX_TABLE_COLUMNS = 1024;
 
-/** Minimum grid column width in twips (~0.21") for column resize operations. */
+/** Usual minimum cell width in twips (~0.21") for column resize operations. */
 export const MIN_TABLE_COLUMN_WIDTH_TWIPS = 300;
+
+/** Leave room for one six-pixel resize target at 100% in an already narrow cell. */
+export const NARROW_CELL_MIN_WIDTH_TWIPS = 90;
 
 /**
  * Minimum row height in twips (8pt) for row resize drags. A row divider is hit within 4pt of
@@ -22,7 +25,7 @@ export const MAX_TABLE_WIDTH_TWIPS = 31_680;
 /**
  * Bounds on a WHOLE-table insert, which is the one table gesture that allocates its
  * topology from numbers rather than copying one that already exists. The row and column
- * caps match Word's own Insert Table dialog; the cell cap is the allocation bound, and it
+ * caps match the standard Insert Table dialog; the cell cap is the allocation bound, and it
  * binds first — 63 columns of 32767 rows is not a table anyone asked for.
  */
 export const MAX_INSERT_TABLE_ROWS = 32_767;

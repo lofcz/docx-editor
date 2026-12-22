@@ -11,8 +11,6 @@
 // that references them. Any other value counts as the entry overhead and its key. The budget
 // is therefore an approximate bound, not an exact heap size.
 
-import { literalLineGeometry } from './literal-line-geometry.ts';
-
 /** Map slot, recency node and value array of one entry. */
 const ENTRY_BYTES = 160;
 /** String header; characters are counted on top at two bytes each. */
@@ -48,15 +46,8 @@ function lineBytes(line: unknown): number {
     listBytes(line.deletedRanges) +
     listBytes(line.anchorRevisions) +
     listBytes(line.changeSites);
-  const retained = literalLineGeometry(line);
-  if (retained) {
-    // Reserve room for the exact span list that a reader can materialize later.
-    bytes += retained.spanCount * (SPAN_BYTES + STRING_BYTES) + retained.textLength * 2;
-  } else {
-    const spans = line.spans;
-    if (Array.isArray(spans)) for (const span of spans) bytes += spanBytes(span);
-  }
-  const drawings = line.drawings;
+  const { spans, drawings } = line;
+  if (Array.isArray(spans)) for (const span of spans) bytes += spanBytes(span);
   if (Array.isArray(drawings)) bytes += drawings.length * DRAWING_BYTES;
   return bytes;
 }

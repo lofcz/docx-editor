@@ -70,12 +70,7 @@ export function propertyElement(property: OoxmlProperty, id: string, prior?: Oox
   ];
   if (priorElement && sameAttributes(priorElement, attributes)) return prior!;
   return {
-    // Paragraph indentation is one scalar field holder. Keep its identity across attribute edits
-    // so independent leading and trailing changes retain separate collaboration ownership.
-    id:
-      property.localName === 'ind' && priorElement?.namespaceUri === WML_NAMESPACE_URI
-        ? priorElement.id
-        : id,
+    id,
     kind: 'generic',
     namespaceUri: WML_NAMESPACE_URI,
     localName: property.localName,
@@ -84,6 +79,17 @@ export function propertyElement(property: OoxmlProperty, id: string, prior?: Oox
     attributes,
     children: priorElement?.children ?? [],
   } as unknown as OoxmlNode;
+}
+
+/** `property` over the `w:` attributes of the element it replaces. */
+function withPriorAttributes(property: OoxmlProperty, prior: OoxmlNode): OoxmlProperty {
+  if (prior.kind === 'textValue') return property;
+  const attributes: Record<string, string> = Object.create(null);
+  for (const entry of prior.attributes) {
+    if (entry.namespaceUri === WML_NAMESPACE_URI) attributes[entry.localName] = entry.value;
+  }
+  Object.assign(attributes, property.attributes ?? {});
+  return { localName: property.localName, attributes: { ...attributes } };
 }
 
 function sameAttributes(
@@ -116,7 +122,7 @@ function sameAttributes(
  * pressing Bold once erased the run's `w:rStyle` character style and its `w:lang`, and
  * `setParagraphProperties` centring a paragraph erased its `w:sectPr`, its paragraph mark and
  * its `w:pBdr`. New children land at their schema position, so an op naming its properties in
- * toolbar order still emits a `w:pPr` Word will open.
+ * toolbar order still emits a schema-valid `w:pPr`.
  */
 export function mergedPropertyChildren(
   prior: readonly OoxmlNode[],
@@ -153,7 +159,17 @@ export function mergedPropertyChildren(
         const index = taken.get(child.localName) ?? 0;
         taken.set(child.localName, index + 1);
         const property = wanted.get(child.localName)?.[index];
-        if (property) children.push(propertyElement(property, nextId(), child));
+        // A language write sets the attributes it names and keeps the others: it states
+        // `w:lang/@w:val` and keeps `@w:eastAsia` and `@w:bidi` (§17.3.2.20). Any other
+        // additive write replaces the element, so `<w:rtl/>` clears a prior `w:val="0"`.
+        if (property)
+          children.push(
+            propertyElement(
+              property.localName === 'lang' ? withPriorAttributes(property, child) : property,
+              nextId(),
+              child
+            )
+          );
         continue;
       }
       children.push(child);

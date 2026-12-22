@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { openHeadlessDocument } from '../../store/headless-document-view.ts';
-import { fontFamilyName } from '../../store/package/font-family-name.ts';
+import { fontFamilyName, paintedFontFamilyName } from '../../store/package/font-family-name.ts';
 import { fontTableAlternates } from '../../store/package/font-table-alternates.ts';
 import { serializeOoxmlPart } from '../../store/package/ooxml-tree.ts';
 import { collectDocumentFonts } from '../../binding/document-catalog.ts';
@@ -71,11 +71,65 @@ function source(family: string, weight = 400, style: 'normal' | 'italic' = 'norm
 const otherFamilies = (configuration: { substitutions?: readonly FontSourceSubstitution[] }) =>
   (configuration.substitutions ?? []).filter(({ from, to }) => from.family !== to.family);
 
+test('qualified names stay intact across discovery, lookup, and serialization', () => {
+  const family = 'Orchard (Text 2)';
+  const alternate = 'Grove (Book)';
+  const document = view(family, alternate);
+  const original = serializeOoxmlPart(document.part());
+  expect(collectDocumentFonts([document.part().root])).toEqual([family]);
+  expect(paintedFontFamilyName(family + ', Backup')).toBe(family);
+  expect(fontTableAlternates(document.currentPackage()).get(family.toLowerCase())).toBe(alternate);
+  expect(documentFontSubstitutionPlan(document, [family]).families).toContain(alternate);
+  expect(serializeOoxmlPart(document.part())).toBe(original);
+});
+
+test('only one space-separated label fits within the existing family name limit', () => {
+  const limit = '𐐀'.repeat(60) + ' (A)';
+  for (const name of [limit, 'Orchard (B2)', 'Księga (Tytuł)', '書体 (漢字)']) {
+    expect(fontFamilyName(name)).toBe(name);
+    expect(paintedFontFamilyName(name)).toBe(name);
+  }
+  for (const name of [
+    'A' + limit,
+    'A(x)',
+    'A ()',
+    'A ( )',
+    'A (x) (y)',
+    'A (x) tail',
+    'A (x;y)',
+    'A (x,y)',
+    'A (x")',
+    'A (x\\)',
+    'A (x\n)',
+    'A ((x))',
+    'A (x',
+    'A (x)\n',
+    'var(--face)',
+    'local(Example)',
+  ]) {
+    expect(fontFamilyName(name)).toBeNull();
+  }
+});
+
 test('punctuation remains part of one safe font name', () => {
   for (const value of ['Georgia;Verdana', 'Georgia,Verdana', '宋体;SimSun'])
     expect(fontFamilyName(value)).toBe(value);
   for (const value of ['', ' ', 'A";color:red', 'A\\B', 'A\nB', 'A'.repeat(65)])
     expect(fontFamilyName(value)).toBeNull();
+});
+
+test('cached names preserve list parsing, trimming and Unicode length limits after eviction', () => {
+  const limit = '𐐀'.repeat(64);
+  for (let pass = 0; pass < 2; pass++) {
+    for (const name of ['Georgia,Verdana', ' Georgia ', limit])
+      expect(fontFamilyName(name)).toBe(name);
+    expect(paintedFontFamilyName('Georgia,Verdana')).toBe('Georgia');
+    expect(paintedFontFamilyName(' Georgia ')).toBe('Georgia');
+    expect(paintedFontFamilyName(limit)).toBe(limit);
+    expect(fontFamilyName(limit + '𐐀')).toBeNull();
+    expect(paintedFontFamilyName('Georgia"')).toBe('Cambria');
+    for (let i = 0; i < 300; i++) expect(fontFamilyName(`Face ${i}`)).toBe(`Face ${i}`);
+  }
 });
 
 test('canonical package aliases preserve complete primary and alternate names', () => {

@@ -21,6 +21,9 @@ import { isDocumentSetupEdit } from '../store/package/style-definition-edit.ts';
 import { duplicateSetupStylesEdit } from '../store/package/setup-style-repair.ts';
 import { FIELD_CODE_SPLIT_REFUSAL, opsAddFieldCodeMark } from './hidden-mark-joins.ts';
 import { partOfNodeId } from './surface-scope.ts';
+import type { StablePositions } from './surface-stable-positions.ts';
+import { customizeTocStyles, type TocChanges } from '../store/package/toc-customize.ts';
+import { tocStyleEdits } from '../store/package/toc-style-edit.ts';
 
 type ApplyTreeOps = TreeDocxSessionView['applyTreeOps'];
 type ApplyOptions = NonNullable<Parameters<ApplyTreeOps>[4]>;
@@ -31,11 +34,14 @@ export interface JournaledApplyDeps {
   readonly collaboration: EditorCollaborationSession | undefined;
   /** The history group of the commit in flight, if any. */
   readonly historyGroup: () => HistoryGroup | undefined;
+  readonly tocWidth: (id: string) => number | undefined;
   readonly defaultScope: () => StoryScope;
   /** Whether this editor may write now (not viewing, editable). Gates the repair. */
   readonly canRepair: () => boolean;
   /** Run a task after the current one. */
   readonly later: (task: () => void) => void;
+  /** Told each commit, so layout knows when text positions on the screen still hold. */
+  readonly positions?: Pick<StablePositions, 'noteCommit'>;
 }
 
 export function createJournaledApply(deps: JournaledApplyDeps) {
@@ -76,6 +82,7 @@ export function createJournaledApply(deps: JournaledApplyDeps) {
     selectionAfter?: Parameters<ApplyTreeOps>[2],
     scope: StoryScope = deps.defaultScope(),
     packageEdits?: PackageEdits,
+    tocChanges?: TocChanges,
     packageEditsAfterOps?: ApplyOptions['packageEditsAfterOps'],
     stage?: ApplyOptions['stage']
   ): ReturnType<ApplyTreeOps> {
@@ -85,19 +92,55 @@ export function createJournaledApply(deps: JournaledApplyDeps) {
         ? FIELD_CODE_SPLIT_REFUSAL
         : null);
     if (refusal) return { committed: false, rejected: true, opCount: 0, reason: refusal };
+    packageEdits = withTocRowStyles(ops, packageEdits, tocChanges);
     const setup = collaboration ? (packageEdits ?? []).filter(isDocumentSetupEdit) : [];
     if (setup.length > 0) {
       const result = commitSetup(setup, scope);
       if (result.rejected) return result;
     }
     const rest = packageEdits?.filter((edit) => !setup.includes(edit));
+    const before = session.currentPackage();
     // The group of the commit in flight travels with the transaction into local history and,
     // through the journal, to the collaboration undo authority.
-    return session.applyTreeOps(ops, selectionBefore, selectionAfter, scope, {
+    const result = session.applyTreeOps(ops, selectionBefore, selectionAfter, scope, {
       ...optionsFor(rest?.length ? rest : undefined, deps.historyGroup()),
       packageEditsAfterOps,
       stage,
     });
+    // A package edit or a stage can change anything, so it is never a format-only commit.
+    if (result.committed) {
+      const opsOnly = !rest?.length && !packageEditsAfterOps?.length && !stage;
+      deps.positions?.noteCommit(opsOnly ? ops : [], before, session.currentPackage());
+    }
+    return result;
+  }
+
+  /**
+   * A TOC insert or rebuild names `TOC1` to `TOC9` on its rows, so it also defines the levels
+   * the document lacks (#2353). A session never creates the styles part (`hyperlinkStyleFor`).
+   */
+  function withTocRowStyles(
+    ops: readonly TreeDocOp[],
+    edits: PackageEdits,
+    changes?: TocChanges
+  ): PackageEdits {
+    const levels = ops.flatMap((op) =>
+      op.op === 'insertToc' || op.op === 'replaceTocResult'
+        ? op.entries.map((entry) => entry.level)
+        : []
+    );
+    if (changes?.size) {
+      levels.push(...changes.keys());
+      edits = [...(edits ?? []), customizeTocStyles(changes)];
+    }
+    if (levels.length === 0) return edits;
+    const tocId = ops.find((op) => op.op === 'replaceTocResult')?.tocId;
+    const styles = tocStyleEdits(session.currentPackage(), levels, {
+      createPart: !collaboration,
+      tocId,
+      widthPt: tocId ? deps.tocWidth(tocId) : undefined,
+    });
+    return styles.length > 0 ? [...styles, ...(edits ?? [])] : edits;
   }
 
   /** In a session, remove the duplicate setup styles a merge left. Safe to call often. */

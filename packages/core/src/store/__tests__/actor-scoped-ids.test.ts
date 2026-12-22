@@ -1,7 +1,7 @@
 // Actor-scoped decimal id allocation: stripes, solo density, and hostile input.
 //
 // Two peers that mint by "highest + 1" compute the same id. These cases pin the
-// replacement: disjoint residues per actor, Word-like dense ids with no actor, and
+// replacement: disjoint residues per actor, standard dense ids with no actor, and
 // the ceiling / attacker-controlled-input defences the revision minter already had.
 
 import { describe, expect, test } from 'bun:test';
@@ -227,7 +227,38 @@ describe('actor stripes are disjoint', () => {
   });
 });
 
-describe('solo allocation stays Word-like', () => {
+test('revision batches skip occupied numbers for each actor across shared snapshots', () => {
+  const a = actorStripe('a');
+  const b = actorStripe('b');
+  const insertion = (id: string) =>
+    `<w:ins w:id="${id}" w:author="Peer"><w:r><w:t>x</w:t></w:r></w:ins>`;
+  const before = revisionPart(
+    '<w:p><w:r><w:t>start</w:t></w:r></w:p>' +
+      `<w:p>${insertion('+' + '0'.repeat(20) + a)}${insertion(String(b))}</w:p>` +
+      '<w:tbl><w:tr><w:tc><w:p>' +
+      insertion(String(a + 2 * ACTOR_ID_STRIPE)) +
+      '</w:p></w:tc></w:tr></w:tbl><w:p/>'
+  );
+  const mint = nextRevisionId(before, 'a');
+  expect(mint()).toBe(String(a + ACTOR_ID_STRIPE));
+  expect(mint()).toBe(String(a + 3 * ACTOR_ID_STRIPE));
+  expect(nextRevisionId(before, 'b')()).toBe(String(b + ACTOR_ID_STRIPE));
+  const result = runWithTransactionActor('a', () =>
+    applyTreeOp(before, {
+      op: 'insertText',
+      paragraphId: firstParagraphId(before),
+      offset: 0,
+      text: 'X',
+      revision: ADA,
+    })
+  );
+  if (!result.ok) throw new Error(result.reason);
+  expect(nextRevisionId(result.part, 'a')()).toBe(String(a + 3 * ACTOR_ID_STRIPE));
+  expect(nextRevisionId(result.part, 'b')()).toBe(String(b + ACTOR_ID_STRIPE));
+  expect(nextRevisionId(before, 'a')()).toBe(String(a + ACTOR_ID_STRIPE));
+});
+
+describe('solo allocation stays dense', () => {
   test('dense ids start at zero and climb by one', () => {
     expect(nextDenseDecimalId(-1, undefined, MAX_DECIMAL_ID)).toBe('0');
     expect(nextDenseDecimalId(0, undefined, MAX_DECIMAL_ID)).toBe('1');
@@ -240,6 +271,24 @@ describe('solo allocation stays Word-like', () => {
         `<w:r><w:t>cd</w:t></w:r></w:p>`
     );
     expect(nextRevisionId(before)()).toBe('8');
+  });
+
+  test('a second tracked edit sees the new maximum and preserves the previous snapshot', () => {
+    const before = revisionPart(
+      '<w:p><w:r><w:t>plain</w:t></w:r></w:p>' +
+        '<w:p><w:ins w:id="12" w:author="Peer"><w:r><w:t>old</w:t></w:r></w:ins></w:p>'
+    );
+    expect(nextRevisionId(before)()).toBe('13');
+    const result = applyTreeOp(before, {
+      op: 'insertText',
+      paragraphId: firstParagraphId(before),
+      offset: 0,
+      text: 'X',
+      revision: ADA,
+    });
+    if (!result.ok) throw new Error(result.reason);
+    expect(nextRevisionId(result.part)()).toBe('14');
+    expect(nextRevisionId(before)()).toBe('13');
   });
 
   test('a tracked insert without an actor still mints w:id="0" on an empty part', () => {
@@ -286,7 +335,7 @@ describe('ceiling and hostile input stay ignored for seeding', () => {
     expect(nextRevisionId(before)()).toBe('0');
   });
 
-  test("a revision id past Word's signed 32-bit range is ignored", () => {
+  test('a revision id past the signed 32-bit range is ignored', () => {
     const before = revisionPart(
       `<w:p><w:ins w:id="2147483648" w:author="X"><w:r><w:t>ab</w:t></w:r></w:ins>` +
         `<w:r><w:t>cd</w:t></w:r></w:p>`
@@ -478,7 +527,8 @@ describe('byte-identical solo regression', () => {
     });
     if (!comment.ok) throw new Error(comment.reason);
     expect(comment.commentId).toBe('0');
-    expect(freePackageRelationshipId(store.package)).toBe('rId2');
+    // The comment adds two relationships: comments.xml and commentsExtended.xml.
+    expect(freePackageRelationshipId(store.package)).toBe('rId3');
   });
 });
 
@@ -530,7 +580,7 @@ describe('hostile bookmark ids are ignored for seeding', () => {
     expect(nextBookmarkId(before)()).toBe('1');
   });
 
-  test('a bookmark id past Word signed 32-bit range is ignored', () => {
+  test('a bookmark id past the signed 32-bit range is ignored', () => {
     const before = revisionPart(
       `<w:p><w:bookmarkStart w:id="2147483648" w:name="x"/>` +
         `<w:r><w:t>ab</w:t></w:r>` +
@@ -590,7 +640,7 @@ function planHeadingToc(part: OoxmlPart, headingId: string, actorId?: string) {
   );
 }
 
-describe('TOC bookmark names stay Word-like without an actor', () => {
+describe('TOC bookmark names keep the standard form without an actor', () => {
   test('an empty part still mints _Toc1600000000, then _Toc1600000001', () => {
     const before = revisionPart('<w:p><w:r><w:t>ab</w:t></w:r></w:p>');
     const heading = firstParagraphId(before);
@@ -677,7 +727,7 @@ describe('content-control ids stay one-past-max without an actor', () => {
     expect(allocateContentControlId(before.root)).toBe(1);
   });
 
-  test('an id past Word signed 32-bit range is ignored for seeding', () => {
+  test('an id past the signed 32-bit range is ignored for seeding', () => {
     const before = revisionPart(
       `<w:sdt><w:sdtPr><w:id w:val="2147483648"/></w:sdtPr>` +
         `<w:sdtContent><w:p/></w:sdtContent></w:sdt>`
@@ -765,7 +815,7 @@ describe('an attached actor stripes note ids', () => {
 
   test('a stripe that lands on 0 skips the continuation-separator id', () => {
     // `w:id="0"` owns the continuation separator and `-1` the separator rule. A striped
-    // mint that handed either back would rewrite Word's note furniture.
+    // mint that handed either back would rewrite the note furniture.
     const actor = actorWithStripe(0);
     expect(allocateNoteId(footnotesPart().root, actor)).toBe(ACTOR_ID_STRIPE);
   });
@@ -830,7 +880,7 @@ describe('an attached actor stripes drawing property ids', () => {
 
   test('two transact actors inserting a first picture mint different wp:docPr ids', () => {
     // The defect this pins: both peers took `id="1"`, so the merged document held two
-    // drawings under one document-global id and Word renumbered them on open.
+    // drawings under one document-global id, a collision the file must not hold.
     const alice = insertFirstPicture(storeOf(), 'alice');
     const bob = insertFirstPicture(storeOf(), 'bob');
     expect(alice).toBe(actorStripe('alice'));

@@ -1,3 +1,4 @@
+import { hasParsedPaths } from './ooxml-read-metadata.ts';
 // OOXML part invariant validation.
 //
 // This module owns the full invariant walk over a canonical part and its delta-pruned
@@ -16,6 +17,8 @@ import {
   WP_NAMESPACE_URI,
   PIC_NAMESPACE_URI,
   expandedKey,
+  hasEarlierAttribute,
+  SCANNED_ATTRIBUTES,
   knownKindAllowsWmlVal,
   validKnownKind,
   validateQNameAttributeValues,
@@ -135,58 +138,21 @@ const KNOWN_ELEMENT_NAMES: Readonly<
   picturePresetGeometry: [DRAWINGML_MAIN_NAMESPACE_URI, 'prstGeom'],
 };
 
-const VERIFIED_NCNAME_CACHE = new Set<string>();
-const VERIFIED_URI_CACHE = new Set<string>([
-  '',
-  WML_NAMESPACE_URI,
-  XML_NAMESPACE_URI,
-  DRAWINGML_MAIN_NAMESPACE_URI,
-  WP_NAMESPACE_URI,
-  PIC_NAMESPACE_URI,
-  W14_NAMESPACE_URI,
-]);
-const MAX_VERIFIED_STRINGS = 1024;
-
-function isVerifiedXmlNCName(name: string): boolean {
-  if (VERIFIED_NCNAME_CACHE.has(name)) return true;
-  if (!isXmlNCName(name)) return false;
-  if (VERIFIED_NCNAME_CACHE.size < MAX_VERIFIED_STRINGS) VERIFIED_NCNAME_CACHE.add(name);
-  return true;
-}
-
-function isVerifiedValidNamespaceUri(uri: string): boolean {
-  if (VERIFIED_URI_CACHE.has(uri)) return true;
-  if (uri === XMLNS_NAMESPACE_URI || !isValidXmlText(uri)) return false;
-  if (VERIFIED_URI_CACHE.size < MAX_VERIFIED_STRINGS) VERIFIED_URI_CACHE.add(uri);
-  return true;
-}
-
 function knownAttributesAreValid(kind: KnownKind, attributes: readonly OoxmlAttribute[]): boolean {
-  for (let i = 0; i < attributes.length; i += 1) {
-    const attribute = attributes[i]!;
-    if (attribute.kind === 'wmlVal') {
-      if (!knownKindAllowsWmlVal(kind)) return false;
-      continue;
-    }
-    if (attribute.kind === 'xmlSpace') {
-      if (
-        attribute.namespaceUri !== XML_NAMESPACE_URI ||
-        attribute.localName !== 'space' ||
-        attribute.prefix !== 'xml' ||
-        (attribute.value !== 'default' && attribute.value !== 'preserve')
-      ) {
-        return false;
-      }
-      continue;
-    }
-    if (
+  return attributes.every((attribute) => {
+    if (attribute.kind === 'wmlVal') return knownKindAllowsWmlVal(kind);
+    if (attribute.kind === 'xmlSpace')
+      return (
+        attribute.namespaceUri === XML_NAMESPACE_URI &&
+        attribute.localName === 'space' &&
+        attribute.prefix === 'xml' &&
+        (attribute.value === 'default' || attribute.value === 'preserve')
+      );
+    return !(
       (attribute.namespaceUri === XML_NAMESPACE_URI && attribute.localName === 'space') ||
       (attribute.namespaceUri === WML_NAMESPACE_URI && attribute.localName === 'val')
-    ) {
-      return false;
-    }
-  }
-  return true;
+    );
+  });
 }
 
 /**
@@ -219,9 +185,37 @@ export function validateOoxmlPartDelta(previous: OoxmlPart, part: OoxmlPart): Oo
   return runValidation(part, previous);
 }
 
+// Normalizing the identities of w:p (CT_P, ECMA-376 Part 1, 17.3.1.22) validates
+// the whole part. The two constant namespace URIs need no repeated XML character
+// scan. Prefix bindings, attribute values and unknown namespaces still need checks.
+function validNameNamespace(uri: string): boolean {
+  return (
+    uri === WML_NAMESPACE_URI ||
+    uri === W14_NAMESPACE_URI ||
+    uri === XML_NAMESPACE_URI ||
+    uri === '' ||
+    (uri !== XMLNS_NAMESPACE_URI && isValidXmlText(uri))
+  );
+}
+
+// Only w:drawing (CT_Drawing, ECMA-376 Part 1 §17.3.3.9) and its children
+// read the drawing context. Pass the parent node on other edges.
+function drawingParent(parent?: OoxmlElement): DrawingParentContext | undefined {
+  if (!parent) return;
+  return {
+    wmlLocalName: parent.namespaceUri === WML_NAMESPACE_URI ? parent.localName : undefined,
+    kind: parent.kind,
+    namespaceUri: parent.namespaceUri,
+    localName: parent.localName,
+    attributes: parent.attributes,
+  };
+}
+
 function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvariantResult {
   const issues: OoxmlInvariantIssue[] = [];
-  const ids = new Set<string>();
+  // The reader assigned unique paths only on an unrepaired tree. A copy,
+  // structural edit or repair always goes through the full duplicate check.
+  const ids = !previous && hasParsedPaths(part.root) ? null : new Set<string>();
   // The child-index trail of the node currently being visited. Issue paths are derived from
   // it ON REPORT — building a `root.children[i]…` string for every node visited made path
   // assembly a measurable cost of validating a long, overwhelmingly valid part.
@@ -239,15 +233,18 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
     inheritedBindings: ReadonlyMap<string, string>,
     priorNode: OoxmlNode | undefined,
     priorContext: boolean,
-    parent?: DrawingParentContext
+    parent?: OoxmlElement
   ): void => {
     // The prune: this very object was validated as part of `previous`, under an inherited
     // context proven identical — nothing in the subtree can have changed.
     if (priorContext && priorNode === node) return;
 
     if (typeof node.id !== 'string' || node.id.length === 0) report('invalid-id', node.id);
-    else if (ids.has(node.id)) report('duplicate-id', node.id);
-    else ids.add(node.id);
+    else if (ids) {
+      const count = ids.size;
+      ids.add(node.id);
+      if (ids.size === count) report('duplicate-id', node.id);
+    }
 
     if (node.kind === 'textValue') {
       if (!isValidXmlText(node.value)) report('invalid-xml-value', node.id);
@@ -277,53 +274,56 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
       bindings = own;
     }
 
-    if (!isVerifiedXmlNCName(node.localName)) report('invalid-name', node.id);
-    if (!isVerifiedValidNamespaceUri(node.namespaceUri)) report('invalid-namespace', node.id);
+    // Exact names in the schema table are already valid NCNames. A
+    // different name still needs both the lexical and the kind checks.
+    const expected = node.kind === 'generic' ? undefined : KNOWN_ELEMENT_NAMES[node.kind];
+    if ((!expected || node.localName !== expected[1]) && !isXmlNCName(node.localName))
+      report('invalid-name', node.id);
+    if (!validNameNamespace(node.namespaceUri)) report('invalid-namespace', node.id);
     const elementPrefixValid =
       node.prefix === undefined
         ? (bindings.get('') ?? '') === node.namespaceUri
-        : isVerifiedXmlNCName(node.prefix) && bindings.get(node.prefix) === node.namespaceUri;
+        : (node.prefix === 'w' || isXmlNCName(node.prefix)) &&
+          bindings.get(node.prefix) === node.namespaceUri;
     if (!elementPrefixValid) report('invalid-qname', node.id);
 
-    const attrs = node.attributes;
-    if (attrs.length > 0) {
-      // Avoid allocating a Set for 1- or 2-attribute elements (e.g. w14:paraId + w14:textId).
-      const expandedAttributes = attrs.length > 2 ? new Set<string>() : null;
-      for (let i = 0; i < attrs.length; i += 1) {
-        const attribute = attrs[i]!;
-        if (!isVerifiedXmlNCName(attribute.localName)) report('invalid-name', node.id);
-        if (!isVerifiedValidNamespaceUri(attribute.namespaceUri))
-          report('invalid-namespace', node.id);
-        if (!isValidXmlText(attribute.value)) report('invalid-xml-value', node.id);
-        const attributePrefixValid =
-          attribute.prefix === undefined
-            ? attribute.namespaceUri === ''
-            : isVerifiedXmlNCName(attribute.prefix) &&
-              bindings.get(attribute.prefix) === attribute.namespaceUri;
-        if (!attributePrefixValid) report('invalid-qname', node.id);
-        if (expandedAttributes) {
-          const key = expandedKey(attribute.namespaceUri, attribute.localName);
-          if (expandedAttributes.has(key)) report('duplicate-expanded-attribute', node.id);
-          expandedAttributes.add(key);
-        }
-      }
-      if (
-        attrs.length === 2 &&
-        attrs[0]!.localName === attrs[1]!.localName &&
-        attrs[0]!.namespaceUri === attrs[1]!.namespaceUri
+    // Match the reader's bounded short-list scan. A long list stays linear.
+    const expandedAttributes =
+      node.attributes.length > SCANNED_ATTRIBUTES ? new Set<string>() : null;
+    for (let i = 0; i < node.attributes.length; i++) {
+      const attribute = node.attributes[i]!;
+      if (!isXmlNCName(attribute.localName)) report('invalid-name', node.id);
+      if (!validNameNamespace(attribute.namespaceUri)) report('invalid-namespace', node.id);
+      if (!isValidXmlText(attribute.value)) report('invalid-xml-value', node.id);
+      const attributePrefixValid =
+        attribute.prefix === undefined
+          ? attribute.namespaceUri === ''
+          : (attribute.prefix === 'w' ||
+              attribute.prefix === 'w14' ||
+              isXmlNCName(attribute.prefix)) &&
+            bindings.get(attribute.prefix) === attribute.namespaceUri;
+      if (!attributePrefixValid) report('invalid-qname', node.id);
+      if (expandedAttributes) {
+        const key = expandedKey(attribute.namespaceUri, attribute.localName);
+        if (expandedAttributes.has(key)) report('duplicate-expanded-attribute', node.id);
+        expandedAttributes.add(key);
+      } else if (
+        i > 0 &&
+        hasEarlierAttribute(node.attributes, i, attribute.namespaceUri, attribute.localName)
       ) {
         report('duplicate-expanded-attribute', node.id);
       }
+    }
 
+    if (node.attributes.length)
       try {
-        validateQNameAttributeValues(attrs, bindings, node.namespaceUri, node.localName);
+        validateQNameAttributeValues(node.attributes, bindings, node.namespaceUri, node.localName);
       } catch {
         report('invalid-qname', node.id);
       }
-    }
 
     if (node.kind !== 'generic') {
-      const [namespaceUri, localName] = KNOWN_ELEMENT_NAMES[node.kind];
+      const [namespaceUri, localName] = expected!;
       const localNameOk =
         node.kind === 'hardBreak'
           ? node.localName === 'br' || node.localName === 'cr'
@@ -334,18 +334,19 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
               : node.kind === 'noteRef'
                 ? node.localName === 'footnoteRef' || node.localName === 'endnoteRef'
                 : node.localName === localName;
-      const childrenUnchangedFromPrior =
-        priorContext &&
-        priorNode !== undefined &&
-        priorNode.kind === node.kind &&
-        (priorNode as OoxmlElement).children === node.children;
       if (
         node.namespaceUri !== namespaceUri ||
         !localNameOk ||
         (isDrawingKnownKind(node.kind)
-          ? !validateDrawingNode(node.kind, node.localName, attrs, node.children, parent)
-          : (attrs.length > 0 && !knownAttributesAreValid(node.kind, attrs)) ||
-            (!childrenUnchangedFromPrior && !validKnownKind(node.kind, node.children)))
+          ? !validateDrawingNode(
+              node.kind,
+              node.localName,
+              node.attributes,
+              node.children,
+              drawingParent(parent)
+            )
+          : !knownAttributesAreValid(node.kind, node.attributes) ||
+            !validKnownKind(node.kind, node.children))
       )
         report('known-node-invariant', node.id);
     }
@@ -358,41 +359,25 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
       priorNode !== undefined &&
       priorNode.kind !== 'textValue' &&
       priorNode.namespaceBindings === node.namespaceBindings;
-    const priorChildrenList = childContext ? (priorNode as OoxmlElement).children : null;
-    let priorChildren: ReadonlyMap<string, OoxmlNode> | null = null;
-    const isWml = node.namespaceUri === WML_NAMESPACE_URI;
-    let childParent: DrawingParentContext | undefined;
+    // Most w:p edits (CT_P, ECMA-376 Part 1 §17.3.1.22) keep their sibling
+    // order. Pair equal ids directly. Only a moved child needs the lookup map.
+    const siblings = childContext ? (priorNode as OoxmlElement).children : undefined;
+    let priorChildren: Map<string, OoxmlNode> | undefined;
     for (let index = 0; index < node.children.length; index += 1) {
       const child = node.children[index]!;
-      // Fast positional prune: a plain edit replaces only one child on the spine, so
-      // 12,000+ unchanged siblings match at the same index without allocating a Map.
-      if (priorChildrenList !== null && priorChildrenList[index] === child) continue;
-      let priorChild: OoxmlNode | undefined;
-      if (priorChildrenList !== null) {
-        const positional = priorChildrenList[index];
-        if (positional !== undefined && positional.id === child.id) {
-          priorChild = positional;
-        } else {
-          if (priorChildren === null) {
-            const paired = new Map<string, OoxmlNode>();
-            for (const prev of priorChildrenList) {
-              if (!paired.has(prev.id)) paired.set(prev.id, prev);
-            }
-            priorChildren = paired;
+      let prior = siblings?.[index];
+      if (siblings && prior === child) continue;
+      if (siblings && prior?.id !== child.id) {
+        if (!priorChildren) {
+          priorChildren = new Map();
+          for (const sibling of siblings) {
+            if (!priorChildren.has(sibling.id)) priorChildren.set(sibling.id, sibling);
           }
-          priorChild = priorChildren.get(child.id);
-          if (priorChild === child) continue;
         }
+        prior = priorChildren.get(child.id);
       }
-      childParent ??= {
-        wmlLocalName: isWml ? node.localName : undefined,
-        kind: node.kind,
-        namespaceUri: node.namespaceUri,
-        localName: node.localName,
-        attributes: node.attributes,
-      };
       indexTrail.push(index);
-      walk(child, bindings, priorChild, childContext, childParent);
+      walk(child, bindings, prior, childContext, node);
       indexTrail.pop();
     }
   };

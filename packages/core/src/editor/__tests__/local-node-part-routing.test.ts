@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { blankDocumentBytes } from '../blank-document.ts';
+import { blankDocumentBytes } from '../../store/package/blank-document.ts';
 import {
   readOoxmlPackage,
   readOoxmlPart,

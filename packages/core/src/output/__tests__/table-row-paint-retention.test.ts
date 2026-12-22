@@ -111,6 +111,33 @@ test('a row insert keeps every later row element, including rows that move to th
   expect(crossed).toBeGreaterThan(2);
 });
 
+for (const header of [false, true]) {
+  test(`a paragraph split preserves rows that leave the first table fragment (header=${header})`, () => {
+    // Capture the source before repainting the same w:tbl (CT_Tbl, ECMA-376 Part 1 §17.4.37).
+    // The first w:tr (CT_Row, §17.4.78) in this fixture can set w:tblHeader (CT_OnOff, §17.4.49).
+    const rows = Array.from({ length: 40 }, (_, i) =>
+      row(`Row${i}`, { header: header && i === 0 })
+    );
+    const run = rowEditSession(
+      '<w:p><w:r><w:t>Before</w:t></w:r></w:p>' +
+        table(rows) +
+        '<w:p><w:r><w:t>After</w:t></w:r></w:p>'
+    );
+    const before = rowElements(run.container);
+    const pages = rowPages(run.container);
+    const body = run.part.root.children.find((n) => n.kind === 'body')! as OoxmlElement;
+    const preamble = body.children.find((n) => n.kind === 'paragraph')!;
+    run.apply({ op: 'splitParagraph', paragraphId: preamble.id, offset: 3 });
+    const after = rowElements(run.container);
+    const destinations = rowPages(run.container);
+    expect(before.size).toBe(rows.length);
+    expect([...before.keys()].some((id) => pages.get(id) === 0 && destinations.get(id) === 1)).toBe(
+      true
+    );
+    for (const [id, element] of before) expect(after.get(id)).toBe(element);
+  });
+}
+
 test('a page break above a table moves its rows to the next page with their elements', () => {
   const run = rowEditSession(
     '<w:p><w:r><w:t>Before</w:t></w:r></w:p>' +
@@ -144,13 +171,20 @@ test('a borrowed table keeps its rows when its continuation becomes the first fr
   slot.append(old);
   const next = lay(load(para('Before', 12) + grid));
   let offered = false;
-  paintSemanticLayoutWithAuthorSlots(container, next, { scale: 1 }, undefined, (_kept, reserve) => {
-    offered = reserve(
-      1,
-      (changed) => changed.has(old),
-      (root) => (root === old ? marker : root)
-    );
-  });
+  paintSemanticLayoutWithAuthorSlots(
+    container,
+    next,
+    { scale: 1 },
+    undefined,
+    'text',
+    (_kept, reserve) => {
+      offered = reserve(
+        1,
+        (changed) => changed.has(old),
+        (root) => (root === old ? marker : root)
+      );
+    }
+  );
   expect(offered).toBe(true);
   expect(slot.firstElementChild).toBe(old);
   expect(old.dataset.fragmentIndex).toBe('0');
@@ -161,4 +195,120 @@ test('a borrowed table keeps its rows when its continuation becomes the first fr
   const cold = document.createElement('div');
   paintSemanticLayout(cold, next, { scale: 1 });
   expect(container.innerHTML).toBe(cold.innerHTML);
+});
+
+test('adding and removing a sheet moves unchanged table fragments in both directions', () => {
+  const layout = lay(load(table(Array.from({ length: 40 }, (_, i) => row(`Row${i}`)))));
+  const first = layout.pages[0]!;
+  const shifted = {
+    ...layout,
+    pages: [
+      { ...first, fragments: [] },
+      ...layout.pages.map((page) => ({ ...page, index: page.index + 1 })),
+    ],
+  };
+  const container = document.createElement('div');
+  const draw = (value: typeof layout, materialize?: Set<number>) => {
+    const options = { scale: 1, materialize };
+    paintSemanticLayout(container, value, options);
+    const cold = document.createElement('div');
+    paintSemanticLayout(cold, value, options);
+    expect(container.innerHTML).toBe(cold.innerHTML);
+    return Array.from(container.querySelectorAll('.docx-table-fragment'));
+  };
+  const tables = draw(layout);
+  expect(tables.length).toBeGreaterThan(2);
+  for (const value of [shifted, layout]) {
+    const moved = draw(value);
+    expect(moved.length).toBe(tables.length);
+    expect(moved.every((table, i) => table === tables[i])).toBe(true);
+  }
+  // Only one destination is visible. Returning to the original page count
+  // must not take content from sheets that now hold only an empty frame.
+  expect(draw(shifted, new Set([2]))[0]).toBe(tables[1]);
+  expect(draw(layout)[1]).toBe(tables[1]);
+});
+
+test('a change in tab origin or a second destination requires separate block elements', () => {
+  const layout = lay(load('<w:p><w:r><w:t>Start</w:t><w:tab/><w:t>End</w:t></w:r></w:p>'));
+  const page = layout.pages[0]!;
+  for (const duplicate of [true, false]) {
+    const container = document.createElement('div');
+    paintSemanticLayout(container, layout, { scale: 1 });
+    const original = container.querySelector('.docx-paragraph-fragment');
+    const pages = [
+      duplicate ? page : { ...page, fragments: [] },
+      {
+        ...page,
+        index: 1,
+        contentBox: duplicate ? page.contentBox : { ...page.contentBox, x: page.contentBox.x + 5 },
+      },
+    ];
+    const next = { ...layout, pages };
+    paintSemanticLayout(container, next, { scale: 1 });
+    const cold = document.createElement('div');
+    paintSemanticLayout(cold, next, { scale: 1 });
+    expect(container.innerHTML).toBe(cold.innerHTML);
+    expect(container.lastElementChild!.querySelector('.docx-paragraph-fragment')).not.toBe(
+      original
+    );
+  }
+});
+
+test('a page that gives or receives a paragraph keeps its stationary paragraphs', () => {
+  const layout = lay(load('<w:p><w:r><w:t>Item</w:t></w:r></w:p>'.repeat(6)));
+  const page = layout.pages[0]!;
+  expect(page.fragments).toHaveLength(6);
+  const split = {
+    ...layout,
+    pages: [
+      { ...page, fragments: page.fragments.slice(0, 5) },
+      { ...page, index: 1, fragments: page.fragments.slice(5) },
+    ],
+  };
+  const container = document.createElement('div');
+  const paragraphs = () => Array.from(container.querySelectorAll('.docx-paragraph-fragment'));
+  paintSemanticLayout(container, layout);
+  const old = paragraphs();
+  for (const next of [split, layout]) {
+    paintSemanticLayout(container, next);
+    const cold = document.createElement('div');
+    paintSemanticLayout(cold, next);
+    expect(container.innerHTML).toBe(cold.innerHTML);
+    expect(paragraphs().map((node) => old.indexOf(node))).toEqual([0, 1, 2, 3, 4, 5]);
+  }
+});
+
+test('a changed paragraph does not prevent its unchanged neighbor from moving sheets', () => {
+  const layout = lay(
+    load('<w:p><w:r><w:t>Start</w:t></w:r></w:p><w:p><w:r><w:t>End</w:t></w:r></w:p>')
+  );
+  const page = layout.pages[0]!;
+  const [first, second] = page.fragments;
+  if (first?.kind !== 'paragraph' || second?.kind !== 'paragraph')
+    throw Error('expected two paragraphs');
+  const line = second.lines[0]!;
+  const edited = {
+    ...second,
+    lines: [{ ...line, spans: [{ ...line.spans[0]!, text: 'New' }] }],
+  };
+  const moved = {
+    ...layout,
+    pages: [
+      { ...page, fragments: [] },
+      { ...page, index: 1, fragments: [{ ...first }, edited] },
+    ],
+  };
+  const container = document.createElement('div');
+  const paragraphs = () => container.querySelectorAll('.docx-paragraph-fragment');
+  paintSemanticLayout(container, layout);
+  const old = Array.from(paragraphs());
+  for (const next of [moved, layout]) {
+    paintSemanticLayout(container, next);
+    const cold = document.createElement('div');
+    paintSemanticLayout(cold, next);
+    expect(container.innerHTML).toBe(cold.innerHTML);
+    expect(paragraphs()[0] === old[0]).toBe(true);
+    expect(paragraphs()[1] === old[1]).toBe(false);
+  }
 });

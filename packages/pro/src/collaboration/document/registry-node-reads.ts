@@ -17,8 +17,6 @@ import * as Y from 'yjs';
 import { itemIdOf } from './yjs-items.ts';
 import { asLogicalId, yjsItemKey, type LogicalId } from './identity.ts';
 import { rejectDangerousKey } from './limits.ts';
-import type { DocumentLimits } from './limits.ts';
-import { atomicTextState } from './record-text.ts';
 import {
   NODE_TEXT_FIELD,
   namespaceUriOf,
@@ -37,30 +35,17 @@ export interface NodeShape {
   isText: boolean;
   textLength: number;
   children: LogicalId[];
-  atomicEntries?: number;
-  atomicOwnedEntries?: number;
 }
 
 /** One node's class, text length and child ids. `children` is fresh, so callers may splice it. */
-export function nodeShapeOf(
-  nodes: Y.Map<Y.Map<unknown>>,
-  logicalId: string,
-  limits: Pick<DocumentLimits, 'maxTextLength' | 'maxChildren'>
-): NodeShape | null {
+export function nodeShapeOf(nodes: Y.Map<Y.Map<unknown>>, logicalId: string): NodeShape | null {
   const rec = nodes.get(logicalId);
   // The nodes map is peer-writable; a scalar value is not a node.
   if (!isNodeMap(rec)) return null;
   if (isTextNodeMap(rec)) {
     // `Y.Text.length` is a counter. `toString()` builds the whole paragraph to measure it.
     const text = rec.get(NODE_TEXT_FIELD);
-    const atomic = atomicTextState(rec, limits);
-    if (atomic === null) return null;
-    return {
-      isText: true,
-      textLength: atomic ? atomic.value.length : text instanceof Y.Text ? text.length : 0,
-      children: [],
-      ...(atomic ? { atomicEntries: atomic.entries, atomicOwnedEntries: atomic.ownedEntries } : {}),
-    };
+    return { isText: true, textLength: text instanceof Y.Text ? text.length : 0, children: [] };
   }
   return { isText: false, textLength: 0, children: childArrayOf(rec)?.toArray() ?? [] };
 }

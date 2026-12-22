@@ -91,8 +91,8 @@ test('a nested table stretches its grid to its width past the cell', () => {
     '<w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr>' +
     `<w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${inner}${p('')}</w:tc></w:tr></w:tbl>`;
   const layout = lay(outer);
-  const cell = (layout.pages[0]!.fragments.find((f) => f.kind === 'table') as any).rows[0].cells[0];
-  const nested = cell.blocks.find((block: { kind: string }) => block.kind === 'table');
+  const cell = layout.pages[0]!.fragments.find((f) => f.kind === 'table')!.rows[0].cells[0];
+  const nested = cell.blocks.find((block) => block.kind === 'table')!;
   expect(nested.box.width).toBeCloseTo(500, 0);
 });
 
@@ -137,4 +137,17 @@ test('a percentage width keeps the column rule', () => {
     '<w:tblW w:w="6000" w:type="pct"/>'
   );
   expect(width(pct)).toBeCloseTo(541.6, 0);
+});
+
+test('an automatic table can use the space its negative indent opens in the margin', () => {
+  // The text column is 451.3 pt. A 10 pt outdent makes 461.3 pt available.
+  const automatic = (offset: number, grid = [2400, 6800]) =>
+    table(0, [], {
+      grid,
+      tblPr: `<w:tblInd w:w="${offset}" w:type="dxa"/>`,
+    }).replace('w:w="0" w:type="dxa"', 'w:w="0" w:type="auto"');
+  expect(width(automatic(-200))).toBeCloseTo(460, 1);
+  expect(width(automatic(-200, [2400, 7100]))).toBeCloseTo(461.3, 1);
+  expect(width(automatic(0))).toBeCloseTo(451.3, 1);
+  expect(width(automatic(200))).toBeCloseTo(441.3, 1);
 });

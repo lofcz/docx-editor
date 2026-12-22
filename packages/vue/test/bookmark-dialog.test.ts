@@ -4,8 +4,14 @@
 // names explain why.
 
 import './dom-setup.ts';
+import {
+  bookmarkShortcut,
+  observeBookmarkRequest,
+  checkDialogReads,
+} from '../../../scripts/bench/action-bookmark-dialog.ts';
+import { checked } from '../../../scripts/bench/action-evidence.ts';
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { h, nextTick } from 'vue';
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import type { DocxEditorInstance } from '@docx-editor.dev/core/editor';
@@ -160,28 +166,60 @@ describe('DocxEditor.BookmarkDialog (Vue)', () => {
     view.unmount();
   });
 
-  test('Ctrl+Shift+F5 opens the dialog where the editor hosts its dialogs', async () => {
-    const view = mountEditorTree(() => h(DocxEditorMenu), SOURCE);
-    await flush();
+  test('bookmark read limits before and after Ctrl+Shift+F5 opens the dialog', async () => {
+    const flushSelection = async () => {
+      await nextTick();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await nextTick();
+    };
+    const view = mountEditorTree(() => h(DocxEditorMenu), SOURCE, undefined, undefined, {
+      fonts: [],
+    });
+    await flushSelection();
     const pages = view.container.querySelector<HTMLElement>('[contenteditable="true"]')!;
     const surface = view.editor().surface!;
-    const paragraphId = surface.session.paragraphIds()[0]!;
-    surface.setSelection({ anchor: { paragraphId, offset: 7 }, head: { paragraphId, offset: 7 } });
-    await flush();
-    pages.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'F5',
-        ctrlKey: true,
-        shiftKey: true,
-        bubbles: true,
-        cancelable: true,
-      })
-    );
-    await flush();
-    expect(dialog()).not.toBeNull();
-    // Opened inside a bookmark, the dialog names it.
-    expect(nameInput().value).toBe('Zeta');
-    view.unmount();
+    const paragraphs = surface.session.paragraphIds();
+    expect(paragraphs).toHaveLength(2);
+    const paragraphId = paragraphs[0]!;
+    const list = surface.bookmarkEditing.list;
+    const callers = new Set<string>();
+    const reads = spyOn(surface.bookmarkEditing, 'list').mockImplementation(() => {
+      observeBookmarkRequest(callers);
+      return list();
+    });
+    try {
+      surface.setSelection({
+        anchor: { paragraphId, offset: 7 },
+        head: { paragraphId, offset: 7 },
+      });
+      await flushSelection();
+      checkDialogReads('vue', reads.mock.calls.length, 0, callers);
+      expect(reads).not.toHaveBeenCalled();
+      pages.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'F5',
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      await flushSelection();
+      expect(dialog()).not.toBeNull();
+      // Opened inside a bookmark, the dialog names it.
+      expect(nameInput().value).toBe('Zeta');
+      reads.mockClear();
+      callers.clear();
+      const caret = { paragraphId, offset: 0 };
+      surface.setSelection({ anchor: caret, head: caret });
+      await flushSelection();
+      checkDialogReads('vue', reads.mock.calls.length, 1, callers);
+      expect(reads).toHaveBeenCalledTimes(1);
+      checked('dialog-vue', [bookmarkShortcut]);
+    } finally {
+      reads.mockRestore();
+      view.unmount();
+    }
   });
   test('the bookmark popup is replaceable, can be turned off, and opens by command', async () => {
     const mine = mountEditorTree(

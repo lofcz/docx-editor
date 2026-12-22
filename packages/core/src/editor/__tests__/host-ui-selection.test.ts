@@ -11,7 +11,7 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
 import { afterEach, describe, expect, test } from 'bun:test';
 import { zipSync, strToU8 } from 'fflate';
-import { domSelectionInHostUi, isInHostUi } from '../dom-selection.ts';
+import { domSelectionInHostUi, isInHostUi } from '../surface-host-ui.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
 import { createDocxEditor } from '../docx-editor.ts';
 import { decodePort, PNG_1X1 } from './image-decode-harness.ts';

@@ -7,6 +7,7 @@
 // randomized op sequences through the real op layer and, after every single op, compares
 // the index-backed reads against a hand-walk of the tree.
 
+import { indexRetainedBlocks, partIndexes } from '../package/ooxml-index-storage.ts';
 import { describe, expect, test } from 'bun:test';
 import {
   readOoxmlPart,
@@ -226,6 +227,43 @@ test('external root rebuilds retain allocations after a preview steals the index
   expect(collectNodeIds(preview.part).has(next)).toBe(false);
 });
 
+test('redo of a document replacement rebuilds only the small index and preserves reserved ids', () => {
+  const full = load(Array.from({ length: 1_600 }, (_, i) => `Block ${i}`));
+  const short = load(['Replacement']);
+  const tailId = paragraphIdsOf(full).at(-1)!;
+  const before = createNodeIdAllocator(full)();
+  carryIndexToRebuiltRoot(full.root, short.root);
+  const after = createNodeIdAllocator(short)();
+  carryIndexToHistoryRoot(short.root, full.root);
+  expectIndexMatchesTree(full, 'undo replacement');
+  const undo = createNodeIdAllocator(full)();
+
+  const recorder = nodeIndexTestRecorder();
+  recorder.reset();
+  carryIndexToHistoryRoot(full.root, short.root);
+  expect(findNode(short, tailId)).toBeNull();
+  expectIndexMatchesTree(short, 'redo replacement');
+  expect(recorder.completeVisits).toBe(walk(short).nodes.size);
+  const redo = createNodeIdAllocator(short)();
+  expect(new Set([before, after, undo, redo]).size).toBe(4);
+  expectIndexMatchesTree(full, 'detached original');
+});
+
+test('a short list of blocks can still have a large subtree to restore', () => {
+  const prior = load(
+    Array.from({ length: 60 }, (_, i) => `Block ${i}`),
+    true
+  );
+  const expanded = load(Array.from({ length: 1_600 }, (_, i) => `Block ${i}`));
+  expect(findNode(prior, prior.root.id)).toBe(prior.root);
+  carryIndexToRebuiltRoot(prior.root, expanded.root);
+  const recorder = nodeIndexTestRecorder();
+  recorder.reset();
+  carryIndexToHistoryRoot(expanded.root, prior.root);
+  expectIndexMatchesTree(prior, 'undo expansion');
+  expect(recorder.completeVisits).toBe(0);
+});
+
 test('history reuses node indexes while restoring exact nodes and parents', () => {
   const store = new TreeDocumentStore(
     load(Array.from({ length: 256 }, (_, i) => `Paragraph ${i}`))
@@ -254,6 +292,31 @@ test('history reuses node indexes while restoring exact nodes and parents', () =
   }
   expect(recorder.completeBuilds).toBe(0);
   expect(recorder.completeVisits).toBe(0);
+});
+
+test('a package paste and its undo move lookup storage with the story', () => {
+  const store = new TreeDocumentStore(load(['Text', 'More']));
+  const before = store.part;
+  const paragraphId = paragraphIdsOf(before)[0]!;
+  expect(
+    store.transact((tx) =>
+      tx.apply({
+        op: 'insertText',
+        paragraphId,
+        offset: 2,
+        text: 'X',
+      })
+    ).ok
+  ).toBe(true);
+  const after = store.part;
+  expectIndexMatchesTree(after, 'paste');
+  const recorder = nodeIndexTestRecorder();
+  recorder.reset();
+  store.replacePart(before);
+  expectIndexMatchesTree(before, 'package undo');
+  store.replacePart(after);
+  expectIndexMatchesTree(after, 'package redo');
+  expect(recorder.completeBuilds).toBe(0);
 });
 
 test('undo branches preserve allocator reservations and detached snapshot reads', () => {
@@ -474,4 +537,70 @@ test('cross-parent duplicate subtrees still refuse and retain non-unique cache s
   expect(validateOoxmlPart(deferred.part).ok).toBe(false);
   expect(cachedUniqueNode(deferred.part.root, moved.id)).toBeUndefined();
   expectIndexMatchesTree(part, 'source after refused duplicate');
+});
+
+test('the retained body index follows edits without restoring any discarded descendant', () => {
+  const part = load(['First', 'Discard', 'Many', 'Selected', 'Blocks', 'Six', 'End'], true);
+  const old = part.root.children.find((n) => n.kind === 'body');
+  if (old?.kind !== 'body') throw new Error('Missing body');
+  const removed = old.children.slice(1, 5);
+  const body = { ...old, children: [old.children[0]!, ...old.children.slice(5)] };
+  const root = {
+    ...part.root,
+    children: part.root.children.map((n) => (n === old ? body : n)),
+  } as typeof part.root;
+  expectIndexMatchesTree(part, 'before');
+  indexRetainedBlocks(part.root, root, body);
+  expect(partIndexes.get(root)?.sparse).toBe(true);
+  let current = { ...part, root };
+  const random = mulberry32(57);
+  const gone = [...walk(part).nodes.keys()].filter((id) =>
+    removed.some((p) => id === p.id || id.startsWith(p.id + '.'))
+  );
+  for (let i = 0; i < 120; i++) {
+    const op = randomOp(current, random);
+    if (!op) continue;
+    const applied = applyTreeOp(current, op, { deferValidation: true });
+    if (!applied.ok) continue;
+    current = applied.part;
+    expectIndexMatchesTree(current, `retained step ${i} ${op.op}`);
+    for (const id of gone) expect(findNode(current, id)).toBeNull();
+  }
+  expectIndexMatchesTree(part, 'unchanged source');
+});
+
+test('the retained index checks moved and newly allocated ids against their surviving parent', () => {
+  let part = load(['First', 'Second', 'Third', 'Last'], true);
+  // One split survives. The second split and its new runs are discarded.
+  for (const i of [1, 0]) {
+    const split = applyTreeOp(part, {
+      op: 'splitParagraph',
+      paragraphId: paragraphIdsOf(part)[i]!,
+      offset: 2,
+    });
+    if (!split.ok) throw new Error('Expected split');
+    part = split.part;
+  }
+  expectIndexMatchesTree(part, 'two splits');
+  const old = part.root.children.find((n) => n.kind === 'body');
+  if (old?.kind !== 'body') throw new Error('Missing body');
+  const body = { ...old, children: [...old.children.slice(0, 2), ...old.children.slice(4)] };
+  const root = {
+    ...part.root,
+    children: part.root.children.map((n) => (n === old ? body : n)),
+  } as typeof part.root;
+  expect(partIndexes.get(part.root)!.parents.size).toBeGreaterThan(0);
+  indexRetainedBlocks(part.root, root, body);
+  expect(partIndexes.get(root)?.sparse).toBe(true);
+  const retained = { ...part, root };
+  const truth = walk(retained);
+  for (const id of walk(part).nodes.keys()) {
+    if (!truth.nodes.has(id)) {
+      expect(findNode(retained, id)).toBeNull();
+      expect(parentNodeOf(retained, id)).toBeNull();
+      expect(partIndexes.get(root)?.parents.has(id)).toBe(false);
+    }
+  }
+  expectIndexMatchesTree(retained, 'retained split');
+  expectIndexMatchesTree(part, 'both original splits');
 });

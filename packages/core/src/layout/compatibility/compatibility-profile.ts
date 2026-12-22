@@ -1,11 +1,10 @@
 // A document's compatibility profile, read once from `settings.xml`: the declared mode and the
 // compatibility options that layout rules read.
 //
-// The mode is `w:compat/w:compatSetting` with `w:name="compatibilityMode"` and the Word URI
-// ([MS-DOCX] 2.3.5). [MS-DOCX] defines 11 (Word 2003), 12 (Word 2007, the default), 14 (Word
-// 2010) and 15 (Word 2013 and later); it covers Word 2007 through LTSC 2024 and defines no
-// value above 15, and `WdCompatibilityMode` ends at `wdWord2013 = 15`. Word 2010 ignores 15
-// ([MS-DOCX] Appendix B note 13). For how each value lays out, see `compatibilityModeClass`.
+// The mode is `w:compat/w:compatSetting` with `w:name="compatibilityMode"` and the settings URI
+// ([MS-DOCX] 2.3.5). [MS-DOCX] defines 11, 12 (the default), 14 and 15. It defines no
+// value above 15, and `WdCompatibilityMode` ends at 15. A consumer limited to mode 14 ignores
+// 15 ([MS-DOCX] Appendix B note 13). For how each value lays out, see `compatibilityModeClass`.
 //
 // The file is attacker-controlled. The walk visits each `w:compat` child once, accepts a mode
 // of at most four digits, and keys results only by the names below, never by file strings.
@@ -20,7 +19,8 @@ import {
   type ModeRuleName,
 } from './compatibility-rules.ts';
 
-const WORD_URI = 'http://schemas.microsoft.com/office/word';
+const COMPAT_SETTING_URI = 'http://schemas.microsoft.com/office/word';
+export { COMPAT_SETTING_URI };
 /**
  * The engine's own `w:compatSetting` namespace. Word keeps settings under a URI it does not know
  * and ignores them, so a document can ask this engine for screen behavior Word does not have.
@@ -45,20 +45,21 @@ const LEGACY_OPTIONS = {
   noColumnBalance: ['on-or-missing', 'last'],
   noExtraLineSpacing: ['on-or-missing', 'last'],
   splitPgBreakAndParaMark: ['on-or-missing', 'last'],
+  suppressTopSpacing: ['on-or-missing', 'last'],
   useAltKinsokuLineBreakRules: ['on-or-missing', 'last'],
 } as const satisfies Record<string, Reading>;
 
-/** Word `w:compatSetting`s ([MS-DOCX] 2.3) that rules read. */
-const WORD_SETTINGS = {
+/** The `w:compatSetting`s ([MS-DOCX] 2.3) that rules read. */
+const COMPAT_SETTINGS = {
   allowTextAfterFloatingTableBreak: ['explicit-on', 'last'],
   enableOpenTypeFeatures: ['explicit-on', 'refuse'],
   overrideTableStyleFontSizeAndJustification: ['explicit-on', 'last'],
 } as const satisfies Record<string, Reading>;
 
 type LegacyOption = keyof typeof LEGACY_OPTIONS;
-type WordSetting = keyof typeof WORD_SETTINGS;
+type CompatSetting = keyof typeof COMPAT_SETTINGS;
 const LEGACY_READINGS: ReadonlyMap<string, Reading> = new Map(Object.entries(LEGACY_OPTIONS));
-const SETTING_READINGS: ReadonlyMap<string, Reading> = new Map(Object.entries(WORD_SETTINGS));
+const SETTING_READINGS: ReadonlyMap<string, Reading> = new Map(Object.entries(COMPAT_SETTINGS));
 
 export interface CompatibilityProfile {
   /** The mode layout threads as `compatibilityMode`; `undefined` when absent or refused. */
@@ -67,7 +68,7 @@ export interface CompatibilityProfile {
   /** A mode was declared but is duplicated or malformed, so no value is used. */
   readonly modeRefused: boolean;
   readonly legacy: Readonly<Partial<Record<LegacyOption, boolean>>>;
-  readonly settings: Readonly<Partial<Record<WordSetting, boolean | 'ambiguous'>>>;
+  readonly settings: Readonly<Partial<Record<CompatSetting, boolean | 'ambiguous'>>>;
   /** Engine settings under {@link ENGINE_COMPAT_URI}. */
   readonly engine: Readonly<{ cssHalfLeading?: boolean }>;
   has(rule: CompatibilityRuleName): boolean;
@@ -89,7 +90,7 @@ function onOff(raw: string | undefined, reading: Reading[0]): boolean {
 export function compatibilityProfileFromSettings(root: OoxmlElement | null): CompatibilityProfile {
   const isSettings = root?.namespaceUri === WML_NAMESPACE_URI && root.localName === 'settings';
   const legacy: Partial<Record<LegacyOption, boolean>> = {};
-  const settings: Partial<Record<WordSetting, boolean | 'ambiguous'>> = {};
+  const settings: Partial<Record<CompatSetting, boolean | 'ambiguous'>> = {};
   const engine: { cssHalfLeading?: boolean } = {};
   let modeDeclarations = 0;
   let modeValue: number | undefined;
@@ -114,7 +115,7 @@ export function compatibilityProfileFromSettings(root: OoxmlElement | null): Com
           engine.cssHalfLeading = onOff(attribute(option, 'val'), 'not-off');
           continue;
         }
-        if (name === undefined || attribute(option, 'uri') !== WORD_URI) continue;
+        if (name === undefined || attribute(option, 'uri') !== COMPAT_SETTING_URI) continue;
         const raw = attribute(option, 'val');
         if (name === 'compatibilityMode') {
           if (!isSettings) continue;
@@ -127,7 +128,7 @@ export function compatibilityProfileFromSettings(root: OoxmlElement | null): Com
         // The original reader of this setting accepted any part root.
         if (!reading || (!isSettings && name !== 'overrideTableStyleFontSizeAndJustification'))
           continue;
-        const key = name as WordSetting;
+        const key = name as CompatSetting;
         settings[key] =
           reading[1] === 'refuse' && Object.hasOwn(settings, key)
             ? 'ambiguous'
@@ -159,7 +160,7 @@ export function compatibilityProfileFromSettings(root: OoxmlElement | null): Com
         option.namespaceUri !== WML_NAMESPACE_URI ||
         option.localName !== 'compatSetting' ||
         attribute(option, 'name') !== 'compatibilityMode' ||
-        attribute(option, 'uri') !== WORD_URI
+        attribute(option, 'uri') !== COMPAT_SETTING_URI
       )
         continue;
       const raw = attribute(option, 'val');
@@ -187,7 +188,7 @@ export function compatibilityProfileFromSettings(root: OoxmlElement | null): Com
 }
 
 /**
- * The declared Word compatibility mode, or `undefined` when the settings declare none, declare
+ * The declared compatibility mode, or `undefined` when the settings declare none, declare
  * it twice, or declare a value that is not 11 to 9999. Branch on it only through
  * `hasCompatibilityRule`.
  */

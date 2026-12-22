@@ -13,12 +13,7 @@ Production use requires a commercial agreement: licensing@eigenpal.com
  */
 import * as Y from 'yjs';
 import {
-  controlReplacementPosition,
-  paragraphInsertionPosition,
-} from './paragraph-control-replacement.ts';
-import { persistRevisionCopyMembership } from './revision-copy-peers.ts';
-import { pairedRevisionSources } from './revision-text-copies.ts';
-import {
+  deleteContent,
   deleteItem,
   deleteItemIds,
   deletePositions,
@@ -29,7 +24,11 @@ import {
   type ItemId,
 } from './yjs-items.ts';
 import { textMarksOf } from './paragraph-text-marks.ts';
-import { diffSourceTokens } from './paragraph-text-source-diff.ts';
+import {
+  deletePastedOriginals,
+  markPastedCut,
+  type SharedClipboardMove,
+} from './paragraph-text-cut-moves.ts';
 import { deletedRunsOf, textDeletionsOf } from './paragraph-text-deletions.ts';
 import { asLogicalId, isNextClock, type LogicalId } from './identity.ts';
 import { rejectDangerousKey } from './limits.ts';
@@ -39,7 +38,7 @@ import {
   diffTokens,
   tokensOfParagraph,
   tokensOfText,
-  typedStartIn,
+  spliceStartIn,
   type Step,
   type Token,
 } from './paragraph-text-diff.ts';
@@ -49,7 +48,15 @@ import {
   encodeAttributes,
   type InlineAttributes,
 } from './paragraph-text.ts';
+import { fieldReplacements } from './paragraph-text-fields.ts';
 import { recordSplitPoints } from './split-points.ts';
+import { diffSplits, type SplitCut } from './paragraph-text-split-diff.ts';
+import {
+  deletedIdentities,
+  deleteHiddenCopies,
+  goes,
+  hiddenCopiesInPlan,
+} from './paragraph-text-hidden-copies.ts';
 import {
   insertCopy,
   markMoves,
@@ -65,18 +72,13 @@ import {
   type TextIdentities,
 } from './paragraph-text-identity.ts';
 import { rebaseRevisions } from './paragraph-text-revisions.ts';
+import { keepStoredWrappers } from './paragraph-text-wrapper-writes.ts';
 import { formatDecidedDeletions } from './paragraph-text-decision-span.ts';
 import { formatDecision } from './paragraph-text-decisions.ts';
 import { writeInlineText } from './paragraph-text-view.ts';
 import { positionsNow, type FollowingText } from './paragraph-text-follow.ts';
 import { placeFollowingText } from './paragraph-text-placement.ts';
 import type { InlinePlan } from './paragraph-text-writer.ts';
-import {
-  deleteHiddenCopies,
-  deletedIdentities,
-  goes,
-  hiddenCopiesInPlan,
-} from './paragraph-text-hidden-copies.ts';
 import { recordStrikesSeen, sharedDelta, withoutStrikesSeen } from './paragraph-text-strikes.ts';
 
 interface Block {
@@ -254,7 +256,8 @@ function writeParagraphText(
     if (!row) compared.set(from, (row = new Map()));
     let change = row.get(to);
     if (change === undefined) {
-      const changes = attributeChanges(from, rebase(from, to, false));
+      const rebased = rebase(from, to, false);
+      const changes = attributeChanges(from, rebased);
       change = changes && {
         changes,
         key: JSON.stringify(changes),
@@ -300,14 +303,12 @@ function writeParagraphText(
         const changes = identities
           ? recordStrikesSeen(
               run[0]!.changes!,
-              // Record the observed item and its source. Undo can restore a moved item
-              // under another clock while keeping its source identity.
-              run.flatMap(({ position }) =>
-                [identities.items[position], identities.ids[position]].map((identity) => {
-                  const [client, clock] = (identity ?? '-1:-1').split(':');
-                  return { client: Number(client), clock: Number(clock) };
-                })
-              )
+              // The item each character stands in, not its identity: a reader compares a
+              // character's own item ID, and a moved copy has its own.
+              run.map(({ position }) => {
+                const [client, clock] = (identities.items[position] ?? '-1:-1').split(':');
+                return { client: Number(client), clock: Number(clock) };
+              })
             )
           : run[0]!.changes!;
         formatDecision(text, changes, identities?.items, run);
@@ -315,17 +316,22 @@ function writeParagraphText(
       continue;
     }
     // Insert first, then delete: a replacement stands where the text it replaces stood.
-    const deleted = block.steps
-      .filter((step): step is Extract<Step, { op: 'del' }> => step.op === 'del')
-      .map((step) => before[step.before]!.position!);
+    const deletions = block.steps.filter((step) => step.op === 'del');
+    const deleted = deletions.map((step) => before[step.before]!.position!);
     const inserted = block.steps
       .filter((step): step is Extract<Step, { op: 'ins' }> => step.op === 'ins')
       .map((step) => after[step.after]!);
-    const fallback = paragraphInsertionPosition(text, before, inserted, block.after);
-    const insertion = controlReplacementPosition(before, after, block.steps, fallback);
-    let position = insertion;
+    let position = deleted.length > 0 ? deleted[0]! : block.after;
     // Typing next to a copy names it, in case an undo of the move takes the copy's markers.
     let follow = followAnchorAt(identities, position);
+    // At the start of w:p (CT_P, ECMA-376 Part 1 §17.3.1.22), a replacement in front
+    // of surviving text belongs before that text if a concurrent edit moves the paragraph.
+    // Publish the existing before-character mark. A reader can also use it on redo.
+    if (deletions[0]?.before === 0 && inserted.length > 0) {
+      const next = before[deletions[deletions.length - 1]!.before + 1];
+      const survivor = next?.position === undefined ? null : identities?.ids[next.position];
+      if (survivor) follow = `^${survivor}`;
+    }
     // Characters with equal attributes are one insert; each embed is its own.
     let embeds = 0;
     let left = leftOf(position);
@@ -338,7 +344,10 @@ function writeParagraphText(
       };
       left = first.attributes;
       if (typeof first.insert !== 'string') {
-        const typed = identities && position === insertion ? { identities, hasShownCopy } : null;
+        const typed =
+          identities && position === (deleted.length > 0 ? deleted[0]! : block.after)
+            ? { identities, hasShownCopy }
+            : null;
         insertEmbedMarked(text, position, first.insert, first.attributes, follow, typed);
         follow = null;
         position += 1;
@@ -349,17 +358,19 @@ function writeParagraphText(
       const source = first.attributes[ORIGIN_KEY];
       if (source) insertCopy(text, position, value, first.attributes, source);
       else if (follow) insertFollowing(text, position, value, first.attributes, follow);
-      else if (position === insertion) {
+      else if (position === (deleted.length > 0 ? deleted[0]! : block.after)) {
         insertTyped(text, position, value, first.attributes, identities, hasShownCopy);
       } else text.insert(position, value, { ...first.attributes });
       follow = null;
       position += value.length;
     }
-    const shift = position - insertion;
-    deletePositions(
-      text,
-      deleted.map((at) => (at >= insertion ? at + shift : at))
-    );
+    const shift = position - (deleted.length > 0 ? deleted[0]! : block.after);
+    for (let at = deleted.length - 1; at >= 0;) {
+      let start = at;
+      while (start > 0 && deleted[start - 1]! + 1 === deleted[start]!) start -= 1;
+      deleteContent(text, deleted[start]! + shift, at - start + 1);
+      at = start - 1;
+    }
   }
 }
 
@@ -378,12 +389,7 @@ function adoptFollowingText(
   text: Y.Text
 ): { readonly sources: readonly LogicalId[]; readonly wrote: boolean } {
   const view = registry.inline.viewOf(paragraphId);
-  let shown = view.shown(text);
-  if (shown.attributeOverrides?.size) {
-    persistRevisionCopyMembership(text, shown.attributeOverrides);
-    registry.inline.follow.invalidate(paragraphId);
-    shown = view.shown(text);
-  }
+  const shown = view.shown(text);
   if (shown.incoming.length === 0) return { sources: [], wrote: false };
   const { ids } = shown.identities;
   // Written where the view shows it, so the write that follows reads the paragraph in the
@@ -487,11 +493,7 @@ function adoptFollowingText(
       let encoded: Record<string, string> | null = null;
       const attributesOf = (): Record<string, string> =>
         (encoded ??= encodeAttributes(
-          decodeAttributes(
-            following.attributesOverride ?? op.attributes,
-            registry.limits,
-            following.source
-          ),
+          decodeAttributes(op.attributes, registry.limits, following.source),
           paragraphId,
           registry.limits
         ));
@@ -548,9 +550,16 @@ function adoptFollowingText(
           paragraphId
         )
       );
+    // What each copy shows after: the character the piece showed after, then the last
+    // character copied before it. It follows that character when an undo takes the
+    // characters around the copy out of this paragraph.
+    let copiedAfter = following.before ? `^${following.after}` : following.after;
     for (const run of runs) {
       const first = run[0]!;
+      const last = run[run.length - 1]!;
+      const nextAfter = last.kind === 'char' && last.identity ? last.identity : copiedAfter;
       if (first.kind === 'embed') {
+        copiedAfter = nextAfter;
         // Deleted first: a moved embed in the same text must never stand twice.
         const from = source === text ? positionOfItem(text, first.item) : null;
         deleteItem(source, first.item);
@@ -568,10 +577,19 @@ function adoptFollowingText(
       }
       const value = run.map((piece) => (piece.kind === 'char' ? piece.value : '')).join('');
       const attributes = landing(insertAt, first.attributes);
-      if (first.identity) insertCopy(text, insertAt, value, attributes, first.identity);
-      else text.insert(insertAt, value, attributes);
+      if (first.identity) {
+        const copy = insertCopy(text, insertAt, value, attributes, first.identity);
+        if (copy)
+          textMarksOf(text.doc!).markFollow(
+            copy.id.client,
+            copy.id.clock,
+            value.length,
+            copiedAfter
+          );
+      } else text.insert(insertAt, value, attributes);
       run.forEach((piece, offset) => landed.set(piece.position, insertAt + offset));
       insertAt += value.length;
+      copiedAfter = nextAfter;
     }
     // This paragraph's text changed; a later piece can follow out of it too.
     reads.delete(paragraphId);
@@ -658,6 +676,13 @@ export function deleteCopiesOfRemoved(
     for (const following of shown.incoming) {
       for (const identity of following.identities) if (identity) showing.push(identity);
     }
+    // Text that showed in another paragraph only because this one was live, as text whose
+    // anchor a participant deleted (`TextIdentities.behind`), goes out of view with it. A
+    // peer that moved that text into the other paragraph at the same time must not show it.
+    const kept = new Set(registry.inline.follow.followingIds(id, false));
+    for (const identity of registry.inline.follow.followingIds(id, true)) {
+      if (identity && !kept.has(identity)) showing.push(identity);
+    }
     if (showing.length > 0) shownBy.set(id, showing);
   }
   const held: { holder: LogicalId; text: Y.Text; items: ItemId[]; identities: string[] }[] = [];
@@ -708,14 +733,12 @@ export function deleteEmbedsOfRemoved(
   registry: DocumentRegistry,
   embeds: ReadonlySet<string>,
   removed: readonly LogicalId[],
-  written: InlineWritten,
-  placedRecords: ReadonlySet<LogicalId> = new Set()
+  written: InlineWritten
 ): void {
   const removedSet = new Set<string>(removed);
   for (const node of embeds) {
     if (written.embedded.has(node) || rejectDangerousKey(node)) continue;
     const id = asLogicalId(node);
-    if (placedRecords.has(id)) continue;
     if ([...registry.inline.holdersOf(id)].some((holder) => !removedSet.has(holder))) continue;
     if (!registry.hasNode(id) || registry.isTombstoned(id)) continue;
     if (registry.listingParents(id).length === 0) registry.tombstone(id);
@@ -730,11 +753,11 @@ export function recordDeletions(
   registry: DocumentRegistry,
   written: InlineWritten,
   removedShown: ReadonlyMap<LogicalId, readonly string[]>
-): void {
+): readonly string[] {
   const deleted = new Set(written.deleted);
   for (const identities of removedShown.values()) for (const id of identities) deleted.add(id);
   const runs = deletedRunsOf([...deleted].filter((id) => !written.copied.has(id)));
-  if (runs.length > 0) textDeletionsOf(registry.doc).record(runs);
+  return runs.length > 0 ? textDeletionsOf(registry.doc).record(runs) : [];
 }
 
 /** What one plan's writes did: the identities they copied and deleted, the records they embed. */
@@ -742,6 +765,8 @@ export interface InlineWritten {
   readonly copied: ReadonlySet<string>;
   readonly deleted: ReadonlySet<string>;
   readonly embedded: ReadonlySet<string>;
+  /** The characters of an earlier cut that a paste of it copied (`markPastedCut`). */
+  readonly pastedCut?: ReadonlySet<string>;
 }
 
 /**
@@ -784,9 +809,12 @@ export function applyInlinePlan(
   encoded: ReadonlyMap<LogicalId, Token[]> = new Map(),
   /** The paragraphs this edit removes: a join moves their text, so they are written. */
   removedHere: ReadonlySet<LogicalId> = new Set(),
-  placedRecords: ReadonlySet<LogicalId> = new Set()
+  /** Where the edit split paragraphs (`diffSplits`). */
+  cuts: readonly SplitCut[] = [],
+  /** The id of the cut this edit pastes (`paragraph-text-cut-moves.ts`). */
+  pastedCut?: SharedClipboardMove
 ): InlineWritten {
-  const typed = plan.typed;
+  const splice = plan.splice;
   const embedsAfter = new Set<string>();
   // Block children are records the record pipeline writes; the rest is shared text.
   const writes: (ParagraphWrite<Token> & {
@@ -818,14 +846,12 @@ export function applyInlinePlan(
       }
     }
   }
-  for (const { id, after, sourceOf } of plan.paragraphs) {
+  for (const { id, after } of plan.paragraphs) {
     const record = registry.schema.nodes.get(id);
     if (!record || adopted.has(id)) continue;
-    const tokens = encoded.get(id) ?? tokensOfParagraph(after, registry.limits, sourceOf);
-    // A paragraph this edit removes shows nothing afterwards. A journal that removes a
-    // paragraph leaves what it held where it was, as an inline element another decision of
-    // the same edit took out, so its last tokens do not keep an embed alive: the embed goes
-    // unless another paragraph shows it.
+    const tokens = encoded.get(id) ?? tokensOfParagraph(after, registry.limits);
+    // A paragraph this edit removes shows nothing, and what its journal left in place for another
+    // decision to take out keeps no embed alive: the embed goes unless another paragraph shows it.
     const removedHere = registry.isTombstoned(id);
     for (const token of tokens) {
       if (removedHere) break;
@@ -833,36 +859,38 @@ export function applyInlinePlan(
     }
     const text = registry.inline.textOf(id);
     const shown = text ? registry.inline.viewOf(id).shown(text) : null;
-    const rawBefore = text
+    const before = text
       ? tokensOfText(text, shown?.hidden, { limits: registry.limits, paragraphId: id })
       : [];
-    const before = sourceOf
-      ? rawBefore.map((token) =>
-          typeof token.insert === 'string'
-            ? {
-                ...token,
-                source:
-                  shown?.identities.ids[token.position!] ??
-                  shown?.identities.items[token.position!] ??
-                  null,
-              }
-            : token
-        )
-      : rawBefore;
+    const steps = diffTokens(before, tokens, true, splice && spliceStartIn(after, splice));
     writes.push({
       id,
       record,
       text,
       before,
-      after: tokens,
-      steps: sourceOf
-        ? diffSourceTokens(before, tokens)
-        : diffTokens(before, tokens, true, typed && typedStartIn(after, typed)),
+      // Preserve the inline w:sdt (CT_SdtRun, ECMA-376 Part 1 §17.5.2.31) across the splice.
+      after: keepStoredWrappers(before, tokens, steps, registry.limits, id),
+      steps,
       identities: shown?.identities.ids ?? [],
       shownIdentities: shown?.identities ?? null,
       hidden: shown?.hidden ?? new Set(),
     });
   }
+  const holderOf = (token: Token, paragraph: number): string =>
+    decodeAttributes(token.attributes, registry.limits, writes[paragraph]!.id).text?.id ?? '';
+  const scopeOf = (paragraph: number): string => storyRootOf(registry, writes[paragraph]!.id);
+  const discarded: { paragraph: number; index: number }[] = [];
+  if (!cuts.length && !pastedCut) {
+    writes.forEach((write, paragraph) => {
+      const field = fieldReplacements(registry, write);
+      if (!field) return;
+      writes[paragraph] = { ...write, steps: field.steps };
+      for (const index of field.discarded) discarded.push({ paragraph, index });
+    });
+  }
+  const split = diffSplits(registry, writes, cuts, (index, steps) => {
+    writes[index] = { ...writes[index]!, steps };
+  });
   const hiddenCopies = hiddenCopiesInPlan(writes);
   const copied = markMoves(
     writes,
@@ -871,11 +899,17 @@ export function applyInlinePlan(
       const { [ORIGIN_KEY]: _origin, ...rest } = token.attributes;
       return attributeSignature(rest);
     },
-    (token, paragraph) =>
-      decodeAttributes(token.attributes, registry.limits, writes[paragraph]!.id).text?.id ?? '',
-    (paragraph) => storyRootOf(registry, writes[paragraph]!.id),
-    pairedRevisionSources(writes, registry.limits)
+    holderOf,
+    scopeOf,
+    split.pairs,
+    split.deleted.concat(discarded)
   );
+  // A paste of a cut moves the cut text: what this edit did not move otherwise.
+  const pastedCopies =
+    pastedCut === undefined
+      ? null
+      : markPastedCut(registry, pastedCut.id, writes, pastedCut.landed);
+  if (pastedCopies && pastedCopies.copied.size > 0) registry.inline.noteDrift();
   recordSplitPoints(writes);
   for (const write of writes) {
     const text = write.text ?? writeInlineText(write.record, []);
@@ -900,12 +934,12 @@ export function applyInlinePlan(
     registry.inline.noteDrift();
   }
   deleteHiddenCopies(registry, writes, copied);
+  if (pastedCopies) deletePastedOriginals(registry, pastedCopies);
   // An embedded object no paragraph holds any more is deleted, as a removed child is.
   // The inline index updates when the transaction ends, so it still names the paragraphs this
   // plan rewrote; only another paragraph's text keeps an object alive.
   const rewritten = new Set<LogicalId>(plan.paragraphs.map((paragraph) => paragraph.id));
   for (const id of plan.embedsBefore) {
-    if (placedRecords.has(id)) continue;
     if (embedsAfter.has(id)) continue;
     if ([...registry.inline.holdersOf(id)].some((holder) => !rewritten.has(holder))) continue;
     if (registry.hasNode(id) && !registry.isTombstoned(id)) {
@@ -915,7 +949,12 @@ export function applyInlinePlan(
   const deleted = new Set<string>();
   for (const write of writes)
     for (const identity of deletedIdentities(write)) deleted.add(identity);
-  return { copied, deleted, embedded: embedsAfter };
+  return {
+    copied,
+    deleted,
+    embedded: embedsAfter,
+    ...(pastedCopies && pastedCopies.copied.size > 0 ? { pastedCut: pastedCopies.copied } : {}),
+  };
 }
 
 /**

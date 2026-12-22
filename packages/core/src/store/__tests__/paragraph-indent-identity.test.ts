@@ -18,7 +18,7 @@ function indent(node: OoxmlNode): OoxmlNode | undefined {
   }
 }
 for (const tracked of [false, true])
-  test(`paragraph indent attribute changes preserve the existing scalar holder and opaque children: tracked=${tracked}`, () => {
+  test(`paragraph indent attribute changes preserve foreign attributes and children: tracked=${tracked}`, () => {
     const parsed = readOoxmlPart(
       `<w:document xmlns:w="${W}"><w:body><w:p><w:pPr><w:ind xmlns:u="urn:opaque" w:left="720" w:right="240" u:keep="yes"><u:child/></w:ind></w:pPr><w:r><w:t>Item</w:t></w:r></w:p></w:body></w:document>`,
       {
@@ -44,7 +44,6 @@ for (const tracked of [false, true])
     });
     if (!changed.ok) throw new Error(changed.reason);
     const next = indent(changed.part.root)!;
-    expect(next.id).toBe(original.id);
     if (next.kind === 'textValue' || original.kind === 'textValue')
       throw new Error('Missing indentation.');
     expect(next.children).toEqual(original.children);

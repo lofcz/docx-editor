@@ -1,10 +1,11 @@
+import { withToolbarInput } from '@docx-editor.dev/core/editor';
 import { usePickerKeyboard } from './usePickerKeyboard';
 import type { DocxEditorChildren } from '../../docx-editor-children';
 import type { ReactNode } from 'react';
 // The split colour controls: font colour and text highlight.
 //
 // Both are WIRED value slots. The MAIN half applies the last-used value (seeded from
-// the registry's swatch — the red "A"); the narrow CHEVRON half opens Word's picker:
+// the registry's swatch — the red "A"); the narrow CHEVRON half opens the colour picker:
 // Automatic (or No Color), the document's theme-colour matrix (ten columns, base plus
 // five tint/shade rows), the standard-colour row, and a custom hex field. The popup
 // follows the FontFamily pattern: outside pointer presses close it, a pick applies and
@@ -20,6 +21,7 @@ import type { ReactNode } from 'react';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  isComposingKeyEvent,
   colorPickerGrid,
   commandForSlotValue,
   listenForOutsidePress,
@@ -70,7 +72,7 @@ interface SwatchDef {
   readonly css: string;
 }
 
-/** Word's standard-colour row — ten swatches, `w:color` hex values. */
+/** The standard-colour row — ten swatches, `w:color` hex values. */
 const STANDARD_COLOR_SWATCHES: readonly SwatchDef[] = [
   { value: 'C00000', labelKey: 'colorPicker.colors.darkRed', css: '#c00000' },
   { value: 'FF0000', labelKey: 'colorPicker.colors.red', css: '#ff0000' },
@@ -108,7 +110,7 @@ const HIGHLIGHT_SWATCHES: readonly SwatchDef[] = [
   { value: 'white', labelKey: 'colorPicker.colors.white', css: '#ffffff' },
 ];
 
-/** Office's default scheme (the 2013+ "Office" theme), for documents without one. */
+/** The default theme colour scheme, for documents without one. */
 const DEFAULT_THEME_HEXES: readonly string[] = [
   'FFFFFF', // lt1 — Background 1
   '000000', // dk1 — Text 1
@@ -122,7 +124,7 @@ const DEFAULT_THEME_HEXES: readonly string[] = [
   '70AD47', // accent6
 ];
 
-/** Column labels, in the same order the engine answers slots (Word's picker order). */
+/** Column labels, in the same order the engine answers slots (the standard picker order). */
 const THEME_COLUMN_KEYS: readonly string[] = [
   'colorPicker.theme.background1',
   'colorPicker.theme.text1',
@@ -274,6 +276,7 @@ function FontColorBody(props: PopupBodyProps) {
           <input
             type="text"
             className="docx-toolbar__swatch-hex"
+            dir="ltr"
             value={draft}
             maxLength={6}
             spellCheck={false}
@@ -282,7 +285,8 @@ function FontColorBody(props: PopupBodyProps) {
               setDraft(event.target.value.replace(/[^0-9A-Fa-f]/g, '').slice(0, 6))
             }
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && valid) apply(draft.toUpperCase());
+              if (event.key === 'Enter' && valid && !isComposingKeyEvent(event.nativeEvent))
+                apply(draft.toUpperCase());
             }}
           />
           <button
@@ -300,7 +304,7 @@ function FontColorBody(props: PopupBodyProps) {
   );
 }
 
-/** Props for the shared Word-style hex colour picker body. @internal */
+/** Props for the shared hex colour picker body. @internal */
 export interface ToolbarHexColorPickerBodyProps {
   readonly apply: (value: string) => void;
   readonly current: string | null;
@@ -330,13 +334,13 @@ export function ToolbarHexColorPickerBody({
 }
 
 /**
- * Word's highlighter palette: the first fifteen names, five per row. `white` stays
- * applicable (documents carry it) but is not offered — Word's picker omits it, and
+ * The highlighter palette: the first fifteen names, five per row. `white` stays
+ * applicable (documents carry it) but is not offered — the standard picker omits it, and
  * No Color is the way to clear.
  */
 const HIGHLIGHT_GRID = HIGHLIGHT_SWATCHES.filter((swatch) => swatch.value !== 'white');
 
-/** The highlight popup body: the closed ST_HighlightColor grid, Word's 5-wide layout. */
+/** The highlight popup body: the closed ST_HighlightColor grid, in the standard 5-wide layout. */
 function HighlightBody({ apply, label, current }: PopupBodyProps) {
   return (
     <div className="docx-toolbar__swatch-section">
@@ -405,7 +409,7 @@ function createColorSplit(config: ColorSplitConfig): ToolbarColorSplitComponent 
         const command = commandForSlotValue(slot, value);
         if (!command) return;
         if (editor.can(command).ok) {
-          editor.exec(command);
+          withToolbarInput(editor, () => editor.exec(command));
           // The clearing value is not a colour the apply half should remember.
           if (value !== clear.value) setLastValue(value);
         }

@@ -1,5 +1,6 @@
 import { parseCharacterStyleField, type CharacterStyleField } from './field-character-style.ts';
-// FORMCHECKBOX / FORMDROPDOWN legacy form fields (§17.16.5.22, §17.16.5.16).
+import { parseAdvanceInstruction, type AdvanceFieldSpec } from './advance-field.ts';
+// FORMCHECKBOX / FORMDROPDOWN legacy form fields (§17.16.5.20, §17.16.5.21).
 //
 // Their state lives in `w:ffData` under the begin `w:fldChar`, read once at the trust boundary
 // by `store/package/field-nodes.ts` (`legacyFormFieldDataOf` — state only, macros never). This
@@ -8,16 +9,12 @@ import { parseCharacterStyleField, type CharacterStyleField } from './field-char
 // - FORMCHECKBOX always renders from ffData — the checked bit is the authority, so a stale
 //   cached glyph never wins. ☒ (U+2612) when checked, ☐ (U+2610) when not; an explicit
 //   `w:size` overrides the run's font size, `w:sizeAuto` keeps it.
-// - FORMDROPDOWN prefers its cached result (what Word last painted) and synthesizes the
-//   selected entry only when the file cached none at all — a cached result that exists but
-//   is hidden stays hidden.
-//
-// Everything fails closed to the previous behavior (cached text or nothing): an instruction
-// without matching ffData state, an empty entry list, an empty selected entry.
+// - FORMDROPDOWN displays the selected entry unless the saved result differs.
+//   Hidden results stay hidden. An empty choice keeps a target for the picker.
 
 import type { OoxmlProperty } from '@docx-editor.dev/core/store';
 import type { LegacyFormFieldData } from '../store/package/field-nodes.ts';
-import type { FieldAtomMarker } from './field-pieces.ts';
+import type { FieldAtomMarker, PendingFieldProjection } from './field-pieces.ts';
 import { parseButtonInstruction, type ButtonFieldSpec } from './field-button.ts';
 import { parseDateFieldInstruction, type DateFieldSpec } from './field-date.ts';
 import { parseDocPropertyInstruction, type DocPropertyField } from './field-doc-property.ts';
@@ -35,7 +32,7 @@ import { resolveRunStyle, type ResolvedRunStyle, type ThemeFonts } from './run-s
 /** Which legacy form field a complex-field instruction names. */
 export type FormFieldKind = 'checkbox' | 'dropdown';
 
-/** BALLOT BOX WITH X — what Word paints for a checked FORMCHECKBOX. */
+/** BALLOT BOX WITH X — what a checked FORMCHECKBOX paints. */
 export const CHECKBOX_CHECKED_GLYPH = '☒';
 /** BALLOT BOX — the unchecked FORMCHECKBOX glyph. */
 export const CHECKBOX_UNCHECKED_GLYPH = '☐';
@@ -47,8 +44,13 @@ export const CHECKBOX_UNCHECKED_GLYPH = '☐';
  */
 export function parseFormFieldInstruction(raw: string): FormFieldKind | null {
   const normalized = normalizeFieldInstruction(raw);
-  if (normalized === 'FORMCHECKBOX') return 'checkbox';
-  if (normalized === 'FORMDROPDOWN') return 'dropdown';
+  // FORMCHECKBOX takes no switches (ECMA-376 Part 1 §17.16.5.20). Some forms append
+  // a blank marker to w:instrText (CT_Text, §17.16.23). Accept only a space followed
+  // by underscores. The result still requires w:ffData (CT_FFData, §17.16.17)
+  // with w:checkBox (CT_FFCheckBox, §17.16.7).
+  if (normalized && /^FORMCHECKBOX(?: _+)?$/.test(normalized)) return 'checkbox';
+  if (normalized === 'FORMDROPDOWN' || normalized === 'FORMDROPDOWN \\* CHARFORMAT')
+    return 'dropdown';
   return null;
 }
 
@@ -68,12 +70,14 @@ export interface CapturedInstructionSpecs {
   formText?: boolean;
   buttonSpec: ButtonFieldSpec | null;
   docPropertySpec: DocPropertyField | null;
-  /** DATE or TIME with a `\@` picture; shows the layout's field date when it has one. */
+  /** DATE or TIME; shows the layout's field date when it has one. */
   dateSpec?: DateFieldSpec | null;
   refSpec: RefFieldSpec | null;
   autonumSpec: AutonumFieldSpec | null;
   /** Recognized LISTNUM instruction; its number comes from the story's list walk. */
   listNumSpec?: ListNumFieldSpec | null;
+  /** A modeled ADVANCE instruction (17.16.5.2): it displays no result and moves later text. */
+  advanceSpec?: AdvanceFieldSpec | null;
 }
 
 /**
@@ -84,6 +88,8 @@ export interface CapturedInstructionSpecs {
 export function captureInstructionSpecs(pending: CapturedInstructionSpecs, raw: string): void {
   pending.hidesResult = /^\s*(?:ASK|SET)(?:\s|$)/i.test(raw);
   pending.characterStyleSpec = parseCharacterStyleField(raw);
+  pending.advanceSpec = parseAdvanceInstruction(raw);
+  if (pending.advanceSpec) return;
   pending.symbolSpec = parseSymbolInstruction(raw);
   if (pending.symbolSpec) return;
   pending.linkSpec = parseHyperlinkInstruction(raw);
@@ -111,7 +117,7 @@ export function captureInstructionSpecs(pending: CapturedInstructionSpecs, raw: 
  *
  * Font preflight and field projection share this allowlist so adding a new synthesized field to
  * Core cannot silently leave headless exporters measuring it with the fixed fallback. PAGE-family
- * fields require a separator; SYMBOL and AUTONUM are valid in Word's begin/instruction/end shape.
+ * fields require a separator; SYMBOL and AUTONUM are valid in the begin/instruction/end shape.
  * A form field additionally requires the legacy state payload that supplies its display value.
  * @internal
  */
@@ -223,15 +229,7 @@ export interface FormFieldGlyph {
  * fails closed.
  */
 export function formFieldResult(
-  pending: {
-    readonly formSpec: FormFieldKind | null;
-    readonly formData: LegacyFormFieldData | null;
-    readonly cachedText: string;
-    /** Result content this display mode keeps existed — see `PendingFieldProjection`. */
-    readonly sawResultContent: boolean;
-    readonly props: readonly OoxmlProperty[];
-    readonly style: ResolvedRunStyle;
-  },
+  pending: Readonly<PendingFieldProjection>,
   themeFonts?: ThemeFonts
 ): FormFieldGlyph | null {
   if (pending.formSpec === 'checkbox') {
@@ -249,14 +247,20 @@ export function formFieldResult(
     return { text, props, style: resolveRunStyle(props, themeFonts) };
   }
   if (pending.formSpec === 'dropdown') {
-    // A non-empty cache falls through to paint as-is; a cache that existed but was hidden
-    // suppresses synthesis too — the file said this result is not shown.
-    if (pending.cachedText.length > 0 || pending.sawResultContent) return null;
     if (pending.formData?.kind !== 'dropdown') return null;
     const entry = pending.formData.entries[pending.formData.selectedIndex];
     if (entry === undefined) return null;
+    // Keep a different saved value, hidden result, or nested field on the cached path.
+    if (pending.sawResultContent && !pending.cachedText) return null;
+    if (pending.cachedText && (pending.cachedText !== entry || pending.hasNestedField)) return null;
     // An empty declared choice still needs a hit target so the picker can be reopened.
     const text = entry || '\u00a0';
+    // ECMA-376 Part 1, 17.16.5.21 FORMDROPDOWN. The selected entry
+    // takes w:rPr (CT_RPr, 17.3.2.28) from the first instruction run
+    // (w:instrText, CT_Text, 17.16.23). Measurements agree with CHARFORMAT
+    // (17.16.4.3) even without a switch or with MERGEFORMAT.
+    if (!pending.hasNestedField && pending.instructionProps && pending.instructionStyle)
+      return { text, props: pending.instructionProps, style: pending.instructionStyle };
     return { text, props: pending.props, style: pending.style };
   }
   return null;

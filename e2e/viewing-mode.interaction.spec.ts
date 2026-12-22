@@ -5,7 +5,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { PAINTED_PAGE } from './painted-page.ts';
 
-const URL = 'http://localhost:5273/?e2e=1&fixture=comprehensive-word-element-test.docx';
+const URL = 'http://localhost:5273/?e2e=1&fixture=comprehensive-element-test.docx';
 const HYPERLINK_TEXT = 'Visit Example.com or Anthropic';
 const FOOTNOTE_TEXT = 'Standard footnote';
 const INLINE_PICTURES_TEXT = 'Inline:';
@@ -159,10 +159,15 @@ test.describe('viewing mode', () => {
     const notes = await fragment(page, FOOTNOTE_TEXT);
     const reference = notes.locator('[data-docx-note-ref]').first();
     await expect(reference).toBeVisible();
-    const before = await selection(page);
+    // One click places the caret and a double click opens a note in edit mode. Viewing mode
+    // opens no story for either.
     await reference.click();
     await settle(page);
-    expect(await selection(page)).toEqual(before);
+    expect(
+      await page.evaluate(() => window.__DOCX_EDITOR_E2E__!.getEditor()!.snapshot().scope.kind)
+    ).toBe('body');
+    await reference.dblclick();
+    await settle(page);
     expect(
       await page.evaluate(() => window.__DOCX_EDITOR_E2E__!.getEditor()!.snapshot().scope.kind)
     ).toBe('body');
@@ -210,11 +215,21 @@ for (const [adapter, url] of [
     await expect(pill).toHaveAttribute('data-mode', 'viewing');
     const body = page.locator(`${PAINTED_PAGE} .docx-paragraph-fragment:visible`).nth(2);
     await expect(body).toBeVisible();
-    const box = (await body.boundingBox())!;
-    const x = box.x + 12;
-    const y = box.y + box.height / 2;
-    const text = await body.textContent();
-
+    // The full layout can replace or move a paragraph after the mode switch.
+    // Wait for the pointer to hit this fragment before testing the cursor and the drag.
+    let point!: { x: number; y: number; text: string | null; inside: boolean };
+    await expect(async () => {
+      await body.hover({ trial: true });
+      point = await body.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const x = box.x + 12;
+        const y = box.y + box.height / 2;
+        const hit = element.ownerDocument.elementFromPoint(x, y);
+        return { x, y, text: element.textContent, inside: element.contains(hit) };
+      });
+      expect(point.inside).toBe(true);
+    }).toPass({ timeout: 10_000 });
+    const { x, y, text } = point;
     expect(await cursorAt(page, x, y)).toBe('text');
     await page.mouse.move(x, y);
     await page.mouse.down();

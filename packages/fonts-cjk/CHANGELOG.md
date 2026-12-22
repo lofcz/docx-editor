@@ -1,5 +1,33 @@
 # @docx-editor.dev/fonts-cjk
 
+## 2.46.0
+
+No changes in this release.
+
+## 2.45.1
+
+No changes in this release.
+
+## 2.45.0
+
+No changes in this release.
+
+## 2.44.0
+
+No changes in this release.
+
+## 2.43.0
+
+No changes in this release.
+
+## 2.42.1
+
+No changes in this release.
+
+## 2.42.0
+
+No changes in this release.
+
 ## 2.41.1
 
 No changes in this release.

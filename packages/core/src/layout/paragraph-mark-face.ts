@@ -8,8 +8,10 @@ import { propertyContainer } from '../store/store/direct-properties.ts';
 import {
   buildStyleCascadeTable,
   cascadeParagraphFormatting,
+  cascadeRunProperties,
   type StyleCascadeTable,
 } from './style-cascade.ts';
+import { runPropertiesOf } from './field-run-text.ts';
 
 const absent = {};
 const tables = new WeakMap<object, WeakMap<object, StyleCascadeTable>>();
@@ -39,4 +41,24 @@ export function paragraphMarkFace(
     cascadeTableFor(styles, settings),
     propertyContainer(paragraph, 'paragraphProperties', 'pPr')
   ).markRunProperties;
+}
+
+/** Resolve an unplaced paragraph outside a table once for all of its runs. */
+export function unplacedParagraphFace(
+  paragraph: OoxmlNode,
+  styles: OoxmlElement | null,
+  settings: OoxmlElement | null
+) {
+  const table = cascadeTableFor(styles, settings);
+  const face = cascadeParagraphFormatting(
+    table,
+    propertyContainer(paragraph, 'paragraphProperties', 'pPr')
+  );
+  return {
+    paragraphProperties: face.paragraphProperties,
+    pageBreakMarkOnNextPage: table.pageBreakMarkOnNextPage,
+    run(run: OoxmlNode) {
+      return cascadeRunProperties(face.runProperties, runPropertiesOf(run, []), table);
+    },
+  };
 }

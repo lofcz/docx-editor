@@ -2,6 +2,7 @@
 // transform, effects, hyperlink, vector shape, and the placeholder kind of a graphic that
 // does not render.
 
+import type { VectorShapePoint } from '../store/package/drawing-vector-point.ts';
 import type { DrawingChartSummary } from '../store/package/chart-summary.ts';
 import type { DrawingImageEffects } from '../store/package/drawing-image-effects.ts';
 import type {
@@ -28,14 +29,15 @@ export interface DrawingGroupPictureRecord {
    * The ring that clips the picture, in the unit square of the picture's own frame, before the
    * picture flips and turns: the geometry of the member. Absent for a box.
    */
-  readonly clipUnit?: readonly Readonly<{ x: number; y: number }>[];
+  readonly clipUnit?: readonly VectorShapePoint[];
 }
 
 /**
- * The kind of graphic a non-picture drawing holds: `chart` (a chart), `diagram` (SmartArt),
- * `textbox` (a DrawingML shape, with or without text), `group` (a shape group), `canvas` (a
- * drawing canvas), `shape` (a legacy VML drawing, such as WordArt), or `graphic` (any other
- * graphic). A picture, including an EMF, WMF or TIFF picture that does not convert, has none.
+ * The kind of graphic a non-picture drawing holds: `chart` (a chart), `diagram` (a DrawingML
+ * diagram), `textbox` (a DrawingML shape, with or without text), `group` (a shape group),
+ * `canvas` (a drawing canvas), `shape` (a legacy VML drawing, such as a VML text path), or
+ * `graphic` (any other graphic). A picture, including an EMF, WMF or TIFF picture that does not
+ * convert, has none.
  *
  * @public
  */

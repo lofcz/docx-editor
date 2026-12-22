@@ -57,25 +57,37 @@ export async function POST(request: Request): Promise<Response> {
 
 Configure your server's request size limit before `request.arrayBuffer()` reads the body. The output byte limit does not limit uploaded bytes. Set a concurrency limit appropriate for your available memory.
 
+To convert concurrent requests on worker threads, with a queue limit and hard deadlines, use a pool from `createPdfExportPool`. [Handle pool errors](scaling.md#handle-pool-errors) maps its errors, such as `PdfPoolQueueFullError`, to HTTP status codes.
+
 ## Next.js
 
 Use `export const runtime = 'nodejs'` in the route file. Place the handler in `app/api/convert/route.ts`.
 
-Keep packages external so Node.js resolves their font and WebAssembly assets:
+Keep the converter external so Node.js can load its worker and resolve its dependencies:
 
 ```js
 // next.config.mjs
 export default {
-  serverExternalPackages: [
-    '@docx-editor.dev/docx-to-pdf',
-    '@docx-editor.dev/core',
-    '@docx-editor.dev/fonts',
-    '@docx-editor.dev/fonts-cjk',
-  ],
+  serverExternalPackages: ['@docx-editor.dev/docx-to-pdf'],
 };
 ```
 
-For a standalone deployment, include the `assets/` directories from the converter and `@docx-editor.dev/fonts`. If you install `@docx-editor.dev/fonts-cjk`, include its `assets/` directory too. Keep the package directory structure intact. Test the deployment artifact with a real conversion before release.
+For a standalone build, Next.js can omit the optional Chinese, Japanese, and Korean (CJK) font package. If you install `@docx-editor.dev/fonts-cjk`, include the entire package for your conversion route:
+
+```js
+// next.config.mjs
+export default {
+  output: 'standalone',
+  serverExternalPackages: ['@docx-editor.dev/docx-to-pdf'],
+  outputFileTracingIncludes: {
+    '/api/convert': ['./node_modules/@docx-editor.dev/fonts-cjk/**/*'],
+  },
+};
+```
+
+Match the route and package path to your app. Keep the package metadata, runtime files, fonts, and licenses together. The converter loads the font package at runtime.
+
+Test the standalone output outside your project so it cannot load missing files from your development dependencies. Convert a document with CJK text and set `useSystemFonts: false` and `fidelityPolicy: 'strict'`. If you use a worker pool, test that path too.
 
 ## Convert a batch
 
@@ -93,6 +105,8 @@ for (const name of ['first', 'second']) {
 ```
 
 The exporter disposes its document session after each call, including failed calls. For repeated exports or both formats from one layout, use [a reusable PDF session](markdown-contract.md#reuse-one-session).
+
+To convert in parallel on worker threads, use `exportPdfBatch` or a pool from `createPdfExportPool`. See [PDF export speed and scaling](scaling.md#convert-a-batch).
 
 ## Runtime checks
 

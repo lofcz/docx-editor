@@ -17,7 +17,7 @@ import type { AnchoredDrawingRecord, InlineDrawingRecord } from '../layout/drawi
 import { applyDrawingBilevelFilter } from './drawing-bilevel-filter.ts';
 import { drawingFilterStyle } from './drawing-lum-filter.ts';
 import type { DrawingPoint } from '../layout/drawing-geometry.ts';
-import { cssTransformForDrawingImage } from '../layout/drawing-geometry.ts';
+import { cropImageStyles, imagePaintTransformStyle } from './semantic-paint-image-transform.ts';
 import { vectorShapeInkClip } from '../layout/vector-shape-ink.ts';
 import type {
   LayoutBox,
@@ -54,6 +54,7 @@ import { paintTextArt } from './semantic-paint-text-art.ts';
 import { paintTextboxStory } from './semantic-paint-textbox.ts';
 import type { AutomaticTextCss } from './semantic-paint-automatic-text.ts';
 import { applyAccessibility, positionedBox } from './semantic-paint-drawing-box.ts';
+import { markDrawingInert, withAdvance } from './semantic-paint-drawing-inert.ts';
 import {
   REVIEW_AUTHOR_SLOTS,
   revisionPresentationOf,
@@ -79,6 +80,8 @@ export interface DrawingPaintContext {
   readonly includePartial?: boolean;
   readonly unsupportedSource?: (nodeId: string, ownerPartName?: string) => OoxmlElement | null;
   readonly scale: number;
+  /** Local pixels per CSS pixel for an inline drawing inside a scaled paragraph. */
+  readonly screenPixel?: number;
   readonly strings: DrawingPaintStrings;
   readonly imageUrlPort?: PaintImageUrlPort;
   readonly inertLinks?: boolean;
@@ -130,7 +133,12 @@ interface UrlRegistry {
   readonly revokeAll: () => void;
 }
 
-const urlRegistries = new WeakMap<object, UrlRegistry>();
+interface LiveUrlRegistry extends UrlRegistry {
+  /** Check both caches after paint. A picture bullet can use a URL without an image element. */
+  readonly empty: boolean;
+}
+
+const urlRegistries = new WeakMap<object, LiveUrlRegistry>();
 const readyImagePaintSignatures = new WeakMap<HTMLElement, string>();
 
 /** Cached-element ceiling per registry — beyond it paint falls back to fresh elements. */
@@ -139,7 +147,7 @@ const MAX_CACHED_DRAWING_IMAGES = 256;
 export function drawingUrlRegistryFor(
   container: HTMLElement,
   port: PaintImageUrlPort
-): UrlRegistry {
+): LiveUrlRegistry {
   let registry = urlRegistries.get(container);
   if (registry) return registry;
   const urlsByKey = new Map<string, string>();
@@ -152,6 +160,9 @@ export function drawingUrlRegistryFor(
     }
   >();
   registry = Object.freeze({
+    get empty() {
+      return urlsByKey.size === 0 && imagesByElementKey.size === 0;
+    },
     urlForReady(handle: ValidatedImageBytesHandle, mime: RenderableImageMime): string | null {
       const existing = urlsByKey.get(handle.resourceKey);
       if (existing) return existing;
@@ -256,51 +267,6 @@ function cssClipPathFromPolygon(
   return `polygon(${parts.join(', ')})`;
 }
 
-/** Pixel transform — xfrm affine into wp:extent; crop stays inside the transform stage. */
-function imagePaintTransformStyle(
-  drawing: InlineDrawingRecord | AnchoredDrawingRecord
-): string | undefined {
-  // A group picture turns and mirrors about the centre of its own frame.
-  const turned = drawing.groupPicture
-    ? pictureCornerFrame(drawing.geometry.imageTransformCorners ?? [])
-    : null;
-  if (drawing.groupPicture) {
-    if (!turned || (turned.rotationDegrees === 0 && !turned.flipH)) return undefined;
-    return `rotate(${finiteStyle(turned.rotationDegrees)}deg)${turned.flipH ? ' scaleX(-1)' : ''}`;
-  }
-  const content = drawing.geometry.contentBounds;
-  return cssTransformForDrawingImage({
-    transform: drawing.transform,
-    contentWidth: content.width,
-    contentHeight: content.height,
-  });
-}
-
-function cropImageStyles(
-  drawing: InlineDrawingRecord | AnchoredDrawingRecord,
-  resource: Extract<InlineDrawingRecord['resource'], { kind: 'ready' }>
-): {
-  readonly width: string;
-  readonly height: string;
-  readonly left: string;
-  readonly top: string;
-} {
-  const { crop } = drawing;
-  const left = Math.max(0, Math.min(1, crop.left));
-  const top = Math.max(0, Math.min(1, crop.top));
-  const right = Math.max(0, Math.min(1, crop.right));
-  const bottom = Math.max(0, Math.min(1, crop.bottom));
-  const visibleW = Math.max(0.000_1, 1 - left - right);
-  const visibleH = Math.max(0.000_1, 1 - top - bottom);
-  void resource;
-  return Object.freeze({
-    width: `${finiteStyle((1 / visibleW) * 100)}%`,
-    height: `${finiteStyle((1 / visibleH) * 100)}%`,
-    left: `${finiteStyle((-left / visibleW) * 100)}%`,
-    top: `${finiteStyle((-top / visibleH) * 100)}%`,
-  });
-}
-
 /**
  * The box the image fills: a group picture's member frame before the picture turns, else the
  * drawing's content box.
@@ -336,7 +302,7 @@ function readyImagePaintSignature(
     cssClipPathFromPolygon(drawing.geometry.clipPolygon ?? [], paint) ?? '',
     drawingFilterStyle(drawing.effects) ?? '',
     drawing.effects.bilevel ?? '',
-    imagePaintTransformStyle(drawing) ?? '',
+    imagePaintTransformStyle(drawing, ctx.scale) ?? '',
     drawing.groupPicture?.clipUnit?.map((point) => `${point.x},${point.y}`).join(' ') ?? '',
     crop.width,
     crop.height,
@@ -432,7 +398,7 @@ function imageFrameElement(
     drawing.geometry.clipPolygon ?? [],
     clipsPictureOnly ? content : paint
   );
-  const flipTransform = imagePaintTransformStyle(drawing);
+  const flipTransform = imagePaintTransformStyle(drawing, ctx.scale);
   // A group picture that reaches past the extent paints whole, as a shape member does.
   if (clipPath && clipsPictureOnly && !groupPicturePaintsPastExtent(drawing))
     inner.style.clipPath = clipPath;
@@ -747,6 +713,7 @@ export function paintDrawingRecord(
 ): HTMLElement | null {
   const element = paintDrawingRecordElement(document, drawing, ctx, urlRegistry, origin);
   if (element) {
+    markDrawingInert(element);
     customDrawingPreview(
       element,
       drawing,
@@ -869,9 +836,8 @@ export function paintInlineDrawingsOnLine(
   const painted: HTMLElement[] = [];
   for (const drawing of line.drawings ?? []) {
     const element = paintDrawingRecord(document, drawing, ctx, urlRegistry, lineOrigin);
-    if (element) painted.push(element);
     const text = paintGroupTextboxStories(document, drawing, ctx, lineOrigin);
-    if (text) painted.push(text);
+    for (const box of [element, text]) if (box) painted.push(withAdvance(box, drawing, ctx));
   }
   return Object.freeze(painted);
 }
@@ -909,8 +875,8 @@ interface PageDrawingKeys {
 /**
  * Drawing keys per immutable page record.
  *
- * Both collectors run on every paint, and each walked every fragment of every page — two
- * whole-document walks per keystroke for answers that cannot change on an untouched page.
+ * When paint has resources to reconcile, both collectors need the same drawing keys. Separate
+ * walks would repeat work for answers that cannot change on an untouched page.
  * Page records are reused by identity across incremental passes, and everything a key reads
  * (fragments, resource state, the page index the element key embeds) lives inside the record,
  * so the record's identity is the complete cache key.

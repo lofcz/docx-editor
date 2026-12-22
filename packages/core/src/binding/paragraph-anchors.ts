@@ -1,7 +1,7 @@
 // The paraId ↔ node-id map: where the contract's addressing vocabulary meets the tree's.
 //
 // The public contract addresses paragraphs by `w14:paraId` (`DocAnchor.paraId` — the
-// same handle Office JS exposes as `Paragraph.uniqueLocalId`), while the engine
+// same handle Office.js exposes as `Paragraph.uniqueLocalId`), while the engine
 // addresses them by canonical node id (structural paths, positional). This index is
 // the translation, built in one `allParagraphs` walk and memoized per revision by the
 // session, the same way `documentOutline` is.
@@ -14,7 +14,7 @@
 
 import type { OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { isValidParaId, paraIdOf } from '@docx-editor.dev/core/store';
-import { allParagraphs } from './tree-binding.ts';
+import { allParagraphs } from './story-paragraphs.ts';
 
 /**
  * The validated `w14:paraId` of one paragraph NODE, remembered on the node itself.

@@ -2,7 +2,7 @@
 // The reading (`readToolbarRow`) and the fit (`toolbarOverflowItems`) live in core, so the
 // React and Vue bars collapse the same controls at the same widths.
 
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue';
+import { computed, onBeforeUnmount, shallowRef, watch, type Ref } from 'vue';
 import {
   hostWindowOf,
   readToolbarRow,
@@ -36,7 +36,12 @@ export interface UseToolbarOverflowResult {
 export function useToolbarOverflow(
   enabled: Ref<boolean> | (() => boolean),
   groups: Ref<readonly ToolbarFitGroup[]> | (() => readonly ToolbarFitGroup[]),
-  order: Ref<readonly string[]> | (() => readonly string[])
+  order: Ref<readonly string[]> | (() => readonly string[]),
+  /**
+   * Changes when a fixed element mounts or unmounts, such as the write-lock status. The bar
+   * does not resize when one appears, so the change itself has to start a measurement.
+   */
+  fixedKey: () => string = () => ''
 ): UseToolbarOverflowResult {
   const barRef = shallowRef<HTMLElement | null>(null);
   // Widths SURVIVE a control leaving the bar. See `ToolbarRowMemory`.
@@ -46,7 +51,7 @@ export function useToolbarOverflow(
     groupGaps: new Map(),
     more: ASSUMED_MORE_WIDTH,
   };
-  const overflow = ref<ToolbarItemOverflow>(NONE);
+  const overflow = shallowRef<ToolbarItemOverflow>(NONE);
   let frame = 0;
   let observer: ResizeObserver | undefined;
   /** The window that issued `frame`, so a bar that moved windows still cancels it. */
@@ -124,6 +129,7 @@ export function useToolbarOverflow(
     }
   };
 
+  // The template ref triggers the first post-render measurement on mount.
   watch(
     [
       barRef,
@@ -131,6 +137,7 @@ export function useToolbarOverflow(
       () => isEnabled(),
       () => toolbarGroupsKey(getGroups()),
       () => getOrder().join(','),
+      fixedKey,
     ],
     () => {
       if (!isEnabled()) {
@@ -143,10 +150,6 @@ export function useToolbarOverflow(
     },
     { flush: 'post' }
   );
-
-  onMounted(() => {
-    if (isEnabled()) measure();
-  });
 
   onBeforeUnmount(() => {
     if (frame !== 0) frameWindow?.cancelAnimationFrame(frame);

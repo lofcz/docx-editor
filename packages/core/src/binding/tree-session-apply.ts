@@ -2,6 +2,7 @@ import { normalizeCollaborationTextPackage } from '../collaboration/document-por
 import { isHeaderFooterLifecycleOp } from '../store/package/hf-lifecycle.ts';
 import { isNoteLifecycleOp } from '../store/package/note-lifecycle.ts';
 import type { TreeDocOp } from '../store/store/tree-ops.ts';
+import { tryPreparedBodyOps } from '../store/store/prepared-body-ops.ts';
 import type { TreePackageStore, StoryScope } from '../store/store/tree-package-store.ts';
 import type { SelectionMark } from '../store/store/tree-store.ts';
 import type { TreeApplyOptions, TreeApplyResult } from './tree-session.ts';
@@ -14,10 +15,14 @@ function historyTokenOf(options: TreeApplyOptions) {
 
 const EMPTY_APPLY: TreeApplyResult = { committed: false, rejected: false, opCount: 0 };
 
-function refused(opCount: number, reason?: string): TreeApplyResult {
-  return reason === undefined
-    ? { committed: false, rejected: true, opCount }
-    : { committed: false, rejected: true, opCount, reason };
+function refused(opCount: number, reason?: string, detail?: string): TreeApplyResult {
+  return {
+    committed: false,
+    rejected: true,
+    opCount,
+    ...(reason === undefined ? {} : { reason }),
+    ...(detail === undefined ? {} : { detail }),
+  };
 }
 
 /** One story's ops for {@link commitSessionTreeOpsAtomic}. */
@@ -79,7 +84,7 @@ export function commitSessionTreeOpsAtomic(
     },
     { ...options, historyGroup: historyTokenOf(options) }
   );
-  if (!result.ok) return refused(opCount, result.reason);
+  if (!result.ok) return refused(opCount, result.reason, result.detail);
   return { committed: result.change !== null, rejected: false, opCount };
 }
 
@@ -137,7 +142,14 @@ export function commitSessionTreeOps(
       if (selectionBefore !== undefined) ctx.selectionBefore(selectionBefore);
       if (selectionAfter !== undefined) ctx.selectionAfter(selectionAfter);
       for (const edit of options.packageEdits ?? []) if (!ctx.applyPackage(edit)) return;
-      for (const op of ops) if (!ctx.apply(op)) return;
+      if (
+        scope.kind !== 'body' ||
+        partOps.length ||
+        options.packageEdits?.length ||
+        !tryPreparedBodyOps(ctx, ops)
+      ) {
+        for (const op of ops) if (!ctx.apply(op)) return;
+      }
       for (const group of partOps) {
         for (const op of group.ops) if (!ctx.applyTo(group.partName, op)) return;
       }
@@ -154,6 +166,6 @@ export function commitSessionTreeOps(
     },
     { ...options, historyGroup: historyTokenOf(options) }
   );
-  if (!result.ok) return refused(opCount, result.reason);
+  if (!result.ok) return refused(opCount, result.reason, result.detail);
   return { committed: result.change !== null, rejected: false, opCount };
 }

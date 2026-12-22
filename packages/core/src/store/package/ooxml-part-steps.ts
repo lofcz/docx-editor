@@ -141,8 +141,7 @@ function* convertRootSteps(
       root,
       new OoxmlReadMetadata(),
       rootBindings(),
-      metadata.name,
-      '0',
+      [metadata.name, '0'].join('#'),
       false
     );
     const converted = yield* closeSteps(opened);
@@ -152,7 +151,7 @@ function* convertRootSteps(
         id: `part:${metadata.name}`,
         name: metadata.name,
         contentType: metadata.contentType,
-        root: deepFreezeNode(converted) as OoxmlElement,
+        root: opened.metadata.finish(converted),
       }),
     };
   } catch (error) {
@@ -170,7 +169,7 @@ function* closeSteps(opened: OpenedElement): Generator<void, OoxmlElement> {
     } else {
       // Frozen now, so the final freeze skips it instead of walking the whole tree again.
       children.push(deepFreezeNode(convertChildOf(opened, child, index)));
-      if ((index & 15) === 15) yield;
+      yield;
     }
   }
   const element = closeElement(opened, children);

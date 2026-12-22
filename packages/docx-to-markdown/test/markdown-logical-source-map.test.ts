@@ -181,7 +181,8 @@ test('maps table cell text, escaped pipes, and native hard breaks', async () => 
   );
   expect(result.markdown).toBe('| A\\|B<br>😀 | A\\|B |\n| --- | --- |');
   const map = result.sourceMap!;
-  expect(map.paragraphs).toHaveLength(2);
+  // The body ends in a table, so the reader adds the empty paragraph that Word puts after it.
+  expect(map.paragraphs).toHaveLength(3);
   const first = map.paragraphs[0]!.paragraphId;
   const second = map.paragraphs[1]!.paragraphId;
   expect(first === second).toBe(false);
@@ -193,7 +194,7 @@ test('maps table cell text, escaped pipes, and native hard breaks', async () => 
     map.paragraphs.map((paragraph) =>
       result.markdown.slice(paragraph.markdownStart, paragraph.markdownEnd)
     )
-  ).toEqual(['A\\|B<br>😀', 'A\\|B']);
+  ).toEqual(['A\\|B<br>😀', 'A\\|B', '']);
 });
 
 test('keeps plain text maps compact and retains empty source paragraphs', async () => {
@@ -247,7 +248,8 @@ test('paragraph constructs stay exact through nested table HTML wrappers', async
     result.sourceMap!.paragraphs.map((paragraph) =>
       result.markdown.slice(paragraph.markdownStart, paragraph.markdownEnd)
     )
-  ).toEqual(['Before', '**Inner**', 'After']);
+    // A body that ends in a table gets the paragraph that Word puts after it.
+  ).toEqual(['Before', '**Inner**', 'After', '']);
   expect(result.sourceMap!.tables).toHaveLength(2);
   const [outer, inner] = result.sourceMap!.tables;
   expect(result.markdown.slice(outer!.markdownStart, outer!.markdownEnd)).toBe(result.markdown);

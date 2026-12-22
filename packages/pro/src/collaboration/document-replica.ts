@@ -9,13 +9,19 @@ Production use requires a commercial agreement: licensing@eigenpal.com
 
 import type * as Y from 'yjs';
 import type { Awareness } from 'y-protocols/awareness';
+import { writeOoxmlPackageKeepingRevisionIds } from '@docx-editor.dev/core/store';
 import type { CollaborationIdentity } from '@docx-editor.dev/core/collaboration';
 import { DocumentRegistry, PackageMaterializer } from './document/index.ts';
 import { attachWatchdogDelay } from './document-session-watchdog.ts';
 import { SHARED_BLOBS_KEY, SharedBlobStore } from './shared-blob-store.ts';
-import { initializeSharedState, initialReplicaDocument } from './document-bootstrap.ts';
+import {
+  initializeSharedState,
+  nextBootstrapTask,
+  refuseChangedRoom,
+} from './document-bootstrap.ts';
 import { LogicalIdentityMap } from './document-identity.ts';
 import { sessionIdentity, validateDocumentId, validateIdentity } from './document-awareness.ts';
+import { CollaborationSchemaError } from './errors.ts';
 import type { CollaborationHandle } from './types.ts';
 import type { DocumentCollaborationSession } from './document-session-contract.ts';
 import type { CreateDocumentCollaborationOptions } from './document-session-options.ts';
@@ -65,6 +71,11 @@ export async function createDocumentReplica(
   }
 }
 
+/** The abort signal of a bootstrap that takes one. */
+function signalOf(options: CreateDocumentCollaborationOptions): AbortSignal | undefined {
+  return 'signal' in options.bootstrap ? options.bootstrap.signal : undefined;
+}
+
 interface DocumentReplicaContext {
   readonly attachWatchdogMs: number;
   readonly documentId: string;
@@ -86,6 +97,9 @@ async function bootstrapDocumentReplica(
   const blobs = new SharedBlobStore(options.ydoc.getMap<Uint8Array>(SHARED_BLOBS_KEY));
 
   await initializeSharedState(options, registry, blobs, documentId);
+  // Admitting the room, materializing the package, and writing its bytes are separate tasks
+  // (`nextBootstrapTask`), so a long document does not freeze the page while a replica joins.
+  await nextBootstrapTask(signalOf(options));
 
   const materializer = new PackageMaterializer(registry, blobs);
   // Any throw between here and the return leaks the materializer's observers on the
@@ -93,7 +107,23 @@ async function bootstrapDocumentReplica(
   // below throw by design — so the whole tail hands the materializer back on the way out.
   // On success, ownership passes to the session, which detaches it on destroy.
   try {
-    const document = initialReplicaDocument(materializer, blobs);
+    const materialized = materializer.current();
+    const poisoned = blobs.poisonedDigest();
+    if (poisoned) {
+      // A blob that does not hash to its key reads downstream as a blob that is not there.
+      // Say which it was, so a poisoned room is not reported as a truncated one.
+      throw new CollaborationSchemaError('blob-digest-mismatch', poisoned);
+    }
+    if (!materialized.ok) {
+      throw new CollaborationSchemaError(materialized.code);
+    }
+    await nextBootstrapTask(signalOf(options));
+    // Serialize before the session exists: a throw here must not orphan a live session
+    // whose registry and materializer the catch below is about to tear down. The replica
+    // loads these bytes as the shared document, so revision ids stay as shared state holds them.
+    const document = writeOoxmlPackageKeepingRevisionIds(materialized.package);
+    // The room can have changed during the tasks: refuse it as the admission did.
+    refuseChangedRoom(registry, blobs, options.ydoc);
     const session = createSession({
       ydoc: options.ydoc,
       awareness: options.awareness,

@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { DocxEditor, useDocxEditor } from '@docx-editor.dev/react';
+import { packagedFonts } from '@docx-editor.dev/fonts';
+import { emojiFonts } from '@docx-editor.dev/fonts/emoji';
+import { googleFonts } from '@docx-editor.dev/fonts/google';
+import { DocxEditor, useDocxEditor, useFonts } from '@docx-editor.dev/react';
 import { mountRefreshDemoControls } from '../../shared/refresh-demo-controls';
 import { refreshFixture } from '../../shared/refresh-demo-fixture';
 import '../../shared/refresh-demo.css';
@@ -14,9 +17,11 @@ function Controls() {
 }
 export function RefreshDemo() {
   const [document] = useState(refreshFixture);
+  // Font files give the same line and page breaks for every reader.
+  const fonts = useFonts(packagedFonts(), googleFonts(), emojiFonts());
   return (
     <div className="docx-editor refresh-demo">
-      <DocxEditor.Root document={document} mode="edit">
+      <DocxEditor.Root document={document} fonts={fonts} mode="edit">
         <Controls />
         <DocxEditor.Toolbar />
         <DocxEditor.Viewport style={{ flex: 1, minHeight: 0 }}>

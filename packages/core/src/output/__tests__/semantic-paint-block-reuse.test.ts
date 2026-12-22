@@ -33,6 +33,27 @@ describe('equalBlockElement', () => {
     expect(equalBlockElement(previous, fragment('p2', 10))).toBeUndefined();
   });
 
+  test('record key order may change but a missing own field still repaints', () => {
+    const block = fragment('p1', 10);
+    const painted = element();
+    const previous = [
+      { ...block, extra: { a: 0, b: undefined } } as BlockFragmentRecord,
+      painted,
+    ] as const;
+    expect(
+      equalBlockElement(previous, {
+        ...block,
+        extra: { b: undefined, a: 0 },
+      } as BlockFragmentRecord)
+    ).toBe(painted);
+    expect(
+      equalBlockElement(previous, {
+        ...block,
+        extra: { a: 0, c: undefined },
+      } as BlockFragmentRecord)
+    ).toBeUndefined();
+  });
+
   test('objects that are not plain data compare by identity only', () => {
     const withMap = (map: Map<string, string>) =>
       ({ ...fragment('p1', 10), extra: map }) as unknown as BlockFragmentRecord;

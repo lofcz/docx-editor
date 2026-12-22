@@ -6,7 +6,6 @@ import {
   h,
   provide,
   ref,
-  useId,
   shallowRef,
   type Component,
   type PropType,
@@ -27,6 +26,8 @@ import {
 } from '@docx-editor.dev/core/editor';
 import { docxSlotOf, unwrapFragment } from '../merge-arrangement';
 import { flattenChildren } from '../../lib/flattenChildren';
+import { useStableDocxId } from '../../lib/stable-id';
+import { ToolbarWriteLockStatus } from './WriteLockStatus';
 import { useEditorState } from '../useEditorState';
 import { useChromeDir } from '../../i18n';
 import { useChromeScopeClassName } from '../color-mode-context';
@@ -93,6 +94,7 @@ import {
   ToolbarBulletList,
   ToolbarClearFormatting,
   ToolbarComments,
+  ToolbarHyphenation,
   ToolbarIndent,
   ToolbarItalic,
   ToolbarLeftToRight,
@@ -144,6 +146,7 @@ import { ParagraphDialogHost } from '../paragraph-dialog-host';
 import { TableChromeProvider } from './useTableChrome';
 import { ToolbarEditingMode } from './EditingMode';
 import { ToolbarReviewers } from './Reviewers';
+import { ToolbarLanguage } from './Language';
 
 const TABLE_CHROME_SLOTS: readonly ChromeSlotId[] = [
   'table.borderTarget',
@@ -194,6 +197,7 @@ const SHAPED_PARTS: Partial<Record<ChromeSlotId, PartLike>> = {
   'list.lineSpacing': ToolbarLineSpacing,
   'review.editingMode': ToolbarEditingMode,
   'review.authors': ToolbarReviewers,
+  'review.language': ToolbarLanguage,
   'file.save': ToolbarSave,
   ...CONTENT_CONTROL_SHAPED_PARTS,
   'table.insert': ToolbarTableInsert,
@@ -259,6 +263,7 @@ function buildDefaultGroups(
 
 const selectToolbarImage = (snapshot: EditorSnapshot) => snapshot.image;
 const selectToolbarChart = (snapshot: EditorSnapshot) => snapshot.chart !== null;
+const selectWriteLockCode = (snapshot: EditorSnapshot) => snapshot.writeLock?.code ?? '';
 const selectToolbarDisabled = (snapshot: EditorSnapshot) =>
   snapshot.isLoading || snapshot.isOpening === true;
 const selectTableChromeVisible = (snapshot: EditorSnapshot) => snapshot.table !== null;
@@ -311,6 +316,12 @@ export interface DocxEditorToolbarProps {
   onSave?: () => void;
   preset?: boolean;
   overflow?: boolean;
+  /**
+   * `false` hides the status the bar shows while edits at the selection are refused
+   * (`snapshot().writeLock`). Default `true`. A `Toolbar.WriteLockStatus` you place shows
+   * anyway. The packaged `<DocxEditor>` turns it off while it shows its write-lock notice.
+   */
+  writeLockStatus?: boolean;
   children?: DocxEditorChildren;
 }
 
@@ -329,6 +340,11 @@ export interface DocxEditorToolbarNamespace {
   readonly Slot: typeof ToolbarSlot;
   /** Opens a comment draft on the selection in the review rail. */
   readonly AddComment: typeof ToolbarAddComment;
+  /**
+   * Why the bar is disabled, while the editor refuses edits at the selection. The preset bar
+   * shows it at its end; place it yourself in a bar with `preset` set to false.
+   */
+  readonly WriteLockStatus: typeof ToolbarWriteLockStatus;
   readonly Undo: ToolbarPartComponent;
   readonly Redo: ToolbarPartComponent;
   readonly Bold: ToolbarPartComponent;
@@ -376,6 +392,10 @@ export interface DocxEditorToolbarNamespace {
   readonly StylePicker: typeof ParagraphStyle;
   readonly EditingMode: ToolbarSlotPartComponent;
   readonly Reviewers: typeof ToolbarReviewers;
+  /** The Language picker (`review.language`); not in the default bar. */
+  readonly Language: typeof ToolbarLanguage;
+  /** Automatic hyphenation (`layout.hyphenation`), a toggle; not in the default bar. */
+  readonly Hyphenation: ToolbarPartComponent;
   readonly Save: ToolbarSlotPartComponent;
   readonly ContentControlShowAll: ToolbarPartComponent;
   readonly ContentControlFormFill: ToolbarPartComponent;
@@ -391,6 +411,7 @@ const DocxEditorToolbarRoot = defineComponent({
     onSave: { type: Function as PropType<() => void>, default: undefined },
     preset: { type: Boolean, default: true },
     overflow: { type: Boolean, default: true },
+    writeLockStatus: { type: Boolean, default: true },
   },
   setup(props, { slots }) {
     const scopeClassName = useChromeScopeClassName();
@@ -434,16 +455,23 @@ const DocxEditorToolbarRoot = defineComponent({
     });
     const choices = ref<Partial<Record<RibbonTab, RibbonTab>>>({});
     const collapsed = ref(false);
-    const panelId = useId();
+    const panelId = useStableDocxId('ribbon-panel');
     const measuring = computed(() => props.preset && props.overflow && !collapsed.value);
+    // A lock change re-measures: the status may mount or unmount with it.
+    const writeLockCode = useEditorState(selectWriteLockCode);
     const { attach, overflow } = useToolbarOverflow(
       () => measuring.value,
       () => layout.value.groups,
-      () => layout.value.order
+      () => layout.value.order,
+      () => writeLockCode.value
     );
 
     return () => {
-      const kids = flattenChildren(slots.default?.());
+      const allKids = flattenChildren(slots.default?.());
+      // A part the host placed in a preset bar renders where the bar puts its own, once.
+      const placed = props.preset && allKids.some((kid) => kid.type === ToolbarWriteLockStatus);
+      const kids = placed ? allKids.filter((kid) => kid.type !== ToolbarWriteLockStatus) : allKids;
+      const showWriteLock = props.writeLockStatus || placed;
       let header: VNode | null = null;
       let content: VNode | VNode[] | null;
 
@@ -619,6 +647,7 @@ const DocxEditorToolbarRoot = defineComponent({
           ...(appended.length > 0
             ? [h('div', { class: 'docx-toolbar__group', [FIXED_ATTRIBUTE]: '' }, [...appended])]
             : []),
+          ...(showWriteLock ? [h(ToolbarWriteLockStatus)] : []),
           ...(ordered.length > 0 ? [h(ToolbarOverflow, { sections: ordered })] : []),
         ];
         content = h(
@@ -836,6 +865,7 @@ export const DocxEditorToolbar = Object.assign(DocxEditorToolbarRoot, {
   Group: ToolbarHostGroup,
   Slot: ToolbarSlot,
   AddComment: ToolbarAddComment,
+  WriteLockStatus: ToolbarWriteLockStatus,
   Undo: ToolbarUndo,
   Redo: ToolbarRedo,
   Bold: ToolbarBold,
@@ -880,6 +910,8 @@ export const DocxEditorToolbar = Object.assign(DocxEditorToolbarRoot, {
   StylePicker: ParagraphStyle,
   EditingMode: ToolbarEditingMode,
   Reviewers: ToolbarReviewers,
+  Language: ToolbarLanguage,
+  Hyphenation: ToolbarHyphenation,
   Save: ToolbarSave,
   ContentControlShowAll: ToolbarContentControlShowAll,
   ContentControlFormFill: ToolbarContentControlFormFill,

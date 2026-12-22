@@ -62,27 +62,37 @@ export function ownTableCoversTop(
  * spacing below the band. So does the band of a floating table that `ownAnchor`, the line's
  * paragraph, anchors: such a table is positioned from the top of that paragraph, above its
  * spacing, and the line keeps `ownAnchor.spaceAbove` below it. That spacing includes space
- * before that the top of a page suppressed, because the line no longer opens the page. Other
- * floating tables, frames, and header or footer objects keep the plain rule.
+ * before that the top of a page suppressed, because the line no longer opens the page. So does
+ * a text frame (§17.3.1.11 framePr) that `paragraphId`, the line's paragraph, anchors: the frame
+ * is positioned from the top of that paragraph, above its spacing. Other floating tables,
+ * frames, and tables in a header or footer clear the band without adding that gap.
  */
 export function topAndBottomSkipBeforeLine(
   lineTopY: number,
   lineHeight: number,
   zones: readonly ExclusionZone[],
   spaceAbove = 0,
-  ownAnchor?: OwnTableAnchor
+  ownAnchor?: OwnTableAnchor,
+  paragraphId?: string
 ): number {
   if (lineHeight <= 0 || zones.length === 0) return 0;
   let skip = 0;
   if (spaceAbove > 0.001 || (ownAnchor?.spaceAbove ?? 0) > 0.001) {
     let spacedTarget = -Infinity;
     for (const zone of zones) {
-      // Only a drawing's band. The line after a floating table or frame starts at its bottom.
+      // ECMA-376 Part 1 §20.4.2.20 wp:wrapTopAndBottom (CT_WrapTopBottom)
+      // also applies to a wp:anchor (§20.4.2.3, CT_Anchor) in a header or
+      // footer. Keep w:spacing (§17.3.1.33, CT_Spacing) below its drawing.
+      const drawing = !zone.sourceKind || zone.furnitureSource?.kind === 'drawing';
       const own =
         ownAnchor !== undefined &&
         zone.sourceKind === 'table' &&
         zone.anchorParagraphId === ownAnchor.id;
-      if (zone.input.mode !== 'topAndBottom' || (zone.sourceKind && !own)) continue;
+      const ownFrame =
+        paragraphId !== undefined &&
+        zone.sourceKind === 'frame' &&
+        zone.anchorParagraphId === paragraphId;
+      if (zone.input.mode !== 'topAndBottom' || (!drawing && !own && !ownFrame)) continue;
       const kept = own ? Math.max(spaceAbove, ownAnchor.spaceAbove) : spaceAbove;
       if (kept <= 0.001) continue;
       const bandTop = zone.verticalBand.y;

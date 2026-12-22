@@ -124,8 +124,15 @@ export interface ReviewRailValue extends Omit<ReviewCardRailValue, 'review'> {
    * exists precisely for the items those filters hide, so it matches against everything.
    */
   readonly allItems: readonly ReviewItemView[];
+  /** The synchronous activation under the same replacement pairing as allItems. */
+  readonly unfilteredActivatedKey: string | null;
   /** Comment items by id, so a card can render its replies without walking the list. */
   readonly byId: ReadonlyMap<string, ReviewItemView>;
+  /**
+   * The cards that wait for a progressive open to lay out their pages. The list draws them
+   * when their anchors resolve (`cardsAwaitingLayout` in `review/rail-awaiting-layout.ts`).
+   */
+  readonly awaitingLayout: ReadonlySet<string>;
   /**
    * The ref callback for a slot element, by key: the same function on every render, so React
    * attaches the slot once. The rail updates only when a height changes.
@@ -292,12 +299,14 @@ export const INERT_RAIL: ReviewRailValue = {
     ready: false,
   },
   allItems: [],
+  unfilteredActivatedKey: null,
   authorSlots: new Map(),
   authorInfo: new Map(),
   draftAuthor: null,
   draftAuthorInfo: undefined,
   draftAuthorSlot: 0,
   byId: new Map(),
+  awaitingLayout: new Set(),
   slotRef: () => NO_SLOT_REF,
   beginDraft: () => {},
   endDraft: () => {},

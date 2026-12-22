@@ -2,6 +2,10 @@ import { namedOwnerRefusal } from './named-text-owner.ts';
 export { namedOwnerRefusal } from './named-text-owner.ts';
 import { hyperlinkContentRefusal } from './hyperlink-content-refusal.ts';
 import { validateTrackedHyperlinkStructure } from './tree-op-tracked-link-structure.ts';
+import { pageNumberingValid, writesPageNumbering } from './tree-op-section-page-numbering.ts';
+import { joinIntoTableRefusal } from './tree-op-join-into-table.ts';
+import { validatePasteTableRows } from './tree-op-paste-table-rows.ts';
+import { validOwnParagraphFields } from './tree-op-page-break-paragraph.ts';
 import { isInsertableText } from './tree-op-inline-elements.ts';
 import { validateSetLegacyDropdown } from './legacy-dropdown-fields.ts';
 import { validateBookmarkOp } from './tree-op-bookmarks.ts';
@@ -28,6 +32,7 @@ import { coveredTextFormDefinitionRefusal } from './text-form-field-deletion.ts'
 import { validateTextFormFieldDefault } from './tree-op-field-results.ts';
 import { validateSetLegacyCheckbox } from './legacy-checkbox-fields.ts';
 import { validateInsertBuildingBlock } from './building-block-insert.ts';
+import { paragraphBreakSplitsInlineControl } from './tree-op-inline-control-spans.ts';
 // Pre-application validation for tree ops (tree-ops seam).
 //
 // `validateTreeOp` runs BEFORE any tree work so a rejected op leaves the tree, revision
@@ -60,8 +65,7 @@ import {
   validateSetContentControlValue,
 } from './tree-op-validate-controls.ts';
 import {
-  contentControlBindingRefusal,
-  contentControlLockRefusal,
+  contentControlEditRefusal,
   isWritableContentControlMetadata,
 } from './tree-op-content-controls.ts';
 import {
@@ -90,10 +94,11 @@ import { scopedRevisionRoot } from './tree-op-revision-scope.ts';
 import {
   validateTableRowOp,
   validateTableColumnOp,
-  validateTableResizeOp,
   validateTableCellPropertyOp,
 } from './tree-op-tables.ts';
+import { validateTableResizeOp } from './tree-op-table-resize.ts';
 import { validateMergeTableCells } from './tree-op-table-merge.ts';
+import { validateShiftTableCells } from './tree-op-table-shift.ts';
 import { validateSplitTableCell } from './tree-op-table-split.ts';
 import { addressesMergedColumns, validateMergedColumnOp } from './tree-op-table-merged-columns.ts';
 import { joinsTableInsertion, trackedStructureRefusal } from './tree-op-tracked-table-merges.ts';
@@ -111,7 +116,9 @@ import { rangePartiallyOverlapsDrawingAtom } from '../package/drawing-projection
 import { isDrawingTreeDocOp, validateDrawingOp } from './tree-op-drawings.ts';
 import { validateInsertFragment } from './tree-op-fragment.ts';
 import { validateInsertParagraphs } from './tree-op-insert-paragraphs.ts';
+import { validateInsertCommentMarker } from './tree-op-comments.ts';
 import { isParagraph, paragraphLength, segmentsOf, splitsSurrogate } from './tree-op-segments.ts';
+import { isTextInsertionBias } from './tree-op-trailing-edge-site.ts';
 import {
   validateInsertToc,
   validateReplaceTocResult,
@@ -121,9 +128,12 @@ import { validateRemoveToc } from './tree-op-toc-remove.ts';
 import { validateRefreshFieldResults } from './tree-op-field-results.ts';
 import { validateInsertTable } from './tree-op-insert-table.ts';
 import { validateMoveTable } from './tree-op-move-table.ts';
+import { validateMoveTableColumns, validateMoveTableRows } from './tree-op-move-table-rows.ts';
+import { validateMoveTableRowsOut } from './tree-op-move-table-rows-out.ts';
 import { judgedOnHealedTable } from './tree-op-table-heal.ts';
 import { validateInsertParagraphBesideTable } from './tree-op-paragraph-beside-table.ts';
 import { validateReplaceStoryBlocks } from './tree-op-story-replace.ts';
+import { struckControlValueRefusal } from './struck-control-owner.ts';
 import {
   ACCEPTED_PARAGRAPH_PROPERTIES,
   ACCEPTED_RUN_PROPERTIES,
@@ -209,6 +219,9 @@ function rangeTouchesHyperlink(paragraph: OoxmlParagraphNode, start: number, end
   );
 }
 
+/** Re-exported for the ops that validate a link target of their own. */
+export { validateHyperlinkTarget };
+
 /** Structural validation, run before any tree work so a rejection changes nothing. */
 export function validateTreeOp(
   part: OoxmlPart,
@@ -243,21 +256,19 @@ export function validateTreeOp(
     if (op.revision !== undefined && findNode(part, op.inside)?.kind === 'hyperlink')
       return 'unsupported';
   }
+  const struckValue = struckControlValueRefusal(part, op);
+  if (struckValue) return struckValue;
 
   // OPT-IN: restyling does not rewrite what a control SAYS, so a host that protects the words and
   // not their look lets it past the content half of the lock. Neither op it covers removes a
   // control, so the removal half has nothing to ask; `w:dataBinding` still refuses below.
   const restylePasses = restylePassesContentLock(op, policy);
-  if (op.op !== 'deleteBlock' && !restylePasses) {
-    const lockRefusal = contentControlLockRefusal(part, op);
-    if (lockRefusal) return lockRefusal;
-  }
-
-  // A binding is the same shape of refusal from the other direction: not "you may not change
-  // this" but "this engine cannot change it without desyncing the part it mirrors". Checked here
-  // so every content mutation meets it, not only the value write that names the control.
-  const bindingRefusal = contentControlBindingRefusal(part, op);
-  if (bindingRefusal) return bindingRefusal;
+  const controlRefusal = contentControlEditRefusal(
+    part,
+    op,
+    op.op === 'deleteBlock' || restylePasses
+  );
+  if (controlRefusal) return controlRefusal;
   if (isDrawingTreeDocOp(op)) return null;
   if (op.op === 'removeContentControl' && op.revision !== undefined)
     return trackedControlRemovalRefusal(part, op);
@@ -339,6 +350,7 @@ export function validateTreeOp(
     op.op === 'convertAllNotes' ||
     op.op === 'setNoteProperties' ||
     op.op === 'setDocumentProtection' ||
+    op.op === 'setAutoHyphenation' ||
     op.op === 'setWatermark'
   ) {
     return 'invalidArgs';
@@ -362,13 +374,24 @@ export function validateTreeOp(
   }
   if (op.op === 'insertParagraphs') return validateInsertParagraphs(part, op);
 
-  if (op.op === 'insertTable') {
-    return validateInsertTable(part, op);
+  if (op.op === 'insertTable' || op.op === 'insertToc') {
+    // A split anchor is judged as the split it performs first, then as the block it places.
+    if (op.splitAt !== undefined) {
+      const split = validateTreeOp(
+        part,
+        { op: 'splitParagraph', paragraphId: op.beforeParagraphId, offset: op.splitAt },
+        options
+      );
+      if (split) return split;
+    }
+    return op.op === 'insertTable' ? validateInsertTable(part, op) : validateInsertToc(part, op);
   }
   if (op.op === 'moveTable') return validateMoveTable(part, op);
+  if (op.op === 'moveTableRows') return validateMoveTableRows(part, op);
+  if (op.op === 'moveTableRowsOut') return validateMoveTableRowsOut(part, op);
+  if (op.op === 'moveTableColumns') return validateMoveTableColumns(part, op);
   if (op.op === 'insertParagraphBesideTable') return validateInsertParagraphBesideTable(part, op);
 
-  if (op.op === 'insertToc') return validateInsertToc(part, op);
   if (op.op === 'replaceTocResult') return validateReplaceTocResult(part, op);
   if (op.op === 'removeToc') return validateRemoveToc(part, op);
   if (op.op === 'rewriteTocPageNumbers') return validateRewriteTocPageNumbers(part, op);
@@ -396,7 +419,17 @@ export function validateTreeOp(
     if (
       dims.every((value) => value === undefined) &&
       margins.every((value) => value === undefined) &&
-      op.orientation === undefined
+      op.orientation === undefined &&
+      op.breakType === undefined &&
+      !writesPageNumbering(op)
+    ) {
+      return 'invalid-property-value';
+    }
+    if (!pageNumberingValid(op)) return 'invalid-property-value';
+    if (
+      op.breakType !== undefined &&
+      op.breakType !== 'nextPage' &&
+      op.breakType !== 'continuous'
     ) {
       return 'invalid-property-value';
     }
@@ -485,6 +518,7 @@ export function validateTreeOp(
         : validateSplitTableCell(part, structure);
     return refusal ?? trackedStructureRefusal(part, op);
   }
+  if (op.op === 'shiftTableCells') return validateShiftTableCells(part, op);
   if (
     op.op === 'setTableColumnWidths' ||
     op.op === 'setTableRightEdgeWidth' ||
@@ -500,6 +534,8 @@ export function validateTreeOp(
     return validateTableCellPropertyOp(part, op);
   }
 
+  if (op.op === 'joinIntoTable') return joinIntoTableRefusal(part, op.paragraphId);
+  if (op.op === 'pasteTableRows') return validatePasteTableRows(part, op);
   if (op.op === 'joinParagraphs') {
     const first = findNode(part, op.firstId);
     const second = findNode(part, op.secondId);
@@ -560,24 +596,13 @@ export function validateTreeOp(
     }
     const restriction = nodeTouchesContentRestriction(part, op.equationId);
     if (restriction) return restriction;
-    if (op.op === 'setMathEquation' && !parseLinearMath(op.linear).ok) {
+    if (op.op === 'setMathEquation' && !mathEquationInputIsValid(op)) {
       return 'invalid-property-value';
     }
     return null;
   }
 
-  if (op.op === 'insertCommentMarker') {
-    const paragraph = findNode(part, op.paragraphId);
-    if (!paragraph) return 'unknown-paragraph';
-    if (!isParagraph(paragraph)) return 'not-a-paragraph';
-    if (!Number.isInteger(op.offset) || op.offset < 0 || op.offset > paragraphLength(paragraph)) {
-      return 'offset-out-of-range';
-    }
-    if (typeof op.commentId !== 'string' || !/^\d+$/.test(op.commentId)) {
-      return 'invalid-property-value';
-    }
-    return null;
-  }
+  if (op.op === 'insertCommentMarker') return validateInsertCommentMarker(part, op);
 
   if (
     op.op === 'acceptRevision' ||
@@ -630,7 +655,7 @@ export function validateTreeOp(
       // U+001E and U+001F insert hyphen elements, which is how a text read reports them.
       if (typeof op.text !== 'string' || !isInsertableText(op.text)) return 'invalid-text';
       if (splitsSurrogate(paragraph, op.offset)) return 'splits-surrogate-pair';
-      if (op.bias !== undefined && op.bias !== 'left' && op.bias !== 'right') return 'invalidArgs';
+      if (op.bias !== undefined && !isTextInsertionBias(op.bias)) return 'invalidArgs';
       // A named automation insertion was already resolved against that owner's exact landing
       // site above. Re-resolving the raw caret with editor boundary bias can select a sibling.
       if (op.inside !== undefined) return null;
@@ -703,6 +728,7 @@ export function validateTreeOp(
       }
       if (splitsSurrogate(paragraph, op.offset)) return 'splits-surrogate-pair';
       if (op.bias !== undefined && op.bias !== 'left' && op.bias !== 'right') return 'invalidArgs';
+      if (op.op === 'insertPageBreak' && !validOwnParagraphFields(op)) return 'invalidArgs';
       return rejectContentEdit(part, paragraph, op.offset, op.offset, { bias: op.bias });
     }
     case 'insertPageField':
@@ -721,6 +747,8 @@ export function validateTreeOp(
       if (rangePartiallyOverlapsDrawing(paragraph, op.offset, op.offset + 1)) {
         return 'invalid-range';
       }
+      // A break inside an inline control would leave two controls with one `w:id`.
+      if (paragraphBreakSplitsInlineControl(paragraph, op.offset)) return 'indivisible-content';
       // The reach classifier above distinguishes a split beside an inline control from one
       // inside it; reclassifying the zero-width point as text would move that boundary.
       return null;
@@ -738,6 +766,7 @@ export function validateTreeOp(
         if (offset < previous) return 'invalid-range';
         previous = offset;
         if (splitsSurrogate(paragraph, offset)) return 'splits-surrogate-pair';
+        if (paragraphBreakSplitsInlineControl(paragraph, offset)) return 'indivisible-content';
         const restriction = rejectContentEdit(part, paragraph, offset, offset);
         if (restriction) return restriction;
         if (rangePartiallyOverlapsDrawing(paragraph, offset, offset + 1)) return 'invalid-range';
@@ -793,8 +822,8 @@ export function validateTreeOp(
       if (!Number.isInteger(op.offset)) return 'invalid-range';
       if (op.offset < 0 || op.offset > length) return 'offset-out-of-range';
       if (splitsSurrogate(paragraph, op.offset)) return 'splits-surrogate-pair';
-      // The tag is the node's IDENTITY and Word caps `w:tag` at 64 characters;
-      // writing a longer one authors a control Word will refuse to keep.
+      // The tag is the node's IDENTITY. A `w:tag` longer than 64 characters is not
+      // portable: it can be dropped from the control, and the node with it.
       if (typeof op.tag !== 'string' || op.tag.length === 0 || op.tag.length > 64) {
         return 'invalid-property-value';
       }
@@ -821,7 +850,7 @@ export function validateTreeOp(
       if (splitsSurrogate(paragraph, op.start) || splitsSurrogate(paragraph, op.end)) {
         return 'splits-surrogate-pair';
       }
-      // Nested links are not a shape Word writes and not one this engine reads: the inner
+      // Nested links are not a usual shape and not one this engine reads: the inner
       // link's runs would resolve through the outer one's target on every walk that stops
       // at the first `w:hyperlink` it finds.
       if (rangeTouchesHyperlink(paragraph, op.start, op.end)) return 'invalid-property-value';
@@ -851,7 +880,7 @@ export function validateTreeOp(
       const pPr = paragraphPropertiesNodeOf(paragraph);
       // A paragraph already ending a section cannot end two.
       if (pPr && sectionChild(pPr, 'sectPr')) return 'invalid-property-value';
-      // A section cannot end inside a table cell: Word never writes one there, and the
+      // A section cannot end inside a table cell: it has no meaning there, and the
       // read side would ignore it — a committed no-op the user cannot see.
       if (isTableNested(part, op.paragraphId)) return 'invalid-property-value';
       if (isBoundAt(part, op.paragraphId)) return 'bound';
@@ -891,6 +920,7 @@ export {
   type OoxmlProperty,
   type RevisionAddress,
   type RevisionAttributionInput,
+  type TableHeaderRowFlag,
   type TreeDocOp,
   type TreeDocOpKind,
   type DrawingTreeDocOp,
@@ -925,3 +955,15 @@ export {
 } from './tree-op-section-address.ts';
 
 export { contentControlAtCaret } from './tree-op-validate-controls.ts';
+
+/**
+ * Exactly one of `linear` and `expression` is set. Compact text is parsed here. An expression is
+ * checked and written once at apply, so its refusal can carry the specific
+ * `EquationExpressionRejection` as the result `detail`.
+ */
+function mathEquationInputIsValid(op: Extract<TreeDocOp, { op: 'setMathEquation' }>): boolean {
+  const hasLinear = op.linear !== undefined;
+  const hasExpression = op.expression !== undefined;
+  if (hasLinear === hasExpression) return false;
+  return hasExpression || (typeof op.linear === 'string' && parseLinearMath(op.linear).ok);
+}

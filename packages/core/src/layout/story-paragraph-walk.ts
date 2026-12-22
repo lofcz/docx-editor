@@ -3,6 +3,11 @@ import {
   type OoxmlElement,
   type OoxmlNode,
 } from '@docx-editor.dev/core/store';
+import {
+  paragraphContentFlags,
+  FIELD,
+  BOOKMARK,
+} from '../store/package/paragraph-content-flags.ts';
 import { collectFlowBlocks } from '../store/package/content-control-walk.ts';
 import { fieldCodeMarkParagraphs } from './field-instruction-paragraphs.ts';
 import { readGridSkip, readGridSpan, readVMerge } from './table-row-properties.ts';
@@ -23,24 +28,17 @@ interface RowParagraphs {
 // latest answer so alternating readers do not discard every unchanged row's walk.
 const rowParagraphs = new WeakMap<OoxmlNode, { plain?: RowParagraphs; merged?: RowParagraphs }>();
 
+const STORY_TABLE_DEPTH = 8;
+const MAX_CACHED_ROW_PARAGRAPHS = 256;
 const NO_COLUMNS: ReadonlySet<number> = new Set();
-const DEFAULT_TABLE_DEPTH = 8;
-const firstTableParagraphs = new WeakMap<OoxmlElement, OoxmlElement | null>();
 
 /** The first visible paragraph of a native table, in story reading order. @internal */
 export function firstTableParagraph(table: OoxmlElement): OoxmlElement | undefined {
   if (table.kind !== 'table') return undefined;
-  const cached = firstTableParagraphs.get(table);
-  if (cached !== undefined) return cached ?? undefined;
-  const paragraphs: OoxmlElement[] = [];
-  let mergedAbove = NO_COLUMNS;
-  for (const row of flattenContentControls(table.children)) {
-    if (row.kind !== 'tableRow') continue;
-    mergedAbove = pushRowParagraphs(row, DEFAULT_TABLE_DEPTH, mergedAbove, paragraphs, true);
-    if (paragraphs.length) break;
+  for (const paragraphs of tableParagraphRows(table)) {
+    if (paragraphs[0]) return paragraphs[0];
   }
-  firstTableParagraphs.set(table, paragraphs[0] ?? null);
-  return paragraphs[0];
+  return undefined;
 }
 
 /**
@@ -57,7 +55,7 @@ export function firstTableParagraph(table: OoxmlElement): OoxmlElement | undefin
  */
 export function walkStoryParagraphs(
   blocks: readonly OoxmlElement[],
-  maxTableDepth = DEFAULT_TABLE_DEPTH,
+  maxTableDepth = STORY_TABLE_DEPTH,
   skipMergedCells = false
 ): OoxmlElement[] {
   const out: OoxmlElement[] = [];
@@ -69,12 +67,36 @@ export function walkStoryParagraphs(
  * The paragraphs `walkStoryParagraphs` collects for one table row, where `remaining` is the
  * table depth still allowed at the row's table (its walk's `maxTableDepth` minus the depth).
  */
-export function storyRowParagraphs(row: OoxmlElement, remaining: number): readonly OoxmlElement[] {
+export function storyRowParagraphs(
+  row: OoxmlElement,
+  remaining = STORY_TABLE_DEPTH
+): readonly OoxmlElement[] {
   const cached = rowParagraphs.get(row)?.plain;
   if (cached?.remaining === remaining && cached.skipped === '0|') return cached.paragraphs;
-  const out: OoxmlElement[] = [];
-  pushRowParagraphs(row, remaining, NO_COLUMNS, out, false);
-  return out;
+  return paragraphsForRow(row, remaining, NO_COLUMNS, false);
+}
+
+const referenceRows = new WeakMap<OoxmlElement, readonly OoxmlElement[]>();
+const noReferences: readonly OoxmlElement[] = [];
+
+// REF (ECMA-376 Part 1 §17.16.5.51) needs both fields and w:bookmarkStart
+// (CT_Bookmark, §17.13.6.2). An edit replaces the table but keeps unchanged
+// rows. Skip their plain paragraphs without reinterpreting fields or targets.
+export function referenceParagraphs(block: OoxmlElement): readonly OoxmlElement[] {
+  if (block.kind !== 'table') return block.kind === 'paragraph' ? [block] : noReferences;
+  const result: OoxmlElement[] = [];
+  for (const row of flattenContentControls(block.children)) {
+    if (row.kind !== 'tableRow') continue;
+    let found = referenceRows.get(row);
+    if (!found) {
+      const paragraphs = storyRowParagraphs(row);
+      found = paragraphs.filter((p) => paragraphContentFlags(p) & (FIELD | BOOKMARK));
+      if (found.length <= MAX_CACHED_ROW_PARAGRAPHS)
+        referenceRows.set(row, found.length ? found : noReferences);
+    }
+    for (const paragraph of found) result.push(paragraph);
+  }
+  return result;
 }
 
 function pushStoryParagraphs(
@@ -89,13 +111,24 @@ function pushStoryParagraphs(
       continue;
     }
     if (block.kind !== 'table' || maxTableDepth <= 0) continue;
-    // Grid columns where the previous row has a `w:vMerge` cell, when merged cells are skipped.
-    let mergedAbove = NO_COLUMNS;
-    for (const row of flattenContentControls(block.children)) {
-      if (row.kind !== 'tableRow') continue;
-      const merged = pushRowParagraphs(row, maxTableDepth, mergedAbove, out, skipMergedCells);
-      mergedAbove = skipMergedCells ? merged : NO_COLUMNS;
+    for (const paragraphs of tableParagraphRows(block, maxTableDepth, skipMergedCells)) {
+      for (const paragraph of paragraphs) out.push(paragraph);
     }
+  }
+}
+
+// A w:vMerge continuation (CT_VMerge, ECMA-376 Part 1 §17.4.84) depends
+// on the row above. Share the projected paragraph list, never the row alone.
+export function* tableParagraphRows(
+  table: OoxmlElement,
+  remaining = STORY_TABLE_DEPTH,
+  skipMergedCells = true
+) {
+  let mergedAbove = NO_COLUMNS;
+  for (const row of flattenContentControls(table.children)) {
+    if (row.kind !== 'tableRow') continue;
+    yield paragraphsForRow(row, remaining, mergedAbove, skipMergedCells);
+    mergedAbove = skipMergedCells ? rowMergePlan(row).merged : NO_COLUMNS;
   }
 }
 
@@ -135,14 +168,12 @@ function rowMergePlan(row: OoxmlElement): RowMergePlan {
   return plan;
 }
 
-/** Push one row's paragraphs; returns the grid columns where this row has a `w:vMerge` cell. */
-function pushRowParagraphs(
+function paragraphsForRow(
   row: OoxmlElement,
   remaining: number,
   mergedAbove: ReadonlySet<number>,
-  out: OoxmlElement[],
   skipMergedCells: boolean
-): ReadonlySet<number> {
+): readonly OoxmlElement[] {
   const plan = rowMergePlan(row);
   // The mode is part of the key: nested tables inside the row walk in the same mode.
   let key = skipMergedCells ? '1|' : '0|';
@@ -153,10 +184,9 @@ function pushRowParagraphs(
   const mode = skipMergedCells ? 'merged' : 'plain';
   const cached = entries?.[mode];
   if (cached?.remaining === remaining && cached.skipped === key) {
-    for (const paragraph of cached.paragraphs) out.push(paragraph);
-    return plan.merged;
+    return cached.paragraphs;
   }
-  const start = out.length;
+  const out: OoxmlElement[] = [];
   for (const entry of plan.cells) {
     if (entry.continues && mergedAbove.has(entry.column)) continue;
     // Flatten cell SDTs under the shared content-control budget; table nesting still
@@ -169,10 +199,10 @@ function pushRowParagraphs(
       skipMergedCells
     );
   }
-  if (out.length - start <= 256)
+  if (out.length <= MAX_CACHED_ROW_PARAGRAPHS)
     rowParagraphs.set(row, {
       ...entries,
-      [mode]: { remaining, skipped: key, paragraphs: out.slice(start) },
+      [mode]: { remaining, skipped: key, paragraphs: out },
     });
-  return plan.merged;
+  return out;
 }

@@ -1,6 +1,6 @@
 // Run formatting over a selection that spans several paragraphs.
 //
-// Word applies Bold, a font, a size or a colour to every paragraph a selection touches. This
+// Bold, a font, a size or a colour applies to every paragraph a selection touches. This
 // engine wrote run properties inside ONE paragraph only, so a cross-paragraph drag left the
 // whole run-formatting half of the toolbar disabled — bold, italic, underline, strike, the
 // font pickers and the colour pickers all greyed out the moment the selection crossed a
@@ -127,6 +127,19 @@ function select(editor: DocxEditorInstance, from: [number, number], to: [number,
 }
 
 describe('run formatting across a multi-paragraph selection', () => {
+  test('a different final run still changes formatting agreement across many words', () => {
+    const words = 'same face '.repeat(24);
+    const formatted = textRun(words, '<w:rPr><w:b/><w:sz w:val="28"/></w:rPr>');
+    const last = textRun('other', '<w:rPr><w:sz w:val="24"/></w:rPr>');
+    withEditor(p(formatted).repeat(12) + p(formatted + last), (editor) => {
+      select(editor, [0, 0], [12, words.length]);
+      expect(editor.snapshot().formatting).toMatchObject({ bold: true, fontSizePt: 14 });
+      select(editor, [12, words.length + 1], [0, 0]);
+      expect(editor.snapshot().formatting?.bold).toBe(false);
+      expect(editor.snapshot().formatting?.fontSizePt).toBeUndefined();
+    });
+  });
+
   test('the run-formatting controls stay live when the selection crosses a paragraph', () => {
     withEditor(p(textRun('alpha')) + p(textRun('beta')), (editor) => {
       select(editor, [0, 0], [1, 4]);

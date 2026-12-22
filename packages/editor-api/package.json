@@ -1,6 +1,6 @@
 {
   "name": "@docx-editor.dev/editor-api",
-  "version": "2.41.1",
+  "version": "2.46.0",
   "description": "Document automation for DOCX: a batching object model that drives a document from a server or from an editor already open in a page",
   "sideEffects": false,
   "engines": {
@@ -40,8 +40,8 @@
   "devDependencies": {
     "@docx-editor.dev/pro": "workspace:*",
     "@docx-editor.dev/core": "workspace:*",
-    "@microsoft/api-extractor": "^7.60.1",
-    "fflate": "^0.8.2",
+    "@microsoft/api-extractor": "^7.61.0",
+    "fflate": "^0.8.4",
     "license-check-and-add": "^4.0.5",
     "typescript7": "npm:typescript@^7.0.2"
   },
@@ -54,19 +54,19 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "node ../../scripts/check-built-siblings.mjs && tsup && node ../../scripts/inject-package-doc.mjs --package @docx-editor.dev/editor-api",
+    "build": "bun ../../scripts/check-built-siblings.mjs && tsup && bun ../../scripts/inject-package-doc.mjs --package @docx-editor.dev/editor-api",
     "typecheck": "bun check",
     "license:check": "license-check-and-add check -f license-check.json",
     "license:add": "license-check-and-add add -f license-check.json",
-    "api:extract": "node ../../scripts/api-extractor.mjs --package @docx-editor.dev/editor-api --local",
-    "api:check": "node ../../scripts/api-extractor.mjs --package @docx-editor.dev/editor-api",
+    "api:extract": "bun ../../scripts/api-extractor.mjs --package @docx-editor.dev/editor-api --local",
+    "api:check": "bun ../../scripts/api-extractor.mjs --package @docx-editor.dev/editor-api",
     "pack:smoke": "node scripts/pack-smoke.mjs",
-    "compat:generate": "node scripts/generate-conformance.mjs",
-    "compat:report": "node scripts/compat-report.mjs",
-    "compat:fetch-inventory": "node scripts/fetch-signature-inventory.mjs",
-    "compat:fetch-reference": "node scripts/fetch-office-reference.mjs",
-    "compat:check-drift": "node scripts/fetch-office-reference.mjs --check",
-    "compat:adopt": "node scripts/fetch-office-reference.mjs --adopt"
+    "compat:generate": "bun scripts/generate-conformance.mjs",
+    "compat:report": "bun scripts/compat-report.mjs",
+    "compat:fetch-inventory": "bun scripts/fetch-signature-inventory.mjs",
+    "compat:fetch-reference": "bun scripts/fetch-office-reference.mjs",
+    "compat:check-drift": "bun scripts/fetch-office-reference.mjs --check",
+    "compat:adopt": "bun scripts/fetch-office-reference.mjs --adopt"
   },
   "keywords": [
     "docx",
@@ -92,6 +92,6 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@docx-editor.dev/core": "~2.41.0"
+    "@docx-editor.dev/core": "~2.46.0"
   }
 }

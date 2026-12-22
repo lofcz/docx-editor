@@ -1,4 +1,5 @@
 import { fontSizePoints } from '../store/package/font-size.ts';
+import { paragraphIndexIn } from '../layout/document-order.ts';
 import { revisionMarkupStyleForEditing } from '../layout/revision-markup-style.ts';
 import { layoutDerivedSpacingStyleForEditing } from '../layout/layout-derived-spacing.ts';
 import {
@@ -26,6 +27,7 @@ import {
   type ResolvedTabStops,
   type SemanticLayout,
   type SemanticSelection,
+  type SourceRange,
   type StyleSpanRecord,
 } from '@docx-editor.dev/core/layout';
 import {
@@ -45,7 +47,7 @@ import {
 // answer to "which runs does this range cover", not surface a consumer builds on.
 import { clippedFormattableRuns } from '../store/store/formattable-runs.ts';
 import type { SurfaceFormatting } from './paginated-surface-contract.ts';
-import { paragraphFormattingEntry } from './surface-formatting-index.ts';
+import { bodyFormatting, paragraphFormattingEntry } from './surface-formatting-index.ts';
 import { paragraphAlignment } from '../layout/paragraph-flow.ts';
 import { paragraphLineSpacing } from '../layout/paragraph-style.ts';
 import { paragraphIsRtl } from '../layout/rtl-paragraph.ts';
@@ -204,7 +206,7 @@ export function hasAuthoredRunProperties(
 /**
  * What a run at the CARET itself authors — the base pending caret formatting merges over.
  *
- * Word's rule for a collapsed caret: the character typed next takes the formatting of the
+ * The rule for a collapsed caret: the character typed next takes the formatting of the
  * run to the caret's LEFT; at the very start of a paragraph it takes the run to the right;
  * in an empty paragraph it takes the paragraph mark's own `w:rPr`. The same authored-only
  * narrowing as every other write base applies — echoing the cascade would freeze inherited
@@ -215,7 +217,9 @@ export function authoredRunPropertiesAt(
   paragraphId: string,
   offset: number,
   displayMode: FormattingDisplayMode = DEFAULT_FORMATTING_DISPLAY_MODE,
-  authorFilter?: FormattingRevisionAuthorFilter
+  authorFilter?: FormattingRevisionAuthorFilter,
+  /** The property names to read; a replacement also reads the text's own `w:rtl`. */
+  names: ReadonlySet<string> = AUTHORABLE_RUN_PROPERTIES
 ): readonly SurfaceProperty[] {
   const paragraph = findNode(part, paragraphId);
   if (!paragraph || paragraph.kind !== 'paragraph') return [];
@@ -230,12 +234,9 @@ export function authoredRunPropertiesAt(
   // Share the revision-filtered caret owner with complex-script lane selection.
   const owner = formattingRunAt(paragraph, offset, displayMode, authorFilter);
   if (owner) {
-    return authoredProperties(
-      propertyContainer(owner, 'runProperties', 'rPr'),
-      AUTHORABLE_RUN_PROPERTIES
-    );
+    return authoredProperties(propertyContainer(owner, 'runProperties', 'rPr'), names);
   }
-  // No addressable run at all: an empty paragraph, whose mark is what Word reads.
+  // No addressable run at all: an empty paragraph, whose mark is what applies.
   return directParagraphMarkProperties(part, paragraphId);
 }
 
@@ -268,7 +269,7 @@ export function pendingPropertyState(
 
 /**
  * The formatting snapshot with PENDING caret formatting laid over it, so the toolbar
- * reflects what the next character typed will look like — Word's rule while a stored
+ * reflects what the next character typed will look like — the rule while a stored
  * format is armed. Only the fields pending properties can express are touched; everything
  * else answers from the document.
  */
@@ -326,12 +327,30 @@ export function withPendingFormatting(
       case 'highlight':
         next = { ...next, highlight: val === 'none' ? null : (val ?? next.highlight) };
         break;
+      case 'lang':
+        next = { ...next, language: val ?? next.language ?? null };
+        break;
       default:
         break;
     }
   }
   return next;
 }
+
+/**
+ * Whether a span is text a format write skips, such as a generated table of contents.
+ *
+ * A read given it answers for the text the write changes, so a toggle and the toolbar agree
+ * with the press. A selection of nothing but such text still reads it.
+ */
+export type ReadOnlySpan = (range: SourceRange) => boolean;
+
+/**
+ * Whether a paragraph-level format write skips a paragraph, such as one that holds generated
+ * table of contents text. Paragraph values read the paragraphs the write changes, with the same
+ * fallback as {@link ReadOnlySpan}: a selection of nothing but such paragraphs still reads them.
+ */
+export type ReadOnlyParagraph = (paragraphId: string) => boolean;
 
 /**
  * The spans a selection covers, whichever kind of selection it is.
@@ -352,10 +371,14 @@ function selectionSpans(
    * two-paragraph selection in a header ordered its endpoints against the body, gave up, and
    * reported no spans at all — so Bold read false over bold text and the size box emptied.
    */
-  paragraphOrder?: readonly string[]
+  paragraphOrder?: readonly string[],
+  /** See {@link ReadOnlySpan}. */
+  readOnly?: ReadOnlySpan,
+  bodySpans?: readonly StyleSpanRecord[]
 ): readonly StyleSpanRecord[] {
-  const spans =
-    cells && cells.length > 0
+  const all =
+    bodySpans ??
+    (cells && cells.length > 0
       ? spansInCells(layout, cells)
       : spansInSelection(
           layout,
@@ -365,22 +388,52 @@ function selectionSpans(
             (selection.anchor.paragraphId === selection.head.paragraphId
               ? []
               : everyStoryOrder(layout))
-        );
+        ));
   // `everyStoryOrder`, not `documentOrder`. The fallback is only reached by a caller that
   // named no story, and the body's order is wrong for every caret outside it — which is the
   // exact defect the parameter above exists to prevent, left standing in its own fallback.
-  return spans.map((span) => {
+  // Most selections have no protected spans. Copy the prefix only if
+  // a generated field or a zero-width span actually needs exclusion.
+  let editable: StyleSpanRecord[] | undefined;
+  if (readOnly) {
+    for (let i = 0; i < all.length; i++) {
+      const span = all[i]!;
+      if (readOnly(span.range)) editable ??= all.slice(0, i);
+      else editable?.push(span);
+    }
+  }
+  const spans = editable?.length ? editable : all;
+  // A single w:r (CT_R, §17.3.2.25) may have many word spans. The
+  // first and the agreement across all formatting values are unchanged
+  // if adjacent spans have the same direct w:rPr (CT_RPr, §17.3.2.28),
+  // inherited context and resolved face. Keep all spans if w:rFonts
+  // (CT_Fonts, §17.3.2.26) can depend on the selected East Asian letters.
+  const compact = spans.length > 1 && !spans.some((span) => span.fontSlot === 'eastAsia');
+  const result: StyleSpanRecord[] = [];
+  let previous: StyleSpanRecord | undefined;
+  for (const span of spans) {
+    if (
+      compact &&
+      previous &&
+      previous.style === span.style &&
+      previous.props === span.props &&
+      previous.fontSlot === span.fontSlot &&
+      previous.range.paragraphId === span.range.paragraphId
+    )
+      continue;
     const style = layoutDerivedSpacingStyleForEditing(revisionMarkupStyleForEditing(span.style));
-    return style === span.style ? span : { ...span, style };
-  });
+    result.push(style === span.style ? span : { ...span, style });
+    previous = span;
+  }
+  return result;
 }
 
 /**
  * Every paragraph a range touches, in document order — the span paragraph-level writes cover.
  *
  * A range that ENDS at offset 0 of a paragraph has not touched it. Dragging from the middle
- * of one paragraph to the very start of the next selects no character of the next, and Word
- * treats it that way; including it made a paragraph-level write reach content the user's
+ * of one paragraph to the very start of the next selects no character of the next, and it
+ * must be treated that way; including it made a paragraph-level write reach content the user's
  * selection never highlighted. The clamp only applies to a multi-paragraph range: a caret at
  * offset 0 is inside its own paragraph and always touches it.
  */
@@ -388,8 +441,9 @@ export function paragraphsInRange(
   order: readonly string[],
   range: { from: SemanticPosition; to: SemanticPosition }
 ): readonly string[] {
-  const firstIndex = order.indexOf(range.from.paragraphId);
-  const lastIndex = order.indexOf(range.to.paragraphId);
+  // Use the first position for each w:p (CT_P, ECMA-376 Part 1 §17.3.1.22).
+  const firstIndex = paragraphIndexIn(order, range.from.paragraphId);
+  const lastIndex = paragraphIndexIn(order, range.to.paragraphId);
   if (firstIndex === -1 || lastIndex === -1) return [];
   const last = lastIndex > firstIndex && range.to.offset === 0 ? lastIndex - 1 : lastIndex;
   return order.slice(firstIndex, last + 1);
@@ -424,7 +478,7 @@ export function selectionRunProperties(
 /**
  * Whether a run property is already set across the WHOLE selection.
  *
- * Word's rule, and the one that makes a toggle feel right: a partly-bold selection goes
+ * The rule that makes a toggle feel right: a partly-bold selection goes
  * fully bold on the first press rather than clearing the bold that is there.
  */
 export function isRunPropertyActive(
@@ -436,9 +490,11 @@ export function isRunPropertyActive(
    *  enumeration rather than a boolean (`w:vertAlign`). */
   value?: string,
   /** Reading order of the ACTIVE story. See {@link selectionSpans}. */
-  paragraphOrder?: readonly string[]
-): boolean {
-  const spans = selectionSpans(layout, selection, cells, paragraphOrder);
+  paragraphOrder?: readonly string[],
+  readOnly?: ReadOnlySpan
+): boolean | undefined {
+  const body = !cells?.length ? bodyFormatting(layout, selection, paragraphOrder) : null;
+  const spans = selectionSpans(layout, selection, cells, paragraphOrder, readOnly, body?.spans);
   // A collapsed caret in an empty paragraph has no text span. Read its mark face,
   // as the toolbar does, so the toggle and the next typed character agree.
   const empty =
@@ -449,7 +505,7 @@ export function isRunPropertyActive(
       ? emptyParagraphStyleOf(layout, selection.head.paragraphId)
       : undefined;
   const styles = spans.length > 0 ? spans.map((span) => span.style) : empty ? [empty] : [];
-  if (styles.length === 0) return false;
+  if (styles.length === 0) return undefined;
   const flagOf = (style: ResolvedRunStyle): boolean => {
     switch (localName) {
       case 'b':
@@ -503,6 +559,19 @@ function selectedTextOf(
   );
 }
 
+/**
+ * The `w:lang/@w:val` tag (`CT_Language`, ECMA-376 Part 1, §17.3.2.20) of a span: the value the
+ * language control sets. The last statement wins, and null when the span states none.
+ */
+function languageOf(props: readonly SurfaceProperty[]): string | null {
+  let tag: string | null = null;
+  for (const property of props) {
+    const val = property.attributes?.val;
+    if (property.localName === 'lang' && typeof val === 'string' && val) tag = val;
+  }
+  return tag;
+}
+
 /** The formatting snapshot at a selection, for a toolbar to reflect. */
 export function formattingAt(
   layout: SemanticLayout,
@@ -511,7 +580,7 @@ export function formattingAt(
   cells?: readonly string[],
   /**
    * `w:style[@w:default='1'][@w:type='paragraph']` — the style a paragraph that names none
-   * is actually written in. Word's style box shows THAT (normally "Normal"), not a blank:
+   * is actually written in. A style box shows THAT (normally "Normal"), not a blank:
    * "no `w:pStyle`" is a statement about the file, not about what the user is looking at.
    */
   defaultParagraphStyleId?: string | null,
@@ -526,9 +595,17 @@ export function formattingAt(
   paragraphOrder?: readonly string[],
   fallbackFontFamily?: string | null,
   /** `false` reads a collapsed caret beside no span: text typed there gets no direct formatting. */
-  caretSpan = true
+  caretSpan = true,
+  readOnly?: ReadOnlySpan,
+  readOnlyParagraph?: ReadOnlyParagraph
 ): SurfaceFormatting {
-  const spans = caretSpan ? selectionSpans(layout, selection, cells, paragraphOrder) : [];
+  const body =
+    caretSpan && !cells?.length
+      ? bodyFormatting(layout, selection, paragraphOrder, readOnlyParagraph)
+      : null;
+  const spans = caretSpan
+    ? selectionSpans(layout, selection, cells, paragraphOrder, readOnly, body?.spans)
+    : [];
   const emptyStyles =
     spans.length === 0
       ? paragraphsTouched(layout, selection, cells, paragraphOrder)
@@ -537,21 +614,23 @@ export function formattingAt(
       : [];
   const styles = emptyStyles.length > 0 ? emptyStyles : spans.map((span) => span.style);
   // Agreement across the WHOLE selection, or nothing. A collapsed caret yields the one
-  // span beside it (Word's rule), so the toolbar reflects the run the user is typing in.
-  const agreed = <T>(pick: (style: (typeof styles)[number]) => T): T | null => {
-    if (styles.length === 0) return null;
-    const first = pick(styles[0]!);
-    return styles.every((style) => pick(style) === first) ? first : null;
-  };
-  // `same` defaults to identity; a caller whose value is a fresh object per paragraph passes
-  // its own comparison, or every selection would read as disagreeing.
-  const agreedOver = <T>(
-    values: readonly T[],
+  // span beside it (the typing rule), so the toolbar reflects the run the user is typing in.
+  // Stop at the first difference. Reading inherited formatting for every
+  // span after a disagreement can visit tens of thousands of paragraphs.
+  const agreedOver = <V, T>(
+    values: readonly V[],
+    pick: (value: V) => T,
     same: (a: T, b: T) => boolean = (a, b) => a === b
-  ): T | null =>
-    values.length > 0 && values.every((value) => same(value, values[0]!)) ? values[0]! : null;
+  ): T | null => {
+    if (!values.length) return null;
+    const first = pick(values[0]!);
+    for (let i = 1; i < values.length; i++) if (!same(pick(values[i]!), first)) return null;
+    return first;
+  };
+  const agreed = <T>(pick: (style: (typeof styles)[number]) => T): T | null =>
+    agreedOver(styles, pick);
 
-  // Font family and size answer the EFFECTIVE value, the way Word's boxes do: a span
+  // Font family and size answer the EFFECTIVE value, the way font boxes do: a span
   // without a direct `w:rFonts`/`w:sz` falls back to what it inherits (style chain,
   // docDefaults, theme fonts). A caret in an empty paragraph inherits too.
   const hasDirect = (span: (typeof spans)[number], localName: string): boolean =>
@@ -606,10 +685,25 @@ export function formattingAt(
   // span `setParagraphProperty` writes over. Reading only `selection.head` made the
   // alignment control depend on the DIRECTION the user dragged: a centred paragraph
   // selected together with a left one showed Centre pressed one way and Left the other,
-  // and pressing either was a change to both. Word shows none of the four pressed.
-  const touchedParagraphs = paragraphsTouched(layout, selection, cells, paragraphOrder);
+  // and pressing either was a change to both. None of the four shows pressed.
+  // A paragraph the write skips (generated TOC text) does not decide the value either, so after
+  // Select All and Center the button shows pressed: the press changed every paragraph read here.
+  const touchedParagraphs =
+    body?.order ??
+    writableParagraphs(
+      paragraphsTouched(layout, selection, cells, paragraphOrder),
+      readOnlyParagraph
+    );
+  // Every toolbar control reads the same w:pPr (CT_PPr, §17.3.1.26).
+  // Fetch it once per paragraph and stop each comparison at the first difference.
+  const paragraphProps = body
+    ? body.fragments.map((f) => f.props ?? UNPUBLISHED_PARAGRAPH_PROPERTIES)
+    : touchedParagraphs.map((id) => paragraphPropertiesOf(layout, id));
   const paragraphValue = <T>(read: (properties: readonly SurfaceProperty[]) => T): T | null =>
-    agreedOver(touchedParagraphs.map((id) => read(paragraphPropertiesOf(layout, id))));
+    agreedOver(paragraphProps, read);
+  const tabStops = body
+    ? body.fragments.map((f) => f.tabStops?.stops ?? null)
+    : touchedParagraphs.map((id) => paragraphTabStopsOf(layout, id)?.stops ?? null);
   /**
    * Whether the touched paragraphs DISAGREE about one paragraph-level read.
    *
@@ -624,13 +718,11 @@ export function formattingAt(
     same: (a: T, b: T) => boolean = (a, b) => a === b
   ): boolean => {
     if (touchedParagraphs.length < 2) return false;
-    const first = read(paragraphPropertiesOf(layout, touchedParagraphs[0]!));
+    const first = read(paragraphProps[0]!);
     // Short-circuits on the first difference, and reuses the per-paragraph property read
     // the layout already memoizes. A Select All over a document whose paragraphs disagree
     // stops at paragraph two rather than walking all of them five times over.
-    return touchedParagraphs.some(
-      (id, index) => index > 0 && !same(read(paragraphPropertiesOf(layout, id)), first)
-    );
+    return paragraphProps.some((props, index) => index > 0 && !same(read(props), first));
   };
   // Normalized BEFORE agreement: `w:jc` absent and `w:jc val="left"` are the same
   // alignment, and comparing the raw attribute would call them a mixed selection.
@@ -683,12 +775,12 @@ export function formattingAt(
   // The gap the cascade states, in points, or null when no level states it.
   //
   // The MEASUREMENT, not the resolved gap: `w:beforeAutospacing` replaces the twips beside
-  // it with Word's auto value, and resolving that here needs to know whether the paragraph
+  // it with an automatic value, and resolving that here needs to know whether the paragraph
   // is in a list or a cell — two answers only the layout holds, and guessing either one
   // makes the control disagree with the page it sits above. The measurement is the honest
-  // answer, and it is the same answer for the one question asked of it today: Word writes
-  // `w:before="100"` beside the flag, so an auto-spaced paragraph reads non-zero and the
-  // menu offers Remove, as Word's does.
+  // answer, and it is the same answer for the one question asked of it today: files usually
+  // carry `w:before="100"` beside the flag, so an auto-spaced paragraph reads non-zero and the
+  // menu offers Remove.
   const spacePtOf = (
     properties: readonly SurfaceProperty[],
     attribute: 'before' | 'after'
@@ -701,14 +793,17 @@ export function formattingAt(
   // Indent does NOT go null on disagreement, unlike everything above it: the values are the
   // FIRST touched paragraph's and `mixed` reports the rest per field. A ruler has to draw
   // its handles somewhere, and hiding them for Select All — the commonest indent gesture —
-  // is worse than showing the first paragraph's truth, which is what Word shows.
+  // is worse than showing the first paragraph's truth.
   const indent = ((): SurfaceFormatting['indent'] => {
+    if (body?.inTable) return null;
     // Layout publishes physical sides; the contract's are logical, as `w:left` and `w:right`
     // are, so a right-to-left paragraph reports its right indent as `left`.
-    const rtlOf = (id: string) => paragraphDirectionOf(paragraphPropertiesOf(layout, id)) === 'rtl';
-    const entries = touchedParagraphs.map((id) => {
-      const entry = paragraphIndentOf(layout, id);
-      if (!entry || !rtlOf(id)) return entry;
+    const rtlOf = (index: number) => paragraphDirectionOf(paragraphProps[index]!) === 'rtl';
+    const entries = touchedParagraphs.map((id, index) => {
+      const entry = body
+        ? { indent: body.fragments[index]!.indent, inTable: false }
+        : paragraphIndentOf(layout, id);
+      if (!entry || !rtlOf(index)) return entry;
       return {
         ...entry,
         indent: { ...entry.indent, left: entry.indent.right, right: entry.indent.left },
@@ -719,7 +814,7 @@ export function formattingAt(
     // Inside a table the value is correct but unplaceable: it is measured from the cell's
     // content edge, and a ruler drawn against the page margin does not know the cell.
     if (entries.some((entry) => entry === null || entry.inTable)) return null;
-    const rtl = rtlOf(touchedParagraphs[0]!);
+    const rtl = rtlOf(0);
     // Points to twips at this boundary, so one representation crosses into the contract.
     const twips = (points: number): number => Math.round(points * 20);
     const resolved = entries as readonly ParagraphIndentEntry[];
@@ -760,15 +855,12 @@ export function formattingAt(
     superscript: styles.length > 0 && styles.every((e) => e.verticalAlign === 'superscript'),
     subscript: styles.length > 0 && styles.every((e) => e.verticalAlign === 'subscript'),
     fontFamily:
-      spans.length > 0
-        ? agreedOver(familySpans.map(familyOf))
-        : (caretInherited?.fontFamily ?? null),
+      spans.length > 0 ? agreedOver(familySpans, familyOf) : (caretInherited?.fontFamily ?? null),
     fontSizeHalfPoints:
-      spans.length > 0
-        ? agreedOver(spans.map(sizeOf))
-        : (caretInherited?.fontSizeHalfPoints ?? null),
+      spans.length > 0 ? agreedOver(spans, sizeOf) : (caretInherited?.fontSizeHalfPoints ?? null),
     color: agreed((entry) => entry.color),
     highlight: agreed((entry) => entry.highlight),
+    language: agreedOver(spans, (span) => languageOf(span.props)),
     alignment,
     direction,
     styleId: style,
@@ -783,13 +875,8 @@ export function formattingAt(
       lineSpacing: paragraphDisagrees(lineSpacingTextOf),
       tabStops: ((): boolean => {
         if (touchedParagraphs.length < 2) return false;
-        const first = JSON.stringify(
-          paragraphTabStopsOf(layout, touchedParagraphs[0]!)?.stops ?? null
-        );
-        return touchedParagraphs.some(
-          (id, index) =>
-            index > 0 && JSON.stringify(paragraphTabStopsOf(layout, id)?.stops ?? null) !== first
-        );
+        const first = JSON.stringify(tabStops[0]);
+        return tabStops.some((stops) => stops !== tabStops[0] && JSON.stringify(stops) !== first);
       })(),
     },
     indent,
@@ -797,7 +884,8 @@ export function formattingAt(
     // per paragraph, and two paragraphs with identical stops must read as agreeing.
     tabStops:
       agreedOver(
-        touchedParagraphs.map((id) => paragraphTabStopsOf(layout, id)?.stops ?? null),
+        tabStops,
+        (stops) => stops,
         (a, b) =>
           a === null || b === null
             ? a === b
@@ -821,6 +909,16 @@ export function formattingAt(
       pageBreakBefore: pageBreakBeforeFlag,
     },
   } satisfies SurfaceFormatting;
+}
+
+/** The paragraphs a paragraph format writes, or all of them when it writes none. */
+function writableParagraphs(
+  paragraphIds: readonly string[],
+  readOnly: ReadOnlyParagraph | undefined
+): readonly string[] {
+  if (!readOnly) return paragraphIds;
+  const writable = paragraphIds.filter((id) => !readOnly(id));
+  return writable.length > 0 ? writable : paragraphIds;
 }
 
 /**
@@ -850,8 +948,8 @@ function paragraphsTouched(
   // fallback used to return the head paragraph alone and the caller saw a one-paragraph
   // selection where the reader had made a two-paragraph one.
   const order = paragraphOrder ?? everyStoryOrder(layout);
-  const anchorIndex = order.indexOf(selection.anchor.paragraphId);
-  const headIndex = order.indexOf(selection.head.paragraphId);
+  const anchorIndex = paragraphIndexIn(order, selection.anchor.paragraphId);
+  const headIndex = paragraphIndexIn(order, selection.head.paragraphId);
   if (anchorIndex === -1 || headIndex === -1) return [selection.head.paragraphId];
   return order.slice(Math.min(anchorIndex, headIndex), Math.max(anchorIndex, headIndex) + 1);
 }
@@ -859,7 +957,7 @@ function paragraphsTouched(
 /**
  * The paragraph-mark edit that keeps a whole-paragraph format change honest.
  *
- * Word writes the same run properties onto the paragraph MARK (`w:pPr/w:rPr`) whenever
+ * Documents carry the same run properties on the paragraph MARK (`w:pPr/w:rPr`) whenever
  * formatting is applied to an entire paragraph. That mark is what a list marker inherits
  * its face from, so without it, sizing a bulleted paragraph left the bullet at the old
  * size beside text that had grown.

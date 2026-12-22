@@ -33,7 +33,6 @@ Production use requires a commercial agreement: licensing@eigenpal.com
 // namespace and hands each store its own nodes.
 
 import { attributeValue } from './materialize-freeze.ts';
-import { isCustomXmlItemPartName } from './materialize-custom-xml.ts';
 import { WML_NAMESPACE_URI, type OoxmlElement, type OoxmlPart } from '@docx-editor.dev/core/store';
 import type { ElementRecord } from './schema.ts';
 import { idOf, type LogicalId } from './identity.ts';
@@ -61,7 +60,7 @@ export interface PartMemberSpec {
  * Order key for an OOXML integer id.
  *
  * String comparison puts `w:id="10"` before `w:id="9"`, and the notes parts reserve negative
- * ids for the separator and continuation notices that Word requires first. Signed numeric
+ * ids for the separator and continuation notices that come first. Signed numeric
  * order, rendered as a fixed-width string, gives both. A non-integer id keeps a deterministic
  * place at the end rather than being dropped.
  */
@@ -93,21 +92,7 @@ function numberingSortKey(node: OoxmlElement): string {
 
 function isNumberingMember(record: ElementRecord): boolean {
   if (record.namespaceUri !== WML_NAMESPACE_URI) return false;
-  const identifier =
-    record.localName === 'abstractNum'
-      ? 'abstractNumId'
-      : record.localName === 'num'
-        ? 'numId'
-        : null;
-  // Undo retains immutable node shells. An unlisted shell without its identifying
-  // attribute is no longer a definition to adopt into the numbering directory.
-  return (
-    identifier !== null &&
-    record.attributes.some(
-      (attribute) =>
-        attribute.namespaceUri === WML_NAMESPACE_URI && attribute.localName === identifier
-    )
-  );
+  return record.localName === 'abstractNum' || record.localName === 'num';
 }
 
 export function partMemberSpecFor(root: OoxmlElement): PartMemberSpec | null {
@@ -148,9 +133,8 @@ export function partMemberSpecFor(root: OoxmlElement): PartMemberSpec | null {
 }
 
 /**
- * The children a member part's root shows, in order, or null for a part without members.
- * Custom XML has a separate adoption policy, but its sorted children need the same journal
- * coordinate mapping. A deletion must address the shown payload, not its raw array offset.
+ * The children a member part's root shows, in order, or null for a part without members. The
+ * view can adopt members no parent lists, and a local edit counts them.
  */
 export function shownMemberChildren(
   parts: Iterable<OoxmlPart>,
@@ -158,9 +142,7 @@ export function shownMemberChildren(
 ): readonly LogicalId[] | null {
   for (const part of parts) {
     if (part.root.id !== rootId) continue;
-    return partMemberSpecFor(part.root) || isCustomXmlItemPartName(part.name)
-      ? part.root.children.map(idOf)
-      : null;
+    return partMemberSpecFor(part.root) ? part.root.children.map(idOf) : null;
   }
   return null;
 }

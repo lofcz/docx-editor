@@ -6,15 +6,28 @@
 // section session's checkpoints were laid out under. Putting all of that back is what lets a
 // newer edit drop such a pass instead of first finishing it.
 
-import { snapshotBodyBlockPass } from './body-block-limit.ts';
+import { snapshotListResolve } from './list-resolve.ts';
+import { saveBodyLimit } from './body-block-limit.ts';
 import type { LayoutSession } from './layout-session.ts';
 import { saveReserveContext, takeReadReserves } from './note-reserve-resume.ts';
 import { takeMovedSeedReserves } from './note-reserves.ts';
 
+// Only a growing prefix moves the boundary between a completed page group
+// and later blocks. Ordinary edit snapshots need no copy of that cut.
+export function snapshotBodyPrefix(session: LayoutSession): () => void {
+  const restore = snapshotLayoutSession(session);
+  const restoreLimit = saveBodyLimit(session);
+  const restoreLists = snapshotListResolve(session);
+  return () => {
+    restore();
+    restoreLimit?.();
+    restoreLists();
+  };
+}
+
 /** Save `session`, its section sessions and its notes memo; the answer puts them back. */
 export function snapshotLayoutSession(session: LayoutSession): () => void {
   const fields = { ...session };
-  const restoreBodyBlocks = snapshotBodyBlockPass(session);
   const restoreReserves = saveReserveContext(session);
   const multi = session.multi;
   const multiFields = multi ? { ...multi } : null;
@@ -23,7 +36,6 @@ export function snapshotLayoutSession(session: LayoutSession): () => void {
   const notesFields = notes ? { ...notes } : null;
   return () => {
     Object.assign(session, fields);
-    restoreBodyBlocks();
     restoreReserves();
     if (multi && multiFields) Object.assign(multi, multiFields);
     for (const restore of sections) restore();

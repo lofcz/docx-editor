@@ -16,7 +16,7 @@ export function naturalExtentEmu(
 
 /**
  * Scale a natural extent down to fit where the caret flows, preserving aspect ratio —
- * Word's insert behavior: an image that fits keeps its size, a wider or taller one lands at
+ * The insert behavior: an image that fits keeps its size, a wider or taller one lands at
  * the width of its cell, column, or page. Only ever shrinks.
  *
  * Width fits the caret LINE's measure, not the section box alone: a table cell or a text

@@ -126,6 +126,9 @@ examples/collaboration-hocuspocus/server/.data/
 # Generated informational Office.js reports (the reference inventory is committed).
 packages/editor-api/compat/reports/
 
+# Native Bun binary for local preview builds.
+.cache/preview-bun/
+
 # Isolated collaboration candidates and diagnostic traces.
 .cache/collaboration/
 
@@ -141,3 +144,5 @@ packages/*/.test-dist-*/
 # Browser proof run artifacts
 screenshots/react-blocks-test-results/
 
+# Temporary bundled configs that tsup writes during a build.
+tsup.config.bundled_*.mjs

@@ -1,4 +1,5 @@
 import { escapeXmlAttribute } from '../store/package/sinks.ts';
+import { FIELD, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
 import { findNode } from '../store/package/ooxml-edit.ts';
 import { fieldOnOffAttribute } from '../store/package/field-nodes.ts';
 import {
@@ -7,7 +8,7 @@ import {
   type OoxmlParagraphNode,
 } from '../store/package/ooxml-tree.ts';
 import { storyParagraphs } from '../store/package/story-blocks.ts';
-import { locateFieldResults } from '../store/store/tree-op-field-results.ts';
+import { locatePlainFields } from '../store/store/tree-op-field-locate.ts';
 import { segmentsOf } from '../store/store/tree-op-segments.ts';
 import { supportedPageFieldCode } from '../store/store/tree-op-field-code.ts';
 export { supportedPageFieldCode };
@@ -32,6 +33,10 @@ export interface AutomationFieldRead {
  * touches, so a cached answer never outlives the paragraph it describes; a batch that reads the
  * fields of many ranges in one paragraph walks the paragraph once.
  */
+// Only w:fldChar (CT_FldChar, ECMA-376 §17.16.18) and w:fldSimple
+// (CT_SimpleField, §17.16.19) can introduce a field. Skip the offset
+// index and locator for all other paragraphs of a large selection.
+const NO_FIELDS: readonly AutomationFieldRead[] = Object.freeze([]);
 const fieldReadsByParagraph = new WeakMap<object, readonly AutomationFieldRead[]>();
 
 export function fieldsInParagraph(
@@ -39,7 +44,8 @@ export function fieldsInParagraph(
   paragraphId: string
 ): readonly AutomationFieldRead[] {
   const paragraph = findNode(part, paragraphId);
-  if (!paragraph || paragraph.kind !== 'paragraph') return [];
+  if (!paragraph || paragraph.kind !== 'paragraph' || !(paragraphContentFlags(paragraph) & FIELD))
+    return NO_FIELDS;
   const cached = fieldReadsByParagraph.get(paragraph);
   if (cached) return cached;
   const reads = computeFieldsInParagraph(part, paragraph, paragraphId);
@@ -47,14 +53,40 @@ export function fieldsInParagraph(
   return reads;
 }
 
+// A field update also recognizes nested instructions. Keep their private operand
+// slots out of the public field collection and its field-code editing operations.
+const updatesByParagraph = new WeakMap<object, readonly AutomationFieldRead[]>();
+export function updateFieldsInParagraph(
+  part: OoxmlPart,
+  paragraphId: string
+): readonly AutomationFieldRead[] {
+  const paragraph = findNode(part, paragraphId);
+  if (!paragraph || paragraph.kind !== 'paragraph' || !(paragraphContentFlags(paragraph) & FIELD))
+    return NO_FIELDS;
+  return updateFieldsOfParagraph(part, paragraph);
+}
+
+/** @internal The selection reader already located this candidate in the same part. */
+export function updateFieldsOfParagraph(
+  part: OoxmlPart,
+  paragraph: OoxmlParagraphNode
+): readonly AutomationFieldRead[] {
+  const cached = updatesByParagraph.get(paragraph);
+  if (cached) return cached;
+  const reads = computeFieldsInParagraph(part, paragraph, paragraph.id, true);
+  updatesByParagraph.set(paragraph, reads);
+  return reads;
+}
+
 function computeFieldsInParagraph(
   part: OoxmlPart,
   paragraph: OoxmlParagraphNode,
-  paragraphId: string
+  paragraphId: string,
+  operands = false
 ): readonly AutomationFieldRead[] {
   const segments = segmentsOf(paragraph);
   // A field inside a pending insertion is listed too: a proposed field reads back as a field.
-  return locateFieldResults(paragraph, false, true).flatMap((field) => {
+  return locatePlainFields(paragraph, false, true, operands).flatMap((field) => {
     const segment = segments.find((segment) => segment.node.id === field.fieldNodeId);
     const anchor = findNode(part, field.fieldNodeId);
     return segment

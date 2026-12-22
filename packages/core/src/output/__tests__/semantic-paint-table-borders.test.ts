@@ -29,6 +29,61 @@ describe('table cell border paint', () => {
   const tc = (content: string, tcPr = '') => `<w:tc>${tcPr}${content}</w:tc>`;
   const tr = (cells: string) => `<w:tr>${cells}</w:tr>`;
 
+  test('a repeated cell keeps its own identity and border paint at each scale', () => {
+    const body =
+      '<w:tbl><w:tblPr><w:tblBorders><w:right w:val="single" w:sz="8"/></w:tblBorders></w:tblPr>' +
+      tr(tc(p('a'))) +
+      tr(tc(p('b'))) +
+      '</w:tbl>';
+    const layout = layoutOf(body);
+    const paint = (scale: number) => {
+      const container = document.createElement('div');
+      paintSemanticLayout(container, layout, { scale });
+      return [...container.querySelectorAll<HTMLElement>('.docx-table-cell')];
+    };
+    const [a, b] = paint(1);
+    expect(a!.dataset.cellId).toBeTruthy();
+    expect(b!.dataset.cellId).not.toBe(a!.dataset.cellId);
+    const width = parseFloat(a!.style.width);
+    const stroke = (cell: HTMLElement) =>
+      cell.querySelector<HTMLElement>('.docx-table-border-edge-stroke')!;
+    const height = parseFloat(stroke(a!).style.height);
+    a!.style.width = '1px';
+    a!.dataset.gridSpan = '20';
+    stroke(a!).style.height = '1px';
+    stroke(a!).parentElement!.className = 'changed';
+    const again = paint(1)[0]!;
+    expect(again.textContent).toBe('a');
+    expect(again.dataset.gridSpan).toBe('1');
+    expect(parseFloat(again.style.width)).toBe(width);
+    expect(parseFloat(stroke(again).style.height)).toBe(height);
+    expect(stroke(again).parentElement!.className).toBe('docx-table-border-edge');
+    const zoomed = paint(2)[0]!;
+    expect(parseFloat(zoomed.style.width)).toBeCloseTo(width * 2);
+    expect(parseFloat(stroke(zoomed).style.height)).toBeCloseTo(height * 2);
+  });
+
+  test('identical stroke coordinates can carry different colors and line styles', () => {
+    const stroke: TableBorderStrokeRecord = {
+      side: 'top',
+      role: 'edge',
+      color: '112233',
+      x: 1,
+      y: 2,
+      width: 30,
+      height: 1,
+      cssStyle: 'solid',
+    };
+    const paint = (edge: TableBorderStrokeRecord) =>
+      applyCellBorders(document, document.createElement('div'), { strokes: [edge] }, 1)![0]!;
+    const first = paint(stroke);
+    const second = paint({ ...stroke, color: 'abcdef', cssStyle: 'dotted' });
+    expect(first.style.borderTopStyle).toBe('solid');
+    expect(second.style.borderTopStyle).toBe('dotted');
+    expect(first.style.borderTopColor).not.toBe(second.style.borderTopColor);
+    expect(paint(stroke).style.borderTop).toBe(first.style.borderTop);
+  });
+
   // A vertical rule straddles its grid line, so an interior rule lands half inside the NEXT
   // cell's box and the outer left rule starts half a width outside the table. Neither fits
   // CSS border-box, which draws inside its own element, so both leave CSS for a stroke.
@@ -212,6 +267,12 @@ describe('table cell border paint', () => {
     return host!;
   }
 
+  /** A solid stroke is a one-sided border: top for a horizontal rule, left for a vertical one. */
+  function strokeColor(el: HTMLElement): string {
+    const horizontal = el.dataset.edge === 'top' || el.dataset.edge === 'bottom';
+    return horizontal ? el.style.borderTopColor : el.style.borderLeftColor;
+  }
+
   function strokeSegs(cell: HTMLElement): StrokeSeg[] {
     return [...cell.querySelectorAll<HTMLElement>('.docx-table-border-double-stroke')].map(
       (el) => ({
@@ -221,7 +282,7 @@ describe('table cell border paint', () => {
         top: parsePx(el.style.top),
         width: parsePx(el.style.width),
         height: parsePx(el.style.height),
-        color: el.style.backgroundColor,
+        color: strokeColor(el),
       })
     );
   }
@@ -372,7 +433,8 @@ describe('table cell border paint', () => {
     const cell = container.querySelector<HTMLElement>('.docx-table-cell')!;
     expect(cell.style.borderBottomStyle).toBe('none');
     const bottomStroke = cell.querySelector<HTMLElement>('.docx-table-border-edge-stroke')!;
-    expect(bottomStroke.style.backgroundColor).toBe('#000000');
+    expect(bottomStroke.style.borderTopColor).toBe('#000000');
+    expect(bottomStroke.style.borderTopWidth).toBe('1px');
     expect(bottomStroke.style.height).toBe('1px');
     expect(parsePx(bottomStroke.style.top)).toBeCloseTo(parsePx(cell.style.height) - 1, 6);
     expect(cell.style.borderBottomColor).toBe('#000000');
@@ -449,7 +511,8 @@ describe('table cell border paint', () => {
     expect(strokes).toHaveLength(3);
     for (const stroke of strokes) {
       expect(stroke.style.height).toBe('3px');
-      expect(stroke.style.backgroundColor.replace(/^#/, '').toLowerCase()).toBe('9933cc');
+      expect(stroke.style.borderTopColor.replace(/^#/, '').toLowerCase()).toBe('9933cc');
+      expect(stroke.style.borderTopWidth).toBe('3px');
     }
     // gap = max(1, 3) → extent 15; strokes at y = cellH-15, cellH-15+6, cellH-15+12.
     // Compared to six decimals rather than bit-for-bit: `cellH` is itself a sum of point
@@ -503,7 +566,7 @@ describe('table cell border paint', () => {
 
   test('§18.5 explicit cell none suppresses painted table frame', () => {
     const bytes = readFileSync(
-      `${import.meta.dir}/../../../../../e2e/fixtures/comprehensive-word-element-test.docx`
+      `${import.meta.dir}/../../../../../e2e/fixtures/comprehensive-element-test.docx`
     );
     const result = readOoxmlPackage(bytes);
     if (!result.ok) throw new Error(result.reason);
@@ -531,7 +594,7 @@ describe('table cell border paint', () => {
 
   test('§5.3 comprehensive fixture double blue corners are concentric Ls', () => {
     const bytes = readFileSync(
-      `${import.meta.dir}/../../../../../e2e/fixtures/comprehensive-word-element-test.docx`
+      `${import.meta.dir}/../../../../../e2e/fixtures/comprehensive-element-test.docx`
     );
     const result = readOoxmlPackage(bytes);
     if (!result.ok) throw new Error(result.reason);

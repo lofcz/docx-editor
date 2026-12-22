@@ -1,3 +1,4 @@
+import { withToolbarInput } from '@docx-editor.dev/core/editor';
 import { usePickerKeyboard } from './usePickerKeyboard';
 import type { DocxEditorChildren } from '../../docx-editor-children';
 import type { ReactNode } from 'react';
@@ -80,9 +81,10 @@ export interface UseParagraphStyleResult {
   /** Apply a paragraph style through the can-before-exec path; a refusal is a safe no-op. */
   readonly setValue: (styleId: string) => void;
   /**
-   * The document's paragraph styles — validated ids and display names, in the engine's
-   * Word-gallery order (Normal, Title, Subtitle, the headings, then everything else in
-   * document order), NOT the order `styles.xml` happens to list them in.
+   * The document's paragraph styles — validated ids and display names, in style list order:
+   * the default style, the quick styles (`w:qFormat`) by `w:uiPriority`, then the others, NOT
+   * the order `styles.xml` happens to list them in. Hidden and semi-hidden styles are left
+   * out unless the selection uses them.
    */
   readonly options: readonly ParagraphStyleOption[];
   /** Whether the engine would honour a style change right now. */
@@ -107,7 +109,12 @@ export function useParagraphStyle(): UseParagraphStyleResult {
       editor && !snapshot.isLoading
         ? editor
             .getDocumentStyles()
-            .filter((style) => style.type === 'paragraph')
+            // Hidden and semi-hidden styles are listed only while the selection uses them.
+            .filter(
+              (style) =>
+                style.type === 'paragraph' &&
+                (!(style.hidden || style.semiHidden) || style.styleId === value)
+            )
             .map((style) => {
               // A built-in style takes its label in the UI language.
               const builtIn = builtInParagraphStyleLabel(style.name);
@@ -120,7 +127,7 @@ export function useParagraphStyle(): UseParagraphStyleResult {
               };
             })
         : EMPTY_OPTIONS,
-    [editor, snapshot, t]
+    [editor, snapshot, t, value]
   );
   const { isEnabled } = useEditorCommand('styles.style');
   const setValue = useCallback(
@@ -128,7 +135,7 @@ export function useParagraphStyle(): UseParagraphStyleResult {
       if (!editor) return;
       const command = commandForSlotValue('styles.style', styleId);
       if (!command) return;
-      if (editor.can(command).ok) editor.exec(command);
+      if (editor.can(command).ok) withToolbarInput(editor, () => editor.exec(command));
     },
     [editor]
   );

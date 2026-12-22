@@ -35,6 +35,7 @@ import {
   NavigationToggle,
 } from './parts';
 import { useChromeDir } from '../../i18n';
+import { useStableDocxId } from '../../lib/stable-id';
 
 /** Props for `DocxEditor.Navigation`. @public */
 export interface DocxEditorNavigationProps extends UseNavigationPaneOptions {
@@ -51,9 +52,10 @@ export interface DocxEditorNavigationProps extends UseNavigationPaneOptions {
    */
   searchHighlight?: DocumentSearchHighlight;
   /**
-   * Whether Ctrl+F (Cmd+F on macOS) opens the pane on the Find tab. Defaults to `true`. The
-   * shortcut applies only while focus is in this editor, so the rest of the page keeps the
-   * browser's own search. Set `false` to leave the shortcut to the browser everywhere.
+   * Whether Ctrl+F (Cmd+F on macOS) opens the pane on the Find tab, and Ctrl+H
+   * (Cmd+Shift+H on macOS) opens it with the Replace field. Defaults to `true`. The
+   * shortcuts apply only while focus is in this editor, so the rest of the page keeps the
+   * browser's own search. Set `false` to leave both shortcuts to the browser everywhere.
    */
   findShortcut?: boolean;
   /**
@@ -114,6 +116,7 @@ const DocxEditorNavigationImpl = defineComponent({
       ...(props.onOpenChange ? { onOpenChange: props.onOpenChange } : {}),
       ...(props.onTabChange ? { onTabChange: props.onTabChange } : {}),
     });
+    const paneId = useStableDocxId('nav');
     const pane = useNavigationPane(paneOptions);
     const outline = useDocumentOutline();
     const search = useDocumentSearch(() => ({
@@ -127,6 +130,7 @@ const DocxEditorNavigationImpl = defineComponent({
       () => props.goToShortcut
     );
     const value = computed(() => ({
+      paneId,
       pane,
       outline,
       search,
@@ -134,6 +138,7 @@ const DocxEditorNavigationImpl = defineComponent({
       intents: focus.intents,
       findShortcut: props.findShortcut,
       goToShortcut: props.goToShortcut,
+      replaceOpen: focus.replaceOpen,
     }));
     // The `openGoTo` command opens this pane's Go to tab.
     const editorRef = useDocxEditor();

@@ -8,7 +8,7 @@ import {
   selectionRects,
 } from '../semantic-interaction.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
-import { isBottomToTopCaret } from '../table-cell-text-direction.ts';
+import { isVerticalCellCaret } from '../table-cell-text-direction.ts';
 import type { SemanticLayout, TableFragmentRecord } from '../semantic-records.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -33,6 +33,21 @@ function firstTable(result: SemanticLayout): TableFragmentRecord {
 }
 
 describe('bottom-to-top table cell text', () => {
+  test('reads the Strict value lr as btLr', () => {
+    // `ST_TextDirection` (ECMA-376 Part 1, 17.18.93); Part 4, 14.11.7 defines btLr as
+    // semantically equivalent to lr, the only spelling a Strict document has.
+    const cellXml = (value: string) =>
+      '<w:tbl><w:tblGrid><w:gridCol w:w="510"/></w:tblGrid>' +
+      '<w:tr><w:trPr><w:trHeight w:val="2000" w:hRule="exact"/></w:trPr>' +
+      `<w:tc><w:tcPr><w:textDirection w:val="${value}"/></w:tcPr>` +
+      paragraph('vertical label') +
+      '</w:tc></w:tr></w:tbl>';
+    const strict = firstTable(layout(cellXml('lr'))).rows[0]!.cells[0]!;
+    const transitional = firstTable(layout(cellXml('btLr'))).rows[0]!.cells[0]!;
+    expect(strict.textDirection).toBe('btLr');
+    expect(strict.blocks).toEqual(transitional.blocks);
+  });
+
   test('lays text along the row height instead of the narrow column width', () => {
     const result = layout(
       '<w:tbl><w:tblGrid><w:gridCol w:w="510"/></w:tblGrid>' +
@@ -56,9 +71,9 @@ describe('bottom-to-top table cell text', () => {
     };
     const hit = hitTestPage(result, 0, paintedPoint)!;
     expect(hit.position.paragraphId).toBe(block.paragraphId);
-    expect(isBottomToTopCaret(hit.caret)).toBe(true);
+    expect(isVerticalCellCaret(hit.caret)).toBe(true);
     const caret = caretAt(result, { paragraphId: block.paragraphId, offset: 0 })!;
-    expect(isBottomToTopCaret(caret)).toBe(true);
+    expect(isVerticalCellCaret(caret)).toBe(true);
     expect(hit.caret).toEqual(caretAt(result, hit.position, { preferredPageIndex: 0 }));
     expect(hit.caret.x).toBeGreaterThanOrEqual(cell.box.x);
     expect(hit.caret.x).toBeLessThanOrEqual(cell.box.x + cell.box.width);
@@ -130,10 +145,10 @@ describe('bottom-to-top table cell text', () => {
     const point = { x: cell.box.x + cell.box.width / 2, y: cell.box.y + cell.box.height / 2 };
     for (const storyLayout of storyLayouts) {
       const hit = hitTestFragments(storyLayout, 0, fragments, point)!;
-      expect(isBottomToTopCaret(hit.caret)).toBe(true);
+      expect(isVerticalCellCaret(hit.caret)).toBe(true);
       const stops = caretStopsForBlocks(storyLayout, 0, fragments);
       expect(stops.length).toBeGreaterThan(1);
-      expect(stops.every(isBottomToTopCaret)).toBe(true);
+      expect(stops.every(isVerticalCellCaret)).toBe(true);
     }
   });
 
@@ -302,3 +317,39 @@ describe('bottom-to-top table cell text', () => {
     });
   });
 });
+
+test.each(['tbRl', 'rl'])(
+  'a %s cell reads down from the top inset and selects in page coordinates',
+  (direction) => {
+    const result = layout(
+      '<w:tbl><w:tblGrid><w:gridCol w:w="720"/></w:tblGrid>' +
+        '<w:tr><w:trPr><w:trHeight w:val="2000" w:hRule="atLeast"/></w:trPr>' +
+        `<w:tc><w:tcPr><w:textDirection w:val="${direction}"/><w:tcMar>` +
+        '<w:top w:type="dxa" w:w="80"/><w:right w:type="dxa" w:w="140"/><w:bottom w:type="dxa" w:w="220"/>' +
+        '</w:tcMar></w:tcPr>' +
+        paragraph('label') +
+        '</w:tc></w:tr></w:tbl>'
+    );
+    const cell = firstTable(result).rows[0]!.cells[0]!;
+    const block = cell.blocks[0]!;
+    if (block.kind !== 'paragraph') throw new Error('expected paragraph');
+    expect(cell.textDirection).toBe('tbRl');
+    expect(block.lines).toHaveLength(1);
+    const pos = (offset: number) => ({ paragraphId: block.paragraphId, offset });
+    const start = caretAt(result, pos(0))!;
+    const end = caretAt(result, pos(5))!;
+    expect(start.y).toBeCloseTo(cell.box.y + 4);
+    expect(end.y).toBeGreaterThan(start.y);
+    expect(end.y).toBeLessThanOrEqual(cell.box.y + cell.box.height - 11);
+    const [rect] = selectionRects(result, { anchor: pos(0), head: pos(5) }, documentOrder(result));
+    expect(rect!.y).toBeCloseTo(start.y);
+    expect(rect!.height).toBeCloseTo(end.y - start.y);
+    expect(rect!.x + rect!.width).toBeCloseTo(cell.box.x + cell.box.width - 7);
+    for (const i of [0, 2, 4]) {
+      const caret = caretAt(result, pos(i))!;
+      const hit = hitTestPage(result, 0, { x: caret.x + caret.height / 2, y: caret.y + 0.1 })!;
+      expect(hit.position).toMatchObject(pos(i));
+      expect(hit.caret).toEqual(caret);
+    }
+  }
+);

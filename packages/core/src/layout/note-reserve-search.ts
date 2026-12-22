@@ -51,6 +51,8 @@ export interface ReserveSearchInputs {
  * memo, so a host that puts a dropped pass back puts this back with the layout it describes.
  */
 export interface ReserveSearchState {
+  /** The body whose page breaks and note references produced this record. */
+  readonly body: SemanticLayout;
   readonly record: ReserveWalkRecord;
   readonly inputs: ReserveSearchInputs;
   readonly limit: number;
@@ -96,6 +98,11 @@ export interface ReserveSearchOptions {
   ) => ReserveComputeResult;
   readonly carryKey: (carry: unknown) => string;
   readonly stopped: () => boolean;
+  /**
+   * Cut every round on the finest block limit grid. For a pass that runs one time and keeps
+   * no state for a later pass, such as a byte export.
+   */
+  readonly fixedLimitStep?: boolean;
 }
 
 export interface ReserveSearchResult {
@@ -303,10 +310,16 @@ const MIN_LIMIT_STEP = 64;
  * round, so on the grid most rounds cut where the previous one did and prepare nothing again.
  * The blocks a coarser cut adds past the target are placed only once: the next round resumes
  * before them and stops where its flow meets the previous round's.
+ *
+ * `fixedStep` keeps the finest step. A new reserve moves every line after it, so the flow of
+ * the next round does not meet the previous one before the cut. A coarse cut on a long
+ * section then places up to an eighth of the section again in each round.
+ *
+ * @internal Exported for tests.
  */
-function onLimitGrid(limit: number, count: number): number {
+export function onLimitGrid(limit: number, count: number, fixedStep = false): number {
   let step = MIN_LIMIT_STEP;
-  while (step * 8 <= limit) step *= 2;
+  if (!fixedStep) while (step * 8 <= limit) step *= 2;
   return Math.min(count, Math.ceil(limit / step) * step);
 }
 
@@ -364,13 +377,38 @@ function isPageFieldSpan(record: Record<string, unknown>): boolean {
 }
 
 /**
+ * A published w:footnoteReference (CT_FtnEdnRef, ECMA-376 Part 1 §17.11.14)
+ * can display a different number for w:numRestart (CT_NumRestart, §17.11.19)
+ * set to eachPage (ST_RestartNumber, §17.18.74). Only the display text
+ * changes. Link the two immutable fragment arrays to one identity so the
+ * next reserve walk need not inspect every line of every numbered page.
+ * The identity retains neither the original page nor any later projection.
+ */
+const markSources = new WeakMap<PageRecord['fragments'], object>();
+
+export function recordNoteMarkProjection(
+  before: PageRecord['fragments'],
+  after: PageRecord['fragments']
+): void {
+  let source = markSources.get(before);
+  if (!source) {
+    source = {};
+    markSources.set(before, source);
+  }
+  markSources.set(after, source);
+}
+
+/**
  * A page holds the same body content as a previous page. A reused page can carry new
  * fragment objects with the same values: a pass refreshes page-count field text on every
  * page that shows it.
  */
 function sameBody(page: PageRecord | undefined, previous: PageRecord): boolean {
   if (!page || !sameFrame(page, previous)) return false;
-  return page.fragments === previous.fragments || sameRecord(page.fragments, previous.fragments);
+  if (page.fragments === previous.fragments) return true;
+  const source = markSources.get(page.fragments);
+  if (source && source === markSources.get(previous.fragments)) return true;
+  return sameRecord(page.fragments, previous.fragments);
 }
 
 /**
@@ -455,7 +493,13 @@ export function* searchFootnoteReserves(
   options: ReserveSearchOptions
 ): LayoutSteps<ReserveSearchResult> {
   const { session, part, blocks, state } = options;
-  const previousLayout = previousBodyLayout(session?.previous ?? null);
+  // Compare body passes before note attachment. Publication replaces the displayed
+  // w:footnoteReference and w:endnoteReference marks (CT_FtnEdnRef, ECMA-376 Part 1
+  // §17.11.14 and §17.11.7) and can insert note-only sheets. Neither changes the body
+  // the walk decided. Comparing against those marks restarts every prefix at the first note.
+  const previousLayout = session?.previous
+    ? (state?.body ?? previousBodyLayout(session.previous))
+    : null;
   // Block positions by id, for the rounds' block limits. Built on the first round that needs
   // one: an edit whose probe answers every round lays out no round.
   let blockIndex: Map<string, number> | null = null;
@@ -604,7 +648,9 @@ export function* searchFootnoteReserves(
       saved.restore();
       sessionUsed = probe.used;
     }
-    let limit = atSectionEnd(onLimitGrid(blockLimitThrough(throughPage + 1), blocks.length));
+    let limit = atSectionEnd(
+      onLimitGrid(blockLimitThrough(throughPage + 1), blocks.length, options.fixedLimitStep)
+    );
     for (;;) {
       const whole = limit >= blocks.length;
       const layout = yield* decidedProgress(
@@ -620,7 +666,9 @@ export function* searchFootnoteReserves(
       // last page of a cut-short layout is partial, so it does not count.
       const filled = Math.max(1, layout.pages.length - 1);
       const grown = Math.ceil((limit * (throughPage + 2)) / filled);
-      limit = atSectionEnd(onLimitGrid(Math.max(limit + 16, grown), blocks.length));
+      limit = atSectionEnd(
+        onLimitGrid(Math.max(limit + 16, grown), blocks.length, options.fixedLimitStep)
+      );
     }
   }
 
@@ -629,7 +677,7 @@ export function* searchFootnoteReserves(
   if (unchanged && probe && prefix?.complete && reuse) {
     // Keep this pass's inputs: the next pass then compares against these objects by identity
     // instead of comparing every note story again.
-    const state = { ...reuse, inputs: options.inputs };
+    const state = { ...reuse, body: probe.layout, limit: options.limit, inputs: options.inputs };
     return { layout: probe.layout, reserves: probe.used, exhausted: reuse.exhausted, state };
   }
   const walked = yield* walkFootnoteReserves({
@@ -672,6 +720,7 @@ export function* searchFootnoteReserves(
     reserves: walked.reserves,
     exhausted: walked.exhausted,
     state: {
+      body: layout,
       record: walked.record,
       inputs: options.inputs,
       limit: options.limit,

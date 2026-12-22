@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // The pre-commit gates, run side by side.
 //
 // Every gate here reads the working tree and none writes it, so they need no order. Run one after
@@ -6,18 +6,18 @@
 // slowest one, the whole-repository type check. Each gate's output is held back and printed only
 // when it fails, so a failure is not buried in the others' progress lines.
 //
-// `lint-staged` stays in the hook before this script: it rewrites staged files, and every gate
-// must see the result.
+// The hook formats and lints staged files first. Each gate must see those fixes.
 //
 // The API snapshot gate compares the committed reports with the declarations in each package's
 // `dist/`. A `dist/` older than its sources describes an API that no longer exists, so the gate
 // would fail a correct commit or pass a wrong one. Stale packages are skipped with a notice
 // instead; CI checks every package against a fresh build.
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { FORMAT_BRANCH } from '../collaboration/policy.mjs';
 import { PACKAGES } from '../lib/packages.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -82,37 +82,40 @@ function run(label, command, args) {
   });
 }
 
-function gitMergeBase(ref, head = 'HEAD') {
-  return new Promise((resolveBase) => {
-    const child = spawn('git', ['merge-base', head, ref], { cwd: ROOT });
-    let out = '';
-    child.stdout.on('data', (chunk) => (out += chunk));
-    child.on('close', (code) => resolveBase(code === 0 ? out.trim() : ''));
-  });
-}
-
-function isAncestor(ancestor, descendant) {
-  return new Promise((resolveAncestor) => {
-    const child = spawn('git', ['merge-base', '--is-ancestor', ancestor, descendant], {
-      cwd: ROOT,
-    });
-    child.on('close', (code) => resolveAncestor(code === 0));
-  });
-}
-
-async function mergeBase() {
-  const base = (await gitMergeBase('origin/main')) || (await gitMergeBase('main'));
-  // A fork can pull upstream while origin/main still points to an older release.
-  // Use the newest merged base so upstream's test renames remain merged policy records.
-  let upstreamBase = await gitMergeBase('upstream/main');
-  // While a merge of upstream is being committed, HEAD is still the pre-merge commit, so its
-  // base would count every upstream record as part of this change.
-  const incomingBase = await gitMergeBase('upstream/main', 'MERGE_HEAD');
-  if (incomingBase && (!upstreamBase || (await isAncestor(upstreamBase, incomingBase)))) {
-    upstreamBase = incomingBase;
+// Use an explicit PR base first. Pushing a topic can replace its upstream with
+// its own remote branch. A local branch name alone never selects the batch.
+export function collaborationComparison(cwd = ROOT) {
+  const git = (...args) => {
+    const { status, stdout } = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    return status === 0 ? stdout.trim() : '';
+  };
+  const branch = git('symbolic-ref', '--quiet', 'HEAD');
+  const batch = 'refs/remotes/origin/' + FORMAT_BRANCH;
+  if (branch.startsWith('refs/heads/') && branch !== 'refs/heads/main') {
+    const topic = branch.slice('refs/heads/'.length);
+    const target = git('config', '--local', '--get', `branch.${topic}.gh-merge-base`);
+    const formatPR = target
+      ? target === FORMAT_BRANCH
+      : git('rev-parse', '--symbolic-full-name', '@{upstream}') === batch;
+    if (formatPR) {
+      const base = git('merge-base', 'HEAD', batch);
+      if (base) return ['--base', base, '--target', FORMAT_BRANCH];
+    }
   }
-  if (upstreamBase && (!base || (await isAncestor(base, upstreamBase)))) return upstreamBase;
-  return base;
+  const main =
+    git('merge-base', 'HEAD', 'refs/remotes/origin/main') ||
+    git('merge-base', 'HEAD', 'refs/heads/main');
+  // A fork can pull upstream while origin/main still points to an older release. Compare with
+  // the newest merged base, so upstream's decisions stay merged records. While a merge is being
+  // committed, HEAD is still the pre-merge commit and MERGE_HEAD holds the incoming base.
+  const base = ['MERGE_HEAD', 'HEAD']
+    .map((head) => git('merge-base', head, 'refs/remotes/upstream/main'))
+    .reduce((newest, candidate) => {
+      if (!candidate) return newest;
+      if (!newest) return candidate;
+      return git('merge-base', newest, candidate) === newest ? candidate : newest;
+    }, main);
+  return base ? ['--base', base] : [];
 }
 
 async function main() {
@@ -122,15 +125,10 @@ async function main() {
   // The collaboration policy CI job needs a decision record for any change under the covered
   // implementation paths. It reads the working tree and untracked files too, so it sees what
   // this commit adds. A checkout without a main ref (a shallow clone, a fork) leaves it to CI.
-  const base = await mergeBase();
-  if (base) {
+  const comparison = collaborationComparison();
+  if (comparison.length) {
     gates.push(
-      run('collaboration policy', 'node', [
-        'scripts/collaboration/cli.mjs',
-        'check',
-        '--base',
-        base,
-      ])
+      run('collaboration policy', 'node', ['scripts/collaboration/cli.mjs', 'check', ...comparison])
     );
   } else {
     notes.push('Skipped collaboration policy: no main ref to compare against.');
@@ -138,6 +136,9 @@ async function main() {
 
   // bun check keeps no cache, so every commit checks every workspace from source.
   gates.push(run('TypeScript type check', 'bun', ['run', 'typecheck']));
+  // bun check skips `.vue` files. vue-tsc runs only when the change touches Vue code, and keeps
+  // an incremental cache. The Nuxt example is skipped while packages/nuxt/dist is not current.
+  gates.push(run('Vue type check', 'bun', ['scripts/typecheck-vue.mjs']));
   gates.push(run('parity gates', 'bun', ['run', 'check:parity']));
   gates.push(run('license header checks', 'bun', ['run', 'check:license-headers']));
 
@@ -153,14 +154,14 @@ async function main() {
   // check already runs one process per workspace beside it. With every build current, one run
   // covers all packages, including the shared forgotten-export baseline.
   if (stale.length === 0) {
-    gates.push(run('API snapshot check', 'node', ['scripts/api-extractor.mjs']));
+    gates.push(run('API snapshot check', 'bun', ['scripts/api-extractor.mjs']));
   } else if (fresh.length > 0) {
     gates.push(
       (async () => {
         const started = Date.now();
         let output = '';
         for (const pkg of fresh) {
-          const result = await run(pkg.name, 'node', [
+          const result = await run(pkg.name, 'bun', [
             'scripts/api-extractor.mjs',
             '--package',
             pkg.name,
@@ -180,20 +181,7 @@ async function main() {
     );
   }
 
-  // Content hashes survive branch switches and catch edits even when mtimes match.
-  gates.push(
-    run('formatting check', 'bun', [
-      'run',
-      'format:check',
-      '--cache',
-      '--cache-strategy',
-      'content',
-      '--cache-location',
-      'node_modules/.cache/precommit/prettier',
-    ])
-  );
-  // The lint script also runs the whole-file max-lines guard; oxlint lints the whole tree in
-  // about a second, so it needs no cache.
+  gates.push(run('formatting check', 'bun', ['run', 'format:check']));
   gates.push(run('lint', 'bun', ['run', 'lint']));
 
   const started = Date.now();

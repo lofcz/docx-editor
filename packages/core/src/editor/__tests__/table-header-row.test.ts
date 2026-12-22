@@ -30,7 +30,7 @@ function mount(headers = 0, owned = false) {
   const surface = editor.surface!;
   const id = surface.session
     .paragraphIds()
-    .find((id) => paragraphTextFromLayout(surface.layout(), id) === 'Row 2')!;
+    .find((id) => paragraphTextFromLayout(surface.layout(), id) === 'Row 0')!;
   surface.setSelection({
     anchor: { paragraphId: id, offset: 0 },
     head: { paragraphId: id, offset: 0 },

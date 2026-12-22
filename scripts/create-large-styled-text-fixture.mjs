@@ -1,7 +1,7 @@
 /**
  * Create the LARGE STYLED-TEXT fixture for renderer run-grouping benchmarks.
  *
- * The comprehensive Word fixture (`sample.docx`) proves breadth — every element type
+ * The comprehensive element fixture (`sample.docx`) proves breadth — every element type
  * once. This fixture proves SCALE at the specific thing run grouping changes: many
  * words per line, many authored runs per paragraph, and long runs that cross line and
  * page boundaries.
@@ -25,7 +25,7 @@
  *  - The full basic-formatting matrix the change must support, so the same fixture
  *    serves the formatting gates and not just the node-count numbers.
  *
- * Run: node scripts/create-large-styled-text-fixture.mjs
+ * Run: bun scripts/create-large-styled-text-fixture.mjs
  *   or: bun scripts/create-large-styled-text-fixture.mjs
  */
 
@@ -47,10 +47,30 @@ function makeRng(seed) {
 }
 
 const WORDS = [
-  'document', 'paragraph', 'formatting', 'baseline', 'measurement', 'pagination',
-  'selection', 'grapheme', 'cluster', 'kerning', 'ligature', 'typography',
-  'renderer', 'projection', 'interaction', 'geometry', 'authored', 'semantic',
-  'boundary', 'fragment', 'identity', 'canonical', 'serialize', 'reopen',
+  'document',
+  'paragraph',
+  'formatting',
+  'baseline',
+  'measurement',
+  'pagination',
+  'selection',
+  'grapheme',
+  'cluster',
+  'kerning',
+  'ligature',
+  'typography',
+  'renderer',
+  'projection',
+  'interaction',
+  'geometry',
+  'authored',
+  'semantic',
+  'boundary',
+  'fragment',
+  'identity',
+  'canonical',
+  'serialize',
+  'reopen',
 ];
 
 function sentence(rng, wordCount) {
@@ -59,8 +79,7 @@ function sentence(rng, wordCount) {
   return out.join(' ');
 }
 
-const esc = (s) =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** A `w:r` with the given `w:rPr` inner XML. `xml:space="preserve"` ALWAYS — this
  *  fixture's whitespace is part of what the gates check. */
@@ -155,27 +174,25 @@ function buildBody() {
   parts.push(para(run('4. Whitespace preservation', '<w:b/>')));
   parts.push(para(run('Repeated     spaces     between     words.')));
   parts.push(para(run('   Leading spaces and trailing spaces.   ')));
-  // REAL `<w:tab/>` elements — what Word actually writes. Authoring a literal \t inside
+  // REAL `<w:tab/>` elements — what producers actually write. Authoring a literal \t inside
   // `w:t` exercises a shape the parser never sees from a genuine document, and this repo
   // has already been burned once by a literal-tab root cause.
   parts.push(
     para(
-      run('Tab') + '<w:r><w:tab/></w:r>' + run('separated') + '<w:r><w:tab/></w:r>' + run('columns.')
+      run('Tab') +
+        '<w:r><w:tab/></w:r>' +
+        run('separated') +
+        '<w:r><w:tab/></w:r>' +
+        run('columns.')
     )
   );
   // Kept deliberately as a HOSTILE-INPUT case: a literal tab inside w:t. It must not
-  // crash or be normalised away, but it is not how Word encodes a tab.
+  // crash or be normalised away, but it is not how producers encode a tab.
   parts.push(para(run('Hostile literal tab:\tstill one run.')));
   parts.push(para(run('Non breaking spaces hold together.')));
   parts.push(para('')); // empty paragraph
   parts.push(para(run('Text after an empty paragraph.')));
-  parts.push(
-    para(
-      run('Line', '') +
-        '<w:r><w:br/></w:r>' +
-        run('after an explicit break.')
-    )
-  );
+  parts.push(para(run('Line', '') + '<w:r><w:br/></w:r>' + run('after an explicit break.')));
 
   // 5. UNICODE — punctuation, symbols, and the scripts the correctness gates name.
   // PARAGRAPH shading (`w:pPr/w:shd`), distinct from the character shading above.

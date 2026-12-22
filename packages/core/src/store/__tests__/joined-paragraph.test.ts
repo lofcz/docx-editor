@@ -7,7 +7,6 @@ import { zipDoc } from './canonical-primitive-journal-coverage-support.ts';
 import {
   applyTreeOp,
   canonicalOoxmlFingerprint,
-  collectRevisionSites,
   findNode,
   readOoxmlPackage,
   serializeOoxmlPart,
@@ -22,9 +21,7 @@ import {
 } from '../index.ts';
 
 const NS = 'urn:docx-editor.dev:review:retired-paragraph:1';
-const attrs = 'w:id="17" w:author="AI" w:date="2026-10-19T09:00:00Z"';
 const p = (value: string) => `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`;
-const inserted = `<w:p><w:pPr><w:rPr><w:ins ${attrs}/></w:rPr></w:pPr><w:ins ${attrs}><w:r><w:t>New</w:t></w:r></w:ins></w:p>`;
 const joined = (value = 'Peer', properties = '') =>
   `<w:p><w:pPr><state:joined xmlns:state="${NS}"/>${properties}</w:pPr><w:r><w:t>${value}</w:t></w:r></w:p>`;
 const table = (value = 'Cell') =>
@@ -52,31 +49,12 @@ function reopened(pkg: OoxmlPackage) {
   return result.package;
 }
 
-test('an actor-bound forward decision keeps the source identity and untouched target', () => {
-  const source = load(p('Opening') + inserted + p('Closing')),
-    part = main(source),
-    id = body(part).children[1]!.id,
-    tail = body(part).children[2]!;
-  const next = apply(part, { op: 'rejectAllRevisions' });
-  expect(validateOoxmlPart(next)).toEqual({ ok: true });
-  expect(isJoinedParagraph(findNode(next, id)!)).toBe(true);
-  expect(findNode(next, tail.id)).toBe(tail);
-  expect(collectRevisionSites(next)).toHaveLength(0);
-  expect(shown(next)).toEqual(['Opening', 'Closing']);
-  const solo = runWithTransactionActor(undefined, () =>
-    applyTreeOp(part, { op: 'rejectAllRevisions' })
-  );
-  if (!solo.ok) throw new Error(solo.reason);
-  expect(findNode(solo.part, id)).toBeNull();
-  const output = main(reopened(withPart(source, next)));
-  expect(serializeOoxmlPart(output)).toBe(serializeOoxmlPart(solo.part));
-});
-
 test('late peer content joins forward exactly once in every view and clean Word export', () => {
-  const source = load(p('Opening') + inserted + p('Closing')),
-    part = main(source),
-    id = body(part).children[1]!.id;
-  const resolved = apply(part, { op: 'rejectAllRevisions' }),
+  const source = load(
+      p('Opening') + joined('').replace('<w:r><w:t></w:t></w:r>', '') + p('Closing')
+    ),
+    resolved = main(source),
+    id = body(resolved).children[1]!.id,
     before = canonicalOoxmlFingerprint(resolved);
   expect(shown(main(reopened(withPart(source, resolved))))).toEqual(['Opening', 'Closing']);
   expect(canonicalOoxmlFingerprint(resolved)).toBe(before);
@@ -145,9 +123,9 @@ for (const wrapper of ['control', 'customXml', 'cell'])
         : wrapper === 'customXml'
           ? `<w:customXml>${content}</w:customXml>`
           : table().replace(p('Cell'), content);
-    const source = load(p('Opening') + wrapped);
-    expect(shown(main(source))).toEqual(['Opening', 'PeerClosing']);
-    expect(shown(main(reopened(source)))).toEqual(['Opening', 'PeerClosing']);
+    const source = load(p('Opening') + wrapped + p('End'));
+    expect(shown(main(source))).toEqual(['Opening', 'PeerClosing', 'End']);
+    expect(shown(main(reopened(source)))).toEqual(['Opening', 'PeerClosing', 'End']);
   });
 
 test('a source in a content control cannot join a paragraph outside that owner', () => {
@@ -157,10 +135,10 @@ test('a source in a content control cannot join a paragraph outside that owner',
 });
 
 test('resolved marks before a table use its first native cell as the join target', () => {
-  const source = load(p('Opening') + joined() + table());
+  const source = load(p('Opening') + joined() + table() + p('End'));
   for (const mode of ['original', 'proposed', 'all-markup'] as const)
-    expect(shown(main(source), mode)).toEqual(['Opening', 'PeerCell']);
-  expect(shown(main(reopened(source)))).toEqual(['Opening', 'PeerCell']);
+    expect(shown(main(source), mode)).toEqual(['Opening', 'PeerCell', 'End']);
+  expect(shown(main(reopened(source)))).toEqual(['Opening', 'PeerCell', 'End']);
 });
 
 for (const op of ['splitParagraph', 'splitParagraphMany'] as const)

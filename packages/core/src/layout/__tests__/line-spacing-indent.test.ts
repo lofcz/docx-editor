@@ -1,8 +1,8 @@
 // Line spacing (17.3.1.33), first-line indent (17.3.1.12) and contextual spacing (17.3.1.9).
 //
-// All three change where lines land, so all three move page breaks. Word's own Normal style
-// since 2013 is `w:line="259" w:lineRule="auto"` — 1.08 — so a flat single-spaced layout is
-// ~8% tight on every line of essentially every modern document.
+// All three change where lines land, so all three move page breaks. The common Normal style is
+// `w:line="259" w:lineRule="auto"` — 1.08 — so a flat single-spaced layout is ~8% tight on
+// every line of essentially every modern document.
 
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
@@ -48,7 +48,7 @@ describe('paragraphLineSpacing reads w:line and w:lineRule', () => {
       rule: 'auto',
       value: 480,
     });
-    // Word's Normal since 2013.
+    // The common modern Normal style, 1.08 lines.
     expect(
       paragraphLineSpacing([
         { localName: 'spacing', attributes: { line: '259', lineRule: 'auto' } },
@@ -84,14 +84,23 @@ describe('paragraphLineSpacing reads w:line and w:lineRule', () => {
       rule: 'auto',
       value: 240,
     });
-    expect(paragraphLineSpacing([{ localName: 'spacing', attributes: { line: '-480' } }])).toEqual({
-      rule: 'auto',
-      value: 240,
-    });
     const huge = paragraphLineSpacing([
       { localName: 'spacing', attributes: { line: '99999999', lineRule: 'exact' } },
     ]);
     expect(huge.value).toBeLessThanOrEqual(132 * 12);
+    const hugeNegative = paragraphLineSpacing([
+      { localName: 'spacing', attributes: { line: '-99999999' } },
+    ]);
+    expect(hugeNegative.value).toBeLessThanOrEqual(132 * 12);
+  });
+
+  test('a negative line is an exact height of its magnitude under every rule', () => {
+    for (const lineRule of [undefined, 'auto', 'atLeast', 'exact'])
+      expect(
+        paragraphLineSpacing([
+          { localName: 'spacing', attributes: { line: '-72', ...(lineRule ? { lineRule } : {}) } },
+        ])
+      ).toEqual({ rule: 'exact', value: 3.6 });
   });
 });
 
@@ -104,7 +113,7 @@ describe('applyLineSpacing places auto extras below the text', () => {
   });
 
   // atLeast grows UPWARD, unlike auto. A captured control settles it: Times New Roman 12 pt
-  // at `w:line="360" w:lineRule="atLeast"` puts the reference's baseline at 15.36 pt, which
+  // at `w:line="360" w:lineRule="atLeast"` puts the baseline at 15.36 pt, which
   // is `18 - descent` on the device grid, not the 11.28 that treating it like `auto` gives.
   // See `.cache/pdf/claude-linerule/`.
   // Nothing lies below the glyphs, so no trailing depth may cross the bottom margin.
@@ -147,7 +156,7 @@ describe('line spacing reaches laid-out lines', () => {
     expect(double[0]!.box.height).toBe(28);
   });
 
-  test("Word's 1.08 Normal is 8% taller, not equal", () => {
+  test('the common 1.08 Normal is 8% taller, not equal', () => {
     const normal = linesOf(lay(para('hello', '<w:spacing w:line="259" w:lineRule="auto"/>')));
     expect(normal[0]!.box.height).toBeCloseTo(14 * (259 / 240), 5);
   });

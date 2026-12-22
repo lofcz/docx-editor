@@ -10,17 +10,27 @@ import { createPortal } from 'react-dom';
 import type { DocxEditorPopups } from './popup-config';
 import { useEditorMountGeneration } from './dialog-parts';
 import type { ReactNode } from 'react';
-import type { TextFormFieldDialogSession } from '@docx-editor.dev/core/editor';
+import type { DeleteCellsSession, TextFormFieldDialogSession } from '@docx-editor.dev/core/editor';
 import { useDocxEditor } from './context';
 import { DocxEditorPageSetupDialog } from './DocxEditorPageSetup';
 import { DocxEditorParagraphDialog } from './DocxEditorParagraphDialog';
 import { DocxEditorWatermarkDialog } from './DocxEditorWatermark';
 import { DocxEditorBookmarkDialog } from './DocxEditorBookmark';
 import { DocxEditorSplitCellDialog } from './DocxEditorSplitCell';
+import { DocxEditorNumberingValueDialog } from './DocxEditorNumberingValue';
+import { DocxEditorPageNumbersDialog } from './DocxEditorPageNumbers';
+import { DocxEditorDeleteCellsDialog } from './DocxEditorDeleteCellsDialog';
 import { DocxEditorTextFormFieldDialog } from './DocxEditorTextFormFieldDialog';
 import { useChromeDir } from '../i18n';
 
-type DialogKind = 'pageSetup' | 'paragraph' | 'watermark' | 'bookmark' | 'splitCell';
+type DialogKind =
+  | 'pageSetup'
+  | 'paragraph'
+  | 'watermark'
+  | 'bookmark'
+  | 'splitCell'
+  | 'numberingValue'
+  | 'pageNumbers';
 interface DialogHost {
   readonly container: HTMLElement | null;
   readonly ownsPageSetup: boolean;
@@ -45,6 +55,7 @@ export function DialogProvider({
   const markupSessionRef = useRef(markupSession);
   markupSessionRef.current = markupSession;
   const [compareSession, setCompareSession] = useState<CompareDocumentsDialogSession | null>(null);
+  const [deleteCells, setDeleteCells] = useState<DeleteCellsSession | null>(null);
   const compareSessionRef = useRef(compareSession);
   compareSessionRef.current = compareSession;
   const popupsRef = useRef(popups);
@@ -57,7 +68,11 @@ export function DialogProvider({
     if (active !== null) return;
     const target = opener.current;
     opener.current = null;
-    if (target?.isConnected) target.focus({ preventScroll: true });
+    if (!target?.isConnected) return;
+    // Only when focus is lost. A dialog that closed after OK has put it in the document.
+    const focused = target.ownerDocument.activeElement;
+    if (focused && focused !== target.ownerDocument.body) return;
+    target.focus({ preventScroll: true });
   }, [active]);
   useEffect(() => {
     if (!editor) return;
@@ -82,8 +97,9 @@ export function DialogProvider({
       { fallback: true }
     );
   }, [editor]);
+  const revisionMarkupDisabled = popups?.revisionMarkup === false;
   useEffect(() => {
-    if (!editor || (!container && popups?.revisionMarkup !== false)) return;
+    if (!editor || (!container && !revisionMarkupDisabled)) return;
     const unregister = editor.setRevisionMarkupChrome(
       {
         onRequest(request) {
@@ -108,9 +124,10 @@ export function DialogProvider({
       markupSessionRef.current?.cancel();
       unregister();
     };
-  }, [editor, container, popups?.revisionMarkup === false]);
+  }, [editor, container, revisionMarkupDisabled]);
+  const compareDocumentsDisabled = popups?.compareDocuments === false;
   useEffect(() => {
-    if (!editor || (!container && popups?.compareDocuments !== false)) return;
+    if (!editor || (!container && !compareDocumentsDisabled)) return;
     const unregister = editor.setCompareDocumentsChrome(
       {
         onRequest(request) {
@@ -135,12 +152,36 @@ export function DialogProvider({
       compareSessionRef.current?.cancel();
       unregister();
     };
-  }, [editor, container, popups?.compareDocuments === false]);
+  }, [editor, container, compareDocumentsDisabled]);
+  // Backspace over selected cells. A `false` popup registers nothing, so Backspace clears
+  // the cells; the dialog renders in the mount when one exists.
+  const deleteCellsDisabled = popups?.deleteCells === false;
+  useEffect(() => {
+    if (!editor || !container || deleteCellsDisabled) return;
+    const unregister = editor.setDeleteCellsChrome(
+      {
+        onRequest(request) {
+          setDeleteCells(request);
+          request.signal.addEventListener(
+            'abort',
+            () => setDeleteCells((previous) => (previous === request ? null : previous)),
+            { once: true }
+          );
+        },
+      },
+      { fallback: true }
+    );
+    return () => {
+      unregister();
+      setDeleteCells(null);
+    };
+  }, [editor, container, deleteCellsDisabled]);
   useEffect(() => {
     setActive(null);
     setSession(null);
     setMarkupSession(null);
     setCompareSession(null);
+    setDeleteCells(null);
   }, [editor, generation]);
   // The `bookmark` popup answers the editor's `openBookmarkDialog` request, which the Insert
   // menu row, Ctrl/Cmd+Shift+F5 and host code all send. A `false` popup registers nothing, so
@@ -213,6 +254,18 @@ export function DialogProvider({
       ) : (
         <DocxEditorSplitCellDialog {...props} />
       )
+    ) : active === 'numberingValue' && popups?.numberingValue !== false ? (
+      popups?.numberingValue ? (
+        renderPopup(popups.numberingValue, props)
+      ) : (
+        <DocxEditorNumberingValueDialog {...props} />
+      )
+    ) : active === 'pageNumbers' && popups?.pageNumbers !== false ? (
+      popups?.pageNumbers ? (
+        renderPopup(popups.pageNumbers, props)
+      ) : (
+        <DocxEditorPageNumbersDialog {...props} />
+      )
     ) : markupSession && popups?.revisionMarkup !== false ? (
       popups?.revisionMarkup ? (
         renderPopup(popups.revisionMarkup, { session: markupSession }, markupSession)
@@ -224,6 +277,12 @@ export function DialogProvider({
         renderPopup(popups.compareDocuments, { session: compareSession }, compareSession)
       ) : (
         <DocxEditorCompareDocumentsDialog session={compareSession} />
+      )
+    ) : deleteCells && popups?.deleteCells !== false ? (
+      popups?.deleteCells ? (
+        renderPopup(popups.deleteCells, { session: deleteCells }, deleteCells)
+      ) : (
+        <DocxEditorDeleteCellsDialog session={deleteCells} />
       )
     ) : session && popups?.textFormField !== false ? (
       popups?.textFormField ? (

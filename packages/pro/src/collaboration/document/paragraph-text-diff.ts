@@ -7,14 +7,12 @@ Production use requires a commercial agreement: licensing@eigenpal.com
  * The smallest change from a paragraph's shared text to the inline sequence a local edit
  * left: an edit script over tokens, one per character, embed or empty element.
  */
-import { joinInserts, keepLettersTypedOverByNothing } from './paragraph-text-diff-cleanup.ts';
 import type * as Y from 'yjs';
-import type { OoxmlElement, OoxmlNode } from '@docx-editor.dev/core/store';
+import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { linearizeParagraph } from './paragraph-linear.ts';
 import type { DocumentLimits } from './limits.ts';
 import {
   attributeSignature,
-  isParagraphBoundary,
   embedContent,
   encodeAttributes,
   type InlineAttributes,
@@ -35,7 +33,6 @@ export interface Token {
   readonly position?: number;
   /** The revisions it belongs to (`revisionTrail`), or empty when read without a paragraph. */
   readonly trail?: string;
-  readonly source?: string | null;
 }
 
 /** The paragraph and limits a shared text is read under. */
@@ -75,7 +72,6 @@ export function tokensOfText(
     } else {
       position += 1;
       if (hidden?.has(position - 1)) continue;
-      if (isParagraphBoundary(op.insert)) continue;
       const embed = op.insert as { n?: string; r?: 1; a?: 1 };
       const key =
         typeof embed.n === 'string'
@@ -94,36 +90,29 @@ export function tokensOfText(
   return tokens;
 }
 
-/** Characters typed into one text value: a journal that only inserts at one place. */
-export interface TypedSplice {
+/** One insertion or deletion in a single text value. */
+export interface TextSplice {
   readonly textValueId: string;
   readonly utf16Start: number;
 }
 
-/**
- * Where typed characters start among a paragraph's tokens, from the text value the author typed
- * into. Undefined when the paragraph does not hold that value.
- */
-export function typedStartIn(after: OoxmlElement, typed: TypedSplice): number | undefined {
+/** The edit's position among paragraph tokens, if its text value still exists. */
+export function spliceStartIn(after: OoxmlElement, splice: TextSplice): number | undefined {
   const items = linearizeParagraph(after).items;
   for (let at = 0; at < items.length; at += 1) {
     const item = items[at]!;
-    if (item.kind === 'char' && item.attributes.textValueId === typed.textValueId) {
-      return at + typed.utf16Start;
+    if (item.kind === 'char' && item.attributes.textValueId === splice.textValueId) {
+      return at + splice.utf16Start;
     }
   }
   return undefined;
 }
 
-export function tokensOfParagraph(
-  after: OoxmlElement,
-  limits: DocumentLimits,
-  sourceOf?: (node: OoxmlNode) => readonly (string | null)[] | undefined
-): Token[] {
+export function tokensOfParagraph(after: OoxmlElement, limits: DocumentLimits): Token[] {
   const paragraphId = after.id;
   // Characters of one run share one attributes object, so each is encoded once.
   const encoded = new Map<object, { attributes: InlineAttributes; trail: string }>();
-  return linearizeParagraph(after, sourceOf).items.map((item) => {
+  return linearizeParagraph(after).items.map((item) => {
     let entry = encoded.get(item.attributes);
     if (!entry) {
       const attributes = encodeAttributes(item.attributes, paragraphId, limits);
@@ -134,14 +123,7 @@ export function tokensOfParagraph(
     if (item.kind === 'char') {
       const key = `c${item.value}`;
       const strong = `${key}\u0000${textIdOf(attributes)}`;
-      return {
-        key,
-        strong,
-        insert: item.value,
-        attributes,
-        trail,
-        ...(sourceOf ? { source: item.source ?? null } : {}),
-      };
+      return { key, strong, insert: item.value, attributes, trail };
     }
     if (item.kind === 'embed') {
       const insert = embedContent(item);
@@ -194,15 +176,15 @@ export function diffTokens(
   after: readonly Token[],
   /** Whether typing at one place skips the full diff. Tests compare both answers. */
   shortcut = true,
-  /** Where typed characters start in `after`, when the edit only typed them. */
-  typedAt?: number
+  /** Where the journal starts a single insertion or deletion, in UTF-16. */
+  spliceAt?: number
 ): Step[] {
   // A character outside the basic plane is two code units, and shared text replaces a half
   // that an edit cuts off with U+FFFD. So the script compares whole code points, and each
   // step on a pair covers both halves.
   const left = codePoints(before);
   const right = codePoints(after);
-  if (left === null && right === null) return diffCodePoints(before, after, shortcut, typedAt);
+  if (left === null && right === null) return diffCodePoints(before, after, shortcut, spliceAt);
   const beforeAt = left?.starts ?? null;
   const afterAt = right?.starts ?? null;
   const unitsOf = (starts: readonly number[] | null, index: number, length: number): number[] => {
@@ -212,7 +194,13 @@ export function diffTokens(
     return end - start === 2 ? [start, start + 1] : [start];
   };
   const steps: Step[] = [];
-  for (const step of diffCodePoints(left?.tokens ?? before, right?.tokens ?? after, shortcut)) {
+  const at =
+    spliceAt === undefined || !right
+      ? spliceAt
+      : spliceAt === after.length
+        ? right.tokens.length
+        : right.starts.indexOf(spliceAt);
+  for (const step of diffCodePoints(left?.tokens ?? before, right?.tokens ?? after, shortcut, at)) {
     if (step.op === 'del') {
       for (const unit of unitsOf(beforeAt, step.before, before.length))
         steps.push({ op: 'del', before: unit });
@@ -283,9 +271,19 @@ function diffCodePoints(
   before: readonly Token[],
   after: readonly Token[],
   shortcut: boolean,
-  typedAt?: number
+  spliceAt?: number
 ): Step[] {
-  const inserted = shortcut ? pureInsertion(before, after, typedAt) : null;
+  // Equal letters in a run (r, CT_R, ECMA-376 Part 1, 17.3.2.25; t, CT_Text,
+  // 17.3.3.31) have separate identities. A retained comment must follow the
+  // surviving letters. Use the edit offset only when every other token matches.
+  if (shortcut && spliceAt !== undefined) {
+    const added = after.length - before.length;
+    if (added > 0 && insertsAt(before, after, spliceAt, added))
+      return spliceSteps(before.length, spliceAt, added);
+    if (added < 0 && insertsAt(after, before, spliceAt, -added))
+      return spliceSteps(before.length, spliceAt, added);
+  }
+  const inserted = shortcut ? pureInsertion(before, after) : null;
   if (inserted) return inserted;
   // Equal strong alignments can differ in what their gaps keep: runs merged by a join give the
   // same letters a new text element, and an early tie can pair letters of one word with those
@@ -320,7 +318,7 @@ function diffCodePoints(
       if (count > kept) [chosen, kept] = [candidate, count];
     }
   }
-  return dropScatteredLetters(joinInserts(chosen, after), before, after);
+  return dropScatteredLetters(joinInserts(chosen, after), before);
 }
 
 /**
@@ -344,19 +342,9 @@ function writesAgain(steps: readonly Step[], before: readonly Token[], after: re
  * paragraph's text sees. Where the stretch could stand is decided as the full diff decides
  * it, and a test compares the two answers.
  */
-function pureInsertion(
-  before: readonly Token[],
-  after: readonly Token[],
-  typedAt?: number
-): Step[] | null {
+function pureInsertion(before: readonly Token[], after: readonly Token[]): Step[] | null {
   const added = after.length - before.length;
   if (added <= 0) return null;
-  // Typed beside equal letters, the stretch could stand at several places that keep as much.
-  // Where the author typed it is the one their view shows, so their caret and shared order
-  // agree; a concurrent peer's same letter is then not taken for their own.
-  if (typedAt !== undefined && insertsAt(before, after, typedAt, added)) {
-    return insertionSteps(before.length, typedAt, added);
-  }
   let prefix = 0;
   while (prefix < before.length && before[prefix]!.strong === after[prefix]!.strong) prefix += 1;
   let suffix = 0;
@@ -375,7 +363,7 @@ function pureInsertion(
   const previous = prefix > 0 ? before[prefix - 1]! : null;
   if (previous && previous.key === last.key && previous.strong !== last.strong) return null;
   if (prefix < before.length && before[prefix]!.key === first.key) return null;
-  return insertionSteps(before.length, prefix, added);
+  return spliceSteps(before.length, prefix, added);
 }
 
 /** Whether `after` is `before` with `added` tokens inserted at `at`. */
@@ -395,11 +383,12 @@ function insertsAt(
   return true;
 }
 
-function insertionSteps(length: number, at: number, added: number): Step[] {
+function spliceSteps(length: number, at: number, added: number): Step[] {
   const steps: Step[] = [];
   for (let index = 0; index < at; index += 1) steps.push({ op: 'eq', before: index, after: index });
   for (let index = at; index < at + added; index += 1) steps.push({ op: 'ins', after: index });
-  for (let index = at; index < length; index += 1) {
+  for (let index = at; index < at - added; index += 1) steps.push({ op: 'del', before: index });
+  for (let index = at + Math.max(0, -added); index < length; index += 1) {
     steps.push({ op: 'eq', before: index, after: index + added });
   }
   return steps;
@@ -436,31 +425,7 @@ const MAX_CLEANUP_PASSES = 16;
  * a control character keeps its identity. A change that types nothing in the end keeps every
  * letter ({@link keepLettersTypedOverByNothing}).
  */
-function dropScatteredLetters(
-  steps: Step[],
-  before: readonly Token[],
-  after: readonly Token[]
-): Step[] {
-  // A complete unchanged native text element is an explicit identity boundary.
-  // Its characters retain peer anchors even when both neighboring elements change.
-  const contents = (tokens: readonly Token[]) => {
-    const result = new Map<string, string[]>();
-    for (const token of tokens) {
-      const holder = textIdOf(token.attributes);
-      if (!holder || !isLetter(token)) continue;
-      const values = result.get(holder) ?? [];
-      values.push(token.key);
-      result.set(holder, values);
-    }
-    return result;
-  };
-  const oldContents = contents(before),
-    newContents = contents(after);
-  const unchanged = new Set(
-    [...oldContents].flatMap(([holder, keys]) =>
-      JSON.stringify(keys) === JSON.stringify(newContents.get(holder)) ? [holder] : []
-    )
-  );
+function dropScatteredLetters(steps: Step[], before: readonly Token[]): Step[] {
   // The `before` index of each letter written again, by its `after` index.
   const rewritten = new Map<number, number>();
   for (let pass = 0; pass < MAX_CLEANUP_PASSES; pass += 1) {
@@ -498,12 +463,7 @@ function dropScatteredLetters(
         group.length <= size(groups[index + 1]) &&
         // Only a replacement scatters letters: text typed in between deletes nothing.
         (deletes(groups[index - 1], kept) || deletes(groups[index + 1], kept)) &&
-        group.every(
-          (step) =>
-            step.op === 'eq' &&
-            isPlainLetter(before[step.before]!) &&
-            !unchanged.has(textIdOf(before[step.before]!.attributes))
-        );
+        group.every((step) => step.op === 'eq' && isPlainLetter(before[step.before]!));
       if (!scattered) {
         for (const step of group) out.push(step);
         return;
@@ -520,6 +480,72 @@ function dropScatteredLetters(
     if (!changed) break;
   }
   return keepLettersTypedOverByNothing(steps, rewritten);
+}
+
+/**
+ * Keep the letters `dropScatteredLetters` wrote again in a change that types nothing.
+ *
+ * Only new text can take the place of a kept letter. A change whose inserts are all letters
+ * written again only deletes, as the head of a paragraph does when Enter moves its tail away
+ * and a second copy of an embed before its last letter goes too. Written again there, a letter
+ * is a new character, and a peer's concurrent deletion of the old one does not reach it, so
+ * the deleted text shows again. A change is a run of steps between kept characters, so letters
+ * the cleanup merged into a replacement that types new text stay replaced.
+ */
+function keepLettersTypedOverByNothing(
+  steps: Step[],
+  rewritten: ReadonlyMap<number, number>
+): Step[] {
+  if (rewritten.size === 0) return steps;
+  const keptAt = new Map<number, number>();
+  for (const [after, before] of rewritten) keptAt.set(before, after);
+  const out: Step[] = [];
+  for (let at = 0; at < steps.length;) {
+    const step = steps[at]!;
+    if (step.op === 'eq') {
+      out.push(step);
+      at += 1;
+      continue;
+    }
+    let end = at;
+    while (end < steps.length && steps[end]!.op !== 'eq') end += 1;
+    const change = steps.slice(at, end);
+    at = end;
+    if (change.some((entry) => entry.op === 'ins' && !rewritten.has(entry.after))) {
+      out.push(...change);
+      continue;
+    }
+    // Each letter written again is deleted in its place in `before` order: keep it there.
+    for (const entry of change) {
+      if (entry.op !== 'del') continue;
+      const after = keptAt.get(entry.before);
+      out.push(after === undefined ? entry : { op: 'eq', before: entry.before, after });
+    }
+  }
+  return out;
+}
+
+/**
+ * Join inserts that a kept character splits, when the second insert ends with that same
+ * letter: keep the later copy instead, and the inserted text is one piece, as it was typed.
+ * Both scripts keep as many characters; only which of two equal letters stays differs.
+ */
+function joinInserts(steps: Step[], after: readonly Token[]): Step[] {
+  for (let at = 1; at < steps.length; at += 1) {
+    const kept = steps[at]!;
+    if (kept.op !== 'eq' || steps[at - 1]!.op !== 'ins') continue;
+    let end = at + 1;
+    while (end < steps.length && steps[end]!.op === 'ins') end += 1;
+    const last = steps[end - 1]!;
+    if (end === at + 1 || last.op !== 'ins') continue;
+    if (after[last.after]!.key !== after[kept.after]!.key) continue;
+    steps.splice(at, end - at, { op: 'ins', after: kept.after }, ...steps.slice(at + 1, end - 1), {
+      op: 'eq',
+      before: kept.before,
+      after: last.after,
+    });
+  }
+  return steps;
 }
 
 /** How many separate places a script changes: runs of steps that are not equal. */

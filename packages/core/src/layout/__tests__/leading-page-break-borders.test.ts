@@ -48,6 +48,8 @@ const TOP = rules('top');
 const BOTTOM = rules('bottom');
 const BOX = rules('top', 'left', 'bottom', 'right');
 const SHADING = '<w:shd w:val="clear" w:color="auto" w:fill="CCCCCC"/>';
+/** A fill reaches 28 twips (1.4pt) past the text column on each side without a side rule. */
+const outset = (x: number, width: number) => ({ x: x - 1.4, width: x + width + 1.4 - (x - 1.4) });
 const br = '<w:r><w:br w:type="page"/></w:r>';
 
 const paragraph = (text: string, pPr = '', before = 0) =>
@@ -99,18 +101,21 @@ describe('a bordered paragraph that opens with a page break', () => {
     }
   }
 
-  test('moves its space before to the text in every mode', () => {
+  // A legacy mode gives the space before to the text on the next sheet. A modern mode gives
+  // that text no space before (`leadingPageBreakTextKeepsSpaceBefore`).
+  test('moves its space before to the text in a legacy mode and drops it in a modern mode', () => {
     for (const mode of [undefined, 11, 12, 14, 15]) {
+      const moved = mode === 15 ? 0 : 12;
       for (const count of [8, 12]) {
         const plain = lay(load(fill(count) + leading('after', '', { before: 240 })), mode);
         const [plainBreak, plainText] = fragmentsAt(plain, count);
         expect(plainBreak!.fragment.lines[0]!.box.y).toBe(count === 12 ? 156 : 112);
-        expect(plainText!.fragment.spacing.before).toBe(12);
-        expect(plainText!.fragment.lines[0]!.box.y).toBe(12);
+        expect(plainText!.fragment.spacing.before).toBe(moved);
+        expect(plainText!.fragment.lines[0]!.box.y).toBe(moved);
         const ruled = lay(load(fill(count) + leading('after', TOP, { before: 240 })), mode);
         const [, text] = fragmentsAt(ruled, count);
-        expect(sides(text!.fragment)).toEqual(['top@12']);
-        expect(text!.fragment.lines[0]!.box.y).toBe(13);
+        expect(sides(text!.fragment)).toEqual([`top@${moved}`]);
+        expect(text!.fragment.lines[0]!.box.y).toBe(moved + 1);
       }
     }
   });
@@ -123,8 +128,8 @@ describe('a bordered paragraph that opens with a page break', () => {
   const spacedBreak = (attributes: string) =>
     `<w:p><w:pPr><w:spacing ${attributes} w:line="280" w:lineRule="exact"/></w:pPr>${br}` +
     '<w:r><w:t>after</w:t></w:r></w:p>';
-  const textTop = (body: string, position: number) => {
-    const [, text] = fragmentsAt(lay(load(body), 15), position);
+  const textTop = (body: string, position: number, mode = 14) => {
+    const [, text] = fragmentsAt(lay(load(body), mode), position);
     return text!.fragment.lines[0]!.box.y;
   };
 
@@ -132,6 +137,36 @@ describe('a bordered paragraph that opens with a page break', () => {
     const above = fill(10) + spaced('above', 'w:before="0" w:after="240"');
     expect(textTop(above + spacedBreak('w:before="240" w:after="0"'), 11)).toBe(0);
     expect(textTop(above + spacedBreak('w:before="360" w:after="0"'), 11)).toBe(6);
+    expect(textTop(above + spacedBreak('w:before="360" w:after="0"'), 11, 15)).toBe(0);
+  });
+
+  test('a leading column break uses the top of the destination column for spacing', () => {
+    const columns = (mode: number, continuous: boolean, count = 1) => {
+      const start = continuous ? fill(1).replace('</w:pPr>', sect + '</w:pPr>') : '';
+      const type = continuous ? '<w:type w:val="continuous"/>' : '';
+      const twoColumns = sect
+        .replace('<w:sectPr>', '<w:sectPr>' + type)
+        .replace('</w:sectPr>', '<w:cols w:num="2" w:space="200"/></w:sectPr>');
+      const columnBreak = '<w:r><w:br w:type="column"/></w:r>';
+      const body =
+        start +
+        fill(2) +
+        `<w:p><w:pPr>${spacing(240)}</w:pPr>${columnBreak.repeat(count)}<w:r><w:t>after</w:t></w:r></w:p>`;
+      const result = readOoxmlPart(
+        `<w:document xmlns:w="${W}"><w:body>${body}${twoColumns}</w:body></w:document>`,
+        { name: '/word/document.xml', contentType: 'app/xml' }
+      );
+      if (!result.ok) throw new Error(result.reason);
+      const fragments = fragmentsAt(lay(result.part, mode), continuous ? 3 : 2);
+      const last = fragments.at(-1)!;
+      return [last.page, last.fragment.lines[0]!.box.y];
+    };
+    expect(columns(14, false)).toEqual([0, 12]);
+    expect(columns(15, false)).toEqual([0, 0]);
+    expect(columns(14, true)).toEqual([0, 26]);
+    expect(columns(15, true)).toEqual([0, 26]);
+    expect(columns(14, true, 2)).toEqual([1, 12]);
+    expect(columns(15, true, 2)).toEqual([1, 0]);
   });
 
   test('moves an automatic space before, collapsed the same way', () => {
@@ -215,14 +250,14 @@ describe('a shaded paragraph that opens with a page break', () => {
     expect(layout.pages).toHaveLength(2);
     const [breakLine, text] = fragmentsAt(layout, 12);
     expect(breakLine!.fragment.outOfFlow).toBe(true);
-    expect(breakLine!.fragment.shadingBox).toEqual({ x: 0, y: 168, width: 310, height: 14 });
-    expect(text!.fragment.shadingBox).toEqual({ x: 0, y: 0, width: 310, height: 14 });
+    expect(breakLine!.fragment.shadingBox).toEqual({ ...outset(0, 310), y: 168, height: 14 });
+    expect(text!.fragment.shadingBox).toEqual({ ...outset(0, 310), y: 0, height: 14 });
   });
 
   test('fills the break line when it fits', () => {
     const layout = lay(load(fill(8) + leading('after', SHADING)));
     const [breakLine] = fragmentsAt(layout, 8);
-    expect(breakLine!.fragment.shadingBox).toEqual({ x: 0, y: 112, width: 310, height: 14 });
+    expect(breakLine!.fragment.shadingBox).toEqual({ ...outset(0, 310), y: 112, height: 14 });
   });
 
   test('stops the fill at the page edge', () => {
@@ -230,14 +265,19 @@ describe('a shaded paragraph that opens with a page break', () => {
     // top of the text area.
     const layout = lay(load(fill(12) + leading('after', SHADING, { line: 560 })));
     const [breakLine] = fragmentsAt(layout, 12);
-    expect(breakLine!.fragment.shadingBox).toEqual({ x: 0, y: 168, width: 310, height: 22 });
+    expect(breakLine!.fragment.shadingBox).toEqual({ ...outset(0, 310), y: 168, height: 22 });
   });
 
   test('ignores the space before and the top rule on the break line', () => {
-    const layout = lay(load(fill(12) + leading('after', BOX + SHADING, { before: 240 })), 15);
-    const [breakLine, text] = fragmentsAt(layout, 12);
-    expect(breakLine!.fragment.shadingBox!.y).toBe(168);
-    expect(text!.fragment.lines[0]!.box.y).toBe(13);
+    for (const [mode, top] of [
+      [14, 13],
+      [15, 1],
+    ] as const) {
+      const layout = lay(load(fill(12) + leading('after', BOX + SHADING, { before: 240 })), mode);
+      const [breakLine, text] = fragmentsAt(layout, 12);
+      expect(breakLine!.fragment.shadingBox!.y).toBe(168);
+      expect(text!.fragment.lines[0]!.box.y).toBe(top);
+    }
   });
 });
 

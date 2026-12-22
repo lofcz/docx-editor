@@ -24,6 +24,7 @@ import { wordBoundaries } from './cjk-line-break.ts';
 import { fittedLineOpenDecision } from './fit-text-groups.ts';
 import { isLayoutOwnedPiece } from './layout-owned-piece.ts';
 import type { ParagraphFlowOptions } from './paragraph-flow-options.ts';
+import type { EquationSpanRecord } from './equation-layout.ts';
 import type { TextMeasurer } from './semantic-records.ts';
 
 const OVERFLOW_TOLERANCE_PT = 0.001;
@@ -32,11 +33,17 @@ const PAST_INDENT_TOLERANCE_PT = 0.01;
 
 /** What `tabClosesLine` depends on besides the stops, the pen, and the right edge. */
 export interface TabCloseOptions {
+  /** A positional tab whose position the pen has passed (`tabBehindPen`). */
+  readonly behindPen?: boolean;
   /** The cell scope for replaying a tab past the cell edge (`cellTabReplayScope`). */
   readonly scope?: CellAnchorScope | undefined;
   /**
    * A legacy mode outside a table cell: a custom stop at the pen counts as a stop past it, so
    * text aligned on a stop at the edge keeps its trailing tabs on its line.
+   * An inline w:drawing (CT_Drawing, ECMA-376 Part 1 §17.3.3.9) with wp:inline
+   * (CT_Inline, §20.4.2.8) occupies one position at its own width. It does not
+   * align text to w:tab (CT_TabStop, §17.3.1.37). A w:tab character (CT_Empty,
+   * §17.3.3.32) directly after the drawing still needs a stop ahead of the pen.
    */
   readonly edgeStopKeepsTabs: boolean;
   /** Left-to-right, not positional, and no exclusion zone cuts the line short of the right edge. */
@@ -45,6 +52,8 @@ export interface TabCloseOptions {
   readonly lineFull: boolean;
   /** Content that takes room follows the tab. */
   readonly contentFollows: boolean;
+  /** Pen on a fresh line if another ordinary tab follows. */
+  readonly pairStart?: number | undefined;
   /**
    * The line has no bound: a legacy mode, after a stop at or past the right indent that keeps
    * its position (an aligned stop, see `alignedStopBound`, or a custom left stop past the margin).
@@ -59,15 +68,45 @@ export interface TabCloseOptions {
 }
 
 /**
+ * Adjacent w:tab characters (CT_Empty, ECMA-376 Part 1 §17.3.3.32) can span
+ * runs. At a right edge, reserve the final pair for the text that follows.
+ * Each earlier tab can still use a center stop on its own line.
+ */
+export function tabPairStart(
+  pieces: readonly Piece[],
+  index: number,
+  boundary: number,
+  start: number
+): number | undefined {
+  const text = pieces[index]!.text;
+  if (boundary < text.length) return text[boundary] === '\t' ? start : undefined;
+  const next = pieces[index + 1];
+  return next?.text.startsWith('\t') && !next.positionalTab ? start : undefined;
+}
+
+/**
+ * For a center stop followed by a right stop at the edge, passing the center
+ * leaves only one stop for two tabs. Start both on the next line if the same
+ * pair of stops is available there. ECMA-376 Part 1 §17.3.1.38 w:tabs (CT_Tabs),
+ * §17.3.1.37 w:tab (CT_TabStop), §17.18.84 ST_TabJc.
+ */
+function canReplayPair(tabs: ResolvedTabStops, start: number, edge: number): boolean {
+  const first = nextTabDestination(tabs, start, Infinity);
+  if (first.alignment !== 'center' || first.leader) return false;
+  const second = nextTabDestination(tabs, first.positionPt, Infinity);
+  return second.alignment === 'right' && second.positionPt === edge;
+}
+
+/**
  * The edge that a custom left stop must pass for a tab after content to open the next line:
  * the margin, or the right indent (`ind`, `CT_Ind`, ECMA-376 Part 1, 17.3.1.12) where a
  * negative indent puts it past the margin. A stop between a positive right indent and the
  * margin does not pass it, so its tab stays on the line. A flow that states no margin extent
  * has the right indent as its margin.
  *
- * `undefined` where the rule does not hold: before compatibility mode 15
- * (`customStopPastMarginOpensLine` in the compatibility rules), in a table cell, and on a line
- * that a wrapped object narrows.
+ * In a table cell (`tc`, 17.4.65) the margin is the cell's text edge. `undefined` where the
+ * rule does not hold: before compatibility mode 15 (`customStopPastMarginOpensLine` in the
+ * compatibility rules), and on a line that a wrapped object narrows.
  */
 export function tabOpensLineEdge(
   flow: ParagraphFlowOptions | undefined,
@@ -75,7 +114,6 @@ export function tabOpensLineEdge(
   zonesActive: boolean
 ): number | undefined {
   if (flow?.customStopPastMarginOpensLine !== true || zonesActive) return undefined;
-  if (flow.cellAnchorScope?.inTableCell === true) return undefined;
   return Math.max(rightEdge, flow.marginExtent?.right ?? rightEdge);
 }
 
@@ -108,8 +146,35 @@ export function tabClosesLine(
   if (unbounded && tabStopPastPen(currentX, rightEdge)) return false;
   const next = nextTabDestination(tabs, currentX, Number.POSITIVE_INFINITY);
   const pastEdge = next.alignment === 'left' && tabStopPastPen(next.positionPt, rightEdge);
-  if ((lineFull || (scope?.inTableCell === true && pastEdge)) && contentFollows) return true;
+  // A zero w:defaultTabStop (CT_TwipsMeasure, ECMA-376 Part 1 §17.15.1.25)
+  // removes the advance, but a trailing w:tab (CT_Empty, §17.3.3.32) still
+  // needs a line position. A full line moves it to the next line.
+  if (lineFull && tabs.defaultIntervalPt === 0 && next.positionPt === currentX) return true;
+  // ECMA-376 Part 1 §17.3.1.12 w:ind (CT_Ind) can end a line before the
+  // cell margin. A w:tab (CT_Empty, §17.3.3.32) can still reach a custom
+  // w:tab (CT_TabStop, §17.3.1.37) up to that margin in modern layout.
+  const withinMargin = opensPast !== undefined && !tabStopPastPen(next.positionPt, opensPast);
+  const pastCell = scope?.inTableCell === true && pastEdge && !withinMargin;
+  if ((lineFull || pastCell) && contentFollows) return true;
+  if (
+    contentFollows &&
+    !edgeStopKeepsTabs &&
+    options.pairStart !== undefined &&
+    next.alignment === 'right' &&
+    !next.leader &&
+    Math.abs(next.positionPt - rightEdge) <= TAB_PEN_TOLERANCE_PT &&
+    canReplayPair(tabs, options.pairStart, next.positionPt)
+  )
+    return true;
   if (!pastEdge) return false;
+  // In modern layout, w:ind (CT_Ind, §17.3.1.12) can leave room for one
+  // left stop before the margin. Keep adjacent w:tab characters (CT_Empty,
+  // ECMA-376 Part 1 §17.3.3.32) together when only the first stop fits.
+  // Choose the stops again on the next line (w:tabs, CT_Tabs, §17.3.1.38).
+  if (withinMargin && contentFollows && options.pairStart !== undefined && !scope?.inTableCell) {
+    const second = nextTabDestination(tabs, next.positionPt, Infinity);
+    if (second.alignment === 'left' && tabStopPastPen(second.positionPt, opensPast)) return true;
+  }
   // `next` is a custom stop here, or a default stop, which opens the next line below anyway.
   if (opensPast !== undefined && tabStopPastPen(next.positionPt, opensPast)) return true;
   const holds = (positionPt: number) =>
@@ -229,10 +294,14 @@ export function tabDestinationForFlow(
           : pastMargin
             ? nextTabDestination(tabs, stopX, Number.POSITIVE_INFINITY)
             : authored
-      : Number.isFinite(positional.positionPt) && positional.positionPt > currentX
-        ? positional
-        : // A positional tab at or behind the pen advances to the next ordinary stop. That
-          // stop places its text with the plain advance, without a bound.
+      : Number.isFinite(positional.positionPt) &&
+          (positional.positionPt > currentX || (!rtl && positional.alignment === 'left'))
+        ? // A left positional tab at or behind the pen takes no advance: at the pen it has
+          // reached its position, and one behind a pen with content before it opened the next
+          // line first (`tabBehindPen`).
+          positional
+        : // Any other positional tab at or behind the pen advances to the next ordinary stop.
+          // That stop places its text with the plain advance, without a bound.
           {
             ...nextTabDestination(tabs, currentX, rightEdge),
             ...(positional.leader ? { leader: positional.leader } : {}),
@@ -319,6 +388,25 @@ export function tabPenPastIndent(
 }
 
 /**
+ * Whether a positional tab (`ptab`, `CT_PTab`, ECMA-376 Part 1 §17.3.3.23) on a left-to-right
+ * line cannot reach its position because the pen is past it. The tab then advances to that
+ * position on the next line, so it closes a line that holds content. A tab at its position
+ * takes no advance and stays on its line.
+ */
+export function tabBehindPen(
+  { positionalTab }: { readonly positionalTab?: PositionalTab },
+  penX: number,
+  indentLeft: number,
+  rightEdge: number,
+  flow: ParagraphFlowOptions | undefined,
+  rtl: boolean
+): boolean {
+  if (!positionalTab || rtl) return false;
+  const stated = positionalTabDestination(positionalTab, indentLeft, rightEdge, flow?.marginExtent);
+  return Number.isFinite(stated.positionPt) && stated.positionPt < penX - TAB_PEN_TOLERANCE_PT;
+}
+
+/**
  * Whether a tab at `penX` closes its line before it is placed (`tabClosesLine`), and whether
  * it then takes the placement of `tabPenPastIndent` on the next line.
  *
@@ -333,7 +421,7 @@ export function tabLineClose(
   options: TabCloseOptions & { readonly originX: number; readonly segmentRight: number }
 ): { readonly reopens: boolean; readonly pastIndent: boolean } {
   const { originX, segmentRight, ...close } = options;
-  const reopens = tabClosesLine(tabs, penX, rightEdge, close);
+  const reopens = close.behindPen === true || tabClosesLine(tabs, penX, rightEdge, close);
   const byStopAlone =
     reopens &&
     close.opensPast !== undefined &&
@@ -360,24 +448,21 @@ export function tabContextFor(input: {
   readonly stopRight: number;
   readonly zonesActive: boolean;
   readonly rtl: boolean;
+  /** Cached equation layouter for inline `m:oMath` atoms inside the following segment. */
+  readonly equationLayoutOf: (piece: Piece) => EquationSpanRecord | null;
   /** See `TabContext.reopenedPastIndent`. */
   readonly reopenedPastIndent?: boolean;
 }): TabContext {
   const { pieces, pieceIndex, boundary, measurer, pageBreaksIgnored, stopRight, flow } = input;
   const marginExtent = flow?.marginExtent;
-  const segment = measureFollowingTabSegment(
-    pieces,
-    pieceIndex,
-    boundary,
-    measurer,
-    pageBreaksIgnored
-  );
+  // A left stop places w:tab (CT_Empty, ECMA-376 Part 1 §17.3.3.32) without
+  // measuring the following text. A retry can reach a different w:tab stop
+  // (CT_TabStop, §17.3.1.37), so measure once on the first aligned placement.
+  let segment: TabContext['segment'] | undefined;
   // A `w:ptab` states its own destination and leader, so it does NOT consult the
   // paragraph's tab stops — a table-of-contents line authored with one has none.
-  // A positional tab whose destination is at or behind the caret cannot advance —
-  // a left-aligned one almost never can, and it is also the fallback for a malformed
-  // `w:alignment`. Falling back to the ordinary stop rule keeps the glyphs apart
-  // instead of reproducing the very run-together text this element exists to prevent.
+  // A positional tab whose destination is behind the pen opens the next line first
+  // (`tabBehindPen`). There, and at its position, a left one takes no advance.
   const positional = input.positionalTab
     ? positionalTabDestination(input.positionalTab, input.indentLeft, input.rightEdge, marginExtent)
     : null;
@@ -398,7 +483,16 @@ export function tabContextFor(input: {
     rtl: input.rtl,
     justified: flow?.justified === true,
     zonesActive: input.zonesActive,
-    segment,
+    get segment() {
+      return (segment ??= measureFollowingTabSegment(
+        pieces,
+        pieceIndex,
+        boundary,
+        measurer,
+        pageBreaksIgnored,
+        input.equationLayoutOf
+      ));
+    },
     // A tab can be placed several times (on its line and on a fresh line), so each room is
     // measured once.
     onLine: (room) => {
@@ -453,7 +547,7 @@ export function tabPlacement(
   stopX: number,
   segmentRight: number
 ): TabPlacement {
-  const { tabs, stopRight, tabEdge, rightEdge, positional, pastMargin, rtl, segment } = context;
+  const { tabs, stopRight, tabEdge, rightEdge, positional, pastMargin, rtl } = context;
   const destination = tabDestinationForFlow(
     tabs,
     stopX,
@@ -471,6 +565,18 @@ export function tabPlacement(
   );
   if (context.reopenedPastIndent && !context.zonesActive)
     return { destination: { ...destination, segmentRight: 0 }, width: 0 };
+  if (destination.alignment === 'left')
+    return {
+      destination,
+      width: tabAdvanceWidth(
+        'left',
+        positional === null ? stopX : currentX,
+        destination.positionPt,
+        0,
+        0
+      ),
+    };
+  const { segment } = context;
   const atStop = textAtStopPastMargin(context, destination, stopX);
   if (atStop?.kept === null)
     return { destination, width: Math.max(0, atStop.stop - stopX), keepsLineAlone: true };
@@ -637,8 +743,9 @@ function leftStopKeepsTab(context: TabContext, stopX: number): boolean {
  * when a piece of the word cannot be chopped, at a left stop that keeps its tab on the line, and
  * at an aligned stop, which aligns the whole word.
  *
- * A custom left stop (`tab`, Custom Tab Stop, `CT_TabStop`, 17.3.1.37) that keeps its tab on the
- * line (see `leftStopKeepsTab`) never moves it. In mode 15 a stop past the margin does not keep it.
+ * A custom left stop (w:tab, CT_TabStop, §17.3.1.37) between the indent and margin can
+ * keep its tab while the word wraps. In mode 15, if the fresh line offers an earlier
+ * stop inside the indent, move the tab with its word. The legacy and wrap limits stay.
  *
  * The room after the tab is the room its text gets once the tab is placed (`roomAfterTab`), on
  * this line and on the fresh line: after a custom stop past the right indent (`ind`, Paragraph
@@ -661,7 +768,11 @@ export function tabCarriesItsWord(
   const fits = (at: { readonly width: number }, room: number) =>
     at.width + width <= room + OVERFLOW_TOLERANCE_PT;
   if (width <= 0 || fits(placed, roomAfterTab(context, placed, pen))) return false;
-  if (leftStopKeepsTab(context, pen.stopX)) return false;
+  if (
+    leftStopKeepsTab(context, pen.stopX) &&
+    (context.pastMargin || context.zonesActive || leftStopKeepsTab(context, fresh.x))
+  )
+    return false;
   const onFreshLine = tabPlacement(context, fresh.x, fresh.x, 0);
   if (onFreshLine.keepsLineAlone) return true;
   // Left-to-right only: the caller passes plain tabs (`plainTab`), which excludes RTL paragraphs.

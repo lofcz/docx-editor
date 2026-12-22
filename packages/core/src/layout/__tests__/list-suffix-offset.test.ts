@@ -1,5 +1,5 @@
 // `w:suff` (§17.9.30) — what sits between a marker and the text it numbers — and the case
-// Word handles with the same mechanism: a marker WIDER than its hanging slot.
+// handled with the same mechanism: a marker WIDER than its hanging slot.
 
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
@@ -183,6 +183,19 @@ describe('a marker wider than its hanging slot', () => {
     // next default-interval stop (36pt grid) is 72, i.e. 36pt past the indent.
     expect(item.markerText).toBe('1.1.1.');
     expect(listFirstLineOffset(item, measurer)).toBe(36);
+  });
+
+  test('an explicit zero interval starts text at the end of an overflowing marker', () => {
+    const part = document(listParagraph('Deep', '1', '2'));
+    const layout = layoutSemanticDocument(part, 1, {
+      measurer,
+      numberingIndex: numbering(deep),
+      defaultTabStopPt: 0,
+    });
+    const fragment = paragraphFragmentsOf(layout.pages[0]!)[0]!;
+    const marker = fragment.marker!;
+    expect(fragment.lines[0]!.spans[0]!.box.x).toBe(54);
+    expect(marker.box.x + marker.box.width).toBe(54);
   });
 
   test('layout starts the first line after the marker, not under it', () => {

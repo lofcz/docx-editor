@@ -98,14 +98,26 @@ describe('the published subpath tables agree', () => {
     expect({ missingBuildEntry: missing }).toEqual({ missingBuildEntry: [] });
   });
 
-  test('only the declared ESM split points are private', () => {
+  test('only the declared split points are private', () => {
+    // Hosts can use the font and blank document helpers before loading the editor, and the ESM
+    // build keeps the grapheme reader and the projection schema out of the shared chunks. Pin
+    // the private entries and their sources. Any other extra entry still fails this check.
     const exported = new Set(jsSubpaths.map(asEntryKey));
-    const privateEntries = configs.map((build) =>
-      Object.keys(build.entry).filter((entry) => !exported.has(entry))
+    const internal = configs.map((build) =>
+      Object.entries(build.entry).filter(([entry]) => !exported.has(entry))
     );
-    expect(privateEntries).toEqual([
-      ['internal/grapheme', 'internal/projection-schema', 'internal/projection-definition'],
-      [],
+    const hostHelpers: [string, string][] = [
+      ['font-loading', 'src/editor/custom-fonts.ts'],
+      ['blank-document', 'src/store/package/blank-document.ts'],
+    ];
+    expect(internal).toEqual([
+      [
+        ...hostHelpers,
+        ['internal/grapheme', 'src/layout/grapheme.ts'],
+        ['internal/projection-schema', 'src/binding/tree-schema.ts'],
+        ['internal/projection-definition', 'src/binding/tree-schema-definition.ts'],
+      ],
+      hostHelpers,
     ]);
   });
 
@@ -161,6 +173,8 @@ describe('the published subpath tables agree', () => {
       expect(config.entry).toEqual({
         ...build.entry,
         'internal/grapheme': 'src/layout/grapheme.ts',
+        'internal/projection-schema': 'src/binding/tree-schema.ts',
+        'internal/projection-definition': 'src/binding/tree-schema-definition.ts',
       });
       expect(selfReferenceAliases(build)).toEqual(selfReferenceAliases(config));
     }

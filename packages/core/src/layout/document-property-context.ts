@@ -1,12 +1,20 @@
-import { tocLinkStyleToken, type TocLinkRanges } from './toc-link-formatting.ts';
-import { indexedWidgetProjection } from './indexed-inline-widget-metrics.ts';
-import { inlineWidgetProducer } from './inline-widget-layout.ts';
 // Document-property fields change measured text without changing their paragraph nodes.
 import { withFieldResultsProducer } from './field-results-producer.ts';
-import type { DocumentProperties, OoxmlElement } from '@docx-editor.dev/core/store';
+import type { DocumentProperties, OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
 import type { DocumentPropertyKey } from './field-doc-property.ts';
 import type { SemanticLayoutOptions } from './semantic-layout-options.ts';
 import { producerWithControlContext } from './pass-producer.ts';
+import { indexedWidgetProjection } from './indexed-inline-widget-metrics.ts';
+import { inlineWidgetProducer } from './inline-widget-layout.ts';
+
+import { tocLinkRanges, tocLinkStyleToken } from './toc-link-formatting.ts';
+import { tocCodeRanges } from './field-code-toc.ts';
+
+import {
+  emptyTocPlaceholderParagraphIds,
+  emptyTocSuppressedResultParagraphIds,
+  tocFieldChromeParagraphIds,
+} from './toc-layout.ts';
 
 const FIELD_PROPERTY_SET = {
   title: true,
@@ -44,32 +52,61 @@ function producerWithDocumentProperties(
   return context.token === '' ? base : producerWithControlContext(base, context.token);
 }
 
-/** Compose document-wide field and control inputs before section measurements. */
-export function documentProjectionInputs(
-  options: SemanticLayoutOptions,
-  blocks: readonly OoxmlElement[],
-  controlToken: string,
-  linkStyleRanges: TocLinkRanges
-) {
-  const widgets = indexedWidgetProjection(options, blocks);
+/** Compose document-wide field and TOC inputs before section measurements. */
+export function documentProjectionProducer(
+  options: Pick<
+    SemanticLayoutOptions,
+    | 'producer'
+    | 'showFieldCodes'
+    | 'documentProperties'
+    | 'projectionEpoch'
+    | 'projectionTokenForParagraph'
+  >,
+  tocToken: string
+): string {
   const shown = options.showFieldCodes ? `${options.producer ?? ''}|field-codes` : options.producer;
   // The field-results mode and the field date key the cache also without a producer.
   const folded = withFieldResultsProducer(shown ?? '');
   const base = shown === undefined && folded === '' ? undefined : folded;
-  const measured = widgets
-    ? widgets.global
-      ? producerWithControlContext(base, widgets.global)
-      : base
-    : inlineWidgetProducer(base, options.measurer);
   // Coordinated hosts already invalidate only paragraphs whose projected values changed.
   // A partial projection contract must retain the document-wide fallback.
   const properties =
     options.projectionEpoch !== undefined && options.projectionTokenForParagraph
       ? undefined
       : options.documentProperties;
-  const producer = producerWithControlContext(
-    producerWithControlContext(producerWithDocumentProperties(measured, properties), controlToken),
-    tocLinkStyleToken(linkStyleRanges)
-  );
-  return { ...widgets?.inputs, producer };
+  return producerWithControlContext(producerWithDocumentProperties(base, properties), tocToken);
+}
+
+/** Resolve the field ranges and their matching cache producer together. */
+export function documentProjectionOptions(
+  part: OoxmlPart,
+  options: SemanticLayoutOptions,
+  displayMode: NonNullable<SemanticLayoutOptions['displayMode']>,
+  blocks: readonly OoxmlElement[]
+): SemanticLayoutOptions {
+  const linkStyleRanges = tocLinkRanges(part, options.styleCascade);
+  // Boxes with a body owner key only that paragraph. The others key the whole document.
+  const widgets = indexedWidgetProjection(options, blocks);
+  const measuredProducer = widgets
+    ? widgets.global
+      ? producerWithControlContext(options.producer, widgets.global)
+      : options.producer
+    : inlineWidgetProducer(options.producer, options.measurer);
+  return {
+    ...options,
+    fieldCodeRanges: options.showFieldCodes ? tocCodeRanges(part) : undefined,
+    tocLinkStyleRanges: linkStyleRanges,
+    displayMode,
+    ...widgets?.inputs,
+    producer: documentProjectionProducer(
+      { ...options, producer: measuredProducer },
+      tocLinkStyleToken(linkStyleRanges)
+    ),
+    tocFieldChromeParagraphIds:
+      options.tocFieldChromeParagraphIds ?? tocFieldChromeParagraphIds(part),
+    emptyTocPlaceholderParagraphIds:
+      options.emptyTocPlaceholderParagraphIds ?? emptyTocPlaceholderParagraphIds(part),
+    emptyTocSuppressedResultParagraphIds:
+      options.emptyTocSuppressedResultParagraphIds ?? emptyTocSuppressedResultParagraphIds(part),
+  };
 }

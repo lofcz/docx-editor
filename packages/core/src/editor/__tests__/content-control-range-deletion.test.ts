@@ -4,7 +4,8 @@
 // not survive as join boundaries, treat planned unwraps as transparent for joins, leave
 // controls the range does not fully cover as boundaries, and avoid double-removal when
 // tables and controls nest. Lock refusal stays with the store — the planner always emits
-// `removeContentControl` for a fully covered typed control.
+// `removeContentControl` for a fully covered typed control. A control that holds both ends of
+// the range is never unwrapped: the range edits its content.
 
 import { describe, expect, test } from 'bun:test';
 import type { SemanticLayout } from '@docx-editor.dev/core/layout';
@@ -158,6 +159,54 @@ function byOp(plan: ReturnType<typeof planRangeDeletion>, op: string) {
 }
 
 describe('planRangeDeletion with typed content controls', () => {
+  test('a range above and then inside a table skips unrelated tables and controls', () => {
+    const first = paragraph('head');
+    const middle = paragraph('middle');
+    const last = paragraph('tail');
+    const touched = control([paragraph('covered')]);
+    const partial = paragraph('partial');
+    const nearby = table([row([cell([touched]), cell([partial])])]);
+    const rows = [row([cell([control([paragraph('cell')])])])];
+    const distant = table(rows);
+    let visits = 0;
+    Object.defineProperty(distant, 'children', {
+      get() {
+        visits++;
+        return rows;
+      },
+    });
+    const root = document(body([first, middle, last, nearby, distant]));
+    const part = partOf(root);
+    const layout = layoutFor(root);
+    const preview = (offset: number, end = last) =>
+      planRangeDeletion(
+        layout,
+        part,
+        { paragraphId: first.id, offset: 1 },
+        { paragraphId: end.id, offset },
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        true
+      );
+    preview(1);
+    visits = 0;
+    for (const end of [2, 3, 4]) {
+      const plan = preview(end);
+      expect(byOp(plan, 'joinParagraphs')).toHaveLength(2);
+      expect(byOp(plan, 'removeContentControl')).toHaveLength(0);
+    }
+    expect(visits).toBe(0);
+    const intoTable = preview(2, partial);
+    expect(byOp(intoTable, 'deleteBlock')).toHaveLength(0);
+    expect(byOp(intoTable, 'removeContentControl')).toEqual([
+      { op: 'removeContentControl', controlId: touched.id },
+    ]);
+    expect(visits).toBe(0);
+  });
+
   test('fully covered block control is unwrapped and joins across it', () => {
     const head = paragraph('head');
     const inner = paragraph('inner');
@@ -221,6 +270,99 @@ describe('planRangeDeletion with typed content controls', () => {
   });
 
   test('fully covered control is always planned for unwrap; lock refusal is store-side', () => {
+    const head = paragraph('head');
+    const first = paragraph('one');
+    const second = paragraph('two');
+    const sdt = control([first, second]);
+    const root = document(body([head, sdt]));
+    const part = partOf(root);
+    const layout = layoutFor(root);
+
+    const plan = planRangeDeletion(
+      layout,
+      part,
+      { paragraphId: head.id, offset: 0 },
+      { paragraphId: second.id, offset: 3 }
+    );
+
+    // Even if the control declared sdtLocked / sdtContentLocked, planning still emits the
+    // unwrap — the store refuses the atomic transaction. No lock bit is read here.
+    expect(byOp(plan, 'removeContentControl')).toEqual([
+      { op: 'removeContentControl', controlId: sdt.id },
+    ]);
+    expect(byOp(plan, 'joinParagraphs')).toEqual([
+      { op: 'joinParagraphs', firstId: head.id, secondId: first.id },
+      { op: 'joinParagraphs', firstId: head.id, secondId: second.id },
+    ]);
+  });
+
+  test('a range inside a control keeps the control, also when it holds all of its content', () => {
+    const first = paragraph('one');
+    const second = paragraph('two');
+    const sdt = control([first, second]);
+    const root = document(body([paragraph('before'), sdt, paragraph('after')]));
+    const part = partOf(root);
+    const layout = layoutFor(root);
+    const from = { paragraphId: first.id, offset: 0 };
+    const to = { paragraphId: second.id, offset: 3 };
+
+    // Typing over the content joins the paragraphs inside the control.
+    const replacing = planRangeDeletion(layout, part, from, to);
+    expect(byOp(replacing, 'removeContentControl')).toEqual([]);
+    expect(byOp(replacing, 'joinParagraphs')).toEqual([
+      { op: 'joinParagraphs', firstId: first.id, secondId: second.id },
+    ]);
+
+    // Deleting it keeps the first paragraph, which the control's start guards.
+    const removing = planRangeDeletion(
+      layout,
+      part,
+      from,
+      to,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      true
+    );
+    expect(byOp(removing, 'removeContentControl')).toEqual([]);
+    expect(byOp(removing, 'joinParagraphs')).toEqual([]);
+    expect(byOp(removing, 'deleteText')).toEqual([
+      { op: 'deleteText', paragraphId: first.id, start: 0, end: 3 },
+      { op: 'deleteText', paragraphId: second.id, start: 0, end: 3 },
+    ]);
+    expect(removing.collapseTo).toEqual(from);
+  });
+
+  test('a deletion inside a control removes whole middle paragraphs and keeps the last', () => {
+    const first = paragraph('one');
+    const middle = paragraph('mid');
+    const last = paragraph('last');
+    const sdt = control([first, middle, last]);
+    const root = document(body([sdt]));
+    const part = partOf(root);
+    const layout = layoutFor(root);
+
+    const plan = planRangeDeletion(
+      layout,
+      part,
+      { paragraphId: first.id, offset: 0 },
+      { paragraphId: last.id, offset: 2 },
+      undefined,
+      undefined,
+      false,
+      undefined,
+      true
+    );
+    expect(byOp(plan, 'removeContentControl')).toEqual([]);
+    // The guarded first paragraph keeps its mark, the emptied middle joins into it, and the
+    // last paragraph keeps its own mark (#2400).
+    expect(byOp(plan, 'joinParagraphs')).toEqual([
+      { op: 'joinParagraphs', firstId: first.id, secondId: middle.id },
+    ]);
+  });
+
+  test('a deletion from the middle of the first paragraph of a control keeps both paragraphs', () => {
     const first = paragraph('one');
     const second = paragraph('two');
     const sdt = control([first, second]);
@@ -231,18 +373,16 @@ describe('planRangeDeletion with typed content controls', () => {
     const plan = planRangeDeletion(
       layout,
       part,
-      { paragraphId: first.id, offset: 0 },
-      { paragraphId: second.id, offset: 3 }
+      { paragraphId: first.id, offset: 1 },
+      { paragraphId: second.id, offset: 1 },
+      undefined,
+      undefined,
+      false,
+      undefined,
+      true
     );
-
-    // Even if the control declared sdtLocked / sdtContentLocked, planning still emits the
-    // unwrap — the store refuses the atomic transaction. No lock bit is read here.
-    expect(byOp(plan, 'removeContentControl')).toEqual([
-      { op: 'removeContentControl', controlId: sdt.id },
-    ]);
-    expect(byOp(plan, 'joinParagraphs')).toEqual([
-      { op: 'joinParagraphs', firstId: first.id, secondId: second.id },
-    ]);
+    // A range from inside a paragraph removes no paragraph mark (#2400).
+    expect(byOp(plan, 'joinParagraphs')).toEqual([]);
   });
 
   test('nested fully covered controls are each unwrapped', () => {

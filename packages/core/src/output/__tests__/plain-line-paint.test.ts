@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test';
 import { createFixedMeasurer, layoutSemanticDocument } from '@docx-editor.dev/core/layout';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
 import { elevenPointDefaults } from '../../layout/__tests__/fixtures/eleven-point-defaults.ts';
+import type { LineRecord } from '../../layout/semantic-records.ts';
+import { DEFAULT_RUN_STYLE } from '../../layout/run-style.ts';
 import { plainLineForPaint } from '../plain-line-paint.ts';
 
 test('ordinary words share a painted range before a separately clipped space', () => {
@@ -31,6 +33,31 @@ test('ordinary words share a painted range before a separately clipped space', (
   expect(line.spans.length).toBeGreaterThan(2);
 });
 
+test('words before the blank that ends a wrapped line share one span and keep its width', () => {
+  const word = (text: string, start: number, extra = {}) => ({
+    text,
+    range: { paragraphId: 'p', start, end: start + text.length },
+    props,
+    style,
+    box: { x: start * 6, y: 0, width: text.length * 6, height: 14 },
+    ...extra,
+  });
+  const props = [] as never;
+  const style = { ...DEFAULT_RUN_STYLE };
+  const line = {
+    id: 'l',
+    range: { paragraphId: 'p', start: 0, end: 8 },
+    box: { x: 0, y: 0, width: 60, height: 14 },
+    spans: [word('abc ', 0), word('def ', 4, { lineEndBlankPt: 6 })],
+  } as unknown as LineRecord;
+  const painted = plainLineForPaint(line);
+  expect(painted.spans).toHaveLength(1);
+  expect(painted.spans[0]).toMatchObject({ text: 'abc def ', lineEndBlankPt: 6 });
+  // A span with any other field keeps its own element.
+  const early = { ...line, spans: [word('abc ', 0, { projected: true }), word('def ', 4)] };
+  expect(plainLineForPaint(early as unknown as LineRecord).spans).toHaveLength(2);
+});
+
 test('Czech Latin Extended-A words share one painted span and patch in place without rebuilding DOM', () => {
   const mkLayout = (text: string) => {
     const read = readOoxmlPart(
@@ -50,7 +77,8 @@ test('Czech Latin Extended-A words share one painted span and patch in place wit
   const after = mkLayout('Obsah úvodní aktivity a další');
   const pBefore = before.pages[0]!.fragments[0]!;
   const pAfter = after.pages[0]!.fragments[0]!;
-  if (pBefore.kind !== 'paragraph' || pAfter.kind !== 'paragraph') throw Error('Expected paragraph');
+  if (pBefore.kind !== 'paragraph' || pAfter.kind !== 'paragraph')
+    throw Error('Expected paragraph');
   const painted = plainLineForPaint(pAfter.lines[0]!);
   expect(painted.spans).toHaveLength(1);
   expect(painted.spans[0]!.text).toBe('Obsah úvodní aktivity a další');

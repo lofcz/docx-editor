@@ -17,6 +17,7 @@ export const TRACKED_WRAPPER_OPS: ReadonlySet<string> = new Set([
   'insertComplexField',
   'insertEquation',
   'insertDrawing',
+  'insertEmbeddedObject',
   'deleteText',
   'insertHyperlink',
   'removeHyperlink',

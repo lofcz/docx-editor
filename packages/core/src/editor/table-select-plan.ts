@@ -1,12 +1,13 @@
-// Whole-table selection and Word-compatible Backspace deletion for tables and rows.
-// References: w:tbl (CT_Tbl, ECMA-376 Part 1 §17.4.37), w:tc (CT_Tc, ECMA-376 Part 1 §17.4.65),
-// and w:tr (CT_Row, ECMA-376 Part 1 §17.4.78). Selecting plans no ops, so it is allowed while viewing.
+// Table region selection (cell, row, column, whole table) and the whole-table Backspace
+// deletion. Selecting plans no ops, so it is allowed while viewing.
 
 import type { EditorCommand } from '@docx-editor.dev/core/contracts/editor';
 import {
+  cellAddressAt,
+  cellSelectionBetween,
   coversWholeTable,
+  tableBandCellSelection,
   tableContextAt,
-  tableRegionCellSelection,
   wholeTableCellSelection,
   type CellSelection,
 } from '../layout/semantic-cell-selection.ts';
@@ -51,9 +52,7 @@ function hasNonEmptyInline(node: OoxmlNode): boolean {
 }
 
 function cellBlockChildren(cell: OoxmlTableCellNode): readonly OoxmlNode[] {
-  return cell.children.filter(
-    (child) => !('localName' in child && child.localName === 'tcPr')
-  );
+  return cell.children.filter((child) => !('localName' in child && child.localName === 'tcPr'));
 }
 
 function isEmptyCell(part: OoxmlPart, cell: OoxmlTableCellNode): boolean {
@@ -71,24 +70,47 @@ export function planSelectTableRegion(
   input: TableCommandPlannerInput,
   command: SelectTableRegion
 ): TableCommandPlan {
-  const context = tableContextAt(input.layout, input.selection.head.paragraphId);
-  const current =
-    input.cellSelection ??
-    (context
-      ? {
-          tableId: context.tableId,
-          rows: { from: context.rowIndex, to: context.rowIndex },
-          columns: { from: context.columnIndex, to: context.columnIndex },
-        }
-      : null);
-  const cells = !current
-    ? null
-    : command.region === 'table'
-      ? wholeTableCellSelection(input.layout, current.tableId)
-      : tableRegionCellSelection(input.layout, current, command.region);
-  if (!cells)
-    return { ok: false, code: 'unsupported', reason: 'the selection is not inside a table' };
-  return { ok: true, ops: [], selection: { kind: 'selectCells', cells } };
+  const tableId =
+    input.cellSelection?.tableId ??
+    tableContextAt(input.layout, input.selection.head.paragraphId)?.tableId;
+  const outside = {
+    ok: false,
+    code: 'unsupported',
+    reason: 'the selection is not inside a table',
+  } as const;
+  if (tableId === undefined) return outside;
+  if (command.region === 'table') {
+    const cells = wholeTableCellSelection(input.layout, tableId);
+    return cells ? { ok: true, ops: [], selection: { kind: 'selectCells', cells } } : outside;
+  }
+  const current = input.cellSelection ?? cellsOfRange(input, tableId);
+  if (!current) return outside;
+  const region: string = command.region;
+  if (region !== 'cell' && region !== 'row' && region !== 'column')
+    return { ok: false, code: 'invalidArgs', reason: `unknown table region ${region}` };
+  const cells =
+    region === 'cell'
+      ? withoutRowEnds(current)
+      : tableBandCellSelection(input.layout, tableId, current, region);
+  return cells ? { ok: true, ops: [], selection: { kind: 'selectCells', cells } } : outside;
+}
+
+/** The same cells, selected as cells, without their row ends. */
+function withoutRowEnds(cells: CellSelection): CellSelection {
+  if (!cells.selectedAsRows) return cells;
+  const { selectedAsRows: _rowEnds, ...rest } = cells;
+  return rest;
+}
+
+/**
+ * The cells that a text range touches in the table of its head: the rectangle between the
+ * cells of its two ends. An anchor outside that table counts as the head's cell.
+ */
+function cellsOfRange(input: TableCommandPlannerInput, tableId: string): CellSelection | null {
+  const head = cellAddressAt(input.layout, input.selection.head.paragraphId);
+  if (!head || head.tableId !== tableId) return null;
+  const anchor = cellAddressAt(input.layout, input.selection.anchor.paragraphId);
+  return cellSelectionBetween(input.layout, anchor?.tableId === tableId ? anchor : head, head);
 }
 
 /**
@@ -100,7 +122,12 @@ export function wholeTableDeletionPlan(
   cellSelection: CellSelection | null,
   mode: SurfaceEditingMode
 ): TableCommandPlan | null {
-  if (mode === 'suggest' || mode === 'view' || !cellSelection || !coversWholeTable(layout, cellSelection))
+  if (
+    mode === 'suggest' ||
+    mode === 'view' ||
+    !cellSelection ||
+    !coversWholeTable(layout, cellSelection)
+  )
     return null;
   return {
     ok: true,
@@ -136,7 +163,8 @@ export function selectedRowsDeletionPlan(
   if (controlRefusal?.(cellSelection.tableId) != null) return null;
   const whole = wholeTableCellSelection(layout, cellSelection.tableId);
   if (!whole) return null;
-  if (cellSelection.columns.from !== 0 || cellSelection.columns.to !== whole.columns.to) return null;
+  if (cellSelection.columns.from !== 0 || cellSelection.columns.to !== whole.columns.to)
+    return null;
   const topo = readEditableTableTopology(part.root, cellSelection.tableId);
   if (!topo.ok) return null;
   const rowIds: string[] = [];

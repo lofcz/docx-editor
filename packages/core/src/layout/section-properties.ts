@@ -26,10 +26,9 @@ import {
   type OoxmlPart,
 } from '@docx-editor.dev/core/store';
 import { createRecentRootCache } from '../store/store/recent-root-cache.ts';
-import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 import { parsePageBorders, type SectionPageBorders } from './page-borders.ts';
 import { DEFAULT_PAGE_GEOMETRY, type PageGeometry } from './semantic-records.ts';
-import { storyBlocks } from './story-roots.ts';
+import { storyBlockChange, storyBlocks } from './story-roots.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
 
 /**
@@ -80,7 +79,7 @@ export interface SectionColumns {
  * `ST_SectionMark`).
  *
  * All five schema values are read. `nextColumn` paginates like `nextPage` for now: in a
- * single-column section that IS Word's behaviour, and multi-column flow is not modelled,
+ * single-column section that IS the correct behaviour, and multi-column flow is not modelled,
  * so collapsing it at the parse boundary would only hide the authored value from a
  * consumer that asks.
  */
@@ -90,7 +89,7 @@ export type SectionBreakType = 'nextPage' | 'continuous' | 'evenPage' | 'oddPage
  * Authored `w:pgNumType` (ECMA-376 CT_PageNumber).
  *
  * Distinguishes three states via {@link SectionProperties.pageNumbering}:
- * - element absent → `undefined` (Word defaults; no empty element to re-emit)
+ * - element absent → `undefined` (defaults; no empty element to re-emit)
  * - empty `<w:pgNumType/>` → `{}` (present, no authored attrs; must round-trip empty)
  * - attributes set → only those keys appear (never invent schema defaults like `fmt=decimal`)
  *
@@ -175,7 +174,7 @@ export interface DocumentSection {
   readonly blockEndExclusive: number;
 }
 
-/** US Letter, portrait, one-inch margins: Word's own default when a section says nothing. */
+/** US Letter, portrait, one-inch margins: the default when a section says nothing. */
 export const DEFAULT_SECTION_PROPERTIES: SectionProperties = Object.freeze({
   pageSize: Object.freeze({ widthTwips: 12240, heightTwips: 15840 }),
   margins: Object.freeze({
@@ -336,7 +335,7 @@ export function parsePageNumbering(sectPr: OoxmlNode): SectionPageNumbering | un
   const startRaw = attribute(pgNumType, 'start');
   if (startRaw !== undefined && /^-?\d{1,7}$/.test(startRaw)) {
     const start = Number(startRaw);
-    // Page starts are positive; Word rejects 0 / negative in practice. Cap hostile sizes.
+    // Page starts are positive; 0 / negative are invalid in practice. Cap hostile sizes.
     if (Number.isFinite(start) && start >= 0 && start <= 9999) numbering.start = start;
   }
 
@@ -367,7 +366,7 @@ export function parsePageNumbering(sectPr: OoxmlNode): SectionPageNumbering | un
  */
 const parsedSectionProperties = new WeakMap<object, SectionProperties>();
 
-/** Parse one `w:sectPr` into geometry/break properties (null reads as Word's defaults). */
+/** Parse one `w:sectPr` into geometry/break properties (null reads as the defaults). */
 export function parseSectionProperties(sectPr: OoxmlNode | null | undefined): SectionProperties {
   if (!sectPr) return DEFAULT_SECTION_PROPERTIES;
   const cached = parsedSectionProperties.get(sectPr);
@@ -442,7 +441,7 @@ function parseSectionPropertiesUncached(sectPr: OoxmlNode): SectionProperties {
       definitions: equalWidth ? [] : columnDefinitions(cols, count, contentWidthTwips),
       ...(count > 1 && readOnOffChild(sectPr, 'bidi') ? { rightToLeft: true as const } : {}),
     },
-    // Render-truthful: Word writes swapped dimensions AND the attribute, but a file may
+    // Render-truthful: files usually carry swapped dimensions AND the attribute, but a file may
     // carry only one. Width exceeding height IS a landscape page whatever the attribute
     // says, because layout paginates against the dimensions.
     landscape: orientation === 'landscape' || width > height,
@@ -475,6 +474,8 @@ export function sectionLineGridPt(section: SectionProperties | undefined): numbe
  * for the last one — including the whole of a single-section document.
  */
 export function bodySectionNode(part: OoxmlPart): OoxmlNode | undefined {
+  const cached = bodySections.get(part.root);
+  if (cached !== undefined) return cached ?? undefined;
   const find = (node: OoxmlNode): OoxmlNode | undefined => {
     if (node.kind === 'textValue') return undefined;
     if (node.kind === 'body') return childNamed(node, 'sectPr');
@@ -484,8 +485,12 @@ export function bodySectionNode(part: OoxmlPart): OoxmlNode | undefined {
     }
     return undefined;
   };
-  return find(part.root);
+  const result = find(part.root);
+  bodySections.set(part.root, result ?? null);
+  return result;
 }
+
+const bodySections = new WeakMap<OoxmlElement, OoxmlNode | null>();
 
 /**
  * Each section's own `w:sectPr`: the one in the paragraph that closes it, or the body-level
@@ -528,11 +533,11 @@ export function paragraphSectionNode(paragraph: OoxmlElement): OoxmlElement | un
 }
 
 /**
- * The section properties a part declares, or Word's defaults where it says nothing.
+ * The section properties a part declares, or the defaults where it says nothing.
  *
  * Returns the FINAL section (body-level `w:sectPr`, else the last paragraph-level one).
  * Multi-section geometry belongs to `enumerateDocumentSections`; chrome that needs "the
- * document's page" still reads the last section, which is what Word's body-level sectPr is.
+ * document's page" still reads the last section, which is what the body-level sectPr is.
  */
 export function readSectionProperties(part: OoxmlPart): SectionProperties {
   const sections = enumerateDocumentSections(part);
@@ -544,7 +549,7 @@ export function readSectionProperties(part: OoxmlPart): SectionProperties {
  *
  * A paragraph carrying `w:pPr/w:sectPr` ends the current section (that paragraph is IN the
  * section being ended). The body-level `w:sectPr` ends the final section. A document with
- * neither yields one section of Word defaults covering every block.
+ * neither yields one section of defaults covering every block.
  *
  * Enumeration is capped at {@link MAX_DOCUMENT_SECTIONS}. Further paragraph-level section
  * breaks are ignored and remaining blocks fold into the last accepted section (fail closed).
@@ -648,62 +653,56 @@ export function enumerateDocumentSectionsFromBlocks(
 ): DocumentSectionsEnumeration {
   const cached = sectionsCache.get(blocks);
   if (cached && cached.part === part) return cached.result;
-  const result = enumerateSectionsUncached(part, blocks);
+  const result = carryDocumentSections(part, blocks) ?? enumerateSectionsUncached(part, blocks);
   sectionsCache.set(blocks, { part, result });
   return result;
 }
 
-interface CarriedSectionEnumeration {
-  readonly blocks: WeakRefOf<readonly OoxmlElement[]>;
-  readonly bodySectPr: OoxmlNode | undefined;
-  readonly result: DocumentSectionsEnumeration;
+// A paragraph w:sectPr (CT_SectPr, ECMA-376 Part 1 §17.6.18) closes
+// its section. The body's w:sectPr (§17.6.17) controls the final section.
+// Check every changed mark and shift bounds only for an interior split.
+function carryDocumentSections(
+  part: OoxmlPart,
+  blocks: readonly OoxmlElement[]
+): DocumentSectionsEnumeration | undefined {
+  const change = storyBlockChange(blocks);
+  const previous = change?.previous.deref();
+  if (!change || !previous) return;
+  const cached = sectionsCache.get(previous);
+  if (!cached || bodySectionNode(cached.part) !== bodySectionNode(part)) return;
+  for (const index of change.replaced) {
+    const before = previous[index]!;
+    const after = blocks[index]!;
+    if (before.kind !== after.kind) return;
+    if (before.kind === 'paragraph' && paragraphSectionNode(before) !== paragraphSectionNode(after))
+      return;
+  }
+  const at = change.inserted;
+  if (at === undefined) return cached.result;
+  if (
+    cached.result.truncated ||
+    paragraphSectionNode(blocks[at - 1]!) ||
+    paragraphSectionNode(blocks[at]!)
+  )
+    return;
+  return {
+    truncated: false,
+    sections: cached.result.sections.map((section) =>
+      section.blockEndExclusive <= at
+        ? section
+        : {
+            ...section,
+            blockStart: section.blockStart > at ? section.blockStart + 1 : section.blockStart,
+            blockEndExclusive: section.blockEndExclusive + 1,
+          }
+    ),
+  };
 }
-const lastSectionEnumerations = new Map<string, CarriedSectionEnumeration>();
-const MAX_CARRIED_SECTION_ENUMERATIONS = 16;
 
 function enumerateSectionsUncached(
   part: OoxmlPart,
   blocks: readonly OoxmlElement[]
 ): DocumentSectionsEnumeration {
-  const bodySectPr = bodySectionNode(part);
-  if (blocks.length >= 16) {
-    const previous = lastSectionEnumerations.get(part.name);
-    const previousBlocks = previous?.blocks.deref();
-    if (
-      previous &&
-      previousBlocks &&
-      previousBlocks.length === blocks.length &&
-      previous.bodySectPr === bodySectPr
-    ) {
-      let changedCount = 0;
-      let canCarry = true;
-      for (let i = 0; i < blocks.length; i += 1) {
-        const block = blocks[i]!;
-        const before = previousBlocks[i]!;
-        if (block === before) continue;
-        changedCount += 1;
-        if (changedCount > 4) {
-          canCarry = false;
-          break;
-        }
-        const curSect = block.kind === 'paragraph' ? paragraphSectionNode(block) : undefined;
-        const prevSect = before.kind === 'paragraph' ? paragraphSectionNode(before) : undefined;
-        if (curSect !== prevSect) {
-          canCarry = false;
-          break;
-        }
-      }
-      if (canCarry) {
-        lastSectionEnumerations.delete(part.name);
-        lastSectionEnumerations.set(part.name, {
-          blocks: weakRefOf(blocks),
-          bodySectPr,
-          result: previous.result,
-        });
-        return previous.result;
-      }
-    }
-  }
   const sections: DocumentSection[] = [];
   let blockStart = 0;
   let truncated = false;
@@ -726,7 +725,6 @@ function enumerateSectionsUncached(
     blockStart = index + 1;
   }
 
-  let result: DocumentSectionsEnumeration;
   if (truncated) {
     // Hostile extra breaks ignored: extend the last accepted section over remaining blocks.
     if (sections.length > 0) {
@@ -736,45 +734,39 @@ function enumerateSectionsUncached(
         blockEndExclusive: blocks.length,
       };
     }
-    result = { sections, truncated: true };
-  } else if (blockStart < blocks.length || sections.length === 0) {
+    return { sections, truncated: true };
+  }
+
+  const bodySectPr = bodySectionNode(part);
+  // Final section: remaining blocks governed by the body-level `w:sectPr`. When every block
+  // already closed a paragraph-level section, still honour a trailing body-level `sectPr` as
+  // an empty final section (common in multi-section packages). A document with neither yields
+  // one default section covering every block.
+  if (blockStart < blocks.length || sections.length === 0) {
     if (sections.length >= MAX_DOCUMENT_SECTIONS) {
       const last = sections[sections.length - 1]!;
       sections[sections.length - 1] = { ...last, blockEndExclusive: blocks.length };
-      result = { sections, truncated: true };
-    } else {
-      sections.push({
-        index: sections.length,
-        properties: parseSectionProperties(bodySectPr),
-        blockStart,
-        blockEndExclusive: blocks.length,
-      });
-      result = { sections, truncated };
+      return { sections, truncated: true };
     }
+    sections.push({
+      index: sections.length,
+      properties: parseSectionProperties(bodySectPr),
+      blockStart,
+      blockEndExclusive: blocks.length,
+    });
   } else if (bodySectPr) {
     if (sections.length >= MAX_DOCUMENT_SECTIONS) {
-      result = { sections, truncated: true };
-    } else {
-      sections.push({
-        index: sections.length,
-        properties: parseSectionProperties(bodySectPr),
-        blockStart,
-        blockEndExclusive: blocks.length,
-      });
-      result = { sections, truncated };
+      return { sections, truncated: true };
     }
-  } else {
-    result = { sections, truncated };
+    sections.push({
+      index: sections.length,
+      properties: parseSectionProperties(bodySectPr),
+      blockStart,
+      blockEndExclusive: blocks.length,
+    });
   }
 
-  if (blocks.length >= 16) {
-    lastSectionEnumerations.delete(part.name);
-    lastSectionEnumerations.set(part.name, { blocks: weakRefOf(blocks), bodySectPr, result });
-    if (lastSectionEnumerations.size > MAX_CARRIED_SECTION_ENUMERATIONS) {
-      lastSectionEnumerations.delete(lastSectionEnumerations.keys().next().value!);
-    }
-  }
-  return result;
+  return { sections, truncated };
 }
 
 /**

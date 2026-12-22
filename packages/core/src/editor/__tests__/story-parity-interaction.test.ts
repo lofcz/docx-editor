@@ -35,8 +35,8 @@ const LINK_URL = 'https://example.test/from-a-header';
 /** A one-row, two-column table. */
 const TABLE =
   '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' +
-  '<w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc>' +
-  '<w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+  '<w:tr><w:tc><w:p><w:r><w:t>abc</w:t></w:r></w:p></w:tc>' +
+  '<w:tc><w:p><w:r><w:t>def</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
 
 /** An external hyperlink run. */
 const LINK =
@@ -354,8 +354,8 @@ describe('table chrome paints against the story it belongs to', () => {
   });
 
   // The other half. A write commits under the OPEN scope, so chrome for a story the reader is
-  // not in can only ever plan against one part and commit against another. Word makes you
-  // enter the header first, and so does this.
+  // not in can only ever plan against one part and commit against another. The reader must
+  // enter the header first, and this surface does the same.
   test('the same handle is not offered while the caret is in the body', () => {
     const editor = mount();
     const { header, table } = headerTableOf(editor);

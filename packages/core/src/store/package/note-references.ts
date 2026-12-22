@@ -7,6 +7,7 @@
 // collectors share one budget so hostile parts cannot multiply a per-part cap. Mutation
 // callers MUST treat `budget.truncated` as atomic failure — never apply a partial rewrite.
 
+import { cachedUniqueNode, parentNodeOf } from './ooxml-edit.ts';
 import { WML_NAMESPACE_URI } from './ooxml-shared.ts';
 import type { OoxmlNode, OoxmlParagraphNode, OoxmlPart } from './ooxml-tree.ts';
 import type { OoxmlPackage } from './ooxml-package.ts';
@@ -21,7 +22,6 @@ import {
   MAX_NOTES_PER_PART,
 } from './note-nodes.ts';
 import { noteSegmentsWithAncestorsOf, segmentsOf } from '../store/tree-op-segments.ts';
-import { weakRefOf, type WeakRefOf } from './weak-ref.ts';
 
 const FOOTNOTES_REL =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes';
@@ -210,26 +210,22 @@ function collectParagraphNoteReferences(
   ancestors: readonly OoxmlNode[],
   includeReference?: (node: OoxmlNode, ancestors: readonly OoxmlNode[]) => boolean
 ): void {
-  // Always read the cached `segmentsOf` walk first; most paragraphs contain zero note
-  // references, so computing the per-node ancestor map eagerly wastes a second full walk.
-  const segments = segmentsOf(paragraph);
-  let ancestorsByNodeId: ReadonlyMap<string, readonly OoxmlNode[]> | null = null;
+  const projection = includeReference ? noteSegmentsWithAncestorsOf(paragraph) : null;
+  const segments = projection?.segments ?? segmentsOf(paragraph);
   // The caller (walk) already returned on a truncated budget; only charge() can truncate
   // here, and it reports that by returning false.
   for (const segment of segments) {
     if (hits.length >= maxHits) return;
     if (!charge(budget)) return;
     if (segment.node.kind !== 'noteReference') continue;
-    if (includeReference) {
-      ancestorsByNodeId ??= noteSegmentsWithAncestorsOf(paragraph).ancestorsByNodeId;
-      if (
-        !includeReference(segment.node, [
-          ...ancestors,
-          ...(ancestorsByNodeId.get(segment.node.id) ?? []),
-        ])
-      ) {
-        continue;
-      }
+    if (
+      includeReference &&
+      !includeReference(segment.node, [
+        ...ancestors,
+        ...(projection?.ancestorsByNodeId.get(segment.node.id) ?? []),
+      ])
+    ) {
+      continue;
     }
     pushReferenceHit(hits, segment.node, paragraph.id, segment.start, partName, maxHits);
   }
@@ -275,84 +271,72 @@ interface BudgetedNoteScanEntry {
 }
 
 const budgetedNoteScanMemos = new WeakMap<OoxmlNode, BudgetedNoteScanEntry>();
-interface ProjectedNoteScanSlot {
-  readonly singleKey: string;
-  readonly singleEntry: BudgetedNoteScanEntry;
-  map?: Map<string, BudgetedNoteScanEntry>;
-}
-const projectedNoteScanMemos = new WeakMap<OoxmlNode, ProjectedNoteScanSlot>();
+const projectedNoteScanMemos = new WeakMap<OoxmlNode, Map<string, BudgetedNoteScanEntry>>();
 const MAX_PROJECTED_NOTE_SCANS_PER_NODE = 8;
 
-function getProjectedNoteScan(
-  node: OoxmlNode,
-  key: string
-): BudgetedNoteScanEntry | undefined {
-  const slot = projectedNoteScanMemos.get(node);
-  if (!slot) return undefined;
-  if (slot.singleKey === key) return slot.singleEntry;
-  return slot.map?.get(key);
+/**
+ * After a text edit in one paragraph, references in other paragraphs keep their offsets.
+ * Only reuse a complete unfiltered scan if the changed paragraph still has no
+ * w:footnoteReference or w:endnoteReference (CT_FtnEdnRef, ECMA-376 Part 1
+ * §§17.11.14, 17.11.7). A split adds a paragraph visit and can split
+ * a segment. Charge both new paragraphs exactly as a fresh walk would.
+ */
+export function carryNoteReferencesAcrossTextEdit(
+  before: OoxmlPart,
+  paragraph: OoxmlParagraphNode,
+  after: OoxmlPart,
+  tail?: OoxmlParagraphNode
+): void {
+  const scan = budgetedNoteScanMemos.get(before.root);
+  if (!scan || scan.depth !== 0 || scan.partName !== after.name) return;
+  const previous = budgetedNoteScanMemos.get(paragraph);
+  if (!previous || previous.hits.length || previous.partName !== after.name) return;
+  const next = cachedUniqueNode(after.root, paragraph.id);
+  if (next?.kind !== 'paragraph') return;
+  // A scan stops at the outermost paragraph, including for nested text boxes.
+  let ancestor = parentNodeOf(after, next.id);
+  for (let depth = 0; ancestor; depth++) {
+    if (depth >= 64 || ancestor.kind === 'paragraph') return;
+    ancestor = parentNodeOf(after, ancestor.id);
+  }
+  const segments = segmentsOf(next);
+  if (tail) {
+    const rest = segmentsOf(tail);
+    if (
+      segments.some((s) => s.node.kind === 'noteReference') ||
+      rest.some((s) => s.node.kind === 'noteReference')
+    )
+      return;
+    const headCost = 1 + segments.length;
+    const tailCost = 1 + rest.length;
+    budgetedNoteScanMemos.set(next, { ...previous, visited: headCost });
+    budgetedNoteScanMemos.set(tail, { ...previous, visited: tailCost });
+    budgetedNoteScanMemos.set(after.root, {
+      ...scan,
+      visited: scan.visited - previous.visited + headCost + tailCost,
+    });
+    return;
+  }
+  if (
+    segments.length + 1 !== previous.visited ||
+    segments.some((s) => s.node.kind === 'noteReference')
+  )
+    return;
+  budgetedNoteScanMemos.set(next, previous);
+  budgetedNoteScanMemos.set(after.root, scan);
 }
 
 function cacheProjectedNoteScan(node: OoxmlNode, key: string, entry: BudgetedNoteScanEntry): void {
-  const slot = projectedNoteScanMemos.get(node);
-  if (!slot) {
-    projectedNoteScanMemos.set(node, { singleKey: key, singleEntry: entry });
-    return;
-  }
-  if (slot.singleKey === key) {
-    projectedNoteScanMemos.set(node, { singleKey: key, singleEntry: entry, map: slot.map });
-    return;
-  }
-  let cache = slot.map;
+  let cache = projectedNoteScanMemos.get(node);
   if (!cache) {
     cache = new Map();
-    slot.map = cache;
+    projectedNoteScanMemos.set(node, cache);
   }
-  if (!cache.has(key) && cache.size >= MAX_PROJECTED_NOTE_SCANS_PER_NODE - 1) {
+  if (!cache.has(key) && cache.size >= MAX_PROJECTED_NOTE_SCANS_PER_NODE) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);
   }
   cache.set(key, entry);
-}
-
-interface LastContainerNoteScan {
-  readonly children: WeakRefOf<readonly OoxmlNode[]>;
-  readonly entry: BudgetedNoteScanEntry;
-  readonly depth: number;
-  readonly partName: string;
-  readonly projectedKey: string | null;
-}
-const lastContainerNoteScans = new Map<string, LastContainerNoteScan>();
-const MAX_CONTAINER_NOTE_SCANS = 32;
-const CONTAINER_CARRY_MIN_CHILDREN = 32;
-const CONTAINER_CARRY_MAX_CHANGED = 4;
-
-function containerScanCacheKey(
-  nodeId: string,
-  partName: string,
-  projectedKey: string | null
-): string {
-  return projectedKey ? `${partName}\0${nodeId}\0${projectedKey}` : `${partName}\0${nodeId}`;
-}
-
-function rememberContainerNoteScan(
-  nodeId: string,
-  children: readonly OoxmlNode[],
-  entry: BudgetedNoteScanEntry,
-  projectedKey: string | null
-): void {
-  const key = containerScanCacheKey(nodeId, entry.partName, projectedKey);
-  lastContainerNoteScans.delete(key);
-  lastContainerNoteScans.set(key, {
-    children: weakRefOf(children),
-    entry,
-    depth: entry.depth,
-    partName: entry.partName,
-    projectedKey,
-  });
-  if (lastContainerNoteScans.size > MAX_CONTAINER_NOTE_SCANS) {
-    lastContainerNoteScans.delete(lastContainerNoteScans.keys().next().value!);
-  }
 }
 
 /**
@@ -423,7 +407,7 @@ function collectNoteReferencesWithProjection(
   if (external === undefined && (includeReference === undefined || includeReferenceCache)) {
     const rootProjectedKey = projectedKey([]);
     const cached = rootProjectedKey
-      ? getProjectedNoteScan(part.root, rootProjectedKey)
+      ? projectedNoteScanMemos.get(part.root)?.get(rootProjectedKey)
       : budgetedNoteScanMemos.get(part.root);
     if (cached !== undefined && cached.depth === 0 && cached.partName === part.name) {
       budgetedNoteScanMemoStats.budgetFreeRootReuses += 1;
@@ -444,7 +428,7 @@ function collectNoteReferencesWithProjection(
   let prunes = 0;
   const ancestors: OoxmlNode[] = [];
 
-  const walk = (node: OoxmlNode, depth: number, nodeProjectedKey: string | null): void => {
+  const walk = (node: OoxmlNode, depth: number): void => {
     if (hits.length >= maxHits || budget.truncated) return;
     if (depth > 64) {
       if (pruneDeep) {
@@ -462,8 +446,9 @@ function collectNoteReferencesWithProjection(
     // at exactly the node the unmemoized walk stops at. Paragraph answers never depend
     // on depth (segmentsOf only, and depth ≤ 64 held to get here), so a paragraph
     // re-parented deeper by a structural edit still reuses its entry.
+    const nodeProjectedKey = projectedKey(ancestors);
     const cached = nodeProjectedKey
-      ? getProjectedNoteScan(node, nodeProjectedKey)
+      ? projectedNoteScanMemos.get(node)?.get(nodeProjectedKey)
       : includeReference === undefined
         ? budgetedNoteScanMemos.get(node)
         : undefined;
@@ -479,117 +464,6 @@ function collectNoteReferencesWithProjection(
       if (pruneDeep) budgetedNoteScanMemoStats.budgetFreeReuses += 1;
       else budgetedNoteScanMemoStats.reuses += 1;
       return;
-    }
-
-    // Wide container carry-over: when an edit rebuilds `w:body` (thousands of direct children)
-    // and replaces only a few hitless paragraphs, verify just the changed children instead of
-    // looking up every unchanged child's WeakMap entry on every keystroke.
-    if (
-      node.kind !== 'textValue' &&
-      node.kind !== 'paragraph' &&
-      node.children.length >= CONTAINER_CARRY_MIN_CHILDREN &&
-      (nodeProjectedKey !== null || includeReference === undefined)
-    ) {
-      const prev = lastContainerNoteScans.get(
-        containerScanCacheKey(node.id, part.name, nodeProjectedKey)
-      );
-      const prevChildren = prev?.children.deref();
-      if (
-        prev &&
-        prevChildren &&
-        prevChildren.length === node.children.length &&
-        prev.depth === depth &&
-        prev.partName === part.name &&
-        prev.projectedKey === nodeProjectedKey &&
-        hits.length + prev.entry.hits.length < maxHits
-      ) {
-        const changed: number[] = [];
-        for (let i = 0; i < node.children.length; i += 1) {
-          if (node.children[i] !== prevChildren[i]) {
-            changed.push(i);
-            if (changed.length > CONTAINER_CARRY_MAX_CHANGED) break;
-          }
-        }
-        if (changed.length <= CONTAINER_CARRY_MAX_CHANGED) {
-          ancestors.push(node);
-          const childProjectedKey = projectedKey(ancestors);
-          let deltaVisited = 0;
-          let canCarry = true;
-          for (let c = 0; c < changed.length; c += 1) {
-            const idx = changed[c]!;
-            const prevChild = prevChildren[idx]!;
-            const curChild = node.children[idx]!;
-            if (curChild.kind !== 'paragraph' || prevChild.kind !== 'paragraph') {
-              canCarry = false;
-              break;
-            }
-            const prevChildEntry = childProjectedKey
-              ? getProjectedNoteScan(prevChild, childProjectedKey)
-              : budgetedNoteScanMemos.get(prevChild);
-            if (
-              !prevChildEntry ||
-              prevChildEntry.hits.length > 0 ||
-              prevChildEntry.partName !== part.name
-            ) {
-              canCarry = false;
-              break;
-            }
-            const probeBudget = createNoteReferenceScanBudget(
-              Number.POSITIVE_INFINITY,
-              Number.POSITIVE_INFINITY
-            );
-            const probeHits: NoteReferenceHit[] = [];
-            charge(probeBudget);
-            collectParagraphNoteReferences(
-              curChild,
-              probeHits,
-              probeBudget,
-              maxHits,
-              part.name,
-              ancestors,
-              includeReference
-            );
-            if (probeHits.length > 0 || probeBudget.truncated) {
-              canCarry = false;
-              break;
-            }
-            const curChildEntry: BudgetedNoteScanEntry = {
-              hits: NO_NOTE_HITS,
-              visited: probeBudget.visited,
-              depth: depth + 1,
-              partName: part.name,
-            };
-            if (childProjectedKey) cacheProjectedNoteScan(curChild, childProjectedKey, curChildEntry);
-            else if (includeReference === undefined) budgetedNoteScanMemos.set(curChild, curChildEntry);
-            deltaVisited += probeBudget.visited - prevChildEntry.visited;
-          }
-          ancestors.pop();
-          const carriedVisited = prev.entry.visited + deltaVisited;
-          if (
-            canCarry &&
-            carriedVisited >= 0 &&
-            carriedVisited <= budget.maxVisited - budget.visited
-          ) {
-            budget.visited += carriedVisited;
-            for (const hit of prev.entry.hits) hits.push(hit);
-            const entry: BudgetedNoteScanEntry =
-              carriedVisited === prev.entry.visited
-                ? prev.entry
-                : {
-                    hits: prev.entry.hits,
-                    visited: carriedVisited,
-                    depth,
-                    partName: part.name,
-                  };
-            if (nodeProjectedKey) cacheProjectedNoteScan(node, nodeProjectedKey, entry);
-            else if (includeReference === undefined) budgetedNoteScanMemos.set(node, entry);
-            rememberContainerNoteScan(node.id, node.children, entry, nodeProjectedKey);
-            if (pruneDeep) budgetedNoteScanMemoStats.budgetFreeReuses += 1;
-            else budgetedNoteScanMemoStats.reuses += 1;
-            return;
-          }
-        }
-      }
     }
 
     const startVisited = budget.visited;
@@ -608,10 +482,9 @@ function collectNoteReferencesWithProjection(
         ancestors,
         includeReference
       );
-    } else if (node.children.length > 0) {
+    } else {
       ancestors.push(node);
-      const childProjectedKey = projectedKey(ancestors);
-      for (const child of node.children) walk(child, depth + 1, childProjectedKey);
+      for (const child of node.children) walk(child, depth + 1);
       ancestors.pop();
     }
 
@@ -640,16 +513,9 @@ function collectNoteReferencesWithProjection(
     };
     if (nodeProjectedKey) cacheProjectedNoteScan(node, nodeProjectedKey, entry);
     else if (includeReference === undefined) budgetedNoteScanMemos.set(node, entry);
-    if (
-      node.kind !== 'paragraph' &&
-      node.children.length >= CONTAINER_CARRY_MIN_CHILDREN &&
-      (nodeProjectedKey !== null || includeReference === undefined)
-    ) {
-      rememberContainerNoteScan(node.id, node.children, entry, nodeProjectedKey);
-    }
   };
 
-  walk(part.root, 0, projectedKey(ancestors));
+  walk(part.root, 0);
   return hits;
 }
 
@@ -662,6 +528,61 @@ export function collectNoteReferences(
   }
 ): readonly NoteReferenceHit[] {
   return collectNoteReferencesWithProjection(part, options);
+}
+
+const deepReferenceLookups = new WeakMap<OoxmlNode, Map<string, NoteReferenceHit | null>>();
+
+/**
+ * The first reference to one note in a part, in document order, or null when the part holds
+ * none (footnoteReference and endnoteReference, CT_FtnEdnRef; ECMA-376 Part 1, 17.11.14 and
+ * 17.11.7).
+ *
+ * `collectNoteReferences` stops at 20,000 hits and skips content nested deeper than 64 levels,
+ * so its answer cannot prove that a reference is absent. This lookup first reads that memoized
+ * scan without a hit cap. When the scan does not hold the reference, an iterative walk with no
+ * depth cutoff checks the whole part. Its answer is cached by the part root, which a change to
+ * another part leaves the same.
+ */
+export function findNoteReference(
+  part: OoxmlPart,
+  noteKind: NoteKind,
+  noteId: number
+): NoteReferenceHit | null {
+  const matches = (hit: NoteReferenceHit): boolean =>
+    hit.noteKind === noteKind && hit.noteId === noteId;
+  const scanned = collectNoteReferences(part, { maxHits: Number.POSITIVE_INFINITY }).find(matches);
+  if (scanned) return scanned;
+  const key = `${noteKind}:${noteId}`;
+  let lookups = deepReferenceLookups.get(part.root);
+  if (!lookups) {
+    lookups = new Map();
+    deepReferenceLookups.set(part.root, lookups);
+  }
+  if (lookups.has(key)) return lookups.get(key) ?? null;
+  // An explicit stack, so nesting depth cannot overflow the call stack. Children are pushed
+  // in reverse, so the walk visits them in document order.
+  const stack: OoxmlNode[] = [part.root];
+  let found: NoteReferenceHit | null = null;
+  while (stack.length > 0 && found === null) {
+    const node = stack.pop()!;
+    if (node.kind === 'textValue') continue;
+    if (node.kind === 'paragraph') {
+      const hits: NoteReferenceHit[] = [];
+      for (const segment of segmentsOf(node)) {
+        if (segment.node.kind !== 'noteReference') continue;
+        pushReferenceHit(hits, segment.node, node.id, segment.start, part.name, 1);
+        found = hits.find(matches) ?? null;
+        if (found) break;
+        hits.length = 0;
+      }
+      continue;
+    }
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      stack.push(node.children[index]!);
+    }
+  }
+  lookups.set(key, found);
+  return found;
 }
 
 /**

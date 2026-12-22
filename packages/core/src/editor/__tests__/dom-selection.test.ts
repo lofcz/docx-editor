@@ -3,7 +3,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer, layoutSemanticDocument } from '../../layout/semantic-layout.ts';
 import { paintSemanticLayout } from '../../output/semantic-paint.ts';
@@ -588,6 +588,21 @@ test('a model position with CSS delimiters in its id is mapped without parsing t
   root.remove();
 });
 
+test('a native caret between blocks is replaced, even when it maps to the model caret', () => {
+  // A caret in an empty paragraph sits on its container. When an edit removes that paragraph,
+  // the container index addresses the next block, so the read-back matches the model caret,
+  // but the browser later moves such a caret to the nearest text, which can be the paragraph
+  // before. The write must put the caret in the line.
+  const root = paintedLine([{ text: 'next', paragraphId: 'p2', start: 0 }]);
+  document.body.append(root);
+  const caret = { paragraphId: 'p2', offset: 0 };
+  getSelection()!.setBaseAndExtent(root, 0, root, 0);
+  expect(semanticSelectionFromDom(root, getSelection())).toEqual({ anchor: caret, head: caret });
+  expect(applySelectionToDom(root, { anchor: caret, head: caret }, getSelection())).toBe(true);
+  expect(getSelection()!.anchorNode).toBe(root.querySelector('span')!.firstChild);
+  root.remove();
+});
+
 describe('selection equality', () => {
   const at = (offset: number) => ({ paragraphId: 'p1', offset });
 
@@ -668,4 +683,71 @@ test('an endpoint on a paragraph mark does not read back inside a text box on it
   seat.append(mark);
   line.append(box, seat);
   expect(positionFromDomPoint(mark, 0, root)).toEqual({ paragraphId: 'p', offset: 2 });
+});
+
+describe('a range end with no painted place', () => {
+  // Offset 0 holds an anchored drawing (`wp:anchor`), which paints outside the line, so the
+  // first painted text starts at offset 1. Select All in such a story still highlights.
+  function story(): HTMLElement {
+    const root = paintedLine([{ text: 'Sample', paragraphId: 'p1', start: 1 }]);
+    const second = paintedLine([{ text: 'License', paragraphId: 'p2', start: 0 }]);
+    root.append(...second.childNodes);
+    document.body.replaceChildren(root);
+    return root;
+  }
+
+  test('highlights from the first painted text, in both directions', () => {
+    const root = story();
+    const start = { paragraphId: 'p1', offset: 0 };
+    const end = { paragraphId: 'p2', offset: 7 };
+    expect(applySelectionToDom(root, { anchor: start, head: end }, getSelection())).toBe(true);
+    expect(getSelection()!.toString()).toBe('SampleLicense');
+    expect(applySelectionToDom(root, { anchor: end, head: start }, getSelection())).toBe(true);
+    expect(getSelection()!.toString()).toBe('SampleLicense');
+    expect(getSelection()!.anchorNode!.textContent).toBe('License');
+  });
+
+  test('a range over the drawing alone shows no highlight', () => {
+    const root = story();
+    const range = {
+      anchor: { paragraphId: 'p1', offset: 0 },
+      head: { paragraphId: 'p1', offset: 1 },
+    };
+    expect(applySelectionToDom(root, range, getSelection())).toBe(false);
+  });
+
+  test('a collapsed caret there is still refused', () => {
+    const root = story();
+    const caret = { paragraphId: 'p1', offset: 0 };
+    expect(applySelectionToDom(root, { anchor: caret, head: caret }, getSelection())).toBe(false);
+  });
+});
+
+test('a stale preferred page does not force a full DOM search for a complete paragraph', () => {
+  const part = readOoxmlPart(
+    `<w:document ${PICTURE_NAMESPACES}><w:body><w:p><w:r><w:t>Start</w:t></w:r></w:p>` +
+      '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>End</w:t></w:r></w:p></w:body></w:document>',
+    { name: '/word/document.xml', contentType: 'application/xml' }
+  );
+  if (!part.ok) throw new Error(part.reason);
+  const layout = layoutSemanticDocument(part.part, 1, { measurer: createFixedMeasurer(6, 14) });
+  expect(layout.pages).toHaveLength(2);
+  const root = document.createElement('div');
+  document.body.append(root);
+  paintSemanticLayout(root, layout);
+  const paragraphId =
+    root.children[1]!.querySelector<HTMLElement>('[data-start]')!.dataset.paragraphId!;
+  const point = { paragraphId, offset: 1 };
+  const selection = { anchor: point, head: point };
+  const query = spyOn(root, 'querySelectorAll');
+  try {
+    expect(
+      applySelectionToDom(root, selection, document.getSelection(), { preferredPageIndex: 0 })
+    ).toBe(true);
+    expect(query).not.toHaveBeenCalled();
+    expect(semanticSelectionFromDom(root, document.getSelection())).toEqual(selection);
+  } finally {
+    query.mockRestore();
+    root.remove();
+  }
 });

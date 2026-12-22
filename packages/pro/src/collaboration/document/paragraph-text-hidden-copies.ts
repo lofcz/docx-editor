@@ -4,10 +4,9 @@ Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/pro/LICE
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
 /**
- * The hidden places of characters a routed edit deletes.
- *
- * A paragraph can hold a character it does not show: a copy another paragraph shows, or the
- * original behind such a copy. Deleting only the shown place would let a hidden one show.
+ * Hidden copies of the characters a plan deletes. A paragraph can hold a character twice and
+ * show it once, so deleting the shown place must also delete the hidden ones, or they show in
+ * its place.
  */
 import type * as Y from 'yjs';
 import { deletePositions, itemIdsAt, type ItemId } from './yjs-items.ts';
@@ -20,18 +19,11 @@ import { isCopyAt, textIdentities, type TextIdentities } from './paragraph-text-
 /** What a write deletes from where its paragraph showed it, by identity. */
 export function deletedIdentities(write: ParagraphWrite<Token>): Set<string> {
   const gone = new Set<string>();
-  const retained = new Set(write.after.flatMap((token) => (token.source ? [token.source] : [])));
-  for (const step of write.steps)
-    if (step.op === 'eq') {
-      const at = write.before[step.before]!.position;
-      const identity = at === undefined ? null : write.identities[at];
-      if (identity) retained.add(identity);
-    }
   for (const step of write.steps) {
     if (step.op !== 'del') continue;
     const position = write.before[step.before]!.position;
     const identity = position === undefined ? null : write.identities[position];
-    if (identity && !retained.has(identity)) gone.add(identity);
+    if (identity) gone.add(identity);
   }
   return gone;
 }
@@ -78,7 +70,7 @@ export function hiddenCopiesInPlan<
  * Hidden places of deleted characters in one planned paragraph, by item ID, and for each the
  * identity it holds in its first place, or null for a copy.
  */
-export interface HiddenCopies<Write> {
+interface HiddenCopies<Write> {
   readonly write: Write;
   readonly ids: readonly ItemId[];
   readonly originals: readonly (string | null)[];

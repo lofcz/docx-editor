@@ -1,5 +1,114 @@
 # @docx-editor.dev/pro
 
+## 2.46.0
+
+### Minor Changes
+
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). Participants keep [concurrent changes to different section properties](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1661), including header and footer distances. Fixes #2679
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). [Concurrent comment deletion](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1661) leaves no orphaned thread entry, and simultaneous replies remain available as separate comments.
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). [Text typed at the start of a cell](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1661) stays before the moved text when another participant removes the table.
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). [Simultaneous first replies](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1661) share one thread entry, so you can resolve, reopen, and delete the comment.
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). Rooms use less memory by storing each unedited theme, font table, web settings, and effects style part once.
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). [Concurrent paragraph splits](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1561), multiline inserts, and undo preserve text order and other participants’ changes. Fixes #1972
+- 0678a5f: Clients confirm a room drain only after the server acknowledges their edits. The server reports incompatible connections and backup status, and preserves the original room if a backup fails.
+- 0678a5f: Deploy the 2.45.1 bridge before a [live upgrade from format 1.5.5.1 to 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). Verify participant recovery, backups, and exports before you switch room servers.
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). [Smaller room records](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1661) reduce room size by 5% to 18%, so participants download less data when they join.
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). Undo restores an accepted deletion suggestion for everyone, and concurrent edits preserve the remaining deleted text when you save.
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). A content control keeps its identity when participants suggest removing it and editing its contents at the same time. Fixes #2787
+- 0678a5f: In collaboration, an undo of a comment that another participant replied to, or deleted, changes nothing, and an undo of the first comment or first reply keeps the comment parts, so replies keep their thread. `isNewCommentJournal` in `@docx-editor.dev/core/collaboration/replication` tells a collaboration port which journal adds one comment or reply and nothing else.
+- 0678a5f: [Breaking collaboration upgrade to format 1.6.6.2](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1662). [Undo and redo](https://www.docx-editor.dev/docs/2.x/pro/collaboration-versions#upgrade-rooms-to-format-1661) preserve other participants’ paragraph formatting and page setup. Fixes #2685
+
+### Patch Changes
+
+- 61caf83: Run Pro Vue components in one app on Vue 3.3 and 3.4 to prevent duplicate label IDs. Keep component creation order consistent during hydration and set a distinct `app.config.idPrefix` per Vue 3.5 app.
+- 61caf83: Browser spellcheck keeps Korean syllables in order when you start typing immediately after you click in a paragraph. A whole-run correction targets the removed word even if the editor still shows an earlier selection.
+- d6cf0d1: Keep focused comment drafts and replies above floating controls when the editor uses bottom scroll padding.
+- 6d1d63c: The collaboration examples resolve the React adapter after a workspace install. The WebRTC demo avoids redrawing the editor for each acknowledgment.
+- 6d1d63c: The [SQLite recovery example](https://www.docx-editor.dev/docs/2.x/pro/collaboration-server#check-your-storage-implementation) retries a delayed drain once and saves accepted edits before shutdown. Update the recovery script in the bridge installation to use this behavior.
+- 0678a5f: In collaboration, a comment keeps its text when its author undoes it while another participant restores it at the same time. Before, the comment could come back empty and its thread refused a resolve.
+- Updated dependencies: @docx-editor.dev/core@2.46.0, @docx-editor.dev/react@2.46.0, @docx-editor.dev/vue@2.46.0
+
+## 2.45.1
+
+No changes in this release.
+
+## 2.45.0
+
+### Minor Changes
+
+- f163ceb: Add the `@docx-editor.dev/pro/hyphenation` module, which hyphenates words at line ends in documents that turn on automatic hyphenation. Your app supplies the patterns of each language with the `patterns` option, and each language loads only when a document needs it. Fixes #2689
+- 58b8195: Add `browserSpellcheckModule()` to `@docx-editor.dev/pro`, which lets the browser spellchecker and proofing extensions such as Grammarly, LanguageTool, and Harper check the document. Accepted fixes support undo, tracked changes, and collaboration, and painted text carries each run's language and no-proofing setting.
+- fe7b925: Add the `keepOriginalRevisions` option to document compare, which keeps the original's tracked changes and records the differences from its accepted text on top of them. Text that the original inserts and the revised document drops becomes a deletion inside that insertion, and the Compare documents dialog offers the option when the open document has tracked changes. Fixes #2852
+- f163ceb: `parseTexPatterns()` and `parseHyphenDic()` read TeX hyphenation pattern files and hyphen dictionaries into the data that the `patterns` option of the hyphenation module takes, and refuse features that the engine cannot apply.
+- 662c3e7: The collaboration client pauses editing during a room upgrade and tells you when to reload. The Hocuspocus server can drain clients, backfill exports, and coordinate room ownership with compatible storage.
+
+### Patch Changes
+
+- 32ba277: Use the collaboration bridge in the Hocuspocus examples. Try PostgreSQL or S3 with one server per room.
+- 88c847d: The collaboration server releases the lock when a room load fails. A queued save from that load cannot overwrite later edits.
+- d4c59e3: In a collaboration room, one participant can propose deleting a whole content control while another types inside it. The control stays one control, and the typed text joins the proposed deletion.
+- Updated dependencies: @docx-editor.dev/core@2.45.0, @docx-editor.dev/react@2.45.0, @docx-editor.dev/vue@2.45.0
+
+## 2.44.0
+
+### Minor Changes
+
+- 32096e4: Use `describeDocumentRejection` to explain why a package failed to open. PDF export, Markdown export, and document comparison identify the limit that stopped processing. Fixes #2692 and #2695
+
+### Patch Changes
+
+- 50c24f3: In a collaboration session, a relationship that a participant adds to a header or footer part while another participant removes that part no longer stays in saved copies or in a new part with the same name. Fixes #2391
+- 6cbf46f: In a collaboration session, text typed after joined text goes back with that text when the join is undone, also after a participant deleted the character the text was typed after. Fixes #2481
+- 76e9113: In a collaboration session, text that a participant types in joined text stays with that text when another participant undoes a later deletion across paragraphs, also after an earlier join and its undo. Fixes #2408
+- fac1e20: In a collaboration session, undo of a deletion across paragraphs puts the deleted text back at the end of the first paragraph. Fixes #2371
+- 9a4aad7: In a collaboration session, undoing a new paragraph that has its own paragraph properties no longer blocks the page in a long document. Fixes #2659
+- d556ab1: In a collaboration session, undoing a new paragraph in a long document no longer blocks the page. The undo now takes about as long as the same undo outside a session, for the participant who undoes and for every other participant. Fixes #2595
+- 0ec0251: In a collaboration session, text that a participant types at the end of joined text while another participant undoes the join stays with the paragraph that the undo restores. Fixes #2469
+- fa9c653: In a collaboration session, a participant who undoes a deletion in joined text gets the characters back in their own paragraph when another participant has undone the join. Fixes #2422
+- e8cc7a7: In a collaboration session, undo of a paste keeps a paragraph that a peer split off a pasted paragraph after the restored paragraphs, also after an earlier undo by that peer. Fixes #2389
+- 32096e4: `compareDocuments` compares documents whose `mc:Ignorable`, `xsi:type`, or `Requires` values name a namespace prefix declared on an element below the part root, and a read error during a compare returns a typed refusal instead of throwing. Fixes #2693
+- ab724a1: Document compare no longer shows text in a mix of both documents' default fonts, sizes, and spacing when their document defaults differ. The result keeps the original defaults. When the default paragraph style also differs, the result records the revised look in that style as tracked formatting changes, so Accept all shows the revised look and Reject all shows the original look. Fixes #2706
+- e720c28: Document compare refuses fewer document pairs. It now handles section breaks that only one document has, with their headers and footers, range markers between table rows or cells, and page borders or section note settings that only the revised document adds. A comment anchored in a removed row or table stays anchored and balanced. Fixes #2702
+- 3aed012: Document compare keeps bookmark and comment ranges paired, and keeps each comment's reference, when an input deletes content or a table row that holds a range marker or when a comment range ends between two blocks. Fixes #2697
+- 32096e4: A compare deletes or inserts a trailing paragraph as a whole, so each paragraph keeps its own text and punctuation when you accept or reject the changes. Fixes #2694
+- 524e782: Document compare shows a rewritten passage as its new paragraphs followed by its old ones, instead of alternating them, and keeps unchanged words in lightly edited paragraphs. Fixes #2700
+- ef93ee4: Moving a table by cut and paste keeps peer typing attached to the copied characters. Only the first matching paste in the editor that made the cut moves those edits.
+- 917be65: When you cut whole table rows and paste them at a cell caret or over selected rows, concurrent typing in the cut cells follows the rows to their new location.
+- 917be65: When you drag whole paragraphs in a collaboration session, text that another participant types into them follows the paragraphs to their new location.
+- 989fe3f: A participant that joins a collaboration room reads the room in shorter tasks, so a long document blocks the joining page for less time. An abort while the join reads the room now ends the join. Part of #2634
+- a713550: In a collaboration session, a paragraph or table that a participant adds to a block content control while another participant removes the control and keeps its content now stays where the control was. Fixes #2395
+- a9e3405: Fix interactions between recent editing fixes: published reads no longer write, a save refresh of field results adds no undo step in collaboration, data-bound lock refusals name their reason, and text that a peer deleted with its paragraph stays deleted for every participant.
+- bda4106: In a collaboration session, an undo no longer removes a header or footer that another participant typed in since it was created or unlinked, and says why. A table cell selection keeps the cells that are left after another participant deletes rows or columns. Fixes #2490. Fixes #2491
+- 1c80f1b: An edit that gives a removed node's id to a different element in another place now reaches every collaboration participant instead of being rolled back or hidden from one peer. Fixes #2343
+- 24b74f2: Presence returns after a collaboration provider reconnects, and the unsynced change count includes edits made while disconnected. Fixes #2624
+- 6805511: When tracked changes use balloons, the empty review pane explains where visible changes open.
+- 917be65: Formatting or undoing a change across a whole shared document does less work on each editor, because paragraphs without text from a concurrent move are no longer scanned character by character.
+- 917be65: Formatting or undoing a change across a whole shared document takes less time on the editor that makes it and on each editor that receives it.
+- 0300b76: A table of contents that the editor inserts or refreshes ends each row with a PAGEREF field to the heading's bookmark, so the row's page number follows its heading. Fixes #2350
+- 96234e5: Inserted and refreshed table of contents rows carry only their TOC1 to TOC9 paragraph style, so the styles set the level indent, spacing, and alignment. A refresh no longer keeps the direct paragraph formatting of the old rows. Fixes #2374
+- 4af4152: Inserting or rebuilding a table of contents defines the TOC1 to TOC9 paragraph styles its rows use when the document lacks them. Fixes #2353
+- Updated dependencies: @docx-editor.dev/core@2.44.0, @docx-editor.dev/react@2.44.0, @docx-editor.dev/vue@2.44.0
+
+## 2.43.0
+
+### Patch Changes
+
+- d4b675d: In a collaboration session, undo keeps text that it lost after a peer split, joined, or deleted the paragraphs that the undone edit changed, and restores paragraph order after a peer splits a pasted paragraph. Fixes #2283, Fixes #2284, Fixes #2285.
+- 2a6a86c: You can select and copy text in the review rail and in review balloons: comments, replies, author names, dates, and tracked-change text. Buttons and other card controls keep the document caret. Fixes #2293
+- Updated dependencies: @docx-editor.dev/core@2.43.0, @docx-editor.dev/react@2.43.0, @docx-editor.dev/vue@2.43.0
+
+## 2.42.1
+
+### Patch Changes
+
+- c238bf0: Next.js apps that render the editor build again with Turbopack, the default bundler since Next.js 16. In 2.42.0, `next build` failed with `Module not found: Can't resolve '@napi-rs/canvas'`, or with `non-ecmascript placeable asset` when that package was installed. Update `emf-converter` to 5.0.4, whose Node build marks its optional `@napi-rs/canvas` import so that bundlers leave it alone. Fixes the build without a change to `next.config`.
+
+## 2.42.0
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/core@2.42.0, @docx-editor.dev/react@2.42.0, @docx-editor.dev/vue@2.42.0
+
 ## 2.41.1
 
 No changes in this release.

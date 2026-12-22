@@ -3,11 +3,9 @@ Copyright (c) 2026 Eigenpal, Inc. All rights reserved.
 Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/pro/LICENSE.md.
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
-import { retainsCreatedDescriptor } from './undo-created-descriptors.ts';
-import * as resourceRecords from './registry-resource-records.ts';
-import { BirthUndoDependencies } from './birth-undo-dependencies.ts';
 import { subscribeTextReads } from './registry-text-reads.ts';
-import { registryTrackedTypes } from './registry-tracked-types.ts';
+import { TEXT_DELETIONS_KEY } from './paragraph-text-deletions.ts';
+import { TEXT_DECISIONS_KEY } from './paragraph-text-decisions.ts';
 import { keepFormattingMarkers } from './yjs-items.ts';
 import { compareDocumentOrder } from './registry-document-order.ts';
 import { RegistryHistory } from './registry-history.ts';
@@ -16,30 +14,32 @@ import { captureInsertionBoundary } from './split-text-boundaries.ts';
 import { SplitTextSources, type SplitTextRange } from './split-text-sources.ts';
 import { SplitSiblingOrders } from './split-sibling-order.ts';
 import { NODE_SPLIT_POINTS_FIELD } from './split-points.ts';
-import { textRecord, textRecordValue, spliceAtomicText, spliceTextValue } from './record-text.ts';
 import * as Y from 'yjs';
 import type { CanonicalBinaryDescriptor } from '@docx-editor.dev/core/collaboration/replication';
 import { partNameKey } from '@docx-editor.dev/core/store';
-import { type LogicalId, type NodeIdentityMeta, wordFacingIdsOf } from './identity.ts';
+import { type LogicalId, type NodeIdentityMeta, documentFacingIdsOf } from './identity.ts';
 import { SplitDedupIndex, type SplitTextOverlays } from './split-dedup.ts';
 import { runIsPresent } from './run-text-reads.ts';
 import { mergeLimits, rejectDangerousKey, type DocumentLimits } from './limits.ts';
 import {
   NODE_CHILDREN_FIELD,
-  NODE_ATOMIC_TEXT_FIELD,
   NODE_DELETED_FIELD,
   NODE_UNDONE_FIELD,
   NODE_REPLACED_BY_FIELD,
   NODE_SHELL_FIELD,
   NODE_TEXT_FIELD,
+  SPLIT_BRANCH_FIELDS,
   childArrayOf,
   internNamespace,
   namespaceIdOf,
   isElementRecord,
   isNodeMap,
   isTextNodeMap,
+  makeBinaryEntry,
   makeElementRecord,
   makePartEntry,
+  makeRelationshipEntry,
+  makeTextRecord,
   nodeRecordReplacedBy,
   nodeRecordSplitFrom,
   nodeRecordSplitLineage,
@@ -56,7 +56,7 @@ import {
   type SharedRecord,
   type TextRecord,
 } from './schema.ts';
-import { readRelationships } from './relationship-store.ts';
+import { readRelationships, relationshipKey } from './relationship-store.ts';
 import { observeRegistrySchema } from './registry-observers.ts';
 import {
   assignFirstReachableParents,
@@ -73,6 +73,7 @@ import {
   writeSharedBinding,
 } from './registry-side-maps.ts';
 import {
+  asTrackedType,
   assertNoParentFieldsIn,
   elementRecordOf,
   isLogicalIdKey,
@@ -85,12 +86,13 @@ import {
 } from './registry-node-reads.ts';
 import {
   addListing,
+  PendingListings,
   syncChildListings,
   unlistChildIds,
   type ChildListings,
 } from './registry-listings.ts';
 import { AdoptionIndex } from './registry-adoption.ts';
-import { InlineIndex } from './paragraph-inline-index.ts';
+import { InlineIndex, isOutOfDocument } from './paragraph-inline-index.ts';
 import { INLINE_FIELD } from './paragraph-text.ts';
 import {
   readBinaries,
@@ -98,7 +100,8 @@ import {
   readContentTypeOverrides,
   readPartEntries,
 } from './registry-package-reads.ts';
-import { NumberingUndoDependencies } from './numbering-undo-dependencies.ts';
+import { retainsNumberingInfrastructure } from './undo-numbering.ts';
+import { nodeRecordDeleteFilter } from './undo-delete-filter.ts';
 
 /** Child-ID arrays are the only replicated membership and order authority. */
 export class DocumentRegistry {
@@ -115,6 +118,7 @@ export class DocumentRegistry {
   private readonly reparented = new Set<LogicalId>();
   /** Every child-array listing. Derived, never replicated. */
   private listings = new Map<LogicalId, Set<LogicalId>>();
+  private readonly pendingListings = new PendingListings();
   private childrenSnapshot = new Map<LogicalId, readonly LogicalId[]>();
   private readonly adoption: AdoptionIndex;
   /** Which paragraph's shared text holds each inline ID. */
@@ -145,14 +149,13 @@ export class DocumentRegistry {
   private partCountCache = -1;
 
   private readonly stopObserving: () => void;
-  private readonly numberingDependencies: NumberingUndoDependencies;
-  private readonly birthDependencies: BirthUndoDependencies;
 
   constructor(
     readonly doc: Y.Doc,
     limits?: Partial<DocumentLimits>
   ) {
     this.stopKeepingMarkers = keepFormattingMarkers(doc);
+    this.pendingListings.attach(doc);
     this.schema = packageSchemaOf(doc);
     this.limits = mergeLimits(limits);
     this.splitDedup = new SplitDedupIndex(this.schema.nodes);
@@ -171,7 +174,8 @@ export class DocumentRegistry {
           a,
           b
         ),
-      (id) => this.splitSiblings.textChanged(id)
+      (id) => this.splitSiblings.textChanged(id),
+      (id) => isOutOfDocument(this, id, (at) => this.parentIndex.get(at) ?? null)
     );
     this.adoption = new AdoptionIndex(this.schema.nodes, {
       kindOf: (id) => this.kindOf(id),
@@ -210,8 +214,6 @@ export class DocumentRegistry {
         this.partCountCache = -1;
       },
     });
-    this.numberingDependencies = new NumberingUndoDependencies(this, () => this.bulkLoad === 0);
-    this.birthDependencies = new BirthUndoDependencies(this);
   }
 
   /**
@@ -223,11 +225,10 @@ export class DocumentRegistry {
    * per call on a long-lived server document, so this detach is load-bearing.
    */
   destroy(): void {
-    this.numberingDependencies.destroy();
-    this.birthDependencies.destroy();
     this.stopObserving();
     this.stopMarks();
     this.stopKeepingMarkers();
+    this.pendingListings.detach();
   }
 
   beginBulkLoad(): void {
@@ -236,22 +237,36 @@ export class DocumentRegistry {
 
   endBulkLoad(): void {
     this.bulkLoad = Math.max(0, this.bulkLoad - 1);
-    if (this.bulkLoad === 0) {
-      this.rebuildDerivedIndexes();
-      this.numberingDependencies.reconcile();
-    }
+    if (this.bulkLoad === 0) this.rebuildDerivedIndexes();
   }
 
   trackedTypes(): readonly Y.AbstractType<unknown>[] {
-    return registryTrackedTypes(this.schema, this.doc);
+    return [
+      asTrackedType(this.schema.meta),
+      asTrackedType(this.schema.nodes),
+      asTrackedType(this.schema.parts),
+      asTrackedType(this.schema.relationships),
+      asTrackedType(this.schema.overrides),
+      asTrackedType(this.schema.defaults),
+      asTrackedType(this.schema.binaries),
+      asTrackedType(this.schema.attributes),
+      asTrackedType(this.schema.bindings),
+      // An undo of a deletion or a decision withdraws its record, so the text shows again.
+      asTrackedType(this.doc.getMap(TEXT_DELETIONS_KEY)),
+      asTrackedType(this.doc.getMap(TEXT_DECISIONS_KEY)),
+    ];
   }
 
-  /** Retain node records, shared containers and table ancestry needed by peer edits. */
+  /**
+   * The `deleteFilter` an undo manager over {@link trackedTypes} has to be built with.
+   *
+   * Undo reverses `nodes.set(id, record)` by deleting the record, and a deleted record takes a
+   * peer's concurrently typed characters with it, unreachably. See
+   * {@link nodeRecordDeleteFilter}. Omitting this is silent data loss, not a missing nicety.
+   */
   undoDeleteFilter(): (item: Y.Item) => boolean {
-    const filter = this.numberingDependencies.deleteFilter();
-    const births = this.birthDependencies;
-    return (item) =>
-      !births.retains(item) && !retainsCreatedDescriptor(this, births, item) && filter(item);
+    const nodeFilter = nodeRecordDeleteFilter(this.schema.nodes, this.schema);
+    return (item) => !retainsNumberingInfrastructure(this.schema, item) && nodeFilter(item);
   }
 
   encodeSnapshot(): Uint8Array {
@@ -267,14 +282,14 @@ export class DocumentRegistry {
   }
 
   /**
-   * How many XML parts the directory holds.
+   * How many entries the part directory holds: parts of records, parts kept as one value
+   * (`opaque-parts.ts`), and entries no reader shows, as the resource caps count them.
    *
-   * {@link partEntries} decodes and sorts the whole directory. The journal's part cap read it
-   * once per `putXmlPart` effect, so admitting N parts walked the directory N times. The
-   * count is cached; any write to the part map, local or remote, drops it.
+   * The journal's part cap reads it once per `putXmlPart` effect. The count is cached; any
+   * write to the part map, local or remote, drops it.
    */
   partCount(): number {
-    if (this.partCountCache < 0) this.partCountCache = this.partEntries().length;
+    if (this.partCountCache < 0) this.partCountCache = this.schema.parts.size;
     return this.partCountCache;
   }
 
@@ -302,8 +317,8 @@ export class DocumentRegistry {
     // A peer can plant a scalar here; treat it as no such node (see #567).
     if (!isNodeMap(rec)) return null;
     if (isTextNodeMap(rec)) {
-      const value = textRecordValue(rec, this.limits);
-      if (value === null) return null;
+      const text = rec.get(NODE_TEXT_FIELD);
+      const value = text instanceof Y.Text ? text.toString() : '';
       return { logicalId, kind: 'textValue', value } satisfies TextRecord;
     }
     return elementRecordOf(
@@ -329,7 +344,7 @@ export class DocumentRegistry {
     return {
       logicalId,
       yjsItemKey: itemKeyOf(rec),
-      wordFacingIds: wordFacingIdsOf(attributes),
+      documentFacingIds: documentFacingIdsOf(attributes),
     };
   }
 
@@ -412,7 +427,7 @@ export class DocumentRegistry {
   /** The quantities a bound check reads, without the attribute arrays {@link record} builds. */
   nodeShape(logicalId: LogicalId): NodeShape | null {
     if (rejectDangerousKey(logicalId)) return null;
-    return nodeShapeOf(this.schema.nodes, logicalId, this.limits);
+    return nodeShapeOf(this.schema.nodes, logicalId);
   }
 
   /** One node's kind, without building its text. */
@@ -491,21 +506,12 @@ export class DocumentRegistry {
     );
   }
 
-  putText(logicalId: LogicalId, value: string, atomic = false): void {
+  putText(logicalId: LogicalId, value: string): void {
     this.noteNodeWrite(logicalId);
-    this.schema.nodes.set(logicalId, textRecord(value, atomic));
+    this.schema.nodes.set(logicalId, makeTextRecord(value));
   }
 
-  spliceText(
-    logicalId: LogicalId,
-    utf16Start: number,
-    deleteCount: number,
-    insert: string,
-    atomic = false
-  ): void {
-    const record = this.require(logicalId);
-    const limit = this.limits;
-    if (spliceAtomicText(record, utf16Start, deleteCount, insert, atomic, limit)) return;
+  spliceText(logicalId: LogicalId, utf16Start: number, deleteCount: number, insert: string): void {
     const range = this.splitTextSources.range(logicalId);
     const restoreBoundary = captureInsertionBoundary(
       this.schema.nodes,
@@ -517,8 +523,17 @@ export class DocumentRegistry {
     );
     const text = range?.text ?? this.textOf(logicalId);
     const start = (range?.start ?? 0) + utf16Start;
-    const insertFirst = range === null && this.splitTextSources.isPlain(logicalId);
-    spliceTextValue(text, start, deleteCount, insert, insertFirst);
+    // A shared-text insert skips forward past deleted characters, so a replacement written
+    // after its delete sat behind the text it replaced: a peer typing at that place landed
+    // between them, and undo put the old text before the peer's words. Plain text inserts
+    // first. Split-text slices keep delete-first, which their boundary anchors are built on.
+    if (range === null && this.splitTextSources.isPlain(logicalId)) {
+      if (insert.length > 0) text.insert(start, insert);
+      if (deleteCount > 0) text.delete(start + insert.length, deleteCount);
+    } else {
+      if (deleteCount > 0) text.delete(start, deleteCount);
+      if (insert.length > 0) text.insert(start, insert);
+    }
     restoreBoundary?.();
   }
 
@@ -554,12 +569,14 @@ export class DocumentRegistry {
   ): void {
     const children = this.childArray(parentId);
     if (deleteCount > 0) children.delete(index, deleteCount);
+    for (const id of insertIds) this.pendingListings.note(id, parentId);
     if (insertIds.length > 0) children.insert(index, [...insertIds]);
   }
 
   moveNode(nodeId: LogicalId, destParentId: LogicalId, destIndex: number): void {
     this.unlinkFromAllParents(nodeId);
     const dest = this.childArray(destParentId);
+    this.pendingListings.note(nodeId, destParentId);
     dest.insert(Math.max(0, Math.min(destIndex, dest.length)), [nodeId]);
   }
 
@@ -643,7 +660,7 @@ export class DocumentRegistry {
 
   deleteXmlPart(name: string): void {
     this.partCountCache = -1;
-    resourceRecords.retireResourcePart(this.schema, name);
+    this.schema.parts.delete(name);
   }
 
   /**
@@ -660,17 +677,21 @@ export class DocumentRegistry {
    * earlier build.
    */
   putRelationship(record: EncodedRelationship): void {
+    if (rejectDangerousKey(record.ownerPart) || rejectDangerousKey(record.id)) return;
     this.relationshipCountCache = -1;
-    resourceRecords.putResourceRelationship(this.schema, record);
+    const holder = new Y.Map<Y.Map<unknown>>();
+    holder.set(record.id, makeRelationshipEntry(record));
+    this.schema.relationships.set(relationshipKey(record.ownerPart, record.id), holder);
   }
 
   deleteRelationship(ownerPart: string, relationshipId: string): void {
     this.relationshipCountCache = -1;
-    resourceRecords.retireResourceRelationship(this.schema, ownerPart, relationshipId);
+    this.schema.relationships.delete(relationshipKey(ownerPart, relationshipId));
+    this.schema.relationships.get(ownerPart)?.delete(relationshipId);
   }
 
   putContentTypeOverride(partName: string, mediaType: string): void {
-    resourceRecords.putResourceContentTypeOverride(this.schema, partName, mediaType);
+    this.schema.overrides.set(partNameKey(partName), mediaType);
   }
 
   deleteContentTypeOverride(partName: string): void {
@@ -681,12 +702,12 @@ export class DocumentRegistry {
     this.schema.defaults.set(extension, mediaType);
   }
 
-  putBinary(descriptor: CanonicalBinaryDescriptor, retainedOverride = true): void {
-    resourceRecords.putResourceBinary(this.schema, descriptor, retainedOverride);
+  putBinary(descriptor: CanonicalBinaryDescriptor): void {
+    this.schema.binaries.set(descriptor.storageKey, makeBinaryEntry(descriptor));
   }
 
   deleteBinary(storageKey: string): void {
-    resourceRecords.retireResourceBinary(this.schema, storageKey);
+    this.schema.binaries.delete(storageKey);
   }
 
   relationships(): readonly EncodedRelationship[] {
@@ -735,6 +756,7 @@ export class DocumentRegistry {
     this.partCountCache = -1;
     this.parentIndex = new Map();
     this.listings = new Map();
+    this.pendingListings.clear();
     this.childrenSnapshot = new Map();
     this.adoption.reset();
     this.attributesByNode = new Map();
@@ -778,19 +800,13 @@ export class DocumentRegistry {
     const changed = new Set<LogicalId>();
     let structural = false;
     for (const event of events) {
-      // Atomic replacement values cannot change document membership or split ancestry.
-      if (event.path[1] === NODE_ATOMIC_TEXT_FIELD) continue;
       // Text and boundary metadata do not change which split branches are reachable.
       if (
         !(event.target instanceof Y.Text) &&
         (event.path.length === 0 ||
           event.target instanceof Y.Array ||
           (event.target instanceof Y.Map &&
-            [...event.changes.keys.keys()].some((key) =>
-              ['deleted', 'replacedBy', 'splitFrom', 'splitLineage', 'children'].includes(
-                String(key)
-              )
-            )))
+            [...event.changes.keys.keys()].some((key) => SPLIT_BRANCH_FIELDS.has(String(key)))))
       )
         this.splitDedup.invalidate();
       if (event.path.length > 0) this.splitTextSources.noteChanged(keyId(event.path[0]!));
@@ -841,10 +857,11 @@ export class DocumentRegistry {
         const id = keyId(event.path[0]!);
         const keys = event.changes.keys;
         if (keys.has(NODE_UNDONE_FIELD)) this.history.noteMarkChanged(id);
-        // Undo retains containers; redo restores provenance on existing
-        // maps, so late joiners must index fields and new entries.
+        // Undo retains record containers. Redo restores scalar provenance on those existing
+        // maps, so a late joiner must index field changes as well as new map entries.
         if (keys.has('splitFrom') || keys.has('splitLineage')) this.splitDedup.indexExisting(id);
-        // Undo or redo can change split points after listing; read each parent order again.
+        // An undo or redo can name a paragraph's new listing entry in its split points after
+        // it listed the paragraph, so the order of each parent that lists it is read again.
         if (keys.has(NODE_SPLIT_POINTS_FIELD))
           for (const parentId of this.listings.get(id) ?? []) this.splitSiblings.forget(parentId);
       }
@@ -865,8 +882,10 @@ export class DocumentRegistry {
         const id = keyId(event.path[0]!);
         this.adoption.sync(id);
         this.adoption.recomputeListerSurvivors(id);
-        // A delete or restore changes which lister can place this node's children.
+        // A delete or restore changes which lister can place this node's children, and whether
+        // the paragraphs under it are in the document.
         for (const child of this.childrenSnapshot.get(id) ?? []) changed.add(child);
+        this.inline.subtreeChanged(id, (at) => this.childrenSnapshot.get(at) ?? []);
       }
     }
     // A contested child goes to the lister first in document order. A sibling moving, or a
@@ -947,15 +966,7 @@ export class DocumentRegistry {
   }
 
   unlinkFromAllParents(id: LogicalId): void {
-    const parents = [...(this.listings.get(id) ?? [])];
-    if (parents.length === 0) {
-      this.schema.nodes.forEach((rec) => {
-        const children = childArrayOf(rec);
-        if (children) this.removeFromArray(children, id);
-      });
-      return;
-    }
-    for (const parentId of parents) {
+    for (const parentId of this.pendingListings.parentsOf(this.listings, id)) {
       const rec = this.schema.nodes.get(parentId);
       const children = rec ? childArrayOf(rec) : null;
       if (children) this.removeFromArray(children, id);

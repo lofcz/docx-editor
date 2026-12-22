@@ -1,6 +1,7 @@
 // Shared mount and pointer helpers for the surface pointer tests.
 
 import { zipSync, strToU8 } from 'fflate';
+import type { PaginatedSurfaceRuntimeOptions } from '../surface-runtime-options.ts';
 import { mountPaginatedSurface, type PaginatedSurface } from '../paginated-surface.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -46,12 +47,15 @@ export interface Mounted {
   readonly pages: HTMLElement;
 }
 
-export function mount(body: string, options: { pointer?: 'engine' | 'native' } = {}): Mounted {
+export function mount(
+  body: string,
+  options: Pick<PaginatedSurfaceRuntimeOptions, 'pointer' | 'onInputRefusal' | 'proofing'> = {}
+): Mounted {
   const container = document.createElement('div');
   document.body.append(container);
   const result = mountPaginatedSurface(container, docx(body), {
     scale: 1,
-    ...(options.pointer ? { pointer: options.pointer } : {}),
+    ...options,
   });
   if (!result.ok) throw new Error(`${result.reason}: ${result.detail ?? ''}`);
   const pages = container.querySelector<HTMLElement>('.docx-pages')!;

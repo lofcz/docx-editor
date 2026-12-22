@@ -219,7 +219,9 @@ test('the surface reads its viewport before a host prepares its widgets for pain
       return 640;
     },
   });
-  const editor = createDocxEditor({ container, document: docx(p('Text')) });
+  // Every page of a short document is on screen, so its paint skips the viewport.
+  const long = Array.from({ length: 600 }, (_, index) => p(`Text ${index}`)).join('');
+  const editor = createDocxEditor({ container, document: docx(long) });
   try {
     editor.surface!.observePaint({
       beforePaint: () => {

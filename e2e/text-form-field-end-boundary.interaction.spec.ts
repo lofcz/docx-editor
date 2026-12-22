@@ -36,16 +36,18 @@ for (const navigation of ['paragraph-end', 'collapse-field'] as const) {
 
     await page.keyboard.press(navigation === 'paragraph-end' ? 'ControlOrMeta+End' : 'ArrowRight');
     expect(
-      await page.evaluate(() => window.__fieldBoundaryEditor.surface!.state().selection.head.offset)
-    ).toBe(22);
+      await page.evaluate(() => {
+        const { anchor, head } = window.__fieldBoundaryEditor.surface!.state().selection;
+        return [anchor.offset, head.offset];
+      })
+    ).toEqual([22, 22]);
     await page.keyboard.type('BOUNDARY');
-    const field = page.locator('[data-field-atom="form"]');
+    // Waiting for unchanged field text can succeed before the surface commits the typed text.
     await expect
-      .poll(async () => (await field.allTextContents()).join(''))
-      .toBe('Just a text form field');
-    expect(
-      await page.evaluate(() => window.__fieldBoundaryEditor.surface!.session.bodyText())
-    ).toBe('Just a text form fieldBOUNDARY');
+      .poll(() => page.evaluate(() => window.__fieldBoundaryEditor.surface!.session.bodyText()))
+      .toBe('Just a text form fieldBOUNDARY');
+    const field = page.locator('[data-field-atom="form"]');
+    expect((await field.allTextContents()).join('')).toBe('Just a text form field');
     await expect(
       page.locator('[data-field-atom="form"][data-text-form-selection="caret"]')
     ).toHaveCount(0);
@@ -100,7 +102,7 @@ for (const shortcut of ['Shift+Backspace', 'Alt+Backspace', 'Control+Backspace']
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press(shortcut);
     if (shortcut === 'Shift+Backspace') {
-      // Word first selects the complete field, then removes it on the next press.
+      // The first press selects the complete field, and the next press removes it.
       expect(
         await page.evaluate(() => {
           const selection = window.__fieldBoundaryEditor.surface!.state().selection;

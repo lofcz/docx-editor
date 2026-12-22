@@ -10,12 +10,13 @@
 // and property checking that fills it.
 
 import type { OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
-import { findNode, parentNodeOf } from '../package/ooxml-edit.ts';
+import { cachedUniqueNode, findNode, parentNodeOf } from '../package/ooxml-edit.ts';
 import { flattenContentControls } from '../package/content-control-nodes.ts';
 import { isWmlNamed, removalEndsStoryWithTable } from '../package/ooxml-story-end-repair.ts';
 import { noteKindOf } from '../package/note-nodes.ts';
 import { namedChild, paragraphPropertiesNodeOf } from './tree-op-nodes.ts';
 import { planVerticalMergeHeadRepairs } from './tree-op-table-vmerge-removal.ts';
+import { removalLeavesCellWithoutParagraph } from './tree-op-required-paragraph.ts';
 import { paragraphOffsetIndex } from './tree-op-segments.ts';
 import type { TreeOpRejection } from './tree-op-validate.ts';
 
@@ -103,6 +104,23 @@ function storyContainerOf(part: OoxmlPart, blockId: string): OoxmlNode {
   return part.root;
 }
 
+// A direct w:p (CT_P, §17.3.1.22) after a removed story block is
+// the next caret only when that block contributes to the story order.
+// For w:tbl (CT_Tbl, §17.4.37) prove this with a direct cell paragraph.
+// Leave rowless tables and wrappers to the full search.
+function hasStoryParagraph(block: OoxmlNode): boolean {
+  if (block.kind === 'paragraph') return true;
+  if (block.kind !== 'table') return false;
+  return block.children.some(
+    (row) =>
+      row.kind === 'tableRow' &&
+      row.children.some(
+        (cell) =>
+          cell.kind === 'tableCell' && cell.children.some((child) => child.kind === 'paragraph')
+      )
+  );
+}
+
 /**
  * Where the caret goes once `blockId` is removed: the start of the first paragraph after the
  * block in story order, otherwise the end of the last paragraph before it.
@@ -118,8 +136,21 @@ export function caretAfterBlockRemoval(
 ): { readonly paragraphId: string; readonly offset: number } | null {
   const block = findNode(part, blockId);
   if (!block) return null;
+  const story = storyContainerOf(part, blockId);
+  if (
+    story.kind !== 'textValue' &&
+    cachedUniqueNode(part.root, blockId) === block &&
+    parentNodeOf(part, blockId) === story
+  ) {
+    const children: readonly OoxmlNode[] = story.children;
+    const at = children.indexOf(block);
+    const next = children[at + 1];
+    if (at >= 0 && next?.kind === 'paragraph' && hasStoryParagraph(block)) {
+      return { paragraphId: next.id, offset: 0 };
+    }
+  }
   const deleted = new Set(paragraphIdsWithin(block));
-  const order = paragraphIdsInStoryOrder(storyContainerOf(part, blockId));
+  const order = paragraphIdsInStoryOrder(story);
   const firstDeletedIndex = Math.max(
     order.findIndex((id) => deleted.has(id)),
     0
@@ -162,10 +193,12 @@ export function validateDeleteBlock(part: OoxmlPart, blockId: string): TreeOpRej
     // follows — taking that section's page size, orientation and headers over every page.
     if (namedChild(paragraphPropertiesNodeOf(block), 'sectPr')) return 'carries-section-mark';
     // A cell must end with a paragraph (17.4.65); one with none is invalid markup and a cell
-    // the caret can never enter.
+    // the caret can never enter. Also through block content controls: a cell whose only
+    // control loses its last paragraph holds no paragraph either.
     if (
-      parent.kind === 'tableCell' &&
-      remainingChildrenOfKind(parent, 'paragraph', blockId) === 0
+      (parent.kind === 'tableCell' &&
+        remainingChildrenOfKind(parent, 'paragraph', blockId) === 0) ||
+      removalLeavesCellWithoutParagraph(blockId, (id) => parentNodeOf(part, id))
     ) {
       return 'block-required';
     }

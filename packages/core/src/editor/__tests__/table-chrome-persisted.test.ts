@@ -18,7 +18,6 @@ import {
   applyTableChromePick,
   type TableChromeDraft,
 } from '../table-chrome.ts';
-import { tableCommandSelection } from '../table-insertion-selection.ts';
 import { runTableChromeCommand, tableChromeToolbarState } from '../toolbar-commands.ts';
 
 const p = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
@@ -346,18 +345,10 @@ test('a shared cell reshape restores its owning paragraph without a transaction 
     const paragraphId = paragraphByText(editor, 'A1');
     caret(editor, paragraphId);
     expect(editor.exec({ type: 'selectTableRegion', region: 'row' }).ok).toBe(true);
-    const { tableId, cellIds } = surface.state().cellSelection!;
     expect(editor.exec({ type: 'mergeCells' }).ok).toBe(true);
-    const restored = (op: Parameters<typeof tableCommandSelection>[2][number]) =>
-      tableCommandSelection(null, surface.session.part(), [op], paragraphId)?.head;
-    expect(restored({ op: 'mergeTableCells', tableId, cellIds })).toEqual({
-      paragraphId,
-      offset: 0,
-    });
+    expect(surface.state().selection.head).toEqual({ paragraphId, offset: 0 });
     expect(editor.exec({ type: 'splitCell', rows: 1, cols: 2 }).ok).toBe(true);
-    expect(
-      restored({ op: 'splitTableCell', tableId, cellId: cellIds[0]!, rows: 1, columns: 2 })
-    ).toEqual({ paragraphId, offset: 0 });
+    expect(surface.state().selection.head).toEqual({ paragraphId, offset: 0 });
   } finally {
     editor.destroy();
   }

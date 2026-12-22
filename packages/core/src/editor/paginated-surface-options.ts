@@ -21,6 +21,7 @@ import type { HyperlinkActivation } from './surface-navigation.ts';
 import type { BookmarkMarkOptionsSource } from './bookmark-chrome.ts';
 import type { TextMeasurer } from '@docx-editor.dev/core/layout';
 import type { ContentLockPolicy } from '../store/package/ooxml-edit.ts';
+import type { OoxmlPackageLimits } from '../store/package/ooxml-package.ts';
 import type { PaginatedSurfaceState, SurfaceEditingMode } from './paginated-surface-contract.ts';
 import type { TableInteractionLabelKey } from '../contracts/editor.ts';
 
@@ -28,7 +29,7 @@ import type { TableInteractionLabelKey } from '../contracts/editor.ts';
  * How the caret moves through an inline content control whose effective lock is
  * `contentLocked` or `sdtContentLocked`.
  *
- * - `'characters'` (the default) — the caret walks through the control's characters, as in Word.
+ * - `'characters'` (the default) — the caret walks through the control's characters.
  * - `'atomic'` — the control is one caret unit, as a `w:showingPlcHdr` prompt already is. Arrows
  *   step over it, Shift+arrows select it whole, and a press or double click inside it selects it
  *   whole. A press on its edge still places a caret beside it.
@@ -77,12 +78,17 @@ export interface PaginatedSurfaceOptions {
    */
   readonly fieldResults?: FieldResultsMode;
   /**
-   * The moment DATE and TIME fields with a `\@` picture show. Display only: the document keeps the
-   * saved results. An export shows the date only when the host passes it to the exporter as
-   * `fieldDate`. Absent, fields show their saved results. Refused with the `editable`
-   * {@link fieldResults} mode.
+   * Use a fixed local date and time for DATE and TIME fields. Field pictures are optional.
+   * Without this option, the editor shows saved results and samples the local clock on F9.
+   * Only explicit updates change saved results. Print and PDF export pass this value
+   * to the PDF handler as `ChromeExportView.fieldDate`.
+   * Set this option at creation. An invalid date or editable field results cause a `TypeError`.
    */
   readonly fieldDate?: Date;
+  /**
+   * Measures text for layout, in points. It must not depend on the zoom level: a zoom repaints
+   * the current layout and does not lay out again.
+   */
   readonly measurer?: TextMeasurer;
   /** Ambient author for tracked edits. Required before suggesting can write anything. */
   readonly author?: string;
@@ -121,7 +127,7 @@ export interface PaginatedSurfaceOptions {
   /** Authors whose changes open in their accepted view-time projection. */
   readonly hiddenRevisionAuthors?: readonly string[];
   /**
-   * When a field's result wears Word's grey shading. Omitted keeps Word's own default,
+   * When a field's result wears the grey field shading. Omitted keeps the standard default,
    * `when-selected`.
    *
    * Applies to ORDINARY fields only. Legacy form fields follow the document's
@@ -135,6 +141,15 @@ export interface PaginatedSurfaceOptions {
   /** Show paragraph-end furniture without changing document content. */
   readonly showParagraphMarks?: boolean;
   readonly onToggleParagraphMarks?: () => void;
+  /**
+   * The Update menu on a table of contents label tab, through the editor's command path:
+   * `refusal` gives the reason `can()` refuses the refresh (or null), and `run` executes the selected update mode.
+   * Without it, the surface refreshes directly and paints the button enabled.
+   */
+  readonly tocRefresh?: {
+    readonly refusal: (tocId: string) => string | null;
+    readonly run: (tocId: string, mode?: 'entire' | 'pageNumbers') => void;
+  };
   /** Show bracket marks at bookmarks. Paint-level; the document does not change. */
   readonly showBookmarks?: boolean;
   /**
@@ -157,9 +172,11 @@ export interface PaginatedSurfaceOptions {
   /**
    * Opt-in relaxation of `w:lock` for run-property writes: `contentLocked` / `sdtContentLocked`
    * controls can be restyled (toolbar, shortcuts, automation `setFont`) but not retyped.
-   * Absent, they refuse both, as ECMA-376 / Word do.
+   * Absent, they refuse both, as ECMA-376 requires.
    */
   readonly contentLockPolicy?: ContentLockPolicy;
+  /** Budgets for the bounded package read. Absent, the engine defaults apply. */
+  readonly limits?: OoxmlPackageLimits;
   /**
    * The family a run with no authored font is reported as by `formatting()` AND painted
    * in — the face the measurer falls back to. Absent, such a run reports
@@ -171,8 +188,9 @@ export interface PaginatedSurfaceOptions {
    * Who resolves a pointer to a caret.
    *
    * `'engine'` (the default) answers from the layout records, which is what makes a click in
-   * a margin, an indent or a cell's padding land where it was aimed. `'native'` binds no
-   * pointer handlers and leaves the browser's own caret placement in charge.
+   * a margin, an indent or a cell's padding land where it was aimed. `'native'` leaves the
+   * browser's own caret placement in charge. It binds only the click listeners that open a
+   * note from its number: a tap, a click from assistive technology, and `dblclick`.
    */
   readonly pointer?: 'engine' | 'native';
   /** How the caret moves through a content-locked inline control; see `LockedControlNavigation`. */
@@ -184,6 +202,13 @@ export interface PaginatedSurfaceOptions {
    * maps it to a public code before it reports anything.
    */
   readonly onRejection?: (reason: string) => void;
+  /**
+   * Told the published refusal of a key, typing, clipboard event, or table control in the
+   * pages that changed nothing, so the owner can show it to the reader. Without it, the surface
+   * announces a refused table control or table key, and a deletion that a content control lock
+   * refused.
+   */
+  readonly onInputRefusal?: (reason: string) => void;
   /**
    * The pages turned up in another document without a `moveTo`: a host moved the mount
    * element itself (a Vue `Teleport` retargeted, or a plain `appendChild`). The surface has
@@ -211,7 +236,7 @@ export interface PaginatedSurfaceOptions {
   readonly onHyperlinkPopover?: (activation: HyperlinkActivation) => void;
   readonly onEquationPopover?: (activation: EquationActivation) => void;
   /**
-   * Ctrl/Cmd+K — Word's Insert Hyperlink. The engine reports the request; the host's chrome
+   * Ctrl/Cmd+K — Insert Hyperlink. The engine reports the request; the host's chrome
    * decides what a link dialog looks like. A host that passes nothing leaves the key alone
    * rather than doing something surprising with it. Answering `false` leaves it alone too.
    */
@@ -228,6 +253,8 @@ export interface PaginatedSurfaceOptions {
    * run when the host changes them.
    */
   readonly bookmarkMarks?: BookmarkMarkOptionsSource;
+  /** The host's table menu renderers: a grip asks them before it paints a menu of its own. */
+  readonly tableMenus?: import('./table-menu-chrome.ts').TableMenuRequests;
   /** Return true when host chrome handles this session. */
   readonly onRequestTextFormField?: (
     session: import('./text-form-field-session.ts').TextFormFieldDialogSession
@@ -238,6 +265,12 @@ export interface PaginatedSurfaceOptions {
   readonly onRequestInvalidTextFormField?: (
     session: import('./popup-sessions.ts').InvalidTextFormFieldSession
   ) => boolean;
+  /**
+   * Backspace over a block of selected cells. Answers whether the request was handled: the
+   * rows or columns were deleted, or the host's Delete cells dialog opened. When it answers
+   * false, or is absent, Backspace clears the cells.
+   */
+  readonly onBackspaceOverCells?: () => boolean;
   /**
    * Localized accessible names for core-owned table insertion furniture.
    * Defaults to English from `@docx-editor.dev/i18n` when omitted.
@@ -259,9 +292,7 @@ export interface PaginatedSurfaceOptions {
   readonly imageDecodePort?: import('../store/package/image-resources.ts').ImageDecodePort;
   /**
    * Localized name for a generated TOC, written as the control's `w:alias` on insert.
-   *
-   * The update ACTIONS are not here: they are rows in the host's context menu, which owns
-   * its own labels. The engine paints no menu of its own.
+   * The label tab uses the interface language. Hosts supply their own context menu labels.
    */
   readonly tocLabels?: { readonly title: string };
 }

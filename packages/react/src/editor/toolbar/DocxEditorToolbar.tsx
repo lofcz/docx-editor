@@ -3,10 +3,18 @@ import type { DocxEditorChildren } from '../../docx-editor-children';
 import type { ReactNode } from 'react';
 // The preset ribbon and its host-owned group, slot, and overflow composition.
 
-import { ToolbarEditingMode } from './EditingMode';
-import { ToolbarReviewers } from './Reviewers';
-import { Children, Fragment, isValidElement, useId, useMemo, useState } from 'react';
-import type { ReactElement } from 'react';
+import { REVIEW_NAMED_PARTS, REVIEW_SHAPED_PARTS } from './review-parts';
+import type { ToolbarLanguage } from './Language';
+import type { ToolbarReviewers } from './Reviewers';
+import {
+  Children,
+  Fragment,
+  isValidElement,
+  useId,
+  useMemo,
+  useState,
+  type ReactElement,
+} from 'react';
 import { unwrapFragment } from '../merge-arrangement';
 import {
   chartPaneAvailable,
@@ -51,6 +59,7 @@ import {
   ToolbarSlot,
 } from './ToolbarGroup';
 import { ToolbarAddComment } from './AddComment';
+import { splitWriteLockStatus, ToolbarWriteLockStatus } from './WriteLockStatus';
 import {
   warnBuiltInGroupSetting,
   warnReservedGroupId,
@@ -187,8 +196,7 @@ const SHAPED_PARTS: Partial<Record<ChromeSlotId, PartLike>> = {
   // from the engine, like every other control.
   'text.link': ToolbarLink,
   'list.lineSpacing': ToolbarLineSpacing,
-  'review.editingMode': ToolbarEditingMode,
-  'review.authors': ToolbarReviewers,
+  ...REVIEW_SHAPED_PARTS, // Editing mode, reviewers, and language.
   'file.save': ToolbarSave,
   // Content-control chrome: mode toggles and inspector/remove. Keys only apply once
   // `CHROME_GROUPS` registers the `contentControl` group; until then the default bar
@@ -264,6 +272,7 @@ const selectToolbarChart = (snapshot: EditorSnapshot) => snapshot.chart !== null
 const selectToolbarDisabled = (snapshot: EditorSnapshot) =>
   snapshot.isLoading || snapshot.isOpening === true;
 const selectTableChromeVisible = (snapshot: EditorSnapshot) => snapshot.table !== null;
+const selectWriteLockCode = (snapshot: EditorSnapshot) => snapshot.writeLock?.code ?? '';
 
 /** Slots whose panel row is the CONTROL itself, because it shows a value. */
 function isValueSlot(slot: ArrangementKey): boolean {
@@ -315,6 +324,12 @@ export interface DocxEditorToolbarProps {
    * one at a time, when it runs out of width. Default `true`.
    */
   overflow?: boolean;
+  /**
+   * `false` hides the status the bar shows while edits at the selection are refused
+   * (`snapshot().writeLock`). Default `true`. A `Toolbar.WriteLockStatus` you place shows
+   * anyway. The packaged `<DocxEditor>` turns it off while it shows its write-lock notice.
+   */
+  writeLockStatus?: boolean;
   children?: DocxEditorChildren;
 }
 
@@ -340,7 +355,15 @@ function includesTableChromeParts(children: ReactNode, preset: boolean): boolean
 function DocxEditorToolbarRoot(props: DocxEditorToolbarProps) {
   // Skip the scope class when the packaged wrapper already carries it.
   const scopeClassName = useChromeScopeClassName();
-  const { className, t, onSave, preset = true, overflow: overflowEnabled = true, children } = props;
+  const {
+    className,
+    t,
+    onSave,
+    preset = true,
+    overflow: overflowEnabled = true,
+    writeLockStatus = true,
+    children,
+  } = props;
   const context = useMemo(() => ({ t, onSave }), [t, onSave]);
   // The overflow panel labels its value rows from the same resolver the parts inside it
   // use. It runs above `ToolbarContext.Provider`, so it takes the host `t` directly.
@@ -353,6 +376,9 @@ function DocxEditorToolbarRoot(props: DocxEditorToolbarProps) {
   const shapePane = shapePaneAvailable(editor);
   const toolbarDisabled = useEditorState(selectToolbarDisabled);
   const tableChromeVisible = useEditorState(selectTableChromeVisible);
+  const { placed, rest } = useMemo(() => splitWriteLockStatus(children), [children]);
+  const showWriteLock = writeLockStatus || placed;
+  const writeLockCode = useEditorState(selectWriteLockCode);
   // A right-to-left interface language puts the paragraph direction buttons in the bar.
   const chromeDir = useChromeDir();
   const directionButtons = chromeDir === 'rtl';
@@ -376,13 +402,13 @@ function DocxEditorToolbarRoot(props: DocxEditorToolbarProps) {
     () =>
       preset
         ? readToolbarChildren<ArrangementKey>(
-            children,
+            rest,
             slotOfChild,
             (slot) => defaultSlots.has(slot),
             (slot) => (TABLE_CHROME_SLOTS as readonly string[]).includes(slot)
           )
         : null,
-    [preset, children, defaultSlots]
+    [preset, rest, defaultSlots]
   );
   const allGroups = useMemo(
     () => (parsed ? arrangeGroups(defaultGroups, parsed) : []),
@@ -420,7 +446,12 @@ function DocxEditorToolbarRoot(props: DocxEditorToolbarProps) {
   // markup, and moving pieces of it into a menu would be the library rearranging a bar it
   // does not own.
   const measuring = preset && overflowEnabled && !collapsed;
-  const { attach, overflow } = useToolbarOverflow(measuring, collapsible, collapseOrderIds);
+  const { attach, overflow } = useToolbarOverflow(
+    measuring,
+    collapsible,
+    collapseOrderIds,
+    writeLockCode
+  );
 
   let content: ReactNode;
   if (!parsed) {
@@ -531,6 +562,7 @@ function DocxEditorToolbarRoot(props: DocxEditorToolbarProps) {
             {appended}
           </div>
         ) : null}
+        {showWriteLock ? <ToolbarWriteLockStatus /> : null}
         {ordered.length > 0 ? <ToolbarOverflow sections={ordered} /> : null}
       </>
     );
@@ -819,6 +851,11 @@ export interface DocxEditorToolbarNamespace {
   readonly Slot: typeof ToolbarSlot;
   /** Opens a comment draft on the selection in the review rail. */
   readonly AddComment: typeof ToolbarAddComment;
+  /**
+   * Why the bar is disabled, while the editor refuses edits at the selection. The preset bar
+   * shows it at its end; place it yourself in a `preset={false}` bar.
+   */
+  readonly WriteLockStatus: typeof ToolbarWriteLockStatus;
   readonly Undo: ToolbarPartComponent;
   readonly Redo: ToolbarPartComponent;
   readonly Bold: ToolbarPartComponent;
@@ -871,6 +908,9 @@ export interface DocxEditorToolbarNamespace {
   readonly StylePicker: typeof ParagraphStyle;
   readonly EditingMode: ToolbarSlotPartComponent;
   readonly Reviewers: typeof ToolbarReviewers;
+  readonly Language: typeof ToolbarLanguage;
+  /** Automatic hyphenation (`layout.hyphenation`), a toggle; not in the default bar. */
+  readonly Hyphenation: ToolbarPartComponent;
   readonly Save: ToolbarSlotPartComponent;
   readonly ContentControlShowAll: ToolbarPartComponent;
   readonly ContentControlFormFill: ToolbarPartComponent;
@@ -891,6 +931,7 @@ export const DocxEditorToolbar: DocxEditorToolbarNamespace = Object.assign(DocxE
   Group: ToolbarHostGroup,
   Slot: ToolbarSlot,
   AddComment: ToolbarAddComment,
+  WriteLockStatus: ToolbarWriteLockStatus,
   Undo: ToolbarUndo,
   Redo: ToolbarRedo,
   Bold: ToolbarBold,
@@ -933,8 +974,10 @@ export const DocxEditorToolbar: DocxEditorToolbarNamespace = Object.assign(DocxE
   Highlight: ToolbarHighlight,
   Zoom: ToolbarZoom,
   StylePicker: ParagraphStyle,
-  EditingMode: ToolbarEditingMode,
-  Reviewers: ToolbarReviewers,
+  EditingMode: REVIEW_NAMED_PARTS.EditingMode,
+  Reviewers: REVIEW_NAMED_PARTS.Reviewers,
+  Language: REVIEW_NAMED_PARTS.Language,
+  Hyphenation: REVIEW_NAMED_PARTS.Hyphenation,
   Save: ToolbarSave,
   ContentControlShowAll: ToolbarContentControlShowAll,
   ContentControlFormFill: ToolbarContentControlFormFill,

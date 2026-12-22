@@ -1,3 +1,4 @@
+import { noteDecimalField } from './hf-page-number-line.ts';
 // Cached drawing payloads are inert content. Field instructions never resolve image URLs.
 import type { OoxmlNode, OoxmlProperty } from '@docx-editor.dev/core/store';
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
@@ -129,6 +130,17 @@ export function emitAtomicFieldResult(
 ): void {
   const start = pending.atomStart;
   const end = start + 1;
+  if (synthesis.advance) {
+    // The marker is no field result: it takes no result shading and no field-result rules.
+    const { fieldAtom: _result, ...marker } = extras;
+    emit(synthesis.text, synthesis.props, synthesis.style, true, start, end, {
+      ...marker,
+      advance: synthesis.advance,
+    });
+    return;
+  }
+  if (synthesis.resolvedPageNumber && extras.fieldAtom && !pending.cachedDrawings?.length)
+    noteDecimalField(extras.fieldAtom, pending);
   if (!pending.cachedDrawings?.length || synthesis.text !== pending.cachedText) {
     emit(synthesis.text, synthesis.props, synthesis.style, true, start, end, extras);
     return;

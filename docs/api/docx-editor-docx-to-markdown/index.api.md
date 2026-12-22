@@ -17,6 +17,10 @@ export interface AnchoredDrawingRecord extends Omit<InlineDrawingRecord, 'kind' 
     readonly anchorParagraphId: string;
     // (undocumented)
     readonly behindDocument: boolean;
+    readonly cellSpan?: {
+        readonly left: number;
+        readonly right: number;
+    };
     // (undocumented)
     readonly horizontalFrame: DrawingHorizontalReferenceFrame;
     // (undocumented)
@@ -57,6 +61,21 @@ export function createFontSource(bytes: Uint8Array, request: FontFaceRequest & {
 
 // @public
 export function createMarkdownZip(result: MarkdownExportResult): Promise<Uint8Array>;
+
+// @public
+export function createPackagedFileFetch(options: PackagedFileFetchOptions): typeof fetch;
+
+// @public
+export function customFonts(options: CustomFontsOptions): CustomFontsResolver;
+
+// @public
+export interface CustomFontsOptions extends Omit<LoadFontsRequest, 'signal'> {
+    readonly onFailure?: (failure: FontLoadFailure) => void;
+    readonly substitute?: Readonly<Record<string, FontSubstituteTarget>>;
+}
+
+// @public
+export type CustomFontsResolver = MarkedFontResolver<(request: FontResolutionRequest) => Promise<LoadFontsResult>>;
 
 // @public
 export function defineFontResolver<T extends FontResolver>(resolve: T): MarkedFontResolver<T>;
@@ -105,6 +124,7 @@ export interface DrawingGeometry {
     readonly clipPolygon: readonly DrawingPoint[] | null;
     // (undocumented)
     readonly contentBounds: LayoutBox;
+    readonly curveClipUnit?: readonly VectorShapePoint[];
     // (undocumented)
     readonly effectInsets: DrawingInsets;
     // (undocumented)
@@ -115,14 +135,12 @@ export interface DrawingGeometry {
     readonly regionCuts?: DrawingRegionCuts;
     // (undocumented)
     readonly transformedCorners: readonly DrawingPoint[];
+    readonly turnedPaintBox?: true;
 }
 
 // @public
 export interface DrawingGroupPictureLayerRecord {
-    readonly clipUnit?: readonly Readonly<{
-        x: number;
-        y: number;
-    }>[];
+    readonly clipUnit?: readonly VectorShapePoint[];
     readonly crop: SourceCrop;
     readonly effects?: DrawingImageEffects;
     readonly flipH?: true;
@@ -139,10 +157,7 @@ export interface DrawingGroupPictureLayerRecord {
 // @public
 export interface DrawingGroupPictureRecord {
     readonly alternateContent: boolean;
-    readonly clipUnit?: readonly Readonly<{
-        x: number;
-        y: number;
-    }>[];
+    readonly clipUnit?: readonly VectorShapePoint[];
 }
 
 // @public (undocumented)
@@ -182,7 +197,7 @@ export type DrawingVerticalReferenceFrame = 'bottomMargin' | 'insideMargin' | 'l
 
 // @public
 export interface ExportContentWarning {
-    readonly code: 'legacy-textbox' | 'legacy-drawing' | 'scan-limit' | 'unsupported-style-separator';
+    readonly code: 'legacy-textbox' | 'legacy-drawing' | 'scan-limit' | 'unsupported-style-separator' | 'hyphenation-patterns-unavailable';
     readonly partName: string;
 }
 
@@ -319,6 +334,16 @@ export interface ExportSession {
 }
 
 // @public
+export interface FontConfigurationFragment {
+    readonly deferred?: Promise<FontConfigurationFragment | undefined>;
+    // (undocumented)
+    readonly sources?: readonly FontSource[];
+    // (undocumented)
+    readonly substitutions?: readonly FontSourceSubstitution[];
+    readonly supportedFamilies?: readonly string[];
+}
+
+// @public
 export interface FontOriginFailure {
     // (undocumented)
     readonly cause: unknown;
@@ -337,9 +362,40 @@ export interface FontRequest {
 }
 
 // @public
+export interface FontResolutionRequest {
+    readonly defaultFamily: string;
+    readonly faces?: readonly FontFaceRequest[];
+    readonly families: readonly string[];
+    readonly resolvedFaces?: readonly FontFaceRequest[];
+    readonly signal?: AbortSignal;
+}
+
+// @public
 export interface FontShapingOptions {
     readonly maxFontBytes?: number;
 }
+
+// @public
+export interface FontSourceSubstitution {
+    // (undocumented)
+    readonly from: FontFaceRequest;
+    readonly lineMetrics?: {
+        readonly baselineEm: number;
+        readonly heightEm: number;
+    };
+    readonly match?: FontSubstituteMatch;
+    // (undocumented)
+    readonly to: FontFaceRequest;
+}
+
+// @public
+export type FontSubstituteMatch = 'metric' | 'near-metric' | 'similar' | 'coverage';
+
+// @public
+export type FontSubstituteTarget = string | {
+    readonly family: string;
+    readonly match?: FontSubstituteMatch;
+};
 
 // @public
 export interface FontSubstitution {
@@ -348,10 +404,26 @@ export interface FontSubstitution {
         readonly baselineEm: number;
         readonly heightEm: number;
     };
+    readonly match?: FontSubstituteMatch;
     // (undocumented)
     readonly requested: FontRequest;
     // (undocumented)
     readonly resolved: FontRequest;
+}
+
+// @public
+export interface FontUrlSource {
+    // (undocumented)
+    readonly faceIndex?: number;
+    // (undocumented)
+    readonly family: string;
+    readonly hash?: string;
+    // (undocumented)
+    readonly style: 'normal' | 'italic';
+    // (undocumented)
+    readonly url: string;
+    // (undocumented)
+    readonly weight: number;
 }
 
 // @public
@@ -556,6 +628,24 @@ export interface LayoutBox {
     readonly x: number;
     // (undocumented)
     readonly y: number;
+}
+
+// @public
+export interface LoadFontsRequest {
+    readonly cacheName?: string;
+    readonly fetcher?: typeof fetch;
+    readonly maxFontBytes?: number;
+    readonly signal?: AbortSignal;
+    // (undocumented)
+    readonly sources: readonly FontUrlSource[];
+}
+
+// @public
+export interface LoadFontsResult extends FontConfigurationFragment {
+    // (undocumented)
+    readonly failures: readonly FontLoadFailure[];
+    // (undocumented)
+    readonly sources: readonly FontSource[];
 }
 
 // @public
@@ -821,7 +911,7 @@ export type MarkdownTrackedChange = SemanticTrackedChangeArtifactRecord;
 
 // @public
 export interface MarkdownWarning {
-    readonly code: 'omitted-drawing' | 'omitted-textbox' | 'font-origin-failed' | 'incomplete-font' | 'content-scan-limit' | 'image-placement-fallback';
+    readonly code: 'omitted-drawing' | 'omitted-textbox' | 'font-origin-failed' | 'incomplete-font' | 'font-substitution' | 'content-scan-limit' | 'image-placement-fallback';
     readonly message: string;
     readonly pageNumber?: number;
     readonly partName?: string;
@@ -841,6 +931,7 @@ export function openDocumentForExport(source: ExportDocumentSource, options?: Op
 // @public
 export interface OpenDocumentForExportOptions {
     readonly convertPreservedImage?: PreservedImageConverter;
+    readonly defaultLanguage?: string;
     readonly displayMode?: ReviewDisplayMode;
     readonly fieldDate?: Date;
     readonly imageDecodePort?: ImageDecodePort;
@@ -852,6 +943,8 @@ export interface OpenDocumentForExportOptions {
     readonly revisionAuthorSlots?: Readonly<Record<string, number>>;
     readonly revisionMarkup?: RevisionMarkupOptions;
     readonly signal?: AbortSignal;
+    // @internal
+    readonly singleReaderLayout?: boolean;
 }
 
 // @public
@@ -881,6 +974,24 @@ export type OpenMarkdownDocumentForExportResult = {
 } | Exclude<OpenDocumentForExportResult, {
     readonly ok: true;
 }>;
+
+// @public
+export interface PackagedFileFetchOptions {
+    // (undocumented)
+    readonly maxBytes: number;
+    // (undocumented)
+    readonly networkFetch?: typeof fetch;
+    // (undocumented)
+    readonly read?: PackagedFileRead;
+    // (undocumented)
+    readonly trustedRoot: string | URL | readonly (string | URL)[];
+}
+
+// @public
+export type PackagedFileRead = (path: string | URL, options: {
+    readonly maxBytes: number;
+    readonly signal?: AbortSignal;
+}) => Promise<Uint8Array>;
 
 // @public
 export interface ParagraphAppearanceContext {
@@ -1209,10 +1320,7 @@ export type TextboxOutlineProjection = {
     readonly kind: 'roundRect';
 } | {
     readonly kind: 'polygon';
-    readonly subpaths: readonly (readonly {
-        readonly x: number;
-        readonly y: number;
-    }[])[];
+    readonly subpaths: readonly (readonly VectorShapePoint[])[];
 };
 
 // @public
@@ -1276,14 +1384,35 @@ export interface TextMeasurer {
         height: number;
     };
     measure(text: string, style: ResolvedRunStyle): number;
+    // @internal
+    scriptMetrics?(style: ResolvedRunStyle): ResolvedRunStyle['scriptMetrics'];
     strikeoutMetrics?(style: ResolvedRunStyle): StrikeoutStrokePt | undefined;
     // @internal
     syntheticBold?(style: ResolvedRunStyle): boolean;
+    // @internal
+    syntheticBoldParts?(text: string, style: ResolvedRunStyle): readonly {
+        readonly from: number;
+        readonly to: number;
+        readonly widened: boolean;
+    }[] | undefined;
     textOutline?(text: string, style: ResolvedRunStyle): TextOutline | undefined;
 }
 
 // @public
 export function toMarkdownJSON(result: MarkdownExportResult): MarkdownJSONResult;
+
+// @public
+export interface VectorShapePoint {
+    readonly cubicTo?: Readonly<{
+        steps: number;
+        x1: number;
+        x2: number;
+        y1: number;
+        y2: number;
+    }>;
+    readonly x: number;
+    readonly y: number;
+}
 
 // @public
 export interface VectorShapeProjection {
@@ -1301,10 +1430,7 @@ export interface VectorShapeProjection {
     readonly strokeAlpha?: number;
     readonly strokeHex: string | null;
     readonly strokeWidthEmu: number;
-    readonly subpathsEmu: readonly (readonly Readonly<{
-        x: number;
-        y: number;
-    }>[])[];
+    readonly subpathsEmu: readonly (readonly VectorShapePoint[])[];
 }
 
 ```

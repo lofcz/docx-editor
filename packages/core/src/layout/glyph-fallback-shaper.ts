@@ -4,7 +4,11 @@ import {
   hasColorGlyphTables,
   orderFallbackFacesForCluster,
 } from './color-font-tables.ts';
-import { orderFacesForScript } from './font-script-support.ts';
+import {
+  fallsBackPerCluster,
+  fontDeclaresScript,
+  orderFacesForScript,
+} from './font-script-support.ts';
 import { shapeHyphenGlyphFallback } from './hyphen-glyph-fallback.ts';
 import { synthesizeSmallCaps } from './synthetic-small-caps.ts';
 // Optional glyph fallback over admitted faces. Measurement and glyph publication share this
@@ -79,15 +83,73 @@ export function withGlyphFallbacks(
 ): LayoutShapingOptions {
   if (requests.length === 0 && !options.onUncovered && !options.withoutFaces) return shaping;
   if (requests.length > 16) throw new RangeError('At most 16 glyph fallback faces are supported');
-  const fonts = requests
-    .map((request) => {
-      try {
-        return shaping.fonts.resolve(request);
-      } catch {
-        return undefined; // a request the snapshot refuses names no face
-      }
-    })
-    .filter((font): font is ResolvedFont => !!font && !(font instanceof FontResolutionError));
+  const resolve = (request: FontRequest): ResolvedFont | undefined => {
+    try {
+      const font = shaping.fonts.resolve(request);
+      return font instanceof FontResolutionError ? undefined : font;
+    } catch {
+      return undefined; // a request the snapshot refuses names no face
+    }
+  };
+  const resolved = requests.map(resolve);
+  // Frozen, so the cluster fallback can keep one environment for each of these face orders.
+  const fonts = Object.freeze(resolved.filter((font): font is ResolvedFont => !!font));
+  // A bold or italic run (`w:b`, `w:bCs`, `w:i`, `w:iCs`, ECMA-376 Part 1 §17.3.2.1, §17.3.2.2,
+  // §17.3.2.16, §17.3.2.17) draws its fallback glyphs in the fallback family's face of that
+  // weight and style, where the host holds one that draws them; otherwise in the regular face,
+  // which follows it in the list. The run's face states the weight and style it was asked for,
+  // also when another face answered it. Each weight and style resolves once per shaper, and
+  // only for runs that fall back.
+  const styledFonts = new Map<string, readonly ResolvedFont[]>();
+  const fontsFor = (input: ShapeInput): readonly ResolvedFont[] => {
+    const own = input.environment.font;
+    const { weight, style } = own.substitution?.requested ?? own.request;
+    if (weight === 400 && style === 'normal') return fonts;
+    const key = `${weight}|${style}`;
+    let styled = styledFonts.get(key);
+    if (!styled) {
+      // Substitution can answer two requests with one face; the order holds each face once.
+      const seen = new Set<string>();
+      const once = (face: ResolvedFont | undefined): ResolvedFont[] => {
+        if (!face) return [];
+        const id = `${face.hash}:${face.faceIndex}`;
+        if (seen.has(id)) return [];
+        seen.add(id);
+        return [face];
+      };
+      styled = Object.freeze(
+        requests.flatMap((request, index) => {
+          const regular = resolved[index];
+          if (!regular) return [];
+          return [...once(resolve({ ...request, weight, style })), ...once(regular)];
+        })
+      );
+      styledFonts.set(key, styled);
+    }
+    return styled;
+  };
+  // For w:iCs (CT_OnOff, ECMA-376 Part 1, 17.3.2.17), a family can
+  // omit Arabic from its italic face. Try its upright face at the same
+  // w:bCs weight (CT_OnOff, §17.3.2.2) before changing w:rFonts
+  // (CT_Fonts, §17.3.2.26, font substitution §17.8.2). Keep the requested
+  // slant for paint. A face that only maps the letters cannot join them.
+  const arabicFaces = new WeakMap<ResolvedFont, readonly ResolvedFont[]>();
+  const wholeRunFaces = (input: ShapeInput): readonly ResolvedFont[] => {
+    const fallbacks = fontsFor(input);
+    const { font, script } = input.environment;
+    if (script !== 'Arab' || font.request.style !== 'italic' || font.substitution) return fallbacks;
+    const held = arabicFaces.get(font);
+    if (held) return held;
+    const peer = fontDeclaresScript(font, script)
+      ? undefined
+      : resolve({ ...font.request, style: 'normal' });
+    const faces =
+      peer && !peer.substitution && fontDeclaresScript(peer, script)
+        ? [peer, ...fallbacks]
+        : fallbacks;
+    arabicFaces.set(font, faces);
+    return faces;
+  };
   const smallCaps: typeof synthesizeSmallCaps =
     options.synthesizeSmallCaps === false ? (_shaper, _input, run) => run : synthesizeSmallCaps;
   const compatible: TextShaper = {
@@ -173,13 +235,21 @@ export function withGlyphFallbacks(
     // A joining script falls back per cluster too when every missing cluster is a character no
     // join passes through, such as a checkbox symbol after an Arabic word: the face keeps the
     // letters, and only the symbol moves.
+    // The Brahmic and Southeast Asian scripts shape each orthographic syllable as one cluster,
+    // so a moved cluster keeps its syllable whole. A full stop that the face lacks moves alone.
     if (
-      /^(Latn|Cyrl|Grek|Hebr|Hani|Hira|Kana|Hang|Zyyy|Zinh)$/.test(input.environment.script) ||
+      fallsBackPerCluster(input.environment.script) ||
       (/^(Arab|Syrc|Nkoo|Mong)$/.test(input.environment.script) &&
         movedClustersAreNonJoining(input.text, primary, emoji))
     ) {
-      const mixed = shapeClusterGlyphFallback(compatible, input, primary, fonts, smallCaps);
-      if (mixed) return mixed;
+      const mixed = shapeClusterGlyphFallback(
+        compatible,
+        input,
+        primary,
+        fontsFor(input),
+        smallCaps
+      );
+      if (mixed) return mixed.glyphs.some((glyph) => glyph.id === 0) ? report(input, mixed) : mixed;
     }
     // A covered run never moves whole to a fallback face for its emoji.
     if (!missing) return primary;
@@ -188,7 +258,7 @@ export function withGlyphFallbacks(
     // that declares the run's script goes first: covering Arabic letters is not shaping
     // them, and a math face that only maps them draws every letter isolated.
     for (const font of orderFacesForScript(
-      orderFallbackFacesForCluster(fonts, input.text),
+      orderFallbackFacesForCluster(wholeRunFaces(input), input.text),
       input.environment.script
     )) {
       if (

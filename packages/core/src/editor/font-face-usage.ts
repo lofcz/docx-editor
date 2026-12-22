@@ -9,7 +9,7 @@
 
 import type { ResolvedRunStyle, TextMeasurer } from '../layout/index.ts';
 import { forwardAuthoredCjkGapMetric } from '../layout/cjk-auto-spacing-metric-port.ts';
-import { forwardWidthPreparation } from '../layout/prepare-text-widths.ts';
+import { forwardMeasuredFaceRefresh } from '../layout/measured-face-refresh-port.ts';
 
 /** A face that layout measured. `family` is null for a run that names no font. */
 export interface UsedFontFace {
@@ -44,6 +44,27 @@ export function fontFaceUsageTestRecorder(): { readonly styleLookups: number; re
   };
 }
 
+/**
+ * An object that answers every question `measurer` answers, for a wrapper that then replaces a
+ * few members. Each member is bound to the measurer, also a host's class-based measurer.
+ * @internal
+ */
+export function delegateMeasurer(measurer: TextMeasurer): Record<PropertyKey, unknown> {
+  const delegate: Record<PropertyKey, unknown> = {};
+  const source = measurer as unknown as Record<PropertyKey, unknown>;
+  for (let o: object | null = measurer; o && o !== Object.prototype; o = Object.getPrototypeOf(o))
+    for (const key of Reflect.ownKeys(o)) {
+      if (key === 'constructor' || key in delegate) continue;
+      const value = source[key];
+      delegate[key] = typeof value === 'function' ? value.bind(measurer) : value;
+    }
+  // Layout keeps two settings by measurer object, the authored CJK gap and the check for faces
+  // that loaded after they were measured: they go along.
+  forwardAuthoredCjkGapMetric(measurer, delegate as unknown as TextMeasurer);
+  forwardMeasuredFaceRefresh(measurer, delegate as unknown as TextMeasurer);
+  return delegate;
+}
+
 /** @internal */
 export function createFontFaceUsage(): FontFaceUsage {
   const seen = new WeakSet<ResolvedRunStyle>();
@@ -75,20 +96,7 @@ export function createFontFaceUsage(): FontFaceUsage {
     wrap(measurer) {
       const known = wrapped.get(measurer);
       if (known) return known;
-      // Every member the measurer has, bound to it, so the wrapper answers exactly the questions
-      // the measurer answers, also a host's class-based measurer.
-      const wrapper: Record<PropertyKey, unknown> = {};
-      const source = measurer as unknown as Record<PropertyKey, unknown>;
-      for (
-        let o: object | null = measurer;
-        o && o !== Object.prototype;
-        o = Object.getPrototypeOf(o)
-      )
-        for (const key of Reflect.ownKeys(o)) {
-          if (key === 'constructor' || key in wrapper) continue;
-          const value = source[key];
-          wrapper[key] = typeof value === 'function' ? value.bind(measurer) : value;
-        }
+      const wrapper = delegateMeasurer(measurer);
       const measure = measurer.measure.bind(measurer);
       const lineMetrics = measurer.lineMetrics.bind(measurer);
       wrapper.measure = (text: string, style: ResolvedRunStyle) => (
@@ -99,9 +107,6 @@ export function createFontFaceUsage(): FontFaceUsage {
         note(style),
         lineMetrics(style, text)
       );
-      // Layout keeps one setting by measurer object, the authored CJK gap: it goes along.
-      forwardAuthoredCjkGapMetric(measurer, wrapper as unknown as TextMeasurer);
-      forwardWidthPreparation(measurer, wrapper as unknown as TextMeasurer);
       wrapped.set(measurer, wrapper as unknown as TextMeasurer);
       return wrapper as unknown as TextMeasurer;
     },

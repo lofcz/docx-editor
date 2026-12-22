@@ -46,9 +46,6 @@ export type LocaleStrings = typeof enJson;
 export function localizeDisabledReason(reason: string | null, t: TFunction): string | null;
 
 // @public
-export const nativeTocTitles: Readonly<Record<LocaleCode, string>>;
-
-// @public
 export type PartialLocaleStrings = DeepPartial<LocaleStrings> & {
     _dir?: 'ltr' | 'rtl' | (string & {});
     _lang?: LocaleCode | (string & {});

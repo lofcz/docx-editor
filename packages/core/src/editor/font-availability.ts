@@ -2,7 +2,7 @@
 //
 // Paint and measurement share one fallback stack, so a family the platform cannot
 // resolve still lays out and paints consistently — but in a different face than the
-// author chose. Word surfaces that as a compatibility notice; this module answers the
+// author chose. The chrome surfaces that as a compatibility notice; this module answers the
 // question the notice needs: "which declared families fell through to the fallback?".
 //
 // Detection is a canvas width probe, not `document.fonts.check`: `check()` answers
@@ -17,10 +17,11 @@
 // "Resolved" is not the same question as "renders in a face the author would notice".
 // A declared family the platform cannot resolve still measures and paints against the
 // surface fallback stack, and for Calibri that stack names Carlito — the metric twin.
-// Identical advance widths mean wrap and pagination land where Word puts them, so no
+// Identical advance widths mean wrap and pagination land where Calibri puts them, so no
 // fidelity is lost and there is nothing for a fidelity notice to report. Detection asks
 // about the face measurement will really use, never about the declared name alone.
 
+import { isFontFamilyName } from '../store/package/font-family-name.ts';
 import { METRIC_COMPATIBLE_FALLBACK_FAMILIES } from '../layout/canvas-measurer.ts';
 
 /** Measures a fixed sample under one CSS font shorthand; width in px. */
@@ -31,11 +32,10 @@ export type FontProbeMeasure = (font: string) => number;
 const SAMPLE = 'The quick brown fox 0123 — {}#@\uF021\uF041\uF061\uF0A1\uF0E1\uE700\uE710';
 const GENERIC_BASELINES = ['monospace', 'serif'] as const;
 
-/**
- * The same family-name shape every other font sink enforces. Re-validated here because a
- * probe builds a CSS shorthand out of a file-derived name.
- */
-const FONT_NAME = /^[\p{L}\p{N}\p{M} \-.+_,;]{1,64}$/u;
+/** Whether a probe tests `family`. A probe reports any other name as resolved. */
+export function probeableFontName(family: string): boolean {
+  return isFontFamilyName(family);
+}
 
 /**
  * A local-resolution probe over a canvas 2d context, memoized per family.
@@ -48,6 +48,9 @@ export function createLocalFontProbe(
 ): (family: string) => boolean {
   if (!context) return () => true;
   const memo = new Map<string, boolean>();
+  // Every family uses the same sample and the same two generic faces. Keep these
+  // widths with the probe, so changing the host window discards them too.
+  const baselines = new Map<string, number>();
   const measure: FontProbeMeasure = (font) => {
     context.font = font;
     return context.measureText(SAMPLE).width;
@@ -57,13 +60,17 @@ export function createLocalFontProbe(
     if (known !== undefined) return known;
     // A name the shorthand grammar could misparse is never probed; reporting it resolved
     // keeps a hostile name out of both the probe and the notice.
-    if (!FONT_NAME.test(family)) {
+    if (!probeableFontName(family)) {
       memo.set(family, true);
       return true;
     }
     let resolved = false;
     for (const generic of GENERIC_BASELINES) {
-      const base = measure(`32px ${generic}`);
+      let base = baselines.get(generic);
+      if (base === undefined) {
+        base = measure(`32px ${generic}`);
+        baselines.set(generic, base);
+      }
       const withFamily = measure(`32px "${family}", ${generic}`);
       if (withFamily !== base) {
         resolved = true;
@@ -107,8 +114,8 @@ export function fontResolverFamilies(
   }
   const keptFolds = (size: number): ReadonlySet<string> =>
     new Set(declared.slice(0, Math.max(size, 0)).map((family) => family.toLowerCase()));
-  // Only the symbol faces the declared list would not carry anyway need reserving. Word
-  // writes a symbol face on the run too, so a checkbox face is usually declared as well —
+  // Only the symbol faces the declared list would not carry anyway need reserving. Files
+  // name a symbol face on the run too, so a checkbox face is usually declared as well —
   // and `documentFonts()` sorts by code point, which puts Symbol, Webdings and Wingdings
   // near the end of a long list. One that lands inside the bound costs nothing; one that
   // lands past it is the case the reservation exists for.
@@ -156,7 +163,7 @@ export function detectFontSubstitutions(
     if (covered(family)) continue;
     if (resolves(family)) continue;
     // The declared face is missing, but the stack may still fall through to its metric
-    // twin. That is a substitution the user cannot measure and Word cannot out-paginate,
+    // twin. That is a substitution the user cannot measure and that paginates the same,
     // so it is not what this notice reports.
     const twin = METRIC_COMPATIBLE_FALLBACK_FAMILIES.get(family.toLowerCase());
     if (twin !== undefined && resolves(twin)) continue;

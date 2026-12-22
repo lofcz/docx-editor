@@ -1,22 +1,27 @@
-// Word's "style for following paragraph" (`w:next`), and the one gesture that reads it.
+// The "style for following paragraph" (`w:next`), and the one gesture that reads it.
 //
-// Pressing Enter at the END of a paragraph starts a new one, and Word gives that new
-// paragraph the style's `w:next` rather than the style the caret was in. That is why a
+// Pressing Enter at the END of a paragraph starts a new one, and that new
+// paragraph takes the style's `w:next` rather than the style the caret was in. That is why a
 // heading is followed by body text: `Heading 1` declares `<w:next w:val="Normal"/>`.
 // Without it, Enter after a heading produced a second heading, and every following
 // paragraph inherited the heading's size, colour and outline level until the user reset
 // the style by hand.
 //
 // The rule is about the CARET, not about the split: a split in the MIDDLE of a paragraph
-// divides one paragraph into two of the same kind, so `w:next` does not apply there. Word
-// draws the line the same way, which is why Enter at the start of a heading leaves an
+// divides one paragraph into two of the same kind, so `w:next` does not apply there. The
+// same rule is why Enter at the start of a heading leaves an
 // empty heading above rather than an empty body paragraph.
 //
 // Split out of `surface-structure.ts` for the reason `surface-list-style.ts` was: it is a
 // style question, answered against `styles.xml` and the document's own default, rather
 // than a structural edit at the selection.
 
-import type { OoxmlPart } from '@docx-editor.dev/core/store';
+import type { OoxmlPart, TreeDocOp } from '@docx-editor.dev/core/store';
+import type { ArmedFormat } from './caret-format-state.ts';
+import type { SemanticPosition } from '../layout/semantic-interaction.ts';
+import type { RevisionAuthorFilter, RevisionDisplayMode } from '../layout/revision-projection.ts';
+import { mergedRunWrite } from '../store/store/direct-properties.ts';
+import { authoredRunPropertiesAt } from './surface-formatting.ts';
 import { directParagraphProperties, paragraphTextOf } from '@docx-editor.dev/core/store';
 import type { StyleCascadeTable } from '@docx-editor.dev/core/layout';
 
@@ -50,10 +55,10 @@ export interface NextStyleWrites {
    * rule does not apply: a style that names no `w:next`, a `w:next` that points back at the
    * same style, or one that names a style the document never defines. `null` means "author
    * no `w:pStyle`" and is how the document's DEFAULT style is spelled — writing
-   * `<w:pStyle w:val="Normal"/>` on every new body paragraph would be legal but is not what
-   * Word emits.
+   * `<w:pStyle w:val="Normal"/>` on every new body paragraph would be legal but is not the
+   * usual form.
    */
-  followerStyleId(paragraphId: string): string | null | undefined;
+  followerStyleId(paragraphId: string, source?: OoxmlPart): string | null | undefined;
 }
 
 export function createNextStyleWrites(deps: NextStyleDeps): NextStyleWrites {
@@ -63,15 +68,15 @@ export function createNextStyleWrites(deps: NextStyleDeps): NextStyleWrites {
       return text !== null && offset === text.length;
     },
 
-    followerStyleId(paragraphId) {
-      const part = deps.partOf(paragraphId);
+    followerStyleId(paragraphId, source) {
+      const part = source ?? deps.partOf(paragraphId);
       const table = deps.styleCascade();
       if (!table) return undefined;
       const authored = directParagraphProperties(part, paragraphId).find(
         (property) => property.localName === 'pStyle'
       )?.attributes?.val;
       // A paragraph with no `w:pStyle` of its own is in the document's default style, and
-      // that style has a `w:next` like any other. Word's own blank template points Normal
+      // that style has a `w:next` like any other. The standard blank template points Normal
       // back at Normal, so this usually resolves to "no change" rather than to nothing.
       const current = authored ?? table.defaultParagraphStyleId;
       if (current === null || current === undefined) return undefined;
@@ -83,5 +88,56 @@ export function createNextStyleWrites(deps: NextStyleDeps): NextStyleWrites {
       if (!target || target.type !== 'paragraph') return undefined;
       return next === table.defaultParagraphStyleId ? null : next;
     },
+  };
+}
+
+interface SplitSource {
+  part: OoxmlPart;
+  end: SemanticPosition;
+  armed?: ArmedFormat;
+}
+
+/** Enter copies authored properties to the mark (w:rPr, CT_ParaRPr,
+ * §17.3.1.29). At the end, the tail follows w:next (CT_String, §17.7.4.10).
+ * Read the selection before deletion for both pending and committed splits. */
+export function createSplitFaceReader(deps: {
+  partOf(paragraphId: string): OoxmlPart;
+  editing(): boolean;
+  armedAtCaret(): ArmedFormat | null;
+  ends(position: SemanticPosition): boolean;
+  complexScript(paragraphId: string, offset: number, part?: OoxmlPart): boolean;
+  displayMode(): RevisionDisplayMode;
+  authorFilter(): RevisionAuthorFilter | undefined;
+  nextStyle: NextStyleWrites;
+}) {
+  return (position: SemanticPosition, preview?: SplitSource) => {
+    const { paragraphId, offset } = position;
+    const armed = (preview ? preview.armed : deps.armedAtCaret()) ?? {
+      properties: authoredRunPropertiesAt(
+        preview?.part ?? deps.partOf(paragraphId),
+        paragraphId,
+        offset,
+        deps.displayMode(),
+        deps.authorFilter()
+      ),
+      base: [],
+    };
+    const markProperties = mergedRunWrite(
+      armed.base,
+      // The follower style supplies the character style of the next paragraph.
+      armed.properties.filter((property) => property.localName !== 'rStyle'),
+      deps.complexScript(paragraphId, offset, preview?.part)
+    );
+    const ends = preview
+      ? paragraphTextOf(preview.part, preview.end.paragraphId)?.length === preview.end.offset
+      : deps.ends(position);
+    const markOps: TreeDocOp[] =
+      ends && deps.editing() && markProperties.length > 0
+        ? [{ op: 'setParagraphMarkProperties', paragraphId, properties: markProperties }]
+        : [];
+    const tailStyleId = ends
+      ? deps.nextStyle.followerStyleId(paragraphId, preview?.part)
+      : undefined;
+    return { armed, markProperties, markOps, tailStyleId };
   };
 }

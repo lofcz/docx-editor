@@ -1,6 +1,6 @@
 {
   "name": "@docx-editor.dev/fonts",
-  "version": "2.41.1",
+  "version": "2.46.0",
   "description": "Open-licensed substitutes for common document fonts, packaged for @docx-editor.dev shaped measurement.",
   "sideEffects": false,
   "type": "module",
@@ -10,12 +10,30 @@
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
     },
+    "./emoji": {
+      "types": "./dist/emoji.d.ts",
+      "import": "./dist/emoji.js",
+      "require": "./dist/emoji.cjs"
+    },
     "./google": {
       "types": "./dist/google.d.ts",
       "import": "./dist/google.js",
       "require": "./dist/google.cjs"
     },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js",
+      "require": "./dist/server/index.cjs"
+    },
+    "./server/node": {
+      "types": "./dist/server/node.d.ts",
+      "import": "./dist/server/node.js",
+      "require": "./dist/server/node.cjs"
+    },
     "./package.json": "./package.json"
+  },
+  "bin": {
+    "docx-editor-fonts": "./dist/cli.js"
   },
   "files": [
     "dist",
@@ -26,20 +44,23 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "tsup && node scripts/check-built-assets.mjs",
-    "assets:check": "node scripts/check-built-assets.mjs",
+    "build": "tsup && bun scripts/check-built-assets.mjs",
+    "assets:check": "bun scripts/check-built-assets.mjs",
+    "check:consumer": "node scripts/check-consumer.mjs",
     "typecheck": "bun check",
-    "manifest": "node scripts/generate-manifest.mjs",
-    "manifest:check": "node scripts/generate-manifest.mjs --check",
-    "google:catalog": "node scripts/generate-google-catalog.mjs",
-    "google:check": "node scripts/generate-google-catalog.mjs --check",
-    "google:verify": "node scripts/generate-google-catalog.mjs --verify",
-    "width:check": "bun scripts/check-width-fidelity.ts"
+    "manifest": "bun scripts/generate-manifest.mjs",
+    "manifest:check": "bun scripts/generate-manifest.mjs --check",
+    "google:catalog": "bun scripts/generate-google-catalog.mjs",
+    "google:check": "bun scripts/generate-google-catalog.mjs --check",
+    "google:verify": "bun scripts/generate-google-catalog.mjs --verify",
+    "width:check": "bun scripts/check-width-fidelity.ts",
+    "substitutions:sync": "bun scripts/substitution-sync.ts",
+    "substitutions:check": "bun scripts/substitution-sync.ts --check"
   },
   "devDependencies": {
     "@docx-editor.dev/core": "workspace:*",
     "@happy-dom/global-registrator": "^21.0.4",
-    "fflate": "^0.8.2",
+    "fflate": "^0.8.4",
     "typescript7": "npm:typescript@^7.0.2"
   },
   "keywords": [
@@ -55,7 +76,7 @@
     "email": "jedr@eigenpal.com",
     "url": "https://github.com/jedrazb"
   },
-  "license": "Apache-2.0 AND OFL-1.1 AND CC-BY-4.0 AND LicenseRef-GUST-Font-License",
+  "license": "Apache-2.0 AND OFL-1.1 AND LicenseRef-GUST-Font-License",
   "homepage": "https://docx-editor.dev/",
   "repository": {
     "type": "git",

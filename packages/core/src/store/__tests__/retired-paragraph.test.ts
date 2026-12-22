@@ -17,6 +17,7 @@ import {
   withPart,
   writeOoxmlPackage,
   type OoxmlElement,
+  type OoxmlNode,
   type OoxmlPart,
   type OoxmlPackage,
   type TreeDocOp,
@@ -39,8 +40,20 @@ function apply(part: OoxmlPart, op: TreeDocOp, actor: string | null = 'alice') {
   if (!result.ok) throw new Error(`${result.reason}: ${result.detail}`);
   return result.part;
 }
-function rejected(source = load(p('Keep') + inserted)) {
-  return withPart(source, apply(main(source), { op: 'rejectAllRevisions' }));
+/** The document with the proposed paragraph `New` emptied and marked as retired, under its own id. */
+function withRetired(source = load(p('Keep') + inserted)) {
+  let minted = 0;
+  const visit = (node: OoxmlNode): OoxmlNode => {
+    if (node.kind === 'textValue') return node;
+    if (
+      node.kind === 'paragraph' &&
+      serializeOoxmlPart({ ...main(source), root: node }).includes('New')
+    )
+      return retireParagraph({ ...node, children: [] }, () => `retired-${minted++}`);
+    return { ...node, children: node.children.map(visit) } as OoxmlNode;
+  };
+  const part = main(source);
+  return withPart(source, { ...part, root: visit(part.root) as OoxmlElement });
 }
 function reopened(pkg: OoxmlPackage) {
   const result = readOoxmlPackage(writeOoxmlPackage(pkg));
@@ -48,26 +61,9 @@ function reopened(pkg: OoxmlPackage) {
   return result.package;
 }
 
-test('collaborative rejection keeps a non-rendered native paragraph identity and no pending revision', () => {
-  const source = load(p('Keep') + inserted),
-    original = main(source),
-    id = body(original).children[1]!.id;
-  const next = main(rejected(source));
-  expect(validateOoxmlPart(next)).toEqual({ ok: true });
-  expect(findNode(next, id)).not.toBeNull();
-  expect(isRetiredParagraph(findNode(next, id)!)).toBe(true);
-  expect(collectRevisionSites(next)).toHaveLength(0);
-  expect(storyParagraphs(body(next)).map((node) => node.id)).toEqual([
-    body(original).children[0]!.id,
-  ]);
-  expect(storyBlocks(next).map((node) => node.id)).toEqual([body(original).children[0]!.id]);
-  expect(findNode(next, body(original).children[0]!.id)).toBe(body(original).children[0]);
-  expect(serializeOoxmlPart(next)).toContain(NS);
-});
-
 test('Word export removes the empty collaboration identity and marker without changing the live package', () => {
   const pending = load(p('Keep') + inserted),
-    next = rejected(pending);
+    next = withRetired(pending);
   const fingerprint = canonicalOoxmlFingerprint(main(next));
   const output = main(reopened(next));
   expect(serializeOoxmlPart(output)).not.toContain(NS);
@@ -84,7 +80,7 @@ test('Word export removes the empty collaboration identity and marker without ch
 });
 
 test('peer text reuses the retained native identity, renders once, and exports as a normal Word paragraph', () => {
-  const next = rejected(),
+  const next = withRetired(),
     part = main(next),
     id = body(part).children[1]!.id;
   const changed = apply(
@@ -105,7 +101,7 @@ test('peer text reuses the retained native identity, renders once, and exports a
 });
 
 test('Word export removes retired metadata from native formatting history and preserves its accept/reject behavior', () => {
-  const pkg = rejected(),
+  const pkg = withRetired(),
     part = main(pkg),
     id = body(part).children[1]!.id;
   const peer = apply(part, { op: 'insertText', paragraphId: id, offset: 0, text: 'Peer' }, 'bob');
@@ -138,7 +134,7 @@ test('Word export removes retired metadata from native formatting history and pr
 
 for (const offset of [0, 4])
   test(`an ordinary split at ${offset} gives both resulting paragraphs their own visible marks`, () => {
-    const pkg = rejected(),
+    const pkg = withRetired(),
       part = main(pkg),
       id = body(part).children[1]!.id;
     const peer = apply(part, { op: 'insertText', paragraphId: id, offset: 0, text: 'Peer' }, 'bob');
@@ -156,7 +152,7 @@ for (const offset of [0, 4])
   });
 
 test('multi-split and joining a revived paragraph do not inherit an earlier removed mark', () => {
-  const pkg = rejected(),
+  const pkg = withRetired(),
     part = main(pkg),
     id = body(part).children[1]!.id;
   const peer = apply(part, { op: 'insertText', paragraphId: id, offset: 0, text: 'Peer' }, 'bob');
@@ -193,7 +189,7 @@ test('multi-split and joining a revived paragraph do not inherit an earlier remo
 });
 
 test('a fresh paragraph fragment copies peer content and formatting without copying retirement identity', () => {
-  const source = main(rejected()),
+  const source = main(withRetired()),
     id = body(source).children[1]!.id;
   const peer = apply(source, { op: 'insertText', paragraphId: id, offset: 0, text: 'Peer' }, 'bob');
   const before = canonicalOoxmlFingerprint(peer);
@@ -227,7 +223,7 @@ test('solo revision decisions retain their prior physical removal behavior', () 
 });
 
 test('explicit structural deletion removes the retired identity rather than reviving it', () => {
-  const next = main(rejected()),
+  const next = main(withRetired()),
     id = body(next).children[1]!.id;
   const removed = apply(next, { op: 'deleteBlock', blockId: id });
   expect(findNode(removed, id)).toBeNull();
@@ -235,30 +231,8 @@ test('explicit structural deletion removes the retired identity rather than revi
   expect(storyBlocks(removed).map((node) => paragraphTextOf(removed, node.id))).toEqual(['Keep']);
 });
 
-test('accepting a deleted terminal paragraph also retains later independent peer content', () => {
-  const deleted = `<w:p><w:pPr><w:rPr><w:del ${rev}/></w:rPr></w:pPr><w:del ${rev}><w:r><w:delText>Old</w:delText></w:r></w:del></w:p>`;
-  const source = load(p('Keep') + deleted),
-    original = main(source),
-    id = body(original).children[1]!.id;
-  const accepted = apply(original, { op: 'acceptAllRevisions' });
-  expect(isRetiredParagraph(findNode(accepted, id)!)).toBe(true);
-  expect(collectRevisionSites(accepted)).toHaveLength(0);
-  expect(storyParagraphs(body(accepted))).toHaveLength(1);
-  const peer = apply(
-    accepted,
-    { op: 'insertText', paragraphId: id, offset: 0, text: 'Peer' },
-    'bob'
-  );
-  const saved = main(reopened(withPart(source, peer)));
-  expect(storyParagraphs(body(saved)).map((node) => paragraphTextOf(saved, node.id))).toEqual([
-    'Keep',
-    'Peer',
-  ]);
-  expect(serializeOoxmlPart(saved)).not.toContain(NS);
-});
-
 test('removing the last ordinary sibling leaves one usable required paragraph in layout and Word', () => {
-  const next = rejected(),
+  const next = withRetired(),
     part = main(next),
     [kept, retired] = body(part).children;
   const removed = apply(part, { op: 'deleteBlock', blockId: kept!.id });
@@ -359,7 +333,7 @@ for (const [name, wrap] of [
   test(`retired paragraphs inside a ${name} stay out of story traversal and Word export`, () => {
     const source = load(wrap(p('Keep') + inserted));
     const ids = storyParagraphs(body(main(source))).map((node) => node.id);
-    const next = main(rejected(source));
+    const next = main(withRetired(source));
     expect(findNode(next, ids[1]!)).not.toBeNull();
     // A table at the end of the body also has a final caret paragraph outside the cell.
     const remaining = ids.filter((id) => id !== ids[1]);
@@ -411,20 +385,7 @@ for (const actor of [null, 'alice'])
         expect(findNode(next, tail.id)).toBe(tail);
         expect(validateOoxmlPart(next)).toEqual({ ok: true });
         expect(canonicalOoxmlFingerprint(part)).toBe(beforeFingerprint);
-        if (actor) {
-          expect(isRetiredParagraph(findNode(next, target.id)!)).toBe(true);
-          const revived = apply(
-            next,
-            { op: 'insertText', paragraphId: target.id, offset: 0, text: 'Peer' },
-            'bob'
-          );
-          expect(paragraphTextOf(revived, target.id)).toBe('Peer');
-          expect(storyBlocks(revived).some((node) => node.id === target.id)).toBe(true);
-          const saved = main(reopened(withPart(source, revived)));
-          expect(
-            storyParagraphs(body(saved)).map((node) => paragraphTextOf(saved, node.id))
-          ).toContain('Peer');
-        } else expect(findNode(next, target.id)).toBeNull();
+        expect(findNode(next, target.id)).toBeNull();
       });
 
 for (const actor of [null, 'alice'])
@@ -544,7 +505,7 @@ for (const actor of [null, 'alice'])
       });
 
 for (const action of ['accept', 'reject'] as const)
-  test(`shared and solo ${action} remove the terminal cell insertion and retain future peer text`, () => {
+  test(`${action} removes the terminal cell insertion, with and without an actor`, () => {
     const name = action === 'accept' ? 'del' : 'ins';
     const text = name === 'del' ? '<w:delText>Old</w:delText>' : '<w:t>New</w:t>';
     const terminal = `<w:p><w:pPr><w:rPr><w:${name} ${rev}/></w:rPr></w:pPr><w:${name} ${rev}><w:r>${text}</w:r></w:${name}></w:p>`;
@@ -561,19 +522,9 @@ for (const action of ['accept', 'reject'] as const)
     const expected = main(load(table(p('Keep'))));
     expect(canonicalOoxmlFingerprint(solo)).toBe(canonicalOoxmlFingerprint(expected));
     expect(findNode(solo, terminalId)).toBeNull();
-    expect(findNode(shared, terminalId)).not.toBeNull();
-    expect(isRetiredParagraph(findNode(shared, terminalId)!)).toBe(true);
+    expect(canonicalOoxmlFingerprint(shared)).toBe(canonicalOoxmlFingerprint(expected));
+    expect(findNode(shared, terminalId)).toBeNull();
     expect(collectRevisionSites(shared)).toHaveLength(0);
-    expect(canonicalOoxmlFingerprint(main(reopened(withPart(source, shared))))).toBe(
-      canonicalOoxmlFingerprint(expected)
-    );
-    const peer = apply(
-      shared,
-      { op: 'insertText', paragraphId: terminalId, offset: 0, text: 'Peer' },
-      'bob'
-    );
-    expect(paragraphTextOf(peer, terminalId)).toBe('Peer');
-    expect(serializeOoxmlPart(main(reopened(withPart(source, peer))))).toContain('Peer');
   });
 
 test('a recovered empty slot before a table stays hidden through exact Word export and can receive peer text', () => {

@@ -4,8 +4,9 @@
 // the document, and read-only documents jump too.
 
 import './dom-setup.ts';
+import { checked, observeCaller } from '../../../scripts/bench/action-evidence.ts';
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { h, nextTick } from 'vue';
 import { zipSync, strToU8 } from 'fflate';
 import type { DocxEditorInstance } from '@docx-editor.dev/core/editor';
@@ -68,12 +69,13 @@ function mountPane(
 
 const q = (root: ParentNode, selector: string) => root.querySelector(selector) as HTMLElement;
 const nameBox = (root: ParentNode) =>
-  q(root, '#docx-nav-panel-goto input[role="combobox"]') as HTMLInputElement;
+  q(root, '[data-docx-nav-panel="goto"] input[role="combobox"]') as HTMLInputElement;
 const rowNames = (root: ParentNode) =>
-  [...root.querySelectorAll('#docx-nav-panel-goto [role="option"] .docx-nav__result-text')].map(
-    (node) => node.textContent
-  );
-const message = (root: ParentNode) => q(root, '#docx-nav-panel-goto [role="status"]').textContent;
+  [
+    ...root.querySelectorAll('[data-docx-nav-panel="goto"] [role="option"] .docx-nav__result-text'),
+  ].map((node) => node.textContent);
+const message = (root: ParentNode) =>
+  q(root, '[data-docx-nav-panel="goto"] [role="status"]').textContent;
 
 async function ctrlG(target: Element) {
   const event = new KeyboardEvent('keydown', {
@@ -105,6 +107,57 @@ const selectedText = (editor: DocxEditorInstance) => {
 };
 
 describe('Go to bookmark in the navigation pane (Vue)', () => {
+  // The pane lists visible w:bookmarkStart (CT_Bookmark, ECMA-376 Part 1
+  // §17.13.6.2) paired with w:bookmarkEnd (CT_MarkupRange, §17.13.6.1).
+  test('Go To read limits across opening, selection changes, and closing', async () => {
+    const { container, editor } = mountPane({}, { fonts: [] });
+    const settle = async () => {
+      await nextTick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextTick();
+    };
+    await settle();
+    const surface = editor().surface!;
+    const ids = surface.session.paragraphIds();
+    const move = async (index: number) => {
+      const caret = { paragraphId: ids[index]!, offset: 1 };
+      surface.setSelection({ anchor: caret, head: caret });
+      await settle();
+      expect(surface.state().selection.head).toMatchObject(caret);
+    };
+    const list = surface.bookmarkEditing.list;
+    const reads = spyOn(surface.bookmarkEditing, 'list').mockImplementation(() => {
+      observeCaller('query:bookmarks');
+      return list();
+    });
+    try {
+      await move(1);
+      expect(reads).not.toHaveBeenCalled();
+      expect(editor().exec({ type: 'openGoTo' })).toEqual({ ok: true, changed: false });
+      await settle();
+      expect(rowNames(container)).toEqual(['Intro', 'Section2', 'Section10']);
+      expect(reads).toHaveBeenCalledTimes(1);
+      reads.mockClear();
+      await move(2);
+      expect(reads).toHaveBeenCalledTimes(1);
+      await key(nameBox(container), 'Escape');
+      await settle();
+      expect(q(container, '.docx-nav').getAttribute('data-open')).toBe('false');
+      reads.mockClear();
+      await move(0);
+      expect(reads).not.toHaveBeenCalled();
+      const pages = q(container, '.docx-pages');
+      pages.focus();
+      expect((await ctrlG(pages)).defaultPrevented).toBe(true);
+      await settle();
+      expect(rowNames(container)).toEqual(['Intro', 'Section2', 'Section10']);
+      expect(reads).toHaveBeenCalledTimes(1);
+      checked('goto-vue', ['command:openGoTo', 'key:edit:Ctrl+g:onRequestGoTo']);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
   test('Ctrl+G opens the pane on Go to with the name box focused', async () => {
     const view = mountPane();
     await flush();
@@ -113,8 +166,10 @@ describe('Go to bookmark in the navigation pane (Vue)', () => {
     pages.focus();
     expect((await ctrlG(pages)).defaultPrevented).toBe(true);
     expect(q(view.container, '.docx-nav').getAttribute('data-open')).toBe('true');
-    expect(q(view.container, '#docx-nav-tab-goto').getAttribute('aria-selected')).toBe('true');
-    expect(q(view.container, '#docx-nav-tab-goto').getAttribute('title')).toBe(
+    expect(q(view.container, '[data-docx-nav-tab="goto"]').getAttribute('aria-selected')).toBe(
+      'true'
+    );
+    expect(q(view.container, '[data-docx-nav-tab="goto"]').getAttribute('title')).toBe(
       'Go to a bookmark (Ctrl+G)'
     );
     expect(document.activeElement).toBe(nameBox(view.container));
@@ -131,7 +186,9 @@ describe('Go to bookmark in the navigation pane (Vue)', () => {
     // Opened closed, the tab reads the bookmarks once it is on screen.
     expect(view.editor().exec({ type: 'openGoTo' })).toEqual({ ok: true, changed: false });
     await flush();
-    expect(q(view.container, '#docx-nav-tab-goto').getAttribute('aria-selected')).toBe('true');
+    expect(q(view.container, '[data-docx-nav-tab="goto"]').getAttribute('aria-selected')).toBe(
+      'true'
+    );
     expect(document.activeElement).toBe(nameBox(view.container));
     expect(rowNames(view.container)).toEqual(['Intro', 'Section2', 'Section10']);
   });
@@ -140,7 +197,7 @@ describe('Go to bookmark in the navigation pane (Vue)', () => {
     const view = mountPane({ defaultOpen: true, defaultTab: 'goto' });
     await flush();
     expect(rowNames(view.container)).toEqual(['Intro', 'Section2', 'Section10']);
-    q(view.container, '#docx-nav-panel-goto input[type="checkbox"]').click();
+    q(view.container, '[data-docx-nav-panel="goto"] input[type="checkbox"]').click();
     await nextTick();
     expect(rowNames(view.container)).toEqual(['_Toc1', 'Intro', 'Section2', 'Section10']);
   });
@@ -280,7 +337,9 @@ describe('Go to bookmark in the navigation pane (Vue)', () => {
     const scroller = q(view.container, '.docx-editor__scroll-container');
     expect((await ctrlG(scroller)).defaultPrevented).toBe(false);
     expect(opened).toBe(0);
-    expect(q(view.container, '#docx-nav-tab-goto').getAttribute('aria-selected')).toBe('false');
+    expect(q(view.container, '[data-docx-nav-tab="goto"]').getAttribute('aria-selected')).toBe(
+      'false'
+    );
   });
 
   test('a document without bookmarks explains how to add one', async () => {

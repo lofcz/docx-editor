@@ -1,16 +1,14 @@
+import { orderSessionInput } from './session-input-order.ts';
+import { hasRevisionSite } from '../store/store/tree-op-revisions.ts';
 import { shareUndoHistoryPosition } from '../store/store/undo-history-position.ts';
 import { replaceWholePackage } from '../store/store/tree-package-replace.ts';
 import { applyPackageUpdate } from '../store/store/tree-package-update.ts';
 import { applyDrawingFrameOps } from '../store/store/tree-package-diagram-frame.ts';
 import { chartLanesFor } from '../store/store/tree-package-charts.ts';
+import { embeddedObjectLanesFor } from '../store/store/tree-package-embedded-objects.ts';
 import { createSessionPackageWriter } from './session-package-writer.ts';
-// Tree-backed editing session (cutover step 2b).
-//
-// The replacement for `openDocxSession`'s `PackageModel` path. Same job — open bytes, hand
-// out a ProseMirror projection, accept an edited doc, save — over the canonical tree
-// instead of a semantic model plus a byte-range preservation snapshot.
-//
-// Paragraphs are edited through the canonical tree; unknown content remains preserved there.
+// The editor and the binding share one canonical editing session. Only the binding
+// entry supplies the optional projection methods from session-projection.ts.
 
 import { projectedText, storyCarriesCommentAnchor } from './story-text-reads.ts';
 import {
@@ -25,7 +23,7 @@ import { patchDecidedReviewItems as patchDecided } from './review-decision-patch
 import {
   canApplyLocalReviewPatch,
   localReviewPatchParagraphId,
-  reviewQueueKeptByStructure,
+  carriedReviewItems,
   patchLocalReviewItems,
 } from './review-patch.ts';
 import { createReviewItemsMemo } from './review-items-memo.ts';
@@ -60,7 +58,6 @@ import {
   relationshipTargetIn,
   normalizeParagraphIdentity,
   paragraphTextOf,
-  collectRevisionSites,
   type BookmarkIndex,
   type EmbeddedFont,
   type HeaderFooterParts,
@@ -73,6 +70,7 @@ import {
   type TreeModelChange,
 } from '@docx-editor.dev/core/store';
 import { headerFooterPartsFromResolution } from '../store/package/hf-references.ts';
+import { ensureRestartedListInstance } from '../store/package/numbering-restart.ts';
 import {
   collectDocumentFonts,
   collectDocumentStyles,
@@ -98,7 +96,7 @@ import {
   type RunPropertyLike,
   type StyleRunDefaults,
 } from './document-run-defaults.ts';
-import { allParagraphs, docToTreeOps, reconcileDoc, treeToDoc } from './tree-binding.ts';
+import { allParagraphs } from './story-paragraphs.ts';
 import {
   buildParagraphAnchorIndex,
   refreshParagraphAnchorParts,
@@ -146,33 +144,32 @@ export type { StoryScope, StoryTargetRejection } from '@docx-editor.dev/core/sto
 /** One frozen empty queue, so a module-less `reviewItems()` is reference-stable. */
 const EMPTY_REVIEW_ITEMS: readonly ReviewItem[] = Object.freeze([]);
 
-/**
- * Open DOCX bytes into a tree-backed session.
- *
- * Returns a typed rejection rather than throwing: every failure here is a property of the FILE,
- * and a host needs to tell "this is not a package" from "this package is malicious" from "this
- * document has no body".
- *
- * The read is BOUNDED — decompression ratio, part count, XML depth and element counts are all
- * capped — because the bytes are untrusted by definition.
- */
-export function openTreeSession(
+type SessionResult<Session> =
+  { readonly ok: true; readonly session: Session } | Exclude<OpenTreeSessionResult, { ok: true }>;
+export type OpenTreeSessionViewResult = SessionResult<TreeDocxSessionView>;
+
+/** The paginated surface edits the tree directly. It needs no projection. @internal */
+export function openTreeSessionView(
   bytes: Uint8Array,
   options: OpenTreeSessionOptions = {}
-): OpenTreeSessionResult {
-  return openTreeSessionFromPackage(readOoxmlPackage(bytes), options);
+): OpenTreeSessionViewResult {
+  return openTreeSessionViewFromPackage(readOoxmlPackage(bytes, options.limits), options);
 }
 
-/**
- * {@link openTreeSession} over a package read already, so a large open can read it in short
- * tasks (`readOoxmlPackageSteps`) and open the session after.
- *
- * @internal
- */
-export function openTreeSessionFromPackage(
+/** Open an existing package, including one read in short tasks. @internal */
+export function openTreeSessionViewFromPackage(
   loaded: OoxmlPackageResult,
   options: OpenTreeSessionOptions = {}
-): OpenTreeSessionResult {
+): OpenTreeSessionViewResult {
+  return openSession(loaded, options, () => ({}));
+}
+
+/** Shared session creation. The binding entry supplies the projection methods. @internal */
+export function openSession<Extension extends object>(
+  loaded: OoxmlPackageResult,
+  options: OpenTreeSessionOptions,
+  extend: (store: TreePackageStore, change: () => TreeModelChange | null) => Extension
+): SessionResult<TreeDocxSessionView & Extension> {
   // The package's refusal as it is, with the limit it crossed when it names one.
   if (!loaded.ok) return loaded;
 
@@ -187,7 +184,7 @@ export function openTreeSessionFromPackage(
   // layer can seed split-tail mints and the contract can address by paraId. A document
   // already carrying valid ids normalizes to the SAME part reference (byte-stable save).
   const normalized = normalizeParagraphIdentity(main);
-  // Empty prompt-bearing controls open showing their glossary placeholder, as Word shows it.
+  // Empty prompt-bearing controls open showing their glossary placeholder.
   const packageStore = new TreePackageStore(
     pkgLoaded,
     materializeGlossaryPlaceholders(pkgLoaded, normalized),
@@ -283,14 +280,14 @@ export function openTreeSessionFromPackage(
       headerFooterBySection &&
       lastChange &&
       lastChangePackage === pkg &&
-      headerFooterReadSetMatches(headerFooterBySection, pkg, mainRelationships) &&
       headerFooterBySection.packageRevision === lastChange.fromRevision &&
       packageStore.packageRevision === lastChange.toRevision &&
       lastChange.story?.kind === 'body' &&
       lastChange.impact === 'text-local' &&
       lastChange.created.length === 0 &&
       lastChange.deleted.length === 0 &&
-      lastChange.splitJoin.length === 0
+      lastChange.splitJoin.length === 0 &&
+      headerFooterReadSetMatches(headerFooterBySection, pkg, mainRelationships)
     ) {
       headerFooterBySection = {
         ...headerFooterBySection,
@@ -397,7 +394,8 @@ export function openTreeSessionFromPackage(
   const resolveDocumentProperties = (): DocumentProperties => {
     const live = currentPackage();
     if (documentPropertiesPackage === live) return documentPropertiesValue;
-    const coreRoot = resolvePropertiesPart(CORE_PROPERTIES_REL_TYPE, '/docProps/core.xml')?.root ?? null;
+    const coreRoot =
+      resolvePropertiesPart(CORE_PROPERTIES_REL_TYPE, '/docProps/core.xml')?.root ?? null;
     const appRoot =
       resolvePropertiesPart(EXTENDED_PROPERTIES_REL_TYPE, '/docProps/app.xml')?.root ?? null;
     if (
@@ -640,7 +638,7 @@ export function openTreeSessionFromPackage(
    * — indistinguishable from a chip that genuinely carries none, which is the same confusion
    * the activation helpers were fixed for.
    *
-   * The store hangs off the MAIN part in every case: Word only reads one authored there. So the
+   * The store hangs off the MAIN part in every case: only one authored there is read. So the
    * story varies per call and the data owner does not.
    */
   const reviewItemsMemo = createReviewItemsMemo();
@@ -671,7 +669,16 @@ export function openTreeSessionFromPackage(
    * Read straight from the package rather than through `resolveStory`, which would OPEN a
    * store for every note part just to answer a read.
    */
-  const storyParts = (): readonly OoxmlPart[] => [bodyStore().part, ...furnitureAndNoteParts()];
+  // A package includes the live body and every open story. Its identity
+  // changes even when opening a story normalizes IDs without an edit.
+  let storyList: { pkg: OoxmlPackage; parts: readonly OoxmlPart[] } | undefined;
+  const storyParts = (): readonly OoxmlPart[] => {
+    const pkg = currentPackage();
+    if (storyList?.pkg === pkg) return storyList.parts;
+    const parts = Object.freeze([bodyStore().part, ...furnitureAndNoteParts()]);
+    storyList = { pkg, parts };
+    return parts;
+  };
 
   const furnitureAndNoteParts = (): OoxmlPart[] => {
     const parts: OoxmlPart[] = [];
@@ -695,9 +702,10 @@ export function openTreeSessionFromPackage(
     return parts;
   };
 
-  const result: OpenTreeSessionResult = {
+  const result: SessionResult<TreeDocxSessionView & Extension> = {
     ok: true,
     session: {
+      ...extend(packageStore, () => lastChange),
       // A document with paragraphs — body-level OR inside table cells — is editable. There
       // is no per-block gate, because the conditions the legacy gate tested — captured
       // source range, fully-captured slice, projectable runs — are all properties of the
@@ -736,38 +744,6 @@ export function openTreeSessionFromPackage(
 
       applyTreeOpsAtomic(groups, options = {}) {
         return commitSessionTreeOpsAtomic(packageStore, groups, options);
-      },
-
-      projectDoc: () => treeToDoc(bodyStore().part),
-
-      reconcile: (previousDoc) => reconcileDoc(previousDoc, bodyStore().part, lastChange),
-
-      lastCommitWasStructural: () =>
-        lastChange !== null &&
-        (lastChange.created.length > 0 ||
-          lastChange.deleted.length > 0 ||
-          lastChange.splitJoin.length > 0 ||
-          lastChange.impact === 'global'),
-
-      applyPmDoc(doc) {
-        const store = bodyStore();
-        const mapped = docToTreeOps(store.part, doc);
-        if (!mapped.ok) {
-          return { committed: false, rejected: true, opCount: 0, reason: mapped.reason };
-        }
-        if (mapped.ops.length === 0) return { committed: false, rejected: false, opCount: 0 };
-        const result = packageStore.transact(BODY_SCOPE, (ctx) => {
-          for (const op of mapped.ops) ctx.apply(op);
-        });
-        if (!result.ok) {
-          return {
-            committed: false,
-            rejected: true,
-            opCount: mapped.ops.length,
-            reason: result.reason,
-          };
-        }
-        return { committed: true, rejected: false, opCount: mapped.ops.length };
       },
 
       storyParts,
@@ -959,6 +935,7 @@ export function openTreeSessionFromPackage(
       },
 
       findText: createSessionTextSearch({
+        subscribe: (listener) => packageStore.subscribe(listener),
         revision: () => packageStore.packageRevision,
         bodyPart: () => bodyStore().part,
         currentPackage,
@@ -994,7 +971,7 @@ export function openTreeSessionFromPackage(
         // revision meant a bookmark added in a header never invalidated the answer either.
         //
         // BODY FIRST so it wins a name clash, which is the existing first-in-order rule and
-        // what Word does: a duplicate name resolves to the body's.
+        // the expected behavior: a duplicate name resolves to the body's.
         const revision = packageStore.packageRevision;
         if (!bookmarksCache || bookmarksCache.revision !== revision) {
           const merged = new Map(buildBookmarkIndex(bodyStore().part));
@@ -1085,13 +1062,15 @@ export function openTreeSessionFromPackage(
         let items: readonly ReviewItem[];
         // Null until a patch needs it: a split keeps the queue but moves the order.
         let paragraphOrder: ReadonlyMap<string, number> | null = null;
-        if (
+        const carried =
           reviewCache &&
           lastChange &&
           filtering.sameFilter &&
-          reviewQueueKeptByStructure(lastChange, reviewCache, reviewCache.items, inputs)
-        ) {
-          items = reviewCache.items;
+          carriedReviewItems(lastChange, reviewCache, reviewCache.items, inputs);
+        if (carried) {
+          items = carried;
+          if (lastChange && !lastChange.splitJoin.length)
+            paragraphOrder = reviewCache?.paragraphOrder ?? null;
         } else {
           const patchParagraphId =
             reviewCache && lastChange
@@ -1126,8 +1105,11 @@ export function openTreeSessionFromPackage(
           } else {
             // A decision that changed a few paragraphs in place patches each of them.
             const decided = patchDecided(lastChange, reviewCache, inputs, filtering, derive);
-            paragraphOrder = decided?.paragraphOrder ?? paragraphOrderOfPart(store.part);
             items = decided?.items ?? derived();
+            // An empty review queue has no positions to order. The first
+            // local patch can still build this map on demand.
+            paragraphOrder =
+              decided?.paragraphOrder ?? (items.length ? paragraphOrderOfPart(store.part) : null);
           }
         }
 
@@ -1169,8 +1151,7 @@ export function openTreeSessionFromPackage(
             // The memoized anchor check first: it answers by path after an edit, where the
             // site list is rebuilt for the whole story.
             present: stories.some(
-              (part) =>
-                storyCarriesCommentAnchor(part.root) || collectRevisionSites(part).length > 0
+              (part) => storyCarriesCommentAnchor(part.root) || hasRevisionSite(part)
             ),
           };
         }
@@ -1263,6 +1244,29 @@ export function openTreeSessionFromPackage(
         ).ok;
       },
 
+      ensureRestartedListInstance(numId, level, startAt, onlyLevel) {
+        // Same lane as `ensureListDefinition`: a package write, armed for replication, that
+        // undo leaves in place.
+        return runObservedStoreTransaction(
+          packageStore,
+          () => {
+            const ensured = ensureRestartedListInstance(
+              currentPackage(),
+              numId,
+              level,
+              startAt,
+              onlyLevel
+            );
+            if (!ensured) return null;
+            packageStore.replacePackageShell(ensured.pkg);
+            numberingRootPackage = null;
+            numberingRoot = null;
+            return ensured.numId;
+          },
+          (created) => created !== null
+        );
+      },
+
       insertImage(scope, input) {
         return packageStore.insertImage(scope, input);
       },
@@ -1282,11 +1286,13 @@ export function openTreeSessionFromPackage(
       applyImageProperties: (scope, input) => packageStore.applyImageProperties(scope, input),
       applyDrawingFrameOps: (scope, ops) => applyDrawingFrameOps(packageStore, scope, ops),
       charts: () => chartLanesFor(packageStore),
+      embeddedObjects: () => embeddedObjectLanesFor(packageStore),
       applyFragmentPaste: (scope, input) => packageStore.applyFragmentPaste(scope, input),
       replacePackage: (pkg) => replaceWholePackage(packageStore, pkg),
       applyPackageUpdate: (pkg) => applyPackageUpdate(packageStore, pkg),
     },
   };
+  orderSessionInput(result.session);
   shareUndoHistoryPosition(result.session, packageStore);
   return result;
 }

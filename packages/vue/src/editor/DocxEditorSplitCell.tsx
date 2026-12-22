@@ -4,6 +4,7 @@
 
 import type { DocxEditorChildren } from '../docx-editor-children';
 import {
+  isComposingKeyEvent,
   initialSplitCellCounts,
   isHTMLElementNode,
   readSplitCellCounts,
@@ -17,10 +18,10 @@ import {
   defineComponent,
   h,
   ref,
-  useId,
   type CSSProperties,
   type PropType,
 } from 'vue';
+import { useStableDocxId } from '../lib/stable-id';
 import {
   createDialogComposition,
   NativeDialog,
@@ -90,9 +91,9 @@ const OpenSplitCellDialog = defineComponent({
     const columns = ref(initial.columns);
     const rows = ref(initial.rows);
     const refusal = ref<string | null>(null);
-    const columnsId = useId();
-    const rowsId = useId();
-    const messageId = useId();
+    const columnsId = useStableDocxId('split-cell-columns');
+    const rowsId = useStableDocxId('split-cell-rows');
+    const messageId = useStableDocxId('split-cell-message');
     // Asked again on every editor change, so a peer's edit that makes the split impossible
     // greys Split out instead of leaving a press that is refused.
     const snapshot = useEditorState((value) => value);
@@ -235,7 +236,7 @@ const OpenSplitCellDialog = defineComponent({
           onKeydown={(event: KeyboardEvent) => {
             if (
               event.key === 'Enter' &&
-              !event.isComposing &&
+              !isComposingKeyEvent(event) &&
               // Safari ends a composition with a keydown that reads 229, not Enter's code.
               event.keyCode !== 229 &&
               isHTMLElementNode(event.target) &&

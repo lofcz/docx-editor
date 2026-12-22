@@ -71,7 +71,8 @@ let observer: PerformanceObserver | undefined;
 function refresh(): void {
   if (!open.value) return;
   const instance = editor.value;
-  const state = instance?.surface?.state();
+  if (!instance) return;
+  const state = instance.surface?.state();
   if (!state) return;
   const { perf } = state;
   const frameMs = frameMsRef.value;
@@ -203,7 +204,7 @@ onUnmounted(() => {
 .perf-hud {
   position: absolute;
   bottom: 12px;
-  left: 12px;
+  inset-inline-start: 12px;
   z-index: 50;
   display: flex;
   flex-direction: column;

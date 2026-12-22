@@ -47,11 +47,6 @@ async function formatRoom1551(): Promise<{ state: Uint8Array; exported: Uint8Arr
 const paragraphs = (docx: Uint8Array) => collectKind(loadPackage(docx), 'paragraph').map(nodeText);
 
 describe('upgrade rooms to format 1.5.6.1', () => {
-  test('the fork has a separate format from upstream 1.5.6.1', () => {
-    expect(DOCUMENT_COLLABORATION_VERSIONS.sharedSchemaVersion).toBeGreaterThan(5);
-    expect(DOCUMENT_COLLABORATION_VERSIONS.repairVersion).toBeGreaterThan(6);
-  });
-
   test('this build refuses a format 1.5.5.1 room before reading it, and leaves it unchanged', async () => {
     const { state } = await formatRoom1551();
     const before = Buffer.from(state).toString('hex');

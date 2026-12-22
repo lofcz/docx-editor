@@ -104,7 +104,7 @@ describe('border conflict (zero cell spacing)', () => {
     expect(resolveBorderConflict(none, none)).toEqual(none);
   });
 
-  test('Word weights stroke styles and treats dotted/dashed as weight one', () => {
+  test('weights stroke styles and treats dotted/dashed as weight one', () => {
     expect(borderWeight(edge('dotted', '339933', 12))).toBe(1);
     expect(borderWeight(edge('dashed', '339933', 12))).toBe(1);
     expect(borderWeight(edge('double', '2E75B6', 0.375))).toBe(9);
@@ -120,7 +120,7 @@ describe('border conflict (zero cell spacing)', () => {
     ).toMatchObject({ style: 'single' });
   });
 
-  test('equal styles use all three Word brightness comparisons before reading order', () => {
+  test('equal styles use all three brightness comparisons before reading order', () => {
     const winner = (a: string, b: string) =>
       resolveBorderConflict(edge('single', a, 1), edge('single', b, 1));
     // Green counts twice: simple R+G+B would choose green incorrectly.
@@ -592,7 +592,8 @@ describe('per-grid-interval conflict + stroke geometry', () => {
       2
     );
     expect(merged[1]![0]).toEqual({});
-    // Right of the vMerge restart conflicts per merge row against each neighbor.left.
+    // Right of the merged cell conflicts per merge row: each row's own member against that
+    // row's neighbor.left (ECMA-376 Part 1 §17.4.84, §17.4.66).
     const rightSegs = merged[0]![0]!.edgeSegments?.filter((s) => s.side === 'right') ?? [];
     expect(rightSegs).toEqual([
       {
@@ -609,9 +610,9 @@ describe('per-grid-interval conflict + stroke geometry', () => {
         gridEnd: 2,
         startPt: 1,
         endPt: 2,
-        // Equal width (1 eighth): style ranks the tie before colour does, and dashed
-        // outranks dotted.
-        edge: { style: 'dashed', color: 'CC3333', widthPt: 0.125 },
+        // The continuation states no right edge, so the neighbor's left edge draws. The
+        // restart cell's dashed right edge stays beside the restart row only.
+        edge: { style: 'dotted', color: '339933', widthPt: 0.125 },
       },
     ]);
     expect(merged[0]![0]!.right).toBeUndefined();

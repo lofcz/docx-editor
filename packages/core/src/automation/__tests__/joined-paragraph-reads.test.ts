@@ -19,7 +19,7 @@ for (const [body, expected] of [
   [joined('A') + retired() + retired() + p('B'), ['AB']],
   [joined('A') + retired('<w:r><w:t>peer</w:t></w:r>') + p('B'), ['Apeer', 'B']],
   [joined('same') + joined('😀') + p('same'), ['same😀same']],
-  [joined('A') + table(row(cell(p('B')), cell(p('C')))), ['AB', 'C']],
+  [joined('A') + table(row(cell(p('B')), cell(p('C')))) + p('D'), ['AB', 'C', 'D']],
   [`<w:sdt><w:sdtContent>${joined('A')}</w:sdtContent></w:sdt>${p('B')}`, ['A', 'B']],
   [`${joined('A')}<w:sdt><w:sdtContent>${p('B')}</w:sdtContent></w:sdt>${p('C')}`, ['A', 'B', 'C']],
 ] as const)

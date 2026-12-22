@@ -1,7 +1,6 @@
 // Runtime immutability boundary for semantic records handed to exporter consumers.
 
-import type { LineRecord, SemanticLayout } from '../layout/semantic-records.ts';
-import { placedLiteral, placedLiteralPublicationTargets } from '../layout/literal-line-geometry.ts';
+import type { SemanticLayout } from '../layout/semantic-records.ts';
 
 /**
  * Fields that deliberately retain an engine-external capability/reference.
@@ -78,20 +77,6 @@ function freezePublishedValue(
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
       if (!descriptor) continue;
       if (!('value' in descriptor)) {
-        if (key === 'spans' && placedLiteral(value as LineRecord)) {
-          const spans = descriptor.get?.call(value);
-          if (typeof spans === 'function') {
-            throw new TypeError('Semantic layout publication encountered a function value');
-          }
-          if (spans !== null && typeof spans === 'object' && !publishedImmutable.has(spans)) {
-            if (!pushed) {
-              activePath.add(value);
-              pushed = true;
-            }
-            freezePublishedValue(spans, activePath, key, trustedRoots);
-          }
-          continue;
-        }
         throw new TypeError('Semantic layout publication encountered an accessor property');
       }
       if (OPAQUE_PUBLICATION_FIELDS.has(key)) continue;
@@ -223,44 +208,9 @@ function freezeEngineValue(
   let hasObjectChild = false;
   let pushed = false;
   try {
-    // Fast enumeration over plain engine-produced records (no Reflect.ownKeys/descriptor
-    // overhead per property). `placedLiteral` lines expose lazy `spans`: freezing the shared
-    // piece metadata (`props`, `style`, `link`) and the line itself ensures `readPlacedSpans`
-    // emits recursively frozen spans on demand without eagerly materializing every line.
-    const literalTargets = placedLiteralPublicationTargets(value as LineRecord);
-    if (literalTargets !== undefined) {
-      hasObjectChild = true;
-      const { piece, spans } = literalTargets;
-      if (piece.props && !publishedImmutable.has(piece.props)) {
-        activePath.add(value);
-        pushed = true;
-        freezeEngineValue(piece.props, activePath, trustedRoots);
-      }
-      if (piece.style && !publishedImmutable.has(piece.style)) {
-        if (!pushed) {
-          activePath.add(value);
-          pushed = true;
-        }
-        freezeEngineValue(piece.style, activePath, trustedRoots);
-      }
-      if (piece.link && !publishedImmutable.has(piece.link)) {
-        if (!pushed) {
-          activePath.add(value);
-          pushed = true;
-        }
-        freezeEngineValue(piece.link, activePath, trustedRoots);
-      }
-      if (spans !== undefined && !publishedImmutable.has(spans)) {
-        if (!pushed) {
-          activePath.add(value);
-          pushed = true;
-        }
-        freezeEngineValue(spans, activePath, trustedRoots);
-      }
-    }
+    // Fast enumeration over plain engine-produced records: no descriptor per property.
     for (const key in value) {
       if (key === 'part' || key === 'validatedHandle') continue;
-      if (key === 'spans' && literalTargets !== undefined) continue;
       const child = (value as Record<string, unknown>)[key];
       if (typeof child === 'function') {
         throw new TypeError('Semantic layout publication encountered a function value');

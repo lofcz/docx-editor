@@ -1,21 +1,23 @@
 import { sameNoteStory } from './surface-note-story.ts';
 import type { PointerHost, SurfacePointHit } from './surface-pointer.ts';
-import type { SemanticLayout } from '../layout/semantic-records.ts';
+import type { ContentControlBoundaryRecord, SemanticLayout } from '../layout/semantic-records.ts';
 import type { AnchoredDrawingRecord } from '../layout/drawing-layout.ts';
 import { turnedInlineDrawings } from '../layout/turned-inline-drawing-hit.ts';
 import { drawingPaintsPastBox } from '../layout/vector-shape-hit.ts';
 import {
+  contentControlAtPoint,
   findDrawingOverlayFrameInLayout,
-  pageAtY,
   hitTestFragments,
   hitTestPage,
   type SemanticHit,
 } from '../layout/semantic-hit-test.ts';
 import {
-  activeStoryDrawingAtSheetPoint,
-  findNoteAtSheetPoint,
-  findStoryAtSheetPoint,
-  isBodyContentPoint,
+  activeStoryDrawingAtPagePoint,
+  findNoteAtPagePoint,
+  findStoryAtPagePoint,
+  pagePointAt,
+  pointInBody,
+  pageStoryHits,
   storyMatchesBinding,
   hitTestStoryAtLocalPoint,
   storyHitYieldsToBody,
@@ -35,21 +37,17 @@ export function surfacePointAt(
   const rect = pagesLayer.getBoundingClientRect();
   const scale = host.scale() || 1;
   const sheet = { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
-  const index = pageAtY(layout, sheet.y);
-  const page = layout.pages[index];
-  if (!page) return null;
-  const x = sheet.x - host.pageOffsetX(index);
-  const box = page.box;
-  if (x < box.x || x >= box.x + box.width || sheet.y < box.y || sheet.y >= box.y + box.height)
-    return null;
-  const pageLayout = { ...layout, pages: [page] };
+  const onSheet = pagePointAt(layout, sheet, host.pageOffsetX);
+  if (!onSheet) return null;
+  const { page } = onSheet;
+  const index = page.index;
   const options = host.measurer() ? { measurer: host.measurer()! } : {};
-  let origin = { x: page.contentBox.x + host.pageOffsetX(index), y: page.contentBox.y };
+  let origin = { x: page.contentBox.x + onSheet.offsetX, y: page.contentBox.y };
   let hit: SemanticHit | null;
   const activeNote = host.activeNote?.();
   const activeStory = host.activeHeaderFooter?.();
   if (activeNote) {
-    const note = findNoteAtSheetPoint(pageLayout, sheet, host.pageOffsetX);
+    const note = findNoteAtPagePoint(onSheet);
     if (!note || !sameNoteStory(note.scopeId, activeNote.scopeId)) return null;
     origin = { x: sheet.x - note.local.x, y: sheet.y - note.local.y };
     hit = hitTestFragments(layout, index, note.fragments, note.local, options);
@@ -58,32 +56,25 @@ export function surfacePointAt(
       scope: { kind: 'headerFooter' as const, rId: activeStory.rId },
       ...activeStory,
     };
-    const story = findStoryAtSheetPoint(pageLayout, sheet, host.pageOffsetX);
+    const story = findStoryAtPagePoint(onSheet);
     if (index !== activeStory.pageIndex || !story || !storyMatchesBinding(story.story, binding)) {
       // Past the band, only the open story's own drawings answer (a watermark).
-      const drawing = activeStoryDrawingAtSheetPoint(layout, binding, sheet, host.pageOffsetX);
+      const drawing = activeStoryDrawingAtPagePoint(layout, binding, onSheet);
       return drawing ? { hit: drawing, x: sheet.x, y: sheet.y } : null;
     }
     origin = { x: sheet.x - story.local.x, y: sheet.y - story.local.y };
     hit = hitTestStoryAtLocalPoint(layout, index, story.story, story.local, options);
   } else {
-    if (!isBodyContentPoint(layout, sheet, host.pageOffsetX)) return null;
-    if (findNoteAtSheetPoint(pageLayout, sheet, host.pageOffsetX)) return null;
-    const story = findStoryAtSheetPoint(pageLayout, sheet, host.pageOffsetX);
+    if (!pointInBody(onSheet)) return null;
+    const hits = pageStoryHits(onSheet);
     if (
-      story &&
-      !storyHitYieldsToBody(layout, story, sheet, host.pageOffsetX, false, options.measurer)
+      hits.noteHit ||
+      (hits.bandHit && !storyHitYieldsToBody(layout, hits, false, options.measurer))
     )
       return null;
     hit = hitTestPage(layout, index, { x: sheet.x - origin.x, y: sheet.y - origin.y }, options);
   }
-  if (
-    !hit ||
-    hit.pageIndex !== index ||
-    host.isReadOnlyPosition?.(hit.position) ||
-    host.isReadOnlyParagraph?.(hit.position.paragraphId)
-  )
-    return null;
+  if (!hit || hit.pageIndex !== index || host.isReadOnlyPosition?.(hit.position)) return null;
   return { hit, x: origin.x + hit.caret.x, y: origin.y + hit.caret.y };
 }
 
@@ -135,30 +126,24 @@ export function behindDrawingAt(
   const rect = host.pagesLayer.getBoundingClientRect();
   const scale = host.scale() || 1;
   const sheet = { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
-  const index = pageAtY(layout, sheet.y);
-  const page = layout.pages[index];
-  if (!page) return null;
+  const onSheet = pagePointAt(layout, sheet, host.pageOffsetX);
+  if (!onSheet) return null;
+  const { page } = onSheet;
+  const index = page.index;
   const turned = turnedInlineDrawings(page.fragments);
   const reachable = (drawing: AnchoredDrawingRecord) =>
     drawing.behindDocument ||
     !!drawing.vectorShape?.rotationDegrees ||
     drawingPaintsPastBox(drawing);
   if (!page.anchoredDrawings?.some(reachable) && turned.length === 0) return null;
-  const x = sheet.x - host.pageOffsetX(index);
-  const box = page.box;
-  if (x < box.x || x >= box.x + box.width || sheet.y < box.y || sheet.y >= box.y + box.height)
-    return null;
-  const pageLayout = { ...layout, pages: [page] };
-  if (findNoteAtSheetPoint(pageLayout, sheet, host.pageOffsetX)) return null;
+  const hits = pageStoryHits(onSheet);
   const options = host.measurer() ? { measurer: host.measurer()! } : {};
-  // A press on a header or footer band belongs to that story (a double press opens it).
-  const story = findStoryAtSheetPoint(pageLayout, sheet, host.pageOffsetX);
   if (
-    story &&
-    !storyHitYieldsToBody(layout, story, sheet, host.pageOffsetX, false, options.measurer)
+    hits.noteHit ||
+    (hits.bandHit && !storyHitYieldsToBody(layout, hits, false, options.measurer))
   )
     return null;
-  const point = { x: x - page.contentBox.x, y: sheet.y - page.contentBox.y };
+  const point = { x: onSheet.x - page.contentBox.x, y: sheet.y - page.contentBox.y };
   const hit = hitTestPage(layout, index, point, options);
   const drawing = hit?.drawing;
   if (!drawing || host.isReadOnlyPosition?.(hit.position)) return null;
@@ -166,4 +151,28 @@ export function behindDrawingAt(
   const record = page.anchoredDrawings?.find((d) => d.drawingNodeId === id);
   if (record) return reachable(record) ? drawing : null;
   return turned.some((entry) => entry.drawing.drawingNodeId === id) ? drawing : null;
+}
+
+function controlById(
+  layout: SemanticLayout,
+  controlId: string
+): ContentControlBoundaryRecord | null {
+  return (layout.contentControls ?? []).find((control) => control.id === controlId) ?? null;
+}
+
+/** The placeholder prompt a hit lands in, from its control id or else from geometry. */
+export function placeholderAtHit(
+  layout: SemanticLayout,
+  hit: SemanticHit
+): ContentControlBoundaryRecord | null {
+  const id = hit.contentControlId;
+  if (!id) {
+    // Hit records may omit the id when resolved through a scoped story path — fall back to
+    // geometry so placeholder expansion still works inside headers/notes.
+    const point = { x: hit.caret.x, y: hit.caret.y + hit.caret.height / 2 };
+    const control = contentControlAtPoint(layout, hit.pageIndex, point);
+    return control?.placeholder ? control : null;
+  }
+  const control = controlById(layout, id);
+  return control?.placeholder ? control : null;
 }

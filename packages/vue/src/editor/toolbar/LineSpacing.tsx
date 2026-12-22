@@ -1,3 +1,4 @@
+import { withToolbarInput } from '@docx-editor.dev/core/editor';
 import { defineComponent, ref } from 'vue';
 import type { EditorSnapshot } from '@docx-editor.dev/core/contracts/editor';
 import {
@@ -18,7 +19,7 @@ import { useDropdownClose } from './useDropdownClose';
 
 const DEFAULT_PARAGRAPH_SPACE_PT = 10;
 // Remove writes an explicit ZERO, not nothing: dropping the attribute lets the style's own
-// space come back, so on a Word default document Remove gave the space straight back.
+// space come back, so on a standard default document Remove gave the space straight back.
 const REMOVED_PARAGRAPH_SPACE_PT = 0;
 
 const selectSpacing = (snapshot: EditorSnapshot) => ({
@@ -69,15 +70,18 @@ export const ToolbarLineSpacing = defineComponent({
     const applyRow = (row: LineSpacingMenuRow) => {
       open.value = false;
       // The selected row has no command: it already holds (see `LineSpacingMenuRow`).
-      if (!editorRef.value || !row.command) return;
-      if (editorRef.value.can(row.command).ok) editorRef.value.exec(row.command);
+      const editor = editorRef.value;
+      const { command } = row;
+      if (!editor || !command) return;
+      if (editor.can(command).ok) withToolbarInput(editor, () => editor.exec(command));
     };
 
     const applySpace = (field: 'beforePt' | 'afterPt', points: number | null) => {
       open.value = false;
-      if (!editorRef.value) return;
+      const editor = editorRef.value;
+      if (!editor) return;
       const cmd = { type: 'setParagraphSpacing' as const, [field]: points };
-      if (editorRef.value!.can(cmd).ok) editorRef.value!.exec(cmd);
+      if (editor.can(cmd).ok) withToolbarInput(editor, () => editor.exec(cmd));
     };
 
     return () => {
@@ -189,9 +193,9 @@ export const ToolbarLineSpacing = defineComponent({
               </button>
             </div>
           ) : null}
-          {/* The rows above are Word's shortcuts — a fixed Add, a zeroing Remove. The
+          {/* The rows above are standard shortcuts — a fixed Add, a zeroing Remove. The
               dialog is the escape hatch for an exact value, which is what "Line spacing
-              options…" opens in Word and what this menu had no answer for. */}
+              options…" opens and what this menu had no answer for. */}
         </span>
       );
     };

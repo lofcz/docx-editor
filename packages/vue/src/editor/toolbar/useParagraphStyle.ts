@@ -1,3 +1,4 @@
+import { withToolbarInput } from '@docx-editor.dev/core/editor';
 import { computed, type ComputedRef } from 'vue';
 import type { EditorSnapshot } from '@docx-editor.dev/core/contracts/editor';
 import { commandForSlotValue } from '@docx-editor.dev/core/editor';
@@ -42,7 +43,12 @@ export function useParagraphStyle(): UseParagraphStyleResult {
     editorRef.value && !snapshot.value.isLoading
       ? editorRef.value
           .getDocumentStyles()
-          .filter((style) => style.type === 'paragraph')
+          // Hidden and semi-hidden styles are listed only while the selection uses them.
+          .filter(
+            (style) =>
+              style.type === 'paragraph' &&
+              (!(style.hidden || style.semiHidden) || style.styleId === value.value)
+          )
           .map((style) => {
             // A built-in style takes its label in the UI language.
             const builtIn = builtInParagraphStyleLabel(style.name);
@@ -59,10 +65,11 @@ export function useParagraphStyle(): UseParagraphStyleResult {
   const command = useEditorCommand('styles.style');
 
   const setValue = (styleId: string) => {
-    if (!editorRef.value) return;
+    const editor = editorRef.value;
+    if (!editor) return;
     const cmd = commandForSlotValue('styles.style', styleId);
     if (!cmd) return;
-    if (editorRef.value!.can(cmd).ok) editorRef.value!.exec(cmd);
+    if (editor.can(cmd).ok) withToolbarInput(editor, () => editor.exec(cmd));
   };
 
   return {

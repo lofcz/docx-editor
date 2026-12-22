@@ -14,6 +14,8 @@ export function hasTableMerge(structure: SemanticTableStructure): boolean {
   mergePresence.set(structure, present);
   return present;
 }
+// Break types (ST_BrType) that leave a cell row text-only; see `canProbeBorderRows`.
+const INERT_CELL_BREAKS = new Set(['textWrapping', 'page', 'column']);
 const CONTENT_ELEMENTS = new Set([
   'p',
   'r',
@@ -26,10 +28,15 @@ const CONTENT_ELEMENTS = new Set([
   'hyperlink',
   'fldSimple',
   'fldChar',
+  'ffData',
   'instrText',
   'bookmarkStart',
   'bookmarkEnd',
   'proofErr',
+  // w:lastRenderedPageBreak (CT_Empty, ECMA-376 Part 1 §17.3.3.13) records an earlier
+  // layout. It takes no space. Still measure the cell and table w:bottom borders
+  // (CT_Border, §§17.4.3 and 17.4.4) before placing the row.
+  'lastRenderedPageBreak',
   'pPr',
   'rPr',
 ]);
@@ -60,10 +67,14 @@ export function canProbeBorderRows(rows: readonly SemanticTableRow[], columns: n
           if (node.kind === 'textValue') continue;
           if (node.namespaceUri !== W || (!properties && !CONTENT_ELEMENTS.has(node.localName)))
             return false;
+          // A page or column break (`w:br`, CT_Br, ST_BrType, ECMA-376 Part 1, 17.3.3.1 and
+          // 17.18.4) inside a cell breaks nothing and takes no room
+          // (`table-cell-column-breaks.ts`), so it leaves a row text-only.
           if (
             node.localName === 'br' &&
             node.attributes.some(
-              (attribute) => attribute.localName === 'type' && attribute.value !== 'textWrapping'
+              (attribute) =>
+                attribute.localName === 'type' && !INERT_CELL_BREAKS.has(attribute.value)
             )
           )
             return false;
@@ -75,8 +86,13 @@ export function canProbeBorderRows(rows: readonly SemanticTableRow[], columns: n
           )
             return false;
           if (visited + stack.length + node.children.length > MAX_CANDIDATE_NODES) return false;
+          // Form field properties (`w:ffData`, CT_FFData, ECMA-376 Part 1, 17.16.17) inside a
+          // field character (17.16.18) describe the field and take no room, like run properties.
           const childProperties =
-            properties || node.localName === 'pPr' || node.localName === 'rPr';
+            properties ||
+            node.localName === 'pPr' ||
+            node.localName === 'rPr' ||
+            node.localName === 'ffData';
           for (const child of node.children)
             stack.push({ node: child, depth: depth + 1, properties: childProperties });
         }

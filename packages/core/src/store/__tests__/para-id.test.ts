@@ -16,6 +16,7 @@ import {
 } from '../package/ooxml-tree.ts';
 import { readOoxmlPackage } from '../package/ooxml-package.ts';
 import { TreeDocumentStore } from '../store/tree-store.ts';
+import { applyTreeOp } from '../store/tree-ops.ts';
 import {
   isValidParaId,
   mintParaId,
@@ -66,7 +67,7 @@ describe('isValidParaId', () => {
   });
 
   test('rejects zero, the high-bit range, and malformed tokens', () => {
-    expect(isValidParaId('00000000')).toBe(false); // Word treats as absent
+    expect(isValidParaId('00000000')).toBe(false); // treated as absent
     expect(isValidParaId('80000000')).toBe(false);
     expect(isValidParaId('FFFFFFFF')).toBe(false);
     expect(isValidParaId('1234567')).toBe(false); // 7 chars
@@ -105,12 +106,35 @@ describe('mintParaId', () => {
 });
 
 describe('normalizeParagraphIdentity', () => {
+  test('mints in document order across nested stories and preserves the untouched suffix', () => {
+    const part = loadDocument(
+      `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body>` +
+        '<w:p><w:r><w:pict><w:txbxContent><w:p/><w:p w14:paraId="00000A12"/></w:txbxContent></w:pict></w:r></w:p>' +
+        '<w:p w14:paraId="00000a12"/><w:p w14:paraId="00000001"/>' +
+        '</w:body></w:document>'
+    );
+    const before = wmlParagraphs(part);
+    expect(before).toHaveLength(5);
+    const used = new Set(['00000A12', '00000001']);
+    const take = (index: number) => {
+      const id = mintParaId(before[index]!.id, used);
+      used.add(id);
+      return id;
+    };
+    const next = normalizeParagraphIdentity(part);
+    const after = wmlParagraphs(next);
+    expect(after.map(paraIdOf)).toEqual([take(0), take(1), '00000A12', take(3), '00000001']);
+    expect(after[2]).toBe(before[2]);
+    expect(after[4]).toBe(before[4]);
+    expect(normalizeParagraphIdentity(next)).toBe(next);
+  });
+
   test('mints for every paragraph shape: body, table cell, demoted-generic', () => {
     const part = loadDocument(
       `<w:document xmlns:w="${W}"><w:body>` +
         '<w:p><w:r><w:t>plain</w:t></w:r></w:p>' +
         '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
-        // A w:p with a w:val attribute demotes to generic — still a paragraph to Word.
+        // A w:p with a w:val attribute demotes to generic — still a paragraph in the saved file.
         '<w:p w:val="bogus"><w:r><w:t>demoted</w:t></w:r></w:p>' +
         '</w:body></w:document>'
     );
@@ -147,7 +171,7 @@ describe('normalizeParagraphIdentity', () => {
     expect(normalizeParagraphIdentity(part)).toBe(part);
   });
 
-  test('real Word fixtures with full identity normalize to the same reference', () => {
+  test('real DOCX fixtures with full identity normalize to the same reference', () => {
     for (const fixture of ['example-with-image.docx', 'issue-319-sections.docx']) {
       const main = mainPartOf(fixture);
       expect(normalizeParagraphIdentity(main)).toBe(main);
@@ -268,6 +292,37 @@ describe('normalizeParagraphIdentity', () => {
 });
 
 describe('usedParaIds', () => {
+  test('repeated splits resolve collisions independently on each branch and preserve old ids', () => {
+    const root = normalizeParagraphIdentity(
+      loadDocument(
+        `<w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>abc</w:t></w:r></w:p></w:body></w:document>`
+      )
+    );
+    const first = wmlParagraphs(root)[0]!;
+    const seed = `${paraIdOf(first)}:0`;
+    const original = usedParaIds(root.root);
+    const split = (part: OoxmlPart) => {
+      const next = applyTreeOp(part, { op: 'splitParagraph', paragraphId: first.id, offset: 0 });
+      if (!next.ok) throw new Error(next.reason);
+      return next.part;
+    };
+    const fork = split(root);
+    const forkIds = usedParaIds(fork.root);
+    const expected = new Set(forkIds);
+    let part = fork;
+    for (let i = 0; i < 10; i++) {
+      const id = mintParaId(seed, expected);
+      part = split(part);
+      expect(paraIdOf(wmlParagraphs(part)[1]!)).toBe(id);
+      expected.add(id);
+    }
+    expect(usedParaIds(part.root)).toEqual(expected);
+    expect(forkIds.size).toBe(2);
+    expect(original.size).toBe(1);
+    expect(paraIdOf(wmlParagraphs(split(fork))[1]!)).toBe(mintParaId(seed, forkIds));
+    expect(usedParaIds(split(root).root)).toEqual(forkIds);
+  });
+
   test('after a store split, the memoized set over the new root equals a full walk', () => {
     // `usedParaIds` composes from per-subtree memos, and a split shares the untouched
     // sibling paragraph by reference — so a stale entry would surface exactly here, as a

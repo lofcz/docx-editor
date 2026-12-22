@@ -1,4 +1,5 @@
-import { trustedFontBytes, type ResolvedFont } from './font-resource.ts';
+import { trustedFontBytes, trustedFontVariationAxes, type ResolvedFont } from './font-resource.ts';
+import { variableFaceIsBold } from './font-variation-axes.ts';
 import { segmentGraphemes } from './grapheme.ts';
 import { layoutRunHalfPointsOf } from './layout-run-shape.ts';
 import { glyphSizeFactorOf, type ResolvedRunStyle } from './run-style.ts';
@@ -39,15 +40,25 @@ export function sfntFaceIsBold(bytes: Uint8Array, faceIndex: number): boolean {
 
 const boldFaces = new WeakMap<ResolvedFont, boolean>();
 
-/** Whether a bold run is drawn with a face that has no bold style. */
-export function isSyntheticBold(style: ResolvedRunStyle, font: ResolvedFont): boolean {
-  if (style.bold !== true) return false;
+/**
+ * {@link sfntFaceIsBold} for a resolved face, read once per face. A face with a `wght` axis is
+ * bold when the instance that shaping draws is bold: the face's tables describe only its
+ * default instance.
+ */
+function faceIsBold(font: ResolvedFont): boolean {
   let bold = boldFaces.get(font);
   if (bold === undefined) {
-    bold = sfntFaceIsBold(trustedFontBytes(font), font.faceIndex);
+    bold =
+      variableFaceIsBold(trustedFontVariationAxes(font), font.request.weight) ??
+      sfntFaceIsBold(trustedFontBytes(font), font.faceIndex);
     boldFaces.set(font, bold);
   }
-  return !bold;
+  return bold;
+}
+
+/** Whether a bold run is drawn with a face that has no bold style. */
+export function isSyntheticBold(style: ResolvedRunStyle, font: ResolvedFont): boolean {
+  return style.bold === true && !faceIsBold(font);
 }
 
 /**
@@ -63,18 +74,27 @@ function inked(glyph: ShapedRun['glyphs'][number]): boolean {
   return glyph.advanceX > 0 && glyph.outline.path.length > 0;
 }
 
+/**
+ * The glyphs of a run that synthesized bold widens: the inked glyphs, except those that a face
+ * with a bold style of its own draws, such as a fallback face. That face draws the bold
+ * itself, as export paints it.
+ */
+function widenedGlyphs(run: ShapedRun): ShapedRun['glyphs'][number][] {
+  const boldSpans = run.fontSpans.filter((span) => faceIsBold(span.font));
+  if (boldSpans.length === 0) return run.glyphs.filter(inked);
+  const boldGlyph = new Uint8Array(run.glyphs.length);
+  for (const span of boldSpans) boldGlyph.fill(1, span.glyphStart, span.glyphEnd);
+  return run.glyphs.filter((glyph, index) => boldGlyph[index] === 0 && inked(glyph));
+}
+
 /** How many glyphs of a run synthesized bold widens. */
 export function syntheticBoldGlyphCount(run: ShapedRun): number {
-  let count = 0;
-  for (const glyph of run.glyphs) if (inked(glyph)) count++;
-  return count;
+  return widenedGlyphs(run).length;
 }
 
 /** The UTF-16 offsets where the clusters of the glyphs that synthesized bold widens start. */
 export function syntheticBoldGlyphStarts(run: ShapedRun): number[] {
-  const starts: number[] = [];
-  for (const glyph of run.glyphs) if (inked(glyph)) starts.push(glyph.cluster);
-  return starts;
+  return widenedGlyphs(run).map((glyph) => glyph.cluster);
 }
 
 /**
@@ -137,6 +157,37 @@ export function syntheticBoldParts(
     cut(blank.to);
   }
   cut(text.length);
+  return parts;
+}
+
+/**
+ * Keep the face of each shaped cluster when w:b or w:bCs (CT_OnOff, ECMA-376
+ * Part 1 §17.3.2.1 and §17.3.2.2) needs synthesis on only some faces.
+ * Paint consumes logical text ranges, even for a run in visual order.
+ */
+export function shapedBoldParts(run: ShapedRun): ReturnType<typeof syntheticBoldParts> {
+  const synthesize = run.fontSpans.map((span) => !faceIsBold(span.font));
+  if (!synthesize.includes(true)) return [];
+  if (!synthesize.includes(false)) return syntheticBoldParts(run.text);
+
+  const parts: ReturnType<typeof syntheticBoldParts> = [];
+  let from = 0;
+  let widened = false;
+  const cut = (to: number) => {
+    if (to <= from) return;
+    if (widened) {
+      for (const part of syntheticBoldParts(run.text.slice(from, to))) {
+        parts.push({ from: from + part.from, to: from + part.to, widened: part.widened });
+      }
+    } else parts.push({ from, to, widened: false });
+    from = to;
+  };
+  for (const cluster of [...run.clusters].sort((a, b) => a.textStart - b.textStart)) {
+    const next = synthesize[cluster.fontSpan] === true;
+    if (next !== widened) cut(cluster.textStart);
+    widened = next;
+  }
+  cut(run.text.length);
   return parts;
 }
 

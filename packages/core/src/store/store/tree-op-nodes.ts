@@ -4,8 +4,15 @@
 // module without importing it back — the two would otherwise form a cycle, and this is the
 // half both of them need.
 
-import { findNode, parentNodeOf, type OoxmlEditResult } from '../package/ooxml-edit.ts';
+import { isCanonicalPrimitiveCaptureActive } from '../package/canonical-primitive-capture.ts';
+import type { Segment } from './tree-op-segments.ts';
 import { withoutRetiredParagraphMetadata } from '../package/retired-paragraph.ts';
+import {
+  cachedUniqueNode,
+  findNode,
+  parentNodeOf,
+  type OoxmlEditResult,
+} from '../package/ooxml-edit.ts';
 import {
   isInlineRunContainer,
   MAX_INLINE_CONTAINER_DEPTH,
@@ -232,9 +239,21 @@ export function declaredLockOf(control: OoxmlNode): ContentControlLockFlags {
   return lockFlagsFromValue(attributeValueOf(lock, 'val'));
 }
 
-/** Whether the control declares `w:dataBinding`. */
+/** The `w:sdtPr` children that make a binding two-way (`isValueBoundKind`). */
+const VALUE_TYPE_CHILDREN = ['text', 'date', 'comboBox', 'dropDownList', 'checkbox'] as const;
+
+/**
+ * Whether the control's `w:dataBinding` (§17.5.2.6) makes its content read-only.
+ *
+ * A bound plain text (`w:text`, §17.5.2.44), date, combo box, drop-down list or check box
+ * control is two-way: an edit writes its value back to the store node
+ * (`bound-value-write-back.ts`), so the binding refuses nothing. Any other bound control,
+ * such as rich text, stays read-only.
+ */
 export function isBoundContentControl(control: OoxmlNode): boolean {
-  return sdtPrChild(contentControlPropertiesOf(control), 'dataBinding') !== undefined;
+  const properties = contentControlPropertiesOf(control);
+  if (sdtPrChild(properties, 'dataBinding') === undefined) return false;
+  return !VALUE_TYPE_CHILDREN.some((name) => sdtPrChild(properties, name) !== undefined);
 }
 
 /** Whether the control declares a repeating-section extension (`w15:repeatingSection`). */
@@ -374,8 +393,9 @@ export function contentControlValueTypeOf(control: OoxmlNode): ContentControlVal
 
 /**
  * Whether typing can never enter this control: its content is locked (`contentLocked`,
- * `sdtContentLocked`), bound to a data store (`w:dataBinding`), or a glyph or picture rather
- * than text (`w14:checkbox`, `w:picture`).
+ * `sdtContentLocked`), bound to a data store (`w:dataBinding`), a glyph or picture rather
+ * than text (`w14:checkbox`, `w:picture`), or a drop-down list (`w:dropDownList`, ECMA-376
+ * Part 1, §17.5.2.15), whose value is one of its list items.
  *
  * An unowned insertion at the outer edge of such a control lands beside it (`insertionSite`),
  * and the keyboard never names one as the owner of a keystroke (`insertOwnerOf`). Entering it
@@ -384,7 +404,7 @@ export function contentControlValueTypeOf(control: OoxmlNode): ContentControlVal
 export function refusesTypedContent(control: OoxmlNode): boolean {
   if (declaredLockOf(control).content || isBoundContentControl(control)) return true;
   const type = contentControlValueTypeOf(control);
-  return type === 'checkbox' || type === 'picture';
+  return type === 'checkbox' || type === 'picture' || type === 'dropdown';
 }
 
 /** Ancestor content controls of a node, outermost first. */
@@ -548,7 +568,7 @@ function isValidXsdDateTimeZone(zone: string): boolean {
 }
 
 /**
- * Format a calendar date for `w:dateFormat` patterns Word commonly authors.
+ * Format a calendar date for common `w:dateFormat` patterns.
  * Unrecognised tokens are left intact; invalid ISO input returns null.
  */
 export function formatSdtDateDisplay(iso: string, pattern: string | undefined): string | null {
@@ -634,7 +654,7 @@ export function parseCheckboxValue(value: string): boolean | null {
   return null;
 }
 
-/** True when this node or any enclosing content control declares `w:dataBinding`. */
+/** True when this node or any enclosing content control has a binding that locks its content. */
 export function isBoundAt(part: OoxmlPart, nodeId: string): boolean {
   const self = findContentControl(part, nodeId);
   if (self && isBoundContentControl(self)) return true;
@@ -667,10 +687,10 @@ export function cloneWithNewIds(node: OoxmlNode, nextId: () => string): OoxmlNod
  * A paragraph's property container: its `w:pPr`, whether or not the canonical read TYPED it.
  *
  * A `w:pPr` demotes to generic whenever the reader's known-node invariant refuses it, and one
- * shape that trips it is ordinary Word output — a paragraph mark (`w:rPr`) followed by
+ * shape that trips it is ordinary file content — a paragraph mark (`w:rPr`) followed by
  * `w:sectPr` or `w:pPrChange`, which is exactly the CT_PPr order (17.3.1.26). Matching only
  * `kind === 'paragraphProperties'` made every op that writes paragraph properties miss that
- * container and mint a SECOND `w:pPr`, which Word rejects outright; the split appliers lost
+ * container and mint a SECOND `w:pPr`, which is schema-invalid; the split appliers lost
  * the tail's properties the same way. The element the paragraph actually has is the one an
  * op must write, so the lookup names it.
  */
@@ -746,4 +766,99 @@ export function paragraphContainingNode(
     current = parent;
   }
   return null;
+}
+
+// Two adjacent w:p (CT_P, §17.3.1.22) are the only matches when
+// ids are unique. Preserve the by-id rewrite on malformed input.
+export function joinableSiblings(
+  part: OoxmlPart,
+  children: readonly OoxmlNode[],
+  firstId: string,
+  secondId: string
+) {
+  const unique = cachedUniqueNode(part.root, firstId);
+  const index = unique
+    ? children.indexOf(unique)
+    : children.findIndex((child) => child.id === firstId);
+  if (index < 0 || children[index + 1]?.id !== secondId) return null;
+  if (!unique && children.findIndex((child) => child.id === secondId) !== index + 1) return null;
+  return {
+    first: children[index]!,
+    replaceBy(merged: OoxmlNode) {
+      if (!unique)
+        return children.flatMap((child) =>
+          child.id === firstId ? [merged] : child.id === secondId ? [] : [child]
+        );
+      const result = children.slice();
+      result.splice(index, 2, merged);
+      return result;
+    },
+  };
+}
+
+// Deleting all of a w:p (CT_P, §17.3.1.22) sweeps the emptied w:r
+// (CT_R, §17.3.2.25) and any emptied w:ins / w:del (CT_RunTrackChange,
+// §17.13.5.18, §17.13.5.14). Prove the deletion consumes every run child
+// in order, leaving only w:pPr (CT_PPr, §17.3.1.26). A collaboration
+// journal still needs each source-text deletion before its owner goes.
+export function clearedRunChildren(
+  part: OoxmlPart,
+  paragraph: OoxmlParagraphNode,
+  segments: readonly Segment[],
+  end: number,
+  keepPageBreaks = false
+): readonly OoxmlNode[] | null {
+  if (
+    segments.at(-1)?.end !== end ||
+    isCanonicalPrimitiveCaptureActive() ||
+    cachedUniqueNode(part.root, paragraph.id) !== paragraph
+  )
+    return null;
+  const props =
+    paragraph.children[0]?.kind === 'paragraphProperties' ? paragraph.children[0] : null;
+  const kept: OoxmlNode[] = props ? [props] : [];
+  let next = 0;
+  function clearedRun(run: OoxmlNode, direct: boolean): boolean {
+    if (run.kind !== 'run') return false;
+    let marker = false;
+    for (const child of run.children) {
+      if (child.kind === 'runProperties') continue;
+      // w:lastRenderedPageBreak (CT_Empty, §17.3.3.13) consumes no
+      // text. A text deletion keeps its w:r and w:rPr (CT_RPr,
+      // §17.3.2.28). A caller that needs an empty paragraph must decline.
+      if (
+        direct &&
+        keepPageBreaks &&
+        child.localName === 'lastRenderedPageBreak' &&
+        child.namespaceUri === WML_NAMESPACE_URI
+      ) {
+        marker = true;
+        continue;
+      }
+      const segment = segments[next++];
+      if (!segment || segment.removeNodeIds || segment.start === segment.end) return false;
+      // w:t and w:delText (CT_Text, §17.3.3.31, §17.3.3.7) own a single
+      // leaf. w:tab (CT_Empty, §17.3.3.32) and w:br (CT_Br, §17.3.3.1)
+      // are their own model units.
+      if (child.kind === 'text' || child.kind === 'deletedText') {
+        if (child.children.length !== 1 || child.children[0] !== segment.node) return false;
+      } else if ((child.kind !== 'tab' && child.kind !== 'hardBreak') || child !== segment.node) {
+        return false;
+      }
+    }
+    if (marker) {
+      const remaining = run.children.filter(
+        (child) => child.kind === 'runProperties' || child.localName === 'lastRenderedPageBreak'
+      );
+      kept.push(Object.freeze({ ...run, children: Object.freeze(remaining) }));
+    }
+    return true;
+  }
+  for (const node of paragraph.children) {
+    if (node === props) continue;
+    if (node.kind === 'revisionInsert' || node.kind === 'revisionDelete') {
+      if (!node.children.every((child) => clearedRun(child, false))) return null;
+    } else if (!clearedRun(node, true)) return null;
+  }
+  return next === segments.length ? kept : null;
 }

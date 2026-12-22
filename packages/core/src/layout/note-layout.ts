@@ -26,6 +26,7 @@ import {
   MAX_NOTES_PER_PART,
 } from '../store/package/note-nodes.ts';
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
+import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
 import type { FieldLinkProjector, HyperlinkProjector } from './field-pieces.ts';
 import type { ParagraphLayoutCache } from './layout-cache.ts';
 import { noteMarksCacheToken, type NoteMarkContext } from './note-projection.ts';
@@ -94,14 +95,14 @@ export interface NoteStoryLayout {
   readonly fallbackReason?: NoteLayoutFallbackReason;
 }
 
-/** Paint style for Word-default / marker-only separator rules (not CSS inventing content). */
+/** Paint style for default / marker-only separator rules (not CSS inventing content). */
 export type NoteSeparatorRuleStyle = 'single' | 'double';
 
 /**
  * The rule between body text and the note area.
  *
- * Synthesized when the document declares none, because Word draws one regardless — a document
- * without an authored separator still shows the line a reader expects.
+ * Synthesized when the document declares none: a document without an authored separator still
+ * shows the line a reader expects.
  */
 export interface NoteSeparatorLayout {
   readonly kind: 'separator' | 'continuationSeparator';
@@ -379,6 +380,7 @@ export function layoutNoteStory(
       ? { paragraphLineUnitPt: options.lineGridPitchPt, snapsStoryLines: true as const }
       : {}),
     tableNestingOffset: 1,
+    noteStory: true,
     ...(options.defaultTabStopPt !== undefined
       ? { defaultTabStopPt: options.defaultTabStopPt }
       : {}),
@@ -444,15 +446,48 @@ export function layoutNoteById(
 }
 
 /**
- * Note story layouts, keyed by part, note id and width, and OWNED by a mark context: the
- * caller keys each cache off one `NoteMarkContext` whose lifetime a notes-pass memo pins.
- * The key deliberately omits everything else riding `LayoutNoteStoryOptions` because the
- * memo's input fingerprint and identity checks pin those inputs for as long as the marks
- * (and so this cache) live. ADDING A FIELD to `LayoutNoteStoryOptions` therefore means
- * joining it to `fingerprintNotesInput`/`notesInputIdentities` in note-pagination.ts, or
- * a cached story silently outlives the input that shaped it.
+ * Each mark context owns its map of stories. A final context can also read a
+ * reserved story under four conditions.
+ *
+ * - The notes memo validated the same input identities and fingerprint.
+ * - The part, note ID, width and line grid match the reserved key.
+ * - The reserved mark width and the displayed number both match.
+ * - The story reads no other note's mark.
+ *
+ * Check new NoteMarkContext fields in noteStoryCacheFor and layoutNoteCached.
+ * Include new LayoutNoteStoryOptions inputs in fingerprintNotesInput or
+ * notesInputIdentities so the memo cannot outlive the inputs it measures.
  */
-export type NoteStoryLayoutCache = Map<string, NoteStoryLayout | null>;
+export interface NoteStoryLayoutCache extends Map<string, NoteStoryLayout | null> {
+  reserve?: {
+    readonly marks: NoteMarkContext['marks'];
+    readonly layouts: ReadonlyMap<string, NoteStoryLayout | null>;
+  };
+}
+
+// The normal w:footnoteRef and w:endnoteRef marks (CT_Empty, ECMA-376
+// Part 1 §§17.11.13, 17.11.6) read only the enclosing note's number.
+// A w:footnoteReference or w:endnoteReference (CT_FtnEdnRef, §§17.11.14,
+// 17.11.7) can read another note's number. An explicit ID on a misplaced
+// mark can do the same. Check the immutable note once, on a reserve hit.
+const localMarks = new WeakMap<OoxmlNode, boolean>();
+
+function readsAnotherMark(node: OoxmlNode): boolean {
+  if (node.kind === 'textValue') return false;
+  if (node.kind === 'noteReference' || (isNoteRefNode(node) && noteIdOf(node) !== null))
+    return true;
+  return node.children.some(readsAnotherMark);
+}
+
+function readsLocalMarks(part: OoxmlPart, noteId: number): boolean {
+  const note = findNoteById(part.root, noteId);
+  if (!note) return false;
+  const known = localMarks.get(note);
+  if (known !== undefined) return known;
+  const local = !readsAnotherMark(note);
+  localMarks.set(note, local);
+  return local;
+}
 
 export function layoutNoteCached(
   part: OoxmlPart | null,
@@ -465,13 +500,24 @@ export function layoutNoteCached(
   const key = `${part?.name ?? 'none'}\0${noteId}\0${contentWidth}\0${opts.lineGridPitchPt ?? ''}`;
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
-  const laid = layoutNoteById(part, noteId, contentWidth, opts);
+  const reserved = cache.reserve?.layouts.get(key);
+  // w:numRestart (CT_NumRestart, §17.11.19) can change a note's
+  // number after pagination. Compare the displayed mark, including null.
+  const laid =
+    reserved &&
+    part &&
+    cache.reserve &&
+    opts.noteMarks &&
+    cache.reserve.marks.get(reserved.scopeId) === opts.noteMarks.marks.get(reserved.scopeId) &&
+    readsLocalMarks(part, noteId)
+      ? reserved
+      : layoutNoteById(part, noteId, contentWidth, opts);
   cache.set(key, laid);
   return laid;
 }
 
 /**
- * Word-default paint style for a separator marker.
+ * Default paint style for a separator marker.
  *
  * Footnote and endnote separators both use a short single rule. A full-width double
  * border on a body heading (e.g. the comprehensive fixture’s end banner) is ordinary
@@ -488,7 +534,7 @@ export function defaultNoteSeparatorRuleStyle(
 
 /**
  * True when a separator note contains only OOXML separator markers (and empty noteRef
- * atoms Word often authors beside them) — no measurable text or paragraph borders.
+ * atoms files often contain beside them) — no measurable text or paragraph borders.
  */
 export function isMarkerOnlySeparatorNote(
   note: OoxmlNode,
@@ -651,6 +697,30 @@ export function syntheticSeparatorBox(
   };
 }
 
+/**
+ * Legacy layout lets a floating table (w:tblpPr, CT_TblPPr, ECMA-376
+ * Part 1, 17.4.57) meet its own w:separator rule (CT_Empty, 17.11.23).
+ * The blank space above the stroke can share the table's bottom edge.
+ * The footnote text (w:footnote, CT_FtnEdn, 17.11.10) clears the entire
+ * table. An authored separator story always keeps its full height.
+ */
+export function noteSeparatorClearancePt(
+  separator: NoteSeparatorLayout,
+  floatingBorderPt: number | undefined,
+  compatibilityMode: number | undefined
+): number {
+  if (
+    floatingBorderPt === undefined ||
+    separator.ruleStyle !== 'single' ||
+    separator.fragments.length ||
+    !hasCompatibilityRule(compatibilityMode, 'floatingTableNoteSeparator')
+  ) {
+    return separator.flowHeight;
+  }
+  const top = noteSeparatorAreaBox(separator, 0, 0, 0).y;
+  return Math.max(0, separator.flowHeight - top - floatingBorderPt);
+}
+
 /** Absolute separator box: short rule for marker/synthetic, full width for authored stories. */
 export function noteSeparatorAreaBox(
   separator: NoteSeparatorLayout,
@@ -662,7 +732,7 @@ export function noteSeparatorAreaBox(
     const relative =
       separator.ruleBox ??
       syntheticSeparatorBox(contentWidth, separator.flowHeight, separator.kind);
-    // A measured face stroke IS the thickness Word paints, so only a synthetic rule takes the
+    // A measured face stroke IS the thickness that paints, so only a synthetic rule takes the
     // visibility floor. A `double` rule keeps its two-stroke minimum either way.
     const floor = separator.ruleStyle === 'double' ? 2.25 : separator.ruleBox ? 0 : 0.5;
     return {

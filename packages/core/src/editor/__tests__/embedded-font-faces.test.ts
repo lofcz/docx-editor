@@ -6,14 +6,18 @@
 // family never reaches the browser's font registry. Everything else (which faces
 // register, what the painter is told, disposal) exists to make that safe AND useful.
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type { FontSource } from '../../contracts/editor.ts';
+import { TEXT_GLYPH_FALLBACK_RANGE } from '../../layout/font-fallback-rules.ts';
+import { fontFamilyStack, withGlyphFallbackAliases } from '../../layout/glyph-fallback-aliases.ts';
+import { DEFAULT_RUN_STYLE } from '../../layout/run-style.ts';
 import {
   registerEmbeddedFontFaces,
   type FontFaceLike,
   type FontFaceSetLike,
 } from '../embedded-font-faces.ts';
+import { fvarTable, withTables } from '../../layout/__tests__/sfnt-test-tables.ts';
 
 const fontFixture = (name: string): Uint8Array =>
   new Uint8Array(
@@ -86,6 +90,128 @@ function fakeEnvironment(options: { failWhenFamilyMatches?: string } = {}) {
 }
 
 describe('registerEmbeddedFontFaces', () => {
+  test('an Arabic italic run can use the upright face of its own weight before other families', async () => {
+    const latin = new Uint8Array(
+      readFileSync(
+        new URL('../../../../fonts/assets/LiberationSans-BoldItalic.ttf', import.meta.url)
+      )
+    );
+    const sources = [
+      source('Example', 700, 'normal', undefined, boldFace),
+      source('Example', 700, 'italic', undefined, latin),
+      source('Example', 400, 'normal', undefined, regularFace),
+      source('Example', 400, 'italic', undefined, regularFace),
+    ];
+    for (const fail of [false, true]) {
+      const env = fakeEnvironment(fail ? { failWhenFamilyMatches: '-upright' } : {});
+      let reads = 0;
+      const lazy = sources.map((face) => ({
+        ...face,
+        get bytes() {
+          reads++;
+          return face.bytes;
+        },
+      }));
+      const registration = await registerEmbeddedFontFaces(lazy, env.environment);
+      expect(reads).toBe(sources.length);
+      const alias = registration.alias('Example')!;
+      const lookup = withGlyphFallbackAliases(
+        registration.alias,
+        ['Other'],
+        undefined,
+        undefined,
+        registration.arabicUprightAlias
+      );
+      const stack = (script: string, italic: boolean, bold: boolean, text = 'سلام عليكم') =>
+        fontFamilyStack(
+          lookup,
+          alias,
+          'Example',
+          'serif',
+          {
+            ...DEFAULT_RUN_STYLE,
+            italic,
+            bold,
+            shaping: { script, direction: 'rtl', level: 1, baseLevel: 1 },
+          },
+          text
+        );
+      const name = `${alias}-upright`;
+      const peers = env.added.filter((face) => face.family === name);
+      expect(peers.map((face) => face.descriptors)).toEqual(
+        fail ? [] : [{ weight: '700', style: 'normal' }]
+      );
+      expect(stack('Arab', true, true)).toStartWith(
+        fail ? `"${alias}", "Other"` : `"${name}", "${alias}", "Other"`
+      );
+      expect(stack('Latn', true, true)).not.toContain(name);
+      expect(stack('Arab', true, true, ' 12 ')).not.toContain(name);
+      expect(stack('Arab', true, false)).not.toContain(name);
+      expect(stack('Arab', false, true)).not.toContain(name);
+      registration.dispose();
+      expect(env.deleted).toHaveLength(env.added.length);
+      expect(stack('Arab', true, true)).not.toContain(name);
+    }
+  });
+
+  test('registers the text fallback family again for Latin characters only', async () => {
+    const env = fakeEnvironment();
+    const registration = await registerEmbeddedFontFaces(
+      [source('Times New Roman'), source('Times New Roman', 700)],
+      env.environment
+    );
+    const alias = registration.alias('Times New Roman')!;
+    const text = registration.textFallbackAlias();
+    expect(text).toBe(`${alias}-latin`);
+    const ranged = env.added.filter((face) => face.family === text);
+    expect(
+      ranged.map((face) => (face.descriptors as { unicodeRange?: string }).unicodeRange)
+    ).toEqual([TEXT_GLYPH_FALLBACK_RANGE, TEXT_GLYPH_FALLBACK_RANGE]);
+    expect(TEXT_GLYPH_FALLBACK_RANGE).toContain('U+A0-3CF');
+    expect(TEXT_GLYPH_FALLBACK_RANGE).toContain('U+400-52F');
+    expect(TEXT_GLYPH_FALLBACK_RANGE).toContain('U+2018-2022');
+    expect(TEXT_GLYPH_FALLBACK_RANGE).toContain('U+20AC');
+    // The family's own alias keeps every character.
+    expect(
+      env.added
+        .filter((face) => face.family === alias)
+        .every((face) => (face.descriptors as { unicodeRange?: string }).unicodeRange === undefined)
+    ).toBe(true);
+  });
+
+  test('a load without the text fallback family has no Latin text alias', async () => {
+    const env = fakeEnvironment();
+    const registration = await registerEmbeddedFontFaces([source('Brand Sans')], env.environment);
+    expect(registration.textFallbackAlias()).toBeUndefined();
+  });
+
+  test('background registration yields between expensive families and disposes every alias', async () => {
+    const env = fakeEnvironment();
+    let now = 0;
+    const clock = spyOn(performance, 'now').mockImplementation(() => (now += 9));
+    try {
+      const result = registerEmbeddedFontFaces(
+        [source('First'), source('Second'), source('Third')],
+        env.environment,
+        [],
+        [],
+        () => new Promise((resume) => setTimeout(resume, 0))
+      );
+      // A microtask does not give the browser a chance to process input.
+      await Promise.resolve();
+      expect(env.created).toHaveLength(1);
+      const registration = await result;
+      expect(registration.installed).toBe(3);
+      for (const family of ['First', 'Second', 'Third']) {
+        expect(registration.alias(family)).toBeDefined();
+      }
+      registration.dispose();
+      expect(env.deleted).toEqual(env.added);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test('reads each face once, and keeps the source rather than a copy of its bytes', async () => {
     const env = fakeEnvironment();
     let reads = 0;
@@ -100,6 +226,22 @@ describe('registerEmbeddedFontFaces', () => {
     const registration = await registerEmbeddedFontFaces([lazy], env.environment);
     expect(registration.installed).toBe(1);
     expect(reads).toBe(1);
+  });
+
+  test('tells which scripts the face under an alias can shape (#2635)', async () => {
+    const env = fakeEnvironment();
+    const asset = (name: string) =>
+      new Uint8Array(readFileSync(new URL(`../../../../fonts/assets/${name}`, import.meta.url)));
+    const arabic = { ...source('Noto Sans Arabic'), bytes: asset('NotoSansArabic-Regular.ttf') };
+    const math = { ...source('Noto Sans Math'), bytes: asset('NotoSansMath-Regular.ttf') };
+    const registration = await registerEmbeddedFontFaces([arabic, math], env.environment);
+    const arabicAlias = registration.alias('Noto Sans Arabic')!;
+    const mathAlias = registration.alias('Noto Sans Math')!;
+    expect(registration.declaresScript(arabicAlias, 'Arab')).toBe(true);
+    expect(registration.declaresScript(mathAlias, 'Arab')).toBe(false);
+    expect(registration.declaresScript('docx-embedded-unknown', 'Arab')).toBe(false);
+    registration.dispose();
+    expect(registration.declaresScript(arabicAlias, 'Arab')).toBe(false);
   });
 
   test('a document-declared family NEVER reaches the FontFaceSet', async () => {
@@ -302,6 +444,30 @@ describe('a bold slot that holds a regular face', () => {
       { weight: '599', style: 'normal' },
       { weight: '400', style: 'italic' },
       { weight: '599', style: 'italic' },
+    ]);
+  });
+
+  // The browser sets the `wght` axis of a variable face from its registered weight, as
+  // shaping does. The face's tables describe its default instance (weight 100 here), so they
+  // must not decide that the bold slot holds a regular face.
+  test('a variable face whose weight axis reaches bold keeps its bold weight', async () => {
+    const variableFace = fontFixture('variable-weight.ttf');
+    const sources = [
+      source('Variable', 400, 'normal', 'sha256:vr', variableFace),
+      source('Variable', 700, 'normal', 'sha256:vb', variableFace),
+    ];
+    expect(await descriptorsOf(sources)).toEqual([
+      { weight: '400', style: 'normal' },
+      { weight: '700', style: 'normal' },
+    ]);
+  });
+
+  test('a variable face whose weight axis stops below bold registers below the threshold', async () => {
+    const light = withTables(fontFixture('variable-weight.ttf'), {
+      fvar: fvarTable([{ tag: 'wght', min: 100, default: 100, max: 500 }]),
+    });
+    expect(await descriptorsOf([source('Light', 700, 'normal', 'sha256:l', light)])).toEqual([
+      { weight: '599', style: 'normal' },
     ]);
   });
 

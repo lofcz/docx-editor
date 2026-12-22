@@ -12,12 +12,7 @@ Production use requires a commercial agreement: licensing@eigenpal.com
  * what one shared text per paragraph stores; this module only converts between it and the
  * canonical tree, so the round trip can be proven on the corpus before any shared state.
  */
-import {
-  isAtomicContentControl,
-  WML_NAMESPACE_URI,
-  type OoxmlElement,
-  type OoxmlNode,
-} from '@docx-editor.dev/core/store';
+import { WML_NAMESPACE_URI, type OoxmlElement, type OoxmlNode } from '@docx-editor.dev/core/store';
 import { elementsOf, expectElement, textNode, withChildren } from './node-shapes.ts';
 
 /** An element without its content: what a run, text element, or wrapper record keeps. */
@@ -44,12 +39,7 @@ export interface LinearAttributes {
 }
 
 export type LinearItem =
-  | {
-      readonly kind: 'char';
-      readonly value: string;
-      readonly attributes: LinearAttributes;
-      readonly source?: string | null;
-    }
+  | { readonly kind: 'char'; readonly value: string; readonly attributes: LinearAttributes }
   | { readonly kind: 'embed'; readonly node: OoxmlNode; readonly attributes: LinearAttributes }
   /** Keeps an element that holds no content: an empty run, text element, or wrapper. */
   | { readonly kind: 'anchor'; readonly attributes: LinearAttributes };
@@ -101,10 +91,7 @@ function isTextElement(node: OoxmlNode): node is OoxmlElement {
 }
 
 /** The paragraph's inline content as one sequence. */
-export function linearizeParagraph(
-  paragraph: OoxmlElement,
-  sourceOf?: (node: OoxmlNode) => readonly (string | null)[] | undefined
-): LinearParagraph {
+export function linearizeParagraph(paragraph: OoxmlElement): LinearParagraph {
   const items: LinearItem[] = [];
   const block: OoxmlNode[] = [];
   const none: LinearAttributes = {
@@ -139,22 +126,8 @@ export function linearizeParagraph(
         if (value.length === 0) items.push({ kind: 'anchor', attributes });
         // One item per UTF-16 code unit: shared text counts code units, so its offsets and
         // these items stay the same numbers. A surrogate pair is two items with one attribute set.
-        const sources = sourceOf
-          ? child.children.flatMap(
-              (node) =>
-                sourceOf(node) ??
-                (node.kind === 'textValue'
-                  ? Array<string | null>(node.value.length).fill(null)
-                  : [])
-            )
-          : undefined;
         for (let at = 0; at < value.length; at += 1) {
-          items.push({
-            ...(sources ? { source: sources[at] ?? null } : {}),
-            kind: 'char',
-            value: value[at]!,
-            attributes,
-          });
+          items.push({ kind: 'char', value: value[at]!, attributes });
         }
       } else {
         items.push({ kind: 'embed', node: child, attributes: base });
@@ -164,9 +137,7 @@ export function linearizeParagraph(
   };
   const visit = (nodes: readonly OoxmlNode[], wrap: readonly ElementShell[]): void => {
     for (const node of nodes) {
-      if (isAtomicContentControl(node)) {
-        items.push({ kind: 'embed', node, attributes: { ...none, wrap } });
-      } else if (node.kind === 'run') {
+      if (node.kind === 'run') {
         visitRun(node, wrap);
       } else if (isWml(node, WRAPPERS)) {
         const fixed = node.children.filter((child) => isWml(child, FIXED_WRAPPER_CHILDREN));

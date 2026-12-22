@@ -12,6 +12,5 @@ export type {
   Translations,
 } from './index';
 export { en } from './en';
-export { nativeTocTitles } from './native-toc-titles';
 
 export * from './translation-helpers';

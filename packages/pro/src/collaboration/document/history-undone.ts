@@ -4,7 +4,7 @@ Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/pro/LICE
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
 /**
- * Directory members an undo takes out of their part stay out on every replica.
+ * Comments and notes an undo takes out of their part stay out on every replica.
  *
  * An undo of an insert removes the record's listing and keeps the record, so a redo can list
  * it again. A comment or note no parent lists looks, to every replica, like one a concurrent
@@ -14,15 +14,17 @@ Production use requires a commercial agreement: licensing@eigenpal.com
  * that step clears exactly those marks.
  */
 import * as Y from 'yjs';
-import {
-  captureRevisionCopyHistory,
-  restoreRevisionCopyHistory,
-  type RevisionCopyHistory,
-} from './revision-copy-history.ts';
 import type { LogicalId } from './identity.ts';
 import type { DocumentRegistry } from './registry.ts';
 import { markRestoredText, RESTORE_ORIGIN } from './paragraph-text-restore.ts';
+import { recordRestoredOutsideStrikes } from './paragraph-text-restored-strikes.ts';
 import { relistSplitEntries } from './split-points.ts';
+import {
+  commentStepOf,
+  undoKeepsCommentContent,
+  undoKeepsSharedParts,
+  type StepClocks,
+} from './undo-replied-comment.ts';
 import { isElementRecord, isNodeMap, NODE_UNDONE_FIELD } from './schema.ts';
 import { textDeletionsOf, type DeletedRun } from './paragraph-text-deletions.ts';
 import { removeStrandedCopies, undoneTexts, type UndoneText } from './undo-stranded-copies.ts';
@@ -50,11 +52,11 @@ import {
 } from './undo-kept-properties.ts';
 
 /**
- * Directory members removed by undo stay unlisted. Numbering allocations retain their data
- * for delayed references; dependency repair restores members that live references need.
+ * The part members a part always lists. Numbering definitions are not among them: concurrent
+ * list edits leave them loose by design, and the repair is how they show. A comment's thread
+ * record (`w15:commentEx`) is one: an undo that removes it must not see it adopted back.
  */
 const LISTED_MEMBERS = new Set(['comment', 'commentEx', 'footnote', 'endnote']);
-const NUMBERING_MEMBERS = new Set(['num', 'abstractNum']);
 
 /** An item either rule keeps, or null when neither keeps any. */
 function eitherKeeps(
@@ -91,10 +93,7 @@ export function markUndoneRecords(
             !registry.isTombstoned(id) &&
             !!record &&
             isElementRecord(record) &&
-            (LISTED_MEMBERS.has(record.localName) ||
-              (record.namespaceUri ===
-                'http://schemas.openxmlformats.org/wordprocessingml/2006/main' &&
-                NUMBERING_MEMBERS.has(record.localName)))
+            LISTED_MEMBERS.has(record.localName)
           );
         })
       : [];
@@ -132,9 +131,47 @@ export function markGroupStep(item: { readonly meta: Map<unknown, unknown> }): v
   item.meta.set(GROUP_STEP, true);
 }
 
+/** Set on a step that holds one journal, which created a comment (`undo-replied-comment.ts`). */
+const COMMENT_STEP = 'docx-comment-step';
+/** The comments, thread entries, and notes that a step created, kept through undo and redo. */
+const STEP_MEMBERS = 'docx-step-members';
+
+/** The clock of each client when a comment step was captured, kept through undo and redo. */
+const STEP_SINCE = 'docx-comment-step-since';
+
+/**
+ * Mark `item` as a step that holds a new comment and nothing else.
+ *
+ * It is stepped alone, as the step of a group is: an undo of an emptied step above it does not
+ * pass on into it, so the checks for a comment with a reply always run on its own undo. `doc`
+ * gives the clocks at this moment: a record that a client wrote before them is older than the
+ * comment, so it is no reply to it.
+ */
+export function markCommentStep(item: { readonly meta: Map<unknown, unknown> }, doc: Y.Doc): void {
+  item.meta.set(COMMENT_STEP, true);
+  const since: Record<string, number> = {};
+  for (const client of doc.store.clients.keys()) since[client] = Y.getState(doc.store, client);
+  item.meta.set(STEP_SINCE, since);
+  markGroupStep(item);
+}
+
+/**
+ * Another journal joined `item`: it no longer holds a comment and nothing else. The step also
+ * stops being stepped alone, unless a host undo group holds it (`inGroup`).
+ */
+export function unmarkCommentStep(
+  item: { readonly meta: Map<unknown, unknown> },
+  inGroup: boolean
+): void {
+  if (!item.meta.delete(COMMENT_STEP)) return;
+  item.meta.delete(STEP_SINCE);
+  if (!inGroup) item.meta.delete(GROUP_STEP);
+}
+
 interface HistoryStack {
   readonly undoStack: StackItemShape[];
   readonly redoStack: StackItemShape[];
+  /** The step Yjs reverted, or null. */
   undo(): unknown;
   redo(): unknown;
   stopCapturing(): void;
@@ -143,15 +180,21 @@ interface HistoryStack {
 /**
  * Repairs what an undo or redo step restored, after Yjs wrote it. `from` is this client's clock
  * before the step: split text anchors, restored text marks and split entries written since
- * then are put back the way the step's peers read them.
+ * then are put back the way the step's peers read them. `step` is the step Yjs reverted, or
+ * null: restored text stays out of a strike that was not there when the step was made.
  */
-export function repairRestored(registry: DocumentRegistry, doc: Y.Doc, from: number): void {
+export function repairRestored(
+  registry: DocumentRegistry,
+  doc: Y.Doc,
+  from: number,
+  step: unknown
+): void {
   registry.normalizeRestoredSplitTextAnchors();
   markRestoredText(doc, from);
-  doc.transact(
-    () => relistSplitEntries(doc, (id) => registry.schema.nodes.get(id), from),
-    RESTORE_ORIGIN
-  );
+  doc.transact(() => {
+    recordRestoredOutsideStrikes(doc, from, step);
+    relistSplitEntries(doc, (id) => registry.schema.nodes.get(id), from);
+  }, RESTORE_ORIGIN);
 }
 
 /**
@@ -170,18 +213,48 @@ export function stepHistory(
   registry: DocumentRegistry,
   history: HistoryStack,
   direction: 'undo' | 'redo',
-  afterStep: () => void
+  /** Runs after the step, with the step Yjs reverted, or null when Yjs reverted none. */
+  afterStep: (stepped: unknown) => void,
+  /**
+   * Whether a reply that is not one of `comments` names one of them as its parent. Asked only
+   * for an undo of a step that holds a new comment and nothing else
+   * (`undo-replied-comment.ts`). `since` holds each client's clock when the step was captured.
+   */
+  repliedTo: (comments: ReadonlySet<string>, since: StepClocks) => boolean = () => false
 ): void {
   const stack = direction === 'undo' ? history.undoStack : history.redoStack;
   const opposite = direction === 'undo' ? history.redoStack : history.undoStack;
   const popped = stack[stack.length - 1];
-  const revisionCopies =
-    direction === 'undo'
-      ? captureRevisionCopyHistory(registry, popped)
-      : (runsOf<RevisionCopyHistory>(popped, 'docx-review-copy-history') ?? []);
+  const created = direction === 'undo' ? createdBy(registry, popped) : new Set<string>();
+  // A redo lists a kept record again and creates none, so the step it pushes takes the list of
+  // the comments, thread entries, and notes of the step it restores.
+  const members = new Set<LogicalId>((popped?.meta.get(STEP_MEMBERS) as LogicalId[]) ?? []);
+  for (const id of created) {
+    const record = registry.record(id as LogicalId);
+    if (record && isElementRecord(record) && LISTED_MEMBERS.has(record.localName)) {
+      members.add(id as LogicalId);
+    }
+  }
+  const commentStep = popped?.meta.get(COMMENT_STEP) === true;
+  const comments =
+    direction === 'undo' && commentStep
+      ? commentStepOf(registry, popped as YjsStep | undefined, members)
+      : null;
+  const since = (popped?.meta.get(STEP_SINCE) as StepClocks | undefined) ?? {};
+  if (comments && (comments.deletedByOthers || repliedTo(comments.comments, since))) {
+    // Another participant replied to the comment of this step, or deleted it: the step goes and
+    // changes nothing.
+    stack.pop();
+    history.stopCapturing();
+    return;
+  }
+  // The content of a comment that the step created stays in its records
+  // (`undoKeepsCommentContent`), so the undo records none of its characters as deleted.
+  const commentContent =
+    direction === 'undo' ? undoKeepsCommentContent(registry, created, commentStep) : null;
   const runs =
     direction === 'undo'
-      ? copiesOf(registry, popped)
+      ? copiesOf(registry, popped, commentContent)
       : (runsOf<DeletedRun>(popped, COPY_RUNS) ?? []);
   const before = opposite.length;
   // The nodes the step's own deletion writes name: the redo deletes them again, whatever a
@@ -203,6 +276,7 @@ export function stepHistory(
   let copies: readonly ProposalCopy[] = [];
   let stale: readonly StaleProposal[] = [];
   let formatted: ReadonlySet<Y.Text> = new Set();
+  let stepped: unknown = null;
   if (copiesOnly || (runs.length > 0 && nothingElse(registry, popped))) {
     stack.pop();
   } else {
@@ -219,25 +293,40 @@ export function stepHistory(
         );
         whileUndoingCreations(
           registry.schema,
-          createdBy(registry, popped),
+          created,
           () =>
             whileSteppingReplaced(
               registry.doc,
               registry.schema,
               popped as YjsStep | undefined,
-              () => history.undo()
+              () => (stepped = history.undo())
             ),
           eitherKeeps(
             eitherKeeps(
-              undoKeeps(registry.doc, registry.schema.nodes, popped),
+              undoKeeps(
+                registry.doc,
+                registry.schema.nodes,
+                popped,
+                (identity) => registry.inline.follow.holdersOf(identity),
+                (id) => registry.listingParents(id as LogicalId).length > 0
+              ),
               undoKeepsProperties(registry.doc, registry.schema.nodes, popped)
             ),
-            undoKeepsCarried(registry, popped)
+            eitherKeeps(
+              undoKeepsCarried(registry, popped),
+              eitherKeeps(
+                undoKeepsSharedParts(registry, popped as YjsStep | undefined),
+                commentContent
+              )
+            )
           )
         );
       } else
-        whileSteppingReplaced(registry.doc, registry.schema, popped as YjsStep | undefined, () =>
-          history.redo()
+        whileSteppingReplaced(
+          registry.doc,
+          registry.schema,
+          popped as YjsStep | undefined,
+          () => (stepped = history.redo())
         );
     } finally {
       if (below.length > 0) {
@@ -270,11 +359,7 @@ export function stepHistory(
       const copied = runsOf<ProposalCopy>(popped, REMOVED_COPIES);
       if (copied) restoreProposalCopies(registry, copied);
     }
-    afterStep();
-    restoreRevisionCopyHistory(registry, revisionCopies, direction);
-    if (revisionCopies.length && pushed) {
-      pushed.meta.set('docx-review-copy-history', revisionCopies);
-    }
+    afterStep(stepped);
     if (direction === 'redo' && popped) {
       redoRefusedDeletes(registry.doc, registry.schema.nodes, popped as YjsStep, ownDeletes, () => {
         pushed ??= pushCopiesOnly(opposite);
@@ -306,12 +391,22 @@ export function stepHistory(
     pushed ??= pushCopiesOnly(opposite);
     markGroupStep(pushed);
   }
-  markUndoneRecords(
-    registry,
-    direction,
-    direction === 'redo' ? popped : pushed,
-    registry.takeUnlisted()
-  );
+  // A record that the step created and also unlisted, as a group that adds a comment and deletes
+  // it does, is in no listing for the undo to remove. The undo withdraws its tombstone, so it
+  // gets the mark too, or its part would adopt it.
+  const unlistedMembers =
+    direction === 'undo'
+      ? [...members].filter((id) => registry.listingParents(id).length === 0)
+      : [];
+  if (pushed && members.size > 0) pushed.meta.set(STEP_MEMBERS, [...members]);
+  if (pushed && commentStep) {
+    pushed.meta.set(COMMENT_STEP, true);
+    pushed.meta.set(STEP_SINCE, since);
+  }
+  markUndoneRecords(registry, direction, direction === 'redo' ? popped : pushed, [
+    ...registry.takeUnlisted(),
+    ...unlistedMembers,
+  ]);
   // The next edit is a step of its own. Yjs merges an edit made within its capture window into
   // the step on top, and a step this module pushed would take an edit it then never reverses.
   history.stopCapturing();
@@ -433,7 +528,12 @@ function changesOf(step: StackItemShape): number {
  * other characters are deleted too, so the record hides nothing else. Every span of the step
  * is read: a step that undoes only in part is worse than one that does not undo.
  */
-function copiesOf(registry: DocumentRegistry, step: StackItemShape | undefined): DeletedRun[] {
+function copiesOf(
+  registry: DocumentRegistry,
+  step: StackItemShape | undefined,
+  /** Items that the undo leaves in place: their characters are not recorded. */
+  kept: ((item: Y.Item) => boolean) | null = null
+): DeletedRun[] {
   const follow = registry.inline.follow;
   const marks = textMarksOf(registry.doc);
   const copied: { client: number; from: number; to: number }[] = (
@@ -453,8 +553,16 @@ function copiesOf(registry: DocumentRegistry, step: StackItemShape | undefined):
       // and the original, still live, no longer shows. Removing the original alone would
       // leave that copy in view, so typed text counts live too. Text a redo wrote again
       // counts only once deleted.
+      if (item && kept?.(item)) {
+        clock = end;
+        continue;
+      }
       if (item?.deleted || (item && !marks.origin('restore', run.client, clock))) {
-        const spans = identitySpans(marks, run.client, clock, end);
+        // A copy names only its own item, also when a redo wrote it again: the restore mark
+        // of such a copy leads to the character it copies, which this undo puts back.
+        const spans = marks.origin('move', run.client, clock)
+          ? [{ client: run.client, from: clock, to: end }]
+          : identitySpans(marks, run.client, clock, end);
         // A peer can copy typed text this undo removes at the same time, as a join of its
         // paragraph does. The copy reaches this replica later, so the undo records every
         // character it wrote and removes, and that copy stays hidden too. A copy the step

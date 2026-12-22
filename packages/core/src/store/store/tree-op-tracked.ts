@@ -2,7 +2,6 @@ import {
   insertionPayloadRuns,
   type InsertionPayload as TrackedInsertionPayload,
 } from './insertion-payload-runs.ts';
-import { recordNativeFreshText } from '../package/canonical-primitive-capture.ts';
 import { copy, insertedRunProperties } from './tracked-run-inheritance.ts';
 import { inheritOriginPayload, inheritOriginRun } from './run-origin-payload.ts';
 export { copy, insertedRunProperties } from './tracked-run-inheritance.ts';
@@ -25,7 +24,7 @@ import {
 // another revision, or both. One ordered rebuild handles every nesting the same way; splice
 // edits need a case for each and get the offsets wrong once two of them overlap.
 //
-// Word's merge rules are followed where they are observable in the file:
+// The standard merge rules are followed where they are observable in the file:
 //   - typing inside your own `w:ins` EXTENDS it rather than nesting a second one;
 //   - deleting your own pending insertion REMOVES it, because there is nothing to propose to
 //     anyone else — the text never existed for them;
@@ -64,9 +63,10 @@ import {
   insertionDestination,
   fieldInsertionEndAt,
   paragraphOffsetIndex,
-  trailingInsertionDestination,
   type ParagraphOffsetIndex,
 } from './tree-op-segments.ts';
+import type { TextInsertionBias } from './text-edit-op-types.ts';
+import { trailingInsertionDestination } from './tree-op-trailing-edge-site.ts';
 import { insertionAuthor } from './tree-op-retraction.ts';
 import {
   adjacentDeletion,
@@ -87,9 +87,13 @@ export { build, revisionAttributes } from './tree-op-tracked-builders.ts';
 /** A `w:t`, or the `w:delText` the same characters become once struck. */
 export function textNode(mint: () => string, value: string, deleted: boolean): OoxmlNode {
   const valueId = mint();
-  const leaf = { id: valueId, kind: 'textValue' as const, value };
-  recordNativeFreshText(leaf);
-  return build(mint(), deleted ? 'deletedText' : 'text', deleted ? 'delText' : 't', [], [leaf]);
+  return build(
+    mint(),
+    deleted ? 'deletedText' : 'text',
+    deleted ? 'delText' : 't',
+    [],
+    [{ id: valueId, kind: 'textValue', value } as OoxmlNode]
+  );
 }
 
 /** A `w:r` over its children — the ONE spelling of the run shape this module writes. */
@@ -188,7 +192,7 @@ export function applyInsertTracked(
   text: string,
   revision: RevisionAttributionInput,
   options?: EditOptions,
-  bias: 'left' | 'right' = 'left'
+  bias: TextInsertionBias = 'left'
 ): TreeOpResult {
   return applyTrackedInsertion(
     part,
@@ -296,7 +300,7 @@ export function applyInsertCommittedPayload(
   offset: number,
   payload: TrackedInsertionPayload,
   options?: EditOptions,
-  bias: 'left' | 'right' = 'left',
+  bias: TextInsertionBias = 'left',
   owner?: OoxmlNode | null
 ): TreeOpResult {
   return applyTrackedInsertion(part, paragraph, offset, payload, null, options, bias, owner);
@@ -309,7 +313,7 @@ function applyTrackedInsertion(
   payload: TrackedInsertionPayload,
   revision: RevisionAttributionInput | null,
   options?: EditOptions,
-  bias: 'left' | 'right' = 'left',
+  bias: TextInsertionBias = 'left',
   namedOwner?: OoxmlNode | null
 ): TreeOpResult {
   // A committed payload (no revision) extends no pending insertion, and a named owner stays
@@ -360,13 +364,13 @@ function applyTrackedInsertion(
   // caller that aims at the front edge of THIS TRANSACTION's own strike — where the range
   // began — is placing the same edit the keyboard places when it aims past the strike.
   // Normalized HERE, once, so every rule below sees one aim: struck text first, then what
-  // takes its place, which is Word's arrangement, the order that reads as a sentence, and the
+  // takes its place, which is the standard arrangement, the order that reads as a sentence, and the
   // adjacency the review lane pairs into one card. Aimed at the front, the run before the
   // strike used to take the words at its end boundary, and every mid-paragraph replacement
   // came out `w:ins` then `w:del`.
   // Only a strike THIS transaction wrote qualifies (`TransactionRevisionIds.wroteUnder`). The
   // deletion a keystroke ago is adjacent too, and typing after Backspace or Delete belongs in
-  // FRONT of the struck character — Word's order for that gesture — not after it.
+  // FRONT of the struck character — the standard order for that gesture — not after it.
   // ONE predicate for the whole placement, because the question is asked three times: here,
   // at the boundary rule that puts the words after a `w:del` they start on, and at the rule
   // that follows them into the link or control holding the struck words. Two answers to it
@@ -385,11 +389,11 @@ function applyTrackedInsertion(
   const offset = replacesThisEdit
     ? Math.max(aim, replacedEnd(paragraph, offsets, replaced!, author, aim))
     : aim;
-  const trailingDestination = trailingInsertionDestination(paragraph, offset);
+  const trailingDestination = trailingInsertionDestination(paragraph, offset, bias);
   const afterNote = bias === 'left' && noteReferenceEndingAt(paragraph, offset);
   const fieldDestination = owner
     ? insertionDestination(paragraph, offset, owner, bias)
-    : fieldInsertionEndAt(paragraph, offset) || afterNote
+    : (fieldInsertionEndAt(paragraph, offset) || afterNote) && !trailingDestination?.continues
       ? insertionDestination(paragraph, offset, null)
       : null;
   const fieldSite = fieldDestination?.site;
@@ -422,8 +426,7 @@ function applyTrackedInsertion(
   const mintedInsertionId = (): string =>
     (insertionId ??= options?.trackedRevisionIds?.mint() ?? nextRevisionId(part)());
 
-  // Counted lazily and ONCE: the paragraph-wide count only matters when a container holds
-  // part of the adopted deletion, and it cannot change during the rebuild.
+  // Counted lazily and ONCE: it matters only when a container holds part of the adopted deletion.
   let replacedWrapperTotal: number | null = null;
   const wrappersWithReplacedId = (): number => {
     if (replaced === null) return 0;
@@ -722,7 +725,7 @@ function applyTrackedInsertion(
       // a bookmark. Nothing here can be split, so the insertion goes beside it, and which
       // side is the whole question.
       if (!placed && offset === start && node.kind !== 'run') {
-        // Typing over a selection: the words being replaced start exactly here, and Word
+        // Typing over a selection: the words being replaced start exactly here, and the editor
         // puts the replacement AFTER them — struck text first, then what takes its place.
         // Before them would read as "omega alpha" with alpha struck, which inverts the
         // sentence. It also puts the two halves side by side, which is what lets a reader
@@ -825,7 +828,7 @@ function applyTrackedInsertion(
     }
     children = [...children, wrap(fieldDestination ? fieldProperties() : [], 0)];
   }
-  if (exceedsDepth) return { ok: false, reason: 'invalid-range' };
+  if (exceedsDepth) return { ok: false, reason: 'resource-limit', detail: 'depth' };
   return fromEdit(replaceChildren(part, paragraph.id, children, options), effect);
 }
 
@@ -849,8 +852,8 @@ export function splitRun(
       const value = childrenOf(child).find((grand) => grand.kind === 'textValue');
       const raw = value && value.kind === 'textValue' ? value.value : '';
       const at = local - seen;
-      head.push(inlineTextSlice(mint, raw.slice(0, at), child, 0));
-      tail.push(inlineTextSlice(mint, raw.slice(at), child, at));
+      head.push(inlineTextSlice(mint, raw.slice(0, at), child));
+      tail.push(inlineTextSlice(mint, raw.slice(at), child));
     } else tail.push(child);
     seen += length;
   }
@@ -895,7 +898,7 @@ function splitRunAndInsert(
  *
  * Splitting a run and putting the new characters back leaves `<w:t>ab</w:t><w:t>c</w:t>` —
  * valid, and read identically by anything that concatenates, but it accumulates one element
- * per keystroke and is not what Word writes.
+ * per keystroke and is not how saved files look.
  */
 export function coalesced(mint: () => string, nodes: readonly OoxmlNode[]): OoxmlNode[] {
   const out: OoxmlNode[] = [];
@@ -924,7 +927,7 @@ export function childrenOf(node: OoxmlNode): readonly OoxmlNode[] {
  * Fold adjacent revision wrappers that are the same revision into one.
  *
  * Striking a character at a time leaves `<w:del id=0/><w:del id=0/><w:del id=0/>` — one
- * decision by every reader that groups on the id, but three elements where Word writes one,
+ * decision by every reader that groups on the id, but three elements where saved files hold one,
  * and three more on the next keystroke. Same id, same author, same date, side by side: one
  * wrapper holding all their runs.
  */

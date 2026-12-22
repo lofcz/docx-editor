@@ -31,23 +31,36 @@ function layout(rows: string, rtl = false, spacing = 0, tableBorders = '') {
   return result.pages[0]!.fragments.find((f) => f.kind === 'table')!;
 }
 
+test('odd eighths reserve whole twips per stroke and retain the authored double border', () => {
+  const table = layout(`<w:tr>${cell(border('top', 7, 'double'))}${cell(border('top', 7))}</w:tr>`);
+  const [first, second] = table.rows[0]!.cells;
+  expect(first!.borders?.top).toMatchObject({ line: 'double', sizePt: 0.875, widthPt: 2.625 });
+  expect(second!.borders?.top?.widthPt).toBe(0.875);
+  expect(borderExtentPt(first!.borders?.top)).toBeCloseTo(3 * 0.85, 6);
+  expect(first!.blocks[0]!.box.y - first!.box.y).toBeCloseTo(2.55, 6);
+  expect(second!.blocks[0]!.box.y - second!.box.y).toBeCloseTo(2.55, 6);
+});
+
 for (const rtl of [false, true])
   for (const [a, b] of [
     [4, 48],
     [48, 4],
   ]) {
-    test(`both cells clear the shared vertical winner (${a}/${b}, RTL=${rtl})`, () => {
+    // The cell on the left of the edge clears the winning rule. The cell on the right clears
+    // only its own left rule (`w:tcBorders`, ECMA-376 Part 1 §17.4.66). In a right-to-left
+    // table (`w:bidiVisual`, §17.4.1) the cell on the right clears no rule at that edge.
+    test(`the cell left of a shared edge clears the winner, the right cell its own rule (${a}/${b}, RTL=${rtl})`, () => {
       const table = layout(
         `<w:tr>${cell(border('right', a!))}${cell(border('left', b!))}</w:tr>`,
         rtl
       );
       for (const [index, c] of table.rows[0]!.cells.entries()) {
         const block = c.blocks[0]!;
-        const left = (index === 0) === rtl;
-        const clearance = left
+        const right = (index === 0) === rtl;
+        const clearance = right
           ? block.box.x - c.box.x
           : c.box.x + c.box.width - block.box.x - block.box.width;
-        expect(clearance).toBeCloseTo(6, 6);
+        expect(clearance).toBeCloseTo(right ? (rtl ? 0 : b! / 8) : 6, 6);
       }
       const edges = table.rows[0]!.cells.flatMap((c) => c.borders?.edgeSegments ?? []);
       expect(edges).toHaveLength(1);
@@ -108,13 +121,14 @@ test('a merged head clears the strongest lower neighbor interval', () => {
   ).toBeCloseTo(6, 6);
 });
 
-test('a merged receiving cell clears a border owned beside its continuation', () => {
+test('a right border beside the continuation does not move a merged receiving cell', () => {
   const table = layout(
     `<w:tr>${cell(border('right', 4))}${cell('<w:vMerge w:val="restart"/>' + border('left', 4))}</w:tr><w:tr>${cell(border('right', 48))}${cell('<w:vMerge/>', '')}</w:tr>`
   );
   const head = table.rows[0]!.cells[1]!;
   expect(head.rowSpan).toBe(2);
-  expect(head.blocks[0]!.box.x - head.box.x).toBeCloseTo(6, 6);
+  // The merged cell clears only its own 0.5pt left rule from its first row.
+  expect(head.blocks[0]!.box.x - head.box.x).toBeCloseTo(0.5, 6);
 });
 
 test('merged clearance uses painted extent across compound intervals', () => {

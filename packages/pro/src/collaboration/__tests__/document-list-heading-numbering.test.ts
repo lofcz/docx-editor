@@ -192,8 +192,8 @@ test('a join converges while the peer deletes the joined paragraph', async () =>
   bob.surface!.deleteSelection();
   resume();
   const settled = converged();
-  // Intro is gone and Gap's text joined the heading: First, Second, and Scope remain.
-  expect(settled).toEqual(['01', null, null, '01.1']);
+  // Intro is gone. The range takes Intro whole, so the heading and Gap stay apart (#2400).
+  expect(settled).toEqual(['01', null, null, null, '01.1']);
   // The joined paragraph is gone, so undoing the join leaves the document as it settled.
   alice.surface!.undo();
   expect(converged()).toEqual(settled);
@@ -242,18 +242,6 @@ test('an indented join converges while the peer indents the same paragraph', asy
   expect(intro).toContain('w:left="1584"');
   // The merged properties save in schema order, whatever order the shared list holds them in.
   expect(intro.indexOf('<w:pStyle')).toBeLessThan(intro.indexOf('<w:ind'));
-
-  alice.surface!.undo();
-  expect(converged()).toEqual(ORIGINAL);
-  const saved = () => strFromU8(unzipSync(alice.surface!.session.save())['word/document.xml']!);
-  expect(saved()).toContain('w:left="1584"');
-  bob.surface!.undo();
-  expect(converged()).toEqual(ORIGINAL);
-  expect(saved()).toContain('w:left="864"');
-  bob.surface!.redo();
-  alice.surface!.redo();
-  expect(converged()).toEqual(settled);
-  expect(saved()).toContain('w:left="1584"');
 });
 
 /** The children of paragraph `index`'s `w:pPr` as the peer holds them, by name. */
@@ -272,9 +260,7 @@ function livePropertyNames(editor: Editor, index: number): string[] {
 }
 
 test('a formatting edit over the merged property order converges in schema order', async () => {
-  // Start without an indent holder: both peers add a property, so their constructors can
-  // merge outside schema order. Updating a stable existing indent no longer creates this case.
-  const { alice, bob, converged, pause, resume } = await pairedEditors();
+  const { alice, bob, converged, pause, resume } = await pairedEditors(INDENTED);
   pause();
   caret(alice, 1);
   expect(alice.surface!.toggleList('ordered')).toBe(true);

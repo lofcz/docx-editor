@@ -14,7 +14,7 @@ Production use requires a commercial agreement: licensing@eigenpal.com
  * - `r`: the run element without children.
  * - `rp`: the run's `w:rPr` without children, and the order of its properties.
  * - `p:<namespace>|<local name>`: one property element of that `w:rPr`, with its subtree.
- * - `t`: text shell identity and the ID of its text value; `ts` holds the authored shape.
+ * - `t`: the text element without children, and the ID of its text value.
  * - `w`: the wrappers around the item other than revisions, outer to inner, each with its
  *   fixed children and the revisions nested inside it.
  * - `v:<wrapper ID>`: one tracked insertion, deletion or move around the item, and `b`, the
@@ -63,26 +63,14 @@ import {
   shellData,
   wrapperData,
 } from './paragraph-text-revisions.ts';
+import { agreeWrapperRevisions } from './paragraph-text-wrapper-revisions.ts';
 
 /** The record field that holds a paragraph's shared inline text. */
 export const INLINE_FIELD = 'inline';
 
-/** A nonprinting paragraph boundary is not a visible empty element or registry node. */
-export function isParagraphBoundary(value: unknown): boolean {
-  return isRecord(value) && Object.keys(value).length === 1 && value.p === 1;
-}
-
 const KEY_RUN = 'r';
 const KEY_RUN_PROPERTIES = 'rp';
 const KEY_TEXT = 't';
-// Text identity follows structural edits. QName and attributes belong to the authored text.
-const KEY_TEXT_SHAPE = 'ts';
-/** Native run/text shells follow structural splits; visible properties keep independent ownership. @public */
-export const STRUCTURAL_TEXT_ATTRIBUTE_KEYS: readonly string[] = Object.freeze([
-  KEY_RUN,
-  KEY_RUN_PROPERTIES,
-  KEY_TEXT,
-]);
 const KEY_WRAP = 'w';
 const PROPERTY_PREFIX = 'p:';
 
@@ -161,9 +149,7 @@ export function encodeAttributes(
     const valueId = attributes.textValueId ?? `${textId}~v`;
     const extra: { [key: string]: JsonValue } =
       valueId === `${textId}~v` ? {} : { v: encodeId(valueId, textId) };
-    const { i, ...shape } = shellData(attributes.text, paragraphId, TEXT_SLOT);
-    out[KEY_TEXT] = JSON.stringify({ i, ...extra });
-    out[KEY_TEXT_SHAPE] = JSON.stringify(shape);
+    out[KEY_TEXT] = JSON.stringify(shellData(attributes.text, paragraphId, TEXT_SLOT, extra));
   }
   if (attributes.wrap.length > MAX_JSON_DEPTH) {
     throw new SharedTextValueRefused('tree-too-deep', `${attributes.wrap.length} nested wrappers`);
@@ -391,9 +377,50 @@ function runPropertiesShell(id: string): ElementShell {
   return emptyWmlElement(id, 'runProperties', 'rPr');
 }
 
-/** Decoded attribute sets, per limits: a decode under one session's limits is not another's. */
-const decodedAttributes = new WeakMap<DocumentLimits, Map<string, LinearAttributes>>();
-const MAX_DECODED_CACHE = 4096;
+/**
+ * Decoded attribute sets, per limits: a decode under one session's limits is not another's.
+ * Keyed by paragraph, then by attribute signature: IDs are relative to the paragraph, so one
+ * attribute set reads differently in each.
+ *
+ * A whole-document format change reads every run of the document several times in one edit:
+ * the change observers, the projection, and the materializer each decode them. A cache
+ * smaller than the document's run count, cleared when full, missed on every read of such
+ * an edit. This one holds two generations: when the newer one is full it becomes the older
+ * one, and a hit there moves the entry back. Entries the document still uses survive.
+ */
+interface DecodedGeneration {
+  readonly byParagraph: Map<string, Map<string, LinearAttributes>>;
+  size: number;
+}
+
+interface DecodedCache {
+  young: DecodedGeneration;
+  old: DecodedGeneration;
+}
+
+const decodedAttributes = new WeakMap<DocumentLimits, DecodedCache>();
+/** Entries per generation. Two generations bound the cache at twice this. */
+const MAX_DECODED_GENERATION = 32_768;
+
+function emptyGeneration(): DecodedGeneration {
+  return { byParagraph: new Map(), size: 0 };
+}
+
+function remember(
+  cache: DecodedCache,
+  paragraphId: string,
+  signature: string,
+  decoded: LinearAttributes
+): void {
+  if (cache.young.size >= MAX_DECODED_GENERATION) {
+    cache.old = cache.young;
+    cache.young = emptyGeneration();
+  }
+  let entries = cache.young.byParagraph.get(paragraphId);
+  if (!entries) cache.young.byParagraph.set(paragraphId, (entries = new Map()));
+  if (!entries.has(signature)) cache.young.size += 1;
+  entries.set(signature, decoded);
+}
 
 /**
  * One item's attributes from shared form. Unknown or untrusted parts are dropped, so a bad
@@ -404,18 +431,21 @@ export function decodeAttributes(
   limits: DocumentLimits,
   paragraphId: string
 ): LinearAttributes {
-  // IDs are relative to the paragraph, so one attribute set reads differently in each.
-  const signature = JSON.stringify([
-    paragraphId,
-    attributeSignature(attributes as InlineAttributes | undefined),
-  ]);
+  const signature = attributeSignature(attributes as InlineAttributes | undefined);
   let cache = decodedAttributes.get(limits);
-  if (!cache) decodedAttributes.set(limits, (cache = new Map()));
-  const cached = cache.get(signature);
-  if (cached) return cached;
+  if (!cache) {
+    cache = { young: emptyGeneration(), old: emptyGeneration() };
+    decodedAttributes.set(limits, cache);
+  }
+  const young = cache.young.byParagraph.get(paragraphId)?.get(signature);
+  if (young) return young;
+  const old = cache.old.byParagraph.get(paragraphId)?.get(signature);
+  if (old) {
+    remember(cache, paragraphId, signature, old);
+    return old;
+  }
   const decoded = decodeUncached(attributes ?? {}, limits, paragraphId);
-  if (cache.size >= MAX_DECODED_CACHE) cache.clear();
-  cache.set(signature, decoded);
+  remember(cache, paragraphId, signature, decoded);
   return decoded;
 }
 
@@ -470,17 +500,7 @@ function decodeUncached(
     }
   }
   const textData = parseJson(attributes[KEY_TEXT]);
-  const textShape = parseJson(attributes[KEY_TEXT_SHAPE]);
-  const text = readShell(
-    isRecord(textData) && isRecord(textShape)
-      ? { ...textShape, i: textData.i, v: textData.v }
-      : attributes[KEY_TEXT_SHAPE] === undefined
-        ? textData
-        : null,
-    paragraphId,
-    TEXT_SLOT,
-    limits
-  );
+  const text = readShell(textData, paragraphId, TEXT_SLOT, limits);
   const textValueId = text
     ? ((isRecord(textData) && textData.v !== undefined
         ? decodeId(textData.v, text.shell.id, limits)
@@ -556,7 +576,6 @@ export interface ShownSlot {
 
 /** What of a shared text shows, and text from other paragraphs that shows in it. */
 export interface DecodeView {
-  readonly attributeOverrides?: ReadonlyMap<number, Readonly<Record<string, unknown>>>;
   /** Positions of the text that do not show. */
   readonly hidden?: ReadonlySet<number>;
   /** Text that follows a move, where `placeFollowingText` places it. */
@@ -613,12 +632,7 @@ export function decodeItems(
       for (let at = 0; at < op.insert.length; at += 1, position += 1) {
         if (view.hidden?.has(position)) continue;
         follow(position, true);
-        const override = view.attributeOverrides?.get(position);
-        items.push({
-          kind: 'char',
-          value: op.insert[at]!,
-          attributes: override ? decodeAttributes(override, limits, paragraphId) : attributes,
-        });
+        items.push({ kind: 'char', value: op.insert[at]!, attributes });
         placements.push(undefined);
         if (view.onCharacter) {
           const item = view.characters?.items[position];
@@ -646,7 +660,8 @@ export function decodeItems(
   }
   // Text whose place is not shown here still shows, at the end.
   for (const piece of view.following?.atEnd ?? []) show(piece);
-  return repairItems(items, placements, paragraphId, view.onRepair);
+  // One wrapper reads as one element, whatever revisions its characters saw around it.
+  return agreeWrapperRevisions(repairItems(items, placements, paragraphId, view.onRepair));
 }
 
 /**

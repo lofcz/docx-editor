@@ -4,8 +4,8 @@ Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/pro/LICE
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
 // "Upgrade rooms to format 1.5.5.1", step by step as the guide writes it: a format 1.5.4.1
-// room with a text box as Word saves it is refused unchanged, exported, migrated in a dry run and
-// for real, and the migrated room opens in the current format with the box's wrap, fit, text,
+// room with a text box as files store it is refused unchanged, exported, migrated in a dry run
+// and for real, and the migrated room opens in the current format with the box's wrap, fit, text,
 // and VML copy kept. The export and migration functions are the guide's own code.
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -61,10 +61,7 @@ async function formatRoom1541(): Promise<{ state: Uint8Array; exported: Uint8Arr
   Y.applyUpdate(room, seeded.state);
   // What the earlier build's export gives: the same document, read before the format moves.
   const exported = readCollaborationDocument(room);
-  const earlier = room.getMap('docx-package-meta-v1');
-  earlier.set('sharedSchemaVersion', 5);
-  earlier.set('repairVersion', 4);
-  earlier.set('canonicalModelVersion', 1);
+  room.getMap('docx-package-meta-v1').set('repairVersion', 4);
   return { state: Y.encodeStateAsUpdate(room), exported };
 }
 
@@ -140,7 +137,6 @@ describe('upgrade rooms to format 1.5.5.1', () => {
     expect(collaborationMigrationNeed(state)).toBe('earlier-format');
     expect(() => validateRoom(state)).toThrow(CollaborationSchemaError);
     expect(Buffer.from(state).toString('hex')).toBe(before);
-    expect(DOCUMENT_COLLABORATION_VERSIONS.repairVersion).toBeGreaterThan(4);
   });
 
   test('the guide steps export, dry-run, migrate, and rerun a room with a text box', async () => {

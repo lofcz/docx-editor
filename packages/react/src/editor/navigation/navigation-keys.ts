@@ -30,6 +30,28 @@ export function isFindShortcut(event: KeyboardEvent, apple = isApplePlatform()):
 }
 
 /**
+ * Ctrl+H, or Cmd+Shift+H on Apple platforms, opens Find with the Replace field. On macOS the
+ * system takes Cmd+H to hide the application, and Ctrl+H deletes backward in text.
+ */
+export function isReplaceShortcut(event: KeyboardEvent, apple = isApplePlatform()): boolean {
+  if (event.altKey || event.isComposing) return false;
+  const chord = apple
+    ? event.metaKey && event.shiftKey && !event.ctrlKey
+    : event.ctrlKey && !event.shiftKey && !event.metaKey;
+  return chord && chordLetter(event) === 'h';
+}
+
+/** The shortcut label a resolver shows for Replace: `Ctrl+H`, or `Ctrl+Shift+H` (Cmd+Shift+H). */
+export function replaceShortcutLabel(apple = isApplePlatform()): string {
+  return apple ? 'Ctrl+Shift+H' : 'Ctrl+H';
+}
+
+/** The `aria-keyshortcuts` value for the chord {@link isReplaceShortcut} accepts. */
+export function replaceKeyShortcuts(apple = isApplePlatform()): string {
+  return apple ? 'Meta+Shift+H' : 'Control+H';
+}
+
+/**
  * Ctrl+G, or Cmd+Option+G on Apple platforms, opens Go To: the engine's own chord, so the
  * pane and the engine keymap agree. The pages send it as the `openGoTo` command; this catches
  * it with focus in the pane or the editor's chrome.
@@ -116,7 +138,7 @@ export function ownsShortcutTarget(
  * on Headings the current heading, else the first heading, else the filter field.
  */
 export function paneEntryTarget(pane: Element | null, tab: NavigationTab): HTMLElement | null {
-  const panel = pane?.querySelector<HTMLElement>(`#docx-nav-panel-${tab}`);
+  const panel = pane?.querySelector<HTMLElement>(`[data-docx-nav-panel="${tab}"]`);
   if (!panel) return null;
   if (tab === 'headings') {
     const heading =
@@ -125,6 +147,18 @@ export function paneEntryTarget(pane: Element | null, tab: NavigationTab): HTMLE
     if (heading) return heading;
   }
   return panel.querySelector<HTMLElement>('.docx-nav__search-input');
+}
+
+/**
+ * Where focus lands after the replace shortcut: the Replace field when a query is typed, else
+ * the query field. Null until the Replace field is on screen.
+ */
+export function replaceEntryTarget(pane: Element | null): HTMLElement | null {
+  const panel = pane?.querySelector('[data-docx-nav-panel="find"]');
+  const query = panel?.querySelector<HTMLInputElement>('.docx-nav__search-input');
+  const field = panel?.querySelector<HTMLElement>('.docx-nav__replace-input');
+  if (!query || !field) return null;
+  return query.value.length > 0 ? field : query;
 }
 
 /** Focus `element`, and select an input's text so typing replaces the previous query. */
@@ -140,9 +174,8 @@ export function focusPaneEntry(element: HTMLElement): void {
  */
 function focusIntoPane(pane: Element): void {
   const selected = pane.querySelector('[role="tab"][aria-selected="true"]');
-  const id = selected?.id ?? '';
-  const tab: NavigationTab =
-    id === 'docx-nav-tab-find' ? 'find' : id === 'docx-nav-tab-goto' ? 'goto' : 'headings';
+  const active = selected?.getAttribute('data-docx-nav-tab');
+  const tab: NavigationTab = active === 'find' || active === 'goto' ? active : 'headings';
   const target = paneEntryTarget(pane, tab);
   if (target) {
     focusPaneEntry(target);

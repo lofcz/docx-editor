@@ -4,7 +4,7 @@
 // core (`chartPaneCommand`). The React twin is
 // `packages/react/src/editor/objects/chart-data-part.tsx`; both render the same markup.
 
-import { defineComponent, onUpdated, ref, shallowRef } from 'vue';
+import { defineComponent, onUpdated, ref, shallowRef, toHandlers } from 'vue';
 import {
   chartPaneDraftContinues,
   chartPaneDraftKey,
@@ -17,7 +17,7 @@ import { useTranslation } from '../../i18n';
 import { chromeIcon } from '../toolbar/ToolbarButton';
 import { DELETE_PATHS } from '../contextmenu/contextmenu-icons';
 import { ChartField } from '../charts/chart-fields';
-import { useSelectedChart } from '../charts/useSelectedChart';
+import { useChartData } from '../charts/useSelectedChart';
 import { objectControlProps, objectPart, useObjectSlot } from './object-controls';
 
 /** The categories and series of the selected chart, or why they cannot change. @public */
@@ -28,7 +28,7 @@ export const DocxEditorChartData = objectPart(
     props: objectControlProps,
     setup(props) {
       const { t } = useTranslation();
-      const selected = useSelectedChart();
+      const selected = useChartData();
       const { control, apply: applySlot } = useObjectSlot('chart.data');
       const root = ref<HTMLDivElement | null>(null);
       const refusal = ref<string | null>(null);
@@ -169,12 +169,17 @@ export const DocxEditorChartData = objectPart(
               <h3 class="docx-chart-pane__title">{t('chart.data.series')}</h3>
               {data.series.map((series, j) => {
                 const name = series.name || t('chart.data.unnamed');
+                // Vue 3.3 types the native onToggle attribute as an Event. Bind the
+                // listener with Vue's event map so every supported version accepts it.
+                const events = toHandlers({
+                  toggle: (e: Event) => toggle(j, (e.currentTarget as HTMLDetailsElement).open),
+                });
                 return (
                   <details
                     key={j}
                     class="docx-chart-pane__card"
                     open={open.value.has(j)}
-                    onToggle={(e: Event) => toggle(j, (e.currentTarget as HTMLDetailsElement).open)}
+                    {...events}
                   >
                     <summary class="docx-chart-pane__summary" data-series={j}>
                       {name}

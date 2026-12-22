@@ -26,16 +26,6 @@ export interface CanonicalBinaryDescriptor {
 export interface CanonicalTextNodeDescriptor {
   readonly logicalId: string;
   readonly kind: 'textValue';
-  /** Exact native source slice before the indexed effect; optional writer provenance. */
-  readonly sourceText?: readonly (
-    | {
-        readonly logicalId: string;
-        readonly utf16Start: number;
-        readonly utf16Length: number;
-        readonly beforeEffect: number;
-      }
-    | { readonly utf16Length: number }
-  )[];
 }
 
 /** OOXML element shell. Attributes, bindings, and children arrive as later effects. @public */
@@ -163,6 +153,146 @@ export function historyGroupOfJournal(
   return journalHistoryGroups.get(journal);
 }
 
+/**
+ * Old characters of one text element, by their node and the offset of the first: `length`
+ * characters from `offset` on, or one atom, as a tab, at offset 0. @internal
+ */
+export interface CanonicalOldText {
+  /** The paragraph that held the text before the transaction. */
+  readonly paragraphId: string;
+  /** The text element (`w:t`'s text value) or the atom, as a tab, that holds the text. */
+  readonly nodeId: string;
+  /** The offset of the first character in the node's value; 0 for an atom. */
+  readonly offset: number;
+  /** How many characters, from `offset` on; 1 for an atom. */
+  readonly length: number;
+}
+
+/**
+ * A paragraph a join merged into a split paragraph, and the first of its old characters the
+ * split moved, or `nodeId` null when the split moved none of them. @internal
+ */
+export interface CanonicalJoinedCut {
+  /** The joined paragraph, which the join removed. */
+  readonly paragraphId: string;
+  /** The node of the first of its old characters the split moved, or null for none. */
+  readonly nodeId: string | null;
+  /** That character's offset in the node's value; 0 for an atom or when `nodeId` is null. */
+  readonly offset: number;
+}
+
+/**
+ * Where one transaction split or joined a paragraph, in the text the paragraphs held before
+ * the transaction. A join with no split gives a record with a null `nodeId` and no `products`:
+ * all of its old text, and the joined text it kept, stays in the paragraph. `nodeId` and
+ * `offset` name the first old character or atom of the paragraph that the split moved into
+ * the new paragraphs after it, or `nodeId` is null when the split moved none of its old text. `products` lists those new paragraphs. `joined` lists, in order,
+ * the paragraphs an earlier join of the same transaction merged into it that still hold old
+ * text there, each with the first of it the split moved: the old text before that stays in
+ * this paragraph. `deleted` lists the old text of these paragraphs that
+ * the transaction removed. Text that suggesting mode marks deleted (w:del, CT_RunTrackChange,
+ * §17.13.5.14) stays and is not listed; text a suggestion removes, as its own insertion, is.
+ * Recorded only when the transaction's other edits of these paragraphs are inserts, deletes,
+ * and joins of text, so the old text is known. @internal
+ */
+export interface CanonicalSplitCut {
+  /** The paragraph the split kept: it holds the old text before the cut. */
+  readonly paragraphId: string;
+  /** The node of the first of its old characters the split moved, or null for none. */
+  readonly nodeId: string | null;
+  /** That character's offset in the node's value; 0 for an atom or when `nodeId` is null. */
+  readonly offset: number;
+  /** The paragraphs a join merged into it that still hold old text there, in order. */
+  readonly joined: readonly CanonicalJoinedCut[];
+  /** The paragraphs the split created, in document order: they hold the text it moved. */
+  readonly products: readonly string[];
+  /** The old text of these paragraphs the transaction removed. */
+  readonly deleted: readonly CanonicalOldText[];
+}
+
+const journalSplitCuts = new WeakMap<CanonicalPrimitiveJournal, readonly CanonicalSplitCut[]>();
+
+/**
+ * The paragraph splits the transaction behind `journal` made, where it knew them. Local
+ * metadata beside the journal, as the history group is: a copied journal has none, and a
+ * collaboration writer then diffs each paragraph alone. @internal
+ */
+export function splitCutsOfJournal(
+  journal: CanonicalPrimitiveJournal
+): readonly CanonicalSplitCut[] {
+  return journalSplitCuts.get(journal) ?? [];
+}
+
+/**
+ * A cut, or the paste of that cut, by the local id that links the two. The editor that cuts
+ * puts the id on the clipboard, and its own paste of that clipboard names the same id, so a
+ * collaboration writer can write the pasted characters as moved copies of the cut ones.
+ * Local metadata beside the journal: the id never reaches shared state. @internal
+ */
+export interface CanonicalClipboardMove {
+  /** `cut` for the transaction that removed the content, `paste` for its paste. */
+  readonly kind: 'cut' | 'paste';
+  /** The local id the cut put on the clipboard. */
+  readonly id: string;
+  /**
+   * True for the removal and the landing of one text drag. A writer keeps the link of a drag
+   * apart from the last clipboard cut, so a drag never ends the link of that cut.
+   */
+  readonly drag?: true;
+}
+
+const journalClipboardMoves = new WeakMap<CanonicalPrimitiveJournal, CanonicalClipboardMove>();
+
+/** The cut or paste the transaction behind `journal` made, if any. @internal */
+export function clipboardMoveOfJournal(
+  journal: CanonicalPrimitiveJournal
+): CanonicalClipboardMove | undefined {
+  return journalClipboardMoves.get(journal);
+}
+
+/**
+ * A cut, as the transaction that removed its content knows it: the id the clipboard copy of
+ * the cut carries (`data-docx-cut`), and every paragraph (`w:p`, CT_P, ECMA-376 Part 1
+ * §17.3.1.22) the copied range touches, in document order. The copy holds one paragraph for
+ * each, in the same order. @internal
+ */
+export interface CanonicalCutSource {
+  readonly cutId: string;
+  readonly paragraphIds: readonly string[];
+}
+
+/** Where one paragraph of a pasted fragment landed: its paragraph and its first offset. @internal */
+export interface CanonicalLandedParagraph {
+  readonly paragraphId: string;
+  readonly offset: number;
+}
+
+/**
+ * A paste of the clipboard copy that a cut of this editor wrote: the cut's id, and where each
+ * paragraph of the copy landed, in the copy's order. @internal
+ */
+export interface CanonicalCutPaste {
+  readonly cutId: string;
+  readonly landed: readonly CanonicalLandedParagraph[];
+}
+
+/** What links one journal to a cut and its paste. Local metadata beside the journal. @internal */
+export interface CanonicalCutLinks {
+  readonly cut?: CanonicalCutSource;
+  readonly paste?: CanonicalCutPaste;
+}
+
+const journalCutLinks = new WeakMap<CanonicalPrimitiveJournal, CanonicalCutLinks>();
+
+/**
+ * The cut the transaction behind `journal` made, or the paste of a cut it landed, when an
+ * editor's clipboard entry points named it. Local metadata beside the journal, as the split
+ * record is: a copied journal has none, and nothing links it to a cut. @internal
+ */
+export function cutLinksOfJournal(journal: CanonicalPrimitiveJournal): CanonicalCutLinks {
+  return journalCutLinks.get(journal) ?? {};
+}
+
 /** Freeze one effect and any nested arrays it owns. */
 export function freezeCanonicalPrimitiveEffect(
   effect: CanonicalPrimitiveEffect
@@ -195,17 +325,7 @@ function freezeCanonicalNodeDescriptor(
   descriptor: CanonicalNodeDescriptor
 ): CanonicalNodeDescriptor {
   if (descriptor.kind === 'textValue') {
-    return Object.freeze({
-      logicalId: descriptor.logicalId,
-      kind: 'textValue',
-      ...(descriptor.sourceText
-        ? {
-            sourceText: Object.freeze(
-              descriptor.sourceText.map((piece) => Object.freeze({ ...piece }))
-            ),
-          }
-        : {}),
-    });
+    return Object.freeze({ logicalId: descriptor.logicalId, kind: 'textValue' });
   }
   return Object.freeze({
     logicalId: descriptor.logicalId,
@@ -227,16 +347,41 @@ export function isJournalOutsideUndo(journal: CanonicalPrimitiveJournal): boolea
   return journalsOutsideUndo.has(journal);
 }
 
+/** Journals of a transaction that added one comment or reply and nothing else. By identity. */
+const journalsOfNewComment = new WeakSet<CanonicalPrimitiveJournal>();
+
+/**
+ * Whether the transaction behind `journal` added one comment or one reply (`w:comment`,
+ * `CT_Comment`, ECMA-376 Part 1, 17.13.4.2) and made no other edit. The journal holds what the
+ * comment needs: its markers, the comment parts when the document has none, and the thread
+ * entries of a reply and its parent. A collaboration session gives such a journal an undo step
+ * of its own, and keeps the comment when its author undoes the step after another participant
+ * replied to it. A journal that adds a comment among other edits, as a whole-document update
+ * does, is not one. The answer is kept by identity, so a journal that a host copies reads as an
+ * ordinary one. @public
+ */
+export function isNewCommentJournal(journal: CanonicalPrimitiveJournal): boolean {
+  return journalsOfNewComment.has(journal);
+}
+
 /** Freeze a captured effect list into one journal object. */
 export function freezeCanonicalPrimitiveJournal(
   effects: readonly CanonicalPrimitiveEffect[],
   historyGroup?: HistoryGroup,
-  outsideUndo = false
+  outsideUndo = false,
+  splitCuts: readonly CanonicalSplitCut[] = [],
+  cutLinks: CanonicalCutLinks = {},
+  clipboardMove?: CanonicalClipboardMove,
+  newComment = false
 ): CanonicalPrimitiveJournal {
   const journal: CanonicalPrimitiveJournal = Object.freeze({
     effects: Object.freeze(effects.map(freezeCanonicalPrimitiveEffect)),
   });
   if (historyGroup !== undefined) journalHistoryGroups.set(journal, historyGroup);
   if (outsideUndo) journalsOutsideUndo.add(journal);
+  if (splitCuts.length > 0) journalSplitCuts.set(journal, Object.freeze([...splitCuts]));
+  if (cutLinks.cut || cutLinks.paste) journalCutLinks.set(journal, Object.freeze({ ...cutLinks }));
+  if (clipboardMove) journalClipboardMoves.set(journal, Object.freeze({ ...clipboardMove }));
+  if (newComment) journalsOfNewComment.add(journal);
   return journal;
 }

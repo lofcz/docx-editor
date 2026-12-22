@@ -1,4 +1,3 @@
-import { fontSizePoints } from '../store/package/font-size.ts';
 import { revisionMarkupSourcesEqual } from './revision-markup-style.ts';
 import { layoutDerivedSpacingSourcesEqual } from './layout-derived-spacing.ts';
 // The accepted run property boundary, resolved for layout (task 7.2).
@@ -13,7 +12,7 @@ import { layoutDerivedSpacingSourcesEqual } from './layout-derived-spacing.ts';
 // inheritance is a separate layer (the style resolver); this is the direct-formatting half,
 // which is what the D8 boundary covers.
 
-import { readTwipsMeasure } from '@docx-editor.dev/core/store';
+import { readHalfPointMeasure, readTwipsMeasure } from '@docx-editor.dev/core/store';
 import type { OoxmlProperty } from '../store/store/tree-op-types.ts';
 import { themeFontFamilyOf } from '../store/package/theme-font-scheme.ts';
 import { paintedFontFamilyName } from '../store/package/font-family-name.ts';
@@ -69,6 +68,21 @@ export interface ResolvedRunStyle {
    * @internal
    */
   readonly eastAsianFontAuthored?: true;
+  /**
+   * `w:noProof` (ECMA-376 Part 1, 17.3.2.21, `CT_OnOff`): proofing tools skip the run. Present
+   * only when on. Paint marks the run's text `spellcheck="false"`.
+   */
+  readonly noProof?: true;
+  /**
+   * `w:lang/@w:val` (ECMA-376 Part 1, 17.3.2.20, `CT_Language`): the language tag of the run's
+   * Latin text. Absent when no level of the cascade sets a valid tag. Paint writes the tag of
+   * each span's font slot as `lang`.
+   */
+  readonly languageLatin?: string;
+  /** `w:lang/@w:eastAsia` (17.3.2.20): the language tag of the run's East Asian text. */
+  readonly languageEastAsia?: string;
+  /** `w:lang/@w:bidi` (17.3.2.20): the language tag of the run's complex-script text. */
+  readonly languageComplex?: string;
   /**
    * Present only on a `w:rtl` or `w:cs` run: the LATIN lane that the complex-script values
    * replaced in `fontFamily`, `fontSizePt`, `bold` and `italic`. Nothing draws with it; it
@@ -137,6 +151,8 @@ export interface ResolvedRunStyle {
    */
   readonly shading: string | null;
   readonly verticalAlign: VerticalAlign;
+  /** Resolved after the run selects a face. Both values are fractions of the em. @internal */
+  readonly scriptMetrics?: { readonly sizeEm: number; readonly offsetEm: number };
   /** `w:position`, in points. Positive raises the baseline. */
   readonly baselineShiftPt: number;
   readonly caps: boolean;
@@ -157,9 +173,9 @@ export interface ResolvedRunStyle {
     readonly discretionary: boolean;
   };
   /**
-   * `w:vanish` (ECMA-376 §17.3.2.45): the run is hidden text.
+   * `w:vanish` (CT_OnOff, ECMA-376 Part 1, 17.3.2.41): the run is hidden text.
    *
-   * Word does not draw it AND does not paginate it — hidden index or comment text takes no
+   * Layout does not draw it AND does not paginate it — hidden index or comment text takes no
    * space at all. So this cannot be a paint-time opacity: a hidden run that is still measured
    * pushes every following line, and every following page break, to the wrong place. Layout
    * drops the content instead (see `piecesOfParagraph`).
@@ -175,7 +191,7 @@ export const DEFAULT_RUN_STYLE: ResolvedRunStyle = Object.freeze({
   fontFamily: null,
   fontFamilyEastAsia: null,
   // OOXML leaves the terminal fallback application-defined when no level in the style
-  // hierarchy authors `w:sz`. Microsoft Word uses 10pt; 11pt comes from modern Normal
+  // hierarchy authors `w:sz`. The engine uses 10pt; 11pt comes from modern Normal
   // templates explicitly authoring `w:sz="22"`, not from the absence of a size.
   fontSizePt: 10,
   color: null,
@@ -202,6 +218,25 @@ function integer(raw: string | undefined, allowNegative = false): number | null 
   if (raw === undefined) return null;
   if (!(allowNegative ? /^-?\d{1,7}$/ : /^\d{1,7}$/).test(raw)) return null;
   return Number(raw);
+}
+
+/**
+ * A half-point measure (`ST_HpsMeasure`, `ST_SignedHpsMeasure`; ECMA-376 Part 1, 17.18.42 and
+ * 17.18.80), bounded like every other run measurement here.
+ */
+function halfPointMeasure(raw: string | undefined, allowNegative = false): number | null {
+  const value = readHalfPointMeasure(raw, allowNegative);
+  return value !== null && Math.abs(value) <= 9_999_999 ? value : null;
+}
+
+/**
+ * `w:w` (`ST_TextScale`, ECMA-376 Part 1, 17.18.95): a percentage literal such as `150%`, the
+ * only form in Strict documents, or the bare number that Transitional documents also allow
+ * (`ST_TextScaleDecimal`, Part 4, 14.11.11).
+ */
+function textScalePercent(raw: string | undefined): number | null {
+  if (raw !== undefined && /^\d{1,7}%$/.test(raw)) return Number(raw.slice(0, -1));
+  return integer(raw);
 }
 
 function hexColor(raw: string | undefined): string | null {
@@ -245,7 +280,7 @@ export const NO_THEME_FONTS: ThemeFonts = {
 };
 
 /**
- * Complex-script values when no level authors them. Word sizes an unsized complex-script
+ * Complex-script values when no level authors them. Layout sizes an unsized complex-script
  * run at 10pt whatever `w:sz` says, and draws it in Times New Roman when no level names a
  * `w:cs` face or `w:cstheme` resolves to one.
  */
@@ -294,11 +329,18 @@ export function resolveRunStyle(
   // Theme references resolve through the document's theme language only; the run's own
   // language never selects a theme face.
   let hasLatinFontReference = false;
+  // An `w:ascii` or `w:asciiTheme` at some level: a later hAnsi face then keeps its own slot.
+  let asciiAuthored = false;
   // The complex-script lane, resolved beside the Latin one and chosen at the end.
   const complex: ComplexScriptLane = { ...COMPLEX_SCRIPT_DEFAULTS };
   // Each effect is one element, so a later level replaces the whole effect of an earlier one.
   let shadowExtent: TextEffectExtent | undefined;
   let glowExtent: TextEffectExtent | undefined;
+  // Proofing settings: later levels of the cascade come later in `props`, so the last wins.
+  let noProof = false;
+  let latinLanguage: string | null = null;
+  let eastAsiaLanguage: string | null = null;
+  let bidiLanguage: string | null = null;
   for (const property of props) {
     switch (property.localName) {
       case RUN_FONT_DEFAULTS: {
@@ -316,7 +358,7 @@ export function resolveRunStyle(
       case 'rFonts': {
         // `w:ascii` is the Latin face; `w:hAnsi` is the fallback this lane uses when it is
         // the only one authored. A theme attribute OVERRIDES the explicit one beside it
-        // (§17.3.2.26): Word writes both, the concrete name only so legacy readers have
+        // (§17.3.2.26): files carry both, the concrete name only so legacy readers have
         // something to use, and following it would ignore a retheme the author can see.
         // An unresolvable theme slot falls back to that explicit name rather than to
         // nothing, because a stale face still beats no face at all.
@@ -328,17 +370,25 @@ export function resolveRunStyle(
         // ascii face beside an `w:hAnsiTheme`, which `applyHAnsiFontSlots` applies.
         const theme = (token: string | undefined) =>
           themeFonts ? themeFontFamilyOf(token, themeFonts) : null;
+        // Each attribute inherits on its own (`rFonts`, CT_Fonts, §17.3.2.26): an hAnsi face
+        // stands in for the ascii face only while no level has named an ascii face.
+        const namesAscii = attributes?.asciiTheme !== undefined || attributes?.ascii !== undefined;
         const family =
           theme(attributes?.asciiTheme) ??
           paintedFontFamilyName(attributes?.ascii) ??
-          theme(attributes?.hAnsiTheme) ??
-          paintedFontFamilyName(attributes?.hAnsi);
+          (asciiAuthored && !namesAscii
+            ? undefined
+            : (theme(attributes?.hAnsiTheme) ?? paintedFontFamilyName(attributes?.hAnsi)));
         if (family) style.fontFamily = family;
         // A theme reference with no theme face to resolve to still replaces the format
-        // default beneath it, so the run takes the surface default face. (The reference
-        // application uses its built-in theme here, Aptos; probe n01.)
-        else if (attributes?.asciiTheme !== undefined || attributes?.hAnsiTheme !== undefined)
+        // default beneath it, so the run takes the surface default face. (A built-in
+        // theme would give Aptos here; probe n01.)
+        else if (
+          attributes?.asciiTheme !== undefined ||
+          (attributes?.hAnsiTheme !== undefined && !asciiAuthored)
+        )
           style.fontFamily = null;
+        asciiAuthored ||= namesAscii;
         // The eastAsia slot resolves independently, on the same theme-over-explicit rule.
         // An rFonts that authors only Latin faces leaves an inherited eastAsia face alone,
         // which is how the docDefaults' `w:eastAsiaTheme` survives a style chain that only
@@ -354,7 +404,7 @@ export function resolveRunStyle(
         const themedComplex = themeFonts
           ? themeFontFamilyOf(attributes?.cstheme, themeFonts)
           : null;
-        // `||`: an Office theme's `a:cs` is usually empty, which names no face.
+        // `||`: a standard theme's `a:cs` is usually empty, which names no face.
         const familyComplex = themedComplex || paintedFontFamilyName(attributes?.cs);
         if (familyComplex) {
           complex.fontFamily = familyComplex;
@@ -363,13 +413,14 @@ export function resolveRunStyle(
         break;
       }
       case 'sz': {
-        const points = fontSizePoints(property.attributes?.val);
-        if (points !== null) style.fontSizePt = points;
+        // `ST_HpsMeasure`: half-points, or a universal measure such as `11pt`.
+        const halfPoints = halfPointMeasure(property.attributes?.val);
+        if (halfPoints !== null && halfPoints > 0) style.fontSizePt = halfPoints / 2;
         break;
       }
       case 'szCs': {
-        const points = fontSizePoints(property.attributes?.val);
-        if (points !== null) complex.fontSizePt = points;
+        const halfPoints = halfPointMeasure(property.attributes?.val);
+        if (halfPoints !== null && halfPoints > 0) complex.fontSizePt = halfPoints / 2;
         break;
       }
       case 'bCs':
@@ -380,6 +431,14 @@ export function resolveRunStyle(
         break;
       case 'rtl':
         complex.rtl = toggle(property);
+        break;
+      case 'noProof':
+        noProof = onOff(property);
+        break;
+      case 'lang':
+        latinLanguage = languageTag(property.attributes?.val) ?? latinLanguage;
+        eastAsiaLanguage = languageTag(property.attributes?.eastAsia) ?? eastAsiaLanguage;
+        bidiLanguage = languageTag(property.attributes?.bidi) ?? bidiLanguage;
         break;
       case 'cs':
         complex.forced = toggle(property);
@@ -439,8 +498,8 @@ export function resolveRunStyle(
         break;
       }
       case 'position': {
-        // Half-points, signed: positive raises.
-        const halfPoints = integer(property.attributes?.val, true);
+        // Half-points, signed: positive raises (`ST_SignedHpsMeasure`).
+        const halfPoints = halfPointMeasure(property.attributes?.val, true);
         if (halfPoints !== null) style.baselineShiftPt = halfPoints / 2;
         break;
       }
@@ -462,12 +521,12 @@ export function resolveRunStyle(
         break;
       }
       case 'w': {
-        const percent = integer(property.attributes?.val);
+        const percent = textScalePercent(property.attributes?.val);
         if (percent !== null && percent > 0) style.horizontalScalePercent = percent;
         break;
       }
       case 'kern': {
-        const halfPoints = integer(property.attributes?.val);
+        const halfPoints = halfPointMeasure(property.attributes?.val);
         if (halfPoints !== null && halfPoints >= 0) {
           style.kerningMinPt = halfPoints / 2;
           style.kerningEnabled = halfPoints > 0;
@@ -503,10 +562,10 @@ export function resolveRunStyle(
     italic: complex.italic,
   };
   if (complex.rtl || complex.forced) {
-    // Word formats a `w:rtl` or `w:cs` run ENTIRELY from its complex-script properties,
+    // Layout formats a `w:rtl` or `w:cs` run ENTIRELY from its complex-script properties,
     // Latin letters and digits included, and ignores `w:sz`, `w:b`, `w:i` and the Latin
     // face there. A run with neither uses the Latin properties even for Arabic or Hebrew
-    // characters. Verified against Word 16 PDF output (`w:rtl w:val="0"` turns it off).
+    // characters. Verified against expected PDF output (`w:rtl w:val="0"` turns it off).
     style.latinLane = {
       fontFamily: style.fontFamily,
       fontFamilyEastAsia: style.fontFamilyEastAsia,
@@ -521,7 +580,59 @@ export function resolveRunStyle(
     style.bold = complex.bold;
     style.italic = complex.italic;
   }
+  if (noProof) style.noProof = true;
+  if (latinLanguage) style.languageLatin = latinLanguage;
+  if (eastAsiaLanguage) style.languageEastAsia = eastAsiaLanguage;
+  if (bidiLanguage) style.languageComplex = bidiLanguage;
   return style;
+}
+
+interface RecentStyle {
+  readonly props: readonly OoxmlProperty[];
+  readonly style: ResolvedRunStyle;
+}
+
+const recentByTheme = new WeakMap<ThemeFonts, RecentStyle[]>();
+
+/**
+ * Consecutive w:r (CT_R, ECMA-376 Part 1, 17.3.2.25) often share all
+ * w:rPr entries (CT_RPr, §17.3.2.28). The reader interns immutable properties.
+ * Check the complete sequence under the same theme, including its order.
+ * Only layout uses this path. Public resolveRunStyle accepts caller-owned lists.
+ */
+export function resolveLayoutRunStyle(
+  props: readonly OoxmlProperty[],
+  themeFonts?: ThemeFonts
+): ResolvedRunStyle {
+  if (!themeFonts || props.length > 64) return resolveRunStyle(props, themeFonts);
+  let recent = recentByTheme.get(themeFonts);
+  if (!recent) recentByTheme.set(themeFonts, (recent = []));
+  for (const entry of recent) {
+    if (entry.props.length !== props.length) continue;
+    let left = props.length;
+    while (left && entry.props[left - 1] === props[left - 1]) left--;
+    if (!left) return entry.style;
+  }
+  const style = resolveRunStyle(props, themeFonts);
+  if (recent.length === 8) recent.shift();
+  recent.push({ props: props.slice(), style });
+  return style;
+}
+
+/** `CT_OnOff` (ECMA-376 Part 1, 17.17.4): on unless `w:val` is false, 0, or off. */
+function onOff(property: OoxmlProperty): boolean {
+  const value = property.attributes?.val;
+  return value === undefined || !['0', 'false', 'off'].includes(String(value).toLowerCase());
+}
+
+/**
+ * An `ST_Lang` value (ECMA-376 Part 1, 22.9.2.6) that is a language tag, or null. A file can
+ * hold any string here, so only a short ASCII tag passes.
+ */
+function languageTag(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,4}$/.test(value)
+    ? value
+    : null;
 }
 
 const derivedFamilyStyles = new WeakMap<ResolvedRunStyle, Map<string, ResolvedRunStyle>>();
@@ -590,6 +701,10 @@ export function runStylesEqual(a: ResolvedRunStyle, b: ResolvedRunStyle): boolea
     a.shaping?.context?.after === b.shaping?.context?.after &&
     a.fontFamily === b.fontFamily &&
     a.fontFamilyEastAsia === b.fontFamilyEastAsia &&
+    a.noProof === b.noProof &&
+    a.languageLatin === b.languageLatin &&
+    a.languageEastAsia === b.languageEastAsia &&
+    a.languageComplex === b.languageComplex &&
     a.eastAsianFontAuthored === b.eastAsianFontAuthored &&
     a.latinLane?.fontFamily === b.latinLane?.fontFamily &&
     a.latinLane?.fontFamilyEastAsia === b.latinLane?.fontFamilyEastAsia &&
@@ -618,6 +733,8 @@ export function runStylesEqual(a: ResolvedRunStyle, b: ResolvedRunStyle): boolea
     a.highlight === b.highlight &&
     a.shading === b.shading &&
     a.verticalAlign === b.verticalAlign &&
+    a.scriptMetrics?.sizeEm === b.scriptMetrics?.sizeEm &&
+    a.scriptMetrics?.offsetEm === b.scriptMetrics?.offsetEm &&
     a.baselineShiftPt === b.baselineShiftPt &&
     a.caps === b.caps &&
     a.smallCaps === b.smallCaps &&
@@ -635,6 +752,8 @@ export function runStylesEqual(a: ResolvedRunStyle, b: ResolvedRunStyle): boolea
   );
 }
 
+const SCRIPT_SCALE = 0.65;
+
 /**
  * How far a run's glyphs are lifted off the line's baseline, in points. Positive is up.
  *
@@ -643,20 +762,35 @@ export function runStylesEqual(a: ResolvedRunStyle, b: ResolvedRunStyle): boolea
  * painter, and the caret — has to apply this itself, and from one place, or the two drift.
  */
 export function baselineShiftPtOf(style: ResolvedRunStyle): number {
-  if (style.verticalAlign === 'superscript') return style.baselineShiftPt + style.fontSizePt * 0.33;
-  if (style.verticalAlign === 'subscript') return style.baselineShiftPt - style.fontSizePt * 0.16;
-  return style.baselineShiftPt;
+  if (style.verticalAlign === 'baseline') return style.baselineShiftPt;
+  // ECMA-376 Part 1 §17.3.2.42, w:vertAlign (CT_VerticalAlignRun,
+  // ST_VerticalAlignRun §22.9.2.17), specifies direction, not distance.
+  // Approximate the lost height for a raised glyph and the lost descent
+  // (one fifth of that height) for a lowered glyph. Round the displacement
+  // in half points like w:position (CT_SignedHpsMeasure, §17.3.2.24).
+  const reduction = style.fontSizePt * (1 - SCRIPT_SCALE);
+  const raised = style.verticalAlign === 'superscript';
+  // Faces with a smaller vertical offset keep their own displacement.
+  const limit = raised ? reduction : reduction / 5;
+  const distance = style.scriptMetrics
+    ? Math.min(limit, style.fontSizePt * style.scriptMetrics.offsetEm)
+    : limit;
+  const shift = Math.max(1, Math.round(2 * distance)) / 2;
+  return style.baselineShiftPt + (raised ? shift : -shift);
 }
 
 /**
  * Shared glyph-size factor for baseline, superscript, and subscript text.
  *
- * The 65% script scale follows the common Word font metrics (Arial, Calibri, Times New
- * Roman) and improves the saved Word reference at 10pt and 11pt. It is a uniform policy;
- * per-face script metrics and Word's output-device rounding are not modeled here.
- * Layout, surface paint, and exporters must apply the same factor to avoid caret drift.
+ * ECMA-376 Part 1 §17.3.2.42, w:vertAlign (CT_VerticalAlignRun), permits
+ * smaller glyphs. The measured reduction rounds to the half-point unit of
+ * w:sz (CT_HpsMeasure, §17.3.2.38). Keep the original line box and use one
+ * ratio for measured advances, caret positions, and painted glyphs.
  * @public
  */
 export function glyphSizeFactorOf(style: ResolvedRunStyle): number {
-  return style.verticalAlign === 'baseline' ? 1 : 0.65;
+  if (style.verticalAlign === 'baseline') return 1;
+  if (!style.scriptMetrics) return SCRIPT_SCALE;
+  const base = Math.max(1, Math.round(2 * style.fontSizePt));
+  return Math.max(1, Math.round(base * style.scriptMetrics.sizeEm)) / base;
 }

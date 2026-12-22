@@ -1,4 +1,8 @@
 // Resolve language-selected font needs through the same cascade and slots as layout.
+import {
+  NESTED_PARAGRAPH,
+  paragraphContentFlags,
+} from '../store/package/paragraph-content-flags.ts';
 import type { OoxmlElement } from '../store/package/ooxml-tree.ts';
 import { validFontFamily } from '../store/package/run-defaults.ts';
 import {
@@ -9,10 +13,14 @@ import {
   type StyleCascadeTable,
 } from './style-cascade.ts';
 import { piecesOfParagraph } from './field-projection.ts';
-import { readTableStructure } from './semantic-table.ts';
+import { MAX_TABLE_NESTING } from './semantic-table.ts';
+import { planTableFormatting } from './table-formatting-plan.ts';
+import { visitRowCellStyles, withTableRowReuseFor } from './table-structure-rows.ts';
+import { mergedFlowBlocks } from './story-roots.ts';
 import { styleForFontSlot } from './script-itemization.ts';
 import type { ResolvedRunStyle, ThemeFonts } from './run-style.ts';
-import { createFontFamilyTreeCache, fontScanChildrenReversed } from './font-family-tree-cache.ts';
+import { createFontFamilyTreeCache } from './font-family-tree-cache.ts';
+import type { StyleBuildScope } from './style-build-scope.ts';
 
 interface ScanContext {
   readonly observeStyle?: (style: ResolvedRunStyle) => void;
@@ -23,92 +31,91 @@ interface ScanContext {
   readonly supplementalFamilies: ReadonlySet<string>;
   readonly cellStyle?: TableCellStyleFormatting;
   readonly depth: number;
+  readonly tables: WeakMap<OoxmlElement, FontTable>;
 }
 
 /**
  * One string and one context per distinct cell scope. Every cell built its own key string
  * and context, and the subtree cache kept them, one per cell of every table.
  */
-const cellContexts = new WeakMap<ScanContext, Map<string, ScanContext>>();
+const cellContexts = new WeakMap<ScanContext, Map<TableCellStyleFormatting, ScanContext>>();
 const MAX_CELL_CONTEXTS = 4096;
 
-function cellContext(
-  context: ScanContext,
-  cellStyle: TableCellStyleFormatting | undefined
-): ScanContext {
-  const key = `${context.baseKey}|${context.depth + 1}|${JSON.stringify(cellStyle)}`;
+function cellContext(context: ScanContext, cellStyle: TableCellStyleFormatting): ScanContext {
   let known = cellContexts.get(context);
   if (!known) cellContexts.set(context, (known = new Map()));
-  const cached = known.get(key);
+  const cached = known.get(cellStyle);
   if (cached) return cached;
+  const key = `${context.baseKey}|${context.depth + 1}|${JSON.stringify(cellStyle)}`;
   const next = { ...context, depth: context.depth + 1, cellStyle, key };
-  if (known.size < MAX_CELL_CONTEXTS) known.set(key, next);
+  if (known.size < MAX_CELL_CONTEXTS) known.set(cellStyle, next);
   return next;
 }
 
+interface FontCell {
+  readonly blocks: readonly OoxmlElement[];
+  readonly styleFormatting: TableCellStyleFormatting;
+}
+
+interface FontTable {
+  readonly length: number;
+  readonly cellsAt: (rowIndex: number) => readonly FontCell[];
+}
+
 /**
- * Fast ASCII-only check for a plain paragraph: when a paragraph contains only typed runs
- * with pure ASCII text (code units <= 0x7f, no fields/symbols/embedded objects), no code
- * point can classify into the `eastAsia` font slot (even with `w:hint="eastAsia"`).
+ * ECMA-376 Part 1, w:tblStylePr (CT_TblStylePr, §17.7.6.6), w:tc (CT_Tc, §17.4.65).
+ * Share the grid and conditional styles with layout. Read cell stories one row
+ * at a time, without sizing columns or resolving borders for font discovery.
  */
-function isPlainAsciiParagraph(node: OoxmlElement): boolean {
-  const children = node.children;
-  for (let i = 0; i < children.length; i += 1) {
-    const child = children[i]!;
-    if (child.kind === 'textValue') continue;
-    if (
-      child.kind === 'paragraphProperties' ||
-      child.kind === 'bookmarkStart' ||
-      child.kind === 'bookmarkEnd' ||
-      child.kind === 'commentRangeStart' ||
-      child.kind === 'commentRangeEnd' ||
-      child.kind === 'commentReference' ||
-      child.kind === 'noteReference'
-    ) {
-      continue;
-    }
-    if (child.kind !== 'run') return false;
-    const runChildren = child.children;
-    for (let j = 0; j < runChildren.length; j += 1) {
-      const grand = runChildren[j]!;
-      if (grand.kind === 'runProperties' || grand.kind === 'tab' || grand.kind === 'hardBreak') {
-        continue;
-      }
-      if (grand.kind !== 'text' && grand.kind !== 'deletedText') return false;
-      const textChildren = grand.children;
-      for (let k = 0; k < textChildren.length; k += 1) {
-        const textNode = textChildren[k]!;
-        if (textNode.kind !== 'textValue') return false;
-        const val = textNode.value;
-        for (let c = 0; c < val.length; c += 1) {
-          if (val.charCodeAt(c) > 0x7f) return false;
-        }
-      }
-    }
-  }
-  return true;
+function fontTable(table: OoxmlElement, context: ScanContext): FontTable | undefined {
+  if (context.depth >= MAX_TABLE_NESTING || table.kind !== 'table') return undefined;
+  const known = context.tables.get(table);
+  if (known) return known;
+  const grid = withTableRowReuseFor(table.children.length, () =>
+    planTableFormatting(table, context.styles, 'all-markup')
+  );
+  const rows: FontCell[][] = [];
+  const result: FontTable = {
+    length: grid.plans.length,
+    cellsAt(rowIndex) {
+      const cached = rows[rowIndex];
+      if (cached) return cached;
+      const cells: FontCell[] = [];
+      visitRowCellStyles(grid, rowIndex, (cell, styleFormatting) => {
+        cells.push({ styleFormatting, blocks: mergedFlowBlocks(cell.children, 'all-markup') });
+      });
+      rows[rowIndex] = cells;
+      return cells;
+    },
+  };
+  context.tables.set(table, result);
+  return result;
 }
 
 function inspectFontNode(node: OoxmlElement, context: ScanContext) {
   const { styles, theme, supplementalFamilies, depth } = context;
   if (node.kind === 'table') {
-    const structure = readTableStructure(node, 468, depth, styles);
+    const table = fontTable(node, context);
     const children = [];
-    for (const row of structure?.rows ?? []) {
-      for (const cell of row.cells) {
+    if (!table) return { children: [] };
+    for (let row = 0; row < table.length; row++) {
+      for (const cell of table.cellsAt(row)) {
         const next = cellContext(context, cell.styleFormatting);
         for (const block of cell.blocks) children.push({ node: block, context: next });
       }
     }
-    return { children: children.reverse() };
+    return { children };
   }
-  let families: Set<string> | undefined;
-  if (
-    node.kind === 'paragraph' &&
-    (context.observeStyle !== undefined ||
-      supplementalFamilies.size > 0 ||
-      !isPlainAsciiParagraph(node))
-  ) {
+  if (node.kind === 'paragraph') {
+    // A paragraph's own runs are handled together below. Only a nested
+    // story, such as a text box, requires a second walk through those runs.
+    const children = paragraphContentFlags(node) & NESTED_PARAGRAPH ? undefined : [];
+    if (
+      !node.children.length ||
+      (node.children.length === 1 && node.children[0]?.kind === 'paragraphProperties')
+    )
+      return { children };
+    const families = new Set<string>();
     const pPr = node.children.find((child) => child.kind === 'paragraphProperties');
     const inherited = cascadeParagraphFormatting(styles, pPr, context.cellStyle).runProperties;
     for (const piece of piecesOfParagraph(
@@ -131,17 +138,18 @@ function inspectFontNode(node: OoxmlElement, context: ScanContext) {
         (piece.fontSlot === 'eastAsia' ? piece.style.fontFamilyEastAsia : piece.style.fontFamily) ??
           undefined
       );
-      if (family) (families ??= new Set()).add(family);
+      if (family) families.add(family);
     }
+    return { families: [...families], children };
   }
-  const next =
-    node.localName === 'txbxContent'
-      ? { ...context, cellStyle: undefined, key: `${context.baseKey}|${depth}|undefined` }
-      : context;
-  return {
-    families: families ? [...families] : undefined,
-    children: fontScanChildrenReversed(node, next),
-  };
+  if (node.localName === 'txbxContent')
+    return {
+      childContext: {
+        ...context,
+        cellStyle: undefined,
+        key: `${context.baseKey}|${depth}|undefined`,
+      },
+    };
 }
 
 /** A live scanner, plus a warm-up for one long table a few rows at a time. */
@@ -150,6 +158,8 @@ export type EastAsianLanguageFontScanner = ((
   stylesRoot: OoxmlElement | null,
   theme: ThemeFonts
 ) => readonly string[]) & {
+  /** Share the cascade with the first-page scan without reading the styles twice. */
+  styleCascade(stylesRoot: OoxmlElement | null, theme: ThemeFonts): StyleCascadeTable;
   /**
    * Scan rows `[from, to)` of the top-level `table` into the cache a full read uses, with the
    * same cell scopes. Answers the row count, so a caller knows when it is done.
@@ -163,29 +173,46 @@ export type EastAsianLanguageFontScanner = ((
   ): number;
 };
 
-/** Reusable discovery belongs to the live editor session that needs incremental updates. */
+function scanContext(
+  stylesRoot: OoxmlElement | null,
+  theme: ThemeFonts,
+  scope: StyleBuildScope | undefined,
+  observeStyle?: ScanContext['observeStyle']
+): ScanContext {
+  const styles = scope
+    ? scope.styleCascade(stylesRoot, theme)
+    : buildStyleCascadeTable(stylesRoot, theme);
+  return {
+    observeStyle,
+    key: `${styles.cacheToken}|0|undefined`,
+    baseKey: styles.cacheToken,
+    styles,
+    theme,
+    depth: 0,
+    tables: new WeakMap(),
+    supplementalFamilies: new Set([
+      ...Object.values(theme.majorSupplemental ?? {}),
+      ...Object.values(theme.minorSupplemental ?? {}),
+    ]),
+  };
+}
+
+/**
+ * Reusable discovery belongs to the live editor session that needs incremental updates. With
+ * `scope`, the scanner shares the session's style table with list marker faces.
+ * `observeStyle` receives each text style once per scanned node, in its script slot.
+ */
 export function createEastAsianLanguageFontScanner(
+  scope?: StyleBuildScope,
   observeStyle?: (style: ResolvedRunStyle) => void
 ): EastAsianLanguageFontScanner {
-  const scan = createFontFamilyTreeCache(inspectFontNode);
+  const scan = createFontFamilyTreeCache(inspectFontNode, true);
   let previousContext: ScanContext | undefined;
   let previousStylesRoot: OoxmlElement | null | undefined;
   const contextFor = (stylesRoot: OoxmlElement | null, theme: ThemeFonts): ScanContext => {
     if (!previousContext || previousStylesRoot !== stylesRoot || previousContext.theme !== theme) {
-      const styles = buildStyleCascadeTable(stylesRoot, theme);
       previousStylesRoot = stylesRoot;
-      previousContext = {
-        observeStyle,
-        key: `${styles.cacheToken}|0|undefined`,
-        baseKey: styles.cacheToken,
-        styles,
-        theme,
-        depth: 0,
-        supplementalFamilies: new Set([
-          ...Object.values(theme.majorSupplemental ?? {}),
-          ...Object.values(theme.minorSupplemental ?? {}),
-        ]),
-      };
+      previousContext = scanContext(stylesRoot, theme, scope, observeStyle);
     }
     return previousContext;
   };
@@ -195,6 +222,8 @@ export function createEastAsianLanguageFontScanner(
     theme: ThemeFonts
   ) => scan([...roots].reverse(), contextFor(stylesRoot, theme));
   return Object.assign(scanner, {
+    styleCascade: (stylesRoot: OoxmlElement | null, theme: ThemeFonts) =>
+      contextFor(stylesRoot, theme).styles,
     warmTableRows(
       table: OoxmlElement,
       from: number,
@@ -204,20 +233,45 @@ export function createEastAsianLanguageFontScanner(
     ): number {
       const context = contextFor(stylesRoot, theme);
       // The same structure and cell scopes `inspectFontNode` gives a table at the top level.
-      const rows = readTableStructure(table, 468, context.depth, context.styles)?.rows ?? [];
-      for (const row of rows.slice(from, to)) {
-        for (const cell of row.cells) scan(cell.blocks, cellContext(context, cell.styleFormatting));
+      const rows = fontTable(table, context);
+      if (!rows) return 0;
+      const end = Math.min(to, rows.length);
+      for (let i = Math.max(0, from); i < end; i++) {
+        for (const cell of rows.cellsAt(i))
+          scan(cell.blocks, cellContext(context, cell.styleFormatting));
       }
       return rows.length;
     },
   });
 }
 
-/** One-shot export discovery releases its subtree cache before layout allocates its live set. */
+/**
+ * One-shot exports visit each w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) once.
+ * Keep the same reverse traversal and w:tbl cell scopes (CT_Tbl, §17.4.37) as the live
+ * scanner without caching a set of font families for every subtree.
+ */
 export function eastAsianLanguageFontFamilies(
   roots: readonly OoxmlElement[],
   stylesRoot: OoxmlElement | null,
-  theme: ThemeFonts
+  theme: ThemeFonts,
+  scope?: StyleBuildScope
 ): readonly string[] {
-  return createEastAsianLanguageFontScanner()(roots, stylesRoot, theme);
+  if (!roots.length) return [];
+  const families = new Set<string>();
+  const root = scanContext(stylesRoot, theme, scope);
+  const stack = roots.map((node) => ({ node, context: root }));
+  while (stack.length) {
+    const { node, context } = stack.pop()!;
+    const result = inspectFontNode(node, context);
+    for (const family of result?.families ?? []) families.add(family);
+    if (result?.children) {
+      for (const child of result.children) stack.push(child);
+    } else {
+      for (const child of node.children) {
+        if (child.kind !== 'textValue' && child.children.length)
+          stack.push({ node: child, context: result?.childContext ?? context });
+      }
+    }
+  }
+  return [...families];
 }

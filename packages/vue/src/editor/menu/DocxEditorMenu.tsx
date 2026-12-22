@@ -40,7 +40,8 @@ import { useTranslation, type TranslationKey } from '../../i18n';
 import { DocxEditorPageSetupDialog } from '../DocxEditorPageSetup';
 import { DocxEditorParagraphDialog } from '../DocxEditorParagraphDialog';
 import { DocxEditorWatermarkDialog } from '../DocxEditorWatermark';
-import { MenuWatermark } from './menu-watermark';
+import { DocxEditorPageNumbersDialog } from '../DocxEditorPageNumbers';
+import { MenuPageNumbers, MenuWatermark } from './menu-watermark';
 import { MenuBookmark } from './menu-bookmark';
 import type { ToolbarTranslate } from '../toolbar/toolbar-context';
 import { chromeIcon, guardToolbarMousedown } from '../toolbar/ToolbarButton';
@@ -185,6 +186,7 @@ function anyMenuIdOfChild(child: unknown, includeHidden = false): string | null 
 }
 
 const selectOpening = (snapshot: EditorSnapshot): boolean => snapshot.isOpening === true;
+const inRoom = (snapshot: EditorSnapshot): boolean => snapshot.collaborationStatus !== 'inactive';
 
 const DocxEditorMenuRoot = defineComponent({
   name: 'DocxEditorMenu',
@@ -218,6 +220,7 @@ const DocxEditorMenuRoot = defineComponent({
     const openMenu = ref<MenuId | null>(null);
     // The previous document stays mounted while the next one opens; no menu acts on it.
     const opening = useEditorState(selectOpening);
+    const roomActive = useEditorState(inRoom);
     watch(opening, (now) => {
       if (now) openMenu.value = null;
     });
@@ -237,6 +240,7 @@ const DocxEditorMenuRoot = defineComponent({
     const pageSetupOpen = ref(false);
     const paragraphDialogOpen = ref(false);
     const watermarkDialogOpen = ref(false);
+    const pageNumbersDialogOpen = ref(false);
     const rootRef = ref<HTMLDivElement | null>(null);
     const fileInputRef = ref<HTMLInputElement | null>(null);
 
@@ -310,8 +314,20 @@ const DocxEditorMenuRoot = defineComponent({
       else watermarkDialogOpen.value = true;
     };
 
+    const packagedPageNumbersDialog = () => {
+      if (dialogs)
+        dialogs.open(
+          'pageNumbers',
+          rootRef.value?.querySelector<HTMLElement>('[data-menu="insert"] .docx-menubar__trigger')
+        );
+      else pageNumbersDialogOpen.value = true;
+    };
+
+    // The room owns the document. Only the host can leave it to open another file.
     const resolvedOpen = computed(() =>
-      editorRef.value ? (props.openHandler ?? props.onOpen ?? packagedOpen) : undefined
+      editorRef.value
+        ? (props.openHandler ?? props.onOpen ?? (roomActive.value ? undefined : packagedOpen))
+        : undefined
     );
     const resolvedSave = computed(() =>
       editorRef.value ? (props.saveHandler ?? props.onSave ?? packagedSave) : undefined
@@ -384,9 +400,10 @@ const DocxEditorMenuRoot = defineComponent({
           } else if (key === 's' && saveFn) {
             event.preventDefault();
             saveFn();
-          } else if (key === 'o' && openFn) {
+          } else if (key === 'o' && (openFn || roomActive.value)) {
+            // Do not let the browser navigate away from a shared document.
             event.preventDefault();
-            openFn();
+            openFn?.();
           }
         };
         // The bar's document, and the editor's when the pages live in another window.
@@ -424,6 +441,7 @@ const DocxEditorMenuRoot = defineComponent({
       onPageSetup: resolvedPageSetup.value,
       onParagraphDialog: editorRef.value ? packagedParagraphDialog : undefined,
       onWatermarkDialog: editorRef.value ? packagedWatermarkDialog : undefined,
+      onPageNumbersDialog: editorRef.value ? packagedPageNumbersDialog : undefined,
       onReportIssue: props.onReportIssue,
       reportIssue: props.reportIssue,
       opening: opening.value,
@@ -461,12 +479,18 @@ const DocxEditorMenuRoot = defineComponent({
       const file = input.files?.[0];
       input.value = '';
       const editor = editorRef.value;
-      if (!file || !editor) return;
-      openedName.value = file.name;
-      props.onOpenFile?.(file);
+      if (!file || !editor || inRoom(editor.snapshot())) return;
+      const current = () =>
+        editorRef.value === editor && fileInputRef.value === input && !inRoom(editor.snapshot());
       void file
         .arrayBuffer()
-        .then((buffer) => editor.load(new Uint8Array(buffer)))
+        .then((buffer) => {
+          // The host can join a room or unmount this picker during the read.
+          if (!current()) return;
+          openedName.value = file.name;
+          props.onOpenFile?.(file);
+          if (current()) editor.load(new Uint8Array(buffer));
+        })
         .catch((error: unknown) => {
           console.error('[docx-editor] could not open the file', error);
         });
@@ -674,6 +698,12 @@ const DocxEditorMenuRoot = defineComponent({
               watermarkDialogOpen.value = false;
             }}
           />
+          <DocxEditorPageNumbersDialog
+            open={pageNumbersDialogOpen.value}
+            onClose={() => {
+              pageNumbersDialogOpen.value = false;
+            }}
+          />
         </>
       );
     };
@@ -705,6 +735,8 @@ export interface DocxEditorMenuNamespace {
   readonly ImageInsert: typeof MenuImageInsert;
   /** Insert › Watermark, so a host can hide it or place it elsewhere by name. */
   readonly Watermark: typeof MenuWatermark;
+  /** Insert › Page numbers, so a host can hide it or place it elsewhere by name. */
+  readonly PageNumbers: typeof MenuPageNumbers;
   /** Insert › Bookmark, so a host can hide it or place it elsewhere by name. */
   readonly Bookmark: typeof MenuBookmark;
   readonly Reviewers: typeof MenuReviewers;
@@ -734,6 +766,7 @@ export const DocxEditorMenu = Object.assign(DocxEditorMenuRoot, {
   PageSetup: MenuPageSetup,
   ImageInsert: MenuImageInsert,
   Watermark: MenuWatermark,
+  PageNumbers: MenuPageNumbers,
   Bookmark: MenuBookmark,
   Reviewers: MenuReviewers,
   ReportIssue: MenuReportIssue,

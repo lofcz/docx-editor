@@ -1,5 +1,78 @@
 # @docx-editor.dev/docx-to-pdf
 
+## 2.46.0
+
+### Patch Changes
+
+- 6d1d63c: For [standalone Next.js deployments](https://www.docx-editor.dev/docs/2.x/export/pdf/integrations#deploy-with-nextjs), include the entire optional `@docx-editor.dev/fonts-cjk` package. Otherwise, PDF export can omit Chinese, Japanese, and Korean characters or fail in strict mode.
+- 6d1d63c: CommonJS applications can load the PDF converter on Node.js 20.16 and 22.3 without an `ERR_REQUIRE_ESM` error.
+- Updated dependencies: @docx-editor.dev/core@2.46.0, @docx-editor.dev/fonts-cjk@2.46.0, @docx-editor.dev/fonts@2.46.0, @docx-editor.dev/pro@2.46.0
+
+## 2.45.1
+
+### Patch Changes
+
+- ff32ed9: Next.js builds with Turbopack succeed again when they import the converter. In 2.45.0, the worker pool named its worker file in a form that made Turbopack read the package's type declarations as code, so `next build` failed.
+- Updated dependencies: @docx-editor.dev/fonts@2.45.1, @docx-editor.dev/pro@2.45.1
+
+## 2.45.0
+
+### Minor Changes
+
+- e416bfa: Speed up PDF conversion of long documents with footnotes, tab leaders, mixed scripts, and palette or transparent PNG pictures. Add `createPdfExportPool`, `exportPdfBatch`, and `warmUpPdfExport` to convert documents in parallel on worker threads and to keep serverless instances warm.
+- f163ceb: Call `installHyphenation()` from `@docx-editor.dev/pro/hyphenation` with your patterns to enable automatic hyphenation for PDF exports. For worker pools, call it in the options module.
+- 27c6fc2: PDF export defaults to `fidelityPolicy: 'best-effort'` and returns diagnostics. Pass `fidelityPolicy: 'strict'` to keep rejecting unsupported or approximate output, including missing glyphs.
+- 20a872f: Set `defaultLanguage` for a PDF export pool or an individual document to hyphenate text without a language. Pool options now reject explicit `null` values that direct export rejects.
+
+### Patch Changes
+
+- d5fe9e5: PDF exports keep paragraph indents relative to the rounded text margin in table cells and columns. Exporting justified text avoids repeated scans of long lines.
+- d5fe9e5: PDF exports align text more precisely across adjacent table cells and paragraphs with extra spacing. Vertically centered text keeps its position on wrapped and minimum-height lines.
+- d5fe9e5: Copying PDF text preserves short tabs and gaps beside tab leaders and after list markers. A symbol in its own cell stays separate from the label in the next cell.
+- a1e442d: PDF and Markdown conversion warn about default font substitutions and report unavailable families. PDF conversion also reports font problems that can omit text.
+- d5fe9e5: PDF exports round first-column text margins at half-twip borders without moving the borders.
+- d5fe9e5: Keep body text together when you copy a page from an exported PDF. Floating tables and text frames follow the body text on each page.
+- d5fe9e5: Position text in exported PDFs using the paragraph borders and the space between each border and the text.
+- 602ec7d: Return completed PDFs and handle cancellation while a batch waits for the next document from an asynchronous source.
+- 18e40e4: PDF text now extracts correctly with pdfminer.six, pdfplumber, and pypdf. Fixes #2853
+- c54f7f2: PDF export preserves surrounding text when a font lacks a glyph. It also improves text extraction for color emoji and right-to-left words.
+- af51e6d: PDF export draws each cell and paragraph border from the edge it shares with the shading it borders, so no strip of shading shows beside a thin border. Fixes #2802
+- d5fe9e5: PDF text selection uses the line height of substitute fonts and the layout width of checkbox symbols.
+- Updated dependencies: @docx-editor.dev/core@2.45.0, @docx-editor.dev/fonts-cjk@2.45.0, @docx-editor.dev/fonts@2.45.0, @docx-editor.dev/pro@2.45.0
+
+## 2.44.0
+
+### Minor Changes
+
+- 32096e4: Use `describeDocumentRejection` to explain why a package failed to open. PDF export, Markdown export, and document comparison identify the limit that stopped processing. Fixes #2692 and #2695
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/core@2.44.0, @docx-editor.dev/fonts-cjk@2.44.0, @docx-editor.dev/fonts@2.44.0, @docx-editor.dev/pro@2.44.0
+
+## 2.43.0
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/core@2.43.0, @docx-editor.dev/fonts-cjk@2.43.0, @docx-editor.dev/fonts@2.43.0, @docx-editor.dev/pro@2.43.0
+
+## 2.42.1
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/fonts@2.42.1, @docx-editor.dev/pro@2.42.1
+
+## 2.42.0
+
+### Patch Changes
+
+- cf26397: PDF export places text baselines more accurately. Single-spaced lines, lines with a minimum or exact line height, and the first and last lines of paragraphs with space before or after no longer paint a fraction of a point too high or too low. Runs in different fonts on one line share one baseline.
+- 58bc598: PDF export draws the letters, digits, and punctuation of fonts that also contain color emoji. They render in the run's color and stay selectable as text. Fixes #2188
+- bdce49b: Emoji at the very start of a document stay searchable and selectable as text in exported PDFs.
+- de4b99c: Text with an outline extracts from exported PDFs in reading order.
+- c1555fa: PDF export keeps the text outline on the characters that follow an emoji in the same run.
+- Updated dependencies: @docx-editor.dev/core@2.42.0, @docx-editor.dev/fonts-cjk@2.42.0, @docx-editor.dev/fonts@2.42.0, @docx-editor.dev/pro@2.42.0
+
 ## 2.41.1
 
 ### Patch Changes

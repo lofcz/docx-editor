@@ -6,8 +6,6 @@ import {
   isCanonicalPrimitiveCaptureActive,
   recordMoveNode,
   recordPutNode,
-  nativeTextSliceOf,
-  nativeTextSpliceOf,
   recordPutXmlPart,
   recordSetAttribute,
   recordSetNamespaceBinding,
@@ -46,17 +44,19 @@ function textSplice(
   readonly deleteCount: number;
   readonly insert: string;
 } {
-  // Beside equal letters, an insert could stand at several places; the edit says which one.
-  // A peer's caret follows letters by identity, so the wrong one moves it into the new text.
+  // Keep the author's position among equal letters (t, CT_Text, ECMA-376
+  // Part 1, 17.3.3.31) only if the entire prefix and suffix still match.
   const added = next.length - previous.length;
-  if (
-    hint !== undefined &&
-    added > 0 &&
-    hint <= previous.length &&
-    next.startsWith(previous.slice(0, hint)) &&
-    next.endsWith(previous.slice(hint))
-  ) {
-    return { utf16Start: hint, deleteCount: 0, insert: next.slice(hint, hint + added) };
+  if (hint !== undefined && added !== 0 && hint <= Math.min(previous.length, next.length)) {
+    const shorter = added > 0 ? previous : next;
+    const longer = added > 0 ? next : previous;
+    if (longer.startsWith(shorter.slice(0, hint)) && longer.endsWith(shorter.slice(hint))) {
+      return {
+        utf16Start: hint,
+        deleteCount: Math.max(0, -added),
+        insert: added > 0 ? next.slice(hint, hint + added) : '',
+      };
+    }
   }
   let prefix = 0;
   const shared = Math.min(previous.length, next.length);
@@ -113,10 +113,7 @@ function lowerNamespaceBindings(
 }
 
 function nodeDescriptor(node: OoxmlNode): CanonicalNodeDescriptor {
-  if (node.kind === 'textValue') {
-    const sourceText = nativeTextSliceOf(node);
-    return { logicalId: node.id, kind: 'textValue', ...(sourceText ? { sourceText } : {}) };
-  }
+  if (node.kind === 'textValue') return { logicalId: node.id, kind: 'textValue' };
   return {
     logicalId: node.id,
     kind: node.kind,
@@ -196,8 +193,7 @@ function lowerSameIdentity(
   if (previous.kind === 'textValue' || next.kind === 'textValue') {
     const before = previous.kind === 'textValue' ? previous.value : '';
     const after = next.kind === 'textValue' ? next.value : '';
-    const splice =
-      nativeTextSpliceOf(previous, next) ?? textSplice(before, after, textSpliceHint(previous.id));
+    const splice = textSplice(before, after, textSpliceHint(previous.id));
     recordSpliceText(previous.id, splice.utf16Start, splice.deleteCount, splice.insert);
     return;
   }

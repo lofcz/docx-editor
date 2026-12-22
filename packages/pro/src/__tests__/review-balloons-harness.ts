@@ -9,6 +9,7 @@ Production use requires a commercial agreement: licensing@eigenpal.com
 import { expect } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
 import type { DocxEditorInstance } from '@docx-editor.dev/core/editor';
+import { moveSelectedText } from '../../../core/src/editor/surface-text-move.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
@@ -155,6 +156,24 @@ export const REPLY_SOURCE = zipSync({
   ),
 });
 
+/** One plain paragraph, for a tracked drag of `Track me` to the end of the line. */
+export const DRAG_SOURCE = zipSync({
+  '[Content_Types].xml': strToU8(
+    `<Types xmlns="${CT}">` +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '</Types>'
+  ),
+  '_rels/.rels': strToU8(
+    `<Relationships xmlns="${REL}"><Relationship Id="rId1" Type="${OD}" Target="word/document.xml"/></Relationships>`
+  ),
+  'word/document.xml': strToU8(
+    `<w:document xmlns:w="${W}"><w:body>` +
+      '<w:p><w:r><w:t>Suggest line: Track me to the end.</w:t></w:r></w:p>' +
+      '</w:body></w:document>'
+  ),
+});
+
 type Change = (run: () => void) => Promise<void>;
 
 const q = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
@@ -232,8 +251,26 @@ export async function checkChangeBalloons(
   expect(markers.every((marker) => marker.dataset.kind === 'comment')).toBe(true);
   await change(() => editor.exec({ type: 'toggleReviewPane' }));
 
-  // A caret move into the change opens nothing.
+  // A departing dialog must not consume the next dialog's focus request.
   const paragraphs = editor.surface!.session.paragraphIds();
+  const beginning = { paragraphId: paragraphs[0]!, offset: 0 };
+  await change(() => editor.surface!.setSelection({ anchor: beginning, head: beginning }));
+  for (const [direction, kind] of [
+    ['next', 'insert'],
+    ['next', 'replace'],
+    ['previous', 'insert'],
+  ] as const) {
+    await change(() => editor.exec({ type: 'navigateReviewChange', direction }));
+    expect(q(container, '[data-testid="review-balloon-card"]')?.dataset.kind).toBe(kind);
+    expect(document.activeElement?.getAttribute('role')).toBe('dialog');
+  }
+  const escape = (init: KeyboardEventInit = {}) =>
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init });
+  await change(() => document.activeElement?.dispatchEvent(escape()));
+  expect(balloon(container) === null).toBe(true);
+  expect(document.activeElement?.closest('.docx-paginated-surface')).not.toBeNull();
+
+  // A caret move into the change opens nothing.
   const kept = { paragraphId: paragraphs[1]!, offset: 6 };
   await change(() => editor.surface!.setSelection({ anchor: kept, head: kept }));
   expect(balloon(container)).toBeNull();
@@ -248,8 +285,6 @@ export async function checkChangeBalloons(
   expect(q(open, '[data-testid="review-summary"] ins')?.textContent).toBe('added');
 
   // Escape from outside this editor, or one that ends an IME composition, leaves it open.
-  const escape = (init: KeyboardEventInit = {}) =>
-    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init });
   await change(() => document.body.dispatchEvent(escape()));
   expect(balloon(container)).not.toBeNull();
   const page = q(container, '.docx-paginated-surface')!;
@@ -319,6 +354,14 @@ export async function checkChangeBalloons(
   expect(q(open, '[data-testid="review-summary"]')?.textContent).toContain('Replaced');
   expect(q(open, '[data-testid="review-summary"] del')?.textContent).toBe('old');
   expect(q(open, '[data-testid="review-summary"] ins')?.textContent).toBe('new');
+
+  // Next Change returns to the only remaining change. Keep the click-opened
+  // balloon and its unsent reply when the keyboard takes over.
+  await change(() => typeInto(line(), 'Unsent reply'));
+  await change(() => editor.exec({ type: 'navigateReviewChange', direction: 'next' }));
+  expect(line().value).toBe('Unsent reply');
+  expect(document.activeElement?.getAttribute('role')).toBe('dialog');
+  await change(() => typeInto(line(), ''));
 
   // A click elsewhere in the page closes it.
   await change(() => press(q(container, '.docx-paginated-surface')!));
@@ -404,13 +447,21 @@ export async function checkStructuralCaret(
 export async function checkRevealReopensBalloon(
   container: HTMLElement,
   editor: DocxEditorInstance,
-  change: Change
+  change: Change,
+  beforeFrame: Change
 ): Promise<void> {
   const page = q(container, '.docx-paginated-surface')!;
   const escape = () =>
     page.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
     );
+  // The next painted frame must not steal focus after the reader presses Escape.
+  await change(() => editor.focus());
+  await beforeFrame(() => editor.exec({ type: 'navigateReviewChange', direction: 'next' }));
+  expect(balloon(container) === null).toBe(true);
+  await change(escape);
+  expect(balloon(container) === null).toBe(true);
+  expect(page.contains(document.activeElement)).toBe(true);
   await change(() => editor.exec({ type: 'navigateReviewChange', direction: 'next' }));
   expect(balloon(container)).not.toBeNull();
   // Keyboard access: the balloon takes the focus, so Tab reaches Accept and Reject, and a
@@ -662,4 +713,55 @@ export async function checkReplyCards(
     ).toHaveLength(1);
     expect(shown(text)).toBe(1);
   }
+}
+
+/**
+ * With `revisionsIn: 'balloons'`, the open pane lists no tracked change. After a tracked drag
+ * (`w:del` and `w:ins`, ECMA-376 Part 1 §17.13.5.14 and §17.13.5.18), its empty text says
+ * where the changes are, not that the document has none. Mount `DRAG_SOURCE` with balloons.
+ */
+export async function checkEmptyPaneNamesBalloons(
+  container: HTMLElement,
+  editor: DocxEditorInstance,
+  change: Change
+): Promise<void> {
+  const empty = () => q(container, '[data-testid="review-empty"]')?.textContent ?? null;
+  const cards = () =>
+    all(container, '[data-testid="review-card"]').map((card) => card.dataset.kind);
+  if (!editor.isReviewPaneOpen()) await change(() => editor.exec({ type: 'toggleReviewPane' }));
+  expect(editor.isReviewPaneOpen()).toBe(true);
+  expect(empty()).toBe('No changes or comments');
+
+  // The drop entry point that a pointer release calls, in suggesting mode.
+  await change(() => {
+    editor.setEditingMode('suggesting');
+    const surface = editor.surface!;
+    const paragraphId = surface.session.paragraphIds()[0]!;
+    surface.setSelection({
+      anchor: { paragraphId, offset: 14 },
+      head: { paragraphId, offset: 22 },
+    });
+    const order = () => surface.session.paragraphIdsIn(surface.storyScope());
+    const host = { surface, paragraphOrder: order, copy: () => surface.copyFlavours() };
+    expect(moveSelectedText(host, { paragraphId, offset: 34 }, false).ok).toBe(true);
+  });
+  const kinds = editor
+    .getReviewItems({ placement: false })
+    .map((item) => (item.kind === 'revision' ? item.revisionKind : item.kind));
+  expect(kinds).toEqual(['delete', 'insert']);
+  expect(cards()).toEqual([]);
+  expect(empty()).toBe('No items appear in this pane. Visible tracked changes open in balloons.');
+
+  // The pane setting lists the same changes as cards.
+  await change(() => editor.setReviewPaneOptions({ revisionsIn: 'pane' }));
+  expect(cards()).toEqual(['delete', 'insert']);
+  expect(empty()).toBeNull();
+  // The setting change closes a pane that lists no card; the reader opens it again.
+  await change(() => editor.setReviewPaneOptions({ revisionsIn: 'balloons' }));
+  if (!editor.isReviewPaneOpen()) await change(() => editor.exec({ type: 'toggleReviewPane' }));
+  expect(empty()).toBe('No items appear in this pane. Visible tracked changes open in balloons.');
+
+  await change(() => editor.exec({ type: 'rejectAllRevisions' }));
+  expect(editor.surface!.session.bodyText()).toBe('Suggest line: Track me to the end.');
+  expect(empty()).toBe('No changes or comments');
 }

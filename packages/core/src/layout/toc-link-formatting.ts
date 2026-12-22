@@ -1,4 +1,6 @@
+import { tocContentKey } from '../store/package/toc-content-key.ts';
 import { FieldResultsModeMemo } from '../store/package/field-result-mode.ts';
+import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 import { fnv1a64Hex } from '../store/comparators/canonical.ts';
 import { framedTokenJoin } from './layout-cache.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../store/package/ooxml-tree.ts';
@@ -35,27 +37,36 @@ export interface TocLinkRange {
 }
 export type TocLinkRanges = ReadonlyMap<string, readonly TocLinkRange[]>;
 const NO_RANGES: TocLinkRanges = new Map();
-/** Offsets differ between field-result modes, so each mode keeps its own entry. */
-const cache = new FieldResultsModeMemo<
-  OoxmlPart,
-  { readonly styles: StyleCascadeTable; readonly ranges: TocLinkRanges }
->();
-interface CarriedTocLinkRanges {
+interface TocRead {
   readonly styles: StyleCascadeTable;
+  readonly tocs: ReturnType<typeof detectBodyTocs>;
+  readonly paragraphs?: readonly OoxmlElement[];
   readonly ranges: TocLinkRanges;
-  readonly watched: readonly {
-    readonly id: string;
-    readonly node: OoxmlNode;
-    readonly bodyIndex: number;
-  }[];
 }
-/**
- * Reuse the exact `TocLinkRanges` map by identity when `detectBodyTocs(part)` carries over
- * its TOC list and none of the TOC's own paragraphs changed. Keeping map identity lets
- * `valueDigest(deps.tocLinkStyleRanges)` hit its WeakMap in O(1) on every keystroke instead
- * of JSON-stringifying and SHA-256 hashing every TOC entry.
- */
-const carriedByTocs = new FieldResultsModeMemo<readonly unknown[], CarriedTocLinkRanges>();
+
+/** Offsets differ between field-result modes, so each mode keeps its own entry. */
+const cache = new FieldResultsModeMemo<object, TocRead>();
+const lastRead = new FieldResultsModeMemo<StyleCascadeTable, WeakRefOf<TocRead>>();
+
+// A body edit can leave all links in a TOC unchanged (ECMA-376 Part 1,
+// 17.16.5.68 TOC, §17.16.5.25 HYPERLINK, w:hyperlink CT_Hyperlink,
+// §17.16.22). Reuse the exact range map and its layout and AutoFit digests
+// only after matching every offset and w:style (CT_Style, §17.7.4.17).
+function sameRanges(prior: TocLinkRanges, next: TocLinkRanges): boolean {
+  if (prior.size !== next.size) return false;
+  const entries = prior.entries();
+  for (const [id, list] of next) {
+    const previous = entries.next().value;
+    if (!previous || previous[0] !== id || previous[1].length !== list.length) return false;
+    for (let i = 0; i < list.length; i++) {
+      const a = previous[1][i]!;
+      const b = list[i]!;
+      if (a.start !== b.start || a.end !== b.end || a.styleIds !== b.styleIds) return false;
+    }
+  }
+  return true;
+}
+
 const hyperlinkIds = new WeakMap<StyleCascadeTable, readonly string[]>();
 /**
  * `w:name` values need not be unique, but a real file names one style Hyperlink. Every range and
@@ -208,84 +219,26 @@ function linkSpansOf(
  * offset index. Its result has no offsets of its own, so the whole unit drops the style. Text
  * outside a link in such a TOC loses the Hyperlink style too.
  */
-function bodyChildrenOf(part: OoxmlPart): readonly OoxmlNode[] | null {
-  if (part.root.kind === 'body') return part.root.children;
-  for (const child of part.root.children) {
-    if (child.kind === 'body') return child.children;
-  }
-  return null;
-}
-
-function bodyParagraphLookup(bodyChildren: readonly OoxmlNode[] | null): {
-  readonly byId: ReadonlyMap<string, OoxmlNode>;
-  readonly bodyIndexById: ReadonlyMap<string, number>;
-} {
-  const byId = new Map<string, OoxmlNode>();
-  const bodyIndexById = new Map<string, number>();
-  if (!bodyChildren) return { byId, bodyIndexById };
-  const visitSdt = (node: OoxmlNode, depth: number): void => {
-    if (node.kind === 'textValue' || depth > 8) return;
-    if (node.kind === 'paragraph') {
-      byId.set(node.id, node);
-      return;
-    }
-    if (node.kind === 'contentControl' || node.kind === 'contentControlContent') {
-      for (let i = 0; i < node.children.length; i += 1) {
-        visitSdt(node.children[i]!, depth + 1);
-      }
-    }
-  };
-  for (let i = 0; i < bodyChildren.length; i += 1) {
-    const child = bodyChildren[i]!;
-    if (child.kind === 'paragraph') {
-      byId.set(child.id, child);
-      bodyIndexById.set(child.id, i);
-    } else if (child.kind === 'contentControl') {
-      visitSdt(child, 0);
-    }
-  }
-  return { byId, bodyIndexById };
-}
-
 export function tocLinkRanges(
   part: OoxmlPart,
   styles: StyleCascadeTable | undefined
 ): TocLinkRanges {
   const styleIds = styles ? hyperlinkStyleIds(styles) : [];
   if (!styles || styleIds.length === 0) return NO_RANGES;
-  const held = cache.get(part);
+  const key = tocContentKey(part);
+  const held = cache.get(key);
   if (held?.styles === styles) return held.ranges;
   const tocs = detectBodyTocs(part);
-  if (tocs.length === 0) {
-    cache.set(part, { styles, ranges: NO_RANGES });
-    return NO_RANGES;
+  if (!tocs.length) return NO_RANGES;
+  // Detection can preserve the field boundaries across a text edit.
+  // Check even paragraphs which contained no links on the last read.
+  const prior = lastRead.get(styles)?.deref();
+  if (prior?.tocs === tocs && prior.paragraphs?.every((node) => findNode(part, node.id) === node)) {
+    cache.set(key, prior);
+    return prior.ranges;
   }
-  const bodyChildren = bodyChildrenOf(part);
-  const carried = carriedByTocs.get(tocs);
-  if (carried && carried.styles === styles) {
-    let allSame = true;
-    for (let i = 0; i < carried.watched.length; i += 1) {
-      const entry = carried.watched[i]!;
-      const current =
-        entry.bodyIndex >= 0 &&
-        bodyChildren !== null &&
-        bodyChildren[entry.bodyIndex] === entry.node
-          ? entry.node
-          : findNode(part, entry.id);
-      if (current !== entry.node) {
-        allSame = false;
-        break;
-      }
-    }
-    if (allSame) {
-      cache.set(part, { styles, ranges: carried.ranges });
-      return carried.ranges;
-    }
-  }
-  const { byId: bodyById, bodyIndexById } = bodyParagraphLookup(bodyChildren);
-  const watched: { readonly id: string; readonly node: OoxmlNode; readonly bodyIndex: number }[] =
-    [];
-  const watchedIds = new Set<string>();
+  const paragraphs: OoxmlElement[] = [];
+  let complete = true;
   const ranges = new Map<string, TocLinkRange[]>();
   for (const toc of tocs) {
     const field = tocFieldRange(toc);
@@ -296,12 +249,12 @@ export function tocLinkRanges(
       ...toc.resultParagraphIds,
       toc.endParagraphId,
     ])) {
-      const paragraph = bodyById.get(id) ?? findNode(part, id);
-      if (paragraph?.kind !== 'paragraph') continue;
-      if (!watchedIds.has(id)) {
-        watchedIds.add(id);
-        watched.push({ id, node: paragraph, bodyIndex: bodyIndexById.get(id) ?? -1 });
+      const paragraph = findNode(part, id);
+      if (paragraph?.kind !== 'paragraph') {
+        complete = false;
+        continue;
       }
+      paragraphs.push(paragraph);
       const offsets = paragraphOffsetIndex(paragraph);
       const links = linkSpansOf(paragraph, offsets, openFields);
       openFields = links.openAtEnd;
@@ -329,9 +282,15 @@ export function tocLinkRanges(
     }
   }
   for (const [id, list] of ranges) ranges.set(id, mergedRanges(list));
-  carriedByTocs.set(tocs, { styles, ranges, watched });
-  cache.set(part, { styles, ranges });
-  return ranges;
+  const shared = !ranges.size
+    ? NO_RANGES
+    : prior && sameRanges(prior.ranges, ranges)
+      ? prior.ranges
+      : ranges;
+  const read = { styles, tocs, paragraphs: complete ? paragraphs : undefined, ranges: shared };
+  cache.set(key, read);
+  lastRead.set(styles, weakRefOf(read));
+  return shared;
 }
 
 /**

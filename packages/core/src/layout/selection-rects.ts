@@ -6,26 +6,33 @@
 
 import { lineContentEdges } from './pending-line.ts';
 import {
+  type LineSegment,
   fragmentParagraphs,
   lineSegments,
   logicalLineSegments,
   segmentOverlap,
 } from './line-segments.ts';
-import { xWithinLine, rangeBandsWithinLine, mergeLineRangeBands } from './line-geometry.ts';
+import {
+  xWithinLine,
+  rangeBandsWithinLine,
+  mergeLineRangeBands,
+  orderedSpanBands,
+} from './line-geometry.ts';
 import { paragraphIsRtl } from './rtl-paragraph.ts';
 import { clipParagraphBox } from './paragraph-frame-clip.ts';
 import { paragraphFragmentsOf, paragraphFragmentsOfBlocks } from './semantic-records.ts';
 import type {
+  StyleSpanRecord,
   BlockFragmentRecord,
   PageRecord,
   SemanticLayout,
   TextMeasurer,
 } from './semantic-records.ts';
-import { documentOrderIndex } from './document-order.ts';
+import { documentOrderIndex, indexPositions } from './document-order.ts';
 import { depthBelowGlyphs } from './run-text-effect-extent.ts';
 import { orderPositions } from './semantic-interaction.ts';
 import type { SemanticPosition, SemanticSelection, SelectionRect } from './semantic-interaction.ts';
-import { bottomToTopRectInLayout } from './table-cell-text-direction.ts';
+import { verticalCellRectInLayout } from './table-cell-text-direction.ts';
 
 /**
  * The physical rectangles covering a selection, including disjoint bands within bidi lines.
@@ -63,6 +70,22 @@ export function selectionRects(
 }
 
 /**
+ * {@link selectionRects} limited to `onPages`, such as the pages a surface has built. The
+ * paragraph marks are still judged on every page the range holds.
+ *
+ * @internal
+ */
+export function selectionRectsOnPages(
+  layout: SemanticLayout,
+  selection: SemanticSelection,
+  order: readonly string[],
+  measurer: TextMeasurer | undefined,
+  onPages: ReadonlySet<number> | undefined
+): SelectionRect[] {
+  return rangeRects(layout, selection, order, true, measurer, onPages);
+}
+
+/**
  * Rectangles for selected paragraph marks only.
  *
  * Native DOM selection paints characters, but it cannot paint the paragraph mark after a
@@ -73,9 +96,11 @@ export function selectionMarkRects(
   layout: SemanticLayout,
   selection: SemanticSelection,
   order: readonly string[],
-  measurer?: TextMeasurer
+  measurer?: TextMeasurer,
+  /** Only rectangles on these pages, such as the pages on screen. Absent means every page. */
+  onPages?: ReadonlySet<number>
 ): SelectionRect[] {
-  return rangeRects(layout, selection, order, false, measurer);
+  return rangeRects(layout, selection, order, false, measurer, onPages);
 }
 
 interface ParagraphTerminal {
@@ -113,8 +138,6 @@ function layoutTerminals(layout: SemanticLayout): ReadonlyMap<string, ParagraphT
   if (!terminals) terminalsCache.set(layout, (terminals = paragraphTerminals(layout.pages)));
   return terminals;
 }
-
-const orderIndexCache = new WeakMap<readonly string[], ReadonlyMap<string, number>>();
 
 /** Per page, the last spans asked for: one per order index (layout order, story order). */
 const pageSpans = new WeakMap<
@@ -192,7 +215,7 @@ export function rangeMayShowOnPages(
  * Walking every line of a long document for a one-word selection cost tens of milliseconds per
  * selection change. An end neither order can place keeps every page.
  */
-function pagesHoldingRange(
+export function pagesHoldingRange(
   layout: SemanticLayout,
   from: SemanticPosition,
   to: SemanticPosition,
@@ -212,7 +235,8 @@ function pagesHoldingRange(
     return layout.pages;
   return layout.pages.filter((page) => {
     const layoutSpan = pageOrderSpan(page, layoutIndex);
-    const orderSpan = pageOrderSpan(page, orderIndex);
+    // Body selections share the same w:p index (CT_P, ECMA-376 Part 1 §17.3.1.22).
+    const orderSpan = orderIndex === layoutIndex ? layoutSpan : pageOrderSpan(page, orderIndex);
     return (
       (layoutSpan[1] >= fromLayout && layoutSpan[0] <= toLayout) ||
       (orderSpan[1] >= fromOrder && orderSpan[0] <= toOrder)
@@ -220,15 +244,7 @@ function pagesHoldingRange(
   });
 }
 
-function indexesOf(order: readonly string[]): ReadonlyMap<string, number> {
-  const cached = orderIndexCache.get(order);
-  if (cached) return cached;
-  const index = new Map(order.map((paragraphId, at) => [paragraphId, at]));
-  orderIndexCache.set(order, index);
-  return index;
-}
-
-/** A compact Word-like block for a selected paragraph mark, in layout points. */
+/** A compact block for a selected paragraph mark, in layout points. */
 function paragraphMarkWidth(lineHeight: number): number {
   return Math.max(3, Math.min(8, lineHeight * 0.25));
 }
@@ -238,7 +254,8 @@ function rangeRects(
   selection: SemanticSelection,
   order: readonly string[],
   includeText: boolean,
-  measurer?: TextMeasurer
+  measurer?: TextMeasurer,
+  onPages?: ReadonlySet<number>
 ): SelectionRect[] {
   // A caret paints no range or paragraph mark. This is the common typing path;
   // do not build document-wide terminal/order indexes just to return no rectangles.
@@ -249,13 +266,28 @@ function rangeRects(
     return [];
   const ordered = orderPositions(selection, order);
   if (!ordered) return [];
-  const orderIndex = indexesOf(order);
+  const orderIndex = indexPositions(order);
   const fromIndex = orderIndex.get(ordered.from.paragraphId);
   const toIndex = orderIndex.get(ordered.to.paragraphId);
   const pages = pagesHoldingRange(layout, ordered.from, ordered.to, orderIndex);
-  const terminals = pages === layout.pages ? layoutTerminals(layout) : paragraphTerminals(pages);
+  // A split w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) may end off screen.
+  // Keep every page that can share a paragraph with a painted page, even
+  // for Select All. Distant paragraphs need no line or mark geometry.
+  let candidates = pages;
+  if (onPages && onPages.size < 32 && onPages.size < pages.length) {
+    const visible = pages
+      .filter((page) => onPages.has(page.index))
+      .map((page) => pageOrderSpan(page, orderIndex));
+    candidates = pages.filter((page) => {
+      const [low, high] = pageOrderSpan(page, orderIndex);
+      return visible.some(([first, last]) => low <= last && high >= first);
+    });
+  }
+  const terminals =
+    candidates === layout.pages ? layoutTerminals(layout) : paragraphTerminals(candidates);
   const rects: SelectionRect[] = [];
   for (const page of pages) {
+    if (onPages && !onPages.has(page.index)) continue;
     for (const fragment of paragraphFragmentsOf(page)) {
       for (const line of fragment.lines) {
         const segments = logicalLineSegments(line);
@@ -274,11 +306,14 @@ function rangeRects(
             terminal?.lineId === line.id &&
             terminal.end === segment.end &&
             segmentIndex === segments.length - 1;
-          if ((!includeText || !overlap) && !markSelected) continue;
+          // Native selection paints no equation: its host takes no caret and no text
+          // selection, so a selected equation gets a band here, as a paragraph mark does.
+          const atoms = !includeText && overlap ? selectedEquationBands(segment, overlap) : [];
+          if ((!includeText || !overlap) && !markSelected && atoms.length === 0) continue;
           const bands =
             includeText && overlap
               ? rangeBandsWithinLine(line, overlap.start, overlap.end, measurer, segment)
-              : [];
+              : atoms;
           if (markSelected) {
             const width = paragraphMarkWidth(
               Math.max(0, line.box.height - line.leading - depthBelowGlyphs(line))
@@ -305,7 +340,7 @@ function rangeRects(
               },
               fragment.clipToBox ? fragment.box : undefined
             );
-            if (clipped) rects.push(bottomToTopRectInLayout(layout, segment.paragraphId, clipped));
+            if (clipped) rects.push(verticalCellRectInLayout(layout, segment.paragraphId, clipped));
           }
         }
       }
@@ -314,11 +349,51 @@ function rangeRects(
   return rects;
 }
 
+/** The bands of the equations (`m:oMath`) a selection covers whole on one line segment. */
+function selectedEquationBands(
+  segment: { readonly spans: readonly StyleSpanRecord[] },
+  overlap: { readonly start: number; readonly end: number }
+): { x: number; width: number }[] {
+  const bands: { x: number; width: number }[] = [];
+  for (const span of segment.spans) {
+    if (!span.equation) continue;
+    if (span.range.start < overlap.start || span.range.end > overlap.end) continue;
+    bands.push({ x: span.box.x, width: span.box.width });
+  }
+  return bands;
+}
+
 /** A model range to highlight, and the key the caller knows it by. */
 export interface KeyedRange {
   readonly key: string;
   readonly from: SemanticPosition;
   readonly to: SemanticPosition;
+}
+
+interface SegmentRects {
+  readonly pageIndex: number;
+  readonly entries: readonly { key: string; rect: SelectionRect }[];
+}
+
+export interface ParagraphRanges {
+  readonly measured?: WeakMap<LineSegment, SegmentRects>;
+  readonly ranges: KeyedRange[];
+  ordered: boolean;
+}
+
+// A paragraph can have hundreds of w:rPrChange ranges (CT_RPrChange,
+// ECMA-376 Part 1 §17.13.5.31). With both endpoints in order, ignore
+// ranges ending before the line and stop at the first one starting after it.
+// Nested, unordered or cross-paragraph ranges still use the full scan.
+function firstRangeEndingAfter(ranges: readonly KeyedRange[], start: number): number {
+  let lo = 0;
+  let hi = ranges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (ranges[mid]!.to.offset <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /**
@@ -344,24 +419,77 @@ export function keyedRangeRects(
   /** For exact intra-span edge positions (see {@link selectionRects}). */
   measurer?: TextMeasurer
 ): Map<string, SelectionRect[]> {
+  if (!ranges.length) return new Map();
+  if (ranges.length < 8 || ranges.some((r) => r.from.paragraphId !== r.to.paragraphId))
+    return measureKeyedRanges(layout, pages, measurer, undefined, ranges);
+  const byParagraph = new Map<string, ParagraphRanges>();
+  for (const range of ranges) {
+    const id = range.from.paragraphId;
+    const bucket = byParagraph.get(id);
+    if (bucket) {
+      const previous = bucket.ranges[bucket.ranges.length - 1]!;
+      bucket.ordered &&=
+        previous.from.offset <= range.from.offset && previous.to.offset <= range.to.offset;
+      bucket.ranges.push(range);
+    } else byParagraph.set(id, { ranges: [range], ordered: true });
+  }
+  return measureKeyedRanges(layout, pages, measurer, byParagraph);
+}
+
+/** For ranges restricted to one w:p (CT_P, ECMA-376 Part 1 §17.3.1.22),
+ * read only buckets whose paragraphs actually draw on these pages.
+ * Preserve segment order, including merged lines, and range order within a bucket. */
+export function measureKeyedRanges(
+  layout: SemanticLayout,
+  pages: ReadonlySet<number> | undefined,
+  measurer: TextMeasurer | undefined,
+  local: Pick<ReadonlyMap<string, ParagraphRanges>, 'get'> | undefined,
+  ranges: readonly KeyedRange[] = []
+): Map<string, SelectionRect[]> {
   const found = new Map<string, SelectionRect[]>();
-  if (ranges.length === 0) return found;
+  // Two offsets within one w:p (CT_P, ECMA-376 Part 1 §17.3.1.22)
+  // need no document order, even when there are too few ranges to group.
+  const order =
+    !local && ranges.some((r) => r.from.paragraphId !== r.to.paragraphId)
+      ? documentOrderIndex(layout)
+      : undefined;
   for (const page of layout.pages) {
     if (pages && !pages.has(page.index)) continue;
     for (const fragment of paragraphFragmentsOf(page)) {
       for (const line of fragment.lines) {
-        for (const segment of lineSegments(line))
-          for (const range of ranges) {
-            const overlap = segmentOverlap(layout, segment, range.from, range.to);
+        for (const segment of lineSegments(line)) {
+          const bucket = local?.get(segment.paragraphId);
+          if (local && !bucket) continue;
+          const candidates = bucket?.ranges ?? ranges;
+          const ordered = bucket?.ordered && candidates.length >= 8;
+          // Only complete w:r (CT_R, ECMA-376 Part 1 §17.3.2.25) spans
+          // need no measurement. A segment fixes both the offsets and its
+          // line box. Apply the current cell rotation even on a hit.
+          const memo = ordered && !fragment.clipToBox ? bucket?.measured : undefined;
+          const cached = memo?.get(segment);
+          if (cached?.pageIndex === page.index) {
+            for (const { key, rect } of cached.entries) {
+              const rects = found.get(key) ?? [];
+              rects.push(verticalCellRectInLayout(layout, segment.paragraphId, rect));
+              found.set(key, rects);
+            }
+            continue;
+          }
+          const first = ordered ? firstRangeEndingAfter(candidates, segment.start) : 0;
+          const wholeSpan = ordered ? orderedSpanBands(segment) : undefined;
+          let entries: { key: string; rect: SelectionRect }[] | undefined =
+            memo && wholeSpan ? [] : undefined;
+          for (let i = first; i < candidates.length; i++) {
+            const range = candidates[i]!;
+            if (ordered && range.from.offset >= segment.end) break;
+            const overlap = segmentOverlap(layout, segment, range.from, range.to, order);
             if (!overlap) continue;
             const rects = found.get(range.key) ?? [];
-            for (const band of rangeBandsWithinLine(
-              line,
-              overlap.start,
-              overlap.end,
-              measurer,
-              segment
-            )) {
+            const exact = wholeSpan?.(overlap.start, overlap.end);
+            if (!exact) entries = undefined;
+            const bands =
+              exact ?? rangeBandsWithinLine(line, overlap.start, overlap.end, measurer, segment);
+            for (const band of bands) {
               const clipped = clipParagraphBox(
                 {
                   pageIndex: page.index,
@@ -372,10 +500,13 @@ export function keyedRangeRects(
                 fragment.clipToBox ? fragment.box : undefined
               );
               if (!clipped) continue;
-              rects.push(bottomToTopRectInLayout(layout, segment.paragraphId, clipped));
+              entries?.push({ key: range.key, rect: clipped });
+              rects.push(verticalCellRectInLayout(layout, segment.paragraphId, clipped));
               found.set(range.key, rects);
             }
           }
+          if (entries) memo!.set(segment, { pageIndex: page.index, entries });
+        }
       }
     }
   }
@@ -519,7 +650,7 @@ export function presenceRangeRects(
     if (pair) ordered.push({ key: range.key, from: pair.from, to: pair.to });
   }
   if (ordered.length === 0) return found;
-  const orderIndex = indexesOf(order);
+  const orderIndex = indexPositions(order);
   const take = (
     blocks: readonly BlockFragmentRecord[],
     pageIndex: number,

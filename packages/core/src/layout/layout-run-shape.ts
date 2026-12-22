@@ -1,6 +1,6 @@
-import { shapeForWidth, type ShapeWidthResult } from './shape-width.ts';
 import { isRunKerningEnabled } from './run-kerning.ts';
 import { runLigatureFeatureKey, runLigatureFeatures } from './run-ligatures.ts';
+import { complexScriptOfText } from '../store/package/font-slot-classes.ts';
 // Shared HarfBuzz call used by shaped measurement and non-DOM exporters.
 
 import type { ResolvedFont } from './font-resource.ts';
@@ -47,7 +47,7 @@ const SMALL_CAPS_PROBE_ALPHABET = 'abcdefghijklmnopqrstuvwxyz';
 export function layoutRunHalfPointsOf(style: ResolvedRunStyle): number {
   const halfPoints = Math.round(style.fontSizePt * 2);
   // A zero-sized run would shape to nothing and make a line of no height; the smallest size
-  // Word records is half a point.
+  // a DOCX file records is half a point.
   return Math.max(1, halfPoints);
 }
 
@@ -63,33 +63,34 @@ export function shapeLayoutStyleRun(
   style: ResolvedRunStyle,
   text: string
 ): ShapedRun {
-  return shaper.shape(layoutShapeInput(environment, font, style, text));
-}
-
-export function measureLayoutStyleRun(
-  shaper: TextShaper,
-  environment: LayoutShapingEnvironment,
-  font: ResolvedFont,
-  style: ResolvedRunStyle,
-  text: string
-): ShapeWidthResult {
-  return shapeForWidth(shaper, layoutShapeInput(environment, font, style, text));
-}
-
-export function layoutShapeInput(
-  environment: LayoutShapingEnvironment,
-  font: ResolvedFont,
-  style: ResolvedRunStyle,
-  text: string
-) {
   const context = style.shaping?.context;
-  return {
+  // A run without a script item (text that paragraph itemization leaves whole, such as a
+  // paragraph with a field result) takes the script of its own complex-script text, so
+  // Tamil or Khmer never shapes with the default Latin script. The text decides it, so every
+  // cache keyed by text and style stays consistent.
+  const textScript = style.shaping ? undefined : complexScriptOfText(text);
+  const shapingStyle: ResolvedRunStyle = textScript
+    ? { ...style, shaping: { script: textScript, direction: 'ltr', level: 0, baseLevel: 0 } }
+    : style;
+  return shaper.shape({
     text,
     fontSizeHalfPoints: layoutRunHalfPointsOf(style),
     bidiLevel: style.shaping?.direction === 'rtl' ? 1 : 0,
-    environment: runShapingEnvironment(environment, font, style),
+    environment: runShapingEnvironment(environment, font, shapingStyle),
     ...(context ? { context } : {}),
-  };
+  });
+}
+
+/**
+ * The script the shaper takes for a run: its script item, or else the script of its own
+ * complex-script text (see `shapeLayoutStyleRun`). The paint and measure font stacks use it.
+ * The text scripts all fall back per cluster, so they keep the stack order; the helper keeps
+ * the stacks on the shaper's script if that rule changes.
+ *
+ * @internal
+ */
+export function layoutShapingScriptOf(style: ResolvedRunStyle, text: string): string | undefined {
+  return style.shaping?.script ?? complexScriptOfText(text);
 }
 
 /**
@@ -99,9 +100,10 @@ export function layoutShapeInput(
  * validates, sorts and freezes every record. Only a frozen operation environment is keyed: a
  * caller's mutable object could change under the cache.
  */
+type EnvironmentsByScript = Map<string | undefined, Map<number, ShapingEnvironment>>;
 const runEnvironments = new WeakMap<
   LayoutShapingEnvironment,
-  WeakMap<ResolvedFont, Map<string, ShapingEnvironment>>
+  WeakMap<ResolvedFont, EnvironmentsByScript>
 >();
 
 function runShapingEnvironment(
@@ -109,25 +111,38 @@ function runShapingEnvironment(
   font: ResolvedFont,
   style: ResolvedRunStyle
 ): ShapingEnvironment {
-  if (
-    !Object.isFrozen(environment) ||
-    !Object.isFrozen(environment.features) ||
-    !Object.isFrozen(environment.variationAxes) ||
-    !Object.isFrozen(environment.shapingLibrary)
-  )
-    return buildRunShapingEnvironment(environment, font, style);
-  const direction = style.shaping?.direction ?? 'ltr';
-  const script = style.shaping?.script;
-  const key = `${direction}|${script ?? ''}|${isRunKerningEnabled(style) ? 1 : 0}|${
-    environment.documentLigatures ? runLigatureFeatureKey(style) : ''
-  }|${style.smallCaps ? 1 : 0}`;
   let byFont = runEnvironments.get(environment);
-  if (!byFont) runEnvironments.set(environment, (byFont = new WeakMap()));
-  let byKey = byFont.get(font);
-  if (!byKey) byFont.set(font, (byKey = new Map()));
-  let cached = byKey.get(key);
-  if (!cached) byKey.set(key, (cached = buildRunShapingEnvironment(environment, font, style)));
-  return cached;
+  if (!byFont) {
+    if (
+      !Object.isFrozen(environment) ||
+      !Object.isFrozen(environment.features) ||
+      !Object.isFrozen(environment.variationAxes) ||
+      !Object.isFrozen(environment.shapingLibrary)
+    )
+      return buildRunShapingEnvironment(environment, font, style);
+    runEnvironments.set(environment, (byFont = new WeakMap()));
+  }
+  let byScript = byFont.get(font);
+  if (!byScript) byFont.set(font, (byScript = new Map()));
+  const script = style.shaping?.script;
+  const direction = style.shaping?.direction ?? 'ltr';
+  if (direction !== 'ltr' && direction !== 'rtl')
+    return buildRunShapingEnvironment(environment, font, style);
+  // Keep each feature independent without allocating a string for every word.
+  // ECMA-376 Part 1 §17.3.2.19 w:kern (CT_HpsMeasure) uses the resolved
+  // size threshold. §17.3.2.33 w:smallCaps (CT_OnOff) selects small capitals.
+  const key =
+    (direction === 'rtl' ? 1 : 0) |
+    (isRunKerningEnabled(style) ? 2 : 0) |
+    (style.smallCaps ? 4 : 0) |
+    (environment.documentLigatures ? runLigatureFeatureKey(style) << 3 : 0);
+  let byKey = byScript.get(script);
+  const cached = byKey?.get(key);
+  if (cached) return cached;
+  const created = buildRunShapingEnvironment(environment, font, style);
+  if (!byKey) byScript.set(script, (byKey = new Map()));
+  byKey.set(key, created);
+  return created;
 }
 
 function buildRunShapingEnvironment(

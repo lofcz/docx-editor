@@ -48,8 +48,11 @@ export interface TextIdentities {
   readonly moved: readonly boolean[];
   /** Whether the character at each position is a copy an undo or redo put back. */
   readonly restored: readonly boolean[];
-  /** Restored typing in its original shared text can still follow a later split. */
-  readonly followingOriginal?: readonly boolean[];
+  /**
+   * Whether the character at each position is a moved copy an undo or redo put back. It counts
+   * as moved (`moved`), and against an undo's copy by document order (`paragraph-text-reput.ts`).
+   */
+  readonly reput: readonly boolean[];
   /**
    * Whether a participant deleted the character at each position (`paragraph-text-deletions`):
    * a copy of it a peer made at the same time shows nowhere.
@@ -61,8 +64,16 @@ export interface TextIdentities {
    * the deleted characters it was typed after. Null everywhere else.
    */
   readonly anchors: readonly (readonly FollowAnchor[] | null)[];
+  /**
+   * For the first character of each item with a follow attribute, the characters that the
+   * attribute's character was typed after, nearest first (`anchorsBehind`). The item follows
+   * them only when no other rule places it: a participant deleted its anchor. Null elsewhere.
+   */
+  readonly behind: readonly (readonly FollowAnchor[] | null)[];
   /** Whether any position has anchors. */
   readonly hasAnchors: boolean;
+  /** Whether any position has an anchor it was typed in front of (`FollowAnchor.before`). */
+  readonly hasLeadingAnchors: boolean;
   /** Whether each position is the first character of its Yjs item. */
   readonly starts: readonly boolean[];
   /**
@@ -165,7 +176,17 @@ function walkLeft(
   ) {
     return { live: identityAt(left, start.origin.clock), deleted };
   }
-  let at: ItemId | null = start.origin;
+  return walkLeftFrom(doc, start.origin, identityAt);
+}
+
+/** Walk back from the clock `from`, as {@link walkLeft} does past its first step. */
+function walkLeftFrom(
+  doc: Y.Doc,
+  from: ItemId | null,
+  identityAt: (item: Y.Item, clock: number) => Identity | null
+): LeftWalk {
+  const deleted: Identity[] = [];
+  let at: ItemId | null = from;
   for (let steps = 0; at && steps < MAX_ORIGIN_STEPS; steps += 1) {
     const item = structAt(doc, at);
     if (!item) break;
@@ -181,6 +202,37 @@ function walkLeft(
     at = originOfClock(item, at.clock);
   }
   return { live: null, deleted };
+}
+
+/** How many characters before a deleted anchor its text can follow (`anchorsBehind`). */
+const MAX_BEHIND = 16;
+
+/**
+ * The characters the anchor `follow` itself was typed after, nearest first. A participant can
+ * delete the moved character that text was typed after; the text then follows the characters
+ * before it, so an undo of the move takes it back with the rest of the moved text, to where
+ * the deleted character stood. The walk reads only the origins Yjs keeps for every item, live
+ * or deleted, never whether an item is deleted now: a read in another order, or before a
+ * peer's deletion arrived, gives the same characters on every replica.
+ */
+function anchorsBehind(doc: Y.Doc, follow: FollowAnchor, marks: MarkLookup): FollowAnchor[] {
+  if (follow.before || follow.identity === STAY) return [];
+  const parsed = parseClientClock(follow.identity);
+  const start = parsed ? structAt(doc, parsed) : null;
+  if (!parsed || !start) return [];
+  const behind: FollowAnchor[] = [];
+  let at = originOfClock(start, parsed.clock);
+  for (let steps = 0; at && steps < MAX_ORIGIN_STEPS && behind.length < MAX_BEHIND; steps += 1) {
+    const item = structAt(doc, at);
+    if (!item) break;
+    // A format marker never has a copy. A collected one counts, as in `walkLeftFrom`.
+    if (!(item.content instanceof Y.ContentFormat)) {
+      const identity = identityIn(marks, item.id.client, at.clock);
+      if (identity !== follow.identity) behind.push({ identity, before: false });
+    }
+    at = originOfClock(item, at.clock);
+  }
+  return behind;
 }
 
 /**
@@ -286,14 +338,16 @@ export function textIdentities(text: Y.Text): TextIdentities {
   const origins: (string | null)[] = [];
   const moved: boolean[] = [];
   const restored: boolean[] = [];
-  const followingOriginal: boolean[] = [];
+  const reput: boolean[] = [];
   const deleted: boolean[] = [];
   const deletions = text.doc ? textDeletionsOf(text.doc) : null;
   const anchors: (readonly FollowAnchor[] | null)[] = [];
+  const behind: (readonly FollowAnchor[] | null)[] = [];
   const starts: boolean[] = [];
   const lefts: (Identity | null)[] = [];
   const copiedAfter: (readonly Identity[] | null)[] = [];
   let hasAnchors = false;
+  let hasLeadingAnchors = false;
   const doc = text.doc;
   const identityAt = (item: Y.Item, clock: number): Identity | null =>
     offeredIdentity(marks, item, clock);
@@ -315,7 +369,10 @@ export function textIdentities(text: Y.Text): TextIdentities {
     // follows a move as the typing did: by the anchor the typing named, or the characters it
     // went in after.
     const retyped = isRestored ? retypedOf(text, marks, item) : null;
-    const typed = placed && (!isCopy || retyped !== null);
+    // A copy that adoption wrote names the character it showed after (`adoptFollowingText`):
+    // it follows that character as typing does, when an undo takes the text before it out.
+    const adopted = isCopy && !retyped && marks.follow(item.id.client, item.id.clock) !== null;
+    const typed = placed && (!isCopy || retyped !== null || adopted);
     // The mark of the insert the copied typing came in, which names what its first character
     // was typed after.
     const insertFollow = retyped ? marks.follow(...retyped) : null;
@@ -328,12 +385,29 @@ export function textIdentities(text: Y.Text): TextIdentities {
       stored && stored.identity !== STAY
         ? { ...stored, identity: resolvedIdentity(marks, stored.identity) }
         : stored;
-    const walk = doc ? walkLeft(doc, item, identityAt) : { live: null, deleted: [] };
+    // Retyped text with no mark of what it was typed after went in after what its original
+    // was typed after. The undo writes the copy where Yjs finds the original's left neighbor,
+    // which can be behind copies the same undo deleted, as text a join moved into this
+    // paragraph: those copies are not what the typing followed.
+    const original =
+      doc && retyped && !insertFollow
+        ? structAt(doc, { client: retyped[0], clock: retyped[1] })
+        : null;
+    const walk = !doc
+      ? { live: null, deleted: [] }
+      : original instanceof Y.Item
+        ? walkLeftFrom(doc, originOfClock(original, retyped![1]), identityAt)
+        : walkLeft(doc, item, identityAt);
     // A follow attribute is what the typer meant, so it is the only anchor. Without one, the
     // deleted characters the text was typed after are, nearest first.
     let anchor: FollowAnchor[] | null = null;
+    let fallback: FollowAnchor[] | null = null;
     if (typed && follow && (walk.deleted.length > 0 || walk.live === null)) {
       anchor = [follow];
+      // An adopted copy already follows the paragraph that an undone join restored. The
+      // characters behind its deleted anchor belong to the join, not to the typing, so they
+      // must not place it again.
+      fallback = doc && !adopted ? anchorsBehind(doc, follow, marks) : null;
     } else if (typed && walk.deleted.length > 0) {
       anchor = walk.deleted.map((identity) => ({ identity, before: false }));
     }
@@ -341,50 +415,54 @@ export function textIdentities(text: Y.Text): TextIdentities {
     // Text typed at the start of a paragraph was typed after nothing, or after formatting
     // markers that never have copies, so it can also follow what it was typed in front of:
     // only out of a paragraph that is gone, as a peer's join into the paragraph before it
-    // leaves it. A live paragraph never reads these anchors, so they do not make it a source.
-    if (placed && !isCopy && !stored && walk.live === null && doc) {
-      const right = typedInFrontOf(doc, item, identityAt);
-      if (right) anchor = [...(anchor ?? []), { identity: right, before: true }];
+    // leaves it, or a deletion of the table that holds it (`isOutOfDocument`). A paragraph in
+    // the document never reads these anchors, so they do not make it a source. An undo or redo
+    // writes the typing again; its copy was typed in front of what the typing was.
+    if (placed && (!isCopy || retyped !== null) && !stored && walk.live === null && doc) {
+      const original = retyped ? structAt(doc, { client: retyped[0], clock: retyped[1] }) : null;
+      const right = typedInFrontOf(doc, original instanceof Y.Item ? original : item, identityAt);
+      if (right) {
+        anchor = [...(anchor ?? []), { identity: right, before: true }];
+        hasLeadingAnchors = true;
+      }
     }
     // Out of a deleted paragraph, a copy goes where the typing it copies went as one insert.
     const after = isCopy ? copiedAfterOf(marks, insertFollow, walk) : null;
+    // Most inserts carry no copy or restore mark. Their characters are then their own
+    // identities, so the per-clock mark reads below would all answer null.
+    const { client: itemClient, clock: itemClock } = item.id;
+    const unmarked =
+      !isText ||
+      (!marks.maybeMarked('move', itemClient, itemClock, itemClock + item.length) &&
+        !marks.maybeMarked('restore', itemClient, itemClock, itemClock + item.length));
+    let previous: string | null = item.origin ? `${item.origin.client}:${item.origin.clock}` : null;
     for (let offset = 0; offset < item.length; offset += 1) {
-      const currentClock = item.id.clock + offset;
-      const itemKey = `${item.id.client}:${currentClock}`;
-      items.push(itemKey);
-      origins.push(
-        offset > 0
-          ? items[items.length - 2]!
-          : item.origin
-            ? `${item.origin.client}:${item.origin.clock}`
-            : null
-      );
-      if (isText) {
-        const [client, clock] = identityParts(marks, item.id.client, item.id.clock + offset);
-        ids.push(client === item.id.client && clock === currentClock ? itemKey : `${client}:${clock}`);
-        clients.push(client);
-        clocks.push(clock);
-      } else {
+      const clockAt = itemClock + offset;
+      const own = `${itemClient}:${clockAt}`;
+      items.push(own);
+      // Inside an insert, a character was typed after the one before it.
+      origins.push(previous);
+      previous = own;
+      if (!isText) {
         ids.push(null);
         clients.push(-1);
         clocks.push(-1);
+      } else if (unmarked) {
+        ids.push(own);
+        clients.push(itemClient);
+        clocks.push(clockAt);
+      } else {
+        const [client, clock] = identityParts(marks, itemClient, clockAt);
+        ids.push(client === itemClient && clock === clockAt ? own : `${client}:${clock}`);
+        clients.push(client);
+        clocks.push(clock);
       }
-      const isMoved = movedAt(currentClock);
-      const isRestored =
-        isText && !isMoved && marks.origin('restore', item.id.client, currentClock) !== null;
+      // Each mark is read once per clock: a redo of a long paste reads every character.
+      const isMoved = !unmarked && movedAt(clockAt);
+      const isPutBack = !unmarked && marks.origin('restore', itemClient, clockAt) !== null;
       moved.push(isMoved);
-      restored.push(isRestored);
-      // A restored character follows its original typing only inside the same paragraph.
-      const source =
-        isRestored && doc
-          ? structAt(doc, {
-              client: clients[clients.length - 1]!,
-              clock: clocks[clocks.length - 1]!,
-            })
-          : null;
-      followingOriginal.push(
-        !isMoved && (!isRestored || (source instanceof Y.Item && source.parent === text))
-      );
+      restored.push(!isMoved && isPutBack);
+      reput.push(isMoved && isPutBack);
       deleted.push(
         isText &&
           deletions !== null &&
@@ -394,6 +472,7 @@ export function textIdentities(text: Y.Text): TextIdentities {
       lefts.push(offset === 0 ? walk.live : null);
       copiedAfter.push(offset === 0 ? after : null);
       anchors.push(offset === 0 ? anchor : null);
+      behind.push(offset === 0 && fallback && fallback.length > 0 ? fallback : null);
     }
   }
   return {
@@ -404,10 +483,12 @@ export function textIdentities(text: Y.Text): TextIdentities {
     origins,
     moved,
     restored,
-    followingOriginal,
+    reput,
     deleted,
     anchors,
+    behind,
     hasAnchors,
+    hasLeadingAnchors,
     starts,
     lefts,
     copiedAfter,
@@ -438,15 +519,4 @@ export function typedAfterMoved(
     at = originOfClock(left, at.clock);
   }
   return false;
-}
-
-/** The identities of the copies one text holds: moved, or put back by an undo. */
-export function copiesIn(identities: TextIdentities): Set<Identity> {
-  const copies = new Set<Identity>();
-  identities.ids.forEach((id, position) => {
-    if (id !== null && isCopyAt(identities, position)) {
-      copies.add(id);
-    }
-  });
-  return copies;
 }

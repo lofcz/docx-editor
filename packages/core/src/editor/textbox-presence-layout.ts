@@ -5,7 +5,10 @@ import type {
 } from '../layout/semantic-records.ts';
 import { translateParagraphFragment } from '../layout/paragraph-frame.ts';
 import { textboxDrawingsOnPage } from '../layout/textbox-drawing-records.ts';
-import { forEachStoryParagraphFragment } from '../layout/semantic-record-queries.ts';
+import {
+  forEachStoryParagraphFragment,
+  paragraphFragmentsOfBlocks,
+} from '../layout/semantic-record-queries.ts';
 import { headerFooterAnchoredDrawingOrigin } from '../layout/header-footer-drawing-origin.ts';
 import { documentOrderIndex } from '../layout/document-order.ts';
 import { keyedRangeRects, type KeyedRange } from '../layout/selection-rects.ts';
@@ -66,16 +69,13 @@ function textboxFragmentsOf(page: PageRecord): ParagraphFragmentRecord[] {
     const story = drawing.textboxStory;
     // Overlay boxes stay upright, so a turned story has none rather than misplaced ones.
     if (story.contentRotation) return [];
-    return story.fragments.flatMap((fragment) =>
-      fragment.kind === 'paragraph'
-        ? [
-            translateParagraphFragment(
-              fragment,
-              drawing.x + story.contentOffset.x,
-              drawing.y + story.contentOffset.y
-            ),
-          ]
-        : []
+    // The paragraphs of the story's table cells too: a remote caret in a cell paints there.
+    return paragraphFragmentsOfBlocks(story.fragments).map((fragment) =>
+      translateParagraphFragment(
+        fragment,
+        drawing.x + story.contentOffset.x,
+        drawing.y + story.contentOffset.y
+      )
     );
   });
   fragments.push(...furnitureTextboxFragments(page));
@@ -84,6 +84,18 @@ function textboxFragmentsOf(page: PageRecord): ParagraphFragmentRecord[] {
 
 const boxLayouts = new WeakMap<SemanticLayout, SemanticLayout>();
 const boxPages = new WeakMap<PageRecord, PageRecord>();
+
+/** The same w:txbxContent (CT_TxbxContent, ECMA-376 Part 1 §20.4.2.38)
+ * paragraphs for the visible-page filter and for measuring a box comment. */
+export function textboxOnlyPage(page: PageRecord): PageRecord {
+  let boxes = boxPages.get(page);
+  if (!boxes) {
+    const { header: _header, footer: _footer, footnotes: _notes, endnotes: _end, ...rest } = page;
+    boxes = { ...rest, fragments: textboxFragmentsOf(page) };
+    boxPages.set(page, boxes);
+  }
+  return boxes;
+}
 
 /**
  * Each page with ONLY its text box paragraphs as fragments, and no furniture or notes. Review
@@ -94,15 +106,7 @@ const boxPages = new WeakMap<PageRecord, PageRecord>();
 export function textboxOnlyLayout(layout: SemanticLayout): SemanticLayout {
   const cached = boxLayouts.get(layout);
   if (cached) return cached;
-  const pages = layout.pages.map((page) => {
-    let boxes = boxPages.get(page);
-    if (!boxes) {
-      const { header: _header, footer: _footer, footnotes: _notes, endnotes: _end, ...rest } = page;
-      boxes = { ...rest, fragments: textboxFragmentsOf(page) };
-      boxPages.set(page, boxes);
-    }
-    return boxes;
-  });
+  const pages = layout.pages.map(textboxOnlyPage);
   const projected = { ...layout, pages };
   boxLayouts.set(layout, projected);
   return projected;

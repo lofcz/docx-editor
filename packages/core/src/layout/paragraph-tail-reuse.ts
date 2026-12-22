@@ -1,10 +1,10 @@
 // Reuse the rest of a sheet when a changed text paragraph occupies the same place.
 // Store the new paragraph in the page and in every checkpoint that can resume from it.
-import type { FlowCheckpoint } from './layout-session.ts';
+import type { FlowCheckpoint, LayoutSession } from './layout-session.ts';
 import type {
   LineRecord,
-  PageRecord,
   ParagraphFragmentRecord,
+  SemanticLayout,
   StyleSpanRecord,
 } from './semantic-records.ts';
 import { flowCheckpointsMatch } from './flow-checkpoint.ts';
@@ -83,13 +83,23 @@ function sameTextFlow(old: ParagraphFragmentRecord, next: ParagraphFragmentRecor
   });
 }
 
+/**
+ * The page and checkpoints to keep when only the text of the block before `index` changed, or
+ * null. `settled` is the first equal block of the tail plus its length: it is the block count
+ * exactly when `index` opens that tail.
+ */
 export function reuseAfterText(
-  prior: readonly FlowCheckpoint[],
+  session: Pick<LayoutSession, 'checkpoints' | 'keys'>,
+  previous: SemanticLayout | null,
+  blockCount: number,
+  settled: number,
   index: number,
-  current: FlowCheckpoint,
-  page: PageRecord | undefined
+  current: FlowCheckpoint
 ) {
+  if (settled !== blockCount || session.keys.length !== blockCount) return null;
+  const prior = session.checkpoints;
   const old = prior[index]!;
+  const page = previous?.pages[old.pageCount];
   if (
     !page ||
     old.pageCount !== current.pageCount ||

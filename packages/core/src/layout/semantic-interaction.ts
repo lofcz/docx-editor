@@ -1,5 +1,4 @@
 import { spanBesideSymbol } from './symbol-run.ts';
-import { placedLiteral } from './literal-line-geometry.ts';
 import { preferredLineCaret } from './semantic-caret-affinity.ts';
 import {
   lineEdgeTarget,
@@ -23,12 +22,30 @@ import {
 // Positions use the canonical paragraph id and UTF-16 offset accepted by tree operations.
 
 import { caretBoxOnLine } from './semantic-hit-test.ts';
-import { documentOrder, documentOrderIndex } from './document-order.ts';
+import {
+  documentOrder,
+  documentOrderIndex,
+  indexPositions,
+  knownBodyParagraph,
+  paragraphIndexIn,
+} from './document-order.ts';
+import {
+  isParagraphNavigation,
+  moveByParagraph,
+  stopsByParagraph,
+  type NavigationCommand,
+} from './paragraph-navigation.ts';
 export { documentOrder, everyStoryOrder } from './document-order.ts';
 export { selectionRects, keyedRangeRects, type KeyedRange } from './selection-rects.ts';
 import { xWithinLine } from './line-geometry.ts';
 import { clipParagraphBox } from './paragraph-frame-clip.ts';
-import { lineSegmentFor, lineSegments, segmentOverlap, type LineSegment } from './line-segments.ts';
+import {
+  contiguousParagraphText,
+  lineSegmentFor,
+  lineSegments,
+  segmentOverlap,
+  type LineSegment,
+} from './line-segments.ts';
 import type {
   BlockFragmentRecord,
   ContentControlBoundaryRecord,
@@ -56,7 +73,6 @@ import {
 import {
   insideDeletedContent,
   paragraphDeletedRanges,
-  paragraphLinesIndex,
   paragraphLinesFor,
 } from './paragraph-lines.ts';
 import { wordBoundary } from './semantic-word-navigation.ts';
@@ -73,7 +89,8 @@ import {
   breakEndsLineBefore,
   isDrawingOnlySegment,
 } from './semantic-caret-line.ts';
-import { bottomToTopCaretInLayout } from './table-cell-text-direction.ts';
+import { verticalCellCaretInLayout } from './table-cell-text-direction.ts';
+import { storyVerticalStop, tableNeighbourOf } from './table-vertical-navigation.ts';
 
 export { wordBoundary } from './semantic-word-navigation.ts';
 export { positionPastDeletion } from './paragraph-lines.ts';
@@ -179,7 +196,7 @@ function pushSegmentCaretStops(
     // The start of a field's result side, where it paints at the end of the first side, is
     // that end: one caret stop (`joinStopShared`).
     if (offset === 0 && joinStopShared(line, segment, measurer)) continue;
-    // VISIBLE deleted content is fully navigable — Word lets the caret rest between struck
+    // VISIBLE deleted content is fully navigable — the caret can rest between struck
     // characters, and the tracked lane already accepts inserts there (`tree-op-tracked.ts`).
     // What is skipped is a deleted offset the display mode resolved AWAY: in the proposed
     // result those characters paint no span at all, and an offset-by-offset walk would stop
@@ -197,7 +214,7 @@ function pushSegmentCaretStops(
     );
     if (!visible) continue;
     stops.push(
-      bottomToTopCaretInLayout(layout, {
+      verticalCellCaretInLayout(layout, {
         position: { paragraphId: segment.paragraphId, offset },
         x: visible.x,
         y: visible.y,
@@ -410,7 +427,7 @@ export function caretAt(
       clipBox
     );
     if (!box) continue;
-    return bottomToTopCaretInLayout(layout, {
+    return verticalCellCaretInLayout(layout, {
       position,
       x: box.x,
       y: box.y,
@@ -433,7 +450,7 @@ export function caretAt(
       afterBreak.clipBox
     );
     if (!box) return null;
-    return bottomToTopCaretInLayout(layout, {
+    return verticalCellCaretInLayout(layout, {
       position,
       x: box.x,
       y: box.y,
@@ -452,36 +469,6 @@ export function contentControlsInLayout(
   layout: SemanticLayout
 ): readonly ContentControlBoundaryRecord[] {
   return contentControlsOfLayout(layout);
-}
-
-/**
- * Position lookup for one reading order, memoized on the array.
- *
- * The BODY's order is an identity-stable memoized array, so the map survives as long as it
- * does. That is where the cost was: scanning it with `indexOf` meant two O(n) walks per
- * formatting read, on a path that fires on every selection change — measured at 0.12 ms for a
- * selection near the end of a 240-page document, and growing with it.
- *
- * A furniture or note order is rebuilt per call, so the map never hits there and this is a
- * little more work than the scan it replaced. A header's order is a handful of entries, which
- * is why that trade is worth making for the body's twelve thousand.
- */
-const orderIndexes = new WeakMap<readonly string[], Map<string, number>>();
-
-function indexPositions(order: readonly string[]): ReadonlyMap<string, number> {
-  let index = orderIndexes.get(order);
-  if (!index) {
-    index = new Map();
-    order.forEach((id, at) => {
-      if (!index!.has(id)) index!.set(id, at);
-    });
-    orderIndexes.set(order, index);
-  }
-  return index;
-}
-
-function positionIn(order: readonly string[], paragraphId: string): number {
-  return indexPositions(order).get(paragraphId) ?? -1;
 }
 
 /**
@@ -507,8 +494,8 @@ export function orderPositions(
       ? { from: selection.anchor, to: selection.head }
       : { from: selection.head, to: selection.anchor };
   }
-  const anchorIndex = positionIn(order, selection.anchor.paragraphId);
-  const headIndex = positionIn(order, selection.head.paragraphId);
+  const anchorIndex = paragraphIndexIn(order, selection.anchor.paragraphId);
+  const headIndex = paragraphIndexIn(order, selection.head.paragraphId);
   if (anchorIndex === -1 || headIndex === -1) return null;
   if (
     anchorIndex < headIndex ||
@@ -519,37 +506,22 @@ export function orderPositions(
   return { from: selection.head, to: selection.anchor };
 }
 
-/**
- * One caret movement, in Word's own vocabulary.
- *
- * Visual rather than logical where the two differ: `left` means left on screen, which in
- * right-to-left text is forward through the string.
- */
-export type NavigationCommand =
-  | 'left'
-  | 'right'
-  | 'up'
-  | 'down'
-  | 'wordLeft'
-  | 'wordRight'
-  | 'lineStart'
-  | 'lineEnd'
-  | 'documentStart'
-  | 'documentEnd'
-  | 'pageUp'
-  | 'pageDown';
+export type { NavigationCommand } from './paragraph-navigation.ts';
 
 /**
  * The text of one paragraph, read back from the layout records.
  *
- * Word boundaries need characters, and the records carry them: every span holds the text it
- * was laid out from, keyed by the source range it covers. Reading them back keeps word
+ * Boundaries between words need characters, and the records carry them: every span holds the
+ * text it was laid out from, keyed by the source range it covers. Reading them back keeps word
  * motion in the interaction lane instead of making it a second consumer of the model.
  */
 export function paragraphTextFromLayout(layout: SemanticLayout, paragraphId: string): string {
+  const lines = paragraphLinesFor(layout, paragraphId);
+  const contiguous = contiguousParagraphText(lines, paragraphId);
+  if (contiguous !== null) return contiguous;
   const pieces: { start: number; text: string }[] = [];
   const seen = new Set<string>();
-  for (const { line } of paragraphLinesFor(layout, paragraphId) ?? []) {
+  for (const { line } of lines) {
     // ONLY this paragraph's part of the line. A resolved display mode lays merged paragraphs
     // out together, and both members count their offsets from zero, so reading the line whole
     // reconstructed one paragraph's text from the other's spans — and this IS the surface's
@@ -674,6 +646,14 @@ export function moveCaret(
   lineId?: string;
 } | null {
   const directionOf = (stop: VisualCaretStop) => bidiDirectionOfStop(layout, stop);
+  if (isParagraphNavigation(command)) {
+    const { stops, measurer } = options;
+    const grouped = stops ? stopsByParagraph(stops) : null;
+    const order = grouped ? [...grouped.keys()] : documentOrder(layout);
+    return moveByParagraph(position, command, order, (id) =>
+      grouped ? (grouped.get(id) ?? []) : paragraphCaretStops(layout, id, measurer).stops
+    );
+  }
   if (!options.stops && (command === 'left' || command === 'right')) {
     return moveHorizontalCaret(layout, position, command === 'left' ? -1 : 1, options.measurer);
   }
@@ -751,12 +731,17 @@ export function moveCaret(
       desiredX ?? start?.x ?? null,
       documentOrder(layout),
       paragraphIndex,
-      (paragraphId) => navigationCaretStops(layout, paragraphId, options.measurer)
+      (paragraphId) => navigationCaretStops(layout, paragraphId, options.measurer),
+      tableNeighbourOf(layout, command === 'up' ? -1 : 1)
     );
     const end = moved && verticalLineEndTarget(layout, moved.position, moved.desiredX, deps);
     return end ? { ...end, desiredX: moved!.desiredX } : moved;
   }
-  const stops = options.stops ?? caretStops(layout, options.measurer);
+  // Only a page step can still need body stops here. Find its origin in one
+  // w:p (CT_P, ECMA-376 §17.3.1.22). Other stories supply their own stops.
+  if (!options.stops && !knownBodyParagraph(layout, position.paragraphId)) return null;
+  const stops =
+    options.stops ?? paragraphCaretStops(layout, position.paragraphId, options.measurer).stops;
   if (stops.length === 0) return null;
   let index = stops.findIndex(
     (stop) =>
@@ -835,13 +820,27 @@ export function moveCaret(
       // line count, and keeps the column position across the jump, like an arrow key does.
       const targetX = desiredX ?? current.x;
       const step = command === 'pageUp' ? -1 : 1;
-      const targetPage = nearestPageWithStops(stops, current.pageIndex, step);
-      const onTarget = stops.filter((stop) => stop.pageIndex === targetPage);
+      // A w:br (CT_Br, §17.3.3.1) or section break can leave blank sheets.
+      // Visit body pages in the direction of travel until one has a stop.
+      let onTarget: readonly CaretGeometry[] = [];
+      if (options.stops) {
+        const targetPage = nearestPageWithStops(stops, current.pageIndex, step);
+        onTarget = stops.filter((stop) => stop.pageIndex === targetPage);
+      } else {
+        for (let i = current.pageIndex + step; i >= 0 && i < layout.pages.length; i += step) {
+          onTarget = caretStopsForBlocks(layout, i, layout.pages[i]!.fragments, options.measurer);
+          if (onTarget.length) break;
+        }
+      }
       if (onTarget.length === 0) {
         // Off the first or last sheet: the document edge, which is what every editor does
         // rather than refusing the key.
-        const edge = command === 'pageUp' ? stops[0]! : stops[stops.length - 1]!;
-        return { position: edge.position, desiredX: targetX };
+        const page = current.pageIndex;
+        const edges =
+          options.stops ??
+          caretStopsForBlocks(layout, page, layout.pages[page]!.fragments, options.measurer);
+        const edge = step < 0 ? edges[0] : edges.at(-1);
+        return { position: (edge ?? current).position, desiredX: targetX };
       }
       // The stop nearest the SAME point on the target sheet, both axes: the caret should
       // land where the eye expects it, not at the top of the page.
@@ -859,6 +858,9 @@ export function moveCaret(
     case 'up':
     case 'down': {
       const targetX = desiredX ?? current.x;
+      // Stop order lists a row's cells one after another; a table decides the next paragraph.
+      const cell = storyVerticalStop(stops, current, command, targetX, options.tableNeighbour);
+      if (cell) return { position: cell.position, desiredX: targetX };
       const lineIds: string[] = [];
       const seenLineIds = new Set<string>();
       for (const stop of stops) {
@@ -942,23 +944,18 @@ export function spansInSelection(
     }
     return spans;
   }
-  const lines = paragraphLinesIndex(layout);
-  // Positions WITHIN the given order, not the body index: the two agree for the body and
-  // nowhere else, and `paragraphLinesIndex` already covers every story.
-  const first = positionIn(order, ordered.from.paragraphId);
-  const last = positionIn(order, ordered.to.paragraphId);
-  if (first === -1 || last === -1) return [];
+  // Crossing a w:p boundary (CT_P, ECMA-376 Part 1 §17.3.1.22) only needs
+  // the selected paragraphs. Let paragraphLinesFor handle larger ranges.
+  const positions = indexPositions(order);
+  const first = positions.get(ordered.from.paragraphId);
+  const last = positions.get(ordered.to.paragraphId);
+  if (first === undefined || last === undefined) return [];
   for (let at = first; at <= last; at += 1) {
-    for (const { line } of lines.get(order[at]!) ?? []) {
-      const segment = lineSegmentFor(line, order[at]!);
+    const id = order[at]!;
+    for (const { line } of paragraphLinesFor(layout, id)) {
+      const segment = lineSegmentFor(line, id);
       if (!segment) continue;
-      const overlap = segmentOverlap(
-        layout,
-        segment,
-        ordered.from,
-        ordered.to,
-        indexPositions(order)
-      );
+      const overlap = segmentOverlap(layout, segment, ordered.from, ordered.to, positions);
       if (!overlap) continue;
       for (const span of segment.spans) {
         if (span.range.end > overlap.start && span.range.start < overlap.end) spans.push(span);
@@ -969,7 +966,7 @@ export function spansInSelection(
 }
 
 /**
- * The span a collapsed caret reports formatting from: the character to its LEFT (Word's
+ * The span a collapsed caret reports formatting from: the character to its LEFT (the standard
  * rule — typing continues what came before), falling back to the character to its right
  * at a paragraph start.
  */
@@ -978,8 +975,6 @@ function caretSpan(layout: SemanticLayout, position: SemanticPosition): StyleSpa
   let rightward: StyleSpanRecord | null = null;
   let furniture: StyleSpanRecord | null = null;
   for (const { line } of paragraphLinesFor(layout, position.paragraphId) ?? []) {
-    // Every word of a retained literal is inside this range. Both lines at a wrap may contribute.
-    if (placedLiteral(line) && (position.offset < line.range.start || position.offset > line.range.end)) continue;
     // This paragraph's spans only: on a merged line the other member's runs sit beside these
     // and would report their formatting for a caret that is not in them.
     for (const span of lineSegmentFor(line, position.paragraphId)?.spans ?? []) {

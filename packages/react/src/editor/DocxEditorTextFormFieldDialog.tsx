@@ -1,7 +1,11 @@
 import { useEditorState } from './useEditorState';
 import { useEffect, useState } from 'react';
 import type { TextFormFieldDialogSession } from '@docx-editor.dev/core/editor';
-import { isHTMLElementNode, TEXT_FORM_FORMATS } from '@docx-editor.dev/core/editor';
+import {
+  isComposingKeyEvent,
+  isHTMLElementNode,
+  TEXT_FORM_FORMATS,
+} from '@docx-editor.dev/core/editor';
 import type { TextFormFieldOptions } from '@docx-editor.dev/core/store';
 import { useFormControlTranslate } from './form-control-translate';
 import {
@@ -120,6 +124,7 @@ function TextFormFieldForm({
       sessionSignal={session.signal}
       restoreFocus={false}
       onKeyDown={(event) => {
+        if (isComposingKeyEvent(event.nativeEvent)) return;
         if (event.key === 'Escape') {
           event.preventDefault();
           session.cancel();
@@ -156,7 +161,7 @@ function TextFormFieldForm({
               {row(
                 'type',
                 <select
-                  className="docx-dialog__input"
+                  className="docx-dialog__select"
                   value={values.type}
                   onChange={(e) => state.setValue('type', e.target.value)}
                 >
@@ -187,7 +192,7 @@ function TextFormFieldForm({
               {row(
                 'format',
                 <select
-                  className="docx-dialog__input"
+                  className="docx-dialog__select"
                   value={values.format}
                   onChange={(e) => state.setValue('format', e.target.value)}
                 >
@@ -224,7 +229,7 @@ function TextFormFieldForm({
               </span>
               <button
                 data-docx-part="cancel"
-                className="docx-dialog__button"
+                className="docx-dialog__button docx-dialog__cancel"
                 type="button"
                 onClick={session.cancel}
               >

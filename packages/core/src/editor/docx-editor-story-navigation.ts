@@ -4,6 +4,14 @@ import type { DocumentEditingMode, ExecResult, TextMatch, ViewScope } from '../c
 import type { SemanticPosition } from '../layout/semantic-interaction.ts';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
 import { drawingSelectionPosition } from './surface-drawing-selection.ts';
+import { findTextWithoutWalk, UNCHANGED } from '../binding/session-text-search.ts';
+import { registerSearchWithoutWalk } from './document-search-refresh.ts';
+import type { FieldResultsScope } from './field-results-scope.ts';
+import {
+  hasPendingReplacement,
+  publishedTarget,
+  replacementSearch,
+} from './surface-format-positions.ts';
 import { captureSearchResult } from './document-search-result.ts';
 import { openTextboxAt } from './review-story-entry.ts';
 import {
@@ -86,6 +94,20 @@ export function selectDocumentSearchMatch(
   const malformed = textTargetArgumentRefusal(match);
   if (malformed) return { ok: false, code: 'invalidArgs', reason: malformed };
   // Selecting part of a field result selects the field, as typing over it would.
+  match = publishedTarget(surface, match);
+  const pending = replacementSearch(surface);
+  if (pending) {
+    if (!match.scope || match.scope.kind === 'body') {
+      const target = resolveTextTarget(pending, match, 'accept');
+      if (!target.ok) return target;
+      if (target.scope.kind === 'body') {
+        const anchor = { paragraphId: match.blockId, offset: match.start };
+        if (pending.select({ anchor, head: { ...anchor, offset: match.start + match.length } }))
+          return { ok: true, changed: false };
+      }
+    }
+    pending.finish();
+  }
   const resolved = resolveTextTarget(surface, match, 'accept');
   if (!resolved.ok) return resolved;
   const scope = resolved.scope;
@@ -170,9 +192,75 @@ export function findDocumentMatches(
     ...(options?.wholeWord !== undefined ? { wholeWord: options.wholeWord } : {}),
     ...(surface ? { stories: searchStoriesForSurface(surface, editingMode) } : {}),
   };
+  const pending = surface && replacementSearch(surface);
+  const session = pending?.session ?? surface?.session;
+  const note = pending
+    ? (hits: readonly TextMatch[]) => pending.remember(noteMatches(hits))
+    : noteMatches;
   if (typeof query === 'string') {
-    return captureSearchResult(surface?.session.findText(query, scan), noteMatches);
+    return captureSearchResult(session?.findText(query, scan), note);
   }
-  const results = surface?.session.findText(query, scan);
-  return query.map((_, index) => captureSearchResult(results?.[index], noteMatches));
+  const results = session?.findText(query, scan);
+  return query.map((_, index) => captureSearchResult(results?.[index], note));
+}
+
+/**
+ * The editor's `findMatches`, and `register` for the early refresh of its search session.
+ * Both read the surface and the editing mode when they run.
+ */
+export function documentMatchReads(
+  surface: () => PaginatedSurface | null,
+  editingMode: () => DocumentEditingMode,
+  noteMatches: (matches: readonly TextMatch[]) => readonly TextMatch[]
+) {
+  return {
+    find: (query: string | readonly string[], options?: DocumentSearchScan) =>
+      findDocumentMatches(surface(), editingMode(), noteMatches, query, options),
+    // `scope` enters the editor's field-results mode, as `find` does through the editor's
+    // methods: the early search runs from a timer of the search session.
+    register(editor: object, scope: FieldResultsScope['wrap']): void {
+      registerSearchWithoutWalk(
+        editor,
+        scope((query: string, options: DocumentSearchScan, most: number) =>
+          findDocumentMatchesWithoutWalk(
+            surface(),
+            editingMode(),
+            noteMatches,
+            query,
+            options,
+            most
+          )
+        )
+      );
+    },
+  };
+}
+
+type DocumentSearchScan = { readonly matchCase?: boolean; readonly wholeWord?: boolean };
+
+/**
+ * `findMatches` for one term when the session can answer without a story walk, else
+ * undefined. `'unchanged'` when the matches keep their paragraphs. A partial edit that
+ * waits for its batch has a separate draft: undefined.
+ */
+function findDocumentMatchesWithoutWalk(
+  surface: PaginatedSurface | null,
+  editingMode: DocumentEditingMode,
+  noteMatches: (matches: readonly TextMatch[]) => readonly TextMatch[],
+  query: string,
+  options: DocumentSearchScan,
+  most: number
+): readonly TextMatch[] | typeof UNCHANGED | undefined {
+  if (!surface || hasPendingReplacement(surface)) return;
+  const found = findTextWithoutWalk(
+    surface.session.findText,
+    query,
+    {
+      matchCase: options.matchCase ?? false,
+      wholeWord: options.wholeWord ?? false,
+      stories: searchStoriesForSurface(surface, editingMode),
+    },
+    most
+  );
+  return found === UNCHANGED || !found ? found : captureSearchResult(found, noteMatches);
 }

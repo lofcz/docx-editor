@@ -9,8 +9,9 @@ Production use requires a commercial agreement: licensing@eigenpal.com
  * Positions come from the records, never from our own PDF: a text extractor reassembles the
  * per-glyph text matrices the writer emits into words of its own choosing, and the result
  * is not what layout said. Everything here is in points from the page's top-left corner,
- * with `unitsOf` for the 0.24pt device grid the reference renders on.
+ * with `unitsOf` for the 0.24pt device grid that painted output uses.
  */
+import { create } from 'fontkit';
 import { PDFDocument } from 'pdf-lib';
 import { forEachSemanticSpan } from '@docx-editor.dev/core/layout';
 import { baselineShiftPtOf, styleForFontSlot } from '@docx-editor.dev/core/layout';
@@ -76,7 +77,7 @@ export async function collectLines(
       if (face === undefined) {
         try {
           const admitted = opened.session.admittedFontFace(identity.request);
-          face = admitted ? new EmbeddedFace(doc, admitted, faces.size + 1) : null;
+          face = admitted ? new EmbeddedFace(create, doc, admitted, faces.size + 1) : null;
         } catch {
           face = null;
         }
@@ -104,7 +105,7 @@ export async function collectLines(
             top,
             baseline: top + line.baseline,
             painted: face
-              ? paintedBaselineFromTop(top, line, face, visit.paragraph)
+              ? paintedBaselineFromTop(top, line, face, visit.paragraph, 0, page)
               : top + line.baseline,
             height: line.box.height,
             leading: line.leading ?? 0,

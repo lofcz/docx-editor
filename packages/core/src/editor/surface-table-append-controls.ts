@@ -6,6 +6,7 @@ import { readEditableTableTopology } from '../store/store/tree-op-table-topology
 import { planTableCommand, type TableCommandPlan } from './table-command-plan.ts';
 import { findTableOnPage, partOfTableIn } from './surface-table-story.ts';
 import { sameStoryPart } from './surface-scope.ts';
+import { paragraphMaybeInTableCell } from './caret-table-candidate.ts';
 import type {
   SurfaceTableInteractionHost,
   SurfaceTableInteractionInput,
@@ -312,7 +313,10 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
     const tableId =
       hoveredTableId ??
       input.cellSelection?.tableId ??
-      tableContextAt(input.layout, input.selection.head.paragraphId)?.tableId;
+      // The part's node index answers for body text without the layout's table index.
+      (paragraphMaybeInTableCell(host.session().part(), input.selection.head.paragraphId)
+        ? tableContextAt(input.layout, input.selection.head.paragraphId)?.tableId
+        : undefined);
     if (
       !tableId ||
       input.editingMode === 'view' ||
@@ -377,7 +381,8 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
       });
     }
     applyEdgeHover(
-      hoveredButton ?? activeAppendEdge(target, host, hoveredPoint, target.pageIndex === last.pageIndex)
+      hoveredButton ??
+        activeAppendEdge(target, host, hoveredPoint, target.pageIndex === last.pageIndex)
     );
     // Chrome probes run after the document transaction, once per completed layout update.
     // New controls stay disabled until their native plan is valid; existing focus is retained.

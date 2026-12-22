@@ -1,6 +1,6 @@
 // Authoring a NEW content control: over a range, and at a caret.
 //
-// The caret shape is Word's own Developer-tab gesture, and it is the one a host reaches for
+// The caret shape is the standard insert-control gesture, and it is the one a host reaches for
 // when it inserts a template field where the user is looking. It authors an EMPTY control
 // showing its type's prompt rather than wrapping characters the caller never named, so the
 // first thing typed into it replaces the prompt whole.
@@ -158,7 +158,7 @@ describe('insertContentControl at a caret', () => {
     expect(paragraphTextOf(typed, paragraphId)).toBe('Between ACMEand BUYER LTD');
   });
 
-  test('writes the properties in schema order, so Word opens the file', () => {
+  test('writes the properties in schema order, so other DOCX applications open the file', () => {
     const xml = serializeOoxmlPart(insertAt(8));
     expect(xml.indexOf('w:alias')).toBeLessThan(xml.indexOf('w:tag'));
     expect(xml.indexOf('w:tag')).toBeLessThan(xml.indexOf('w:id'));
@@ -305,12 +305,9 @@ describe('insertContentControl refuses a position nothing can divide', () => {
   });
 });
 
-test('inline controls retain the trailing native text address across repeated cuts', () => {
+test('inline controls cut one run twice and keep its text and unique ids', () => {
   const part = parseDoc('<w:p><w:r><w:t xml:space="preserve">one and two</w:t></w:r></w:p>');
   const paragraph = paragraphs(part)[0]!;
-  const leaves = (node: OoxmlNode): OoxmlNode[] =>
-    node.kind === 'textValue' ? [node] : node.children.flatMap(leaves);
-  const original = leaves(paragraph)[0]!;
   const first = apply(part, {
     op: 'insertInlineContentControl',
     paragraphId: paragraph.id,
@@ -325,8 +322,6 @@ test('inline controls retain the trailing native text address across repeated cu
     text: 'B',
     tag: 'second',
   });
-  const tail = leaves(next.root).find((node) => node.id === original.id);
-  expect(tail).toEqual({ ...original, value: 'two' });
   expect(paragraphTextOf(next, paragraph.id)).toBe('one Aand Btwo');
   const ids: string[] = [];
   const visit = (node: OoxmlNode): void => {

@@ -11,10 +11,15 @@
 //
 // Bookmark names come from the file. They go into text content only, never into markup.
 
-import { defineComponent, shallowRef, useId, watch, type CSSProperties, type PropType } from 'vue';
+import { defineComponent, shallowRef, watch, type CSSProperties, type PropType } from 'vue';
+import { useStableDocxId } from '../../lib/stable-id';
 import { scopeDispose } from '../scope-dispose';
 import type { BookmarkPlace, BookmarkSummary } from '@docx-editor.dev/core/contracts/editor';
-import { goToBookmarkGroups, goToBookmarkMatch } from '@docx-editor.dev/core/editor';
+import {
+  isComposingKeyEvent,
+  goToBookmarkGroups,
+  goToBookmarkMatch,
+} from '@docx-editor.dev/core/editor';
 import { MaterialSymbol } from '../../components/ui/Icons';
 import { selectDocumentAbsent } from '../document-presence';
 import { useDocxEditor } from '../context';
@@ -89,7 +94,7 @@ export const NavigationGoTo = defineComponent({
     }));
     const addBookmark = useEditorCommand('insert.bookmark');
     const documentAbsent = useEditorState(selectDocumentAbsent);
-    const baseId = useId();
+    const baseId = useStableDocxId('goto');
     const listId = `${baseId}-list`;
     const labelId = `${baseId}-label`;
     const hintId = `${baseId}-hint`;
@@ -117,7 +122,7 @@ export const NavigationGoTo = defineComponent({
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (isComposingKeyEvent(event)) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         goTo.move(event.key === 'ArrowDown' ? 1 : -1);
@@ -189,8 +194,9 @@ export const NavigationGoTo = defineComponent({
           class={cx('docx-nav__panel docx-nav__panel--goto', props.className)}
           style={props.style}
           role="tabpanel"
-          id="docx-nav-panel-goto"
-          aria-labelledby="docx-nav-tab-goto"
+          data-docx-nav-panel="goto"
+          id={`${nav.paneId}-panel-goto`}
+          aria-labelledby={`${nav.paneId}-tab-goto`}
           hidden={nav.pane.tab.value !== 'goto'}
         >
           <div class="docx-nav__searchbox">

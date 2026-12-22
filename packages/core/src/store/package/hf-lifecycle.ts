@@ -9,18 +9,27 @@
 // validated integers only; content-types bytes are parse-and-prove patched; relationship
 // targets are relative safe paths; maps are prototype-safe; scans are bounded.
 
+import { recordSetNamespaceBinding } from './canonical-primitive-capture.ts';
 import {
   carryIndexToRebuiltRoot,
   createNodeIdAllocator,
   insertChildren,
   replaceChildren,
 } from './ooxml-edit.ts';
-import { readOoxmlPart, type OoxmlElement, type OoxmlNode, type OoxmlPart } from './ooxml-tree.ts';
+import {
+  readOoxmlPart,
+  type OoxmlElement,
+  type OoxmlGenericElementNode,
+  type OoxmlNode,
+  type OoxmlPart,
+} from './ooxml-tree.ts';
 import type { OoxmlPackage } from './ooxml-package.ts';
 import { withPart } from './ooxml-package.ts';
+import { metricsOfSection } from '../store/tree-op-section-address.ts';
 import { WML_NAMESPACE_URI } from './ooxml-shared.ts';
 import { partNumberCandidates } from './actor-scoped-ids.ts';
 import { withoutPart } from './package-edit.ts';
+import { normalizeParagraphIdentity } from './para-id.ts';
 import {
   cloneOwnedRelationships,
   freeRelationshipId,
@@ -36,6 +45,7 @@ import {
 } from './hf-references.ts';
 import { applyPackageWatermark, type PackageWatermarkWrite } from './watermark-package.ts';
 import {
+  applyAutoHyphenation,
   applyDocumentProtection,
   sectionElement,
   settingsPartForWrite,
@@ -116,6 +126,14 @@ export type HeaderFooterLifecycleOp =
     }
   | {
       /**
+       * `w:autoHyphenation` (ECMA-376 Part 1, §17.15.1.10, `CT_OnOff`) in `settings.xml`: on
+       * writes the element, off removes it. A settings write like `setDocumentProtection`.
+       */
+      readonly op: 'setAutoHyphenation';
+      readonly on: boolean;
+    }
+  | {
+      /**
        * Replace the document watermark in every header a section shows; null removes it.
        * It may create a section's default header, so it rides this lane's package undo unit.
        */
@@ -148,6 +166,7 @@ const LIFECYCLE_OPS = new Set([
   'unlinkFromPrevious',
   'setSectionFurnitureOptions',
   'setDocumentProtection',
+  'setAutoHyphenation',
   'setWatermark',
 ]);
 
@@ -217,6 +236,8 @@ export function applyHeaderFooterLifecycleOp(
       return applyFurnitureOptions(pkg, op);
     case 'setDocumentProtection':
       return applyDocumentProtection(pkg, op);
+    case 'setAutoHyphenation':
+      return applyAutoHyphenation(pkg, op);
     case 'setWatermark':
       return applyPackageWatermark(pkg, op.watermark, (next, sectionIndex, variant) => {
         const created = applyCreate(next, {
@@ -501,12 +522,20 @@ function emptyStoryPart(
   const root = kind === 'header' ? 'hdr' : 'ftr';
   // Engine literal: one empty paragraph. Creation is explicit — never auto-allocated on
   // double-click without a committed op.
+  //
+  // The paragraph gets its `w14:paraId` and `w14:textId` here, in the create op itself, the
+  // way a split mints the id of the paragraph it adds. A story store mints ids for a part
+  // that lacks them when it opens, but that mint is local: it records no journal effect, so
+  // in a collaboration room only the replica that opened the new part wrote the ids. Minted
+  // here, they travel with the part to every replica, and undo and redo restore the same
+  // values. (`w:hdr` CT_HdrFtr, ECMA-376 Part 1 §17.10.4; `w:ftr` CT_HdrFtr, §17.10.3; the
+  // ids are an extension outside ECMA-376, see `para-id.ts`.)
   const xml =
     `<w:${root} xmlns:w="${W}" xmlns:r="${R_NS}">` +
     '<w:p><w:r><w:t></w:t></w:r></w:p>' +
     `</w:${root}>`;
   const read = readOoxmlPart(xml, { name: partName, contentType });
-  return read.ok ? read.part : null;
+  return read.ok ? normalizeParagraphIdentity(read.part) : null;
 }
 
 function cloneStoryPart(
@@ -522,12 +551,16 @@ function cloneStoryPart(
   const cloned = cloneNodeIds(source.root, nextId);
   if (cloned.kind === 'textValue') return null;
   const root = cloned as OoxmlElement;
-  return Object.freeze({
-    id: `part:${partName}`,
-    name: partName,
-    contentType,
-    root,
-  });
+  // A copy keeps the source's ids, which are unique within the new part as they were within
+  // the source. A paragraph without one gets it here, for the reason `emptyStoryPart` gives.
+  return normalizeParagraphIdentity(
+    Object.freeze({
+      id: `part:${partName}`,
+      name: partName,
+      contentType,
+      root,
+    })
+  );
 }
 
 function cloneNodeIds(node: OoxmlNode, nextId: () => string): OoxmlNode {
@@ -549,7 +582,8 @@ function cloneNodeIds(node: OoxmlNode, nextId: () => string): OoxmlNode {
  * A minted `w:headerReference` carries `r:id`, and a minimal document that never declared
  * the relationships namespace fails the invariant validator with `invalid-qname` — the
  * whole create refused over a missing binding. Same discipline as the `w14:paraId` root
- * binding: add it at the root, in the same mutation that needs it.
+ * binding: add it at the root, in the same mutation that needs it. The caller records the
+ * binding for collaboration once the reference lands (see `setSectionReference`).
  */
 function withRelationshipRootBinding(main: OoxmlPart): OoxmlPart | null {
   const bound = main.root.namespaceBindings.find((binding) => binding.prefix === 'r');
@@ -605,6 +639,10 @@ function setSectionReference(
     if (!inserted.ok) return null;
     nextMain = inserted.part;
   }
+  // The root was rebuilt outside the edit primitives, so capture saw no binding change.
+  // Record it, or each collaborator receives `r:id` (ST_RelationshipId, ECMA-376 Part 1
+  // §22.8.2.1) without `xmlns:r` and refuses the main part as `invalid-qname`.
+  if (main !== located) recordSetNamespaceBinding(main.root.id, 'r', R_NS);
   return withPart(pkg, nextMain);
 }
 
@@ -710,30 +748,27 @@ function patchSectionFurniture(
 
   if (options.headerDistanceTwips !== undefined || options.footerDistanceTwips !== undefined) {
     const existing = children.find(
-      (child): child is OoxmlElement => child.kind !== 'textValue' && child.localName === 'pgMar'
+      (child): child is OoxmlGenericElementNode =>
+        child.kind === 'generic' && child.namespaceUri === W && child.localName === 'pgMar'
     );
-    const attrs = new Map<string, string>();
-    if (existing) {
-      for (const attribute of existing.attributes) {
-        attrs.set(attribute.localName, attribute.value);
-      }
+    // ECMA-376 Part 1 §17.6.11, CT_PageMar: all seven attributes are required.
+    // Preserve values and extension attributes on the existing element.
+    const defaults = metricsOfSection(null);
+    const sides = ['top', 'right', 'bottom', 'left', 'header', 'footer', 'gutter'] as const;
+    const attributes = [...(existing?.attributes ?? [])];
+    const edits = { header: options.headerDistanceTwips, footer: options.footerDistanceTwips };
+    for (const side of sides) {
+      const index = attributes.findIndex(
+        (attr) => attr.namespaceUri === W && attr.localName === side
+      );
+      const distance = side === 'header' || side === 'footer' ? edits[side] : undefined;
+      if (index < 0)
+        attributes.push(wmlAttribute(side, String(distance ?? defaults[`${side}Twips`])));
+      else if (distance !== undefined) attributes[index] = wmlAttribute(side, String(distance));
     }
-    if (options.headerDistanceTwips !== undefined) {
-      attrs.set('header', String(options.headerDistanceTwips));
-    }
-    if (options.footerDistanceTwips !== undefined) {
-      attrs.set('footer', String(options.footerDistanceTwips));
-    }
-    // Ensure required margin attrs exist so a bare distance write is still valid pgMar.
-    for (const name of ['top', 'right', 'bottom', 'left'] as const) {
-      if (!attrs.has(name)) attrs.set(name, name === 'top' || name === 'bottom' ? '1440' : '1440');
-    }
-    const pgMar = sectionElement(
-      existing?.id ?? nextId(),
-      'pgMar',
-      [...attrs.entries()].map(([localName, value]) => wmlAttribute(localName, value)),
-      []
-    );
+    const pgMar = existing
+      ? { ...existing, attributes }
+      : sectionElement(nextId(), 'pgMar', attributes, []);
     if (existing) {
       children = children.map((child) => (child.id === existing.id ? pgMar : child));
     } else {

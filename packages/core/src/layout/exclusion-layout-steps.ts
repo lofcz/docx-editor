@@ -8,16 +8,28 @@ import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import {
   createDrawingExclusionPasses,
   exclusionZoneChangeCount,
+  type CyclePlacement,
 } from './drawing-exclusion-passes.ts';
 import {
   collectExclusionZonesByPage,
-  collectExclusionZonesByPageMemoized,
+  type ExclusionColumnLayout,
   DrawingExclusionConvergenceError,
   exclusionMapsEqual,
+  exclusionMapsToken,
   MAX_DRAWING_EXCLUSION_REFLOW_PASSES,
   type ExclusionZone,
 } from './drawing-exclusion.ts';
+import {
+  type CharacterWraps,
+  characterWrapMayMove,
+  characterWrapProbe,
+  onlyAnchorOffsetsMoved,
+  sessionForZoneChange,
+  withoutCharacterWrap,
+  withProbedPages,
+} from './character-wrap-seed.ts';
 import { noteExclusionLayoutPass } from './exclusion-pass-observer.ts';
+import { knownDrawingFreeBlocks } from './inline-drawing-source.ts';
 import {
   createFollowingAnchorTops,
   driftSettles,
@@ -40,22 +52,121 @@ import {
 import type { BlockLayoutResult } from './column-balance-layout.ts';
 import type { BlockLayoutOptions } from './semantic-layout-options.ts';
 
-interface CachedCollectedZones {
-  readonly inlineDrawingLayout: BlockLayoutOptions['inlineDrawingLayout'];
+/**
+ * Zone maps memoized on the pages array plus every input that can move a zone.
+ *
+ * The wrap-exclusion wrapper collects zones from each section's PREVIOUS pages before every
+ * pass, and a multi-section document runs that wrapper once per section per keystroke — for
+ * unchanged sections the pages array comes back by identity, so the collection is a replay.
+ * The column layout is a fresh object per call, so it keys by content, not identity.
+ */
+interface ExclusionZonesMemoEntry {
+  readonly drawingLayout: BlockLayoutOptions['inlineDrawingLayout'];
   readonly drawingLayoutEpoch: string | undefined;
-  readonly contentWidthForReflow: number;
-  readonly drawingSourceOrder: BlockLayoutOptions['drawingSourceOrder'];
-  readonly columnKey: string;
+  readonly drawingSourceOrder: ReadonlyMap<string, number> | undefined;
+  readonly columnToken: string;
   readonly zones: ReadonlyMap<number, readonly ExclusionZone[]>;
 }
-const memoizedCollectedZones = new WeakMap<readonly PageRecord[], CachedCollectedZones>();
 
-function exclusionColumnKey(
-  layout: ReturnType<typeof exclusionColumnLayoutOf>
-): string {
-  if (!layout) return '';
-  return `${layout.columnCount}|${layout.columnGapPt}|${layout.contentWidth}|${(layout.columnLefts ?? []).join(',')}|${(layout.columnWidths ?? []).join(',')}`;
+const exclusionZonesByPageMemos = new WeakMap<readonly PageRecord[], ExclusionZonesMemoEntry>();
+
+function columnLayoutToken(layout: ExclusionColumnLayout): string {
+  return `${layout.columnCount};${layout.columnGapPt};${layout.contentWidth};${(layout.columnLefts ?? []).join(',')};${(layout.columnWidths ?? []).join(',')}`;
 }
+
+// The same pages also fix the positions of w:tblpPr (CT_TblPPr, ECMA-376
+// Part 1 §17.4.57) and w:framePr (CT_FramePr, §17.3.1.11). Include both in
+// the saved zones so a keystroke does not scan every unchanged section again.
+function collectFlowZones(
+  pages: readonly PageRecord[],
+  options: BlockLayoutOptions,
+  columns: ExclusionColumnLayout,
+  memoized: boolean
+): ReadonlyMap<number, readonly ExclusionZone[]> {
+  const { inlineDrawingLayout: drawingLayout, drawingLayoutEpoch, drawingSourceOrder } = options;
+  const columnToken = memoized ? columnLayoutToken(columns) : '';
+  const cached = memoized && exclusionZonesByPageMemos.get(pages);
+  if (
+    cached &&
+    cached.drawingLayout === drawingLayout &&
+    cached.drawingLayoutEpoch === drawingLayoutEpoch &&
+    cached.drawingSourceOrder === drawingSourceOrder &&
+    cached.columnToken === columnToken
+  )
+    return cached.zones;
+  const drawingZones = drawingLayout
+    ? collectExclusionZonesByPage(
+        pages,
+        drawingLayout,
+        columns.contentWidth,
+        exclusionSourceOrderOf(options),
+        columns
+      )
+    : new Map<number, readonly ExclusionZone[]>();
+  const zones = frameWrap.addParagraphFrameExclusions(
+    pages,
+    tableWrap.addFloatingTableExclusions(pages, drawingZones, columns),
+    columns
+  );
+  if (memoized)
+    exclusionZonesByPageMemos.set(pages, {
+      drawingLayout,
+      drawingLayoutEpoch,
+      drawingSourceOrder,
+      columnToken,
+      zones,
+    });
+  return zones;
+}
+
+/**
+ * A partial w:footnoteReference pass (CT_FtnEdnRef, §17.11.14) can end
+ * before a later w:tblpPr (CT_TblPPr, §17.4.57). Such tables only wrap
+ * text on their own page. Floating cell admission looks ahead at drawing
+ * zones but excludes tables (hasEarlierCellExclusions). Keep every page
+ * the probe touched, including pages it tried and then abandoned.
+ */
+function onlyUnreadTablesRemoved(
+  bodies: readonly OoxmlElement[],
+  previous: ReadonlyMap<number, readonly ExclusionZone[]>,
+  next: ReadonlyMap<number, readonly ExclusionZone[]>,
+  keptPages: number,
+  last: number
+): boolean {
+  if (!next.size || previous.size <= next.size) return false;
+  // No zone may wrap text in the recomputed suffix. The terminal
+  // anchor, in particular, can move when a partial story ends.
+  for (const index of next.keys()) if (index >= keptPages) return false;
+  if (bodies.at(-1)?.kind !== 'paragraph') return false;
+  // A table still in this prefix can be waiting for its anchor.
+  const present = new Set<string>();
+  for (const block of bodies) if (block.kind === 'table') present.add('table:' + block.id);
+  const kept = new Map(previous);
+  for (const [index, zones] of previous) {
+    if (
+      index > last &&
+      zones.every(
+        (zone) =>
+          zone.sourceKind === 'table' &&
+          zone.sourceOrder >= bodies.length &&
+          !present.has(zone.drawingNodeId)
+      )
+    )
+      kept.delete(index);
+  }
+  return exclusionMapsEqual(kept, next);
+}
+
+// A cycle can publish displaced tables under a map different from the
+// final positions. Only a fixed point proves the kept checkpoints.
+const settledCheckpoints = new WeakSet<LayoutSession['checkpoints']>();
+// When a cycle separates two w:tblpPr tables (CT_TblPPr, ECMA-376 Part 1
+// §17.4.57), their final pages omit the temporary band that moved the later
+// anchor. Reusing those pages after an edit can keep the earlier table on
+// a page where its anchor no longer fits.
+const splitTableCheckpoints = new WeakSet<LayoutSession['checkpoints']>();
+// The frame check reads only immutable page boxes and their paragraph fragments.
+const admittedFrames = new WeakSet<readonly PageRecord[]>();
 
 /** Extra full-document layouts after the reflow pass budget to detect a stable 2-cycle. */
 const MAX_DRAWING_EXCLUSION_STABILIZATION_PASSES = 2;
@@ -162,76 +273,30 @@ function* settleExclusionLayout(
     readonly limits?: { readonly reflow: number; readonly settling: number };
   }
 ): LayoutSteps<BlockLayoutResult | null> {
-  if (!(
-    (options.inlineDrawingLayout ||
-      frameWrap.hasParagraphFrames(bodies, options.styleCascade) ||
-      tableWrap.hasFloatingTables(
-        bodies,
-        contentWidthForReflow,
-        options.styleCascade,
-        options.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
-        options.revisionAuthorFilter,
-        options.compatibilityMode
-      )) &&
-    options.drawingExclusionPass === undefined &&
-    !options.drawingExclusionConverged
-  ))
+  if (options.drawingExclusionPass !== undefined || options.drawingExclusionConverged) return null;
+  // A drawing provider is shared across sections. A drawing-free section
+  // can still wrap around w:framePr (CT_FramePr, ECMA-376 Part 1
+  // §17.3.1.11) or w:tblpPr (CT_TblPPr, §17.4.57).
+  if (
+    (!options.inlineDrawingLayout || knownDrawingFreeBlocks(bodies)) &&
+    !frameWrap.hasParagraphFrames(bodies, options.styleCascade) &&
+    !(yield* tableWrap.hasFloatingTablesSteps(
+      bodies,
+      contentWidthForReflow,
+      options.styleCascade,
+      options.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
+      options.revisionAuthorFilter,
+      options.compatibilityMode
+    ))
+  )
     return null;
-  const sourceOrderOf = exclusionSourceOrderOf(options);
   const exclusionColumnLayout = exclusionColumnLayoutOf(columns, contentWidthForReflow);
-  const columnKey = exclusionColumnKey(exclusionColumnLayout);
-  const collectZones = (pages: readonly PageRecord[], memoized = false) => {
-    if (memoized) {
-      const cached = memoizedCollectedZones.get(pages);
-      if (
-        cached &&
-        cached.inlineDrawingLayout === options.inlineDrawingLayout &&
-        cached.drawingLayoutEpoch === options.drawingLayoutEpoch &&
-        cached.contentWidthForReflow === contentWidthForReflow &&
-        cached.drawingSourceOrder === options.drawingSourceOrder &&
-        cached.columnKey === columnKey
-      ) {
-        return cached.zones;
-      }
-    }
-    const drawingZones = !options.inlineDrawingLayout
-      ? new Map<number, readonly ExclusionZone[]>()
-      : memoized
-        ? collectExclusionZonesByPageMemoized(
-            pages,
-            options.inlineDrawingLayout,
-            options.drawingLayoutEpoch,
-            contentWidthForReflow,
-            options.drawingSourceOrder,
-            exclusionColumnLayout
-          )
-        : collectExclusionZonesByPage(
-            pages,
-            options.inlineDrawingLayout,
-            contentWidthForReflow,
-            sourceOrderOf,
-            exclusionColumnLayout
-          );
-    const zones = frameWrap.addParagraphFrameExclusions(
-      pages,
-      tableWrap.addFloatingTableExclusions(pages, drawingZones, exclusionColumnLayout),
-      exclusionColumnLayout
-    );
-    if (memoized) {
-      memoizedCollectedZones.set(pages, {
-        inlineDrawingLayout: options.inlineDrawingLayout,
-        drawingLayoutEpoch: options.drawingLayoutEpoch,
-        contentWidthForReflow,
-        drawingSourceOrder: options.drawingSourceOrder,
-        columnKey,
-        zones,
-      });
-    }
-    return zones;
-  };
+  const collectZones = (pages: readonly PageRecord[], memoized = false) =>
+    collectFlowZones(pages, options, exclusionColumnLayout, memoized);
   let zonesByPage: ReadonlyMap<number, readonly ExclusionZone[]> = new Map();
   let result: BlockLayoutResult | null = null;
   let converged = false;
+  let cycleFallback: CyclePlacement['fallback'];
   const exclusionPasses = createDrawingExclusionPasses(
     bodies,
     options.inlineDrawingLayout,
@@ -257,7 +322,8 @@ function* settleExclusionLayout(
   /** One pass; `predicts` on the seeded pass and the reflow loop's, whose moves it checks. */
   function* layoutExclusionCandidate(
     candidateOptions: BlockLayoutOptions,
-    predicts = false
+    predicts = false,
+    blocks = bodies
   ): LayoutSteps<BlockLayoutResult> {
     noteExclusionLayoutPass();
     passCount += 1;
@@ -266,7 +332,7 @@ function* settleExclusionLayout(
     const mayMove = tops !== undefined && movingPassesLeft > 0;
     if (mayMove) movingPassesLeft -= 1;
     tops?.beginPass(candidateOptions.drawingExclusionZonesByPage, mayMove);
-    const candidate = yield* layout(bodies, revision, {
+    const candidate = yield* layout(blocks, revision, {
       ...candidateOptions,
       followingAnchorTops: tops,
     });
@@ -276,8 +342,12 @@ function* settleExclusionLayout(
   function* fallbackUnplaceableFrames(
     candidate: BlockLayoutResult
   ): LayoutSteps<BlockLayoutResult | null> {
+    if (admittedFrames.has(candidate.pages)) return null;
     const ids = frameWrap.unplaceableParagraphFrameIds(candidate.pages);
-    if (ids.size === 0) return null;
+    if (ids.size === 0) {
+      admittedFrames.add(candidate.pages);
+      return null;
+    }
     // IDs only accumulate. After three admission rounds, ordinary flow handles all
     // remaining frames, bounding recursive retries even with changing page reserves.
     const round = options.paragraphFrameFallbackRound ?? 0;
@@ -309,10 +379,114 @@ function* settleExclusionLayout(
       moveFollowingZones,
       limits,
     });
+  const provenSeed = options.session && settledCheckpoints.has(options.session.checkpoints);
+  const splitTables = options.session && splitTableCheckpoints.has(options.session.checkpoints);
+  function settled(value: BlockLayoutResult): BlockLayoutResult {
+    if (options.session) settledCheckpoints.add(options.session.checkpoints);
+    return value;
+  }
+  /**
+   * The seeded pass kept the wrap of a picture whose anchor character can move
+   * (`characterWrapMayMove`). A fresh layout places that picture from unwrapped
+   * text. Probes lay out its pages without their zones (`withoutCharacterWrap`),
+   * stop one page after them (`characterWrapProbe`), and repeat until the zones
+   * of those pages hold. When
+   * the zones are the seed again, the seeded pass stands. Otherwise full passes
+   * continue until the zones hold. Each one keeps the pages before the first
+   * page whose zones changed, and can join the previous tail after the last
+   * such page (`sessionForZoneChange`). A seed that no fixed point proved, a
+   * cycle, or the pass budget settles fresh.
+   */
+  function* resettleCharacterWrap(
+    wraps: CharacterWraps,
+    seeded: BlockLayoutResult,
+    seededHolds: boolean
+  ): LayoutSteps<BlockLayoutResult | null> {
+    // A cycle publishes under a map that its pages do not give back. Its
+    // checkpoints then hold lines that the seed does not explain.
+    if (!provenSeed) return yield* settleFresh();
+    const session = options.session!;
+    const seed = zonesByPage;
+    // A band on the preceding page can push another anchor onto this page. Start before
+    // adjacent bands, as an unwrapped pass does. A page without a band ends the chain.
+    let first = wraps.firstPage;
+    while (first > 0 && seed.has(first - 1)) first--;
+    wraps = { ...wraps, firstPage: first };
+    const trimmed = withoutCharacterWrap(
+      seed,
+      wraps,
+      Math.min(first, seeded.unchangedPageCount ?? 0)
+    );
+    const probe = characterWrapProbe(session, wraps, bodies.length);
+    let used = trimmed;
+    // Probes repeat the passes of a fresh layout on the picture pages only.
+    const probed = new Set<string>();
+    while (probe && probed.size < limits.reflow) {
+      const token = exclusionMapsToken(used);
+      // Only a fresh settle chooses the zones of a cycle (`cycleZones`).
+      if (probed.has(token)) return yield* settleFresh();
+      probed.add(token);
+      const pass = yield* layoutExclusionCandidate(
+        {
+          ...options,
+          session: probe.session(),
+          drawingExclusionPass: 0,
+          drawingExclusionZonesByPage: used,
+        },
+        false,
+        bodies.slice(0, probe.blockLimit)
+      );
+      // The probe must close the last picture page before it ends.
+      if (pass.pages.length <= wraps.lastPage + 1) break;
+      const next = withProbedPages(seed, collectZones(pass.pages), wraps);
+      if (exclusionMapsEqual(next, used)) break;
+      used = next;
+    }
+    let laidUnder = seed;
+    let base = session;
+    const seen = new Set<string>();
+    for (let pass = 0; pass < limits.reflow; pass += 1) {
+      // The seeded pass already proved this map: publish it.
+      if (seededHolds && exclusionMapsEqual(used, seed))
+        return provenSeed ? settled(seeded) : seeded;
+      const token = exclusionMapsToken(used);
+      if (seen.has(token)) break;
+      seen.add(token);
+      const candidateSession = sessionForZoneChange(base, laidUnder, used);
+      const candidate = yield* layoutExclusionCandidate({
+        ...options,
+        session: candidateSession,
+        drawingExclusionPass: 0,
+        drawingExclusionZonesByPage: used,
+      });
+      const fallback = yield* fallbackUnplaceableFrames(candidate);
+      if (fallback) return fallback;
+      const next = collectZones(candidate.pages, true);
+      if (exclusionMapsEqual(used, next)) {
+        replaceLayoutSession(session, candidateSession);
+        return settled(candidate);
+      }
+      [base, laidUnder, used] = [candidateSession, used, next];
+    }
+    return yield* settleFresh();
+  }
+  let offsetSession: LayoutSession | undefined;
   if (previousPages) {
     zonesByPage = collectZones(previousPages, true);
+    const priorZoneReads =
+      provenSeed &&
+      options.noteRoundBlockLimit !== undefined &&
+      zonesByPage.size > 1 &&
+      exclusionPasses.passIndex(0) === 0
+        ? { first: Infinity, last: -1 }
+        : undefined;
     result = yield* layoutExclusionCandidate(
-      { ...options, drawingExclusionPass: 0, drawingExclusionZonesByPage: zonesByPage },
+      {
+        ...options,
+        drawingExclusionPass: 0,
+        drawingExclusionZonesByPage: zonesByPage,
+        priorZoneReads,
+      },
       true
     );
     const fallback = yield* fallbackUnplaceableFrames(result);
@@ -329,10 +503,43 @@ function* settleExclusionLayout(
       return result;
     }
     // An unsettled layout is no fixed point to seed from (`unsettled-exclusion-layout.ts`).
-    if (previousUnsettled) return yield* settleFresh();
+    if (previousUnsettled || splitTables) return yield* settleFresh();
     const nextZones = collectZones(result.pages, true);
+    const seededHolds = exclusionMapsEqual(zonesByPage, nextZones);
+    const changedOffsets =
+      !seededHolds && provenSeed && onlyAnchorOffsetsMoved(zonesByPage, nextZones);
+    // Two bands can move each other's anchors even when both hold in the seeded pass.
+    // After a cycle, a previous band can also survive on lines of the preceding page.
+    const recheckBands =
+      !provenSeed ||
+      (!seededHolds && !changedOffsets) ||
+      zonesByPage.size > 1 ||
+      (zonesByPage.values().next().value?.length ?? 0) > 1;
+    const characterWraps =
+      options.inlineDrawingLayout && zonesByPage.size > 0
+        ? characterWrapMayMove(previousPages, result, recheckBands)
+        : undefined;
+    if (characterWraps) return yield* resettleCharacterWrap(characterWraps, result, seededHolds);
     // The seeded pass moves no zone: no pass before it in this settle recorded a prediction.
-    if (exclusionMapsEqual(zonesByPage, nextZones)) return result;
+    if (seededHolds) return provenSeed ? settled(result) : result;
+    if (
+      priorZoneReads &&
+      priorZoneReads.last >= 0 &&
+      options.session &&
+      options.session.stats.placed > 0 &&
+      onlyUnreadTablesRemoved(
+        bodies,
+        zonesByPage,
+        nextZones,
+        Math.min(priorZoneReads.first, options.session.stats.reusedPages),
+        Math.max(result.pages.length - 1, priorZoneReads.last)
+      )
+    )
+      return settled(result);
+    // An offset alone can change the anchor line. Replay the affected pages
+    // under the new offsets and confirm the resulting zones as usual.
+    if (changedOffsets && options.session)
+      offsetSession = sessionForZoneChange(options.session, zonesByPage, nextZones);
     // A return to the seeded map is a cycle too.
     exclusionPasses.remember(zonesByPage);
     zonesByPage = new Map(nextZones);
@@ -351,20 +558,24 @@ function* settleExclusionLayout(
     return candidate;
   };
   function* publishConverged(
-    zones: ReadonlyMap<number, readonly ExclusionZone[]>
+    zones: ReadonlyMap<number, readonly ExclusionZone[]>,
+    fallback?: CyclePlacement['fallback']
   ): LayoutSteps<BlockLayoutResult> {
     // The caller's session still owns pre-relay pages; resuming it could replay the seeded
     // geometry. Build the converged result cold, then replace the session atomically.
     const candidateSession = options.session ? createLayoutSession() : undefined;
-    return publishCandidate(
-      yield* layoutExclusionCandidate({
-        ...options,
-        session: candidateSession,
-        drawingExclusionConverged: true,
-        drawingExclusionZonesByPage: zones,
-      }),
-      candidateSession
-    );
+    const candidate = yield* layoutExclusionCandidate({
+      ...options,
+      session: candidateSession,
+      drawingExclusionConverged: true,
+      drawingExclusionZonesByPage: zones,
+    });
+    if (fallback) {
+      const retry = fallback(collectZones(candidate.pages), candidate.pages);
+      if (retry) return yield* publishConverged(retry);
+      if (candidateSession) splitTableCheckpoints.add(candidateSession.checkpoints);
+    }
+    return publishCandidate(candidate, candidateSession);
   }
   // A reflow that keeps reaching a new low of changed zones is still settling, even when one
   // pass moves a few more zones than the pass before it.
@@ -399,11 +610,13 @@ function* settleExclusionLayout(
     if (transition.kind === 'stable') return 'stable';
     noteChanges(zonesByPage, nextZones);
     if (transition.kind === 'cycle' && previousPages) return 'fresh';
+    if (transition.kind === 'cycle') cycleFallback = transition.fallback;
     zonesByPage = transition.kind === 'cycle' ? transition.zones : new Map(nextZones);
     return transition.kind;
   };
   for (let pass = 0; pass < exclusionPasses.maxPasses; pass += 1) {
-    const candidateSession = options.session ? createLayoutSession() : undefined;
+    const candidateSession = offsetSession ?? (options.session ? createLayoutSession() : undefined);
+    offsetSession = undefined;
     result = yield* layoutExclusionCandidate(
       {
         ...options,
@@ -443,7 +656,7 @@ function* settleExclusionLayout(
       } else lastDrift = drift;
     }
     const verdict = applyTransition(nextZones, false);
-    if (verdict === 'stable') return publishCandidate(result, candidateSession);
+    if (verdict === 'stable') return settled(publishCandidate(result, candidateSession));
     if (verdict === 'fresh') return yield* settleFresh();
     if (verdict === 'cycle') {
       converged = true;
@@ -469,7 +682,7 @@ function* settleExclusionLayout(
       if (fallback) return fallback;
       const nextZones = collectZones(result.pages);
       const verdict = applyTransition(nextZones, true);
-      if (verdict === 'stable') return publishCandidate(result, candidateSession);
+      if (verdict === 'stable') return settled(publishCandidate(result, candidateSession));
       if (verdict === 'fresh') return yield* settleFresh();
       if (verdict === 'cycle') {
         converged = true;
@@ -492,5 +705,5 @@ function* settleExclusionLayout(
     if (options.session) markSessionUnsettled(options.session);
     return published;
   }
-  return yield* publishConverged(zonesByPage);
+  return yield* publishConverged(zonesByPage, cycleFallback);
 }

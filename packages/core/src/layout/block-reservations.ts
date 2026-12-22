@@ -9,6 +9,11 @@
 // Units are points, the unit body flow positions in. Values are quantized to a quarter
 // point so a measurement that wobbles by float noise does not relayout the document.
 
+import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import type { ResolvedListItem } from './list-resolve.ts';
+import type { PreparedBlock } from './section-prepass-types.ts';
+import { resolveParagraphLayoutInputs, type StyleCascadeTable } from './style-cascade.ts';
+
 /** Upper bound for one reservation: a few pages. Larger answers are host bugs. */
 export const MAX_BLOCK_RESERVATION_PT = 4 * 1584;
 const QUANTUM = 4;
@@ -96,17 +101,25 @@ function usableInset(
  * column: the inset joins the indents, so every placement that reads `indent.left` and
  * `available` (lines, markers, borders, shading, boundaries) lands inside the inset.
  */
-export function resolveInsetParagraph<
-  T extends {
-    readonly indent: { left: number; right: number; hanging: number; firstLine: number };
-    readonly spacing: { readonly before: number; readonly after: number };
-  },
->(
+export function resolveInsetParagraph(
   reservations: BlockReservations | undefined,
-  paragraphId: string,
-  resolve: (width: number) => T,
-  width: number
-): T {
+  paragraph: OoxmlElement,
+  width: number,
+  styleCascade: StyleCascadeTable | undefined,
+  listItem: ResolvedListItem | undefined,
+  lineUnitPt: number | undefined
+): ReturnType<typeof resolveParagraphLayoutInputs> {
+  const paragraphId = paragraph.id;
+  const resolve = (column: number) =>
+    resolveParagraphLayoutInputs(
+      paragraph,
+      column,
+      styleCascade,
+      listItem,
+      undefined,
+      false,
+      lineUnitPt
+    );
   const room = reservations?.insetOf?.(paragraphId);
   if (!room) return resolve(width);
   const inset = usableInset(reservations, paragraphId, width);
@@ -129,9 +142,11 @@ export function resolveInsetParagraph<
 export function insetLeftOf(
   reservations: BlockReservations | undefined,
   paragraphId: string,
-  width: number
+  width: number,
+  /** A right-to-left marker is placed from the right edge, which the inset already moved. */
+  rtl: boolean
 ): number {
-  return usableInset(reservations, paragraphId, width)?.left ?? 0;
+  return rtl ? 0 : (usableInset(reservations, paragraphId, width)?.left ?? 0);
 }
 
 /** The column an in-flow table paginates in, narrowed by its inset. Positioned tables pass false. */
@@ -180,6 +195,64 @@ export function paragraphReservation(
         pageHeight()
       )
     : reservedAfterOf(reservations, id);
+}
+
+/** The insets of the prepared paragraphs, for the height a keep-with-next chain needs. */
+export function preparedInsetAt(
+  reservations: BlockReservations | undefined,
+  prepared: readonly PreparedBlock[]
+): (index: number) => BlockInset | undefined {
+  return (index) => {
+    const block = prepared[index];
+    return block?.kind === 'paragraph' ? reservations?.insetOf?.(block.paragraph.id) : undefined;
+  };
+}
+
+/** Host room around one placed paragraph, in points. */
+export interface ParagraphRoom {
+  readonly top: number;
+  readonly bottom: number;
+  /** The widget's own height after the last line. */
+  readonly after: number;
+}
+
+/**
+ * Host chrome owns this view padding. Word can suppress authored spacing, but cannot remove
+ * room reserved for a disclosure header or the surrounding container frame. A collapsed mark
+ * has no room, and a framed paragraph has no padding.
+ */
+export function paragraphRoom(
+  { blockReservations: reservations }: { readonly blockReservations?: BlockReservations },
+  entry: Parameters<typeof paragraphReservation>[1] & { readonly frame?: unknown },
+  lines: Parameters<typeof paragraphReservation>[2],
+  pageHeight: () => number,
+  collapsedMark: boolean
+): ParagraphRoom {
+  if (!reservations || collapsedMark) return { top: 0, bottom: 0, after: 0 };
+  const inset = entry.frame ? undefined : reservations.insetOf?.(entry.paragraph.id);
+  return {
+    top: inset?.top ?? 0,
+    bottom: inset?.bottom ?? 0,
+    after: paragraphReservation(reservations, entry, lines, pageHeight),
+  };
+}
+
+/**
+ * The extent a paragraph needs on the page to keep its host room with it. When the paragraph
+ * and its widget fit an empty page but not the rest of this one, both move on, as Word moves
+ * the line of an inline picture. Larger widgets stay, and their room clips at the page end.
+ */
+export function neededWithRoom(
+  needed: number,
+  room: ParagraphRoom,
+  opening: number,
+  lines: readonly { readonly height: number }[],
+  pageHeight: () => number
+): number {
+  const reserved = room.after + room.bottom;
+  if (reserved <= 0) return needed;
+  const whole = opening + lines.reduce((sum, line) => sum + line.height, 0) + reserved;
+  return whole <= pageHeight() ? Math.max(needed, whole) : needed;
 }
 
 /**

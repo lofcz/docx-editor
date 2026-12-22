@@ -22,6 +22,7 @@ import {
   type MappedMarkdown,
 } from './markdown-source-map.ts';
 import { nestedTableHtml, tableWidth } from './markdown-nested-table.ts';
+import type { rulesOfNextParagraph } from './markdown-horizontal-rule.ts';
 import type { MarkdownSourceCapture } from './markdown-inline.ts';
 
 export interface TranslationContext {
@@ -36,6 +37,8 @@ export interface TranslationContext {
     readonly { readonly start: number; readonly end: number }[]
   >;
   readonly horizontalRuleParagraphStyles?: ReadonlySet<string>;
+  /** Rules that the next paragraph draws (`rulesOfNextParagraph`); with rule styles only. */
+  readonly nextParagraphRules?: ReturnType<typeof rulesOfNextParagraph>;
   readonly hardBreakHtml?: boolean;
   readonly suppressBold?: boolean;
   readonly displayMode: SemanticLayout['displayMode'];

@@ -10,6 +10,7 @@ import type {
   PaginatedSurfacePerf,
   SurfaceEditingMode,
 } from '../../../../packages/core/src/editor/paginated-surface-contract.ts';
+import { moveSelectedText } from '../../../../packages/core/src/editor/surface-text-move.ts';
 import {
   findTableInteractionAt,
   tableInteractionIndex,
@@ -88,6 +89,14 @@ export interface DocxEditorE2EHook {
     startFraction: number,
     endFraction: number
   ): { readonly expectedText: string; readonly pageCount: number } | null;
+  /**
+   * Drop the selection at the start of the paragraph at `fraction`, as a text drag does: a move,
+   * or a copy with `copy`. Returns the outcome and how many writes the drop committed.
+   */
+  dropBenchmarkSelection(
+    fraction: number,
+    copy: boolean
+  ): { readonly ok: boolean; readonly outcome: string | null; readonly writes: number } | null;
   undoBenchmarkEdit(): boolean;
   innerTableId(): string | null;
   outerTableId(): string | null;
@@ -106,6 +115,20 @@ export interface DocxEditorE2EHook {
 
 function surface(editor: Editor | null) {
   return (editor as DocxEditorInstance | null)?.surface ?? null;
+}
+
+// The document may open in suggesting mode because of w:trackRevisions
+// (CT_OnOff, ECMA-376 Part 1 §17.15.1.89). Switch the editor before
+// measuring. A surface-only change leaves the toolbar in the old mode.
+function prepareBenchmarkMode(editor: Editor, mode: SurfaceEditingMode): void {
+  const expected = mode === 'edit' ? 'editing' : mode === 'suggest' ? 'suggesting' : 'viewing';
+  if (editor.getEditingMode() !== expected) {
+    const result = editor.setEditingMode(expected);
+    if (!result.ok)
+      throw new Error('Cannot start the benchmark in ' + expected + ' mode: ' + result.reason);
+  }
+  if (editor.snapshot().editingMode !== expected)
+    throw new Error('The benchmark requires ' + expected + ' mode');
 }
 
 function documentPart(editor: Editor | null): OoxmlPart | null {
@@ -316,9 +339,11 @@ export function createDocxEditorE2EHook(getEditor: () => Editor | null): DocxEdi
       return editor?.fontMeasurement().measurer ?? null;
     },
     prepareEditBenchmark(fraction, mode, offsetFraction = 0) {
-      const currentSurface = surface(getEditor());
+      const editor = getEditor();
+      const currentSurface = surface(editor);
       const pages = document.querySelector<HTMLElement>('.docx-pages');
-      if (!currentSurface || !pages) return null;
+      if (!editor || !currentSurface || !pages) return null;
+      prepareBenchmarkMode(editor, mode);
       const paragraphIds = currentSurface.session.paragraphIds();
       if (paragraphIds.length === 0) return null;
       const bounded = Math.min(1, Math.max(0, fraction));
@@ -326,7 +351,6 @@ export function createDocxEditorE2EHook(getEditor: () => Editor | null): DocxEdi
       const textLength = paragraphTextFromLayout(currentSurface.layout(), paragraphId).length;
       const offset = Math.round(textLength * Math.min(1, Math.max(0, offsetFraction)));
       const position = { paragraphId, offset };
-      currentSurface.setEditingMode(mode);
       currentSurface.setSelection({ anchor: position, head: position });
       currentSurface.revealPosition(position, { block: 'center' });
       pages.focus({ preventScroll: true });
@@ -354,15 +378,28 @@ export function createDocxEditorE2EHook(getEditor: () => Editor | null): DocxEdi
       return part ? paragraphTextOf(part, paragraphId) : null;
     },
     prepareClipboardBenchmark(startFraction, endFraction) {
-      const currentSurface = surface(getEditor());
-      if (!currentSurface) return null;
+      const editor = getEditor();
+      const currentSurface = surface(editor);
+      if (!editor || !currentSurface) return null;
+      prepareBenchmarkMode(editor, 'edit');
       const ids = currentSurface.session.paragraphIds();
       if (ids.length === 0) return null;
       const at = (fraction: number) =>
         Math.floor((ids.length - 1) * Math.min(1, Math.max(0, fraction)));
-      const startId = ids[Math.min(at(startFraction), at(endFraction))]!;
-      const endId = ids[Math.max(at(startFraction), at(endFraction))]!;
-      currentSurface.setEditingMode('edit');
+      const first = Math.min(at(startFraction), at(endFraction));
+      const last = Math.max(at(startFraction), at(endFraction));
+      const startId = ids[first]!;
+      const endId = ids[last]!;
+      // This fixture selects whole paragraphs. Its plain-text copy keeps insertions and
+      // excludes deletions, while selectedText() includes the struck text in markup view.
+      // ECMA-376 Part 1: w:ins (CT_RunTrackChange, §17.13.5.18), w:del
+      // (CT_RunTrackChange, §17.13.5.14), and w:delText (CT_Text, §17.3.3.7).
+      const paragraphs: string[] = [];
+      for (let index = first; index <= last; index++) {
+        const paragraph = editor.getParagraphText(ids[index]!);
+        if (!paragraph) return null;
+        paragraphs.push(paragraph.acceptedText);
+      }
       currentSurface.setSelection({
         anchor: { paragraphId: startId, offset: 0 },
         head: {
@@ -371,8 +408,31 @@ export function createDocxEditorE2EHook(getEditor: () => Editor | null): DocxEdi
         },
       });
       return {
-        expectedText: currentSurface.selectedText(),
+        expectedText: paragraphs.join('\n'),
         pageCount: currentSurface.layout().pages.length,
+      };
+    },
+    dropBenchmarkSelection(fraction, copy) {
+      const currentSurface = surface(getEditor());
+      if (!currentSurface) return null;
+      const order = () => currentSurface.session.paragraphIds();
+      const ids = order();
+      const target = ids[Math.floor((ids.length - 1) * Math.min(1, Math.max(0, fraction)))];
+      if (!target) return null;
+      const revision = currentSurface.session.packageRevision();
+      const result = moveSelectedText(
+        {
+          surface: currentSurface,
+          paragraphOrder: order,
+          copy: () => currentSurface.copyFlavours(),
+        },
+        { paragraphId: target, offset: 0 },
+        copy
+      );
+      return {
+        ok: result.ok,
+        outcome: result.ok ? result.outcome : null,
+        writes: currentSurface.session.packageRevision() - revision,
       };
     },
     undoBenchmarkEdit() {
@@ -444,7 +504,8 @@ export function createDocxEditorE2EHook(getEditor: () => Editor | null): DocxEdi
           offsetX,
           pageIndex
         );
-        if (hit?.kind !== 'insertRow' || hit.tableId !== tableId) return null;
+        // The row "+" is in the row controls, which show for a pointer inside the row.
+        if (!hit || hit.tableId !== tableId) return null;
         return clientPoint(editor, layout, pages, pageIndex, contentX, contentY);
       }
       const column = options.column ?? 0;

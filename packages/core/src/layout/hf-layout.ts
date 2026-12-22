@@ -1,11 +1,12 @@
-import { storyListMarkerToken } from './hf-list-marker-token.ts';
-export { storyListMarkerToken } from './hf-list-marker-token.ts';
+import { pageNumberLine } from './hf-page-number-line.ts';
 import { inlineWidgetProducer } from './inline-widget-layout.ts';
 import {
   readPositionedHeaderFrames,
   placePositionedHeaderFrames,
 } from './header-positioned-frames.ts';
+import { storyMeasurement } from './story-measurer.ts';
 import { withFieldResultsProducer } from './field-results-producer.ts';
+import { withHyphenationProducer } from './pass-producer.ts';
 import { characterStyleValuesToken } from './character-style-tokens.ts';
 import { characterHeaderPageToken } from './character-header-pages.ts';
 import { headerTopMarginOrigin } from './header-footer-drawing-origin.ts';
@@ -26,6 +27,7 @@ import { headerTopMarginOrigin } from './header-footer-drawing-origin.ts';
 //
 
 import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
+import { mapNoteAreaBoxes } from './note-area-boxes.ts';
 import type { OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { stableHash } from '../store/comparators/canonical.ts';
 import { canonicalOoxmlFingerprint } from '../store/package/ooxml-tree.ts';
@@ -39,7 +41,7 @@ import {
 } from './field-projection.ts';
 import { framedTokenJoin, type ParagraphLayoutCache } from './layout-cache.ts';
 import type { PendingLine } from './paragraph-flow.ts';
-import { drawingResourceLayoutToken } from './inline-drawing-source.ts';
+import { pushDrawingRecordResourceTokens } from './drawing-resource-keys.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
 import type { RevisionDisplayMode } from './revision-projection.ts';
 import type { AnchoredDrawingRecord } from './drawing-layout.ts';
@@ -54,7 +56,11 @@ import { sortStoryDrawingsForPaint } from './drawing-overlap.ts';
 import { storyDrawingWrapZones } from './hf-cell-anchor-wrap.ts';
 import { flowBlocksInBox } from './semantic-table-layout.ts';
 import { noteUnsettledExclusionReflow } from './unsettled-exclusion-layout.ts';
-import { forEachStoryDrawing, ownedTextboxStories } from './semantic-record-queries.ts';
+import {
+  forEachStoryDrawing,
+  forEachStoryParagraphFragment,
+  ownedTextboxStories,
+} from './semantic-record-queries.ts';
 import { withResolvedListItems, type ResolvedListItem } from './list-resolve.ts';
 import type { ListCounterSnapshot } from './list-counters.ts';
 import type { NumberingIndex } from './numbering-index.ts';
@@ -77,7 +83,7 @@ import {
 import { withoutFloatingTableZones } from './table-float-overlap.ts';
 import { placeHeaderPageFrame, readHeaderPageFrame } from './header-page-frame.ts';
 import { layoutStoryWithTextFrames } from './story-text-frames.ts';
-import { createBoundedContextCache } from './bounded-context-cache.ts';
+import { createStoryContextCache } from './bounded-context-cache.ts';
 import {
   pageContextOnSide,
   storyHoldsPositionedContent,
@@ -94,33 +100,7 @@ import {
  */
 const FOOTER_GROWTH_PASSES = 3;
 
-/**
- * Distinct PAGE-dependent contexts retained before LRU eviction.
- *
- * Finalize stores projected furniture on each page record, so eviction cannot drop published
- * geometry. The bound only prevents the per-story cache from retaining every historical
- * `(pageNumber, pageCount)` pair across edits.
- *
- * When the caller does not pass its own bound, this is the floor, and the bound grows with the
- * document: see {@link HF_PAGE_CONTEXTS_PER_PAGE}.
- */
-export const DEFAULT_MAX_HF_PAGE_CONTEXT_ENTRIES = 128;
-
-/**
- * Contexts the default bound keeps per page of the highest page number the story has served.
- *
- * The cache must hold one pass's working set. A footer with PAGE and NUMPAGES asks for two
- * contexts per page it lands on (the provisional page count while the pass runs, then the final
- * one), and a shared footer lands on every page. At a fixed 128, a 500-page document evicted
- * each context before the next keystroke asked for it again, so every keystroke re-laid the
- * footer hundreds of times. Sizing by page number keeps a short document's cache as small as
- * before; the third slot per page leaves room for the previous page count after an edit.
- */
-const HF_PAGE_CONTEXTS_PER_PAGE = 3;
-
-/** The adaptive bound's ceiling, so a hostile page count cannot size the cache. */
-const MAX_ADAPTIVE_HF_PAGE_CONTEXT_ENTRIES = 4096;
-
+export { DEFAULT_MAX_HF_PAGE_CONTEXT_ENTRIES } from './bounded-context-cache.ts';
 export type { HeaderFooterLayoutPageContext, HeaderFooterPageContext } from './hf-page-context.ts';
 
 export interface HeaderFooterStoryLayout {
@@ -260,17 +240,21 @@ export function layoutHeaderFooterStory(
   inputs?: HeaderFooterStoryInputs
 ): HeaderFooterStoryLayout {
   if (inputs?.showFieldCodes) producer += '|field-codes';
-  producer = withFieldResultsProducer(inlineWidgetProducer(producer, measurer) ?? producer);
+  producer = withHyphenationProducer(
+    withFieldResultsProducer(inlineWidgetProducer(producer, measurer) ?? producer),
+    styleCascade
+  );
   const revisionAuthorFilter = inputs?.revisionAuthorFilter;
   const pageFrame = readHeaderPageFrame(part);
   const positionedFrames = readPositionedHeaderFrames(part);
-  const positionedContent = storyHoldsPositionedContent(part) || undefined;
+  const positionedContent = storyHoldsPositionedContent(part, styleCascade) || undefined;
   const detected = detectStoryPageFields(part.root);
   // An `inside`/`outside` frame moves with the sheet's parity, so the story needs a page
   // context even when no page field is detected in it.
   const needs = pageFrame?.parity ? { ...detected, hasPageParity: true } : detected;
-  const contextCache = createBoundedContextCache<HeaderFooterStoryLayout>(
-    maxPageContextEntries ?? DEFAULT_MAX_HF_PAGE_CONTEXT_ENTRIES
+  const contextCache = createStoryContextCache<HeaderFooterStoryLayout>(
+    maxPageContextEntries,
+    storyNeedsPageFields(needs)
   );
   // WITH the display mode, like every other consumer of this list. The inline flow already
   // received it — a deleted run vanished from a header in `proposed` — while the block list
@@ -301,6 +285,15 @@ export function layoutHeaderFooterStory(
   // Likewise for text-anchored story frames, so longer page numbers never move the story text.
   let storyFramesAdmitted: boolean | undefined;
 
+  const numberLine =
+    needs.hasPage &&
+    !positionedContent &&
+    !pageFrame &&
+    !positionedFrames &&
+    !inputs?.showFieldCodes
+      ? pageNumberLine(blocks)
+      : undefined;
+  const measurement = storyMeasurement(measurer);
   const layoutOnce = (ctx: HeaderFooterLayoutPageContext | undefined): HeaderFooterStoryLayout => {
     const effectiveCtx =
       storyNeedsPageFields(needs) ||
@@ -337,15 +330,12 @@ export function layoutHeaderFooterStory(
     if (token === '') {
       if (baseline) return baseline;
     } else {
-      const cached = contextCache.get(token);
+      const cached = contextCache.get(token, pageNumber);
       if (cached) return cached;
-      // Only a PAGE-field story needs a context per page. One whose sole page dependence is an
-      // anchored drawing keys by page number too, but lays out the same on every page, so it
-      // keeps the floor rather than holding one identical layout per page.
-      if (maxPageContextEntries === undefined && storyNeedsPageFields(needs)) {
-        contextCache.growTo(
-          Math.min(MAX_ADAPTIVE_HF_PAGE_CONTEXT_ENTRIES, pageNumber * HF_PAGE_CONTEXTS_PER_PAGE)
-        );
+      const repeated = effectiveCtx && numberLine?.project(effectiveCtx, measurement.current);
+      if (repeated) {
+        contextCache.set(token, repeated);
+        return repeated;
       }
     }
 
@@ -410,7 +400,7 @@ export function layoutHeaderFooterStory(
       projection: import('../store/package/drawing-projection.ts').DrawingProjection
     ) =>
       layoutTextboxStory(projection, {
-        measurer,
+        measurer: measurement.current,
         producer:
           producer +
           token +
@@ -450,7 +440,7 @@ export function layoutHeaderFooterStory(
       : undefined;
 
     let exclusionZones: readonly ExclusionZone[] = Object.freeze([]);
-    // The zones of the story's own floating tables, which every flow pass wraps around.
+    // Zones every flow pass wraps around: the story's floating tables, or its frames' bands.
     let tableZones: readonly ExclusionZone[] = Object.freeze([]);
     let flow!: { readonly blocks: BlockFragmentRecord[]; readonly bottom: number };
     let plainStory = false;
@@ -464,7 +454,7 @@ export function layoutHeaderFooterStory(
     const flowBlocks = floatingGeometry ? floatingSplit.flowBlocks : blocks;
     // Only the story's own flow keeps its last paragraph's automatic space after, not a frame.
     const plainDeps = (storyEnd = false) => ({
-      measurer,
+      measurer: measurement.current,
       cache,
       producer:
         producer +
@@ -494,7 +484,7 @@ export function layoutHeaderFooterStory(
         : {}),
       ...(tableZones.length > 0 ? { pageExclusionZones: () => exclusionZones } : {}),
     });
-    // Before mode 15, header and footer anchors wrap text; cells read it via `anchorsWrapText`.
+    // Table cells wrap in all modes. Other header and footer paragraphs wrap from mode 15.
     const anchorsWrapText = hasCompatibilityRule(
       inputs?.compatibilityMode,
       'headerFooterAnchorsWrapText'
@@ -505,7 +495,7 @@ export function layoutHeaderFooterStory(
     const drawingDeps = (collectAnchoredDrawings: typeof collect, storyEnd = false) => ({
       ...plainDeps(storyEnd),
       hostedStory,
-      anchorsWrapText,
+      headerFooterAnchorsWrapText: anchorsWrapText,
       inlineDrawingLayout,
       anchorFrameBase,
       pageContentClip: () => storyPageClip(anchorFrameBase(), effectiveCtx?.storyTop),
@@ -542,7 +532,9 @@ export function layoutHeaderFooterStory(
             pendingAnchoredDrawings,
             inlineDrawingLayout,
             contentWidth,
-            source
+            source,
+            // A footer's top follows its own height, so its page bands stay unshifted.
+            topMarginOrigin
           );
           const nextZones = tableZones.length ? [...tableZones, ...drawingZones] : drawingZones;
           if (drawingZones.length === 0) {
@@ -597,7 +589,8 @@ export function layoutHeaderFooterStory(
               flow,
               contentWidth,
               effectiveCtx?.sheetNumber ?? pageNumber,
-              decideFrame
+              decideFrame,
+              anchorsWrapText
             )
           : null;
       if (decideFrame) frameAdmitted = placed !== null;
@@ -716,11 +709,16 @@ export function layoutHeaderFooterStory(
     // Text-anchored frames that no fixed lane describes take their place beside the story.
     if (plainStory && flow === unframed && storyFramesAdmitted !== false) {
       if (effectiveCtx && storyFramesAdmitted === undefined) layoutOnce(undefined);
+      const footer = part.root.localName === 'ftr';
+      const wrapZones = () => exclusionZones;
       const placed = layoutStoryWithTextFrames(
         flowBlocks,
-        (source) => (flowStory(source, 0), flow),
-        (paragraphs, width) => flowBlocksInBox(paragraphs, 0, width, 0, 0, plainDeps()),
-        { contentWidth, ...hfPageContext, footer: part.root.localName === 'ftr' },
+        {
+          story: (source, zones = []) => ((tableZones = zones), flowStory(source, 0), flow),
+          frame: (paragraphs, width) => flowBlocksInBox(paragraphs, 0, width, 0, 0, plainDeps()),
+          styles: styleCascade,
+        },
+        { contentWidth, ...hfPageContext, footer, anchorsWrapText, wrapZones },
         (framed) => (flow = framed),
         effectiveCtx !== undefined && storyFramesAdmitted === true
       );
@@ -759,6 +757,7 @@ export function layoutHeaderFooterStory(
     if (token === '') {
       baseline = story;
     } else {
+      if (plainStory && flow === unframed) numberLine?.remember(story, effectiveCtx);
       contextCache.set(token, story);
     }
     return story;
@@ -809,23 +808,7 @@ export function remapPage(page: PageRecord, globalIndex: number, sheetY: number)
   const shiftNoteArea = (
     area: import('./semantic-records.ts').NoteAreaRecord | undefined
   ): import('./semantic-records.ts').NoteAreaRecord | undefined => {
-    if (!area) return undefined;
-    return {
-      ...area,
-      box: shiftBox(area.box),
-      ...(area.separator
-        ? { separator: { ...area.separator, box: shiftBox(area.separator.box) } }
-        : {}),
-      ...(area.continuationNotice
-        ? {
-            continuationNotice: {
-              ...area.continuationNotice,
-              box: shiftBox(area.continuationNotice.box),
-            },
-          }
-        : {}),
-      notes: area.notes.map((note) => ({ ...note, box: shiftBox(note.box) })),
-    };
+    return area ? mapNoteAreaBoxes(area, shiftBox) : undefined;
   };
   const header = shiftFurniture(page.header);
   const footer = shiftFurniture(page.footer);
@@ -842,6 +825,50 @@ export function remapPage(page: PageRecord, globalIndex: number, sheetY: number)
     ...(footnotes ? { footnotes } : {}),
     ...(endnotes ? { endnotes } : {}),
   };
+}
+
+/** Memoized per story object, exactly like {@link storyDrawingResourceTokens}. */
+const storyListMarkerTokens = new WeakMap<HeaderFooterStoryLayout, string>();
+
+/**
+ * Marker identity of every list item a header/footer story paints.
+ *
+ * The exact sibling of {@link storyDrawingResourceToken}, and for the same reason. What
+ * otherwise identifies a story — `contentKey` and `flowHeight` — describes the AUTHORED part,
+ * and neither moves when `numbering.xml` changes: the definition lives in a different part, and
+ * a marker sits in the hanging-indent slot, so the story is exactly as tall with `1.` as with
+ * `vii.`. Without this the unchanged-pass early exit finds every key equal and returns the
+ * previous pages BY IDENTITY, furniture included.
+ *
+ * Measured before this existed: a body edit that also changed the numbering left six reused
+ * pages showing the old header marker and the one rebuilt page showing the new one — two
+ * different numbers for the same header in one section.
+ *
+ * Walks with {@link forEachStoryParagraphFragment}, which descends into each anchored
+ * drawing's text-box story exactly like {@link storyDrawingResourceToken}'s walk does: a
+ * `w:numPr` paragraph inside a `wps:txbx` carries a marker record too, and a `numbering.xml`
+ * edit moves neither `contentKey` nor `flowHeight`, so without the descent a reused page
+ * kept showing the old number inside the box.
+ */
+export function storyListMarkerToken(story: HeaderFooterStoryLayout): string {
+  const cached = storyListMarkerTokens.get(story);
+  if (cached !== undefined) return cached;
+  const tokens: string[] = [];
+  forEachStoryParagraphFragment(story, (fragment) => {
+    const marker = fragment.marker;
+    if (marker) {
+      // Length-framed at both levels: `marker.text` is expanded `w:lvlText` and `numFmt`
+      // is read verbatim from the file, so any separator the content can contain lets two
+      // different marker states concatenate to one token and reuse a header page showing
+      // the old numbers.
+      tokens.push(
+        framedTokenJoin([fragment.paragraphId, marker.text, marker.numFmt, String(marker.level)])
+      );
+    }
+  });
+  const token = tokens.length === 0 ? '' : `|list:${framedTokenJoin(tokens)}`;
+  storyListMarkerTokens.set(story, token);
+  return token;
 }
 
 /**
@@ -878,7 +905,7 @@ export function storyDrawingResourceToken(story: HeaderFooterStoryLayout): strin
   if (cached !== undefined) return cached;
   const tokens: string[] = [];
   forEachStoryDrawing(story, (drawing) => {
-    tokens.push(drawingResourceLayoutToken(drawing.resource));
+    pushDrawingRecordResourceTokens(drawing, tokens);
     for (const owned of ownedTextboxStories(drawing)) {
       const clipped = owned.story.clippedResourceToken;
       if (clipped) tokens.push(`clip:${clipped}`);
@@ -929,7 +956,9 @@ export function furnitureLayoutContext(
       }
     | undefined,
   headerDistance: number,
-  footerDistance: number
+  footerDistance: number,
+  /** The section-local page that shows the `first` variant (`headerFooterVariantFor`). */
+  titlePageIndex = 0
 ): string {
   if (!furniture) return '';
   // Length-framed fields, entries, and sections: the marker token embeds expanded
@@ -941,11 +970,13 @@ export function furnitureLayoutContext(
       [...source].map(([variant, story]) => framedStoryEntry(`${prefix}${variant}`, story)).sort()
     );
   return (
-    `|hf:${headerDistance},${footerDistance},${furniture.titlePage ? 1 : 0}${furniture.evenAndOddHeaders ? 1 : 0};` +
+    `|hf:${headerDistance},${footerDistance},${furniture.titlePage ? 1 + titlePageIndex : 0}${furniture.evenAndOddHeaders ? 1 : 0};` +
     framedTokenJoin([
       stories('h', furniture.headers),
       stories('f', furniture.footers),
       characterHeaderPageToken(furniture),
+      // The page count a pass sizes its stories under (`furniture-page-count.ts`).
+      String((furniture as { readonly pageCount?: number }).pageCount ?? ''),
     ])
   );
 }

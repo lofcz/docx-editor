@@ -2,7 +2,7 @@
 //
 // The painted pages are contenteditable, so the browser draws the caret itself — one DEVICE
 // pixel, which on a 2x display is a hairline that reads as a rendering artefact rather than
-// a cursor. Every desktop word processor draws a two-pixel insertion point, so the engine
+// a cursor. A two-pixel insertion point reads as a cursor, so the engine
 // paints its own and suppresses the native one for exactly as long as it does.
 //
 // It also appears where the native caret does not. An EMPTY paragraph paints no text span,
@@ -39,11 +39,12 @@
 
 import {
   caretAt,
+  type CaretGeometry,
   type SemanticLayout,
   type SemanticSelection,
   type TextMeasurer,
 } from '@docx-editor.dev/core/layout';
-import { isBottomToTopCaret } from '../layout/table-cell-text-direction.ts';
+import { isVerticalCellCaret } from '../layout/table-cell-text-direction.ts';
 import {
   baselineShiftPtOf,
   DEFAULT_RUN_STYLE,
@@ -53,16 +54,17 @@ import { paragraphLinesFor } from '../layout/paragraph-lines.ts';
 import { clipParagraphBox } from '../layout/paragraph-frame-clip.ts';
 import { selectionRunStyle } from './surface-formatting.ts';
 import { hostTimers } from './host-realm.ts';
-import { isInHostUi } from './dom-selection.ts';
+import { isInHostUi } from './surface-host-ui.ts';
 import type { HighlightRect } from '../contracts/editor-highlights.ts';
 
 /** Where the insertion point paints: its host and its offset there, in CSS pixels. */
 interface CaretPlacement {
+  readonly geometry: CaretGeometry;
   readonly host: HTMLElement;
   readonly left: number;
   readonly top: number;
   readonly height: number;
-  readonly bottomToTop: boolean;
+  readonly verticalCell: boolean;
   /** Identifies the placement, so a repaint in place is told from a real move. */
   readonly key: string;
 }
@@ -87,6 +89,11 @@ export interface SurfaceCaretInput {
   /** When true, hide the engine caret (range selection / IME still take precedence). */
   readonly suppress?: boolean;
   /**
+   * With `suppress`, also hide the browser's caret: selected table cells keep a collapsed DOM
+   * selection in one cell, and its native caret would claim a position the cells do not have.
+   */
+  readonly hideNativeCaret?: boolean;
+  /**
    * Prefer this sheet when the same paragraph paints on multiple pages (open shared HF).
    */
   readonly preferredPageIndex?: number;
@@ -110,7 +117,7 @@ export interface SurfaceCaret {
    * write, so that decision waits for it, and it is made even when `write` throws. `write`
    * runs once, after the repaint; a repaint that throws leaves it unrun.
    */
-  updateAround(write: () => void): void;
+  updateAround(write: (caret?: CaretGeometry) => void): void;
   /** The insertion point at the selection head in client pixels, or null when unplaced. */
   clientRect(): HighlightRect | null;
   destroy(): void;
@@ -178,7 +185,7 @@ export function createSurfaceCaret(
   element.dataset.docxMarker = '';
   element.setAttribute('contenteditable', 'false');
   element.setAttribute('aria-hidden', 'true');
-  // Dark mode inverts `.docx-page-content` wholesale to get Word's dark page. The caret is
+  // Dark mode inverts `.docx-page-content` wholesale to get a dark page. The caret is
   // painted inside that subtree, so it counter-inverts the way images and highlights
   // already do — otherwise the dark theme's light `--doc-caret` inverts to dark-on-dark.
   // The stylesheet's contrast ring rides through the same inversion as the core it rings,
@@ -359,7 +366,7 @@ export function createSurfaceCaret(
       if (
         line &&
         !line.drawings?.length &&
-        !isBottomToTopCaret(geometry) &&
+        !isVerticalCellCaret(geometry) &&
         (line.spans.length > 0 || line.box.height > 0)
       ) {
         const style = typingStyle();
@@ -405,10 +412,11 @@ export function createSurfaceCaret(
     const hostKind = host === scopedHost ? (scopedHostKind ?? 'scoped') : 'body';
     return {
       host,
+      geometry,
       left: (geometry.x - (scopedOrigin?.x ?? 0)) * currentScale,
       top: (geometry.y - (scopedOrigin?.y ?? 0)) * currentScale,
       height: geometry.height * currentScale,
-      bottomToTop: isBottomToTopCaret(geometry),
+      verticalCell: isVerticalCellCaret(geometry),
       key: `${geometry.pageIndex}:${hostKind}:${geometry.x}:${geometry.y}:${geometry.height}`,
     };
   }
@@ -417,19 +425,25 @@ export function createSurfaceCaret(
     repaint(false);
   }
 
-  function updateAround(write: () => void): void {
-    repaint(true);
+  function updateAround(write: (caret?: CaretGeometry) => void): void {
+    const caret = repaint(true);
     try {
-      write();
+      write(caret);
     } finally {
       settle();
     }
   }
 
-  function repaint(selectionWriteFollows: boolean): void {
+  function repaint(selectionWriteFollows: boolean): CaretGeometry | undefined {
     const input = read();
     if (composing || !hasFocus() || input.suppress) {
       hide();
+      if (!composing && hasFocus() && input.suppress && input.hideNativeCaret) {
+        // Inline on the scoped story too: its `[contenteditable='true']` rule beats inheritance.
+        pagesLayer.style.setProperty('caret-color', 'transparent');
+        suppressedHost = input.scopedHost ?? null;
+        suppressedHost?.style.setProperty('caret-color', 'transparent');
+      }
       return;
     }
     // A range selection shows the browser's highlight; an insertion point inside it would
@@ -452,8 +466,8 @@ export function createSurfaceCaret(
     element.style.left = `${at.left}px`;
     element.style.top = `${at.top}px`;
     element.style.height = `${at.height}px`;
-    element.style.transformOrigin = at.bottomToTop ? '0 0' : '';
-    element.style.transform = at.bottomToTop ? 'rotate(-90deg)' : '';
+    element.style.transformOrigin = at.verticalCell ? '0 0' : '';
+    element.style.transform = at.verticalCell ? 'rotate(-90deg)' : '';
     if (element.parentNode !== host) host.append(element);
     observeVisibility();
     // Suppress the native caret only while ours is up, and inline so it beats the
@@ -470,6 +484,7 @@ export function createSurfaceCaret(
       placed = at.key;
       markMoving();
     }
+    if (!scopedHost && !input.scopedHostKind) return at.geometry;
   }
 
   /**
@@ -487,8 +502,8 @@ export function createSurfaceCaret(
     const left = origin.left + at.host.clientLeft + at.left;
     const top = origin.top + at.host.clientTop + at.top;
     // A bottom-to-top caret is rotated a quarter turn about its top-left corner.
-    const width = at.bottomToTop ? at.height : 0;
-    const height = at.bottomToTop ? 0 : at.height;
+    const width = at.verticalCell ? at.height : 0;
+    const height = at.verticalCell ? 0 : at.height;
     return { x: left, y: top, left, top, width, height, right: left + width, bottom: top + height };
   }
 

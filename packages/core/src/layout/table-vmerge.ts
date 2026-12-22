@@ -65,7 +65,7 @@ export interface VMergeResolveOptions {
    * follow, and neither can be seen from the rows alone in a whole-table resolve:
    *
    * - a continuation cell whose restart was placed on an EARLIER fragment heads the merge
-   *   here. Word keeps drawing a vertically merged cell on every page the merge crosses
+   *   here. Layout keeps drawing a vertically merged cell on every page the merge crosses
    *   (17.4.84 `w:vMerge`); dropping it leaves a hole in the continuation page's grid.
    * - a repeated `w:tblHeader` row (17.4.49) is a copy of a row already painted on an
    *   earlier page, so it hands no open merge to the body rows below it.
@@ -109,9 +109,12 @@ export function resolveVMergeSpans(
 
   const budgetExhausted = (): boolean => budget !== undefined && budget.cellsRemaining <= 0;
 
+  // Deleting the entry a Map iteration is on leaves the order of the rest unchanged.
   const flushActives = (): void => {
-    for (const col of [...activeByColumn.keys()]) closeColumn(col);
+    for (const col of activeByColumn.keys()) closeColumn(col);
   };
+  // One set for every row: a long table must not allocate per row.
+  const touched = new Set<number>();
 
   for (const row of rows) {
     if (budgetExhausted()) {
@@ -127,7 +130,7 @@ export function resolveVMergeSpans(
       claimedColumns?.clear();
     }
 
-    const touched = new Set<number>();
+    touched.clear();
     let rowAborted = false;
     for (const cell of row.cells) {
       if (budget) {
@@ -169,7 +172,7 @@ export function resolveVMergeSpans(
     }
 
     // Omitted columns end merges (same as a `.find()` miss in the old per-restart scan).
-    for (const col of [...activeByColumn.keys()]) {
+    for (const col of activeByColumn.keys()) {
       if (!touched.has(col)) closeColumn(col);
     }
   }

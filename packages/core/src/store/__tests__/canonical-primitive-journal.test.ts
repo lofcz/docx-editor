@@ -267,6 +267,25 @@ describe('canonical primitive journal (task 3.5)', () => {
     expect(starts).toEqual([3, 2]);
   });
 
+  test('deleting either l in Hello names the selected letter in the journal', () => {
+    for (const start of [2, 3]) {
+      const store = openStore();
+      const paragraphId = paragraphIdOf(store.bodyStore().part);
+      const journals: CanonicalPrimitiveJournal[] = [];
+      const stop = observeCanonicalPrimitiveJournal(store, (journal) => journals.push(journal));
+      const result = store.transact({ kind: 'body' }, (context) => {
+        context.apply({ op: 'deleteText', paragraphId, start, end: start + 1 });
+      });
+      stop();
+      expect(result.ok).toBe(true);
+      expect(journals[0]?.effects.find((effect) => effect.kind === 'spliceText')).toMatchObject({
+        utf16Start: start,
+        deleteCount: 1,
+        insert: '',
+      });
+    }
+  });
+
   test('a committed journal is frozen and delivered before transact returns', () => {
     // Positions in a journal are absolute against the tree this transaction just committed,
     // so delivery cannot wait for a later task: anything that moves the tree first invalidates
@@ -868,47 +887,7 @@ describe('journal capture is silent without observers (task 3.9)', () => {
   });
 });
 
-test('native text slices carry frozen source windows through structured journal cloning', () => {
-  const store = openStore();
-  const journals: CanonicalPrimitiveJournal[] = [];
-  observeCanonicalPrimitiveJournal(store, (journal) => journals.push(journal));
-  const before = store.bodyStore().part;
-  const paragraphId = paragraphIdOf(before);
-  const original = findNode(before, (node) => node.kind === 'textValue' && node.value === 'Hello');
-  const result = store.transact({ kind: 'body' }, (context) => {
-    context.apply({ op: 'insertText', paragraphId, offset: 0, text: 'New ' });
-    context.apply({
-      op: 'insertInlineContentControl',
-      paragraphId,
-      offset: 4,
-      text: 'X',
-      tag: 'slice',
-    });
-  });
-  expect(result.ok).toBe(true);
-  expect(journals).toHaveLength(1);
-  const slices = journals[0]!.effects.flatMap((effect) =>
-    effect.kind === 'putNode' &&
-    effect.descriptor.kind === 'textValue' &&
-    effect.descriptor.sourceText
-      ? [effect.descriptor]
-      : []
-  );
-  expect(slices).toHaveLength(1);
-  expect(slices[0]!.sourceText).toEqual([
-    {
-      logicalId: original.id,
-      utf16Start: 0,
-      utf16Length: 4,
-      beforeEffect: 1,
-    },
-  ]);
-  expect(Object.isFrozen(slices[0]!.sourceText)).toBe(true);
-  expect(Reflect.set(slices[0]!.sourceText![0]!, 'utf16Start', 99)).toBe(false);
-  expect(structuredClone(journals[0])).toEqual(journals[0]);
-});
-
-test('a rejected native slice cannot lend source provenance to the next transaction', () => {
+test('a rejected split leaves nothing in the next transaction journal', () => {
   const store = openStore();
   const journals: CanonicalPrimitiveJournal[] = [];
   observeCanonicalPrimitiveJournal(store, (journal) => journals.push(journal));

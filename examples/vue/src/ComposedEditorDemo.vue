@@ -2,7 +2,7 @@
   <!-- `?lang=ar` (or any shipped locale code) translates the chrome; the settings panel sets
        it. The library parts mirror on their own for a right-to-left catalog; the demo's own
        header is not a library part, so the wrapper takes the catalog direction. -->
-  <LocaleProvider :i18n="catalog">
+  <LocaleProvider :i18n="demoCatalog">
     <div
       :class="['docx-editor', 'demo-app', colorMode === 'dark' ? 'dark' : '']"
       data-testid="composed-mount"
@@ -20,16 +20,17 @@
          changes identity. The React demo does the same, so both open the same way.
 
          Authoring is ambient: comments and tracked changes take their `@w:author` from
-         `author`, the way the Office JS API sources it from context. A real app supplies
+         `author`, the way the Office.js API sources it from context. A real app supplies
          the signed-in user; a demo supplies a name so replies can be written at all. -->
       <DocxEditorRoot
         v-else
         :document="bytes"
         author="Demo Reviewer"
         mode="edit"
+        :locale="demoLocale()"
         :zoom-mode="DEMO_ZOOM_MODE"
         :modules="proModules"
-        :fonts="fonts ?? undefined"
+        :fonts="fonts"
         @font-error="onFontError"
       >
         <DemoEditorEffects @chart-pane="showPanel('chart')" @shape-pane="showPanel('shape')" />
@@ -43,7 +44,7 @@
         />
         <!-- The workspace: the page column with its dock, and the side panel beside it. -->
         <div class="demo-workspace">
-          <section class="demo-docpane" aria-label="Document">
+          <section ref="pane" class="demo-docpane" aria-label="Document">
             <DocumentDock :title="title" />
             <!-- The rulers are off until the reader turns them on in Settings. -->
             <div v-if="rulers" class="demo-ruler-row">
@@ -62,10 +63,16 @@
                 <DocxEditorContextMenu>
                   <CustomNodeContextMenu :on-edit-node="editCitation" />
                 </DocxEditorContextMenu>
+                <!-- The menu that a row, column, or table grip opens, from the same parts. -->
+                <DocxEditorTableMenu />
                 <DocxEditorHyperLink />
+                <DocxEditorEquation />
                 <DocxEditorReview :card="{ className: 'demo-review-card' }" />
               </DocxEditorViewport>
               <DocxEditorPageNumber />
+              <!-- Why edits are refused at the caret, pinned over the bottom of the workspace. -->
+              <DocxEditorWriteLockNotice />
+              <DocxEditorRefusalNotice />
               <!-- The library's loading overlay, pinned over the workspace (`.demo-main` is the
              positioned ancestor). Zero conditions wired here: the engine reports both the
              first open and a later one, so picking a large document through Open DOCX
@@ -96,6 +103,8 @@
             </DemoSidePanel>
           </template>
         </div>
+        <!-- Late font warnings must not move the page under the reader. -->
+        <DocxEditorFontNotice />
       </DocxEditorRoot>
     </div>
   </LocaleProvider>
@@ -105,6 +114,7 @@
 import { ref, watch } from 'vue';
 import {
   DocxEditorRoot,
+  DocxEditorFontNotice,
   DocxEditorViewport,
   DocxEditorContent,
   DocxEditorToolbar,
@@ -115,20 +125,34 @@ import {
   DocxEditorHeaderFooterChrome,
   DocxEditorNotesChrome,
   DocxEditorContextMenu,
+  DocxEditorTableMenu,
   DocxEditorHyperLink,
+  DocxEditorEquation,
   DocxEditorPageNumber,
+  DocxEditorWriteLockNotice,
+  DocxEditorRefusalNotice,
   DocxEditorLoading,
   LocaleProvider,
-  useDocxSource,
+  useFonts,
+  type EditorFontError,
 } from '@docx-editor.dev/vue';
-import { customNodesModule, reviewModule, type ActivatedCustomNode } from '@docx-editor.dev/pro';
+import {
+  browserSpellcheckModule,
+  customNodesModule,
+  reviewModule,
+  type ActivatedCustomNode,
+} from '@docx-editor.dev/pro';
 import { drawingModule } from '@docx-editor.dev/pro/drawing';
+import { hyphenationModule } from '@docx-editor.dev/pro/hyphenation';
+import { DEMO_HYPHENATION_PATTERNS } from '../../shared/demo-hyphenation';
 import {
   CustomNodeChrome,
   CustomNodeContextMenu,
   DocxEditorReview,
 } from '@docx-editor.dev/pro/vue';
 import { packagedFonts } from '@docx-editor.dev/fonts';
+import { demoFonts } from '../../shared/demo-fonts';
+import { emojiFonts } from '@docx-editor.dev/fonts/emoji';
 import { googleFonts } from '@docx-editor.dev/fonts/google';
 import EditorChrome from './EditorChrome.vue';
 import DocumentDock from './DocumentDock.vue';
@@ -140,15 +164,18 @@ import PerfHud from './PerfHud.vue';
 import CitationDialog from './CitationDialog.vue';
 import { DEMO_CITATION, type CitationFormState } from './demoCitation';
 import { storedReviewPane } from '../../shared/review-settings';
-import { DEMO_ZOOM_MODE, saveRulers, storedRulers } from '../../shared/demo-view';
-import { demoCatalog, demoDirection } from '../../shared/demo-language';
+import { DEMO_ZOOM_MODE, saveRulers, storedRulers, watchZoomCorner } from '../../shared/demo-view';
+import { demoCatalog, demoDirection, demoLocale } from '../../shared/demo-language';
 
 void DocxEditorMenu;
 const DocxEditorToolbarZoom = DocxEditorToolbar.Zoom;
 
-const props = defineProps<{ fixtureUrl: string }>();
+const props = defineProps<{
+  fixtureUrl: string;
+  bytes: Uint8Array | undefined;
+  loadError: Error | null;
+}>();
 
-const catalog = demoCatalog();
 const direction = demoDirection();
 
 const showAdapterSwitcher =
@@ -156,9 +183,12 @@ const showAdapterSwitcher =
 
 const proModules = [
   drawingModule(),
+  hyphenationModule({ patterns: DEMO_HYPHENATION_PATTERNS }),
   // The review settings panel's saved choice, or the example's start: initials markers for
-  // comments and tracked change balloons, as in the React example.
+  // comments and a manually opened pane for tracked changes.
   reviewModule({ pane: storedReviewPane() }),
+  // The browser's spellchecker and proofing extensions check the pages.
+  browserSpellcheckModule(),
   customNodesModule({
     nodes: [DEMO_CITATION],
     onDiagnostic: (diagnostic) => {
@@ -174,6 +204,15 @@ const title = ref(
     ?.replace(/\.docx$/i, '') ?? 'Document'
 );
 const colorMode = ref<'light' | 'dark'>('light');
+const pane = ref<HTMLElement | null>(null);
+watch(
+  pane,
+  (node, _, onCleanup) => {
+    const stop = watchZoomCorner(node);
+    if (stop) onCleanup(stop);
+  },
+  { flush: 'post' }
+);
 const rulers = ref(storedRulers());
 watch(rulers, saveRulers);
 // The side panel: closed at first, on the Settings tab when opened. Insert > Chart and Edit
@@ -194,15 +233,10 @@ const citationForm = ref<CitationFormState | null>(null);
 // a failed fetch reaches `onFontError` below and degrades to the fixed measurer.
 // `cjk: true` serves the East Asian families the sample names, in the background, as the
 // React demo does.
-const {
-  document: bytes,
-  fonts,
-  error: loadError,
-} = useDocxSource(props.fixtureUrl, {
-  fonts: [packagedFonts(), googleFonts({ cjk: true })],
-});
+const origins = useFonts(packagedFonts(), googleFonts({ cjk: true }), emojiFonts());
+const fonts = demoFonts(origins);
 
-function onFontError(error: { code: string; message: string }): void {
+function onFontError(error: EditorFontError): void {
   console.warn(`[fonts] ${error.code}: ${error.message}`);
 }
 

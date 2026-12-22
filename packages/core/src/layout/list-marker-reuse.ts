@@ -11,10 +11,19 @@
 // instead of its text, and the published records get their labels from the current list
 // items afterwards. A number whose width moves still changes the key and is laid out again.
 
+import { listItemNumberSource } from './cell-list-marker.ts';
 import { carryPageOrder } from './document-order.ts';
 import { framedTokenJoin } from './framed-token.ts';
 import { rtlListMarkerPieces } from './list-marker-bidi.ts';
-import { listMarkerAscent, listMarkerWidth } from './list-marker-geometry.ts';
+import { markerComplexStyle, markerComplexStyleFor } from './list-marker-complex-face.ts';
+import { ltrListMarkerPieces } from './list-marker-script.ts';
+import { listMarkerExtents, listMarkerWidth } from './list-marker-geometry.ts';
+import {
+  changedMarkerPieces,
+  listNumberChangeOf,
+  sameListNumberChange,
+} from './list-view-number.ts';
+import { paragraphIsRtl } from './rtl-paragraph.ts';
 import { carryPageLines } from './paragraph-lines.ts';
 import { carryPagePlacedIds } from './paragraph-range-rects.ts';
 import { carryPageTableContributions } from './table-caret-context.ts';
@@ -22,6 +31,7 @@ import type { ResolvedListItem } from './list-resolve.ts';
 import type {
   BlockFragmentRecord,
   ListMarkerRecord,
+  ParagraphFragmentRecord,
   PageRecord,
   SemanticLayout,
   TextMeasurer,
@@ -36,48 +46,45 @@ export function rememberListItemShape(item: ResolvedListItem, shapeToken: string
   shapeTokens.set(item, shapeToken);
 }
 
+/** Give `to`, an item derived from `from` with other marker text, the shape of `from`. */
+export function carryListItemShape(from: ResolvedListItem, to: ResolvedListItem): void {
+  const shape = shapeTokens.get(from);
+  if (shape !== undefined) shapeTokens.set(to, shape);
+}
+
 const geometryTokens = new WeakMap<
   ResolvedListItem,
   { readonly measurer: TextMeasurer; readonly token: string }
 >();
-const pendingMeasurerByItem = new WeakMap<ResolvedListItem, TextMeasurer>();
-const registeredMapMeasurer = new WeakMap<ReadonlyMap<string, ResolvedListItem>, TextMeasurer>();
 
 /**
  * Key every item of `listItems` on its marker geometry under `measurer`.
  *
  * Called once per layout pass, before anything reads {@link listLayoutToken}, so a token
- * always describes the measurer of the pass that reads it. Measurement runs lazily when
- * {@link listLayoutToken} is read for a block, avoiding upfront font measurement for
- * unlaid tail blocks during progressive open. A picture marker keeps its text token: its
- * slot comes from the image, and nothing here relabels one.
+ * always describes the measurer of the pass that reads it. A picture marker keeps its text
+ * token: its slot comes from the image, and nothing here relabels one.
  */
 export function registerListGeometry(
   listItems: ReadonlyMap<string, ResolvedListItem> | undefined,
   measurer: TextMeasurer | undefined
 ): void {
   if (!listItems || !measurer) return;
-  if (registeredMapMeasurer.get(listItems) === measurer) return;
   for (const item of listItems.values()) {
-    if (!item.picBullet) pendingMeasurerByItem.set(item, measurer);
+    if (item.picBullet || geometryTokens.get(item)?.measurer === measurer) continue;
+    const shape = shapeTokens.get(item);
+    if (shape === undefined) continue;
+    const { ascent, descent } = listMarkerExtents(item, measurer);
+    const width = listMarkerWidth(item, measurer);
+    geometryTokens.set(item, {
+      measurer,
+      token: framedTokenJoin(['geometry', shape, String(width), String(ascent), String(descent)]),
+    });
   }
-  registeredMapMeasurer.set(listItems, measurer);
 }
 
 /** The token layout keys read for `item`: its geometry when registered, else `cacheToken`. */
 export function listLayoutToken(item: ResolvedListItem): string {
-  if (item.picBullet) return item.cacheToken;
-  const measurer = pendingMeasurerByItem.get(item);
-  if (!measurer) return item.cacheToken;
-  const cached = geometryTokens.get(item);
-  if (cached && cached.measurer === measurer) return cached.token;
-  const shape = shapeTokens.get(item);
-  if (shape === undefined) return item.cacheToken;
-  const ascent = listMarkerAscent(item, measurer);
-  const width = listMarkerWidth(item, measurer);
-  const token = framedTokenJoin(['geometry', shape, String(width), String(ascent)]);
-  geometryTokens.set(item, { measurer, token });
-  return token;
+  return geometryTokens.get(item)?.token ?? item.cacheToken;
 }
 
 /** The marker part of a block's flow key: its {@link listLayoutToken}, or none. */
@@ -90,22 +97,68 @@ export function listItemToken(item: ResolvedListItem | undefined): string {
   return item ? listLayoutToken(item) : '';
 }
 
+// Table styles (§17.7.6) can set w:lang (CT_Language, ECMA-376 Part 1 §17.3.2.20).
+// A w:numFmt (CT_NumFmt, §17.9.17) of ordinal (ST_NumberFormat, §17.18.59) at
+// any referenced level can therefore change width in the cell alone.
+function hasOrdinalLevel(item: ResolvedListItem): boolean {
+  return listItemNumberSource(item)?.levels.some((level) => level?.numFmt === 'ordinal') ?? false;
+}
+
+/** Keep the full label in table keys when the story width cannot predict the cell width. */
+export function tableListItemToken(item: ResolvedListItem | undefined): string {
+  return item && hasOrdinalLevel(item) ? item.cacheToken : listItemToken(item);
+}
+
 function relabeledMarker(
   marker: ListMarkerRecord,
   item: ResolvedListItem,
-  measurer: TextMeasurer
+  measurer: TextMeasurer,
+  props: ParagraphFragmentRecord['props']
 ): ListMarkerRecord {
-  if (marker.picture || (marker.text === item.markerText && marker.ordinal === item.ordinal)) {
+  // tableListItemToken invalidates the cell when the number changes. Keep the
+  // localized label and pieces that cellListItem measured for this revision.
+  if (marker.style.languageLatin !== item.markerStyle.languageLatin && hasOrdinalLevel(item))
+    return marker;
+  const rtl = paragraphIsRtl(props);
+  const change = listNumberChangeOf(item);
+  if (
+    marker.picture ||
+    (marker.text === item.markerText &&
+      marker.ordinal === item.ordinal &&
+      sameListNumberChange(marker.change, change))
+  ) {
     return marker;
   }
-  const { ordinal: _ordinal, pieces, ...rest } = marker;
-  const nextPieces = pieces
-    ? rtlListMarkerPieces(item.markerText, item.markerStyle, marker.box, measurer)
-    : undefined;
+  const { ordinal: _ordinal, pieces: _pieces, change: _change, ...kept } = marker;
+  // The mark's revisions ride only on a changed marker.
+  const { markRevisions: _markRevisions, ...unchanged } = kept;
+  const rest = change ? kept : unchanged;
+  // Right-to-left pieces resolve at base level 1. Every other marker can still mix scripts.
+  const nextPieces = change
+    ? // The marker keeps its face, which a table style can set (17.7.6), so the pieces do too.
+      changedMarkerPieces(
+        change,
+        item,
+        marker.box,
+        measurer,
+        rtl,
+        marker.style,
+        rtl ? markerComplexStyleFor(item.numFmt, marker.style, props) : undefined
+      )
+    : rtl
+      ? rtlListMarkerPieces(
+          item.markerText,
+          item.markerStyle,
+          marker.box,
+          measurer,
+          markerComplexStyle(item)
+        )
+      : ltrListMarkerPieces(item.markerText, item.markerStyle, marker.box, measurer);
   return {
     ...rest,
     text: item.markerText,
     ...(item.ordinal === undefined ? {} : { ordinal: item.ordinal }),
+    ...(change ? { change } : {}),
     ...(nextPieces ? { pieces: nextPieces } : {}),
   };
 }
@@ -128,7 +181,8 @@ function relabeledBlocks(
     let replaced: BlockFragmentRecord = block;
     if (block.kind === 'paragraph') {
       const item = block.marker ? listItems.get(block.paragraphId) : undefined;
-      const marker = item && block.marker ? relabeledMarker(block.marker, item, measurer) : null;
+      const marker =
+        item && block.marker ? relabeledMarker(block.marker, item, measurer, block.props) : null;
       if (marker && marker !== block.marker) replaced = { ...block, marker };
     } else if (!tablesWithoutMarkers.has(block)) {
       let rows: (typeof block.rows)[number][] | null = null;

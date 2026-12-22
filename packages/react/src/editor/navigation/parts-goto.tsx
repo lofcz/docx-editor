@@ -13,7 +13,11 @@
 import { useEffect, useId, useRef } from 'react';
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
 import type { BookmarkPlace, BookmarkSummary } from '@docx-editor.dev/core/contracts/editor';
-import { goToBookmarkGroups, goToBookmarkMatch } from '@docx-editor.dev/core/editor';
+import {
+  isComposingKeyEvent,
+  goToBookmarkGroups,
+  goToBookmarkMatch,
+} from '@docx-editor.dev/core/editor';
 import { MaterialSymbol } from '../../components/ui/Icons';
 import { selectDocumentAbsent } from '../document-presence';
 import { useDocxEditor } from '../context';
@@ -77,7 +81,7 @@ function MatchedName({ name, query }: { name: string; query: string }): ReactNod
  * @public
  */
 export function NavigationGoTo({ className, style }: NavigationPartProps): ReactElement {
-  const { pane, intents, t } = useNavigationContext('GoTo');
+  const { paneId, pane, intents, t } = useNavigationContext('GoTo');
   const editor = useDocxEditor();
   const hidden = pane.tab !== 'goto';
   // The document's bookmarks are read only while this tab is on screen.
@@ -107,7 +111,7 @@ export function NavigationGoTo({ className, style }: NavigationPartProps): React
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (isComposingKeyEvent(event.nativeEvent)) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       goTo.move(event.key === 'ArrowDown' ? 1 : -1);
@@ -178,8 +182,9 @@ export function NavigationGoTo({ className, style }: NavigationPartProps): React
       className={cx('docx-nav__panel docx-nav__panel--goto', className)}
       style={style}
       role="tabpanel"
-      id="docx-nav-panel-goto"
-      aria-labelledby="docx-nav-tab-goto"
+      data-docx-nav-panel="goto"
+      id={`${paneId}-panel-goto`}
+      aria-labelledby={`${paneId}-tab-goto`}
       hidden={hidden}
     >
       <div className="docx-nav__searchbox">

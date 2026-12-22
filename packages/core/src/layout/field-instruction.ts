@@ -19,9 +19,11 @@ import {
   type OoxmlNode,
 } from '@docx-editor.dev/core/store';
 import {
+  fieldOnOffAttribute,
   isDeletedInstrText,
   MAX_FIELD_INSTRUCTION_CHARS,
   MAX_FIELD_NESTING,
+  openListFieldMarkerTest,
 } from '../store/package/field-nodes.ts';
 import {
   parsePageFieldInstruction,
@@ -139,7 +141,7 @@ function splitPageFieldInstruction(raw: string): ParsedPageFieldInstruction | nu
  *
  * The keyword has to match exactly. A `\#` picture and the `\*` number formats
  * (`Arabic`, `roman`, `alphabetic`, `ArabicDash`) only decide how the computed value is
- * rendered; `\* MERGEFORMAT` and `\* CHARFORMAT` are inert. Broader keywords (DATE, TOC,
+ * rendered. `\* MERGEFORMAT` and `\* CHARFORMAT` select its style. Broader keywords (DATE, TOC,
  * INCLUDE*, DDE, …) remain unevaluated here on purpose, and so does every other switch —
  * `\n`, `\* Ordinal`, `\* Upper` and a stray word leave the field inert.
  */
@@ -243,7 +245,7 @@ export function consumeScanNode(budget: FieldScanBudget): boolean {
 /**
  * Shared complex-field parse machine used by furniture detection and piece projection.
  *
- * State spans runs in document order within one paragraph (Word's normal split of
+ * State spans runs in document order within one paragraph (the normal split of
  * begin / instrText / separate / result / end). Callers reset at paragraph boundaries so
  * malformed cross-paragraph fields stay inert. Nested fields beyond {@link MAX_FIELD_NESTING}
  * and instructions past {@link MAX_FIELD_INSTRUCTION_CHARS} fail closed.
@@ -274,6 +276,8 @@ interface NestedInstructionLevel {
 
 export interface ComplexFieldParseState {
   nesting: number;
+  /** Depth of the first locked field. A parent lock covers fields in its saved result. */
+  lockedAt: number;
   /**
    * Level 1 (outermost) LIVE instruction buffer; levels 2+ live in
    * {@link ComplexFieldParseState.inner}.
@@ -328,6 +332,7 @@ const INERT_FORMULA: FormulaCapture = Object.freeze({ operands: [], inert: true 
 export function createFieldParseState(): ComplexFieldParseState {
   return {
     nesting: 0,
+    lockedAt: 0,
     instruction: '',
     instructionOverflow: false,
     deletedInstruction: '',
@@ -342,6 +347,7 @@ export function createFieldParseState(): ComplexFieldParseState {
 
 export function resetFieldParseState(state: ComplexFieldParseState): void {
   state.nesting = 0;
+  state.lockedAt = 0;
   state.instruction = '';
   state.instructionOverflow = false;
   state.deletedInstruction = '';
@@ -396,7 +402,7 @@ export function trackedDeletionLeavesNoInstruction(state: ComplexFieldParseState
   return operands.every((operand) => operand.match !== 'open');
 }
 
-export function onFldCharBegin(state: ComplexFieldParseState): void {
+export function onFldCharBegin(state: ComplexFieldParseState, begin?: OoxmlNode): void {
   if (state.nesting === 0) {
     state.instruction = '';
     state.instructionOverflow = false;
@@ -411,6 +417,10 @@ export function onFldCharBegin(state: ComplexFieldParseState): void {
     noteNestedBegin(state);
   }
   state.nesting += 1;
+  // Only a begin marker can lock the result (fldChar CT_FldChar §17.16.18,
+  // fldLock ST_OnOff §22.9.2.7). A locked operand cannot supply a live page value.
+  if (!state.lockedAt && begin && fieldOnOffAttribute(begin, 'fldLock'))
+    state.lockedAt = state.nesting;
   if (state.nesting > MAX_FIELD_NESTING) {
     state.nestingOverflow = true;
   } else if (state.nesting >= 2) {
@@ -654,7 +664,7 @@ export function onFldCharSeparate(state: ComplexFieldParseState): AllowlistedPag
   if (state.nesting === 1) {
     if (state.phase !== 'instruction') return null;
     state.phase = 'result';
-    if (state.nestingOverflow) return null;
+    if (state.lockedAt || state.nestingOverflow) return null;
     const effective = effectiveFieldInstruction(state);
     if (effective.overflow) return null;
     return (
@@ -665,6 +675,7 @@ export function onFldCharSeparate(state: ComplexFieldParseState): AllowlistedPag
   const level = innerLevelOf(state);
   if (!level || level.separated) return null;
   level.separated = true;
+  if (state.lockedAt) return null;
   const effective = effectiveLevelInstruction(level);
   if (effective.overflow) return null;
   // A formula nested in another field's result evaluates the same way as one at level 1.
@@ -672,6 +683,28 @@ export function onFldCharSeparate(state: ComplexFieldParseState): AllowlistedPag
     matchAllowlistedPageField(effective.instruction) ??
     formulaPageField(effective.instruction, level.formula, level.sawLive)
   );
+}
+
+/**
+ * A closed w:fldChar field can omit its separator when it has no stored
+ * result (CT_FldChar, ECMA-376 Part 1, 17.16.18). Only recognize a live,
+ * top-level page instruction. A nested operand cannot make its outer
+ * instruction into a page field when its text is removed.
+ */
+export function pageFieldWithoutResult(
+  state: ComplexFieldParseState
+): AllowlistedPageFieldMatch | null {
+  if (
+    state.nesting !== 1 ||
+    state.phase !== 'instruction' ||
+    state.lockedAt ||
+    state.nestingOverflow ||
+    state.inner.length > 0 ||
+    !state.sawLiveInstruction ||
+    state.instructionOverflow
+  )
+    return null;
+  return matchAllowlistedPageField(state.instruction);
 }
 
 export function onFldCharEnd(state: ComplexFieldParseState): void {
@@ -683,7 +716,9 @@ export function onFldCharEnd(state: ComplexFieldParseState): void {
     const level = innerLevelOf(state);
     const effective = level ? effectiveLevelInstruction(level) : null;
     const match =
-      effective && !effective.overflow ? matchAllowlistedPageField(effective.instruction) : null;
+      !state.lockedAt && effective && !effective.overflow
+        ? matchAllowlistedPageField(effective.instruction)
+        : null;
     setFormula(
       state,
       outer,
@@ -695,6 +730,7 @@ export function onFldCharEnd(state: ComplexFieldParseState): void {
         : INERT_FORMULA
     );
   }
+  if (state.nesting === state.lockedAt) state.lockedAt = 0;
   if (state.nesting > 0) state.nesting -= 1;
   if (state.nesting === 0) resetFieldParseState(state);
 }
@@ -746,11 +782,17 @@ export function detectStoryPageFields(root: OoxmlNode): StoryPageFieldNeeds {
   // outer end when the paragraph was not poisoned; dropped otherwise.
   let pendingNotes: AllowlistedPageField[] = [];
 
+  // The markers of a TOC (or other list field) open past the current paragraph: its result
+  // there is ordinary text, so a page field in the first entry is a level-1 field, as layout
+  // paints it. Set per paragraph.
+  let isOpenListFieldMarker: (node: OoxmlNode) => boolean = () => false;
+
   const processFieldChild = (grand: OoxmlNode, depth: number): void => {
     if (grand.kind === 'runProperties') return;
+    if (isOpenListFieldMarker(grand)) return;
 
     if (isFldChar(grand, 'begin')) {
-      onFldCharBegin(field);
+      onFldCharBegin(field, grand);
       if (field.nestingOverflow) paragraphPoisoned = true;
       return;
     }
@@ -779,6 +821,8 @@ export function detectStoryPageFields(root: OoxmlNode): StoryPageFieldNeeds {
     }
 
     if (isFldChar(grand, 'end')) {
+      const match = pageFieldWithoutResult(field);
+      if (match) pendingNotes.push(match.kind);
       onFldCharEnd(field);
       if (field.nesting === 0) {
         if (!paragraphPoisoned) for (const kind of pendingNotes) note(kind);
@@ -829,7 +873,7 @@ export function detectStoryPageFields(root: OoxmlNode): StoryPageFieldNeeds {
     if (depth > MAX_STORY_FIELD_SCAN_DEPTH) return;
     if (node.kind === 'textValue') return;
 
-    // Paragraph boundary: Word complex fields do not legally span paragraphs. Reset so a
+    // Paragraph boundary: complex fields do not legally span paragraphs. Reset so a
     // begin in one paragraph cannot pair with separate/end in another.
     if (node.kind === 'paragraph') {
       resetFieldParseState(field);
@@ -837,11 +881,16 @@ export function detectStoryPageFields(root: OoxmlNode): StoryPageFieldNeeds {
       // A span still open at a paragraph boundary is malformed and never projects; its
       // buffered notes drop with it.
       pendingNotes.length = 0;
+      const outerOpenTest = isOpenListFieldMarker;
+      isOpenListFieldMarker = openListFieldMarkerTest(node);
       for (const child of node.children) {
         walk(child, depth + 1);
-        if (complete()) return;
-        if (budget.exhausted) return;
+        if (complete() || budget.exhausted) {
+          isOpenListFieldMarker = outerOpenTest;
+          return;
+        }
       }
+      isOpenListFieldMarker = outerOpenTest;
       resetFieldParseState(field);
       paragraphPoisoned = false;
       pendingNotes.length = 0;
@@ -861,6 +910,7 @@ export function detectStoryPageFields(root: OoxmlNode): StoryPageFieldNeeds {
     // reused for every sheet, and a footer `PAGE` shows page one's number on every page.
     // A wrong number is not a smaller error than a missing one, it is a quieter one.
     if (isFldSimple(node)) {
+      if (field.lockedAt || fieldOnOffAttribute(node, 'fldLock')) return;
       const kind = allowlistedPageField(fldSimpleInstr(node) ?? '');
       if (kind) {
         note(kind);

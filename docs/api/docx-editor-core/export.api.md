@@ -50,7 +50,7 @@ export interface ExportAdmittedFontIdentity {
 
 // @public
 export interface ExportContentWarning {
-    readonly code: 'legacy-textbox' | 'legacy-drawing' | 'scan-limit' | 'unsupported-style-separator';
+    readonly code: 'legacy-textbox' | 'legacy-drawing' | 'scan-limit' | 'unsupported-style-separator' | 'hyphenation-patterns-unavailable';
     readonly partName: string;
 }
 
@@ -146,6 +146,14 @@ export interface ExportFontResolutionReport {
 }
 
 // @public
+export interface ExportFontSubstitutionNotice {
+    readonly family: string;
+    readonly message: string;
+    readonly scriptFallback: boolean;
+    readonly sourceFamily: string;
+}
+
+// @public
 export interface ExportLaidOutText {
     // (undocumented)
     readonly fixedPointScale: number;
@@ -208,6 +216,12 @@ export interface FontBackedExportSession extends ExportSession {
 }
 
 // @public
+export function fontCoverageMessage(family: ExportFontFamilyResolution): string | undefined;
+
+// @public
+export function fontFailureText(cause: unknown): string;
+
+// @public
 export type FontOrigin = FontConfiguration | FontConfigurationFragment | MarkedFontResolver | Promise<FontConfiguration | FontConfigurationFragment | undefined> | undefined;
 
 // @public
@@ -229,17 +243,24 @@ export interface FontRequest {
 }
 
 // @public
+export type FontSubstituteMatch = 'metric' | 'near-metric' | 'similar' | 'coverage';
+
+// @public
 export interface FontSubstitution {
     // (undocumented)
     readonly lineMetrics?: {
         readonly baselineEm: number;
         readonly heightEm: number;
     };
+    readonly match?: FontSubstituteMatch;
     // (undocumented)
     readonly requested: FontRequest;
     // (undocumented)
     readonly resolved: FontRequest;
 }
+
+// @public
+export function fontSubstitutionNotice(family: ExportFontFamilyResolution): ExportFontSubstitutionNotice | undefined;
 
 // @public
 export function hasExportAdmittedFont<T extends object>(value: T): value is T & ExportAdmittedFontApi;
@@ -381,6 +402,7 @@ export function openDocumentForExport(source: ExportDocumentSource, options?: Op
 // @public
 export interface OpenDocumentForExportOptions {
     readonly convertPreservedImage?: PreservedImageConverter;
+    readonly defaultLanguage?: string;
     readonly displayMode?: ReviewDisplayMode;
     readonly fieldDate?: Date;
     readonly imageDecodePort?: ImageDecodePort;
@@ -392,6 +414,8 @@ export interface OpenDocumentForExportOptions {
     readonly revisionAuthorSlots?: Readonly<Record<string, number>>;
     readonly revisionMarkup?: RevisionMarkupOptions;
     readonly signal?: AbortSignal;
+    // @internal
+    readonly singleReaderLayout?: boolean;
 }
 
 // @public
@@ -417,7 +441,7 @@ export interface OpenFontBackedDocumentForExportOptions extends Omit<OpenDocumen
     readonly glyphFallbacks?: readonly FontRequest[];
     readonly lastResortFonts?: FontOrigin | readonly FontOrigin[];
     readonly onFontResolution?: (report: ExportFontResolutionReport) => void;
-    readonly reportsStandIn?: (family: string, sourceFamily: string) => boolean;
+    readonly reportsStandIn?: (family: string, sourceFamily: string, match?: FontSubstituteMatch) => boolean;
     readonly reuseAcrossRevisions?: false;
 }
 

@@ -17,6 +17,7 @@ import { diagramDrawingOf } from '../store/store/tree-op-diagram-drawing.ts';
 import { diagramDrawingPartShared } from '../store/package/diagram-frame.ts';
 import type { InlineDrawingRecord } from '../layout/drawing-layout.ts';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
+import { objectFrameLocks } from './inline-object-resize.ts';
 import { partOfNodeId } from './surface-scope.ts';
 
 /**
@@ -58,6 +59,10 @@ export function drawingGate(
   projection: DrawingProjection
 ): { readonly chart: ChartGate; readonly locks: DrawingLocks } {
   const part = partOfNodeId(surface.session, drawingNodeId) ?? surface.session.part();
+  if (projection.legacyGraphic) {
+    const locks = objectFrameLocks(surface.session, surface.editingMode(), drawingNodeId);
+    if (locks) return { chart: 'none', locks };
+  }
   const diagram = diagramDrawingOf(part, drawingNodeId);
   if (diagram) {
     // A saved drawing that another diagram shares cannot rescale, so the frame cannot resize.
@@ -199,4 +204,37 @@ export function intrinsicOf(record: {
     dpiX: resource.dpiX,
     dpiY: resource.dpiY,
   });
+}
+
+/** The refusal of a resize of a turned shape. Adapters translate it through `DISABLED_REASON_KEYS`. */
+export const TURNED_SHAPE_RESIZE_REASON = 'a turned shape cannot be resized';
+
+/**
+ * Why `setImageProperties` cannot set this size on the selected drawing, or null. A size is a
+ * positive finite EMU count; the flat axis of a straight line stays 0, so the line keeps its
+ * direction. A
+ * drawing that takes no size is refused: a turned shape (`a:xfrm/@rot`, CT_Transform2D,
+ * ECMA-376 Part 1, 20.1.7.6) without a resize lock for its turn, anything else as locked.
+ */
+export function imageSizeRefusal(
+  command: { readonly widthEmu?: number; readonly heightEmu?: number },
+  image: SelectedImageState
+): ExecResult | null {
+  for (const [axis, value, current] of [
+    ['widthEmu', command.widthEmu, image.widthEmu],
+    ['heightEmu', command.heightEmu, image.heightEmu],
+  ] as const) {
+    if (value === undefined) continue;
+    if (!Number.isFinite(value) || value < 0 || (value === 0 && current !== 0))
+      return { ok: false, code: 'invalidArgs', reason: `${axis} must be a positive finite number` };
+    if (current === 0 && value !== 0)
+      return { ok: false, code: 'invalidArgs', reason: `${axis} stays 0 on a straight line` };
+  }
+  if ((command.widthEmu === undefined && command.heightEmu === undefined) || image.canResize)
+    return null;
+  // A turned picture resizes (`canResize`), so a turned drawing that does not, and that no
+  // lock, content lock or hidden state holds (`canMove`), is a shape held by its turn.
+  return image.rotationDegrees !== 0 && !image.locks.resize && image.canMove && !image.hidden
+    ? { ok: false, code: 'unsupported', reason: TURNED_SHAPE_RESIZE_REASON }
+    : { ok: false, code: 'locked', reason: 'the drawing is locked' };
 }

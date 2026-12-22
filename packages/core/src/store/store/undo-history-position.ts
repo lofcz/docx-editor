@@ -1,8 +1,11 @@
 /** An editor-local view action must stay between the same document undo entries. */
 export interface UndoHistoryPosition {
-  /** The surface published the final selection for the current edit. */
-  captureEditSelection?(): void;
   current(): object | null;
+  /**
+   * Whether a grouped frame merged `entry`, a former top entry, into a new top entry. Omitted
+   * when a merge keeps the entry's identity.
+   */
+  merged?(entry: object): boolean;
   /** End capture and discard the abandoned redo branch without changing document content. */
   split(): void;
 }

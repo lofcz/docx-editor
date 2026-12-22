@@ -1,8 +1,10 @@
+import { withToolbarInput } from '@docx-editor.dev/core/editor';
 import { usePickerKeyboard } from './usePickerKeyboard';
 import { computed, defineComponent, ref, watch, type PropType, type VNode } from 'vue';
 import type { DocxEditorChildren } from '../../docx-editor-children';
 import type { EditorSnapshot } from '@docx-editor.dev/core/contracts/editor';
 import {
+  isComposingKeyEvent,
   colorPickerGrid,
   commandForSlotValue,
   type ChromeSlotId,
@@ -246,6 +248,7 @@ const FontColorBody = defineComponent({
               <input
                 type="text"
                 class="docx-toolbar__swatch-hex"
+                dir="ltr"
                 value={draft.value}
                 maxlength={6}
                 spellcheck={false}
@@ -256,7 +259,8 @@ const FontColorBody = defineComponent({
                     .slice(0, 6);
                 }}
                 onKeydown={(event: KeyboardEvent) => {
-                  if (event.key === 'Enter' && valid) props.apply(draft.value.toUpperCase());
+                  if (event.key === 'Enter' && valid && !isComposingKeyEvent(event))
+                    props.apply(draft.value.toUpperCase());
                 }}
               />
               <button
@@ -396,7 +400,7 @@ function createColorSplit(config: ColorSplitConfig): ToolbarColorSplitComponent 
         const cmd = commandForSlotValue(slot, value);
         if (!cmd) return;
         if (editor.can(cmd).ok) {
-          editor.exec(cmd);
+          withToolbarInput(editor, () => editor.exec(cmd));
           if (value !== clear.value) lastValue.value = value;
         }
       };

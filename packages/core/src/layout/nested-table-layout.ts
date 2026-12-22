@@ -1,9 +1,11 @@
+import { readOnlyBreakCache } from './paragraph-cache-peek.ts';
 import { firstRowContentDeps } from './table-fragment-content-insets.ts';
 import { autofitContextOf } from './table-autofit-widths.ts';
 import type { CellContentInsets } from './table-cell-geometry.ts';
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { MAX_TABLE_NESTING, readTableStructure, tableOriginX } from './semantic-table.ts';
 import { stripAnchorSinksForProbe } from './table-probe-deps.ts';
+import { tableTerminalDeps } from './table-exact-terminal-border.ts';
 import {
   layoutOnePassRow,
   layoutRowFragmentBounded,
@@ -84,9 +86,14 @@ export function emitNestedTable(
   // A continuation exists only because the table already split, so it is never atomic.
   const keepsWhole = !continuation && structure.rows.some((row) => row.isHeader);
   let probeLineId = 0;
+  // Header and footer tables use the body rule. The same reader places
+  // nested tables, which only reserve a closing grid border.
+  const storyTable =
+    deps.tableNestingOffset === 1 && depth === 1 && !Number.isFinite(maxBottom) && !continuation;
+  const tableDeps = tableTerminalDeps(structure, deps, storyTable ? 'story' : 'cell');
   const probeDeps: TableFlowDeps = {
-    ...stripAnchorSinksForProbe(deps),
-    cache: undefined,
+    ...stripAnchorSinksForProbe(tableDeps),
+    cache: readOnlyBreakCache(tableDeps.cache),
     borderOwnershipBudget: undefined,
     vMergeResolveBudget: undefined,
     onCellBreakKey: undefined,
@@ -94,7 +101,7 @@ export function emitNestedTable(
   };
   const nestedDeferred: DeferredRowAnchor[] = [];
   const nestedFlowDeps: TableFlowDeps = {
-    ...deps,
+    ...tableDeps,
     parentTableFixed: structure.layoutFixed ? true : undefined,
     publishAnchoredDrawings: undefined,
     collectAnchoredDrawings: undefined,
@@ -263,7 +270,10 @@ export function emitNestedTable(
     undefined,
     undefined,
     undefined,
-    occurrenceInsets
+    occurrenceInsets,
+    undefined,
+    tableDeps,
+    storyTable ? 'paint' : 'cell'
   );
   for (const pending of nestedDeferred) {
     for (const row of rows) {

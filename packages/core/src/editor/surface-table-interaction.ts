@@ -1,6 +1,3 @@
-import { displayedColumnWidths } from './table-grid-sizing.ts';
-import { clampedWidthDelta, planWidthDrag, type WidthDrag } from './table-width-drag.ts';
-import { createTableAppendControls } from './surface-table-append-controls.ts';
 // Table interaction furniture for the paginated surface.
 //
 // A contenteditable=false sibling layer over painted pages. Geometry and targets come only
@@ -9,19 +6,27 @@ import { createTableAppendControls } from './surface-table-append-controls.ts';
 import type { ExecResult } from '../contracts/editor.ts';
 import type { SemanticLayout, SemanticSelection } from '@docx-editor.dev/core/layout';
 import { readTwipsMeasure, type OoxmlElement } from '@docx-editor.dev/core/store';
-import { validateTableResizeGrid } from '../store/store/table-resize-grid.ts';
-import { readEditableTableTopology } from '../store/store/tree-op-table-topology.ts';
-import { wmlAttributeValue } from '../store/store/tree-op-table-shared.ts';
 import {
+  pointerResizeTopology,
+  tableResizeMinimums,
+  validateTableResizeGrid,
+} from '../store/store/table-resize-grid.ts';
+import { readEditableTableTopology } from '../store/store/tree-op-table-topology.ts';
+import { wmlAttributeValue, wmlChildNamed } from '../store/store/tree-op-table-shared.ts';
+import {
+  MAX_TABLE_COLUMN_WIDTH_TWIPS,
+  MAX_TABLE_WIDTH_TWIPS,
   MIN_TABLE_COLUMN_WIDTH_TWIPS,
   MIN_TABLE_ROW_HEIGHT_TWIPS,
 } from '../store/store/table-constraints.ts';
 import type { TreeDocxSessionView } from '@docx-editor.dev/core/binding';
-import { findTableOnPage, offeredHit, partOfTableIn } from './surface-table-story.ts';
+import { sameStoryPart } from './surface-scope.ts';
+import { findTableOnPage, partOfTableIn } from './surface-table-story.ts';
 import type { CellSelection } from '../layout/semantic-cell-selection.ts';
 import type { SurfaceEditingMode } from './paginated-surface-contract.ts';
-import { hostTimers, isDomNode, isHTMLElementTag } from './host-realm.ts';
-import { isInHostUi } from './dom-selection.ts';
+import { hostTimers, isDomNode } from './host-realm.ts';
+import { isInHostUi } from './surface-host-ui.ts';
+import { createTableAppendControls } from './surface-table-append-controls.ts';
 import type { SurfaceHostListeners } from './surface-host-listeners.ts';
 import {
   planTableCommand,
@@ -29,12 +34,12 @@ import {
   type TableCommandPlan,
 } from './table-command-plan.ts';
 import { pageAtY } from '../layout/semantic-hit-test.ts';
+import { rowHeightForResizePt } from '../layout/table-row-record-fields.ts';
 import {
   findTableInteractionAt,
-  resolveTableInteractionInsertHit,
-  tableInteractionHitIdentity,
   tableInteractionIndex,
   tableInteractionTargetIdentity,
+  type TableDividerHit,
   type TableInteractionHit,
   type TableInteractionIndex,
 } from '../layout/semantic-table-interaction.ts';
@@ -45,16 +50,41 @@ import type {
 import {
   findTableOccurrence,
   tableColumnDividerResizeTargetFrom,
-  tableColumnOccurrenceTargetFrom,
   tableRightEdgeResizeTargetFrom,
   tableRowOccurrenceTargetFrom,
   type TableOccurrenceRef,
   type TableRowOccurrenceTarget,
 } from '../layout/table-interaction-targets.ts';
 import type { TableInteractionLabelKey } from './table-chrome.ts';
+import {
+  tableHandlePlan,
+  type TableHandleCommand,
+  type TableInsertHit,
+} from './surface-table-hover-plans.ts';
+import {
+  createTableChromeRefusal,
+  type TableChromeRefusalHost,
+} from './surface-table-chrome-refusal.ts';
 
-const HOVER_HIDE_MS = 120;
+// The guide follows the rendered w:gridCol (CT_TblGridCol, 17.4.16) or
+// w:trHeight (CT_Height, 17.4.80) boundary. ECMA-376 specifies neither
+// the hover delay nor the hit radius. Keep both constant across zoom levels.
+const HOVER_GUIDE_MS = 300;
+const GRID_RADIUS_PX = 3;
+// At 100% zoom the former 4 pt search radius was about 5 CSS pixels.
+// Make the entire target draggable on printed borders at every zoom.
+const BORDER_RADIUS_PX = 5;
 const PT_TO_TWIPS = 20;
+
+// A thick w:sz (CT_Border, ECMA-376 Part 1 §17.3.4, ST_EighthPointMeasure,
+// §17.18.23) can extend past the usual target. Keep the guide on the grid
+// line and include the painted part under the pointer in the same handle.
+function handleRadiusPx(hit: TableDividerHit, scale: number): number {
+  return Math.max(
+    hit.painted ? BORDER_RADIUS_PX : GRID_RADIUS_PX,
+    (hit.strokeReachPt ?? 0) * scale
+  );
+}
 
 /** i18n keys for core-owned table insertion furniture — canonical in table-chrome.ts. @public */
 export type { TableInteractionLabelKey } from './table-chrome.ts';
@@ -65,6 +95,7 @@ export interface SurfaceTableInteractionInput {
   readonly selection: SemanticSelection;
   readonly cellSelection: CellSelection | null;
   readonly editingMode: SurfaceEditingMode;
+  /** The author a suggested insertion records. */
   readonly suggestingAuthor?: string;
   readonly themeColors: readonly import('../binding/document-theme.ts').DocumentThemeColorEntry[];
 }
@@ -80,28 +111,55 @@ export interface SurfaceTableInteractionHost {
   session(): TreeDocxSessionView;
   applyTableCommandPlan(plan: TableCommandPlan): ExecResult;
   label(key: TableInteractionLabelKey): string;
+  /** Where a refusal from table chrome goes: `lastRejection`, and the reader's language. */
+  readonly refusal: TableChromeRefusalHost;
+  /** Why a table takes no engine chrome, when the host owns its structure. */
   controlRefusal?(tableId: string): string | null;
+  /** Why the ops of a plan would be refused now, read only. */
   planRefusal?(ops: readonly import('../store/store/tree-op-types.ts').TreeDocOp[]): string | null;
 }
 
 export interface SurfaceTableInteraction {
+  /** Follow the caret's table after a selection change that kept the layout. */
   updateSelection(): void;
   update(): void;
   /** Repaint visible insertion furniture labels from the current resolver. */
   refreshLabels(): void;
   /** Drop a border drag in progress: the surface is moving to another window. */
   cancelDrag(): void;
+  /** Apply a plan from table chrome, and explain a refusal to the reader. */
+  applyChromePlan(plan: TableCommandPlan): ExecResult;
+  /** The plan of a row or column handle command, read only. */
+  handlePlan(
+    hit: TableInsertHit,
+    command: TableHandleCommand,
+    author?: string
+  ): TableCommandPlan | null;
+  /** An engine refusal reason in the reader's language. */
+  explainRefusal(reason: string): string;
   destroy(): void;
 }
 
-interface DragState extends WidthDrag {
+interface DragState {
   readonly pointerId: number;
   readonly startClientX: number;
   readonly startClientY: number;
   readonly startEdgePt: number;
+  readonly leftTwips: number;
+  readonly rightTwips: number;
+  readonly tableWidthTwips: number;
+  /** Grid twips per laid-out twip: a stated table width can stretch or shrink the grid. */
+  readonly gridScale: number;
+  /** Painted width of each grid column at drag start; the drag starts from these widths. */
+  readonly layoutWidthsTwips: readonly number[] | null;
   readonly rowHeightTwips: number;
+  readonly target: TableDividerHit;
   readonly ref: TableOccurrenceRef;
+  readonly resizeTarget:
+    TableColumnDividerResizeTarget | TableRightEdgeResizeTarget | TableRowOccurrenceTarget;
   readonly captureElement: HTMLElement;
+  readonly minDeltaTwips: number;
+  readonly maxDeltaTwips: number;
   readonly vertical: boolean;
   cancelled: boolean;
 }
@@ -112,8 +170,30 @@ interface LastPointerSheet {
   readonly pageIndex: number;
 }
 
-function gridWidthTwips(element: OoxmlElement): number {
-  return readTwipsMeasure(wmlAttributeValue(element, 'w')) ?? 0;
+// A vertical guide spans the table fragment. Crossing a row changes the drag
+// target, but the same grid edge keeps its guide and any pending hover delay.
+function sameGuide(a: TableDividerHit, b: TableDividerHit): boolean {
+  if (a.kind !== b.kind || a.tableId !== b.tableId || a.pageIndex !== b.pageIndex) return false;
+  if (a.kind === 'columnDivider' && b.kind === 'columnDivider') {
+    return (
+      a.edgeX === b.edgeX &&
+      a.leftGridColumnId === b.leftGridColumnId &&
+      a.rightGridColumnId === b.rightGridColumnId &&
+      a.isHeaderRepeat === b.isHeaderRepeat
+    );
+  }
+  if (a.kind === 'rightEdge' && b.kind === 'rightEdge') {
+    return (
+      a.edgeX === b.edgeX &&
+      a.gridColumnId === b.gridColumnId &&
+      a.isHeaderRepeat === b.isHeaderRepeat
+    );
+  }
+  return tableInteractionTargetIdentity(a) === tableInteractionTargetIdentity(b);
+}
+
+function layoutWidthsOf(drag: DragState): { layoutWidthsTwips?: readonly number[] } {
+  return drag.layoutWidthsTwips ? { layoutWidthsTwips: drag.layoutWidthsTwips } : {};
 }
 
 function clientToSheet(
@@ -150,12 +230,66 @@ function occurrenceRef(
   return null;
 }
 
+/** Grid twips per laid-out twip of a table whose painted columns match its grid. */
+function gridScaleOf(
+  columnEdges: readonly number[] | undefined,
+  gridColumns: number,
+  gridTwips: number
+): number {
+  if (!columnEdges || columnEdges.length !== gridColumns + 1 || !(gridTwips > 0)) return 1;
+  const laidOutTwips = (columnEdges.at(-1)! - columnEdges[0]!) * PT_TO_TWIPS;
+  return laidOutTwips > 0 ? gridTwips / laidOutTwips : 1;
+}
+
+/**
+ * Whether the table has a fixed layout (`w:tblLayout` `w:type="fixed"`, CT_TblLayoutType,
+ * ST_TblLayoutType, 17.4.52). A fixed table paints its `w:gridCol` widths, so a column drag
+ * starts from the grid and not from the painted widths.
+ */
+function hasFixedLayout(table: OoxmlElement): boolean {
+  const tblPr = wmlChildNamed(table, 'tblPr');
+  const layout = tblPr ? wmlChildNamed(tblPr, 'tblLayout') : undefined;
+  return layout !== undefined && wmlAttributeValue(layout, 'type') === 'fixed';
+}
+
+/**
+ * Painted width of each grid column in twips, in grid order. An autofit table (`w:tblLayout`,
+ * 17.4.52) can paint columns at other widths than its `w:gridCol` (17.4.16) values, so a column
+ * drag starts from these. A visual right-to-left table paints grid column 0 at the right. Keep
+ * narrow columns at their painted widths. The drag limits apply to the final pair.
+ */
+function layoutGridWidthsTwips(
+  table: TableOccurrenceRef['table'],
+  gridColumns: number
+): readonly number[] | null {
+  const edges = table.columnEdges;
+  if (gridColumns === 0 || edges.length !== gridColumns + 1) return null;
+  const physical = edges
+    .slice(1)
+    .map((edge, index) => Math.max(1, Math.round((edge - edges[index]!) * PT_TO_TWIPS)));
+  const rtl = table.rows.some((row) =>
+    row.cells.some((cell) => cell.logicalGridColumn !== undefined)
+  );
+  return rtl ? physical.reverse() : physical;
+}
+
 /**
  * The least height a row drag commits. A row already shorter than the minimum, such as an
  * authored spacer row, keeps its height as the floor: dragging it up must not make it taller.
  */
 function rowHeightFloor(startTwips: number): number {
   return Math.min(MIN_TABLE_ROW_HEIGHT_TWIPS, startTwips);
+}
+
+// ECMA-376 Part 1 w:gridCol (CT_TblGridCol, 17.4.16) widths can start below
+// the editor minimum, especially under w:gridSpan (CT_DecimalNumber, 17.4.17).
+// Keep the original edge until a legal width lies between it and the pointer.
+// Preview and commit use the same signed displacement in grid twips.
+function columnDeltaTwips(drag: DragState, movePt: number): number {
+  const requested = Math.round(movePt * PT_TO_TWIPS * drag.gridScale);
+  const { minDeltaTwips: min, maxDeltaTwips: max } = drag;
+  if ((min > 0 && requested < min) || (max < 0 && requested > max)) return 0;
+  return Math.min(max, Math.max(min, requested));
 }
 
 export function createSurfaceTableInteraction(
@@ -171,83 +305,38 @@ export function createSurfaceTableInteraction(
 
   const appendControls = createTableAppendControls(host);
   const timers = hostTimers(() => layer);
-  let hideTimer: number | null = null;
-  let hoverHit: TableInteractionHit | null = null;
+  let guideTimer: number | null = null;
+  let hoverHandle: HTMLElement | null = null;
+  let hoverHit: TableDividerHit | null = null;
   let index: TableInteractionIndex | null = null;
   let indexedLayoutRevision: number | null = null;
   let indexedStoreRevision: number | null = null;
   let drag: DragState | null = null;
-  let overInsertControl = false;
   let lastMoveClientX = 0;
   let lastMoveClientY = 0;
   let lastPointerSheet: LastPointerSheet | null = null;
-  let insertButton: HTMLButtonElement | null = null;
-  let insertHit: TableInteractionHit | null = null;
+  // Table chrome has no command caller to return a refusal to, so this explains it. The live
+  // region sits beside the furniture layer, which `clearFurniture` empties.
+  const chromeRefusal = createTableChromeRefusal(() => layer.parentElement, host.refusal);
+  const applyChromePlan = (plan: TableCommandPlan): ExecResult => {
+    const result = host.applyTableCommandPlan(plan);
+    chromeRefusal.report(plan, result);
+    return result;
+  };
 
-  function isInsertButton(node: Node): node is HTMLButtonElement {
-    return (
-      isHTMLElementTag(node, 'button') &&
-      (node.classList.contains('docx-table-insert-row') ||
-        node.classList.contains('docx-table-insert-column'))
-    );
-  }
-
-  function focusedInsertButton(): HTMLButtonElement | null {
-    const active = layer.ownerDocument.activeElement;
-    if (
-      active !== null &&
-      isInsertButton(active) &&
-      active.closest('.docx-table-furniture') === layer
-    ) {
-      return active;
-    }
-    return null;
-  }
-
-  function removeExtraInsertButtons(keep: HTMLButtonElement | null): void {
-    for (const child of [...layer.children]) {
-      if (isInsertButton(child) && child !== keep) child.remove();
+  function cancelGuide(): void {
+    if (guideTimer !== null) {
+      timers.clearTimeout(guideTimer);
+      guideTimer = null;
     }
   }
 
-  function resetInsertState(): void {
-    insertButton = null;
-    insertHit = null;
-  }
-
-  function clearTimers(): void {
-    if (hideTimer !== null) {
-      timers.clearTimeout(hideTimer);
-      hideTimer = null;
-    }
-  }
-
+  // The furniture holds resize handles and previews only. The row and column handles, with
+  // their "+", live on the table select handle's sheet.
   function clearFurniture(): void {
-    for (const child of [...layer.children]) {
-      if (!isInsertButton(child)) child.remove();
-    }
-    const focused = focusedInsertButton();
-    if (!focused) {
-      removeExtraInsertButtons(null);
-      resetInsertState();
-      return;
-    }
-    insertButton = focused;
-    removeExtraInsertButtons(focused);
-  }
-
-  function clearAllFurniture(restorePagesFocus: boolean): void {
-    const button = insertButton ?? focusedInsertButton();
-    const wasFocused = button !== null && layer.ownerDocument.activeElement === button;
-    resetInsertState();
+    cancelGuide();
+    hoverHandle = null;
     layer.replaceChildren();
-    if (restorePagesFocus && wasFocused) host.pagesLayer.focus({ preventScroll: true });
-  }
-
-  function clearNonInsertFurniture(): void {
-    for (const child of [...layer.children]) {
-      if (!isInsertButton(child)) child.remove();
-    }
   }
 
   /**
@@ -276,10 +365,7 @@ export function createSurfaceTableInteraction(
     };
   }
 
-  function paintPreview(
-    edgePt: number,
-    hit: Extract<TableInteractionHit, { kind: 'columnDivider' | 'rightEdge' | 'rowDivider' }>
-  ): void {
+  function paintPreview(edgePt: number, hit: TableDividerHit): void {
     const input = host.read();
     const found = findTableOnPage(input.layout, hit.tableId, hit.pageIndex);
     if (!found) return;
@@ -302,258 +388,162 @@ export function createSurfaceTableInteraction(
     layer.append(preview);
   }
 
-  function createInsertButtonShell(): HTMLButtonElement {
-    const button = layer.ownerDocument.createElement('button');
-    button.type = 'button';
-    button.textContent = '+';
-    button.style.position = 'absolute';
-    button.style.pointerEvents = 'auto';
-    return button;
-  }
-
-  function onInsertClick(event: Event): void {
-    guardInsertPointer(event);
-    const hit = insertHit;
-    if (!hit) return;
-    const input = host.read();
-    if (hit.kind === 'insertRow') commitInsertRow(hit, input);
-    else if (hit.kind === 'insertColumn') commitInsertColumn(hit, input);
-  }
-
-  function onInsertBlur(): void {
-    queueMicrotask(() => {
-      if (!insertButton || layer.ownerDocument.activeElement === insertButton) return;
-      if (overInsertControl) return;
-      if (hoverHit?.kind === 'insertRow' || hoverHit?.kind === 'insertColumn') return;
-      insertButton.remove();
-      resetInsertState();
-    });
-  }
-
-  function ensureInsertButton(): HTMLButtonElement {
-    if (insertButton && layer.contains(insertButton)) return insertButton;
-    const focused = focusedInsertButton();
-    if (focused) {
-      insertButton = focused;
-      return focused;
+  // Check a table once as the pointer crosses its rows. Layout replaces the fragment
+  // when its geometry changes. A store edit can also change the grid without reflow.
+  const resizeGrids = new WeakMap<
+    TableOccurrenceRef['table'],
+    {
+      revision: number;
+      grid: ReturnType<typeof readResizeGrid>;
     }
-    const button = createInsertButtonShell();
-    button.addEventListener('pointerenter', () => {
-      overInsertControl = true;
-      clearTimers();
-    });
-    button.addEventListener('pointerleave', () => {
-      overInsertControl = false;
-    });
-    button.addEventListener('pointerdown', guardInsertPointer);
-    button.addEventListener('mousedown', guardInsertPointer);
-    button.addEventListener('click', onInsertClick);
-    button.addEventListener('blur', onInsertBlur);
-    insertButton = button;
-    return button;
+  >();
+
+  function readResizeGrid(table: TableOccurrenceRef['table']) {
+    const topo = readEditableTableTopology(
+      partOfTableIn(host.session(), table.tableId).root,
+      table.tableId
+    );
+    if (!topo.ok) return null;
+    const topology = pointerResizeTopology(topo.topology);
+    if (validateTableResizeGrid(topology, true)) return null;
+    const { gridColumns } = topology;
+    if (table.columnEdges.length !== gridColumns.length + 1) return null;
+    const layoutWidthsTwips = hasFixedLayout(topology.table)
+      ? null
+      : layoutGridWidthsTwips(table, gridColumns.length);
+    const widths: number[] = [];
+    const indices = new Map<string, number>();
+    let tableWidthTwips = 0;
+    for (const [index, column] of gridColumns.entries()) {
+      const stored = readTwipsMeasure(wmlAttributeValue(column, 'w'));
+      if (stored === null || stored < 0) return null;
+      const width = layoutWidthsTwips?.[index] ?? stored;
+      widths.push(width);
+      indices.set(column.id, index);
+      tableWidthTwips += width;
+    }
+    // The store requires the complete autofit width snapshot to fit the table limit.
+    if (layoutWidthsTwips && tableWidthTwips > MAX_TABLE_WIDTH_TWIPS) return null;
+    const minimums = tableResizeMinimums(topology, widths);
+    return { gridColumns, indices, widths, minimums, tableWidthTwips, layoutWidthsTwips };
   }
 
-  function paintInsertControl(
-    hit: Extract<TableInteractionHit, { kind: 'insertRow' | 'insertColumn' }>,
-    input: SurfaceTableInteractionInput
-  ): void {
+  function resizeGridFor(table: TableOccurrenceRef['table'], revision: number) {
+    let entry = resizeGrids.get(table);
+    if (entry?.revision !== revision) {
+      entry = { revision, grid: readResizeGrid(table) };
+      resizeGrids.set(table, entry);
+    }
+    return entry.grid;
+  }
+
+  // ECMA-376 Part 1 w:tblGrid (CT_TblGrid, 17.4.48) and w:gridCol (CT_TblGridCol,
+  // 17.4.16). Use the same w:gridSpan (CT_DecimalNumber, 17.4.17) limits as commit,
+  // including autofit (w:tblLayout, CT_TblLayoutType, 17.4.52).
+  function resizeWidths(
+    hit: Extract<TableInteractionHit, { kind: 'columnDivider' | 'rightEdge' }>,
+    table: TableOccurrenceRef['table'],
+    revision: number
+  ) {
+    const grid = resizeGridFor(table, revision);
+    if (!grid) return null;
+    const left = grid.indices.get(
+      hit.kind === 'rightEdge' ? hit.gridColumnId : hit.leftGridColumnId
+    );
+    const right = hit.kind === 'rightEdge' ? null : grid.indices.get(hit.rightGridColumnId);
+    if (left === undefined || right === undefined) return null;
+    const leftTwips = grid.widths[left]!;
+    const rightTwips = right === null ? 0 : grid.widths[right]!;
+    const rtl = right !== null && right < left;
+    // An inner drag trades width with the next column. The outer edge changes
+    // w:tblW (CT_TblWidth, 17.4.63) by the same amount as the last column.
+    const minDeltaTwips = Math.max(
+      grid.minimums[left]![rtl ? 'start' : 'end'] - leftTwips,
+      hit.kind === 'rightEdge'
+        ? MIN_TABLE_COLUMN_WIDTH_TWIPS - grid.tableWidthTwips
+        : rightTwips - MAX_TABLE_COLUMN_WIDTH_TWIPS
+    );
+    const maxDeltaTwips = Math.min(
+      MAX_TABLE_COLUMN_WIDTH_TWIPS - leftTwips,
+      right === null
+        ? MAX_TABLE_WIDTH_TWIPS - grid.tableWidthTwips
+        : rightTwips - grid.minimums[right]![rtl ? 'end' : 'start']
+    );
+    if (minDeltaTwips >= maxDeltaTwips) return null;
+    return { ...grid, leftTwips, rightTwips, minDeltaTwips, maxDeltaTwips };
+  }
+
+  // The cursor and drag work on entry. Only the full guide waits. Reuse
+  // the handle so a change in border width cannot restart the delay.
+  function guideHandle(): HTMLElement {
+    if (hoverHandle) return hoverHandle;
+    const handle = layer.ownerDocument.createElement('div');
+    hoverHandle = handle;
+    handle.style.position = 'absolute';
+    handle.style.pointerEvents = 'auto';
+    handle.addEventListener('pointerdown', onDividerPointerDown);
+    layer.append(handle);
+    guideTimer = timers.setTimeout(() => {
+      guideTimer = null;
+      handle.dataset.active = 'true';
+    }, HOVER_GUIDE_MS);
+    return handle;
+  }
+
+  function dismissHover(): void {
+    if (drag || !hoverHit) return;
+    hoverHit = null;
+    clearFurniture();
+  }
+
+  function paintHover(hit: TableDividerHit, input: SurfaceTableInteractionInput): void {
+    if (drag || input.editingMode === 'view') return;
     const found = findTableOnPage(input.layout, hit.tableId, hit.pageIndex);
-    if (!found) return;
+    if (!found || hit.isHeaderRepeat) return clearFurniture();
     const { table, origin } = found;
-    const button = ensureInsertButton();
-    removeExtraInsertButtons(button);
-    insertHit = hit;
-    button.dataset.tableId = hit.tableId;
-
-    if (hit.kind === 'insertRow') {
-      const row = table.rows.find((candidate) => candidate.id === hit.rowId);
-      if (!row) return;
-      button.dataset.rowId = hit.rowId;
-      delete button.dataset.gridColumnId;
-      button.className = 'docx-table-insert-row';
-      button.setAttribute('aria-label', host.label('table.insertRowBelow'));
-      const rowMidY = row.box.y + row.box.height / 2;
-      const pos = cssPoint(hit.pageIndex, table.box.x - 14, rowMidY, origin);
-      button.style.left = `${pos.left}px`;
-      button.style.top = `${pos.top - 8}px`;
-    } else {
-      const cell = table.rows[0]?.cells.find(
-        (candidate) => candidate.gridColumnId === hit.gridColumnId
-      );
-      if (!cell) return;
-      button.dataset.gridColumnId = hit.gridColumnId;
-      delete button.dataset.rowId;
-      const left = table.columnEdges[cell.gridColumn] ?? 0;
-      const right = table.columnEdges[cell.gridColumn + 1] ?? table.box.width;
-      button.className = 'docx-table-insert-column';
-      button.setAttribute('aria-label', host.label('table.insertColumnRight'));
-      const pos = cssPoint(
-        hit.pageIndex,
-        table.box.x + (left + right) / 2 - 8,
-        table.box.y - 14,
-        origin
-      );
-      button.style.left = `${pos.left}px`;
-      button.style.top = `${pos.top}px`;
-    }
-    if (!layer.contains(button)) layer.append(button);
-  }
-
-  function guardInsertPointer(event: Event): void {
-    event.preventDefault();
-    event.stopPropagation();
-  }
-
-  function paintHover(hit: TableInteractionHit, input: SurfaceTableInteractionInput): void {
-    clearNonInsertFurniture();
-    removeExtraInsertButtons(insertButton ?? focusedInsertButton());
-    if (drag || input.editingMode === 'view' || host.controlRefusal?.(hit.tableId) != null) return;
-
-    if ((hit.kind === 'columnDivider' || hit.kind === 'rightEdge') && !hit.isHeaderRepeat) {
-      const found = findTableOnPage(input.layout, hit.tableId, hit.pageIndex);
-      if (!found) return;
-      const { table, origin } = found;
-      const handle = layer.ownerDocument.createElement('div');
+    if (hit.kind !== 'rowDivider' && !resizeWidths(hit, table, input.storeRevision))
+      return clearFurniture();
+    const handle = guideHandle();
+    const radius = handleRadiusPx(hit, host.scale());
+    if (hit.kind !== 'rowDivider') {
       handle.className =
         hit.kind === 'rightEdge'
           ? 'docx-table-edge-handle-right layout-table-edge-handle-right'
           : 'docx-table-divider-handle layout-table-resize-handle';
-      handle.style.position = 'absolute';
-      handle.style.pointerEvents = 'auto';
       handle.style.cursor = 'col-resize';
-      handle.dataset.active = 'true';
       const pos = cssPoint(hit.pageIndex, table.box.x + hit.edgeX, table.box.y, origin);
-      handle.style.left = `${pos.left - 3}px`;
+      handle.style.left = `${pos.left - radius}px`;
       handle.style.top = `${pos.top}px`;
-      handle.style.width = '6px';
+      handle.style.width = `${2 * radius}px`;
       handle.style.height = `${table.box.height * host.scale()}px`;
-      handle.addEventListener('pointerdown', onDividerPointerDown);
-      layer.append(handle);
-    }
-
-    if (hit.kind === 'rowDivider' && !hit.isHeaderRepeat) {
-      const found = findTableOnPage(input.layout, hit.tableId, hit.pageIndex);
-      if (!found) return;
-      const { table, origin } = found;
-      const handle = layer.ownerDocument.createElement('div');
+    } else {
       handle.className = 'docx-table-row-divider-handle layout-table-row-resize-handle';
-      handle.style.position = 'absolute';
-      handle.style.pointerEvents = 'auto';
       handle.style.cursor = 'row-resize';
-      handle.dataset.active = 'true';
       const pos = cssPoint(hit.pageIndex, table.box.x, table.box.y + hit.edgeY, origin);
       handle.style.left = `${pos.left}px`;
-      handle.style.top = `${pos.top - 3}px`;
+      handle.style.top = `${pos.top - radius}px`;
       handle.style.width = `${table.box.width * host.scale()}px`;
-      handle.style.height = '6px';
-      handle.addEventListener('pointerdown', onDividerPointerDown);
-      layer.append(handle);
+      handle.style.height = `${2 * radius}px`;
     }
-
-    if (hit.kind === 'insertRow' && !hit.isHeaderRepeat) {
-      paintInsertControl(hit, input);
-    }
-
-    if (hit.kind === 'insertColumn' && !hit.isHeaderRepeat) {
-      paintInsertControl(hit, input);
-    }
-  }
-
-  function commitInsertRow(
-    hit: Extract<TableInteractionHit, { kind: 'insertRow' }>,
-    input: SurfaceTableInteractionInput
-  ): void {
-    const ref = occurrenceRef(input.layout, hit);
-    if (!ref) return;
-    const mode = plannerMode(input);
-    const plan = planTableCommand({
-      command: {
-        type: 'insertRow',
-        where: 'below',
-        target: tableRowOccurrenceTargetFrom(hit.sourceRevision, ref),
-      },
-      part: partOfTableIn(host.session(), hit.tableId),
-      layout: input.layout,
-      storeRevision: input.storeRevision,
-      selection: input.selection,
-      cellSelection: input.cellSelection,
-      themeColors: input.themeColors,
-      ...mode,
-    });
-    host.applyTableCommandPlan(plan);
-  }
-
-  function commitInsertColumn(
-    hit: Extract<TableInteractionHit, { kind: 'insertColumn' }>,
-    input: SurfaceTableInteractionInput
-  ): void {
-    const ref = occurrenceRef(input.layout, hit);
-    if (!ref) return;
-    const cell = ref.row.cells.find((candidate) => candidate.gridColumnId === hit.gridColumnId);
-    if (!cell) return;
-    const target = tableColumnOccurrenceTargetFrom(hit.sourceRevision, ref, cell);
-    if (!target) return;
-    const mode = plannerMode(input);
-    const plan = planTableCommand({
-      command: { type: 'insertColumn', where: 'right', target },
-      part: partOfTableIn(host.session(), hit.tableId),
-      stylesRoot: host.session().stylesRoot(),
-      layout: input.layout,
-      storeRevision: input.storeRevision,
-      selection: input.selection,
-      cellSelection: input.cellSelection,
-      themeColors: input.themeColors,
-      ...mode,
-    });
-    host.applyTableCommandPlan(plan);
   }
 
   function onDividerPointerDown(event: PointerEvent): void {
     if (event.button !== 0) return;
     const input = host.read();
     if (input.editingMode === 'view') return;
-    if (
-      !hoverHit ||
-      (hoverHit.kind !== 'columnDivider' &&
-        hoverHit.kind !== 'rightEdge' &&
-        hoverHit.kind !== 'rowDivider')
-    )
-      return;
+    if (!hoverHit) return;
     event.preventDefault();
     event.stopPropagation();
     const target = hoverHit;
     const ref = occurrenceRef(input.layout, target);
     if (!ref) return;
-    const topo = readEditableTableTopology(
-      partOfTableIn(host.session(), target.tableId).root,
-      target.tableId
-    );
-    if (
-      !topo.ok ||
-      (target.kind !== 'rowDivider' && validateTableResizeGrid(topo.topology) !== null)
-    )
-      return;
-
-    let leftTwips = 0;
-    let rightTwips = 0;
+    const grid =
+      target.kind === 'rowDivider' ? null : resizeWidths(target, ref.table, input.storeRevision);
+    if (target.kind !== 'rowDivider' && !grid) return;
     let rowHeightTwips = 0;
-    const displayed = displayedColumnWidths(ref.table);
-    const grid = topo.topology.gridColumns;
-    if (target.kind !== 'rowDivider' && displayed.length !== grid.length) return;
-    const tableWidthTwips = displayed.reduce((sum, width) => sum + width, 0);
-    let leftIndex = -1;
-    let rightIndex = -1;
-
     let resizeTarget:
       TableColumnDividerResizeTarget | TableRightEdgeResizeTarget | TableRowOccurrenceTarget;
     if (target.kind === 'columnDivider') {
-      const leftCol = topo.topology.gridColumns.find((col) => col.id === target.leftGridColumnId);
-      const rightCol = topo.topology.gridColumns.find((col) => col.id === target.rightGridColumnId);
-      if (!leftCol || !rightCol) return;
-      leftIndex = grid.indexOf(leftCol);
-      rightIndex = grid.indexOf(rightCol);
-      leftTwips = displayed[leftIndex]!;
-      rightTwips = displayed[rightIndex]!;
       resizeTarget = tableColumnDividerResizeTargetFrom(
         target.sourceRevision,
         ref,
@@ -561,37 +551,24 @@ export function createSurfaceTableInteraction(
         target.rightGridColumnId
       );
     } else if (target.kind === 'rightEdge') {
-      const lastCol = topo.topology.gridColumns.find((col) => col.id === target.gridColumnId);
-      if (!lastCol) return;
-      leftIndex = grid.indexOf(lastCol);
-      leftTwips = displayed[leftIndex]!;
-      rightTwips = 0;
       resizeTarget = tableRightEdgeResizeTargetFrom(
         target.sourceRevision,
         ref,
         target.gridColumnId
       );
     } else {
-      rowHeightTwips = Math.max(20, Math.round(ref.row.box.height * PT_TO_TWIPS));
+      const topo = readEditableTableTopology(
+        partOfTableIn(host.session(), target.tableId).root,
+        target.tableId
+      );
+      if (!topo.ok) return;
+      rowHeightTwips = Math.max(20, Math.round(rowHeightForResizePt(ref.row) * PT_TO_TWIPS));
       resizeTarget = tableRowOccurrenceTargetFrom(target.sourceRevision, ref);
     }
 
-    // An imported AutoFit column can already display narrower than the manual grid minimum.
-    // Apply the same lower bound in its displayed scale when freezing its width.
-    const resizeMinimum = (index: number) => {
-      const col = grid[index];
-      const width = displayed[index];
-      if (!col || width === undefined) return 0;
-      return Math.max(
-        1,
-        Math.min(
-          width,
-          MIN_TABLE_COLUMN_WIDTH_TWIPS,
-          Math.round((MIN_TABLE_COLUMN_WIDTH_TWIPS * width) / Math.max(1, gridWidthTwips(col)))
-        )
-      );
-    };
     const captureElement = event.currentTarget as HTMLElement;
+    cancelGuide();
+    delete captureElement.dataset.active;
     captureElement.setPointerCapture(event.pointerId);
     lastMoveClientX = event.clientX;
     lastMoveClientY = event.clientY;
@@ -601,23 +578,21 @@ export function createSurfaceTableInteraction(
       startClientX: event.clientX,
       startClientY: event.clientY,
       startEdgePt: target.kind === 'rowDivider' ? target.edgeY : target.edgeX,
-      leftTwips,
-      rightTwips,
-      tableWidthTwips,
-      displayed,
-      leftIndex,
-      rightIndex,
-      leftMinimum: resizeMinimum(leftIndex),
-      rightMinimum: resizeMinimum(rightIndex),
-      normalizeGrid: displayed.some(
-        (width, index) => grid[index] && width !== gridWidthTwips(grid[index]!)
-      ),
+      leftTwips: grid?.leftTwips ?? 0,
+      rightTwips: grid?.rightTwips ?? 0,
+      tableWidthTwips: grid?.tableWidthTwips ?? 0,
+      gridScale:
+        grid && target.kind === 'columnDivider' && !grid.layoutWidthsTwips
+          ? gridScaleOf(ref.table.columnEdges, grid.widths.length, grid.tableWidthTwips)
+          : 1,
+      layoutWidthsTwips: grid?.layoutWidthsTwips ?? null,
       rowHeightTwips,
       target,
       ref,
       resizeTarget,
       captureElement,
-      rightEdge: target.kind === 'rightEdge',
+      minDeltaTwips: grid?.minDeltaTwips ?? 0,
+      maxDeltaTwips: grid?.maxDeltaTwips ?? 0,
       vertical: target.kind === 'rowDivider',
       cancelled: false,
     };
@@ -650,6 +625,7 @@ export function createSurfaceTableInteraction(
     }
     const activeDrag = drag;
     drag = null;
+    hoverHit = null;
     try {
       if (activeDrag.captureElement.hasPointerCapture(activeDrag.pointerId)) {
         activeDrag.captureElement.releasePointerCapture(activeDrag.pointerId);
@@ -658,22 +634,19 @@ export function createSurfaceTableInteraction(
       // ignore release failures in test hosts
     }
 
-    if (
-      activeDrag.vertical
-        ? lastMoveClientY === activeDrag.startClientY
-        : lastMoveClientX === activeDrag.startClientX
-    ) {
-      clearFurniture();
-      return;
-    }
-
     const input = host.read();
     const mode = plannerMode(input);
     const movePt =
       (activeDrag.vertical
         ? lastMoveClientY - activeDrag.startClientY
         : lastMoveClientX - activeDrag.startClientX) / host.scale();
-    const moveTwips = Math.round(movePt * PT_TO_TWIPS);
+    const moveTwips = activeDrag.vertical
+      ? Math.round(movePt * PT_TO_TWIPS)
+      : columnDeltaTwips(activeDrag, movePt);
+    if (moveTwips === 0) {
+      clearFurniture();
+      return;
+    }
 
     let plan: TableCommandPlan;
     if (activeDrag.target.kind === 'rowDivider') {
@@ -690,185 +663,171 @@ export function createSurfaceTableInteraction(
         activeDrag.resizeTarget as TableRowOccurrenceTarget,
         Math.max(rowHeightFloor(activeDrag.rowHeightTwips), activeDrag.rowHeightTwips + moveTwips)
       );
-    } else {
-      plan = planWidthDrag(activeDrag, moveTwips, {
+    } else if (activeDrag.target.kind === 'rightEdge') {
+      const columnWidthTwips = activeDrag.leftTwips + moveTwips;
+      const tableWidthTwips = activeDrag.tableWidthTwips + moveTwips;
+      plan = planTableCommand({
+        command: {
+          type: 'commitTableRightEdgeResize',
+          target: activeDrag.resizeTarget as TableRightEdgeResizeTarget,
+          columnWidthTwips,
+          tableWidthTwips,
+          ...layoutWidthsOf(activeDrag),
+        },
         part: partOfTableIn(host.session(), activeDrag.target.tableId),
         layout: input.layout,
         storeRevision: input.storeRevision,
         selection: input.selection,
         cellSelection: input.cellSelection,
         themeColors: input.themeColors,
-        editable: host.session().editable && mode.editable,
-        viewing: mode.viewing,
+        ...mode,
       });
+    } else if (activeDrag.target.kind === 'columnDivider') {
+      plan = planTableCommand({
+        command: {
+          type: 'commitTableColumnDividerResize',
+          target: activeDrag.resizeTarget as TableColumnDividerResizeTarget,
+          leftWidthTwips: activeDrag.leftTwips + moveTwips,
+          rightWidthTwips: activeDrag.rightTwips - moveTwips,
+          ...layoutWidthsOf(activeDrag),
+        },
+        part: partOfTableIn(host.session(), activeDrag.target.tableId),
+        layout: input.layout,
+        storeRevision: input.storeRevision,
+        selection: input.selection,
+        cellSelection: input.cellSelection,
+        themeColors: input.themeColors,
+        ...mode,
+      });
+    } else {
+      clearFurniture();
+      return;
     }
 
-    host.applyTableCommandPlan(plan);
+    applyChromePlan(plan);
     clearFurniture();
   }
 
-  function hitAtLastPointer(input: SurfaceTableInteractionInput): TableInteractionHit | null {
+  function hitAtLastPointer(input: SurfaceTableInteractionInput): TableDividerHit | null {
     if (!lastPointerSheet) return null;
     index ??= tableInteractionIndex(input.layout);
     const pageOffsetX = host.pageOffsetX(lastPointerSheet.pageIndex);
-    return findTableInteractionAt(
+    const hit = findTableInteractionAt(
       index,
       lastPointerSheet.x,
       lastPointerSheet.y,
       input.layout,
       pageOffsetX,
-      lastPointerSheet.pageIndex
+      lastPointerSheet.pageIndex,
+      GRID_RADIUS_PX / host.scale(),
+      {
+        paintedRadiusPt: BORDER_RADIUS_PX / host.scale(),
+        follow: hoverHandle ? hoverHit : null,
+        dividersOnly: true,
+        pixelPt: 1 / host.scale(),
+        includeTable: (id) =>
+          host.controlRefusal?.(id) == null &&
+          sameStoryPart(host.session(), id, input.selection.head.paragraphId),
+        resolveColumn: (table, column) =>
+          resizeGridFor(table, input.storeRevision)?.gridColumns[column]?.id,
+      }
     );
+    return hit?.kind === 'columnDivider' || hit?.kind === 'rightEdge' || hit?.kind === 'rowDivider'
+      ? hit
+      : null;
+  }
+
+  /** Offer the append controls of the table under the pointer; its cells count as the table. */
+  function hoverAppendControls(input: SurfaceTableInteractionInput): void {
+    const point = lastPointerSheet;
+    if (!point) return appendControls.update(input, undefined, undefined, null);
+    index ??= tableInteractionIndex(input.layout);
+    const hit = findTableInteractionAt(
+      index,
+      point.x,
+      point.y,
+      input.layout,
+      host.pageOffsetX(point.pageIndex),
+      point.pageIndex
+    );
+    appendControls.update(input, hit?.tableId, hit?.pageIndex, point);
   }
 
   function refreshHoverAfterRelayout(input: SurfaceTableInteractionInput): void {
     if (!hoverHit || drag || input.editingMode === 'view') return;
-    clearTimers();
-    const hit = hitAtLastPointer(input);
-    appendControls.update(input, hit?.tableId, hit?.pageIndex, hit ? lastPointerSheet : null);
-    const offered = offeredHit(
-      host.session(),
-      hit,
-      input.selection.head.paragraphId,
-      host.controlRefusal
-    );
-    if (!offered) {
-      hoverHit = null;
-      clearFurniture();
-      return;
-    }
-    if (tableInteractionTargetIdentity(offered) !== tableInteractionTargetIdentity(hoverHit)) {
-      hoverHit = null;
-      clearFurniture();
+    const offered = hitAtLastPointer(input);
+    if (!offered || !sameGuide(offered, hoverHit)) {
+      dismissHover();
       return;
     }
     hoverHit = offered;
     paintHover(offered, input);
   }
 
-  function retireRetainedInsertButton(): void {
-    const button = insertButton ?? focusedInsertButton();
-    const wasFocused = button !== null && layer.ownerDocument.activeElement === button;
-    resetInsertState();
-    if (button && layer.contains(button)) button.remove();
-    if (wasFocused) host.pagesLayer.focus({ preventScroll: true });
-  }
-
-  function refreshRetainedInsertAfterRelayout(input: SurfaceTableInteractionInput): void {
-    if (drag || input.editingMode === 'view') return;
-    const retained = insertButton ?? focusedInsertButton();
-    if (!retained || !layer.contains(retained)) {
-      if (insertHit) resetInsertState();
-      return;
-    }
-    insertButton = retained;
-    if (!insertHit || (insertHit.kind !== 'insertRow' && insertHit.kind !== 'insertColumn')) return;
-    index ??= tableInteractionIndex(input.layout);
-
-    const priorTarget = tableInteractionTargetIdentity(insertHit);
-    const resolved = resolveTableInteractionInsertHit(index, insertHit);
-    if (
-      !resolved ||
-      host.controlRefusal?.(resolved.tableId) != null ||
-      tableInteractionTargetIdentity(resolved) !== priorTarget
-    ) {
-      retireRetainedInsertButton();
-      return;
-    }
-    insertHit = resolved;
-    paintInsertControl(resolved, input);
-  }
-
   function onPointerMove(event: PointerEvent): void {
     const input = host.read();
-    if (isDomNode(event.target) && appendControls.contains(event.target)) return;
+    if (!drag && isDomNode(event.target) && appendControls.contains(event.target)) return;
     if (drag && event.pointerId === drag.pointerId) {
       lastMoveClientX = event.clientX;
       lastMoveClientY = event.clientY;
       let deltaPt =
         (drag.vertical ? event.clientY - drag.startClientY : event.clientX - drag.startClientX) /
         host.scale();
-      // The preview stops where the commit does: a row keeps its minimum height.
-      if (drag.target.kind === 'rowDivider')
+      // A preview stops at the same width or height limit as the committed edit.
+      if (drag.target.kind === 'rowDivider') {
         deltaPt = Math.max(
           deltaPt,
-          (rowHeightFloor(drag.rowHeightTwips) - drag.rowHeightTwips) / 20
+          (rowHeightFloor(drag.rowHeightTwips) - drag.rowHeightTwips) / PT_TO_TWIPS
         );
-      else deltaPt = clampedWidthDelta(drag, Math.round(deltaPt * 20)) / 20;
+      } else {
+        deltaPt = columnDeltaTwips(drag, deltaPt) / (PT_TO_TWIPS * drag.gridScale);
+      }
       for (const child of [...layer.children]) {
         if (child !== drag.captureElement) child.remove();
       }
       paintPreview(drag.startEdgePt + deltaPt, drag.target);
       return;
     }
-    if (input.editingMode === 'view') {
-      appendControls.clearHover();
-      clearAllFurniture(false);
-      return;
-    }
+    if (drag) return;
     // Application controls own their pointer gestures, including controls over native tables.
-    if (isInHostUi(event.target as Node | null)) {
-      hoverHit = null;
+    if (
+      input.editingMode === 'view' ||
+      event.buttons !== 0 ||
+      isInHostUi(event.target as Node | null)
+    ) {
       lastPointerSheet = null;
       appendControls.clearHover();
-      clearTimers();
-      clearAllFurniture(false);
+      dismissHover();
       return;
     }
-    // The insert control can overlap another table's hit region. Keep its target
-    // stable while the pointer moves onto it, so it survives through the click.
-    if (isDomNode(event.target) && insertButton?.contains(event.target)) {
-      clearTimers();
+    // Include the sibling selection controls. At low zoom they can overlap
+    // a divider. Ignore toolbars and menus outside this editor surface.
+    const surface = host.pagesLayer.parentElement ?? host.pagesLayer;
+    if (!event.composedPath().includes(surface)) {
+      appendControls.clearHover();
+      dismissHover();
       return;
     }
     const sheet = clientToSheet(host, event.clientX, event.clientY);
     const pageIndex = pageAtY(input.layout, sheet.y);
-    if (pageIndex >= 0) {
-      lastPointerSheet = { x: sheet.x, y: sheet.y, pageIndex };
-    }
-    const pageOffsetX = pageIndex >= 0 ? host.pageOffsetX(pageIndex) : 0;
-    index ??= tableInteractionIndex(input.layout);
-    const hit = index
-      ? findTableInteractionAt(
-          index,
-          sheet.x,
-          sheet.y,
-          input.layout,
-          pageOffsetX,
-          pageIndex >= 0 ? pageIndex : undefined
-        )
-      : null;
-    const hoverPoint = pageIndex >= 0 ? { x: sheet.x, y: sheet.y, pageIndex } : null;
-    appendControls.update(input, hit?.tableId, hit?.pageIndex, hoverPoint);
-    const offered = offeredHit(
-      host.session(),
-      hit,
-      input.selection.head.paragraphId,
-      host.controlRefusal
-    );
+    lastPointerSheet = pageIndex >= 0 ? { x: sheet.x, y: sheet.y, pageIndex } : null;
+    hoverAppendControls(input);
+    const offered = hitAtLastPointer(input);
     if (!offered) {
-      if (overInsertControl) return;
-      timers.migrate();
-      if (!hideTimer && hoverHit) {
-        hideTimer = timers.setTimeout(() => {
-          hideTimer = null;
-          hoverHit = null;
-          clearFurniture();
-        }, HOVER_HIDE_MS);
-      }
+      dismissHover();
       return;
     }
-    if (hideTimer) {
-      timers.clearTimeout(hideTimer);
-      hideTimer = null;
-    }
-    if (
-      hoverHit &&
-      tableInteractionHitIdentity(offered) === tableInteractionHitIdentity(hoverHit)
-    ) {
-      return;
-    }
+    const previous = hoverHit;
     hoverHit = offered;
+    if (previous && sameGuide(previous, offered)) {
+      if (
+        previous.sourceRevision === offered.sourceRevision &&
+        handleRadiusPx(previous, host.scale()) === handleRadiusPx(offered, host.scale())
+      )
+        return;
+    } else {
+      clearFurniture();
+    }
     paintHover(offered, input);
   }
 
@@ -878,8 +837,6 @@ export function createSurfaceTableInteraction(
       cancelDrag();
       return;
     }
-    lastMoveClientX = event.clientX;
-    lastMoveClientY = event.clientY;
     commitDrag();
   }
 
@@ -890,6 +847,7 @@ export function createSurfaceTableInteraction(
 
   function onKeyDown(event: KeyboardEvent): void {
     if (event.key !== 'Escape' || !drag) return;
+    event.preventDefault();
     cancelDrag();
   }
 
@@ -897,11 +855,21 @@ export function createSurfaceTableInteraction(
   const unlisten = [
     host.listeners.onDocument('pointermove', onPointerMove),
     host.listeners.onDocument('pointerup', onPointerUp),
+    host.listeners.onDocument('pointerout', (event) => {
+      if (!event.relatedTarget) dismissHover();
+    }),
+    host.listeners.onDocument('scroll', dismissHover, true),
+    host.listeners.onWindow('blur', dismissHover),
     host.listeners.onDocument('pointercancel', onPointerCancel),
+    // A drag can start before the pages have keyboard focus.
+    host.listeners.onDocument('keydown', onKeyDown, true),
   ];
-  host.pagesLayer.addEventListener('keydown', onKeyDown);
 
   return {
+    applyChromePlan,
+    handlePlan: (hit, command, author) =>
+      tableHandlePlan(host.session(), host.read(), hit, command, author),
+    explainRefusal: (reason) => chromeRefusal.explain(reason),
     updateSelection() {
       appendControls.update(host.read());
     },
@@ -916,8 +884,7 @@ export function createSurfaceTableInteraction(
       if (input.editingMode === 'view') {
         cancelDrag();
         hoverHit = null;
-        clearTimers();
-        clearAllFurniture(true);
+        clearFurniture();
       } else if (
         previousLayoutRevision !== null &&
         (previousLayoutRevision !== input.layout.revision ||
@@ -926,7 +893,6 @@ export function createSurfaceTableInteraction(
         if (hoverHit !== null) {
           refreshHoverAfterRelayout(input);
         }
-        refreshRetainedInsertAfterRelayout(input);
       }
       const nextWidth = host.pagesLayer.style.width;
       const nextHeight = host.pagesLayer.style.height;
@@ -936,31 +902,14 @@ export function createSurfaceTableInteraction(
     cancelDrag,
     refreshLabels() {
       appendControls.refreshLabels();
-      const input = host.read();
-      if (input.editingMode === 'view') return;
-      const retained = insertButton ?? focusedInsertButton();
-      if (
-        retained &&
-        layer.contains(retained) &&
-        insertHit &&
-        (insertHit.kind === 'insertRow' || insertHit.kind === 'insertColumn')
-      ) {
-        paintInsertControl(insertHit, input);
-        return;
-      }
-      if (hoverHit && (hoverHit.kind === 'insertRow' || hoverHit.kind === 'insertColumn')) {
-        paintInsertControl(hoverHit, input);
-      }
     },
     destroy() {
       appendControls.destroy();
-      clearTimers();
       cancelDrag();
-      resetInsertState();
       clearFurniture();
       host.pagesLayer.removeEventListener('pointermove', onPointerMove);
       for (const remove of unlisten) remove();
-      host.pagesLayer.removeEventListener('keydown', onKeyDown);
+      chromeRefusal.dispose();
       layer.remove();
     },
   };

@@ -141,11 +141,11 @@ test('a paragraph a decision empties before a block control goes', () => {
   expect(xml).toMatch(/^<w:sdt>/);
 });
 
-test('a block content control keeps its emptied last paragraph', () => {
+test('a block content control loses its emptied last paragraph when another one stays', () => {
   const xml = body(
     decide(load(sdt(p(r('kept')) + p(del(1, 'removed'), markDel(2))) + after), 'accept')
   );
-  expect(xml).toContain('<w:sdtContent><w:p><w:r><w:t>kept</w:t></w:r></w:p><w:p>');
+  expect(xml).toContain('<w:sdtContent><w:p><w:r><w:t>kept</w:t></w:r></w:p></w:sdtContent>');
 });
 
 for (const order of ['together', 'mark first'] as const)

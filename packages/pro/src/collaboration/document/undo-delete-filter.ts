@@ -6,7 +6,6 @@ Production use requires a commercial agreement: licensing@eigenpal.com
 import * as Y from 'yjs';
 import { deleteSetRuns, holderItem, structAt } from './yjs-items.ts';
 import { FIELD_SEP, NODE_INITIAL_SHELL_FIELD, NODE_SPLIT_LINEAGE_FIELD } from './schema.ts';
-import { NODE_TABLE_BIRTH_GEOMETRY } from './birth-table-geometry.ts';
 
 /** The shared maps that hold each element's attributes and namespace bindings by node ID. */
 export interface NodeDescriptorMaps {
@@ -16,8 +15,10 @@ export interface NodeDescriptorMaps {
 
 /** The nodes the step being undone created, by the attribute map they describe. */
 const undoingCreations = new WeakMap<Y.Map<string>, ReadonlySet<string>>();
-/** Items the running undo keeps, keyed by the shared node map used by the delete filter. */
-const undoingKeeps = new WeakMap<Y.Map<Y.Map<unknown>>, (item: Y.Item) => boolean>();
+/** Items the running undo keeps although its step wrote them, by the same map. */
+const undoingKeeps = new WeakMap<Y.Map<string>, (item: Y.Item) => boolean>();
+/** The binding maps whose step an undo is reverting now. */
+const undoingSteps = new WeakSet<Y.Map<string>>();
 /** The attribute and binding values the running step's writes replaced, by the same map. */
 const steppingReplaced = new WeakMap<Y.Map<string>, Map<Y.Map<string>, Map<string, string>>>();
 
@@ -31,26 +32,26 @@ const steppingReplaced = new WeakMap<Y.Map<string>, Map<Y.Map<string>, Map<strin
  * keeps them too.
  */
 export function whileUndoingCreations<Result>(
-  maps: NodeDescriptorMaps & { readonly nodes: Y.Map<Y.Map<unknown>> },
+  maps: NodeDescriptorMaps,
   created: ReadonlySet<string>,
   run: () => Result,
   /** Items of the step that the undo keeps (`undo-unlisted-text.ts`). */
   keeps: ((item: Y.Item) => boolean) | null = null
 ): Result {
-  if (created.size === 0 && !keeps) return run();
-  undoingCreations.set(maps.attributes, created);
-  if (keeps) undoingKeeps.set(maps.nodes, keeps);
+  undoingSteps.add(maps.bindings);
   try {
-    return run();
+    if (created.size === 0 && !keeps) return run();
+    undoingCreations.set(maps.attributes, created);
+    if (keeps) undoingKeeps.set(maps.attributes, keeps);
+    try {
+      return run();
+    } finally {
+      undoingCreations.delete(maps.attributes);
+      undoingKeeps.delete(maps.attributes);
+    }
   } finally {
-    undoingCreations.delete(maps.attributes);
-    undoingKeeps.delete(maps.nodes);
+    undoingSteps.delete(maps.bindings);
   }
-}
-
-/** The nodes the running undo un-creates, while it runs. */
-export function creationsBeingUndone(maps: NodeDescriptorMaps): ReadonlySet<string> | undefined {
-  return undoingCreations.get(maps.attributes);
 }
 
 /**
@@ -117,6 +118,22 @@ function restoreReplaced(item: Y.Item, maps: NodeDescriptorMaps): void {
   parent.set(item.parentSub, value);
 }
 
+/**
+ * Whether `item` is a namespace binding that the step being undone added, not one it changed.
+ *
+ * An undo keeps such a binding. Another write can depend on it without writing it: a peer
+ * that adds `r:id` to a main part root that already declares `xmlns:r` writes no binding of
+ * its own. Removing the binding with the step that added it leaves that `r:id` with an
+ * unbound prefix, and every replica refuses the part. Each element and attribute keeps its
+ * own namespace URI, so a binding that nothing uses changes no name. A binding the step
+ * changed undoes normally, with the value it replaced ({@link whileSteppingReplaced}).
+ */
+function keepsAddedBinding(item: Y.Item, maps: NodeDescriptorMaps | undefined): boolean {
+  if (!maps || item.parentSub === null || (item.parent as unknown) !== maps.bindings) return false;
+  if (!undoingSteps.has(maps.bindings)) return false;
+  return steppingReplaced.get(maps.attributes)?.get(maps.bindings)?.has(item.parentSub) !== true;
+}
+
 /** Whether `item` is an attribute or binding of a node the running undo un-creates. */
 function describesUndoneCreation(item: Y.Item, maps: NodeDescriptorMaps | undefined): boolean {
   if (!maps || item.parentSub === null) return false;
@@ -145,7 +162,7 @@ function carriesType(item: Y.Item): boolean {
  * nothing to rescue. Repair cannot help here; only prevention can.
  *
  * Retain the record entry in `nodes`, and a record
- * field that carries a shared type — `children` and `t`. Those are the containers a peer's write
+ * field that carries a shared type — the child array and `t`. Those are the containers a peer's write
  * can land inside, and the schema only ever writes them when it builds the record, so pinning one
  * can never strand a replaced container either.
  *
@@ -173,14 +190,15 @@ function carriesType(item: Y.Item): boolean {
  * @param maps - the attribute and binding maps, `PackageSchema.attributes` and `.bindings`.
  */
 export function nodeRecordDeleteFilter(
-  nodes: Y.Map<Y.Map<unknown>>,
+  nodes: unknown,
   maps?: NodeDescriptorMaps
 ): (item: Y.Item) => boolean {
   return (item: Y.Item): boolean => {
     const parent = item.parent;
     if (parent === null) return true;
     if (describesUndoneCreation(item, maps)) return false;
-    if (undoingKeeps.get(nodes)?.(item)) return false;
+    if (keepsAddedBinding(item, maps)) return false;
+    if (maps && undoingKeeps.get(maps.attributes)?.(item)) return false;
     if (
       maps &&
       ((parent as unknown) === maps.attributes || (parent as unknown) === maps.bindings)
@@ -191,13 +209,6 @@ export function nodeRecordDeleteFilter(
     if ((parent as unknown) === nodes) return false;
     // A field of a record: its holder sits directly in `nodes`.
     const holder = holderItem(parent);
-    // Frame entries are immutable evidence, retained with their table-owned directory.
-    // The birth undo marker controls whether projection needs them; deleting a row does not.
-    if (
-      holder?.parentSub === NODE_TABLE_BIRTH_GEOMETRY &&
-      holderItem(holder.parent)?.parent === nodes
-    )
-      return false;
     if (holder === null || (holder.parent as unknown) !== nodes) return true;
     // A descendant created by another author still needs its origin's ancestry after undo.
     // Unlike splitFrom (which records the active split), this lineage is immutable evidence.
@@ -205,7 +216,6 @@ export function nodeRecordDeleteFilter(
     // Retain the immutable fallback, not mutable shell items: a rename back to the initial
     // QName must still undo, even though its value equals the creation descriptor.
     if (item.parentSub === NODE_INITIAL_SHELL_FIELD) return false;
-    if (item.parentSub === NODE_TABLE_BIRTH_GEOMETRY) return false;
     return !carriesType(item);
   };
 }

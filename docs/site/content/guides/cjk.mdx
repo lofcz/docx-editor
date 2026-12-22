@@ -6,6 +6,10 @@ category: 'Guides'
 
 Chinese, Japanese, and Korean (CJK) text needs three separate settings: `i18n` translates the controls, `locale` sets regional behavior, and document fonts draw the text.
 
+## Replace text with an input method
+
+Select text in a paragraph and type with your input method. Choose a candidate to replace the selection. If you handle `beforeinput` in your app, avoid canceling `insertFromComposition` during composition in Safari and macOS WKWebView.
+
 ## Configure CJK fonts
 
 Add one CJK font source after your other resolvers. Pass the list to `useFonts()` or the `fonts` option of `useDocxSource()`.
@@ -81,6 +85,24 @@ For Simplified Chinese, use `zhCN` with `locale="zh-CN"`. In composed editors, p
 ## Configure PDF fonts
 
 Browser font configuration does not configure the PDF server. Install `@docx-editor.dev/fonts-cjk` on the server or supply server fonts. For setup, see [Add Chinese, Japanese, and Korean text to PDF export](/docs/2.x/export/pdf/fonts#add-chinese-japanese-and-korean-text).
+
+## Line breaking
+
+When a paragraph turns off word wrapping (`w:wordWrap`), lines break at any character (ECMA-376 Part 1 §17.3.1.45). The editor lays out such paragraphs as follows:
+
+- Latin words and field results divide where they reach the margin. Kinsoku rules still apply.
+- A space that does not fit starts the next line. Right and centered lines count the spaces that end them. A distributed line that ends in spaces spreads its extra room over every character, the end spaces included. A justified line spreads the same way only when the document defaults select an East Asian font.
+- In a paragraph whose mark uses the Korean language, line-end spaces hang and field results stay whole. Latin words stay whole only in the Korean-language runs of such a paragraph.
+
+## Compose text after a paragraph break
+
+Press **Enter** to start a paragraph. Type with your input method and choose a candidate. In Safari and macOS WKWebView, you can undo the insertion separately from the paragraph break.
+
+## Compose Korean text
+
+You can start a composition at the beginning of a line with a tab leader. The leader fills the space between the text and the tab stop.
+
+Press **Backspace** to remove one letter at a time during composition. When you remove the last letter, the caret stays between the surrounding characters. Press **Backspace** again to delete the preceding character.
 
 ## Limits
 

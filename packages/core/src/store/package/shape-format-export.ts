@@ -3,8 +3,8 @@
 // Two people can edit one shape's fill at once: one hides it, which keeps the old fill in an
 // `a14:hiddenFill` extension, while the other recolours it. Each write is valid on its own, but
 // merged they can leave a hidden-fill extension with no fill, or a VML fallback that says
-// `filled="f"` beside a DrawingML fill that shows. A file with an empty `a14:hiddenFill` does not
-// open in the reference application. So an export snapshot repairs what a merge can leave:
+// `filled="f"` beside a DrawingML fill that shows. A file with an empty `a14:hiddenFill` is
+// invalid. So an export snapshot repairs what a merge can leave:
 //
 // - an `a14:hiddenFill` keeps exactly one fill, or goes when it holds none; an `a14:hiddenLine`
 //   keeps one fill; a repeated extension keeps its first copy;
@@ -15,6 +15,7 @@
 // copies do not contradict each other is written back unchanged. The decision reads canonical
 // content only, so every participant in a collaboration session saves the same bytes.
 
+import { blockScanSummary } from './block-scan-summary.ts';
 import { isMcAlternateContent } from './drawing-projection-walk.ts';
 import { replaceNodesForExport } from './export-node-replace.ts';
 import type { OoxmlPackage } from './ooxml-package.ts';
@@ -240,6 +241,14 @@ function scanRepairs(part: OoxmlPart): Map<string, OoxmlElement> | null {
   while (stack.length) {
     const node = stack.pop()!;
     if (node.kind === 'textValue') continue;
+    if (node.kind === 'paragraph' || node.kind === 'tableRow') {
+      const count = blockScanSummary(node).plainElements;
+      if (count !== null) {
+        visited += count;
+        if (visited > MAX_SCANNED_NODES) return null;
+        continue;
+      }
+    }
     if (++visited > MAX_SCANNED_NODES) return null;
     if (isMcAlternateContent(node)) alternates.push(node);
     if (

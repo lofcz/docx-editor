@@ -16,7 +16,6 @@ Production use requires a commercial agreement: licensing@eigenpal.com
  * It holds no Yjs types and writes nothing. A refusal still leaves shared state untouched.
  */
 
-import { BirthProjection } from './materialize-births.ts';
 import type { LogicalId } from './identity.ts';
 import type { SharedEffect, SharedNodeDescriptor } from './shared-effect.ts';
 import type { NodeShape } from './registry-node-reads.ts';
@@ -30,22 +29,7 @@ export class JournalProjection {
   private readonly touched = new Map<LogicalId, ProjectedNode>();
   private readonly created = new Set<LogicalId>();
 
-  private readonly births: BirthProjection;
-  private readonly hiddenChildren = new Set<LogicalId>();
-  private readonly retainedChildCounts = new Map<LogicalId, number>();
-  constructor(
-    private readonly registry: DocumentRegistry,
-    private readonly atomicRecords: ReadonlySet<LogicalId> = new Set()
-  ) {
-    this.births = new BirthProjection(registry);
-  }
-  hasHiddenChildren(id: LogicalId): boolean {
-    return this.hiddenChildren.has(id);
-  }
-  /** Retained hidden ancestry still occupies shared child slots throughout the journal. */
-  sharedChildCount(id: LogicalId): number {
-    return (this.node(id)?.children.length ?? 0) + (this.retainedChildCounts.get(id) ?? 0);
-  }
+  constructor(private readonly registry: DocumentRegistry) {}
 
   has(id: LogicalId): boolean {
     return this.created.has(id) || this.touched.has(id) || this.registry.hasNode(id);
@@ -63,12 +47,6 @@ export class JournalProjection {
     if (projected) return projected;
     const shape = this.registry.nodeShape(id);
     if (!shape) return null;
-    const shown = shape.children.filter((child) => this.births.shown(id, child));
-    if (shown.length !== shape.children.length) {
-      this.hiddenChildren.add(id);
-      this.retainedChildCounts.set(id, shape.children.length - shown.length);
-      shape.children = shown;
-    }
     this.touched.set(id, shape);
     return shape;
   }
@@ -82,9 +60,6 @@ export class JournalProjection {
       isText: descriptor.kind === 'textValue',
       textLength: 0,
       children: [],
-      ...(descriptor.kind === 'textValue' && this.atomicRecords.has(descriptor.logicalId)
-        ? { atomicEntries: 1, atomicOwnedEntries: 1 }
-        : {}),
     });
   }
 
@@ -92,10 +67,6 @@ export class JournalProjection {
     const node = this.node(id);
     if (!node) return;
     node.textLength = Math.max(0, node.textLength - deleteCount) + insertLength;
-    if (node.atomicEntries !== undefined) {
-      node.atomicEntries += 1 - (node.atomicOwnedEntries ?? 0);
-      node.atomicOwnedEntries = 1;
-    }
   }
 
   spliceChildren(
@@ -127,21 +98,6 @@ export class JournalProjection {
     if (!destination) return;
     const at = Math.min(destinationIndex, destination.children.length);
     destination.children.splice(at, 0, id);
-  }
-
-  /** Projected parents win, because an earlier effect in this journal may have reparented. */
-  parentOf(id: LogicalId): LogicalId | null {
-    for (const [parentId, node] of this.touched) {
-      if (node.children.includes(id)) return parentId;
-    }
-    return this.registry.parentOf(id);
-  }
-
-  /** The final parent graph, independent of the order that two child lists were edited. */
-  hasListing(id: LogicalId): boolean {
-    for (const parent of this.listersOf(id))
-      if (this.node(parent)?.children.includes(id)) return true;
-    return false;
   }
 
   /**

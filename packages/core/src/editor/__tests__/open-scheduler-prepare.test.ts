@@ -12,16 +12,9 @@ import { readFileSync } from 'node:fs';
 import { strToU8, zipSync } from 'fflate';
 import { sha256FontBytes } from '../../layout/index.ts';
 import { createOpenScheduler, PREPARED_WORK_WAIT_MS } from '../docx-editor-open-scheduler.ts';
-import { prepareOpen, takePreparedOpen } from '../docx-editor-prepared-open.ts';
+import { createPreparedOpens } from '../docx-editor-prepared-open.ts';
 import { createDocxEditor } from '../docx-editor.ts';
-import {
-  completeProgressiveOpen,
-  continueProgressiveOpen,
-  onOpeningDemand,
-  openingUsesIdleTime,
-  openingViewportMoved,
-  progressiveOpenPending,
-} from '../surface-progressive-open.ts';
+import { EDIT_PAUSE_MS } from '../late-font-arrival.ts';
 import { docx } from './paginated-surface-fixtures.ts';
 
 const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -127,6 +120,8 @@ describe('open scheduler prepare task', () => {
 });
 
 describe('prepared open', () => {
+  const { prepareOpen, takePreparedOpen } = createPreparedOpens();
+
   test('is taken once, for the exact bytes object', () => {
     const bytes = docx('<w:p><w:r><w:t>prepared</w:t></w:r></w:p>');
     prepareOpen(bytes, {});
@@ -135,161 +130,37 @@ describe('prepared open', () => {
     expect(takePreparedOpen(bytes).openedSession).toBeUndefined();
   });
 
-  test('a mount uses the prepared session instead of opening the bytes again', () => {
+  test('a second editor cannot take another editor’s session for the same bytes', () => {
     const bytes = docx('<w:p><w:r><w:t>prepared body</w:t></w:r></w:p>');
-    prepareOpen(bytes, {});
-    const container = document.createElement('div');
-    const editor = createDocxEditor({ container, document: bytes });
-    expect(takePreparedOpen(bytes).openedSession).toBeUndefined();
-    expect(container.textContent).toContain('prepared body');
-    editor.destroy();
+    const second = createPreparedOpens();
+    const firstSession = prepareOpen(bytes, {});
+    expect(second.takePreparedOpen(bytes).openedSession).toBeUndefined();
+    const secondSession = second.prepareOpen(bytes, {});
+    expect(firstSession).not.toBe(secondSession);
+    expect(takePreparedOpen(bytes).openedSession).toBe(firstSession);
+    expect(second.takePreparedOpen(bytes).openedSession).toBe(secondSession);
   });
 
-  test('a prepared failure reports exactly as an unprepared one', () => {
-    const bytes = new Uint8Array([1, 2, 3]);
+  test('a prepared failure reports exactly as an unprepared one', async () => {
+    // The same missing package parts, with and without a large entry to yield the open.
+    const small = zipSync({ 'filler.bin': new Uint8Array(1) });
+    const large = zipSync({ 'filler.bin': new Uint8Array(600 * 1024) }, { level: 0 });
     const unprepared = createDocxEditor({
       container: document.createElement('div'),
-      document: bytes,
+      document: small,
     });
-    prepareOpen(bytes, {});
     const prepared = createDocxEditor({
       container: document.createElement('div'),
-      document: bytes,
-    });
-    expect(prepared.snapshot().parseError).toBe(unprepared.snapshot().parseError);
-    expect(prepared.snapshot().parseError).not.toBeNull();
-    unprepared.destroy();
-    prepared.destroy();
-  });
-
-  test('a prepared paragraph prefix preserves footnote and body geometry after an edit', () => {
-    const bytes = new Uint8Array(
-      readFileSync(
-        new URL('../../../../../e2e/fixtures/footnote-overlap-regression.docx', import.meta.url)
-      )
-    );
-    const ordinary = createDocxEditor({
-      container: document.createElement('div'),
-      document: bytes,
-    });
-    prepareOpen(bytes, {});
-    const prepared = createDocxEditor({
-      container: document.createElement('div'),
-      document: bytes,
+      document: large,
     });
     try {
-      const surface = prepared.surface!;
-      expect(progressiveOpenPending(surface)).toBe(true);
-      expect(surface.publishedLayout().pages.length).toBeLessThan(
-        ordinary.surface!.layout().pages.length
-      );
-      // Leave the next prefix paused. Editing the first page must not expose that unfinished work.
-      expect(continueProgressiveOpen(surface, 0)).toBe(false);
-      const shown = () =>
-        new Set(
-          surface
-            .publishedLayout()
-            .pages.flatMap((page) =>
-              page.fragments.flatMap((fragment) =>
-                fragment.kind === 'paragraph' ? [fragment.paragraphId] : []
-              )
-            )
-        );
-      const before = shown();
-      for (const editor of [ordinary, prepared]) {
-        editor.surface!.type('Opening edit ');
-        editor.surface!.flushPendingInput();
-      }
-      expect(shown()).toEqual(before);
-      completeProgressiveOpen(surface);
-      const pages = ordinary.surface!.layout().pages;
-      expect(pages.some((page) => page.footnotes?.notes.length)).toBe(true);
-      expect(surface.layout().pages).toEqual(pages);
+      expect(prepared.snapshot().isOpening).toBe(true);
+      await until(() => !prepared.snapshot().isOpening);
+      expect(prepared.snapshot().parseError).toBe(unprepared.snapshot().parseError);
+      expect(prepared.snapshot().parseError).not.toBeNull();
     } finally {
+      unprepared.destroy();
       prepared.destroy();
-      ordinary.destroy();
-    }
-  });
-
-  test('splitting a paragraph keeps the last visible paragraph during a background pass', () => {
-    const bytes = docx(
-      Array.from(
-        { length: 90 },
-        (_, index) => `<w:p><w:r><w:t>Row ${index}</w:t></w:r></w:p>`
-      ).join('')
-    );
-    prepareOpen(bytes, {});
-    const editor = createDocxEditor({ container: document.createElement('div'), document: bytes });
-    try {
-      const surface = editor.surface!;
-      const visible = () =>
-        surface
-          .publishedLayout()
-          .pages.flatMap((page) =>
-            page.fragments.flatMap((fragment) =>
-              fragment.kind === 'paragraph' ? [fragment.paragraphId] : []
-            )
-          );
-      const before = visible();
-      expect(before).toHaveLength(16);
-      expect(continueProgressiveOpen(surface, 0)).toBe(false);
-      surface.splitParagraph();
-      surface.flushPendingInput();
-      const after = visible();
-      expect(after).toHaveLength(before.length + 1);
-      expect(after.at(-1)).toBe(before.at(-1));
-      completeProgressiveOpen(surface);
-      expect(visible()).toEqual(surface.session.paragraphIds());
-    } finally {
-      editor.destroy();
-    }
-  });
-
-  test('the last displayed page wakes the opening without taking ownership of scrolling', () => {
-    const bytes = docx('<w:p><w:r><w:t>Row</w:t></w:r></w:p>'.repeat(90));
-    prepareOpen(bytes, {});
-    const editor = createDocxEditor({ container: document.createElement('div'), document: bytes });
-    try {
-      const surface = editor.surface!;
-      const scroller = document.createElement('div');
-      Object.defineProperties(scroller, {
-        scrollHeight: { value: 2000 },
-        clientHeight: { value: 640 },
-      });
-      let wake = 0;
-      onOpeningDemand(surface, () => wake++);
-      expect(openingUsesIdleTime(surface)).toBe(true);
-      scroller.scrollTop = 1360;
-      openingViewportMoved(surface, scroller);
-      openingViewportMoved(surface, scroller);
-      expect(wake).toBe(1);
-      expect(openingUsesIdleTime(surface)).toBe(false);
-      expect(scroller.scrollTop).toBe(1360);
-      scroller.scrollTop = 800;
-      openingViewportMoved(surface, scroller);
-      expect(openingUsesIdleTime(surface)).toBe(true);
-      expect(scroller.scrollTop).toBe(800);
-      const last = surface.session.paragraphIds().at(-1);
-      let finalPaints = 0;
-      const unobserve = surface.observePaint({
-        afterPaint({ layout }) {
-          if (
-            layout.pages.some((page) =>
-              page.fragments.some(
-                (fragment) => fragment.kind === 'paragraph' && fragment.paragraphId === last
-              )
-            )
-          )
-            finalPaints++;
-        },
-      });
-      scroller.scrollTop = 1360;
-      openingViewportMoved(surface, scroller);
-      completeProgressiveOpen(surface);
-      unobserve();
-      expect(finalPaints).toBe(1);
-    } finally {
-      editor.destroy();
     }
   });
 });
@@ -309,6 +180,32 @@ describe('prepare work the mount waits for', () => {
     await nextTask();
     await nextTask();
     expect(events).toEqual(['scheduled', 'prepare', 'mount', 'scheduled']);
+  });
+
+  test('a large main part alone gets a frame without waiting for fonts', async () => {
+    const main = { 'word/document.xml': new Uint8Array(270 * 1024) };
+    const work = () => new Promise<never>(() => {});
+    const { scheduler, events } = recorder({ work });
+    const bytes = zipSync(main);
+    expect(scheduler.shouldYield(bytes)).toBe(true);
+    scheduler.schedule(bytes);
+    await frame();
+    await nextTask();
+    await nextTask();
+    await nextTask();
+    expect(events).toEqual(['scheduled', 'prepare', 'mount', 'scheduled']);
+
+    // The total includes entries after the main part. Keep the existing wait for large files.
+    const large = recorder({ work });
+    large.scheduler.schedule(
+      zipSync({ ...main, 'word/media/photo.png': new Uint8Array(270 * 1024) })
+    );
+    await frame();
+    await nextTask();
+    await nextTask();
+    await nextTask();
+    expect(large.events).toEqual(['scheduled', 'prepare']);
+    large.scheduler.cancel();
   });
 
   test('work that never settles delays the mount by the wait limit only', async () => {
@@ -444,7 +341,43 @@ describe('fonts for a large open', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]).toContain('DejaVu Sans');
     expect(container.textContent).toContain('shaped body');
+    expect(editor.surface!.session).not.toHaveProperty('projectDoc');
+    expect(editor.surface!.session).not.toHaveProperty('applyPmDoc');
     editor.destroy();
+  });
+
+  test('an opening font that arrives after typing starts waits for an edit pause', async () => {
+    // The main part earns a loading frame without a font wait. Keep layout small.
+    const bytes = docx(
+      '<w:p><w:r><w:rPr><w:rFonts w:ascii="DejaVu Sans"/></w:rPr><w:t>body</w:t></w:r></w:p>' +
+        `<!--${'x'.repeat(260 * 1024)}-->`
+    );
+    let deliver!: () => void;
+    const pending = new Promise<typeof dejaVu>((resolve) => {
+      deliver = () => resolve(dejaVu);
+    });
+    const container = document.createElement('div');
+    const editor = createDocxEditor({ document: bytes, container, fonts: () => pending });
+    try {
+      await until(() => editor.surface !== null && !editor.snapshot().isOpening);
+      const paragraphId = container
+        .querySelector('[data-paragraph-id]')!
+        .getAttribute('data-paragraph-id')!;
+      const at = { paragraphId, offset: 0 };
+      editor.surface!.setSelection({ anchor: at, head: at });
+      const start = performance.now();
+      editor.surface!.type('New ');
+      deliver();
+      await until(() => editor.fontMeasurement().measurer === 'shaped');
+      expect(performance.now() - start).toBeGreaterThanOrEqual(EDIT_PAUSE_MS);
+      expect(container.textContent).toContain('New body');
+      editor.surface!.undo();
+      expect(editor.surface!.session.bodyText()).toBe('body');
+      editor.surface!.redo();
+      expect(editor.surface!.session.bodyText()).toBe('New body');
+    } finally {
+      editor.destroy();
+    }
   });
 
   test('fonts slower than the wait limit still apply after the mount', async () => {

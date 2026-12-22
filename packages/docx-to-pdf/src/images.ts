@@ -16,6 +16,7 @@ import {
   type SemanticDrawingVisit,
 } from '@docx-editor.dev/core/layout';
 import { color, number as n, pageHeight, pdfLiteralUri, rect, Commands, Work } from './context.ts';
+import { pathWriter } from './vector-path.ts';
 import { paintVectorShape } from './vector-shapes.ts';
 import { paintTextArt } from './text-art.ts';
 import { outlinePath, turnAbout } from './textbox-shape.ts';
@@ -23,7 +24,7 @@ import { lumTransfer, type LumTransfer } from '@docx-editor.dev/core/output';
 import { MetafileForms } from './metafile-pdf.ts';
 import { decodeThroughTransfer } from './lum-decode.ts';
 import { gifToPng } from './gif-png.ts';
-import { embedPlainPng } from './png-passthrough.ts';
+import { embedPng, PngDataError } from './png-alpha.ts';
 import { reflectionMask, softEdgeMask } from './picture-effects.ts';
 
 const EMU_PER_POINT = 12_700;
@@ -51,11 +52,16 @@ function pdfImageKey(resource: Readonly<{ contentId: string; mime: string }>): s
   return `${resource.mime}\0${resource.contentId}`;
 }
 
-async function embedRaster(doc: PDFDocument, mime: string, bytes: Uint8Array): Promise<PDFImage> {
+async function embedRaster(
+  doc: PDFDocument,
+  mime: string,
+  bytes: Uint8Array,
+  pause: () => Promise<void>
+): Promise<PDFImage> {
   if (mime === 'image/jpeg') return doc.embedJpg(bytes);
   const png = mime === 'image/gif' ? gifToPng(bytes) : bytes;
   if (!png) throw new Error('GIF picture could not be decoded');
-  return (await embedPlainPng(doc, png)) ?? doc.embedPng(png);
+  return embedPng(doc, png, pause);
 }
 
 /**
@@ -76,6 +82,8 @@ function unpaintableBulletReason(picture: ListMarkerPictureRecord, box: LayoutBo
 
 export class ImageWriter {
   private readonly images = new Map<string, PDFImage>();
+  /** Image keys whose PNG data is not sound. Each picture is checked once per export. */
+  private readonly refused = new Set<string>();
   private readonly metafiles: MetafileForms;
   constructor(
     readonly doc: PDFDocument,
@@ -126,7 +134,18 @@ export class ImageWriter {
     const imageKey = pdfImageKey(picture.resource);
     let image = this.images.get(imageKey);
     if (!image) {
-      image = await embedRaster(this.doc, mime, bytes);
+      try {
+        image = await this.embedChecked(imageKey, mime, bytes);
+      } catch (error) {
+        if (!(error instanceof PngDataError)) throw error;
+        this.work.report(
+          'list-picture-bullet',
+          'Picture bullet drawn as its level text (PNG picture could not be decoded)',
+          pageIndex,
+          'information'
+        );
+        return '';
+      }
       this.images.set(imageKey, image);
     }
     const key = `Im${image.ref.objectNumber}`;
@@ -134,6 +153,20 @@ export class ImageWriter {
     const x = box.x;
     const y = pageHeight(page) - box.y - box.height;
     return `q ${n(box.width)} 0 0 ${n(box.height)} ${n(x)} ${n(y)} cm /${key} Do Q`;
+  }
+
+  /**
+   * Embed a raster picture; `imageKey` is its `pdfImageKey`. A picture whose PNG data is not
+   * sound throws `PngDataError` at each use, but its data is checked only at the first.
+   */
+  private async embedChecked(imageKey: string, mime: string, bytes: Uint8Array): Promise<PDFImage> {
+    if (this.refused.has(imageKey)) throw new PngDataError('the picture was refused before');
+    try {
+      return await embedRaster(this.doc, mime, bytes, () => this.work.yield());
+    } catch (error) {
+      if (error instanceof PngDataError) this.refused.add(imageKey);
+      throw error;
+    }
   }
 
   /** Shadow opacity resources: one object per opacity in the document, named once per page. */
@@ -423,7 +456,7 @@ export class ImageWriter {
     const plain = async () => {
       let image = this.images.get(resourceKey);
       if (!image) {
-        image = await embedRaster(this.doc, mime, bytes);
+        image = await this.embedChecked(resourceKey, mime, bytes);
         this.images.set(resourceKey, image);
       }
       return image;
@@ -432,7 +465,7 @@ export class ImageWriter {
     const key = `${resourceKey}\0lum:${transfer.slope}:${transfer.intercept}`;
     const cached = this.images.get(key);
     if (cached) return { image: cached, lum: true };
-    const image = await embedRaster(this.doc, mime, bytes);
+    const image = await this.embedChecked(resourceKey, mime, bytes);
     await image.embed();
     if (!decodeThroughTransfer(this.doc, image.ref, transfer)) {
       this.doc.context.delete(image.ref);
@@ -482,7 +515,14 @@ export class ImageWriter {
     if (!EMBEDDABLE_MIMES.has(mime)) return report(`Unsupported PDF image format: ${mime}`);
     if (mime === 'image/gif' && !gifToPng(bytes)) return report('GIF picture could not be decoded');
     const transfer = lumTransfer(d.effects.brightness, d.effects.contrast);
-    const embedded = await this.embedPicture(pdfImageKey(d.resource), mime, bytes, transfer);
+    let embedded: { image: PDFImage; lum: boolean };
+    try {
+      embedded = await this.embedPicture(pdfImageKey(d.resource), mime, bytes, transfer);
+    } catch (error) {
+      // Image data that does not decode leaves the picture out, as an undecodable GIF does.
+      if (error instanceof PngDataError) return report('PNG picture could not be decoded');
+      throw error;
+    }
     if (d.effects.grayscale || d.effects.bilevel !== undefined || (transfer && !embedded.lum))
       this.work.report(
         'image-effects',
@@ -591,24 +631,44 @@ export class ImageWriter {
         )
       );
     }
-    // A group member's geometry clips its picture: a ring in the unit square of the picture.
-    const ring = d.groupPicture?.clipUnit;
-    const shaped =
-      ring && ring.length >= 3
-        ? ring.map((u) => ({
-            x: topLeft.x + ax * u.x - bx * u.y,
-            y: topLeft.y + ay * u.x - by * u.y,
-          }))
-        : null;
-    // A group picture also clips to its own frame, which cuts the cropped part of the image.
-    const ringPath = [shaped, d.groupPicture ? p : null]
-      .filter((ringPoints) => ringPoints !== null)
-      .map(
-        (ringPoints) =>
-          `${ringPoints.map((v, i) => `${n(v.x)} ${n(v.y)} ${i === 0 ? 'm' : 'l'}`).join(' ')} h W n `
-      )
-      .join('');
-    const path = clip.map((v, i) => `${n(v.x)} ${n(v.y)} ${i === 0 ? 'm' : 'l'}`).join(' ');
+    // ECMA-376 Part 1, a:blipFill (20.1.8.14, CT_BlipFillProperties). The group
+    // and its member have separate frames. Map every control through its own frame.
+    const point = (x: number, y: number) => [x, y] as const;
+    const path = pathWriter(point, this.work);
+    const member = d.groupPicture?.clipUnit;
+    const memberPath = pathWriter(
+      (x, y) => point(topLeft.x + ax * x - bx * y, topLeft.y + ay * x - by * y),
+      this.work
+    );
+    const ringPath =
+      (member && member.length >= 3 ? `${memberPath(member, true)} W n ` : '') +
+      (d.groupPicture ? `${path(p, true)} W n ` : '');
+    const curve = !turnedMember && d.geometry.curveClipUnit;
+    const clipPath = (mapY: (y: number) => number) => {
+      if (!curve)
+        return { frameClip: '', edge: pathWriter((x, y) => [x, mapY(y)], this.work)(clip, true) };
+      const frame = d.groupPicture ? d.geometry.contentBounds : null;
+      const write = pathWriter(
+        (x, y) =>
+          frame
+            ? point(
+                frame.x + offsetX + frame.width * x,
+                mapY(pageHeight(page) - frame.y - offsetY - frame.height * y)
+              )
+            : point(topLeft.x + ax * x - bx * y, mapY(topLeft.y + ay * x - by * y)),
+        this.work
+      );
+      // The sampled clip may have been cut by a cell or page. Apply the cut frame
+      // separately so that it cannot turn the curved edge back into chords.
+      const framePath = pathWriter(
+        (x, y) => point(x + offsetX, mapY(pageHeight(page) - y - offsetY)),
+        this.work
+      );
+      return {
+        frameClip: `${framePath(d.geometry.transformedCorners, true)} W n `,
+        edge: write(curve, true),
+      };
+    };
     const matrix = [
       ax / width,
       ay / width,
@@ -618,10 +678,11 @@ export class ImageWriter {
       bottomLeft.y - (ay * crop.left) / width - (by * crop.bottom) / height,
     ];
     const effects = d.frameEffects;
+    const { frameClip, edge } = clipPath((y) => y);
     const soft = effects?.softEdgeEmu
-      ? softEdgeMask(this.doc, page, clip, effects.softEdgeEmu / EMU_PER_POINT)
+      ? softEdgeMask(this.doc, page, edge, effects.softEdgeEmu / EMU_PER_POINT)
       : '';
-    const picture = `q ${opacityCommand}${soft}${regionClip}${path} h W n ${ringPath}${matrix.map(n).join(' ')} cm /${key} Do Q`;
+    const picture = `q ${opacityCommand}${soft}${regionClip}${frameClip}${edge} W n ${ringPath}${matrix.map(n).join(' ')} cm /${key} Do Q`;
     const reflection = effects?.reflection;
     if (!reflection) return picture;
     // The mirror image of an upright picture, below its bottom edge and fading downward.
@@ -638,12 +699,10 @@ export class ImageWriter {
       reflection.startAlpha,
       reflection.endAlpha
     );
-    const mirrored = clip
-      .map((v, i) => `${n(v.x)} ${n(mirror(v.y))} ${i === 0 ? 'm' : 'l'}`)
-      .join(' ');
+    const mirrored = clipPath(mirror);
     return [
       picture,
-      `q ${opacityCommand}${fade}${mirrored} h W n ${[a, -b, c, -dd, e, mirror(f)].map(n).join(' ')} cm /${key} Do Q`,
+      `q ${opacityCommand}${fade}${mirrored.frameClip}${mirrored.edge} W n ${[a, -b, c, -dd, e, mirror(f)].map(n).join(' ')} cm /${key} Do Q`,
     ].join('\n');
   }
 }

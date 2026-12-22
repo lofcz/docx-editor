@@ -91,6 +91,9 @@ export const INSIDE_INSERTION = 7;
 /**
  * Put the caret in paragraph `index` at `offset` and type one character there. Answers the
  * number of document changes the editor reported, so a test can tell the key landed.
+ *
+ * At {@link INSIDE_INSERTION} the character is a suggestion by the editor's author, so it joins
+ * that author's insertion. Untracked text there stays outside the insertion.
  */
 export function typeIn(editor: DocxEditorInstance, index: number, offset = 0): number {
   const paragraphId = editor.surface!.session.paragraphIds()[index]!;
@@ -100,7 +103,10 @@ export function typeIn(editor: DocxEditorInstance, index: number, offset = 0): n
     changes += 1;
   });
   editor.surface!.setSelection({ anchor: at, head: at });
+  const mode = editor.getEditingMode();
+  if (offset === INSIDE_INSERTION) editor.setEditingMode('suggesting');
   editor.surface!.type('x');
+  editor.setEditingMode(mode);
   stop();
   return changes;
 }

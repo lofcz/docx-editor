@@ -12,6 +12,7 @@ import {
 } from 'vue';
 import {
   TEXT_FORM_FORMATS,
+  isComposingKeyEvent,
   type TextFormFieldDialogSession,
   isHTMLElementNode,
 } from '@docx-editor.dev/core/editor';
@@ -145,7 +146,7 @@ const Impl = defineComponent({
             {field(
               'type',
               <select
-                class="docx-dialog__input"
+                class="docx-dialog__select"
                 value={v.type}
                 onChange={(e) => {
                   v.type = (e.target as HTMLSelectElement).value;
@@ -179,7 +180,7 @@ const Impl = defineComponent({
             {field(
               'format',
               <select
-                class="docx-dialog__input"
+                class="docx-dialog__select"
                 value={v.format}
                 onChange={(e) => {
                   v.format = (e.target as HTMLSelectElement).value;
@@ -243,7 +244,7 @@ const Impl = defineComponent({
           onKeydown={(e) => {
             if (
               e.key === 'Enter' &&
-              !e.isComposing &&
+              !isComposingKeyEvent(e) &&
               !(
                 isHTMLElementNode(e.target) &&
                 (e.target.localName === 'button' || e.target.localName === 'select')

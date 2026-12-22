@@ -141,11 +141,21 @@ function colorsOf(model: ChartModel): { by: 'series' | 'point'; colors: ChartCol
   const plot = model.plot;
   if (plotColorsPoints(plot)) {
     const first = model.series[0]?.el;
+    // Each c:dPt (CT_DPt, ECMA-376 Part 1 §21.2.2.52) identifies a point by
+    // c:idx (CT_UnsignedInt, §21.2.2.84). Keep the first exact val for each
+    // index. The entry count depends only on the number of point elements.
     const points = cChildren(first, 'dPt');
+    const byIndex = points.length ? new Map<string, Element>() : null;
+    if (byIndex) {
+      for (const point of points) {
+        const index = cVal(point, 'idx');
+        if (index !== undefined && !byIndex.has(index)) byIndex.set(index, point);
+      }
+    }
     return {
       by: 'point',
       colors: model.categories.map((name, i) => {
-        const dPt = points.find((p) => cVal(p, 'idx') === String(i));
+        const dPt = byIndex?.get(String(i));
         return { name, color: dPt ? seriesColor(dPt, false) : null, automatic: automatic(i) };
       }),
     };
@@ -165,8 +175,10 @@ function colorsOf(model: ChartModel): { by: 'series' | 'point'; colors: ChartCol
 }
 
 /** The chart part's `c:chart`, its read data, or a refusal. */
-function chartAt(chartSpace: Element): { chartSpace: Element; chart: Element; model: ChartModel } {
-  const read = readChartModel(chartSpace);
+function chartAt(
+  chartSpace: Element,
+  read = readChartModel(chartSpace)
+): { chartSpace: Element; chart: Element; model: ChartModel } {
   if (!read.ok) throw new ChartRefusal(read.reason);
   const chart = cChild(chartSpace, 'chart');
   if (!chart) throw new ChartRefusal('chart.errors.noData');
@@ -175,9 +187,28 @@ function chartAt(chartSpace: Element): { chartSpace: Element; chart: Element; mo
 
 /** The type and elements of a chart part, or why the editor does not edit them. */
 export function readChartFormat(chartSpace: Element): ChartFormatRead {
+  return formatOf(chartSpace);
+}
+
+// One c:chartSpace (CT_ChartSpace, ECMA-376 Part 1 §21.2.2.29) holds the
+// plot and cached data. The toolbar checks data availability without a workbook read.
+// Keep the two refusals separate even though both use the same parsed plot.
+export function readChartControls(chartSpace: Element) {
+  const read = readChartModel(chartSpace);
+  const data = read.ok ? { editable: true } : { editable: false, reason: read.reason };
+  // A c:pieChart (CT_PieChart, §21.2.2.141) colors points. Its color
+  // count does not tell the controls how many series the chart has.
+  return {
+    data,
+    format: formatOf(chartSpace, read),
+    seriesCount: read.ok ? read.model.series.length : 0,
+  };
+}
+
+function formatOf(chartSpace: Element, read?: ReturnType<typeof readChartModel>): ChartFormatRead {
   let at: ReturnType<typeof chartAt>;
   try {
-    at = chartAt(chartSpace);
+    at = chartAt(chartSpace, read);
   } catch (e) {
     if (e instanceof ChartRefusal) return { ok: false, reason: e.reason };
     throw e;

@@ -164,9 +164,12 @@ test('highlights expire after three seconds, reset their timer, and support expl
   await open(page);
   await page.clock.install({ time: new Date(2026, 8, 23) });
   // The installed clock runs in real time until paused, so a fixed pause target can already
-  // be in the past on a slow runner. Pause one second after the clock's own current time.
+  // be in the past on a slow runner. Pause after the clock's own current time. The dev server
+  // answers the page of `open` with the demo application, which still loads the fonts of its
+  // later pages and lays them out in the background. One of its tasks can hold the page for
+  // more than a second, so the pause target is a minute ahead.
   const now = await page.evaluate(() => Date.now());
-  await page.clock.pauseAt(now + 1000);
+  await page.clock.pauseAt(now + 60_000);
   const bands = page.locator('[data-docx-refresh-highlight]');
   await page.evaluate(() => window.__refreshMotion.refresh.highlightChanges({ animation: false }));
   await page.clock.fastForward(2999);
@@ -331,4 +334,46 @@ test('CSS decoration, border options, custom easing, and separate exit timing wo
     exit: { duration: 240, easing: 'linear' },
   });
   expect(result.shadow).not.toBe('none');
+});
+
+test('only marked text receives the spelling and grammar underline rules', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const { editor } = window.__refreshMotion;
+    const ranges = editor.findMatches('delivery');
+    editor.setHighlights('grammar', ranges, { kind: 'grammar' });
+    editor.setHighlights('spelling', ranges, { kind: 'spelling' });
+  });
+
+  async function checkBothMarks() {
+    const marked = page.locator('[data-start][aria-invalid="spelling"]').first();
+    await expect(marked).toContainText('delivery');
+    const styles = await marked.evaluate((span) => {
+      const decoration = (element: Element, name: string) => {
+        const style = getComputedStyle(element, `::highlight(docx-${name}-error)`);
+        return [style.textDecorationLine, style.textDecorationStyle];
+      };
+      const other = window.__refreshMotion.scroll.querySelector(
+        '[data-start]:not([aria-invalid])'
+      )!;
+      return {
+        spelling: decoration(span, 'spelling'),
+        grammar: decoration(span, 'grammar'),
+        ordinary: decoration(other, 'spelling'),
+      };
+    });
+    expect(styles.spelling).toEqual(['underline', 'wavy']);
+    expect(styles.grammar).toEqual(['underline', 'wavy']);
+    expect(styles.ordinary).not.toEqual(styles.spelling);
+  }
+
+  await checkBothMarks();
+  await page.evaluate(() => window.__refreshMotion.editor.setZoom(1.1));
+  await checkBothMarks();
+  await page.evaluate(() => window.__refreshMotion.editor.clearHighlights('spelling'));
+  await expect(page.locator('[data-start][aria-invalid="grammar"]').first()).toContainText(
+    'delivery'
+  );
+  await page.evaluate(() => window.__refreshMotion.editor.clearHighlights('grammar'));
+  await expect(page.locator('[data-start][aria-invalid]')).toHaveCount(0);
 });

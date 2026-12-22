@@ -1,14 +1,7 @@
-import {
-  movedSectionSeed,
-  rememberFastReuseSection,
-  sectionProgress,
-  stableSectionSlice,
-  tryFastReuseSection,
-  type FastSectionReuseInput,
-} from './section-progress.ts';
+import { sectionProgress } from './section-progress.ts';
+import { pageCountToken, withFurniturePageCount } from './furniture-page-count.ts';
 import { characterHeaderPageToken } from './character-header-pages.ts';
-// Per-section incremental layout for multi-section documents.
-//
+import { sectionBlockSlice } from './section-prepass-inputs.ts';
 // A single LayoutSession cannot resume across section boundaries: each section has its own
 // geometry and furniture, so a checkpoint from another geometry is not sound. Instead the
 // orchestrator keeps one child session per section, keyed by section structure (bounds,
@@ -28,11 +21,7 @@ import {
 } from './note-round-section-replay.ts';
 import { pageRefAssignmentToken } from './field-page-furniture.ts';
 import { currentFinal } from './published-story-projections.ts';
-import {
-  createRetainKeyCollector,
-  flushRetainKeyCollector,
-  framedTokenJoin,
-} from './layout-cache.ts';
+import { framedTokenJoin } from './layout-cache.ts';
 import { drainLayoutSteps, type LayoutSteps } from './layout-steps.ts';
 import type { ContinuedPageHost } from './continued-page-zones.ts';
 import { withContinuedSectionContent } from './continued-section-origin.ts';
@@ -52,7 +41,14 @@ import {
   type SectionColumns,
 } from './section-properties.ts';
 import { pageBordersFingerprint } from './page-borders.ts';
+import { endnotesFollowTable, type SectionEndnoteContext } from './section-endnotes.ts';
 import { sectionMarksJoiningBreakSheet } from './section-mark-break.ts';
+import {
+  contentInsetsOf,
+  hostedFloatsCoverText as floatsCoverText,
+  hostedLeadingFloats,
+  samePageSize,
+} from './continuous-section-sheet.ts';
 import type { LayoutBox, PageGeometry, PageRecord, SemanticLayout } from './semantic-records.ts';
 import type { PageFurniture, SemanticLayoutOptions } from './semantic-layout.ts';
 import {
@@ -122,9 +118,11 @@ export type LayoutSectionFn = (
     readonly furniturePageNumberStart?: number;
     readonly balanceColumns?: boolean;
     readonly sectionMarkCollapses?: boolean;
+    readonly trailingHostFloats?: number;
     readonly markJoinsBreakSheet?: boolean;
     readonly continuedPageInsets?: PageContentInsets;
     readonly continuedPageFurniture?: ContinuedPageHost;
+    readonly titlePageIndex?: 1;
     readonly bodyPageNumberFormat?: string;
   }
 ) => SectionLayoutResult;
@@ -157,7 +155,7 @@ function furnitureStoryEntries(
  */
 function furnitureGeometryFingerprint(furniture: PageFurniture | undefined): string {
   if (!furniture) return '';
-  return `hf:${furniture.titlePage ? 1 : 0}${furniture.evenAndOddHeaders ? 1 : 0};h:${furnitureStoryEntries(furniture.headers, false, 'h')};f:${furnitureStoryEntries(furniture.footers, false, 'f')};cs:${characterHeaderPageToken(furniture)}`;
+  return `${pageCountToken(furniture)}hf:${furniture.titlePage ? 1 : 0}${furniture.evenAndOddHeaders ? 1 : 0};h:${furnitureStoryEntries(furniture.headers, false, 'h')};f:${furnitureStoryEntries(furniture.footers, false, 'f')};cs:${characterHeaderPageToken(furniture)}`;
 }
 
 /**
@@ -167,7 +165,7 @@ function furnitureGeometryFingerprint(furniture: PageFurniture | undefined): str
  */
 export function furnitureFingerprint(furniture: PageFurniture | undefined): string {
   if (!furniture) return '';
-  return `hf:${furniture.titlePage ? 1 : 0}${furniture.evenAndOddHeaders ? 1 : 0};h:${furnitureStoryEntries(furniture.headers, true, 'h')};f:${furnitureStoryEntries(furniture.footers, true, 'f')};cs:${characterHeaderPageToken(furniture)}`;
+  return `${pageCountToken(furniture)}hf:${furniture.titlePage ? 1 : 0}${furniture.evenAndOddHeaders ? 1 : 0};h:${furnitureStoryEntries(furniture.headers, true, 'h')};f:${furnitureStoryEntries(furniture.footers, true, 'f')};cs:${characterHeaderPageToken(furniture)}`;
 }
 
 export function furnitureForSection(
@@ -175,8 +173,10 @@ export function furnitureForSection(
   sectionIndex: number,
   sectionCount: number
 ): PageFurniture | undefined {
-  if (options.sectionFurniture) return options.sectionFurniture[sectionIndex];
-  if (sectionIndex === sectionCount - 1) return options.furniture;
+  const count = options.furniturePageCount;
+  if (options.sectionFurniture)
+    return withFurniturePageCount(options.sectionFurniture[sectionIndex], count);
+  if (sectionIndex === sectionCount - 1) return withFurniturePageCount(options.furniture, count);
   return undefined;
 }
 
@@ -313,32 +313,6 @@ export function emptySectionNeedsBlankPage(
 }
 
 /**
- * Whether two sections could occupy one sheet: identical page box (size / orientation).
- *
- * A sheet has ONE size. Word honours `continuous` by continuing the column on the current
- * page; a continuous break that also changes paper size or orientation starts a new page.
- * Mid-page margin / header-distance changes stay on the sheet: the continued section takes
- * its own side margins below the resumed cursor (`continued-section-origin.ts`), and the host
- * sheet keeps its furniture.
- */
-function samePageSize(a: PageGeometry, b: PageGeometry): boolean {
-  return a.width === b.width && a.height === b.height;
-}
-
-/** One sheet's content box, as the insets a section pass flows against. */
-function contentInsetsOf(page: PageRecord): PageContentInsets {
-  const top = page.contentBox.y - page.box.y;
-  const left = page.contentBox.x - page.box.x;
-  return {
-    top,
-    bottom: page.box.height - top - page.contentBox.height,
-    height: page.contentBox.height,
-    left,
-    right: page.box.width - left - page.contentBox.width,
-  };
-}
-
-/**
  * Publish a multi-section result onto the parent session, clearing the SINGLE-section
  * resume state it does not own.
  *
@@ -424,7 +398,7 @@ function publishSectionPage(
  * (`page-parity-sheet.ts`).
  *
  * An empty final section is still laid out when its break type requires a new sheet: that
- * materializes the blank page Word keeps for the section's geometry and furniture.
+ * materializes the blank page kept for the section's geometry and furniture.
  */
 export function layoutMultiSectionDocument(
   blocks: readonly OoxmlElement[],
@@ -451,7 +425,7 @@ export function* layoutMultiSectionDocumentSteps(
   blocks: readonly OoxmlElement[],
   sections: readonly DocumentSection[],
   revision: number,
-  options: SemanticLayoutOptions,
+  options: SemanticLayoutOptions & SectionEndnoteContext,
   layoutSectionSteps: LayoutSectionStepsFn
 ): LayoutSteps<SemanticLayout> {
   const { session, ...rest } = options;
@@ -466,11 +440,10 @@ export function* layoutMultiSectionDocumentSteps(
   // every section `false` so none of them retains alone.
   const retainKeys =
     rest.cache && rest.retainKeys !== false
-      ? (rest.retainKeys ??
-        ((rest.cache.retentionPassDue?.() ?? true) ? createRetainKeyCollector() : false))
+      ? (rest.retainKeys ?? ((rest.cache.retentionPassDue?.() ?? true) ? new Set<string>() : false))
       : false;
   const retainOnce = (): void => {
-    if (retainKeys && !rest.retainKeys) flushRetainKeyCollector(rest.cache, retainKeys);
+    if (retainKeys && !rest.retainKeys) rest.cache?.retain(retainKeys);
   };
 
   // A notes pass seeds its first run with the reserves of the previous pass. When an edit
@@ -539,14 +512,16 @@ export function* layoutMultiSectionDocumentSteps(
       samePageSize(geometries[index - 1]!, geometries[index]!)
   );
 
+  const hosted = [...hostedLeadingFloats(blocks, sections, geometries)];
+
   for (let sectionIndex = 0; sectionIndex < sections.length; sectionIndex += 1) {
     const section = sections[sectionIndex]!;
-    const sectionSession = multi?.sections[sectionIndex];
-    const slice = stableSectionSlice(
+    let trailingHostFloats = hosted[sectionIndex]!;
+    let slice = sectionBlockSlice(
+      multi?.sections[sectionIndex],
       blocks,
-      section.blockStart,
-      section.blockEndExclusive,
-      sectionSession
+      section.blockStart + (sectionIndex > 0 ? hosted[sectionIndex - 1]! : 0),
+      section.blockEndExclusive + trailingHostFloats
     );
     const geometry = geometries[sectionIndex]!;
     const furniture = furnitureForSection(options, sectionIndex, sections.length);
@@ -589,7 +564,7 @@ export function* layoutMultiSectionDocumentSteps(
 
     // CONTINUOUS: `w:type` on THIS section's trailing `w:sectPr` says how the section starts
     // relative to the previous one (ECMA-376 §17.6.22 / ST_SectionMark). Absent type is
-    // nextPage. When continuous, Word keeps the section on the page the last one ended,
+    // nextPage. When continuous, layout keeps the section on the page the last one ended,
     // resuming the column immediately below its final paragraph, when the sheet size is
     // unchanged. Header and footer furniture belongs to the host sheet: a different height or
     // `w:titlePg` does not start a new sheet. The host keeps its furniture and content box
@@ -598,20 +573,21 @@ export function* layoutMultiSectionDocumentSteps(
       sectionIndex > 0 &&
       section.properties.breakType === 'continuous' &&
       pages.length > 0 &&
-      // A trailing page break already ended the previous sheet. Word puts the continued
+      // A trailing page break already ended the previous sheet. Layout puts the continued
       // section after that break, not on top of the page it closed. A break that kept its
       // empty mark (`markJoinsBreakSheet`) leaves the sheet open for mark-only sections only.
       flowOpenPage &&
       previousGeometry !== null &&
       samePageSize(previousGeometry, geometry);
 
-    // Empty nextPage/even/odd: lay out zero blocks so the section still flushes one blank
-    // page under its own geometry and furniture (Word-compatible trailing section break).
+    // Other empty sections still need one blank page with their geometry and furniture.
+    const sectionSession = multi?.sections[sectionIndex];
 
     // A multi-column section that ends in a continuous section break balances its columns
     // (ECMA-376 §17.6.4). The break that ENDS this section is the next section's `w:type`;
     // the document's last section has no such break, so it keeps the fill-first shape.
     const endsContinuous = sections[sectionIndex + 1]?.properties.breakType === 'continuous';
+    const collapseMark = endsContinuous || endnotesFollowTable(options, sectionIndex, slice);
     const balanceColumns =
       section.properties.columns.count > 1 &&
       endsContinuous &&
@@ -650,6 +626,8 @@ export function* layoutMultiSectionDocumentSteps(
     const progressStart = section.properties.pageNumbering?.start ?? nextDisplayed;
     // Only a round of the footnote search reads these. A closure here instead would make the
     // engine keep every value it names in a heap context on each section of every pass.
+    // Each w:sectPr (CT_SectPr, ECMA-376 Part 1, 17.6.18) has a local body layout.
+    // Page-count fields finalize after sections are combined, below.
     const roundInputs = options.noteRoundContext
       ? sectionRoundInputs(options, retainKeys, continues, sectionSession, {
           blocks: slice,
@@ -662,41 +640,17 @@ export function* layoutMultiSectionDocumentSteps(
             flowSpaceAfter,
             nextDisplayed,
             balanceColumns,
-            endsContinuous,
+            collapseMark,
             markJoinsBreakSheet,
-            provisional,
           ],
         })
       : undefined;
     const replayed = roundInputs && replayedSectionRound<SectionLayoutResult>(roundInputs);
-    const fastReuseInput: FastSectionReuseInput | null =
-      !continues && !provisional && !retainKeys && !options.noteRoundContext && sectionSession
-        ? {
-            sectionSession,
-            prevSpan,
-            slice,
-            sectionKey: multi?.sectionKeys[sectionIndex],
-            furniture,
-            startIndex,
-            furniturePageNumberStart: section.properties.pageNumbering?.start ?? nextDisplayed,
-            lineCounterStart: lineCounter,
-            spaceBeforeCarry: flowSpaceAfter,
-            balanceColumns,
-            endsContinuous,
-            markJoinsBreakSheet,
-            paragraphLineUnitPt: sectionLineGridPt(section.properties),
-            bodyPageNumberFormat: measuredPageNumberFormat,
-            activeReserves: sectionReserves ?? options.pageBottomReserves,
-            options,
-          }
-        : null;
-    const fastReused = !replayed && fastReuseInput ? tryFastReuseSection(fastReuseInput) : null;
-    const laid: SectionLayoutResult =
-      replayed ??
-      fastReused ??
-      (yield* sectionProgress(
+    const layOut = (titlePageIndex?: 1) =>
+      sectionProgress(
         layoutSectionSteps(slice, revision, {
           ...rest,
+          ...(titlePageIndex ? { titlePageIndex } : {}),
           ...(sectionReserves ? { pageBottomReserves: sectionReserves } : {}),
           retainKeys,
           geometry,
@@ -707,9 +661,8 @@ export function* layoutMultiSectionDocumentSteps(
             ? { sectionPageBorders: section.properties.pageBorders }
             : {}),
           ...(balanceColumns ? { balanceColumns } : {}),
-          // The empty paragraph that carries this section's mark takes no flow height when the
-          // next section is continuous: the next section starts where the content ended.
-          ...(endsContinuous ? { sectionMarkCollapses: true } : {}),
+          ...(collapseMark ? { sectionMarkCollapses: true } : {}),
+          ...(trailingHostFloats ? { trailingHostFloats } : {}),
           ...(markJoinsBreakSheet ? { markJoinsBreakSheet } : {}),
           lineCounterStart: lineCounter,
           // A continued section's local page 0 IS the host sheet, so its document page index
@@ -728,20 +681,44 @@ export function* layoutMultiSectionDocumentSteps(
             : {}),
           ...(sectionSession ? { session: sectionSession } : {}),
         }),
-        continues ? null : [...pages],
+        pages,
+        continues,
         sheetY,
-        progressStart,
+        // A continued section's local page 0 is the host sheet, numbered as the merge below.
+        continues ? (section.properties.pageNumbering?.start ?? nextDisplayed - 1) : progressStart,
         section.properties.pageNumbering?.fmt,
         revision
-      ));
-    if (fastReuseInput && !fastReused) rememberFastReuseSection(fastReuseInput, laid);
-    if (roundInputs && !replayed) rememberSectionRound(roundInputs, laid);
+      );
+    let laid: SectionLayoutResult = replayed ?? (yield* layOut());
+    // Floats that cover text leave the sheet, to open the next one with the next section.
+    const floatsLeave: boolean = floatsCoverText(
+      laid,
+      slice,
+      trailingHostFloats,
+      continuedPageFurniture
+    );
+    if (floatsLeave) {
+      slice = slice.slice(0, -trailingHostFloats);
+      trailingHostFloats = hosted[sectionIndex] = 0;
+      laid = yield* layOut();
+    }
+    // A continued section that puts nothing on its host sheet starts on its next sheet, so that
+    // sheet is its first page and shows the `first` variant (`w:titlePg`, 17.10.6).
+    if (
+      !replayed &&
+      continues &&
+      furniture?.titlePage &&
+      laid.pages.length > 1 &&
+      laid.pages[0]!.fragments.length === 0
+    )
+      laid = yield* layOut(1);
+    if (roundInputs && !replayed && !floatsLeave) rememberSectionRound(roundInputs, laid);
     sectionShells.push({ startIndex, at: laid.overflowShellAt });
     sectionReads.take(sectionSession);
     lineCounter = laid.lineCounter;
     flowCursorY = laid.endCursorY;
     flowSpaceAfter = laid.endSpaceAfter;
-    flowOpenPage = laid.endsOpenPage;
+    flowOpenPage = laid.endsOpenPage && !floatsLeave;
     previousGeometry = geometry;
 
     if (sectionSession) {
@@ -794,8 +771,8 @@ export function* layoutMultiSectionDocumentSteps(
     if (continues) {
       // The section's first page is not a sheet: it is the tail of the one before it. Its
       // fragments join that sheet and the shell is dropped; anything that overflowed onto
-      // a second page stacks normally from there. Identity reuse is skipped — the host
-      // sheet is rebuilt this pass, so no prior page record describes it.
+      // a second page stacks normally from there. The span reuse below does not apply: the
+      // host sheet is merged again each pass. The memos keep the records identical instead.
       const hostIndex = pages.length - 1;
       const host = pages[hostIndex]!;
       const merged = withContinuedSectionContent(host, laid.pages[0]!);
@@ -808,20 +785,30 @@ export function* layoutMultiSectionDocumentSteps(
       // that section alone produced, and a later pass republishes it verbatim through the
       // identity-reuse path — so writing the merged page back there would re-append this
       // section's fragments to a sheet that already carries them, once per pass, forever.
-      const built: PageRecord[] = [];
-      for (const page of laid.pages.slice(1)) {
-        const next = remapPage(page, pages.length + built.length, sheetY);
-        built.push(next);
-        sheetY = next.box.y + next.box.height + SHEET_GUTTER_PT;
-      }
       // Local page 0 lived on the host. Its running number is the restart, or the running
       // number of the host sheet, which is one before the next new sheet's. The host's stamp
       // is not used: an earlier restarted continuous section can have moved the running
       // number past it. Overflow pages count on from the host's running number.
       // SECTIONPAGES counts the host contribution plus overflow sheets.
       const hostNumber = numbering?.start ?? nextDisplayed - 1;
-      const sectionPageCount = built.length + 1;
-      remapped = withPageFieldSources(built, hostNumber + 1, sectionPageCount, format);
+      const sectionPageCount = laid.pages.length;
+      // The overflow sheets publish through the same memo as any other section, and the merge
+      // above is memoized per (host, local page 0). So a pass that moved nothing here hands
+      // back the previous records, and the finalized-identity restore below keeps them.
+      const built: PageRecord[] = [];
+      for (const page of laid.pages.slice(1)) {
+        const next = publishSectionPage(
+          page,
+          pages.length + built.length,
+          sheetY,
+          hostNumber + 1 + built.length,
+          sectionPageCount,
+          format
+        );
+        built.push(next);
+        sheetY = next.box.y + next.box.height + SHEET_GUTTER_PT;
+      }
+      remapped = built;
       for (const page of remapped) {
         pages.push(page);
         remappedAll.push(page);
@@ -987,4 +974,27 @@ export function* layoutMultiSectionDocumentSteps(
 
   retainOnce();
   return finalized;
+}
+
+/**
+ * One section's seed entries: the reserves of the pages it had in the previous pass, moved to
+ * where its pages start now. Also adds them to `moved`, the map the whole pass used.
+ */
+function movedSectionSeed(
+  seed: ReadonlyMap<number, number>,
+  previous: SectionStackSpan,
+  startIndex: number,
+  pageIndexStart: number,
+  moved: Map<number, number>
+): ReadonlyMap<number, number> {
+  const shift = startIndex - previous.startIndex;
+  const previousStart = pageIndexStart - shift;
+  const previousEnd = previousStart + previous.sourcePages.length;
+  const own = new Map<number, number>();
+  for (const [pageIndex, height] of seed) {
+    if (pageIndex < previousStart || pageIndex >= previousEnd) continue;
+    own.set(pageIndex + shift, height);
+    moved.set(pageIndex + shift, height);
+  }
+  return own;
 }

@@ -30,7 +30,7 @@ The product remains a library. Consumers may use peer-to-peer transport, a hoste
 - An EigenPal-operated signaling, TURN, persistence, or collaboration service.
 - End-to-end encrypted rooms in the first production version. The server may inspect content for validation and export.
 - Automatic three-way merge of a DOCX edited outside an active room.
-- Interoperability with Microsoft Word's proprietary live coauthoring protocol.
+- Interoperability with proprietary live coauthoring protocols.
 - A full implementation before the representation spike passes.
 
 ## Decisions
@@ -127,6 +127,8 @@ Alternative considered: derive `OoxmlNodeId` directly from Yjs item IDs. Rejecte
 ### D5: Use a full-package shared schema only after the spike passes
 
 The preferred schema candidate is one versioned `Y.Doc` with immutable room metadata, a part directory, XML part roots, binary blob references, and repair/migration metadata. Typed canonical kinds remain a materialized interpretation of XML names and placement. They are not duplicated into a second shared typed schema.
+
+A part that no edit writes is one directory entry with its XML as one value, and no node records: the theme, the font table, the web settings, and the styles part with effects, matched by content type. Each replica reads the XML with the bounded reader, so node IDs follow from the part name and element positions and agree on every replica. The entry keeps the file's own XML when it reads back as the part, so a whole-document replacement with the same part sees no difference. A local journal that changes, adds, or deletes a node of such a part, as a whole-document replacement or a document refresh does, writes the whole part instead: the journal's effects on it, applied to the part as the room holds it, so each journal stores its own result even when later edits are still queued. A result that does not apply, does not read, or is too long is refused before any shared write. The last writer of a part wins, which loses no edit, because no live edit writes these parts. A value that does not read, or another content type, leaves the part out and reports `unreadable-part` as dropped content. The nodes these parts make count against `maxNodes` with the node records in every place that reads the budget: the seed refuses, journal admission refuses, the resource limits and their pressure readings count them, and the view fails with `too-many-nodes` for a peer value past the budget. A part longer than one shared value stays node records. The styles, numbering, and settings parts stay node records, because concurrent style and list edits must merge.
 
 XML part creation and deletion are first-class. Authorable part rename remains unsupported. Relationship records and content-type overrides use dedicated package effects that preserve their XML projection and canonical sidecars.
 

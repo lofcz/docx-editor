@@ -15,7 +15,6 @@ interface Token {
   readonly insert: string;
   readonly attributes: Readonly<Record<string, string>>;
   readonly position?: number;
-  readonly source?: string | null;
 }
 
 /** Characters of one text element; `element` empty for text that names none. */
@@ -221,46 +220,51 @@ describe('move matching cost', () => {
     );
     expect(performance.now() - started).toBeLessThan(3_000);
   });
-});
 
-function sourceWord(ids: readonly string[]): ParagraphWrite<Token> {
-  const before = chars('and', 'native').map((token, index) => ({ ...token, source: ids[index] }));
-  return {
-    before,
-    after: [],
-    identities: ids,
-    steps: before.map((_, before) => ({ op: 'del', before })),
-  };
-}
-const attach = (token: Token, origin: string): Token => ({
-  ...token,
-  attributes: { ...token.attributes, [ORIGIN_KEY]: origin },
-});
-test('native move provenance selects the observed source among identical words', () => {
-  const first = sourceWord(['5:0', '5:1', '5:2']);
-  const second = sourceWord(['8:0', '8:1', '8:2']);
-  const target: ParagraphWrite<Token> = {
-    before: [],
-    identities: [],
-    after: chars('and', 'fresh').map((token, index) => ({ ...token, source: `8:${index}` })),
-    steps: [0, 1, 2].map((after) => ({ op: 'ins', after })),
-  };
-  const copied = markMoves([first, second, target], attach, (token) =>
-    JSON.stringify(token.attributes)
-  );
-  expect([...copied]).toEqual(['8:0', '8:1', '8:2']);
-  expect(originsOf(target.after)).toEqual(['8:0', '8:0', '8:0']);
-});
-test('equally spelled new labels cannot acquire a deleted source identity', () => {
-  const first = sourceWord(['5:0', '5:1', '5:2']);
-  const target: ParagraphWrite<Token> = {
-    before: [],
-    identities: [],
-    after: chars('and', 'fresh').map((token) => ({ ...token, source: null })),
-    steps: [0, 1, 2].map((after) => ({ op: 'ins', after })),
-  };
-  expect([
-    ...markMoves([first, target], attach, (token) => JSON.stringify(token.attributes)),
-  ]).toEqual([]);
-  expect(originsOf(target.after)).toEqual([null, null, null]);
+  describe('known deletions', () => {
+    // A paste over a selection deletes the selected text and inserts text that can spell it
+    // again. The store knows which old characters the edit deleted: no move takes them.
+    const run = (deletedHere: readonly { paragraph: number; index: number }[]) => {
+      const before = chars('abc', 'one');
+      const source: ParagraphWrite<Token> = {
+        before,
+        after: [],
+        steps: before.map((_, at) => ({ op: 'del', before: at })),
+        identities: ['5:0', '5:1', '5:2'],
+      };
+      const pasted = chars('abc', 'one').map(({ insert, attributes }) => ({ insert, attributes }));
+      const target: ParagraphWrite<Token> = {
+        before: [],
+        after: pasted,
+        steps: pasted.map((_, at) => ({ op: 'ins', after: at })),
+        identities: [],
+      };
+      markMoves(
+        [source, target],
+        (token, origin) => ({
+          ...token,
+          attributes: { ...token.attributes, [ORIGIN_KEY]: origin },
+        }),
+        (token) => JSON.stringify(token.attributes),
+        (token) => token.attributes.t ?? '',
+        () => '',
+        [],
+        deletedHere
+      );
+      return originsOf(target.after);
+    };
+
+    test('text that spells deleted text moves it when the deletion is not known', () => {
+      expect(run([])).toEqual(['5:0', '5:1', '5:2']);
+    });
+
+    test('a known deletion is never moved', () => {
+      const all = [0, 1, 2].map((index) => ({ paragraph: 0, index }));
+      expect(run(all)).toEqual([null, null, null]);
+    });
+
+    test('only the known deleted characters are left out', () => {
+      expect(run([{ paragraph: 0, index: 1 }])).not.toContain('5:1');
+    });
+  });
 });

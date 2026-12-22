@@ -6,11 +6,14 @@ Production use requires a commercial agreement: licensing@eigenpal.com
 
 import { Fragment, isVNode, type VNode } from 'vue';
 import type { EditorSnapshot, ReviewItemQuery } from '@docx-editor.dev/core/contracts/editor';
+import { pressSelectsText } from '../review/card-controls.ts';
 
 export const selectDocumentAbsent = (snapshot: EditorSnapshot) =>
   snapshot.isLoading || snapshot.parseError !== null || snapshot.pageSetup == null;
 /** The `opening` review pane setting. */
 export const selectPaneOpening = (snapshot: EditorSnapshot) => snapshot.reviewPane.opening;
+/** Whether a large open waits for its mount. Later pages lay out after the mount. */
+export const selectOpening = (snapshot: EditorSnapshot) => snapshot.isOpening ?? false;
 /** The `revisionsIn` review pane setting. */
 export const selectRevisionsIn = (snapshot: EditorSnapshot) => snapshot.reviewPane.revisionsIn;
 /** The `commentMarkers` review pane setting. */
@@ -20,12 +23,9 @@ export const selectDocumentReadOnly = (snapshot: EditorSnapshot) =>
   snapshot.editingMode === 'viewing';
 
 export { COMPACT_CARD_WIDTH } from '../review/rail-metrics.ts';
-export const COMPOSE_KEY = '\u0000compose';
+export { COMPOSE_KEY, DEFAULT_CARD_HEIGHT } from '../review/rail-stack.ts';
 export { RAIL_OVERSCAN } from '../review/rail-window.ts';
 export const AUTHOR_SLOTS = 8;
-export const DEFAULT_CARD_HEIGHT = 72;
-export const COLLAPSED_CARD_HEIGHT = 64;
-export const COLLAPSE_DISPLACEMENT_PX = 480;
 export const MARKER_STEP = 30;
 
 export const NO_PLACEMENT_REVIEW_QUERY = Object.freeze({
@@ -43,6 +43,8 @@ export { idsOf, isThreadedReply } from '../review/review-roots.ts';
 export function guardMousedown(event: MouseEvent): void {
   const tag = (event.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  // Card and balloon text stays selectable and copyable: only controls keep the guard.
+  if (pressSelectsText(event.target)) return;
   event.preventDefault();
 }
 

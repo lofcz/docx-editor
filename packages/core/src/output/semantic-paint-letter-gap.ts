@@ -293,6 +293,7 @@ export function interSpanGapBefore(
   if (index <= 0 || index >= line.spans.length) return 0;
   const previous = line.spans[index - 1]!;
   const current = line.spans[index]!;
+  if (!line.drawings?.length) return paintedGapBetween(previous, current);
   // A drawing occupies this gap exactly when its spacer is FLUSHED between these two spans,
   // so the test is the same reader-order window `appendDrawingAdvancesBefore` walks: rank
   // first, then offset. Matching the raw offset alone was wrong twice on a resolved join

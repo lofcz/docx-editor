@@ -13,7 +13,7 @@
 
 import { automaticTextGap } from './cjk-automatic-spacing.ts';
 import { fieldResultMayCut, followsInSource } from './field-result-text.ts';
-import { DEFAULT_CJK_TYPOGRAPHY } from './cjk-typography.ts';
+import { breaksAtCharacters, DEFAULT_CJK_TYPOGRAPHY } from './cjk-typography.ts';
 import { PAGE_BREAK_CHAR } from '@docx-editor.dev/core/store';
 import { pageBreakYieldsToLineBreak } from './page-break-before-line-break.ts';
 import type { FieldAwarePiece } from './field-projection.ts';
@@ -29,6 +29,8 @@ import type { EquationSpanRecord } from './equation-layout.ts';
 import type { TextMeasurer } from './semantic-records.ts';
 import { displayText } from './run-style.ts';
 import { isFormFieldPlaceholder } from './fixed-width-spaces.ts';
+import { legacyCheckboxAdvancePt } from './field-pieces.ts';
+import { isAnchorPlaceholder } from './paragraph-piece-metrics.ts';
 import { clipWordEnd, isCollapsibleLineEndWhitespace } from './line-end-whitespace.ts';
 import { fittedLineOpenDecision } from './fit-text-groups.ts';
 
@@ -81,6 +83,9 @@ export function anchorLineStartsByModelOffset(input: {
       probeWordStartWidth = -1;
       continue;
     }
+    // A wp:anchor (CT_Anchor, ECMA-376 Part 1 §20.4.2.3) cannot push
+    // its own attachment point onto the next line.
+    if (isAnchorPlaceholder(piece)) continue;
     if (piece.unsupported) {
       const width = piece.unsupported.width;
       if (probeWidth > 0 && probeWidth + width > probeLineAvail()) closeProbeLine(piece.start);
@@ -151,15 +156,18 @@ export function anchorLineStartsByModelOffset(input: {
       }
       let width =
         piece.fieldAtom?.formControl?.kind === 'checkbox'
-          ? style.fontSizePt
-          : measure(piece.measureText ?? candidate);
+          ? legacyCheckboxAdvancePt(measurer, piece.style)
+          : (piece.noteAdvancePt ?? measure(piece.measureText ?? candidate));
       // A space that joins a no-break space keeps its advance, as in line placement. In a
-      // group that opens its line the space hangs where it does not fit.
+      // group that opens its line the space hangs where it does not fit. Under character
+      // wrapping, spaces take room (`breaksAtCharacters`).
       const joinedEnd =
         input.cjkBreaks?.joinedAt(piece, boundary) === true && probeWordStartWidth > 0;
-      if (!probePieceLayoutOwned && piece.measureText === undefined && !joinedEnd) {
+      const keepsEnd = joinedEnd || breaksAtCharacters(input.typography ?? DEFAULT_CJK_TYPOGRAPHY);
+      if (!probePieceLayoutOwned && piece.measureText === undefined && !keepsEnd) {
         const remaining = probeLineAvail() - probeWidth - gap();
-        width = clipWordEnd(candidate, width, remaining, measure, 0.001)?.width ?? width;
+        const finalSpacing = paragraphFinal(pieceIndex, boundary) ? style.characterSpacingPt : 0;
+        width = clipWordEnd(candidate, width, remaining, measure, finalSpacing)?.width ?? width;
         if (
           probeWidth > 0 &&
           !isFormFieldPlaceholder(piece) &&

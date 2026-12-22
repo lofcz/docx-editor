@@ -10,6 +10,7 @@ import {
   reconcileParagraphChildren,
 } from './semantic-paint-paragraph-children.ts';
 import { planStructuralRoots } from './semantic-paint-structural-roots.ts';
+import type { RetainedPage } from './semantic-paint-retained.ts';
 
 /**
  * Reserve a page only if the host can keep its loans across these child replacements.
@@ -21,29 +22,6 @@ export type PreserveParagraphRoots = (
   /** The original position of a borrowed body fragment. Keep this marker until after paint. */
   homeOf?: (root: HTMLElement) => ChildNode
 ) => boolean;
-
-/**
- * One painted page, retained so an unchanged page never has to be rebuilt.
- *
- * Incremental layout keeps the RECORD of an untouched page identical across revisions —
- * same object, by design — so record identity is a complete reuse test: same record, same
- * materialization, same paint parameters means the element in hand is already exactly what
- * this pass would build. Rebuilding every sheet per commit made the browser restyle the
- * whole document on each keystroke, which at several hundred pages cost more than layout
- * and paint together.
- */
-export interface RetainedPage {
-  readonly record: PageRecord;
-  readonly materialized: boolean;
-  readonly element: HTMLElement;
-  /**
-   * The body content layer and its block elements by RECORD, kept so the next pass can
-   * repaint the one block that moved instead of the sheet it sits on. Absent on a page
-   * that was never materialized.
-   */
-  readonly content?: HTMLElement;
-  readonly blocks?: ReadonlyMap<BlockFragmentRecord, HTMLElement>;
-}
 
 /** Keep the block roots only when each painted paragraph can keep its existing outer element. */
 function planParagraphRootPaint(
@@ -118,8 +96,10 @@ export function prepareParagraphRootPaint(
   container: HTMLElement,
   pages: readonly PageRecord[],
   materialize: ReadonlySet<number> | undefined,
-  reusable: ReadonlyMap<PageRecord, RetainedPage> | null,
-  previousByIndex: ReadonlyMap<number, RetainedPage> | null,
+  /** The pages of the last paint, or none when its paint parameters changed. */
+  previous: readonly RetainedPage[],
+  /** False when the control layer changed: a page then keeps its blocks, but not its sheet. */
+  keepsSheets: boolean,
   scale: number,
   beforePaint: (retained: ReadonlySet<number>, preserve: PreserveParagraphRoots) => void,
   paint: (
@@ -133,8 +113,10 @@ export function prepareParagraphRootPaint(
   const structuralPages = new Set<number>();
   const declinedPages = new Set<number>();
   const retained = new Set<number>();
-  for (const page of pages) {
-    if (reusable?.get(page)?.materialized && (materialize?.has(page.index) ?? true))
+  const previousByIndex = new Map(previous.map((entry) => [entry.record.index, entry]));
+  for (const page of keepsSheets ? pages : []) {
+    const prior = previousByIndex.get(page.index);
+    if (prior?.record === page && prior.materialized && (materialize?.has(page.index) ?? true))
       retained.add(page.index);
   }
   const plans = new Map<number, Plan | null>();
@@ -151,7 +133,7 @@ export function prepareParagraphRootPaint(
         return accepts(granted.changedRoots, structural);
       }
       let plan = plans.get(index);
-      const prior = previousByIndex?.get(index),
+      const prior = previousByIndex.get(index),
         page = pages[index];
       if (
         page?.index !== index ||
@@ -198,5 +180,5 @@ export function prepareParagraphRootPaint(
   } finally {
     accepting = false;
   }
-  return Object.assign(reserved, { declinedPages });
+  return { pages: reserved, declined: declinedPages };
 }

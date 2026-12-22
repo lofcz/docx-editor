@@ -133,7 +133,12 @@ export type AutomationHandleTarget =
       readonly kind: 'contentControl';
       readonly nodeId: string;
       readonly story: AutomationStoryId;
-    };
+    }
+  /**
+   * One table of contents in the main body, by the id the TOC detector gives it: its gallery
+   * control's node id, or the node id of its field begin.
+   */
+  | { readonly kind: 'tableOfContents'; readonly tocId: string };
 
 export interface AutomationHandleTable {
   /** The document handle. One per host, minted on first ask. */
@@ -164,6 +169,8 @@ export interface AutomationHandleTable {
   list(numId: string, story: AutomationStoryId): AutomationHandle<'list'>;
   /** The handle for one content control's canonical node, minted once and reused. */
   contentControl(nodeId: string, story: AutomationStoryId): AutomationHandle<'contentControl'>;
+  /** The handle for one table of contents in the main body, minted once and reused. */
+  tableOfContents(tocId: string): AutomationHandle<'tableOfContents'>;
   /**
    * Point an already-issued paragraph handle at a different canonical id.
    *
@@ -329,6 +336,9 @@ export function createHandleTable(): AutomationHandleTable {
         nodeId,
         story,
       });
+    },
+    tableOfContents(tocId) {
+      return named('tableOfContents', tocId, { kind: 'tableOfContents', tocId });
     },
     retargetRevisions(story, moves) {
       const name = (revisionId: string) => `revision\u0000${storyKey(story)}\u0000${revisionId}`;

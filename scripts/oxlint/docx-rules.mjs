@@ -1,6 +1,4 @@
-// Repository lint rules that oxlint has no built-in for. ESLint expressed them as
-// `no-restricted-syntax` selectors; oxlint has no such rule, so each concern is its own rule
-// here, with the same selectors and messages.
+// Bun loads these rules through jsPlugins in .oxlintrc.json.
 //
 // One rule per concern also removes a trap the ESLint config had to work around. There, every
 // block that set `no-restricted-syntax` REPLACED the earlier value, so a block that added one
@@ -9,8 +7,9 @@
 // test exemption: `.oxlintrc.json` turns the sink rules off for tests, and the adapter blocks
 // after it turn them back on for their own tests. A new adapter block must do the same.
 //
-// oxlint runs JavaScript plugins in alpha, outside semver. `scripts/__tests__/oxlint-rules.test.ts`
+// `scripts/__tests__/oxlint-rules.test.ts`
 // lints a fixture of every banned shape, so a version that stops running these rules fails CI.
+import { dirname, resolve } from 'node:path';
 
 /** Report every node a selector matches. */
 function selectorRule(selectors) {
@@ -66,7 +65,7 @@ const CROSS_REALM_INSTANCEOF_MSG =
   'core/editor/host-realm.ts (isElementNode, isHTMLElementNode, isKeyboardEvent, ...) or test ' +
   'nodeType / localName.';
 
-// Layout branches on the Word compatibility mode only through named rules
+// Layout branches on the compatibility mode only through named rules
 // (packages/core/src/layout/compatibility/compatibility-rules.ts), so one registry says which
 // behavior depends on which mode. A raw comparison such as `compatibilityMode >= 15` or
 // `[11, 12, 14].includes(compatibilityMode)` bypasses it and is how quirky predicates spread.
@@ -107,6 +106,190 @@ const RAW_COMPATIBILITY_MODE_SELECTORS = [
   "SwitchStatement[discriminant.name='compatibilityMode']",
   "SwitchStatement[discriminant.property.name='compatibilityMode']",
 ];
+
+function memberName(node) {
+  if (node.type !== 'MemberExpression') return;
+  return node.computed ? node.property.value : node.property.name;
+}
+
+// Flag a direct list request even if the new subscriber is absent from the action
+// tests. This is a review prompt. Only a measured limit can reject the extra work.
+const listQueries = new Set([
+  'bookmarks',
+  'comments',
+  'contentControls',
+  'embeddedObjects',
+  'findText',
+  'paragraphs',
+  'revisions',
+  'trackedChanges',
+]);
+
+function selectionListener(ref) {
+  const call = ref.parent;
+  if (call.type !== 'CallExpression') return false;
+  // Both adapters subscribe their selectors to selectionChange. Their second
+  // argument compares results and does not request the initial value.
+  if (call.callee.name === 'useEditorState') return call.arguments[0] === ref;
+  return (
+    call.arguments[1] === ref &&
+    call.arguments[0]?.value === 'selectionChange' &&
+    (memberName(call.callee) === 'on' || call.callee.name === 'useEditorEvent')
+  );
+}
+
+const reviewSelectionRead = {
+  create(context) {
+    function stableCallback(fn) {
+      // A selector can use `useCallback` to keep its identity across renders.
+      const wrapper = fn.parent;
+      return (
+        wrapper.type === 'CallExpression' &&
+        wrapper.arguments[0] === fn &&
+        (wrapper.callee.name === 'useCallback' ||
+          (wrapper.callee.object?.name === 'React' && memberName(wrapper.callee) === 'useCallback'))
+      );
+    }
+    function subscribed(fn, followHelper = true, followWrapper = true) {
+      if (stableCallback(fn)) fn = fn.parent;
+      if (selectionListener(fn)) return true;
+      // Follow one local callback binding, including a hoisted declaration.
+      const decl = fn.type === 'FunctionDeclaration' ? fn : fn.parent;
+      if (decl !== fn && (decl.type !== 'VariableDeclarator' || decl.parent.kind !== 'const'))
+        return false;
+      if (decl.id?.type !== 'Identifier') return false;
+      const binding = context.sourceCode
+        .getDeclaredVariables(decl)
+        .find((variable) => variable.identifiers.includes(decl.id));
+      return binding?.references.some(({ identifier }) => {
+        if (selectionListener(identifier)) return true;
+        // A named function can supply a stored or inline useCallback.
+        if (followWrapper && stableCallback(identifier))
+          return subscribed(identifier, followHelper, false);
+        // A direct helper call belongs to the enclosing function. Stop at
+        // nested callbacks and after one hop, even for recursive functions.
+        const call = identifier.parent;
+        if (!followHelper || call.type !== 'CallExpression' || call.callee !== identifier)
+          return false;
+        const parent = enclosingFunction(call);
+        return parent && subscribed(parent, false);
+      });
+    }
+
+    function enclosingFunction(node) {
+      return context.sourceCode
+        .getAncestors(node)
+        .findLast((ancestor) =>
+          ['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration'].includes(
+            ancestor.type
+          )
+        );
+    }
+
+    // Only whole-document reads. Point reads and lists of host configuration
+    // (available fonts or custom node definitions) have different costs.
+    const methods =
+      '/^(query|paragraphIds|paragraphIdsIn|storyParts|list|findMatches|getParagraphs|getComments|getDocumentFonts|getOutline|getPageGeometry|getReviewItems|getTrackedChanges)$/';
+    return {
+      [`CallExpression:matches([callee.property.name=${methods}], [callee.property.value=${methods}])`](
+        node
+      ) {
+        let read = memberName(node.callee);
+        if (!read) return;
+        if (read === 'query') {
+          const type = node.arguments[0]?.properties?.find(
+            (p) => (!p.computed && p.key?.name === 'type') || p.key?.value === 'type'
+          );
+          read = type?.value?.value;
+          if (!listQueries.has(read)) return;
+        } else if (read === 'list') {
+          if (memberName(node.callee.object) !== 'bookmarkEditing') return;
+          read = 'bookmarks';
+        }
+        // A nested callback can run later, outside the selection handler.
+        const fn = enclosingFunction(node);
+        if (fn && subscribed(fn))
+          context.report({
+            node: node.callee.property,
+            message: `Selection changes can request the ${read} list. Check whether the view needs it. Cover the active and inactive view in bun run check:reads.`,
+          });
+      },
+    };
+  },
+};
+
+// Only documentOrder builds an index unconditionally. Other story orders and slices can
+// be small or mutable. Follow the actual import binding and one const, never a name match.
+const preferDocumentOrderIndex = {
+  create(context) {
+    // Type assertions preserve the binding and the array identity.
+    function throughTypes(value) {
+      while (
+        value.parent.type === 'TSNonNullExpression' ||
+        value.parent.type === 'TSAsExpression' ||
+        value.parent.type === 'TSTypeAssertion' ||
+        value.parent.type === 'TSSatisfiesExpression'
+      )
+        value = value.parent;
+      return value;
+    }
+
+    function check(value) {
+      const member = value.parent;
+      const method = memberName(member);
+      if (member.object !== value || (method !== 'indexOf' && method !== 'includes')) return;
+      const methodRef = throughTypes(member);
+      const call = methodRef.parent;
+      if (call.type !== 'CallExpression' || call.callee !== methodRef) return;
+      // An explicit start offset changes the question.
+      if (call.arguments.length !== 1 || call.arguments[0].type === 'SpreadElement') return;
+      const lookup =
+        method === 'indexOf' ? 'paragraphIndexIn(order, id)' : 'indexPositions(order).has(id)';
+      context.report({
+        node: member.property,
+        message: `This scans documentOrder. Reuse its existing index with ${lookup} from layout/document-order.ts.`,
+      });
+    }
+
+    function inspectImport(node) {
+      const namespace = node.type === 'ImportNamespaceSpecifier';
+      if (!namespace && (node.imported.name ?? node.imported.value) !== 'documentOrder') return;
+      const source = node.parent.source.value;
+      if (source !== '@docx-editor.dev/core/layout') {
+        if (!source.startsWith('.')) return;
+        const path = resolve(dirname(context.filename), source).replaceAll('\\', '/');
+        if (
+          !/\/core\/src\/layout(?:\/(document-order|semantic-interaction|index)(?:\.[jt]s)?)?$/.test(
+            path
+          )
+        )
+          return;
+      }
+      const [binding] = context.sourceCode.getDeclaredVariables(node);
+      for (const { identifier } of binding.references) {
+        const ref = throughTypes(identifier);
+        if (namespace && (ref.parent.object !== ref || memberName(ref.parent) !== 'documentOrder'))
+          continue;
+        const fn = namespace ? throughTypes(ref.parent) : ref;
+        const call = fn.parent;
+        if (call.type !== 'CallExpression' || call.callee !== fn) continue;
+        const result = throughTypes(call);
+        check(result);
+        const decl = result.parent;
+        if (
+          decl.type !== 'VariableDeclarator' ||
+          decl.parent.kind !== 'const' ||
+          decl.id.type !== 'Identifier'
+        )
+          continue;
+        const [order] = context.sourceCode.getDeclaredVariables(decl);
+        for (const use of order.references) if (use.isRead()) check(throughTypes(use.identifier));
+      }
+    }
+
+    return { ImportSpecifier: inspectImport, ImportNamespaceSpecifier: inspectImport };
+  },
+};
 
 // Vue chrome passes children to its own components as FUNCTION slots. A JSX child list on a
 // component tag reaches Vue as a non-function default slot: Vue normalizes it once and hands
@@ -200,6 +383,10 @@ export default {
     ]),
 
     'vue-function-slots': vueFunctionSlots,
+
+    'prefer-document-order-index': preferDocumentOrderIndex,
+
+    'review-selection-read': reviewSelectionRead,
 
     'no-cross-realm-instanceof': selectorRule([
       {

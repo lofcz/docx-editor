@@ -8,6 +8,7 @@
 // learned the `a:ea` faces. Lives beside `theme-color-resolution.ts` for the same reason
 // that table does: theme resolution is package material both lanes may read.
 
+import { isFontFamilyName } from './font-family-name.ts';
 import type { OoxmlElement, OoxmlNode } from './ooxml-tree.ts';
 import {
   BUILT_IN_EAST_ASIAN_FACES,
@@ -82,8 +83,9 @@ function firstDescendant(root: OoxmlElement, localName: string): OoxmlElement | 
   return null;
 }
 
-const FONT_NAME = /^[\p{L}\p{N}\p{M} \-.+_,;]{1,64}$/u;
-
+// Keep the same family-name rules for a:latin, a:ea, and a:cs
+// (CT_TextFont, ECMA-376 Part 1 §21.1.2.3.7, §21.1.2.3.3, §21.1.2.3.1)
+// and script-specific a:font names (CT_SupplementalFont, §20.1.4.1.16).
 function schemeTypeface(
   scheme: OoxmlElement,
   slot: 'majorFont' | 'minorFont',
@@ -92,7 +94,7 @@ function schemeTypeface(
   const font = child(scheme, slot);
   const element = font ? child(font, face) : null;
   const raw = element?.attributes.find((attribute) => attribute.localName === 'typeface')?.value;
-  return raw !== undefined && FONT_NAME.test(raw) ? raw : null;
+  return raw !== undefined && isFontFamilyName(raw) ? raw : null;
 }
 
 // Canonical trees are immutable. Keep script maps stable when a body edit changes
@@ -233,7 +235,7 @@ const TOKEN_FACE: ReadonlyMap<string, (faces: ThemeSchemeFaces) => string | null
   ['minorHAnsi', (faces: ThemeSchemeFaces) => faces.minor],
   ['majorAscii', (faces: ThemeSchemeFaces) => faces.major],
   ['majorHAnsi', (faces: ThemeSchemeFaces) => faces.major],
-  // The East Asian tokens are legal on the LATIN theme attributes too: Word's "use East
+  // The East Asian tokens are legal on the LATIN theme attributes too: the "use East
   // Asian fonts also on Latin text" writes `w:asciiTheme="minorEastAsia"`, and both
   // scripts then paint in the East Asian face. The token decides the face; which
   // attribute carried it does not.
@@ -275,7 +277,7 @@ export function eastAsianScript(language: string | undefined): string | null {
   return parts.some((part) => ['tw', 'hk', 'mo'].includes(part)) ? 'Hant' : 'Hans';
 }
 
-// These complex-script language tags select supplemental Office theme faces. Explicit scripts
+// These complex-script language tags select supplemental theme faces. Explicit scripts
 // also cover less common document languages without host-locale inference.
 const THEME_LANGUAGE_SCRIPTS = new Map([
   ['ar', 'Arab'],
@@ -311,7 +313,7 @@ function supplementalFaces(scheme: OoxmlElement): Partial<ThemeSchemeFaces> {
       if (!isElement(node) || node.localName !== 'font') continue;
       const script = node.attributes.find((a) => a.localName === 'script')?.value;
       const face = node.attributes.find((a) => a.localName === 'typeface')?.value;
-      if (script && /^[A-Z][a-z]{3}$/.test(script) && face && FONT_NAME.test(face))
+      if (script && /^[A-Z][a-z]{3}$/.test(script) && face && isFontFamilyName(face))
         faces[script] = face;
     }
     if (Object.keys(faces).length) result[key] = Object.freeze(faces);

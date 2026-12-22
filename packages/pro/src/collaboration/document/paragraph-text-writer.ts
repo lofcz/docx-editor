@@ -16,7 +16,6 @@ Production use requires a commercial agreement: licensing@eigenpal.com
  */
 import {
   WML_NAMESPACE_URI,
-  ATOMIC_CONTENT_NAMESPACE,
   XML_NAMESPACE_URI,
   type OoxmlAttribute,
   type OoxmlElement,
@@ -36,13 +35,9 @@ import { sharedEffect, type SharedEffect } from './shared-effect.ts';
 import { rejectDangerousKey } from './limits.ts';
 import type { DocumentRegistry } from './registry.ts';
 import { inlineChildren } from './paragraph-text-view.ts';
-import { TextSources } from './paragraph-text-sources.ts';
-import { linearizeParagraph } from './paragraph-linear.ts';
-import type { TypedSplice } from './paragraph-text-diff.ts';
+import type { TextSplice } from './paragraph-text-diff.ts';
 import { partitionChildIds, sharedChildShell } from './singleton-children.ts';
 import { splitMarkMoves } from './split-mark-moves.ts';
-import { promoteInlineTree } from './inline-promotion.ts';
-import { atomicRecordOwnership } from './atomic-record-ownership.ts';
 
 interface ScratchNode {
   readonly id: LogicalId;
@@ -67,15 +62,11 @@ interface ScratchNode {
 
 /** What one journal changes in paragraph shared texts. */
 export interface InlinePlan {
-  readonly paragraphs: readonly {
-    readonly id: LogicalId;
-    readonly after: OoxmlElement;
-    readonly sourceOf?: (node: OoxmlNode) => readonly (string | null)[] | undefined;
-  }[];
+  readonly paragraphs: readonly { readonly id: LogicalId; readonly after: OoxmlElement }[];
   /** Embedded nodes the touched paragraphs held before the journal. */
   readonly embedsBefore: ReadonlySet<LogicalId>;
-  /** The characters the journal typed, when that is all it did. */
-  readonly typed?: TypedSplice;
+  /** One insertion or deletion within a text value, when that is the whole edit. */
+  readonly splice?: TextSplice;
 }
 
 const INLINE_SHELL_KINDS = new Set(['run', 'runProperties']);
@@ -96,16 +87,6 @@ const WRAPPERS = new Set([
 ]);
 
 function isInlineShell(node: ScratchNode): boolean {
-  if (
-    node.kind === 'contentControl' &&
-    node.attributes.some(
-      (attribute) =>
-        attribute.namespaceUri === ATOMIC_CONTENT_NAMESPACE &&
-        attribute.localName === 'atomicContent' &&
-        attribute.value === '1'
-    )
-  )
-    return false;
   if (INLINE_SHELL_KINDS.has(node.kind)) return true;
   return (
     node.namespaceUri === WML_NAMESPACE_URI &&
@@ -169,10 +150,6 @@ interface RouteRefusal {
 }
 
 class Scratch {
-  constructor(
-    readonly sources: TextSources,
-    readonly recordOwned: ReadonlySet<LogicalId>
-  ) {}
   readonly nodes = new Map<LogicalId, ScratchNode>();
   /** The first effect whose bounds the scratch tree cannot satisfy. */
   refusal: RouteRefusal | null = null;
@@ -300,9 +277,7 @@ class Scratch {
     shown.add(id);
     const node = this.nodes.get(id)!;
     if (node.kind === 'textValue') {
-      const made = textNode(shellId(node.id), node.value ?? '');
-      this.sources.remember(made, node.id);
-      return made;
+      return textNode(shellId(node.id), node.value ?? '');
     }
     return elementFrom({
       id: node.paragraph || node.opaque ? node.id : shellId(node.id),
@@ -312,26 +287,6 @@ class Scratch {
       namespaceBindings: node.bindings,
       attributes: node.attributes,
       children: node.opaque ? [] : this.childTrees(node, shown),
-      ...(node.prefix === undefined ? {} : { prefix: node.prefix }),
-    });
-  }
-
-  /** A record promotion keeps the view's distinct IDs for synthetic wrapper properties. */
-  recordTree(id: LogicalId): OoxmlNode {
-    const node = this.nodes.get(id)!;
-    if (node.kind === 'textValue') return textNode(node.id, node.value ?? '');
-    return elementFrom({
-      id: node.id,
-      kind: node.kind,
-      namespaceUri: node.namespaceUri,
-      localName: node.localName,
-      namespaceBindings: node.bindings,
-      attributes: node.attributes,
-      children: node.opaque
-        ? []
-        : node.children
-            .filter((child) => this.nodes.get(child)?.parent === id)
-            .map((child) => this.recordTree(child)),
       ...(node.prefix === undefined ? {} : { prefix: node.prefix }),
     });
   }
@@ -364,16 +319,7 @@ function insideShellPart(chain: readonly ScratchNode[], index: number): boolean 
 function referencedIds(effect: SharedEffect): LogicalId[] {
   switch (effect.kind) {
     case 'putNode':
-      return [
-        effect.descriptor.logicalId,
-        ...(effect.descriptor.kind === 'textValue' && Array.isArray(effect.descriptor.sourceText)
-          ? effect.descriptor.sourceText.flatMap((piece) =>
-              piece && typeof piece === 'object' && typeof piece.logicalId === 'string'
-                ? [piece.logicalId as LogicalId]
-                : []
-            )
-          : []),
-      ];
+      return [effect.descriptor.logicalId];
     case 'spliceText':
     case 'setAttribute':
     case 'setNamespaceBinding':
@@ -402,13 +348,11 @@ export function routeInlineEffects(
   readonly refusal?: RouteRefusal;
 } {
   const effects = given.map(sharedEffect);
-  const recordOwned = atomicRecordOwnership(registry, effects);
   const minted = new Map<LogicalId, Extract<SharedEffect, { kind: 'putNode' }>>();
   for (const effect of effects) {
     if (effect.kind === 'putNode') minted.set(effect.descriptor.logicalId, effect);
   }
   const paragraphOf = (id: LogicalId): LogicalId | null => {
-    if (recordOwned.has(id)) return null;
     if (registry.inline.textOf(id)) return id;
     if (minted.get(id)?.descriptor.kind === 'paragraph') return id;
     // A paragraph whose shared text has not arrived yet is still one: its runs go to the text
@@ -428,7 +372,7 @@ export function routeInlineEffects(
   if (touched.size === 0) return { passThrough: [...effects], plan: null };
 
   const build = (paragraphs: ReadonlySet<LogicalId>) => {
-    const scratch = new Scratch(new TextSources(given), recordOwned);
+    const scratch = new Scratch();
     const embedsBefore = new Set<LogicalId>();
     for (const paragraphId of paragraphs) {
       const text = registry.inline.textOf(paragraphId);
@@ -473,48 +417,15 @@ export function routeInlineEffects(
         embedded.add(id);
         return embedPlaceholder(id);
       };
-      const characters: (string | null)[] = [];
-      const children = inlineChildren(
+      for (const child of inlineChildren(
         paragraphId,
         text,
         placeholderOf,
         registry.limits,
-        registry.inline.viewOf(paragraphId),
-        scratch.sources.enabled
-          ? (character) => characters.push(character?.identity ?? character?.item ?? null)
-          : undefined
-      );
-      for (const child of children) {
+        registry.inline.viewOf(paragraphId)
+      )) {
         scratch.add(child, paragraphId, embedded);
         root.children.push(idOf(child));
-      }
-      if (scratch.sources.enabled) {
-        const paragraph = elementFrom({
-          id: paragraphId,
-          kind: 'paragraph',
-          namespaceUri: WML_NAMESPACE_URI,
-          localName: 'p',
-          namespaceBindings: [],
-          attributes: [],
-          children,
-        });
-        const byLeaf = new Map<string, (string | null)[]>();
-        let at = 0;
-        for (const item of linearizeParagraph(paragraph).items) {
-          if (item.kind !== 'char') continue;
-          const id = item.attributes.textValueId;
-          const source = characters[at++] ?? null;
-          if (id) {
-            const list = byLeaf.get(id) ?? [];
-            list.push(source);
-            byLeaf.set(id, list);
-          }
-        }
-        for (const [id, sources] of byLeaf) {
-          const node = scratch.nodes.get(id as LogicalId);
-          if (node?.value !== null && node?.value !== undefined)
-            scratch.sources.seed(id, node.value, sources);
-        }
       }
       for (const id of embedded) {
         embedsBefore.add(id);
@@ -522,7 +433,6 @@ export function routeInlineEffects(
         if (node) node.kind = registry.kindOf(id) ?? 'generic';
       }
     }
-    scratch.sources.finishSeed();
     return { scratch, embedsBefore };
   };
   let { scratch, embedsBefore } = build(touched);
@@ -540,97 +450,32 @@ export function routeInlineEffects(
     }
   }
 
-  // Native source targets were fresh at capture. Seeing every target identifies a replay
-  // of the atomic journal; replaying property constructors would duplicate implicit shells.
-  if (scratch.sources.alreadyApplied)
-    return { passThrough: [], plan: { paragraphs: [], embedsBefore: new Set() } };
-
-  // Inline shells have no registry records. A move to block structure must materialize
-  // their baseline first, before the ordinary record effects can address that identity.
-  const promotionCandidates = new Map<LogicalId, OoxmlNode>();
-  for (const effect of effects) {
-    const parent =
-      effect.kind === 'moveNode'
-        ? effect.destinationParentLogicalId
-        : effect.kind === 'spliceChildren'
-          ? effect.parentLogicalId
-          : null;
-    if (!parent || scratch.open(parent)) continue;
-    const children =
-      effect.kind === 'moveNode'
-        ? [effect.logicalId]
-        : effect.kind === 'spliceChildren'
-          ? effect.childLogicalIds
-          : [];
-    for (const id of children) {
-      if (
-        registry.hasNode(id) ||
-        promotionCandidates.has(id) ||
-        !scratch.open(id) ||
-        scratch.nodes.get(id)?.kind !== 'contentControl'
-      )
-        continue;
-      promotionCandidates.set(id, scratch.recordTree(id));
-    }
-  }
   const applied: boolean[] = [];
   // A paragraph splice that adds or removes a block child also goes to the record pipeline,
   // as a splice over block children only: that pipeline resolves concurrent property copies.
-  const blockEffects = new Map<number, SharedEffect>();
-  for (const [index, effect] of effects.entries()) {
-    if (!scratch.sources.capture(index, (id) => scratch.nodes.get(id as LogicalId)))
-      return {
-        passThrough: [...effects],
-        plan: null,
-        refusal: { code: 'invalid-bound', detail: 'Invalid native text slice provenance.' },
-      };
-    const block = blockSplice(scratch, effect, registry) ?? blockMove(scratch, effect, registry);
-    if (block) blockEffects.set(applied.length, block);
+  const blockSplices = new Map<number, SharedEffect>();
+  for (const effect of effects) {
+    const block = blockSplice(scratch, effect, registry);
+    if (block) blockSplices.set(applied.length, block);
     applied.push(replay(scratch, effect, registry));
     if (scratch.refusal) return { passThrough: [...effects], plan: null, refusal: scratch.refusal };
   }
 
-  for (const id of scratch.sources.unproven) {
-    if (scratch.region(id as LogicalId)?.inline)
-      return {
-        passThrough: [...effects],
-        plan: null,
-        refusal: { code: 'unknown-logical-id', detail: id },
-      };
-  }
-
-  // A new inline wrapper has no scratch node before replay. Only the final owner decides
-  // whether the control leaves paragraph text and needs a durable record.
-  const promoted = new Set<LogicalId>();
   const passThrough: SharedEffect[] = [];
-  for (const [id, baseline] of promotionCandidates) {
-    if (belongsToInlinePlan(scratch, id)) continue;
-    const created = promoteInlineTree(
-      baseline,
-      (child) => registry.hasNode(child) || promoted.has(child)
-    );
-    for (const effect of created)
-      if (effect.kind === 'putNode') promoted.add(effect.descriptor.logicalId);
-    passThrough.push(...created);
-  }
   effects.forEach((effect, index) => {
-    const block = blockEffects.get(index);
+    const block = blockSplices.get(index);
     if (block) passThrough.push(block);
     else if (!applied[index] || !consumed(scratch, effect)) passThrough.push(effect);
   });
   const paragraphs = [...touched]
     .filter((id) => scratch.nodes.get(id)?.paragraph)
-    .map((id) => ({
-      id,
-      after: expectElement(scratch.toTree(id)),
-      ...(scratch.sources.enabled ? { sourceOf: scratch.sources.of } : {}),
-    }));
+    .map((id) => ({ id, after: expectElement(scratch.toTree(id)) }));
   const [only, ...more] = effects;
-  const typed =
-    more.length === 0 && only?.kind === 'spliceText' && only.deleteCount === 0
+  const splice =
+    more.length === 0 && only?.kind === 'spliceText' && (only.deleteCount === 0 || !only.insert)
       ? { textValueId: only.logicalId, utf16Start: only.utf16Start }
       : undefined;
-  return { passThrough, plan: { paragraphs, embedsBefore, ...(typed ? { typed } : {}) } };
+  return { passThrough, plan: { paragraphs, embedsBefore, ...(splice ? { splice } : {}) } };
 }
 
 /**
@@ -660,29 +505,6 @@ function blockSplice(
     .slice(0, effect.start)
     .filter((id) => shown.includes(id) && scratch.nodes.get(id)?.block).length;
   return { ...effect, start, deleteCount: deleted, childLogicalIds: inserted };
-}
-
-/** Property holders remain record children when their paragraph changes. */
-function blockMove(
-  scratch: Scratch,
-  effect: SharedEffect,
-  registry: DocumentRegistry
-): SharedEffect | null {
-  if (effect.kind !== 'moveNode') return null;
-  const parent = scratch.nodes.get(effect.destinationParentLogicalId);
-  if (!parent?.paragraph) return null;
-  const isBlock = (id: LogicalId) => {
-    const node = scratch.nodes.get(id);
-    return node
-      ? node.block || node.kind === 'paragraphProperties'
-      : registry.kindOf(id) === 'paragraphProperties';
-  };
-  if (!isBlock(effect.logicalId)) return null;
-  const prefix = parent.children
-    .filter((id) => id !== effect.logicalId && scratch.nodes.get(id)?.parent === parent.id)
-    .slice(0, effect.destinationIndex)
-    .filter(isBlock);
-  return { ...effect, destinationIndex: prefix.length };
 }
 
 /** Apply one effect to the scratch tree. False when it does not concern the scratch tree. */
@@ -717,21 +539,12 @@ function replay(scratch: Scratch, effect: SharedEffect, registry: DocumentRegist
       node.namespaceUri = descriptor.qname.namespaceUri;
       node.localName = descriptor.qname.localName;
       if (descriptor.qname.prefix !== undefined) node.prefix = descriptor.qname.prefix;
-      if (
-        descriptor.kind === 'paragraph' &&
-        !registry.hasNode(descriptor.logicalId) &&
-        !scratch.recordOwned.has(descriptor.logicalId)
-      ) {
+      if (descriptor.kind === 'paragraph' && !registry.hasNode(descriptor.logicalId)) {
         node.paragraph = true;
       }
       return true;
     }
     case 'spliceText': {
-      if (
-        scratch.sources.isReplayedSource(effect.logicalId) ||
-        scratch.sources.isReplayedTarget(effect.logicalId)
-      )
-        return true;
       const node = scratch.nodes.get(effect.logicalId);
       if (!node || node.value === null || !scratch.open(effect.logicalId)) return false;
       // A journal applied again describes its new text nodes again and fills them with the
@@ -757,20 +570,10 @@ function replay(scratch: Scratch, effect: SharedEffect, registry: DocumentRegist
         effect.utf16Start === 0 &&
         effect.deleteCount === 0 &&
         effect.insert.length > 0 &&
-        (effect.insert === node.value || scratch.sources.isReplayedTarget(effect.logicalId))
+        effect.insert === node.value
       ) {
         return true;
       }
-      if (
-        !scratch.sources.splice(
-          effect.logicalId,
-          node.value,
-          effect.utf16Start,
-          effect.deleteCount,
-          effect.insert
-        )
-      )
-        return scratch.refuse('invalid-bound', effect.logicalId);
       node.value =
         node.value.slice(0, effect.utf16Start) +
         effect.insert +
@@ -903,23 +706,20 @@ function replay(scratch: Scratch, effect: SharedEffect, registry: DocumentRegist
   }
 }
 
-/** Whether the final scratch owner stores this node in paragraph text. */
-function belongsToInlinePlan(scratch: Scratch, id: LogicalId): boolean {
-  // Inline content, or a scratch node the journal minted or took out of its paragraph and
-  // left nowhere: an intermediate run of a multi-step split exists in no final state.
-  const region = scratch.region(id);
-  if (region) return region.inline;
-  const node = scratch.nodes.get(id);
-  if (!node || node.opaque || node.paragraph) return false;
-  // Detached: inline content only if what it hangs from is an inline shell. A new part,
-  // comment or table is block content the record pipeline writes.
-  const root = scratch.detachedRoot(id);
-  return !root.outside && (root.kind === 'textValue' || isInlineShell(root));
-}
-
 /** Whether a replayed effect is wholly written by the paragraph text plan. */
 function consumed(scratch: Scratch, effect: SharedEffect): boolean {
-  const inline = (id: LogicalId) => belongsToInlinePlan(scratch, id);
+  // Inline content, or a scratch node the journal minted or took out of its paragraph and
+  // left nowhere: an intermediate run of a multi-step split exists in no final state.
+  const inline = (id: LogicalId): boolean => {
+    const region = scratch.region(id);
+    if (region) return region.inline;
+    const node = scratch.nodes.get(id);
+    if (!node || node.opaque || node.paragraph) return false;
+    // Detached: inline content only if what it hangs from is an inline shell. A new part,
+    // comment or table is block content the record pipeline writes.
+    const root = scratch.detachedRoot(id);
+    return !root.outside && (root.kind === 'textValue' || isInlineShell(root));
+  };
   switch (effect.kind) {
     case 'putNode': {
       const id = effect.descriptor.logicalId;

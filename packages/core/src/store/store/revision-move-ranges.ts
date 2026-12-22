@@ -1,7 +1,10 @@
+import { containsRangeCache } from './revision-subtree-cache.ts';
+import { MOVE_START, paragraphContentFlags } from '../package/paragraph-content-flags.ts';
 import { WML_NAMESPACE_URI, type OoxmlElement, type OoxmlNode } from '../package/ooxml-tree.ts';
 import { keepsSubtreeMemo } from '../package/subtree-memo-policy.ts';
 import { isOrHoldsMoveNode } from './revision-container-presence.ts';
 import type { RevisionSite } from './tree-op-revisions.ts';
+import { lockedRowMoves } from './revision-table-moved-rows.ts';
 
 const attr = (node: OoxmlElement, name: string) =>
   node.attributes.find((a) => a.namespaceUri === WML_NAMESPACE_URI && a.localName === name)?.value;
@@ -16,10 +19,9 @@ export interface OrdinaryMoveRange {
   orphanDestination?: boolean;
 }
 const cache = new WeakMap<OoxmlNode, readonly OrdinaryMoveRange[]>();
-/** Entries only for nodes `keepsSubtreeMemo` admits; leaf-only nodes answer from children. */
-const containsRangeCache = new WeakMap<OoxmlNode, boolean>();
 function containsRange(node: OoxmlNode): boolean {
   if (node.kind === 'textValue') return false;
+  if (node.kind === 'paragraph' && !(paragraphContentFlags(node) & MOVE_START)) return false;
   const cached = containsRangeCache.get(node);
   if (cached !== undefined) return cached;
   const result =
@@ -72,7 +74,11 @@ export function ordinaryMoveRanges(root: OoxmlNode): readonly OrdinaryMoveRange[
     for (const child of node.children) if (isOrHoldsMoveNode(child)) scanWrappers(child);
   };
   if (containsRange(root)) scanWrappers(root);
-  // Initially support the paragraph-local run sequences verified with Word. Other
+  // A locked-form row move (`revision-table-moved-rows.ts`) decides with its rows.
+  const rowMoves = containsRange(root)
+    ? new Set(lockedRowMoves(root).map((move) => move.name))
+    : new Set<string>();
+  // Initially support the paragraph-local run sequences verified against expected output. Other
   // shapes remain explicit read-only decisions instead of being silently discarded.
   const safeProperties = (node: OoxmlNode): boolean =>
     node.kind === 'textValue' ||
@@ -100,6 +106,7 @@ export function ordinaryMoveRanges(root: OoxmlNode): readonly OrdinaryMoveRange[
     }
     for (const [index, start] of node.children.entries()) {
       if (start.kind !== 'moveFromRangeStart' && start.kind !== 'moveToRangeStart') continue;
+      if (rowMoves.has(attr(start, 'name') ?? '')) continue;
       const direction = start.kind === 'moveFromRangeStart' ? 'from' : 'to';
       const endKind = direction === 'from' ? 'moveFromRangeEnd' : 'moveToRangeEnd';
       const ends = endsByKey.get(`${endKind}:${attr(start, 'id')}`) ?? [];
@@ -205,8 +212,11 @@ export function planOrdinaryMoves(
     own.push(range);
     byName.set(range.name, own);
   }
-  const siteIds = new Set(sites.map((site) => site.node.id));
+  // Only moves that take other records with them need a site index
+  // (w:moveFrom, w:moveTo, CT_RunTrackChange, §§17.13.5.22, 17.13.5.25).
+  let siteIds: ReadonlySet<string> | undefined;
   const selectDescendants = (node: OoxmlNode, dependencies: string[]): void => {
+    siteIds ??= new Set(sites.map((site) => site.node.id));
     if (siteIds.has(node.id)) {
       selected.add(node.id);
       dependencies.push(node.id);

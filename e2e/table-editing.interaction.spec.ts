@@ -23,7 +23,9 @@ import {
 } from './fixtures/table-editing-assertions.ts';
 
 const FIXTURE = 'table-editing-nested.docx';
-const DEMO_URL = `http://localhost:5273/?e2e=1&fixture=${FIXTURE}`;
+// The React demo port follows the `EDITOR_SMOKE_REACT_PORT` override of the smoke config.
+const REACT_PORT = process.env.EDITOR_SMOKE_REACT_PORT ?? '5273';
+const DEMO_URL = `http://localhost:${REACT_PORT}/?e2e=1&fixture=${FIXTURE}`;
 const SCROLLER = '.docx-editor__scroll-container';
 const PAGES = '.docx-pages';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -122,6 +124,10 @@ async function focusInnerCell(page: Page, expected?: { rowCount: number; columnC
   await settle(page);
   const cell = page.locator('.docx-paragraph-fragment').filter({ hasText: 'INNER-NW' }).first();
   await expect(cell).toBeVisible();
+  // A pill that the pointer is on takes the press. Move the pointer away first, so the press
+  // comes from inside the cell, where a pill lets it through to the text.
+  await page.mouse.move(1, 1);
+  await page.waitForTimeout(200);
   await cell.click();
   await settle(page);
   const selected = await e2eGetSelectedTable(page);
@@ -153,14 +159,24 @@ async function hoverEdge(
     [kind, options ?? {}] as const
   );
   expect(point).not.toBeNull();
+  if (kind === 'divider' || kind === 'right-edge') {
+    await page.mouse.move(point!.x + 6, point!.y);
+    await expect(
+      page.locator('.docx-table-divider-handle, .docx-table-edge-handle-right')
+    ).toHaveCount(0);
+  }
   await page.mouse.move(point!.x, point!.y);
   if (kind === 'insert-row' || kind === 'insert-column') {
     const selector = kind === 'insert-row' ? '.docx-table-insert-row' : '.docx-table-insert-column';
     await expect(page.locator(selector).first()).toBeVisible();
   } else {
-    await page.waitForTimeout(220);
-    await page.mouse.move(point!.x, point!.y);
-    await page.waitForTimeout(40);
+    const selector =
+      kind === 'divider' ? '.docx-table-divider-handle' : '.docx-table-edge-handle-right';
+    const handle = page.locator(selector).first();
+    await expect(handle).toHaveAttribute('data-active', 'true');
+    const opacity = await handle.evaluate((el) => Number(getComputedStyle(el, '::after').opacity));
+    expect(opacity).toBeGreaterThan(0);
+    expect(opacity).toBeLessThan(0.5);
   }
   return point!;
 }
@@ -172,6 +188,8 @@ async function dragFromHandle(page: Page, selector: string, deltaX: number, delt
   if (!box) throw new Error('handle has no box');
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
+  await expect(page.locator('.docx-table-resize-preview')).toBeVisible();
+  await expect(handle).not.toHaveAttribute('data-active', 'true');
   await page.mouse.move(box.x + box.width / 2 + deltaX, box.y + box.height / 2 + deltaY);
   await page.mouse.up();
   await settle(page);
@@ -491,6 +509,7 @@ test.describe('nested table editing acceptance', () => {
     });
     const menu = page.locator('.docx-contextmenu');
     await expect(menu).toBeVisible();
+    await menu.getByRole('menuitem', { name: 'Rows', exact: true }).hover();
     await menu.locator('[data-slot="table.insertRowBelow"]').click();
     await settle(page);
     readback = await e2eReadback(page);
@@ -511,6 +530,7 @@ test.describe('nested table editing acceptance', () => {
     });
     const deleteMenu = page.locator('.docx-contextmenu');
     await expect(deleteMenu).toBeVisible();
+    await deleteMenu.getByRole('menuitem', { name: 'Rows', exact: true }).hover();
     const deleteRow = deleteMenu.locator('[data-slot="table.deleteRow"]');
     await expect(deleteRow).toBeEnabled();
     await deleteRow.click();
@@ -728,6 +748,7 @@ test.describe('nested table editing acceptance', () => {
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
     const menu = page.locator('.docx-contextmenu');
     await expect(menu).toBeVisible();
+    await menu.getByRole('menuitem', { name: 'Columns', exact: true }).hover();
     const row = menu.locator('[data-slot="table.insertColumnRight"]');
     await expect(row).toBeVisible();
     await expect(row).toHaveAttribute('aria-disabled', 'true');

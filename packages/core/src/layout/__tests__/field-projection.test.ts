@@ -223,13 +223,39 @@ describe('complex field piece projection', () => {
     ).toEqual(['7']);
   });
 
-  test('A99Z projects A7Z with canonical Z offset and bold result style', () => {
+  test('a live page field uses the first instruction text run unless it retains the saved formatting', () => {
+    for (const [suffix, expected] of [
+      ['', 10],
+      [' \\* CHARFORMAT', 10],
+      [' \\* MERGEFORMAT', 14],
+      [' \\* MERGEFORMAT \\* CHARFORMAT', 10],
+    ] as const) {
+      const part = parsePart(
+        '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+          '<w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:instrText> </w:instrText></w:r>' +
+          '<w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:instrText>P</w:instrText></w:r>' +
+          `<w:r><w:instrText>AGE${suffix}</w:instrText></w:r>` +
+          '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
+          '<w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>9</w:t></w:r>' +
+          '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+      );
+      const paragraph = part.root.children[0]!.children.find((c) => c.kind === 'paragraph')!;
+      const live = piecesOfParagraph(paragraph, [], { pageNumber: 7, pageCount: 10 })[0]!;
+      expect(live).toMatchObject({ text: '7', start: 0, end: 1, style: { fontSizePt: expected } });
+      expect(piecesOfParagraph(paragraph)[0]).toMatchObject({
+        text: '9',
+        style: { fontSizePt: 14 },
+      });
+    }
+  });
+
+  test('MERGEFORMAT keeps the bold result style and canonical trailing offset', () => {
     // Model text is A\uFFFCZ; live PAGE replaces the atom with "7" while Z stays at offset 2.
     const part = parsePart(
       `<w:p>` +
         `<w:r><w:t>A</w:t></w:r>` +
         `<w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
-        `<w:r><w:instrText>PAGE</w:instrText></w:r>` +
+        `<w:r><w:instrText>PAGE \\* MERGEFORMAT</w:instrText></w:r>` +
         `<w:r><w:fldChar w:fldCharType="separate"/></w:r>` +
         `<w:r><w:rPr><w:b/></w:rPr><w:t>99</w:t></w:r>` +
         `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
@@ -246,11 +272,11 @@ describe('complex field piece projection', () => {
     expect(pieces[2]).toMatchObject({ start: 2, end: 3 });
   });
 
-  test('multi-run cached result uses the first measurable run style', () => {
+  test('MERGEFORMAT keeps the first measurable run style of a multi-run result', () => {
     const part = parsePart(
       `<w:p>` +
         `<w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
-        `<w:r><w:instrText>PAGE</w:instrText></w:r>` +
+        `<w:r><w:instrText>PAGE \\* MERGEFORMAT</w:instrText></w:r>` +
         `<w:r><w:fldChar w:fldCharType="separate"/></w:r>` +
         `<w:r><w:rPr><w:b/></w:rPr><w:t>9</w:t></w:r>` +
         `<w:r><w:rPr><w:i/></w:rPr><w:t>9</w:t></w:r>` +
@@ -442,7 +468,7 @@ describe('story page-field detection', () => {
     // it. Ignoring it was harmless while simple fields painted nothing — the sheet showed a
     // blank either way. Once the cached result paints, ignoring it means the story's page
     // context never varies, one layout is reused for every sheet, and a footer PAGE shows the
-    // producer's last saved number on every page. A wrong number is quieter than a blank, not
+    // file's last saved number on every page. A wrong number is quieter than a blank, not
     // smaller.
     const simpleOnly = parsePart(
       `<w:p><w:fldSimple w:instr="PAGE"/><w:fldSimple w:instr="NUMPAGES"/></w:p>`
@@ -847,7 +873,7 @@ describe('w:delInstrText — a tracked-deleted field instruction', () => {
     if (!paragraph) throw new Error('no paragraph');
     return paragraph;
   };
-  // Word rewrites `w:instrText` as `w:delInstrText` inside a deletion; the machine must
+  // A deletion stores `w:instrText` as `w:delInstrText`; the machine must
   // ingest it per phase exactly like the live form, and it must never paint.
   const deletedField =
     '<w:p><w:r><w:t>A</w:t></w:r>' +

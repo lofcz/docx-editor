@@ -1,3 +1,4 @@
+import { reconcileBoundStores } from '../store/store/bound-value-write-back.ts';
 import {
   findNode,
   replaceNode,
@@ -164,38 +165,21 @@ function normalizeParagraphTextNodes(node: OoxmlNode): OoxmlNode {
   return changed ? ({ ...node, children } as OoxmlNode) : node;
 }
 
-/**
- * Normalize text left by a review decision. Plain edits keep the authored w:t (CT_Text,
- * ECMA-376 §17.3.3.31) siblings of their w:r (CT_R, §17.3.2.25). Moving an untouched
- * sibling into the edited text would insert its characters again on each offline peer.
- */
+/** Normalize supported text edits inside their existing canonical transaction. */
 export function normalizeCollaborationTextPackage(
   pkg: OoxmlPackage,
   partName: string,
   ops: readonly TreeDocOp[]
 ): OoxmlPackage {
-  if (
-    !ops.some(
-      (op) =>
-        op.op === 'acceptRevision' ||
-        op.op === 'rejectRevision' ||
-        op.op === 'acceptAllRevisions' ||
-        op.op === 'rejectAllRevisions'
-    )
-  )
-    return pkg;
   let part = pkg.parts.get(partName);
   if (!part) return pkg;
   let changed = false;
-  // The decision already removed its revision sites. Read the surviving paragraphs.
-  const paragraphIds: string[] = [];
-  const collect = (node: OoxmlNode): void => {
-    if (node.kind === 'textValue') return;
-    if (node.namespaceUri === WML_NAMESPACE_URI && node.localName === 'p')
-      paragraphIds.push(node.id);
-    for (const child of node.children) collect(child);
-  };
-  collect(part.root);
+  const paragraphIds = new Set<string>();
+  for (const op of ops) {
+    if ((op.op === 'insertText' || op.op === 'deleteText') && !op.revision) {
+      paragraphIds.add(op.paragraphId);
+    }
+  }
   for (const paragraphId of paragraphIds) {
     const paragraph = findNode(part, paragraphId);
     if (!paragraph || paragraph.kind === 'textValue') continue;
@@ -311,6 +295,9 @@ export function createCollaborationDocumentPort(
       BODY,
       (context) => {
         for (const op of ops) context.apply(op);
+        context.applyPackage((pkg) =>
+          normalizeCollaborationTextPackage(pkg, pkg.mainDocumentPart, ops)
+        );
       },
       {
         origin: mutation.origin,
@@ -357,7 +344,10 @@ export function createCollaborationDocumentPort(
       pkg: OoxmlPackage,
       mutation: CollaborationMutation
     ): CollaborationApplyResult {
-      const result = store.publishRemotePackage(pkg, mutation);
+      // Shared state merges a bound control's text and its store node separately; every
+      // participant derives the store from the merged text the same way (`w:dataBinding`,
+      // ECMA-376 Part 1, §17.5.2.6).
+      const result = store.publishRemotePackage(reconcileBoundStores(pkg), mutation);
       return result.ok
         ? { ok: true as const, changed: result.change !== null }
         : { ok: false as const, reason: result.detail ?? result.reason };

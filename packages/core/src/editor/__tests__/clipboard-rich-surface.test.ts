@@ -13,6 +13,8 @@ import { readFileSync } from 'node:fs';
 import { RICH_CLIPBOARD_FIXTURE } from '../../store/__tests__/clipboard-fragment-fixtures.ts';
 import { zipSync, strToU8 } from 'fflate';
 import { serializeOoxmlPart } from '@docx-editor.dev/core/store';
+import { wholeBodyRemoval } from '../../store/store/whole-body-removal.ts';
+import { fullyCoveredBlocksIn } from '../range-deletion-coverage.ts';
 import { fragmentFromHtml, wrapInteropHtml } from '../clipboard-fragment-codec.ts';
 import { clipboardPasteLandsContent } from '../clipboard-file-lane.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
@@ -82,6 +84,26 @@ describe('rich copy', () => {
     // The visible half keeps the resolved formatting for external receivers.
     expect(flavours.html!).toContain('font-weight');
     expect(flavours.html!).toContain('text-align');
+  });
+
+  test('a cached table proof distinguishes an omitted continuation from an unselected cell', () => {
+    const row = (value: string, merge: string) =>
+      `<w:tr><w:tc><w:tcPr>${merge}</w:tcPr>${paragraph(value)}</w:tc></w:tr>`;
+    const grid = '<w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>';
+    const first = `<w:tbl>${grid}${row('a', '<w:vMerge w:val="restart"/>')}${row('', '<w:vMerge/>')}</w:tbl>`;
+    const second = `<w:tbl>${grid}${row('b', '')}${row('c', '')}</w:tbl>`;
+    const { surface } = mount(paragraph('start') + first + second + paragraph('end'));
+    const part = surface.session.part();
+    const [before, a, hidden, b, c, after] = surface.session.paragraphIds();
+    expect(hidden).toBeDefined();
+    const known = new Set([before!, a!, b!, c!, after!]);
+    const covered = new Set([before!, a!, b!]);
+    const cold = fullyCoveredBlocksIn(part, covered, known);
+    expect(cold).toHaveLength(1);
+    expect(wholeBodyRemoval(part)).not.toBeNull();
+    expect(fullyCoveredBlocksIn(part, covered, known)).toEqual(cold);
+    known.add(hidden!);
+    expect(fullyCoveredBlocksIn(part, covered, known)).toEqual([]);
   });
 
   test('a collapsed selection has nothing to copy', () => {
@@ -382,7 +404,7 @@ describe('rich paste', () => {
     expect(markup).toContain('<w:b/>');
   });
 
-  test('Word list markers resolve after a blank document has already laid out', () => {
+  test('clipboard list markers resolve after a blank document has already laid out', () => {
     const target = mount(paragraph(''));
     target.surface.layout();
     putCaret(target.surface, 0);
@@ -402,7 +424,7 @@ describe('rich paste', () => {
     expect(markup.match(/<w:numPr>/g)).toHaveLength(2);
   });
 
-  test('a pasted right-aligned Word number sits in its hanging slot, not left of the margin', () => {
+  test('a pasted right-aligned list number sits in its hanging slot, not left of the margin', () => {
     const target = mount(paragraph(''));
     putCaret(target.surface, 0);
     const item = (level: number, alt: string, marker: string, text: string): string =>
@@ -452,7 +474,7 @@ describe('rich paste', () => {
     expect(item.box.x - marker.box.x).toBeCloseTo(27, 3);
   });
 
-  test('external Word footnotes land as referenced note parts', () => {
+  test('external clipboard footnotes land as referenced note parts', () => {
     const target = mount(paragraph(''));
     putCaret(target.surface, 0);
     target.surface.pasteRich(
@@ -471,7 +493,7 @@ describe('rich paste', () => {
     expect(serializeOoxmlPart(notes!)).toContain('Source note.');
   });
 
-  test('a Word caption keeps its paragraph alignment at a paragraph end', () => {
+  test('a pasted caption keeps its paragraph alignment at a paragraph end', () => {
     const target = mount(paragraph(''));
     putCaret(target.surface, 0);
     target.surface.pasteRich(
@@ -485,20 +507,20 @@ describe('rich paste', () => {
     expect(caption).toContain('w:jc w:val="center"');
   });
 
-  test('a Word heading pasted within text remains a heading paragraph', () => {
+  test('a heading pasted within text remains a heading paragraph', () => {
     const target = mount(paragraph('host'));
     putCaret(target.surface, 2);
     target.surface.pasteRich(
-      'Word heading',
+      'Pasted heading',
       '<html xmlns:w="urn:schemas-microsoft-com:office:word"><body>' +
-        '<h2>Word heading</h2></body></html>'
+        '<h2>Pasted heading</h2></body></html>'
     );
     const markup = serializeOoxmlPart(target.surface.session.part());
-    const heading = markup.split('</w:p>').find((entry) => entry.includes('Word heading'));
+    const heading = markup.split('</w:p>').find((entry) => entry.includes('Pasted heading'));
     expect(heading).toContain('<w:pStyle w:val="Heading2"/>');
-    const pastedRun = heading!.split('</w:r>').find((entry) => entry.includes('Word heading'));
+    const pastedRun = heading!.split('</w:r>').find((entry) => entry.includes('Pasted heading'));
     expect(pastedRun).not.toContain('w:sz w:val="52"');
     expect(pastedRun).not.toContain('<w:b/>');
-    expect(target.surface.session.bodyText()).toContain('Word heading');
+    expect(target.surface.session.bodyText()).toContain('Pasted heading');
   });
 });

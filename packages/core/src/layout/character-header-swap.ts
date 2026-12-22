@@ -5,7 +5,6 @@
 // would place the body exactly as the pass that showed saved results did. Only the header
 // fragments differ, so they are replaced in place. Any height change answers `null`, and the
 // caller runs the projected passes.
-import type { OoxmlPart } from '@docx-editor.dev/core/store';
 import type { HeaderFooterStoryRecord, PageRecord, SemanticLayout } from './semantic-records.ts';
 import type { PageFurniture } from './page-furniture-insets.ts';
 import { characterStyleValuesToken } from './character-style-tokens.ts';
@@ -27,17 +26,20 @@ const pageMemo = new WeakMap<
 const valuesToken = (values: ReadonlyMap<string, string> | undefined): string =>
   values ? characterStyleValuesToken(values) : '';
 
-/** The one header story laid out from each part, or `null` when a part has several. */
+/**
+ * The one header story laid out from each part, or `null` when a part has several. By part
+ * name: a retained page can hold the record of an earlier read of the same part.
+ */
 function storiesByPart(
   furniture: ReadonlySet<PageFurniture>,
   dynamic: ReadonlySet<HeaderFooterStoryLayout>
-): Map<OoxmlPart, HeaderFooterStoryLayout | null> {
-  const stories = new Map<OoxmlPart, HeaderFooterStoryLayout | null>();
+): Map<string, HeaderFooterStoryLayout | null> {
+  const stories = new Map<string, HeaderFooterStoryLayout | null>();
   for (const value of furniture) {
     for (const story of value.headers.values()) {
       if (!story.part || !dynamic.has(story)) continue;
-      const known = stories.get(story.part);
-      stories.set(story.part, known === undefined || known === story ? story : null);
+      const known = stories.get(story.part.name);
+      stories.set(story.part.name, known === undefined || known === story ? story : null);
     }
   }
   return stories;
@@ -60,7 +62,7 @@ export function headersWithStyleValues(
   const pages: PageRecord[] = [];
   for (const [index, page] of layout.pages.entries()) {
     const header = page.header;
-    const story = header?.part ? stories.get(header.part) : undefined;
+    const story = header?.part ? stories.get(header.part.name) : undefined;
     if (!header || story === undefined) {
       pages.push(page);
       continue;

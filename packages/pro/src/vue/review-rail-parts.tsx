@@ -28,6 +28,7 @@ import {
 import {
   Slot,
   useDocxEditor,
+  useEditorCommand,
   useEditorEvent,
   useEditorState,
   useTranslation,
@@ -40,6 +41,7 @@ import {
   initialsOf,
   markPart,
 } from './review-shared.ts';
+import { cardInRailWindow } from '../review/rail-window.ts';
 import { repliesOf, reviewRootsOf, sameElements } from '../review/review-roots.ts';
 import { ReviewListSlot, type ReviewListTemplate } from './review-list-slot.tsx';
 import {
@@ -135,7 +137,7 @@ export const ReviewList = markPart(
       let drawnReplies = new Map<string, readonly ReviewItemView[]>();
       return () => {
         if (props.hidden) return null;
-        const { review, byId } = rail.value;
+        const { review, byId, awaitingLayout } = rail.value;
 
         const template = templateOf();
         const roots = reviewRootsOf(review.items);
@@ -147,18 +149,14 @@ export const ReviewList = markPart(
 
         const replies = new Map<string, readonly ReviewItemView[]>();
         const cards = roots.map((entry) => {
+          if (awaitingLayout.has(entry.key)) return null;
           const anchor = props.stack
             ? (props.positions?.get(entry.key) ?? entry.anchorY)
             : entry.anchorY;
           const top =
             anchor === null || anchor === undefined ? null : props.offset + anchor * props.scale;
-          if (
-            top !== null &&
-            props.window &&
-            (top < props.window.top || top > props.window.bottom)
-          ) {
-            return null;
-          }
+          // Keep the focused reply through the transient window change at zoom.
+          if (!entry.isActive && !cardInRailWindow(props.window, top, entry.key)) return null;
           const next = repliesOf(byId.get(entry.id) ?? entry, byId);
           const drawn = drawnReplies.get(entry.key);
           const kept = drawn && sameElements(drawn, next) ? drawn : next;
@@ -217,16 +215,19 @@ export const ReviewMarkers = markPart(
           tops.set(entry.key, top);
           cursor = top + MARKER_STEP;
         }
-        return { roots: entries, stackedTops: tops };
+        return { roots: entries, stackedTops: tops, bottom: Math.max(0, cursor) };
       });
 
       return () => {
         if (props.hidden) return null;
         const { review, authorSlots, authorInfo, setExpandedResolvedKey, commentMarkers } =
           rail.value;
-        const { roots, stackedTops } = stacked.value;
+        const { roots, stackedTops, bottom } = stacked.value;
         return (
-          <div class={`docx-review__markers${props.className ? ` ${props.className}` : ''}`}>
+          <div
+            style={{ minHeight: `${bottom}px` }}
+            class={`docx-review__markers${props.className ? ` ${props.className}` : ''}`}
+          >
             {roots.map((entry) => {
               const top = stackedTops.get(entry.key);
               if (top === undefined) return null;
@@ -323,9 +324,13 @@ export const ReviewAddComment = markPart(
     setup(props, { slots }) {
       const rail = useRail();
       const t = useReviewLabel();
+      // The same answer the toolbar and menu control give, so the button is absent where a
+      // comment is refused, such as in a table of contents row.
+      const command = useEditorCommand('review.addComment');
       return () => {
         const { beginDraft, composeTop, readOnly } = rail.value;
         if (props.hidden || props.drafting || composeTop === null || readOnly) return null;
+        if (!command.isEnabled.value) return null;
         const shared = {
           type: 'button' as const,
           class: `docx-review__add${props.className ? ` ${props.className}` : ''}`,
@@ -449,15 +454,22 @@ export const ReviewBalloon = markPart(
         focusPending = rail.value.revisionsIn === 'balloons';
         revealCount.value += 1;
       });
-      const openRef = ref(false);
       const hadEntry = ref(false);
+      const orphan = ref<BalloonEntry | null>(null);
 
-      watch(anchor, (next) => {
-        openRef.value = next !== null;
-      });
-
+      // Escape can cancel a change before its first painted frame. ECMA-376
+      // w:ins and w:del (CT_RunTrackChange §17.13.5.18 and §17.13.5.14),
+      // row w:ins (CT_TrackChange §17.13.5.17), w:rPrChange (CT_RPrChange §17.13.5.31).
+      const openOrPending = () => anchor.value !== null || navigationAnchorKey.value !== null;
+      // Return focus only when this balloon owns it.
+      const returnFocus = (): void => {
+        const host = elementOf(instance?.proxy?.$el);
+        if (host?.contains(host.ownerDocument.activeElement)) editorRef.value?.focus();
+      };
       const close = (): void => {
+        if (!openOrPending()) return;
         navigationAnchorKey.value = null;
+        focusPending = false;
         anchor.value = null;
         instance?.proxy?.$forceUpdate();
       };
@@ -492,11 +504,11 @@ export const ReviewBalloon = markPart(
               return;
             }
           }
-          if (openRef.value) close();
+          close();
         };
         // Typing never happens under a change balloon. The reply line's own input is exempt.
         const onInput = (event: Event): void => {
-          if (rail.value.revisionsIn !== 'balloons' || !openRef.value) return;
+          if (rail.value.revisionsIn !== 'balloons' || !openOrPending()) return;
           if (isDomNode(event.target) && host.contains(event.target)) return;
           close();
         };
@@ -505,12 +517,10 @@ export const ReviewBalloon = markPart(
         // own Escape. A key that ends an IME composition is the input method's.
         const onKey = (event: KeyboardEvent): void => {
           if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
-          if (rail.value.revisionsIn !== 'balloons' || !openRef.value) return;
+          if (rail.value.revisionsIn !== 'balloons' || !openOrPending()) return;
           if (!isDomNode(event.target) || !scroller.contains(event.target)) return;
-          // Focus inside the balloon would land on `<body>` once it unmounts.
-          const hadFocus = host.contains(host.ownerDocument.activeElement);
+          returnFocus();
           close();
-          if (hadFocus) editorRef.value?.focus();
         };
 
         scroller.addEventListener('pointerdown', onDown, true);
@@ -535,9 +545,16 @@ export const ReviewBalloon = markPart(
           : null;
       });
 
-      const navigationActive = computed(
-        () => rail.value.allItems.find((entry) => entry.isActive) ?? null
-      );
+      // The list updates after the activation. Waiting for isActive can reopen
+      // a dismissed balloon or briefly point at the previous change.
+      const navigationActive = computed(() => {
+        const { unfilteredActivatedKey, allItems } = rail.value;
+        return (
+          allItems.find((entry) =>
+            unfilteredActivatedKey !== null ? entry.key === unfilteredActivatedKey : entry.isActive
+          ) ?? null
+        );
+      });
       const navigationActiveKey = computed(() => navigationActive.value?.key ?? null);
       const navigationNeedsBalloon = computed(
         () =>
@@ -548,7 +565,7 @@ export const ReviewBalloon = markPart(
             rail.value.review.paneOpen,
             rail.value.revisionsIn,
             // Opened on purpose (Next/Previous Change, `setActive`), not by a caret landing.
-            rail.value.review.activatedKey !== null
+            rail.value.unfilteredActivatedKey !== null
           )
       );
       watch(
@@ -559,6 +576,11 @@ export const ReviewBalloon = markPart(
           const railEl = host?.closest('.docx-review') as HTMLElement | null;
           const scroller = (railEl?.closest('.docx-editor__scroll-container') ??
             railEl?.offsetParent) as HTMLElement | null;
+          // A remote decision removes the active change. Keep the draft and warning.
+          if (!needsBalloon && orphan.value) {
+            navigationAnchorKey.value = null;
+            return;
+          }
           if (!activeKey || !active) {
             if (navigationAnchorKey.value === null) return;
             close();
@@ -571,18 +593,22 @@ export const ReviewBalloon = markPart(
             return;
           }
           if (!railEl || !scroller) return;
-          // A reveal of the decision already open keeps its balloon rather than redrawing it.
-          if (openRef.value && navigationAnchorKey.value === active.key) return;
+          // Keep an unsent reply even when a click opened this change first.
+          if (anchor.value && served.value?.key === active.key) {
+            navigationAnchorKey.value = active.key;
+            return;
+          }
+          // Keep Escape in this editor while its old dialog unmounts.
+          returnFocus();
           navigationAnchorKey.value = active.key;
           anchor.value = null;
           let cancelled = false;
           const win = hostWindowOf(scroller);
           const frame = win.requestAnimationFrame(() => {
-            if (cancelled) return;
+            if (cancelled || navigationAnchorKey.value !== active.key) return;
             const element = findPaintedRevisionElement(scroller, active);
             if (!element) {
-              anchor.value = null;
-              instance?.proxy?.$forceUpdate();
+              close();
               return;
             }
             anchor.value = anchorFromRevisionElement(
@@ -689,8 +715,11 @@ export const ReviewBalloon = markPart(
       let replyDraft = false;
       const onReplyDraft = (hasText: boolean): void => {
         replyDraft = hasText;
+        if (!hasText && orphan.value) {
+          returnFocus();
+          close();
+        }
       };
-      const orphan = ref<BalloonEntry | null>(null);
       watch(served, (next) => {
         if (next) {
           hadEntry.value = true;

@@ -1,5 +1,4 @@
 import { implicitTableRowAlignments } from './revision-table-implicit-alignment.ts';
-import { boundTableAlignments } from './revision-table-unbound-history.ts';
 import { ooxmlTreesEqual } from '../package/ooxml-serialize.ts';
 import { WML_NAMESPACE_URI, type OoxmlNode, type OoxmlPart } from '../package/ooxml-tree.ts';
 import {
@@ -19,11 +18,12 @@ interface FormatGroup {
   alignment?: string;
 }
 
-/** Word's row/cell formatting entries, kept separate from text/property-run decisions. */
+/** Row/cell formatting review entries, kept separate from text/property-run decisions. */
 export function groupTableFormatting(
   part: OoxmlPart,
   items: readonly ReviewRevisionItem[],
-  sites: readonly RevisionSite[]
+  sites: readonly RevisionSite[],
+  boundAlignments: ReadonlySet<string>
 ): ReviewRevisionItem[] {
   const supported = new Set([
     'tcPrChange',
@@ -39,7 +39,6 @@ export function groupTableFormatting(
   );
   if (!formatting.size) return [...items];
   const alignmentHistories = implicitTableRowAlignments(part, sites).tableHistories;
-  const boundAlignments = boundTableAlignments(part, sites);
   const groups: FormatGroup[] = [];
   const owner = new Map<string, FormatGroup>();
   const authorOf = (site: RevisionSite) =>
@@ -72,7 +71,7 @@ export function groupTableFormatting(
           continue;
         }
         // Cell histories within one row are one entry even across authors.
-        // Word attributes that entry to the last property history in the row.
+        // Review attributes that entry to the last property history in the row.
         const author = authorOf(found[found.length - 1]!);
         if (!current || current.author !== author) {
           current = { ids: new Set(), author, tableId: node.id };
@@ -96,7 +95,7 @@ export function groupTableFormatting(
           last.ids.add(alignment.node.id);
           last.alignment = alignment.node.id;
         }
-        // Word writes unchanged table snapshots alongside a cell-width edit.
+        // Files often carry unchanged table snapshots alongside a cell-width edit.
         // With one unambiguous row group, those snapshots belong to its entry.
         // Keep meaningful table changes and multi-group lifetimes independent.
         if (tableGroups.length === 1 && grid.length > 0)

@@ -12,7 +12,11 @@ import type {
 } from '../../layout/semantic-records.ts';
 import { lay, load, read, W } from '../../layout/__tests__/table-row-keep-fixtures.ts';
 import { buildNumberingIndex } from '../../layout/numbering-index.ts';
-import { paintSemanticLayout, type PaintOptions } from '../semantic-paint.ts';
+import {
+  paintSemanticLayout,
+  paintSemanticLayoutWithAuthorSlots,
+  type PaintOptions,
+} from '../semantic-paint.ts';
 import { sameRecordExcept } from '../semantic-paint-record-equality.ts';
 
 // AutoFit tables: every column is as wide as its longest text, so typing into the longest cell
@@ -165,6 +169,42 @@ function blockOf(state: Session, paragraphId: string) {
 }
 
 describe('moving table cells to new column widths', () => {
+  test('a reused paragraph at a browser minimum keeps its shading and right alignment', () => {
+    const state = open(
+      autoTable(
+        rowsOf(3, (r, c) =>
+          autoCell(`R${r}C${c}`, {
+            pPr: '<w:jc w:val="right"/><w:shd w:val="clear" w:fill="FFFF00"/>',
+          })
+        )
+      )
+    );
+    const draw = (container: HTMLElement) =>
+      paintSemanticLayoutWithAuthorSlots(container, state.layout, { scale: 1, minimumFontPx: 24 });
+    draw(state.container);
+    const id = cellParagraphId(state.part, 1, 0);
+    const before = cellParagraphs(state.container).get(id)!;
+    expect(before.style.transform).not.toBe('');
+    const oldWidth = before.style.width;
+    const result = applyTreeOp(state.part, {
+      op: 'insertText',
+      paragraphId: cellParagraphId(state.part, 0, 0),
+      offset: 0,
+      text: 'wider',
+    });
+    if (!result.ok) throw Error(result.reason);
+    state.layout = state.relayout(result.part);
+    draw(state.container);
+    const cold = document.createElement('div');
+    draw(cold);
+    const after = cellParagraphs(state.container).get(id)!;
+    const expected = cellParagraphs(cold).get(id)!;
+    expect(after).toBe(before);
+    expect(expected.style.width).not.toBe(oldWidth);
+    expect(after.style.width).toBe(expected.style.width);
+    expect(after.isEqualNode(expected)).toBe(true);
+  });
+
   test('cells and paragraphs after the widened column keep their elements', () => {
     const state = open(autoTable(rowsOf(12), BORDERS('single')));
     const cells = cellsById(state.container);
@@ -175,9 +215,10 @@ describe('moving table cells to new column widths', () => {
     const cellsAfter = cellsById(state.container);
     const paragraphsAfter = cellParagraphs(state.container);
     expect(kept(cells, cellsAfter)).toBe(cellsAfter.size);
-    // Only the edited paragraph is rebuilt.
-    expect(kept(paragraphs, paragraphsAfter)).toBe(paragraphsAfter.size - 1);
-    expect(paragraphsAfter.get(edited)).not.toBe(paragraphs.get(edited));
+    // The edited paragraph is patched in place: its element holds the text node under the caret.
+    expect(kept(paragraphs, paragraphsAfter)).toBe(paragraphsAfter.size);
+    expect(paragraphsAfter.get(edited)).toBe(paragraphs.get(edited));
+    expect(paragraphsAfter.get(edited)!.textContent).toContain('XXXXXXXX');
   });
 
   test('compound strokes, shading and centred text move with their cells', () => {
@@ -198,10 +239,11 @@ describe('moving table cells to new column widths', () => {
     expect(strokesAfter.filter((stroke) => strokes.includes(stroke)).length).toBe(
       strokesAfter.length
     );
-    expect(kept(paragraphs, cellParagraphs(state.container))).toBe(paragraphs.size - 1);
+    // The edited paragraph keeps its element too, for the text node under the caret.
+    expect(kept(paragraphs, cellParagraphs(state.container))).toBe(paragraphs.size);
   });
 
-  test('numbered paragraphs keep their markers; right-to-left ones are rebuilt', () => {
+  test('numbered paragraphs keep their markers; right-to-left ones are patched', () => {
     const numbering =
       '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/>' +
       '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/>' +
@@ -222,13 +264,15 @@ describe('moving table cells to new column widths', () => {
     const markers = Array.from({ length: 8 }, (_, r) => markerOf(r, 2));
     expect(markers.every((marker) => marker !== null)).toBe(true);
     const paragraphs = cellParagraphs(state.container);
-    const rebuilt = [3, 4, 5, 6, 7].map((r) => cellParagraphId(state.part, r, 0));
+    // Reflow refuses these. They are painted again, and the result is patched into the element
+    // in hand, so a caret or a composition in one of them keeps its text node.
+    const patched = [3, 4, 5, 6, 7].map((r) => cellParagraphId(state.part, r, 0));
+    const text = paragraphs.get(patched[4]!)!.querySelector('.layout-run-text')!.firstChild;
     type(state, 3, 0, 'XXXXXXXXXX');
     expectColdPaint(state);
     const after = cellParagraphs(state.container);
-    for (const [id, element] of after) {
-      expect(element === paragraphs.get(id)).toBe(!rebuilt.includes(id));
-    }
+    for (const [id, element] of after) expect(element).toBe(paragraphs.get(id)!);
+    expect(after.get(patched[4]!)!.querySelector('.layout-run-text')!.firstChild).toBe(text);
     expect(markers.every((marker, r) => markerOf(r, 2) === marker)).toBe(true);
   });
 
@@ -244,6 +288,37 @@ describe('moving table cells to new column widths', () => {
     expectColdPaint(state);
     expect(state.container.firstElementChild).toBe(sheet);
     expect(state.container.querySelector('.docx-table-cell')).toBe(firstCell);
+  });
+
+  test('a new paragraph box height keeps unchanged text nodes', () => {
+    const state = open(autoTable(rowsOf(3), BORDERS('single')), { scale: 1.5 });
+    const id = cellParagraphId(state.part, 1, 0);
+    const before = cellParagraphs(state.container).get(id)!;
+    const ink = before.querySelector('.layout-run')!;
+    expect(ink).toBeTruthy();
+    const move = (block: BlockFragmentRecord): BlockFragmentRecord => {
+      if (block.kind === 'paragraph')
+        return block.paragraphId === id
+          ? { ...block, box: { ...block.box, height: block.box.height + 0.125 } }
+          : block;
+      return {
+        ...block,
+        rows: block.rows.map((row) => ({
+          ...row,
+          cells: row.cells.map((cell) => ({ ...cell, blocks: cell.blocks.map(move) })),
+        })),
+      };
+    };
+    const height = before.style.height;
+    state.layout = {
+      ...state.layout,
+      pages: state.layout.pages.map((page) => ({ ...page, fragments: page.fragments.map(move) })),
+    };
+    paintSemanticLayout(state.container, state.layout, state.options);
+    expectColdPaint(state);
+    const after = cellParagraphs(state.container).get(id)!;
+    expect(after.style.height).not.toBe(height);
+    expect(after.querySelector('.layout-run')).toBe(ink);
   });
 
   test('a zoomed paint reuses elements and still matches a cold paint', () => {
@@ -276,15 +351,16 @@ describe('moving table cells to new column widths', () => {
     expect(mapped.dataset.start).toBe('0');
   });
 
-  test('the rebuilt paragraph leaves no stale node behind', () => {
+  test('the patched paragraph leaves no stale node behind', () => {
     const state = open(autoTable(rowsOf(8), BORDERS('single')));
     const id = cellParagraphId(state.part, 0, 0);
     const before = cellParagraphs(state.container).get(id)!;
     type(state, 0, 0, 'XXXXXXXXXX');
     expectColdPaint(state);
-    // A browser moves a selection endpoint out of a removed node; the surface then restores
-    // the selection from the model. What paint owes it is that the old node is really gone.
-    expect(before.isConnected).toBe(false);
+    // A browser moves a selection endpoint out of a removed node, so the edited paragraph keeps
+    // its element, and there is exactly one of it.
+    expect(before.isConnected).toBe(true);
+    expect(cellParagraphs(state.container).get(id)).toBe(before);
     expect(
       state.container.querySelectorAll(`[data-paragraph-id="${id}"].docx-paragraph-fragment`)
     ).toHaveLength(1);
@@ -381,7 +457,7 @@ describe('replicas that apply the same edits paint the same document', () => {
 });
 
 describe('refusing reuse it cannot prove', () => {
-  test('a tab leader paragraph is rebuilt when its column moves', () => {
+  test('a tab leader paragraph is painted again into its element when its column moves', () => {
     const leader = autoCell('', {
       pPr: '<w:tabs><w:tab w:val="left" w:leader="dot" w:pos="600"/></w:tabs>',
       runs: '<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r>',
@@ -389,11 +465,16 @@ describe('refusing reuse it cannot prove', () => {
     const rows = rowsOf(6, (r, c) => (r === 3 && c === 2 ? leader : autoCell(`R${r}C${c}`)));
     const state = open(autoTable(rows, BORDERS('single')));
     const id = cellParagraphId(state.part, 3, 2);
-    const before = cellParagraphs(state.container).get(id);
-    expect(before?.querySelector('[data-docx-tab-leader]')).not.toBeNull();
+    const before = cellParagraphs(state.container).get(id)!;
+    const leaderBefore = before.querySelector('[data-docx-tab-leader]');
+    expect(leaderBefore).not.toBeNull();
     type(state, 0, 0, 'XXXXXXXXXX');
     expectColdPaint(state);
-    expect(cellParagraphs(state.container).get(id)).not.toBe(before);
+    // Reflow cannot prove the leader, so the leader is new. The paragraph element stays for the
+    // caret that can be in its text.
+    const after = cellParagraphs(state.container).get(id)!;
+    expect(after).toBe(before);
+    expect(after.querySelector('[data-docx-tab-leader]')).not.toBe(leaderBefore);
   });
 
   test('a paragraph that rewraps in a narrowed column is rebuilt', () => {

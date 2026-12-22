@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createDocxEditor } from '../docx-editor';
-import { blankDocumentBytes } from '../blank-document';
+import { blankDocumentBytes } from '../../store/package/blank-document.ts';
 import { canonicalOoxmlFingerprint } from '../../store/index';
 test('a guarded native write captures its explicit post-edit selection for paint, undo and redo', () => {
   const editor = createDocxEditor({

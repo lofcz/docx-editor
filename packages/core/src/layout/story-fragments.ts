@@ -41,3 +41,59 @@ export function paragraphFragmentsOnPage(page: PageRecord): ParagraphFragmentRec
   storyFragmentMemos.set(page, found);
   return found;
 }
+
+// Body line placement assigns the same w:p (CT_P, ECMA-376 Part 1
+// §17.3.1.22) to the line, its spans and its inline drawings. A merged
+// paragraph can remap them. Keep this fact only for the exact fragment
+// that placement published, never for a copy with different lines.
+const ordinary = new WeakSet<ParagraphFragmentRecord>();
+
+/**
+ * @internal Only body line placement can prove that every line, span, and inline
+ * drawing names the enclosing paragraph. Never carry the proof to a copy.
+ */
+export function rememberSingleOwner(fragment: ParagraphFragmentRecord): void {
+  ordinary.add(fragment);
+}
+
+/** True only for an original body fragment with proven paragraph ownership. */
+export function hasSingleOwner(fragment: ParagraphFragmentRecord): boolean {
+  return ordinary.has(fragment);
+}
+
+/**
+ * Every w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) named by a fragment, line, span or drawing.
+ *
+ * A superset of the paragraphs the page draws. A read for a paragraph the page never names,
+ * such as the one Enter just created, then skips the page in one lookup. Without it, each new
+ * paragraph walked every line of every page before the caret could be placed.
+ */
+const namedParagraphsCache = new WeakMap<PageRecord, ReadonlySet<string>>();
+
+/** @internal Caller proves that all fragments and lines name the same paragraphs on this page. */
+export function carryPageParagraphNames(from: PageRecord, to: PageRecord): void {
+  const named = namedParagraphsCache.get(from);
+  if (named) namedParagraphsCache.set(to, named);
+}
+
+export function pageNamedParagraphs(page: PageRecord): ReadonlySet<string> {
+  const cached = namedParagraphsCache.get(page);
+  if (cached) return cached;
+  const named = new Set<string>();
+  for (const fragment of paragraphFragmentsOnPage(page)) {
+    named.add(fragment.paragraphId);
+    if (hasSingleOwner(fragment)) continue;
+    for (const line of fragment.lines ?? []) {
+      named.add(line.range.paragraphId);
+      for (const span of line.spans) named.add(span.range.paragraphId);
+      for (const drawing of line.drawings ?? []) named.add(drawing.paragraphId);
+    }
+  }
+  namedParagraphsCache.set(page, named);
+  return named;
+}
+
+/** Use a known absence without reading deferred rows just to populate the cache. */
+export function pageMayNameParagraph(page: PageRecord, id: string): boolean {
+  return namedParagraphsCache.get(page)?.has(id) ?? true;
+}

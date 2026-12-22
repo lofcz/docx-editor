@@ -22,15 +22,18 @@ import {
   planBookmarks,
   withEnclosedBookmarkDrops,
 } from './plan-bookmarks.ts';
+import { isTableOfContentsOperation, planTablesOfContents } from './plan-tables-of-contents.ts';
 import { planCompare } from './plan-compare.ts';
 import { planReplaceDocument } from './plan-replace-document.ts';
 import { planPackageOperation } from './plan-package-operations.ts';
 // The shared frozen refusal and query answer, under the names this planner has always used.
 import { answered as query, refused as refuse } from './plan-results.ts';
+import { paragraphConflict } from './plan-paragraph-claims.ts';
 import { referencedNoteIds } from './note-references.ts';
 import { settingsPartOf } from '../store/package/note-properties.ts';
 import { revisionProtectionRefusal } from './revision-protection.ts';
 import { stylesPartOf } from '../store/package/ooxml-indexes.ts';
+import { languageRead } from './language.ts';
 import { createContextualRunFormatting } from '../layout/complex-script-formatting.ts';
 
 import {
@@ -69,6 +72,7 @@ import {
 import { planBreakOperation, planLineBreak } from './plan-breaks.ts';
 import { planParagraphBreaks } from './plan-paragraph-breaks.ts';
 import { insertTextOps, lineBreakRefusal, PARAGRAPH_MARK_IN_TEXT } from './line-break-text.ts';
+import { leadingReplacement } from './plan-leading-replacement.ts';
 import { edgeTableOf, paragraphTextRefusal, storyKeeper } from './plan-story-edge.ts';
 import { planListAuthoring } from './plan-list-authoring.ts';
 import { planSetListLevel } from './plan-list-level.ts';
@@ -97,7 +101,11 @@ import { hyperlinkStyleFor, linkCharacterStyleIds } from '../store/package/hyper
 //
 import type { OoxmlProperty, TreeDocOp } from '../store/store/tree-ops.ts';
 import { isSearchableQuery } from '../store/store/text-match.ts';
-import { directParagraphProperties, mergedProperties } from '../store/store/direct-properties.ts';
+import {
+  directParagraphProperties,
+  isMathRunPropertyEdit,
+  mergedProperties,
+} from '../store/store/direct-properties.ts';
 import {
   fontProperties,
   fontVerticalProperties,
@@ -139,8 +147,11 @@ import {
 } from './spans.ts';
 import { BODY_STORY, storyKey, type AutomationStoryId } from './stories.ts';
 import { isStoryId } from './stories.ts';
-import { findNode } from '../store/package/ooxml-edit.ts';
+import { findNode, parentNodeOf } from '../store/package/ooxml-edit.ts';
+import { removalLeavesContainerWithoutParagraph } from '../store/store/tree-op-required-paragraph.ts';
 import { wholeFieldRangeDeleteOps } from './field-code-range-delete.ts';
+import type { EdgeParagraphRule } from '../store/store/range-paragraph-removal.ts';
+import { paragraphsRemovedBy, rangeDeletionEdgeRule } from './plan-range-delete-edges.ts';
 import { authorableHyperlinkTarget } from '../store/package/hyperlink-part.ts';
 import { bookmarkIn, linkTarget, linksInParagraph, type AutomationLinkRead } from './links.ts';
 import { listReads, membershipIn, MAX_LIST_LEVEL, type AutomationListRead } from './lists.ts';
@@ -179,12 +190,7 @@ import {
   customNodeWriteOf,
 } from './custom-node-plan.ts';
 
-/** A position in the symbolic story order. Bound to a real id after the commit. */
-interface Slot {
-  id: string | null;
-}
-
-import type { BatchPlanner, BatchPlannerHost } from './plan-planner-types.ts';
+import type { BatchPlanner, BatchPlannerHost, Slot, StoryPlan } from './plan-planner-types.ts';
 import {
   fieldCodeDeleteRefusal,
   fieldCodeParagraphDeleteRefusal,
@@ -196,34 +202,6 @@ export type { BatchPlanner, BatchPlannerHost };
 const removed = (message: string) => refuse('invalid-handle', message, TARGET_REMOVED);
 
 const APPLIED: AutomationValue = Object.freeze({ kind: 'applied' as const });
-
-/** Planning state remains separate for each story and scoped body. */
-interface StoryPlan {
-  externalCreatedCount: number;
-  /**
-   * Set when a command replaces the whole package (a compare). Its new paragraphs bind to no
-   * slot, so settling does not count them. Such a command commits alone.
-   */
-  wholesale: boolean;
-  readonly reads: AutomationStoryReads;
-  /** The symbolic story order: bound slots for paragraphs that exist, unbound for created ones. */
-  readonly order: Slot[];
-  readonly slotById: Map<string, Slot>;
-  readonly created: Slot[];
-  /** Paragraphs a command has restructured, and paragraphs any command has touched. */
-  readonly restructured: Set<string>;
-  readonly touched: Set<string>;
-  readonly textEdits: TextEditLedger;
-  /** Property containers a command has written, as `container:paragraphId` (`claimFormatting`). */
-  readonly formatted: Set<string>;
-  /** Selections resolve before writes but apply afterward; edits cannot share their paragraphs. */
-  readonly selected: Set<string>;
-  readonly retargets: {
-    readonly from: string;
-    readonly slot: Slot;
-    readonly logicalOnly?: boolean;
-  }[];
-}
 
 export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
   const { runPropertyEdits, mergedParagraphMarkProperties } = createContextualRunFormatting(
@@ -240,6 +218,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
   // Partial flag writes through aliases compose against earlier writes in this batch.
   // Only own flags are staged; canonical validation still enforces ancestor protection.
   const controlLocks = new Map<StoryPlan, Map<string, ContentControlLock>>();
+  const removedControls = new Map<StoryPlan, Set<string>>();
   const planFor = (reads: AutomationStoryReads): StoryPlan => {
     const key = `${storyKey(reads.story)}:${reads.root.id}`;
     const existing = plans.get(key);
@@ -259,6 +238,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
       created: [],
       restructured: new Set<string>(),
       touched: new Set<string>(),
+      trackedClaims: new Set<string>(),
       textEdits: new TextEditLedger(),
       formatted: new Set<string>(),
       selected: new Set<string>(),
@@ -410,17 +390,23 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
         )
       : null;
 
-  /** Claim a paragraph for a structural command, or say why it cannot be claimed. */
-  const claim = (plan: StoryPlan, paragraphId: string): PlannedOperation | null => {
+  /** Claim a paragraph for a structural or tracked text command, or say why it cannot be. */
+  const claim = (
+    plan: StoryPlan,
+    paragraphId: string,
+    tracked = false
+  ): PlannedOperation | null => {
     const selection = selectionConflict(plan, paragraphId);
     if (selection) return selection;
     if (plan.restructured.has(paragraphId) || plan.touched.has(paragraphId)) {
-      return refuse(
-        'conflicting-operations',
+      return paragraphConflict(
+        plan,
+        paragraphId,
         'another operation in this batch already changes that paragraph',
-        paragraphId
+        tracked
       );
     }
+    if (tracked) plan.trackedClaims.add(paragraphId);
     plan.restructured.add(paragraphId);
     plan.touched.add(paragraphId);
     return null;
@@ -431,10 +417,10 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
     const selection = selectionConflict(plan, paragraphId);
     if (selection) return selection;
     if (plan.restructured.has(paragraphId) || plan.textEdits.has(paragraphId)) {
-      return refuse(
-        'conflicting-operations',
-        'another operation in this batch restructures that paragraph',
-        paragraphId
+      return paragraphConflict(
+        plan,
+        paragraphId,
+        'another operation in this batch restructures that paragraph'
       );
     }
     plan.touched.add(paragraphId);
@@ -449,10 +435,10 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
   ): PlannedOperation | null => {
     const claimed = `${container}:${paragraphId}`;
     if (plan.formatted.has(claimed)) {
-      return refuse(
-        'conflicting-operations',
-        'another operation in this batch already writes that formatting',
-        paragraphId
+      return paragraphConflict(
+        plan,
+        paragraphId,
+        'another operation in this batch already writes that formatting'
       );
     }
     const conflict = touch(plan, paragraphId);
@@ -528,10 +514,10 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
     const conflict = plan.textEdits.has(paragraphId)
       ? selectionConflict(plan, paragraphId)
       : plan.touched.has(paragraphId)
-        ? refuse(
-            'conflicting-operations',
-            'text edits cannot share a paragraph with other edits',
-            paragraphId
+        ? paragraphConflict(
+            plan,
+            paragraphId,
+            'text edits cannot share a paragraph with other edits'
           )
         : touch(plan, paragraphId);
     if (conflict) return conflict;
@@ -561,7 +547,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
       isPlainTextTarget(plan.reads.part, at.paragraphId, at.offset)
     )
       return planPlainText(plan, { start: at, end: at }, text, prepend);
-    const conflict = claim(plan, at.paragraphId);
+    const conflict = claim(plan, at.paragraphId, tracked);
     if (conflict) return conflict;
     const ops = insertTextOps(at.paragraphId, at.offset, text);
     // A split follows the text to where suggesting mode lands it.
@@ -585,12 +571,12 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
   ): PlannedOperation => {
     const reads = plan.reads;
     if (typeof text !== 'string')
-      return refuse('unsupported-content', 'replaceSpan needs text', 'text');
+      return refuse('unsupported-content', 'replaceSpan needs text', 'invalid-text');
     if (PARAGRAPH_MARK_IN_TEXT.test(text)) {
       return refuse(
         'unsupported-content',
         'text carrying a paragraph mark is not written by this host',
-        'paragraph-mark-in-text'
+        'invalid-text'
       );
     }
 
@@ -609,6 +595,8 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
     }));
     if (checkbox) return claim(plan, first) ?? checkbox;
 
+    let rule: EdgeParagraphRule = 'join';
+    let inserted = false;
     const struckEnd = ids.length === 1 ? range.end.offset : (reads.rawText(first) ?? '').length;
     const landing = host.replacementLanding?.(first, range.start.offset, struckEnd);
     if (
@@ -619,7 +607,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
     )
       return planPlainText(plan, range, text);
     if (ids.length === 1) {
-      const conflict = claim(plan, first);
+      const conflict = claim(plan, first, landing != null);
       if (conflict) return conflict;
       if (landing == null) return planSingleTextReplacement(reads.part, range, text, handles);
       if (range.end.offset > range.start.offset) {
@@ -631,25 +619,46 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
         });
       }
     } else {
-      // Crossing a paragraph mark removes the paragraphs between the endpoints and joins what
-      // is left of the two ends, because that is what deleting a stretch of a document means.
-      // The join is the canonical `joinParagraphs`, so a span that spills across a table cell
-      // is refused there and the whole batch with it.
+      // A replacement across a paragraph mark removes the paragraphs between the endpoints and
+      // joins what is left of the two ends. The join is the canonical `joinParagraphs`, so a
+      // span that spills across a table cell is refused there and the whole batch with it.
+      // An untracked deletion removes a mark only with its whole paragraph (`p`, ECMA-376 Part 1
+      // §17.3.1.22): the edge paragraphs keep their properties (`plan-range-delete-edges.ts`).
       // A range that holds whole fields whose field codes hold paragraph marks removes them;
       // one that holds part of such a field is refused (`field-code-range-delete.ts`).
+      const headLength = (reads.rawText(first) ?? '').length;
+      // The text takes the first replaced character's run properties: it goes in first, and the
+      // deletion is planned against the part that holds it (`plan-leading-replacement.ts`).
+      const leading =
+        landing == null
+          ? leadingReplacement(reads.part, first, range.start.offset, headLength, text)
+          : null;
+      const shift = leading ? text.length : 0;
       const fieldCode = fieldCodeDeleteRefusal(reads.part, ids);
       const fieldOps =
         fieldCode &&
         (landing == null
-          ? wholeFieldRangeDeleteOps(reads.part, ids, range.start.offset, range.end.offset)
+          ? wholeFieldRangeDeleteOps(
+              leading?.part ?? reads.part,
+              ids,
+              range.start.offset + shift,
+              range.end.offset
+            )
           : null);
       if (fieldCode && !fieldOps) return fieldCode;
       for (const paragraphId of ids) {
-        const conflict = claim(plan, paragraphId);
+        const conflict = claim(plan, paragraphId, landing != null);
         if (conflict) return conflict;
       }
       const last = range.end.paragraphId;
-      const headLength = (reads.rawText(first) ?? '').length;
+      rule =
+        text === '' && landing == null && !fieldOps
+          ? rangeDeletionEdgeRule(reads.part, ids, range.start.offset, headLength)
+          : 'join';
+      if (leading) {
+        ops.push(leading.op);
+        inserted = true;
+      }
       if (fieldOps) ops.push(...fieldOps);
       else {
         // Each end is a piece of a deletion that crosses a paragraph mark. Untracked, a control
@@ -658,14 +667,14 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
         // control whole when the deletion reaches past both of its boundaries.
         const pieceOps = (piece: DeletionPiece): TreeDocOp[] =>
           (landing == null
-            ? coveredControlDeleteOps(reads.part, piece, { prompts: 'remove' })
+            ? coveredControlDeleteOps(leading?.part ?? reads.part, piece, { prompts: 'remove' })
             : null) ?? [{ op: 'deleteText', ...piece }];
-        if (range.start.offset < headLength)
+        if (rule !== 'drop-covered' && range.start.offset < headLength)
           ops.push(
             ...pieceOps({
               paragraphId: first,
-              start: range.start.offset,
-              end: headLength,
+              start: range.start.offset + shift,
+              end: headLength + shift,
               continuesAfter: true,
             })
           );
@@ -678,11 +687,14 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
               continuesBefore: true,
             })
           );
-        for (const middle of ids.slice(1, -1)) ops.push({ op: 'deleteBlock', blockId: middle });
-        ops.push({ op: 'joinParagraphs', firstId: first, secondId: last });
+        const removed = rule === 'join' ? ids.slice(1, -1) : paragraphsRemovedBy(rule, ids);
+        for (const gone of removed) ops.push({ op: 'deleteBlock', blockId: gone });
+        if (rule === 'join') ops.push({ op: 'joinParagraphs', firstId: first, secondId: last });
       }
-      for (const gone of ids.slice(1)) {
-        const keeper = plan.slotById.get(first);
+      // A retained fragment can own the id of its logical paragraph. The paragraph that survives
+      // the deletion answers for that id.
+      const keeper = plan.slotById.get(rule === 'drop-covered' ? last : first);
+      for (const gone of paragraphsRemovedBy(rule, ids)) {
         if (
           keeper &&
           isLogicalParagraph(reads, gone) &&
@@ -697,9 +709,12 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
     // Tracked deletions retain text. Their host-provided landing has no plain
     // length delta, so these edits claim their paragraph and cannot compose.
     const at = landing ?? range.start.offset;
-    ops.push(...insertTextOps(first, at, text));
+    if (!inserted) ops.push(...insertTextOps(first, at, text));
 
-    const start: ResolvedPoint = { ...range.start, paragraphId: first, offset: at };
+    const start: ResolvedPoint =
+      rule === 'drop-covered'
+        ? { ...range.end, offset: 0 }
+        : { ...range.start, paragraphId: first, offset: at };
     const answer = (): AutomationValue => ({
       kind: 'span',
       span: spanOf({ start, end: { ...start, offset: start.offset + text.length } }),
@@ -714,12 +729,12 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
   const planReplaceStory = (plan: StoryPlan, text: string): PlannedOperation => {
     const reads = plan.reads;
     if (typeof text !== 'string')
-      return refuse('unsupported-content', 'replaceSpan needs text', 'text');
+      return refuse('unsupported-content', 'replaceSpan needs text', 'invalid-text');
     if (PARAGRAPH_MARK_IN_TEXT.test(text)) {
       return refuse(
         'unsupported-content',
         'text carrying a paragraph mark is not written by this host',
-        'paragraph-mark-in-text'
+        'invalid-text'
       );
     }
 
@@ -1013,7 +1028,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
    * it resized.
    *
    * The paragraph MARK's own `w:rPr` is written for every paragraph the span covers WHOLE, which
-   * is what Word does and is not cosmetic: a list marker takes its face from the pilcrow, so a
+   * is required and is not cosmetic: a list marker takes its face from the pilcrow, so a
    * whole-paragraph size change that skipped it leaves the bullet at the old size.
    *
    * A span covering no characters is refused: there is nothing to format, and writing the mark
@@ -1053,7 +1068,10 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
           paragraphId: share.paragraphId,
           start: edit.start,
           end: edit.end,
-          properties: fontVerticalProperties(edit.properties, request),
+          // Superscript and subscript never reach an equation's runs.
+          properties: isMathRunPropertyEdit(edit)
+            ? edit.properties
+            : fontVerticalProperties(edit.properties, request),
           ...(edit.targetRunIds ? { targetRunIds: edit.targetRunIds } : {}),
         });
       }
@@ -1228,8 +1246,8 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
    * ONE transaction and no numbering op of its own: a paragraph created beside a list item is
    * created BY SPLITTING it, and a split copies the paragraph's `w:pPr` — its `w:numPr` with it —
    * to both halves. So the new paragraph is in the list at the same level because it is the same
-   * paragraph properties, which is also why Enter at the end of a list item continues the list in
-   * Word. Stating the numbering again would mean naming a node the transaction has not made yet,
+   * paragraph properties, which is also why Enter at the end of a list item continues the list.
+   * Stating the numbering again would mean naming a node the transaction has not made yet,
    * and that is a second commit.
    */
   const planInsertListParagraph = (
@@ -1488,6 +1506,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
       handles,
       reads: packageReads,
       trackingAuthor,
+      ...(host.trackedOps ? { trackedOps: host.trackedOps } : {}),
       planJoined: (joined) => {
         paragraphBreakWrite = true;
         try {
@@ -1527,6 +1546,11 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
       );
     const protectedRevision = revisionProtectionRefusal(operation, packageReads.package);
     if (protectedRevision) return protectedRevision;
+    if (isTableOfContentsOperation(operation))
+      return planTablesOfContents(operation, handles, packageReads, {
+        admit: bookmarkWriteAdmission(planFor, pinWrite, claim),
+        ...(host.paragraphPageNumbers ? { paragraphPageNumbers: host.paragraphPageNumbers } : {}),
+      });
     switch (operation.op) {
       case 'getShapes':
       case 'getShape':
@@ -1612,6 +1636,8 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
       case 'removeDocumentInformation':
       case 'getDocumentProperty':
       case 'setDocumentProperties':
+      case 'getHyphenationSetting':
+      case 'setHyphenationSettings':
       case 'getStyles':
       case 'getSections':
       case 'getPageSetup':
@@ -1700,7 +1726,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
           return refuse(paragraph.code, 'that handle does not name a paragraph', paragraph.detail);
         const story = packageReads.story(paragraph.value.story);
         const read = story?.paragraph(paragraph.value.paragraphId);
-        // A document Word never touched may carry no `w14:paraId`; empty text says "this
+        // A document may carry no `w14:paraId`; empty text says "this
         // document does not write one" rather than inventing an identity the file lacks.
         return query({ kind: 'text', text: read?.paraId ?? '' });
       }
@@ -1723,7 +1749,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
           packageReads,
           (story, paragraphId) => {
             const storyPlan = planFor(story);
-            return pinWrite(storyPlan) ?? claim(storyPlan, paragraphId);
+            return pinWrite(storyPlan) ?? claim(storyPlan, paragraphId, tracked);
           },
           host.trackedRangeReplacement !== false,
           paragraphBreakWrite
@@ -1842,12 +1868,18 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
         );
       }
 
-      case 'getFont': {
+      case 'getFont':
+      case 'getLanguage': {
         const resolved = resolveSpanRef(operation.span, handles, packageReads);
         if (!resolved.ok) return refuse(resolved.code, 'that span is not a place', resolved.detail);
         const story = storyOfSpanRef(operation.span, handles, packageReads);
         if (!story.ok) return refuse(story.code, 'that span is not a place', story.detail);
         const spans = spanOffsets(resolved.value, story.value);
+        if (operation.op === 'getLanguage') {
+          const styles = packageReads.package ? stylesPartOf(packageReads.package) : null;
+          const tag = languageRead(story.value.part, spans, styles?.root ?? null, host.displayMode);
+          return query({ kind: 'language', tag });
+        }
         return query({ kind: 'font', font: fontRead(story.value.part, spans, host.displayMode) });
       }
 
@@ -2435,7 +2467,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
           );
         }
         // Document order over the WHOLE scope subtree, nested controls included: an id lookup is
-        // a search of what the file wrote, and Word's own numbering is not scoped to a nesting
+        // a search of what the file wrote, and the file's own numbering is not scoped to a nesting
         // level. The first match wins because `w:id` is not unique.
         const found = allControlsUnder(scope.node).find(
           (control) => contentControlPropertiesOf(control).id === operation.id
@@ -2653,7 +2685,7 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
               controlId: found.control.nodeId,
               ...(operation.tag === undefined ? {} : { tag: operation.tag }),
               // `title` in the object model is `w:alias` in the file. One name each side, and the
-              // translation happens here rather than leaking Word's UI wording into the tree.
+              // translation happens here rather than leaking UI wording into the tree.
               ...(operation.title === undefined ? {} : { alias: operation.title }),
               ...(lock === undefined ? {} : { lock }),
             },
@@ -2763,6 +2795,14 @@ export function createBatchPlanner(host: BatchPlannerHost): BatchPlanner {
           for (const paragraphId of found.control.paragraphIds) {
             const conflict = touch(plan, paragraphId);
             if (conflict) return conflict;
+          }
+          // The store leaves an empty paragraph in a cell or story the removal empties, counting
+          // the controls this batch removed before (`tree-op-required-paragraph.ts`).
+          const gone = removedControls.get(plan) ?? new Set<string>();
+          removedControls.set(plan, gone.add(found.control.nodeId));
+          const part = found.reads.part;
+          if (removalLeavesContainerWithoutParagraph(gone, (id) => parentNodeOf(part, id))) {
+            plan.externalCreatedCount += 1;
           }
         }
         return {

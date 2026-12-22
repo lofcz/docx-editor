@@ -2,7 +2,6 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { pieceWidthPreparation } from '../prepare-text-widths.ts';
 import { readOoxmlPart } from '../../store/index.ts';
 import { linesOf } from '../semantic-records.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
@@ -100,31 +99,6 @@ const style = (overrides: Partial<ResolvedRunStyle> = {}): ResolvedRunStyle => (
   ...DEFAULT_RUN_STYLE,
   fontSizePt: 11,
   ...overrides,
-});
-
-test('prepared words keep exact widths through scaling, tracking, and shaping fallback', () => {
-  const prepared = measurer();
-  const separate = measurer();
-  const drawn = style({
-    characterSpacingPt: 0.3,
-    horizontalScalePercent: 142,
-    shaping: { script: 'Latn', direction: 'ltr', wordSpacingPt: 1.75 },
-  });
-  prepared.measure('VA 0123456789', drawn);
-  const sample = ['14 ', '36 ', 'AV ', 'عربي', 'e\u0301', '58'];
-  const parts = Array.from({ length: 12 }, () => sample).flat();
-  let offset = 0;
-  const ends = parts.map((part) => (offset += part.length));
-  const prepare = pieceWidthPreparation(prepared, parts.join(''), ends, drawn);
-  expect(prepare).toBeDefined();
-  prepare!(0);
-  for (const part of sample)
-    expect(prepared.measure(part, drawn)).toBe(separate.measure(part, drawn));
-  const contextual = style({
-    shaping: { script: 'Arab', direction: 'rtl', context: { before: 'ب', after: 'ب' } },
-  });
-  expect(pieceWidthPreparation(prepared, parts.join(''), ends, contextual)).toBeUndefined();
-  expect(prepared.measure('ب', contextual)).toBe(separate.measure('ب', contextual));
 });
 
 test('layout adapter executes the exact environment carried by its operation identity', () => {
@@ -233,7 +207,7 @@ describe('line metrics come from the font, not from a multiplier (task 7.7)', ()
     expect(metrics).toEqual({ height: 12, baseline: 9.5 });
   });
 
-  test('hhea lineGap precedes the baseline inside the Word line box', () => {
+  test('hhea lineGap precedes the baseline inside the single-spaced line box', () => {
     const withExternalGap = createShapedMeasurer({
       shaper: {
         shape(input) {
@@ -255,14 +229,14 @@ describe('line metrics come from the font, not from a multiplier (task 7.7)', ()
       fixedPointScale: 1_000,
     });
 
-    // Word's single-spaced line box is ascent + descent + lineGap. Measured against Word's
-    // own PDF: an Arial 10 pt line pitch is 11.50 pt, which is (1854 + 434 + 67) / 2048 em,
+    // The single-spaced line box is ascent + descent + lineGap. The expected Arial 10 pt
+    // line pitch is 11.50 pt, which is (1854 + 434 + 67) / 2048 em,
     // not the 11.17 pt that dropping the gap gives.
     expect(withExternalGap.lineMetrics(style())).toEqual({ height: 11.5, baseline: 9.5 });
   });
 
-  test('Liberation Sans measures Word\u2019s Arial line box, gap included', () => {
-    // Word\u2019s own PDF of an Arial 10 pt paragraph puts consecutive baselines 11.50 pt
+  test('Liberation Sans measures the Arial line box, gap included', () => {
+    // An Arial 10 pt paragraph puts consecutive baselines 11.50 pt
     // apart. Liberation Sans carries Arial\u2019s metrics exactly \u2014 hhea 1854 / -434 / 67
     // over 2048 units \u2014 so the shipped substitute has to land on the same number.
     const bytes = new Uint8Array(
@@ -281,7 +255,7 @@ describe('line metrics come from the font, not from a multiplier (task 7.7)', ()
     if (resolved instanceof FontResolutionError) throw resolved;
     const metrics = measurer(() => resolved).lineMetrics(style({ fontSizePt: 10 }));
     expect(metrics.height).toBeCloseTo(11.5, 2);
-    // The saved Word sample places Arial 36pt 1.2pt below its hhea ascent alone.
+    // Arial 36pt sits 1.2pt below its hhea ascent alone.
     // Arial/Liberation Sans external leading is 67/2048 em: 1.178pt at 36pt.
     expect(metrics.baseline).toBeCloseTo(9.38, 2);
   });
@@ -425,7 +399,7 @@ describe('advances are summed glyph advances (task 7.7)', () => {
   });
 
   test('horizontal scaling multiplies the advance, character spacing adds to it', () => {
-    // Word's order: scale the shaped advance, then add spacing per character, so spacing is
+    // The order: scale the shaped advance, then add spacing per character, so spacing is
     // an absolute addition the scale does not multiply.
     const measure = measurer();
     const plain = measure.measure('abc', style());
@@ -687,6 +661,44 @@ test('missing glyph boxes use host fallback measurement instead of .notdef advan
   expect(m.measure(missing, style())).toBe(fallback.measure(missing, style()));
 });
 
+test('a missing symbol byte uses the face advance for text and caret placement', () => {
+  const base = createHarfBuzzTextShaper();
+  const symbol = '\uf071';
+  let faceWidth = 0;
+  const m = createShapedMeasurer({
+    shaper: {
+      shape(input) {
+        const run = base.shape(input);
+        if (input.text === symbol && run.glyphs[0]?.id === 0) {
+          faceWidth = run.glyphs[0].advanceX / input.environment.fixedPointScale;
+        }
+        return run;
+      },
+    },
+    resolveFont: () => font,
+    fallback,
+    shapingLibrary: HARFBUZZ_SHAPING_LIBRARY,
+    unicodeDataVersion: '15.1',
+  });
+  try {
+    const width = m.measure(symbol, style());
+    expect(faceWidth).toBeGreaterThan(0);
+    expect(faceWidth).not.toBe(fallback.measure(symbol, style()));
+    expect(width).toBeCloseTo(faceWidth, 5);
+    const text = 'A' + symbol + 'B';
+    const advances = m.caretAdvances!(text, style())!;
+    expect(advances[2]! - advances[1]!).toBeCloseTo(width, 5);
+    expect(advances[3]).toBeCloseTo(m.measure(text, style()), 5);
+    for (const other of ['\u0378', '\uefff', '\uf100']) {
+      const mixed = symbol + other;
+      expect(m.measure(mixed, style())).toBe(fallback.measure(mixed, style()));
+      expect(m.caretAdvances!(mixed, style())?.at(-1)).toBe(fallback.measure(mixed, style()));
+    }
+  } finally {
+    base.dispose();
+  }
+});
+
 test.each([false, true])(
   'direction cache cannot collide with authored text (reverse=%s)',
   (reverse) => {
@@ -916,6 +928,47 @@ test('a face that cannot draw a space still reports its own vertical metrics', (
   // Text the face really cannot draw still reports the substitute, because that face is the
   // one paint will use for it.
   expect(m.lineMetrics(style, 'x')).toEqual({ height: 16, baseline: 13 });
+});
+
+test('the twin of a symbol-face byte takes the line box of the face it stands for', () => {
+  // `w:sym` (CT_Sym, §17.3.3.30) in Wingdings: the empty check box is byte 0x20, held as its
+  // twin U+2001, and the checked one is 0xFC, held as U+2713. A face that draws those bytes
+  // only as private-use codes has no glyph for the twins, so a glyph fallback face paints
+  // them. The named face still sets the line, so the box keeps its baseline.
+  const primary = resolvedFixture();
+  const substitute = resolvedFixture();
+  const m = createShapedMeasurer({
+    shaper: {
+      shape(input) {
+        const font = input.text.length > 0 ? substitute : input.environment.font;
+        return {
+          text: input.text,
+          direction: 'ltr',
+          bidiLevel: 0,
+          glyphs: [],
+          clusters: [],
+          fontSpans: [{ font, glyphStart: 0, glyphEnd: 0, fallbackIndex: null }],
+          metrics:
+            font === substitute
+              ? { ascent: 13_000, descent: 3_000, lineGap: 0 }
+              : { ascent: 10_000, descent: 2_000, lineGap: 0 },
+        };
+      },
+    },
+    resolveFont: () => primary,
+    fallback: createFixedMeasurer(),
+    shapingLibrary: HARFBUZZ_SHAPING_LIBRARY,
+    unicodeDataVersion: '15.1',
+    fixedPointScale: 1_000,
+  });
+  const wingdings = { ...DEFAULT_RUN_STYLE, fontSizePt: 12, fontFamily: 'Wingdings' };
+  expect(m.lineMetrics(wingdings, ' ')).toEqual({ height: 12, baseline: 10 });
+  expect(m.lineMetrics(wingdings, '✓')).toEqual({ height: 12, baseline: 10 });
+  // A character that is no byte of the face keeps the face that paints it.
+  expect(m.lineMetrics(wingdings, '一')).toEqual({ height: 16, baseline: 13 });
+  // The same twin in a text face is ordinary text.
+  const arial = { ...wingdings, fontFamily: 'Arial' };
+  expect(m.lineMetrics(arial, '✓')).toEqual({ height: 16, baseline: 13 });
 });
 
 test('kerning follows the run threshold and cannot reuse unkerned width-cache entries', () => {

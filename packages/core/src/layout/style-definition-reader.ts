@@ -4,6 +4,7 @@ import { readOoxmlPart, type OoxmlElement, type OoxmlNode } from '@docx-editor.d
 import type { OoxmlProperty } from '../store/store/tree-op-types.ts';
 import { isDangerousKey } from '../store/package/safe-record.ts';
 import { styleOutlineLevel } from '../store/package/style-outline.ts';
+import type { TemplateProperties } from './linked-template-style.ts';
 import { propertiesOf } from './paragraph-flow.ts';
 
 const STYLE_ID_MAX = 128;
@@ -127,7 +128,7 @@ function referenceOf(node: OoxmlElement, localName: string): string | null {
 /**
  * Read only what identifies a style, or null where its id is not valid. Layout's own definitions
  * and automation's style listing both read through this, so they agree on which definitions exist.
- * `nameCap` is the longest name the caller keeps: layout never looks a style up by name.
+ * `nameCap` is the longest name the caller keeps: style references still resolve by id.
  */
 export function readStyleIdentity(node: OoxmlElement, nameCap: number): StyleIdentity | null {
   const styleId = attributeValue(node, 'styleId');
@@ -176,23 +177,37 @@ function builtInNormalTableProperties(): OoxmlElement | undefined {
 
 /**
  * Whether a style is the built-in "Normal Table", matched by name and not id. Its authored
- * definition never applies in any compatibility mode: reference renderings drop its indent,
- * alignment, cell margins, borders, shading, and paragraph and run properties, and keep only
+ * definition never applies in any compatibility mode: layout drops its indent,
+ * alignment, cell margins, borders, shading, and paragraph and run properties, and keeps only
  * the built-in properties.
  */
-function isBuiltInNormalTable(type: string, name: string | undefined): boolean {
+function isBuiltInNormalTable(node: OoxmlElement, type: string, name: string | undefined): boolean {
+  if (type !== 'table') return false;
+  if (name?.toLowerCase() === 'normal table') return true;
   // "Table Normal" names the same built-in style, in this spelling only: a style named
-  // `table normal` applies as written.
-  return type === 'table' && (name?.toLowerCase() === 'normal table' || name === 'Table Normal');
+  // `table normal` applies as written. So does a user-defined style with this name:
+  // `w:customStyle` (CT_Style, ECMA-376 Part 1, 17.7.4.17) marks a style that is not built in.
+  return name === 'Table Normal' && !isDefaultFlag(attributeValue(node, 'customStyle'));
 }
 
 export function readStyleDefinition(
-  node: OoxmlElement
+  node: OoxmlElement,
+  normal?: TemplateProperties
 ): (StyleDefinition & { isDefault: boolean }) | null {
   const identity = readStyleIdentity(node, LAYOUT_NAME_CAP);
   if (!identity) return null;
   const { styleId, type, name, basedOn, next, isDefault } = identity;
-  if (isBuiltInNormalTable(type, name)) {
+  // ECMA-376 Part 1, 17.7.4.9, w:name (CT_String) identifies the built-in
+  // style across localized ids. Preserve custom w:style definitions
+  // (CT_Style, 17.7.4.17) and all definitions absent from the template.
+  const linked =
+    normal &&
+    type === 'paragraph' &&
+    name?.toLowerCase() === 'normal' &&
+    !isDefaultFlag(attributeValue(node, 'customStyle'))
+      ? normal
+      : undefined;
+  if (linked || isBuiltInNormalTable(node, type, name)) {
     return {
       styleId,
       name,
@@ -201,10 +216,10 @@ export function readStyleDefinition(
       next,
       outlineLevel: null,
       isDefault,
-      paragraphProperties: [],
-      runProperties: [],
+      paragraphProperties: linked?.paragraphProperties ?? [],
+      runProperties: linked?.runProperties ?? [],
       paragraphPropertiesNode: undefined,
-      tablePropertiesNode: builtInNormalTableProperties(),
+      tablePropertiesNode: linked ? undefined : builtInNormalTableProperties(),
       tableRowPropertiesNode: undefined,
       conditionalTableFormats: new Map(),
     };

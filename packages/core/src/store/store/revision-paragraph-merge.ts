@@ -10,8 +10,6 @@ import { isInertMarker } from './revision-marker-content.ts';
 import { ooxmlTreesEqual } from '../package/ooxml-serialize.ts';
 import { contentWithText, editedProperties } from './tree-op-content-controls.ts';
 import { cloneWithNewIds } from './tree-op-nodes.ts';
-import { transactionActorId } from '../package/actor-scoped-ids.ts';
-import { retireParagraph } from '../package/retired-paragraph.ts';
 import { canRemoveEmptyParagraph, lastBlock } from './paragraph-mark-merge.ts';
 
 /** The empty `keepsFirst` default. Declared above the functions whose parameters name it. */
@@ -20,7 +18,7 @@ const NO_PARAGRAPHS: ReadonlyMap<string, boolean> = new Map();
 const properties = (n: OoxmlNode) =>
   n.kind !== 'textValue' && n.namespaceUri === WML_NAMESPACE_URI && n.localName === 'pPr';
 
-/** Word joins a paragraph before a table into its first cell's first paragraph. */
+/** Resolution joins a paragraph before a table into its first cell's first paragraph. */
 export function tableParagraphMergeTarget(
   table: OoxmlNode,
   removed?: ReadonlySet<string>
@@ -142,7 +140,6 @@ function mergedParagraphs(
       : children;
   }
   const sources = paragraphMergeSources(children);
-  const retainSources = transactionActorId() !== undefined;
   const hasSurvivingParagraph = children.some(
     (node) => node.kind === 'paragraph' && !marks.has(node.id)
   );
@@ -181,24 +178,10 @@ function mergedParagraphs(
           index < lastTextAt)
       ) {
         dropped.add(node.id);
-        if (retainSources) out.push(retireParagraph(node, mint, false));
         continue;
       }
       if (marks.has(node.id) && sources.has(node.id)) {
         dropped.add(node.id);
-        // Keep the source address for late peer text; Word export performs the physical join.
-        if (retainSources) {
-          out.push(
-            retireParagraph(
-              node,
-              mint,
-              true,
-              keepsFirst.has(node.id) &&
-                (keepsFirst.get(node.id) || node.children.some(bringsContent))
-            )
-          );
-          continue;
-        }
         // A dropped paragraph only adds to the carried content; the one that keeps its mark
         // is built once, so a long run of joins stays linear.
         for (const child of node.children) if (!properties(child)) carried.push(child);
@@ -216,16 +199,14 @@ function mergedParagraphs(
         marks.has(node.id) &&
         !sources.has(node.id) &&
         carried.length === 0 &&
-        // A cell or control needs one ending paragraph, not an extra resolved empty
-        // sibling. Shared decisions retain that sibling only for future peer text.
-        (retainSources || hasSurvivingParagraph || container === '' || container === 'body') &&
+        // A cell or control needs one ending paragraph, not an extra resolved empty sibling.
+        (hasSurvivingParagraph || container === '' || container === 'body') &&
         (lastBlock(out)?.kind === 'paragraph' ||
           (hasSurvivingParagraph && lastBlock(out)?.kind !== 'table')) &&
         canRemoveEmptyParagraph(node) &&
         !(container === 'txbxContent' && keepsStoryEnd(children, dropped, node.id))
       ) {
         dropped.add(node.id);
-        if (retainSources) out.push(retireParagraph(node, mint, false));
         continue;
       }
       // An emptied paragraph can still carry bookmarks, comment starts, and inert markers;
@@ -549,10 +530,6 @@ function joinedCellEnd(
   )
     return children;
   // Markers keep their place at the end of the joined paragraph, as new nodes there.
-  if (transactionActorId() !== undefined && canRemoveEmptyParagraph(paragraph))
-    return children.map((node, index) =>
-      index === last ? retireParagraph(paragraph, mint, false) : node
-    );
   const carried = paragraph.children
     .filter((n) => !properties(n))
     .map((n) => (isInertMarker(n) ? ({ ...n, id: mint() } as OoxmlNode) : n));

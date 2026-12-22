@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createDocxEditor } from '../docx-editor';
-import { blankDocumentBytes } from '../blank-document';
+import { blankDocumentBytes } from '../../store/package/blank-document.ts';
 import { canonicalOoxmlFingerprint, paragraphTextOf } from '../../store/index';
 test('native host range planning keeps selection and model stable and orders a reversed range', () => {
   const editor = createDocxEditor({

@@ -3,8 +3,12 @@
 // paste lanes and overlays all ask this one question.
 
 import { lineAtPosition } from '../layout/index.ts';
+import { paragraphHasNoDrawing } from '../layout/drawing-paragraph-change.ts';
 import { lineAtIndexedPosition, paragraphLinesFor } from '../layout/paragraph-lines.ts';
+import { cachedUniqueNode } from '../store/package/ooxml-edit.ts';
+import { hasPendingFormat } from './format-capture.ts';
 import type { AnchoredDrawingRecord, InlineDrawingRecord } from '../layout/drawing-layout.ts';
+import type { SemanticLayout } from '../layout/semantic-records.ts';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
 
 /** The layout record of a selected drawing, inline or floating. */
@@ -52,13 +56,13 @@ function inlineDrawingAtOffset(
  * lookup finds first.
  */
 function namedDrawingOnOtherLine(
-  surface: PaginatedSurface,
+  layout: SemanticLayout,
   paragraphId: string,
   offset: number,
   wanted: string | null
 ): InlineDrawingRecord | null {
   if (!wanted) return null;
-  for (const placed of paragraphLinesFor(surface.layout(), paragraphId)) {
+  for (const placed of paragraphLinesFor(layout, paragraphId)) {
     const found = inlineDrawingAtOffset(placed.line, paragraphId, offset, wanted);
     if (found) return found;
   }
@@ -66,12 +70,11 @@ function namedDrawingOnOtherLine(
 }
 
 function anchoredDrawingAtSelection(
-  surface: PaginatedSurface,
+  layout: SemanticLayout,
   paragraphId: string,
   offset: number,
   wanted: string | null
 ): AnchoredDrawingRecord | null {
-  const layout = surface.layout();
   for (const page of layout.pages) {
     for (const drawing of page.anchoredDrawings ?? []) {
       if (drawing.anchorParagraphId !== paragraphId) continue;
@@ -88,8 +91,15 @@ function anchoredDrawingAtSelection(
   return null;
 }
 
+/**
+ * The drawing the selection names, or null.
+ *
+ * `layoutOf` is `surface.layout()`, which lands buffered typing first. A read inside a publish
+ * passes the published layout, so that a repaint never commits the keys the user is typing.
+ */
 export function resolveSelectedDrawingRecord(
-  surface: PaginatedSurface | null
+  surface: PaginatedSurface | null,
+  layoutOf: (surface: PaginatedSurface) => SemanticLayout = (current) => current.layout()
 ): SelectedDrawingRecord | null {
   if (!surface) return null;
   // The rule: a caret at a drawing's anchor offset is a TEXT caret unless something
@@ -100,14 +110,27 @@ export function resolveSelectedDrawingRecord(
   if (intent.kind === 'none') return null;
   const { anchor, head } = surface.state().selection;
   if (anchor.paragraphId !== head.paragraphId || anchor.offset !== head.offset) return null;
-  const line = lineAtIndexedPosition(surface.layout(), anchor.paragraphId, anchor.offset);
+  // A programmatic caret can select a w:drawing (CT_Drawing, §17.3.3.9).
+  // Skip geometry only during a pending format on a drawing-free w:p
+  // (CT_P, §17.3.1.22). Otherwise a selection read at a programmatic
+  // caret must still land buffered typing before it returns the offset.
+  if (
+    intent.kind === 'programmatic' &&
+    hasPendingFormat(surface.session) &&
+    surface.storyScope().kind === 'body'
+  ) {
+    const paragraph = cachedUniqueNode(surface.session.part().root, anchor.paragraphId);
+    if (paragraph && paragraphHasNoDrawing(paragraph)) return null;
+  }
+  const layout = layoutOf(surface);
+  const line = lineAtIndexedPosition(layout, anchor.paragraphId, anchor.offset);
   // A press names its drawing, so a stale press can never claim a DIFFERENT drawing the caret
   // later visits (a find jump that lands at another anchor), and a paragraph anchoring several
   // drawings resolves to the named one rather than to the first.
   const wanted = intent.kind === 'pointer' ? intent.drawingNodeId : null;
   return (
     inlineDrawingAtOffset(line, anchor.paragraphId, anchor.offset, wanted) ??
-    namedDrawingOnOtherLine(surface, anchor.paragraphId, anchor.offset, wanted) ??
-    anchoredDrawingAtSelection(surface, anchor.paragraphId, anchor.offset, wanted)
+    namedDrawingOnOtherLine(layout, anchor.paragraphId, anchor.offset, wanted) ??
+    anchoredDrawingAtSelection(layout, anchor.paragraphId, anchor.offset, wanted)
   );
 }

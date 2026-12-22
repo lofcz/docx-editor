@@ -4,13 +4,8 @@
 
 import { expect, test } from 'bun:test';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import { openTreeSession } from '../../binding/tree-session.ts';
-import {
-  createPreparedSessions,
-  openSteps,
-  prepareOpenSteps,
-  takePreparedOpen,
-} from '../docx-editor-prepared-open.ts';
+import { openTreeSessionView } from '../../binding/tree-session.ts';
+import { openSteps } from '../docx-editor-prepared-open.ts';
 import { resolverGlyphFontFamilies } from '../resolver-glyph-font-families.ts';
 import { docx } from './paginated-surface-fixtures.ts';
 
@@ -49,7 +44,7 @@ function bytes(): Uint8Array {
 }
 
 function session() {
-  const opened = openTreeSession(bytes());
+  const opened = openTreeSessionView(bytes());
   if (!opened.ok) throw new Error(opened.reason);
   return opened.session;
 }
@@ -96,7 +91,7 @@ test('a replaced open stops its steps without starting font work', () => {
 });
 
 test('an empty body still starts the font work', () => {
-  const opened = openTreeSession(docx(''));
+  const opened = openTreeSessionView(docx(''));
   if (!opened.ok) throw new Error(opened.reason);
   let started = false;
   let result: unknown = openSteps(
@@ -121,7 +116,7 @@ test('a long table scanned a few rows at a time finds what a cold scan finds', (
     rows +
     '</w:tbl>';
   const withTable = (bytesOf: () => Uint8Array) => {
-    const opened = openTreeSession(bytesOf());
+    const opened = openTreeSessionView(bytesOf());
     if (!opened.ok) throw new Error(opened.reason);
     return opened.session;
   };
@@ -143,30 +138,4 @@ test('a long table scanned a few rows at a time finds what a cold scan finds', (
   );
   while (typeof result === 'function') result = (result as () => unknown)();
   expect(families).toEqual(cold);
-});
-
-test('concurrent opens of the same bytes keep each prepared session with its editor', () => {
-  const source = docx('<w:p/>');
-  const first = createPreparedSessions();
-  const second = createPreparedSessions();
-  function prepare(sessions: typeof first) {
-    let found: ReturnType<typeof openTreeSession> | undefined;
-    let step: unknown = prepareOpenSteps(
-      source,
-      {},
-      (opened) => {
-        found = opened;
-      },
-      sessions
-    );
-    while (typeof step === 'function') step = step();
-    return found;
-  }
-  const a = prepare(first);
-  const b = prepare(second);
-  expect(a?.ok).toBe(true);
-  expect(b?.ok).toBe(true);
-  expect(a).not.toBe(b);
-  expect(takePreparedOpen(source, first)).toEqual({ openedSession: a, progressiveOpen: false });
-  expect(takePreparedOpen(source, second).openedSession).toBe(b);
 });

@@ -26,6 +26,7 @@ export type {
   ShapeThemeColor,
   ShapeThemeColorName,
   ShapeOutlineDash,
+  SectionBreakKind,
 } from '../contracts/editor.ts';
 export {
   createLayoutShaping,
@@ -33,6 +34,7 @@ export {
   toEditorFontError,
 } from './font-configuration.ts';
 export { LOADING_SNAPSHOT } from './loading-snapshot.ts';
+export { opensBrowserContextMenu } from './surface-browser-menu.ts';
 export {
   MAX_RESOLVER_FAMILIES,
   DEFAULT_FONT,
@@ -56,10 +58,11 @@ export {
   type MarkedFontResolver,
 } from './font-resolver.ts';
 export { deferFonts } from '../layout/defer-fonts.ts';
-export { blankDocumentBytes, type BlankDocumentOptions } from './blank-document.ts';
+export { blankDocumentBytes, type BlankDocumentOptions } from '../store/package/blank-document.ts';
 export { keepScrollAtInlineEnd } from './scroll-inline-end.ts';
 export {
   placeContextMenu,
+  placeDropdownMenu,
   placeSubmenu,
   revealMenuItem,
   showInTopLayer,
@@ -113,7 +116,13 @@ export { partOfNodeId } from './surface-scope.ts';
  * against that member could otherwise not name what it gets back.
  */
 export type { SectionAnchor } from './section-scope.ts';
-export { customFonts, type CustomFontsOptions, type CustomFontsResolver } from './custom-fonts.ts';
+export {
+  customFonts,
+  type CustomFontsOptions,
+  type CustomFontsResolver,
+  type FontSubstituteTarget,
+} from './custom-fonts.ts';
+export type { FontSubstituteMatch } from '../contracts/editor.ts';
 export {
   createFontSource,
   loadFonts,
@@ -131,6 +140,8 @@ export {
   type RulerTick,
   type RulerUnit,
 } from './ruler-ticks.ts';
+// Display units for lengths in the chrome; every export is public.
+export * from './measurement-unit.ts';
 export {
   dragIndent,
   handlePosition,
@@ -157,6 +168,7 @@ export {
   runTableChromeCommand,
   runTableCommand,
   runToolbarCommand,
+  withToolbarInput,
   tableChromeToolbarState,
   tableCommandToolbarState,
   toolbarCommandState,
@@ -165,6 +177,7 @@ export {
   type ToolbarCommandState,
 } from './toolbar-commands.ts';
 export { editorCommandKey } from './command-key.ts';
+export { TOOLBAR_WRITE_LOCK_ICON } from './toolbar-write-lock.ts';
 export { FONT_SIZE_PRESETS_PT } from '../store/package/font-size-steps.ts';
 export {
   arrangeToolbarGroups,
@@ -232,7 +245,6 @@ export {
   type TableChromeSlotId,
   type TableInteractionLabelKey,
 } from './table-chrome.ts';
-
 export {
   CHROME_GROUPS,
   CHROME_MENUS,
@@ -256,16 +268,6 @@ export {
   type ChromeMenuSubmenuEntry,
   type ChromeSlotId,
 } from './chrome-controls.ts';
-export type { SurfaceBlockReservations } from './surface-block-reservations.ts';
-export type {
-  SurfaceContentControlCollapse,
-  ConfigureInitialBlockView,
-  CollapsedContentControl,
-  ContentControlCollapseResult,
-  ContentControlCollapsePlaceholder,
-  ContentControlCollapseTarget,
-} from './surface-content-control-collapse.ts';
-export type { BlockInset } from '../layout/block-reservations.ts';
 export {
   mountPaginatedSurface,
   type DrawingSelectionIntent,
@@ -280,6 +282,7 @@ export {
   type RemoteCaretLabelAnchor,
   type RemoteCaretLabelHost,
   type SectionBreakInsertType,
+  type SurfaceSectionBreakOps,
   type ReviewWriteIntent,
   type SurfaceFormatting,
 } from './paginated-surface.ts';
@@ -308,10 +311,14 @@ export type {
   GoToChromeHandlers,
 } from './docx-editor-types.ts';
 export type { BookmarkMarkOptionsSource } from './bookmark-chrome.ts';
+// `DocxEditorConfig.localFonts` takes the mode; `localFontAccess()` answers with the access.
+export type { LocalFontAccess, LocalFontsMode } from './local-fonts.ts';
 // `DocxEditorConfig.fieldResults` takes it.
 export type { FieldResultsMode } from '../store/package/field-result-mode.ts';
 // `DocxEditorConfig.contentLockPolicy` takes it.
 export type { ContentLockPolicy } from '../store/package/ooxml-edit.ts';
+// `DocxEditorConfig.limits` takes it, with the archive and XML budgets inside it.
+export type { OoxmlPackageLimits, XmlLimits, ZipLimits } from '../store/package/ooxml-package.ts';
 // `DocxEditorConfig.lockedControlNavigation` takes it.
 export type { LockedControlNavigation } from './paginated-surface-options.ts';
 // Automation over an editor that is already open. The protocol itself lives in the neutral
@@ -323,8 +330,6 @@ export {
   type BrowserAutomationHost,
   type HistoryGroupRun,
 } from './automation-host.ts';
-// Frames that let an application adapter extend one explicit undo step with native writes.
-export { beginHistoryGroupFrames, type HistoryGroupFrames } from './editor-history-group-frames.ts';
 // `BrowserAutomationHost.highlightRangeOf` takes a span, which these types spell out.
 export type {
   AutomationEndpoint,
@@ -351,11 +356,6 @@ export type { ReviewDiagnosticCode, ReviewOperation } from '../automation/diagno
 export {
   resolveEditorModules,
   type CollectReviewItems,
-  type ContentTypeIndex,
-  type OoxmlExternalTarget,
-  type RelationshipRecord,
-  type TargetMode,
-  type OoxmlPackage,
   type CompareDocumentsBackgroundEngine,
   type CompareDocumentsBackgroundResult,
   type CompareDocumentsEngine,
@@ -367,17 +367,17 @@ export {
   type CompareDocumentsPhase,
   type CompareDocumentsProgress,
   type EditorModule,
-  type ContentControlKind,
   type EditorModuleRegistry,
-  type ParagraphAppearanceContribution,
-  type ParagraphAppearanceContext,
-  type ParagraphAppearanceControl,
-  type ParagraphAppearanceDefaults,
   type ReviewModelInput,
   type ReviewDisplayMode,
   type ReviewModuleContribution,
-  type RevisionIdReservation,
-  type RevisionIdReservationSource,
+  type ProofingBinding,
+  type ProofingHost,
+  type ProofingModuleContribution,
+  type HyphenationModuleContribution,
+  type ProofingPosition,
+  type ProofingSelection,
+  type ProofingSpanChanges,
   type CollaborationModuleContribution,
 } from '../contracts/modules.ts';
 export {
@@ -411,6 +411,8 @@ export {
   type SelectedDrawingOverlayTarget,
 } from './docx-editor-images.ts';
 export { selectedDrawingOverlayTargetOf } from './drawing-overlay-target.ts';
+export { leaveDrawingByOverlayKey, overlayTakesPageKeys } from './drawing-overlay-keys.ts';
+export type { DrawingOverlayKeyOutcome, DrawingOverlayKeys } from './drawing-overlay-keys.ts';
 export { historyShortcutOf, type HistoryShortcutKeys } from './history-shortcut.ts';
 export * from './clipboard-exports.ts';
 export { surfaceExtent, type SurfaceExtent } from './surface-pages.ts';
@@ -423,6 +425,8 @@ export { surfaceExtent, type SurfaceExtent } from './surface-pages.ts';
 export {
   AUTO_ZOOM_MODE,
   FIT_WIDTH_ZOOM_MODE,
+  fitBelowCap,
+  fitZoomFloor,
   ZOOM_MAX,
   ZOOM_MIN,
   resolveZoomMode,
@@ -430,6 +434,7 @@ export {
   reviewPaneEntitledZoom,
   sameZoomMode,
 } from './zoom-fit.ts';
+export { isComposingKeyEvent } from './input-method-keys.ts';
 export {
   editorInstanceScope,
   hasOpenNestedPopup,
@@ -440,12 +445,7 @@ export {
   type PopupEscapeOptions,
   type PopupFocusLeaveOptions,
 } from './popup-escape.ts';
-export {
-  focusMenuItemForKey,
-  listenForMenuDismiss,
-  noteMenuScopeOf,
-  type MenuDismissOptions,
-} from './note-context-menu.ts';
+export * from './note-chrome-exports.ts';
 export {
   computeImageResizeResult,
   createImageOverlayScrollPort,
@@ -457,6 +457,7 @@ export {
   resizePreservesAspect,
   surfacePaintScale,
   finalizeImageOverlayInteraction,
+  shownImagePosition,
   type AnchorFrameOrigin,
   type ImageResizeResult,
   type FinalizedImageOverlayInteraction,
@@ -497,19 +498,33 @@ export {
   type SupportedImageMime,
   type VectorImageMime,
 } from '../store/package/image-resources.ts';
+export { convertTiffToPng, type TiffToPngResult } from '../store/package/tiff-png.ts';
 export {
   DEFAULT_IMAGE_RESOURCE_LIMITS,
   resolveImageResourceLimits,
   type ImageResourceLimits,
 } from '../store/runtime/limits.ts';
 export type { HyperlinkOps, SurfaceHyperlink } from './surface-hyperlinks.ts';
-export type { SurfaceInsertImageInput } from './surface-image-ops.ts';
+export { hyperlinkTargetProblem, type HyperlinkTargetProblem } from './hyperlink-target-problem.ts';
+export type { SurfaceInsertImageInput, SurfaceInsertImagePoint } from './surface-image-ops.ts';
 export {
   equationAtPosition,
+  equationExpressionRefusal,
   type EquationActivation,
   type EquationOps,
   type SurfaceEquation,
 } from './surface-equations.ts';
+// `SurfaceEquation.expression` and `EquationOps.applyEquation` take the store's expression.
+export type {
+  EquationBoxEdges,
+  EquationBoxStrikes,
+  EquationControlSource,
+  EquationExpression,
+  EquationExpressionRejection,
+  EquationMatrixColumnGroup,
+  EquationMatrixSpacing,
+  EquationRunShading,
+} from '@docx-editor.dev/core/store';
 export type { HyperlinkActivation, SurfaceNavigation } from './surface-navigation.ts';
 // The types an adapter needs to CALL the surface, re-exported from the composition root.
 // Adapters may depend on this package and not on the layout lane, so a host reaching into
@@ -550,45 +565,11 @@ export type {
   ParagraphFormatRead,
   ParagraphFormatUpdate,
 } from './paragraph-dialog-types.ts';
-export {
-  twipsToInches,
-  formatInches,
-  inchesToTwips,
-  type TabAlignment,
-  type TabLeaderName,
-  TAB_ALIGNMENT_LABELS,
-  type SpecialIndent,
-  specialOf,
-  signedFirstLineOf,
-  type ParagraphDialogFields,
-  seedFields,
-  type ParagraphDialogMixed,
-  type ParagraphFlagKey,
-  NO_MIXED_FIELDS,
-  mixedFieldsOf,
-  sameTabStops,
-  changedFields,
-  alignmentAfterDirectionChange,
-  withTabStop,
-  trapTabWithin,
-} from './paragraph-dialog-fields.ts';
-export {
-  SPLIT_CELL_FALLBACK_MAX,
-  initialSplitCellCounts,
-  readSplitCellCounts,
-  type SplitCellCountProblem,
-  type SplitCellCounts,
-  type SplitCellLimits,
-} from './split-cell-dialog-model.ts';
+export * from './paragraph-dialog-exports.ts';
+export * from './dialog-model-exports.ts';
 export { TEXT_FORM_FORMATS } from '../store/store/text-form-field-options.ts';
 
-export type {
-  PopupChromeRegistrationOptions,
-  ContentControlWidgetSession,
-  ContentControlWidgetChromeHandlers,
-  InvalidTextFormFieldSession,
-  InvalidTextFormFieldChromeHandlers,
-} from './popup-sessions.ts';
+export * from './popup-session-exports.ts';
 export {
   calendarMonth,
   calendarMonthTitle,
@@ -597,29 +578,23 @@ export {
   isoDateOf,
   parseIsoDate,
   shiftMonth,
-} from './content-control-calendar.ts';
-export type {
-  CalendarDay,
-  CalendarMonth,
-  CalendarMonthOptions,
-} from './content-control-calendar.ts';
-
-export {
   calendarDateForKey,
   calendarDateText,
   calendarDateFromText,
+  calendarMonthNames,
+  type CalendarDay,
+  type CalendarMonth,
+  type CalendarMonthOptions,
 } from './content-control-calendar.ts';
+
 export {
   positionContentControlPopup,
   observeContentControlPopup,
   contentControlPopupKeyDown,
+  contentControlPopupOpener,
 } from './content-control-popup-behavior.ts';
 export { createContentControlListNavigation } from './content-control-list-navigation.ts';
 export type { ContentControlListNavigation } from './content-control-list-navigation.ts';
-
-export { calendarMonthNames } from './content-control-calendar.ts';
-
-export { contentControlPopupOpener } from './content-control-popup-behavior.ts';
 export { CONTENT_CONTROL_PICTURE_ACCEPT } from './content-control-picture-widget.ts';
 
 export {
@@ -642,7 +617,6 @@ export {
   type LineSpacingMenuRow,
   type LineSpacingMenuValue,
 } from './line-spacing-menu.ts';
-
 export { createDocumentRefresh, DocumentRefreshError } from './document-refresh.ts';
 export { HIGHLIGHT_REFRESH_MS, watchHighlights } from './watch-highlights.ts';
 export {
@@ -720,7 +694,6 @@ export type {
   TextMatch,
   ReplaceAllMatchesOutcome,
 } from '../contracts/editor.ts';
-
 export { runChromeExport, ChromeExportError } from './chrome-export.ts';
 export type {
   ChromeExportView,
@@ -735,14 +708,11 @@ export {
   isChromePrintShortcut,
   initialChromePrintSettings,
   CHROME_PRINT_DISPLAY_MODES,
+  type ChromePrintErrorCode,
+  type ChromePrintJob,
+  type ChromePrintOptions,
+  type ResolvedChromePrintSettings,
 } from './chrome-print.ts';
-export type {
-  ChromePrintErrorCode,
-  ChromePrintJob,
-  ChromePrintOptions,
-  ResolvedChromePrintSettings,
-} from './chrome-print.ts';
-
 export {
   DEFAULT_REVIEW_PANE,
   resolveReviewPane,
@@ -776,11 +746,6 @@ export type {
   RevisionMarkupTextStyle,
 } from '../contracts/revision-markup.ts';
 export type { RevisionMarkupDialog, RevisionMarkupDialogHost } from '../contracts/modules.ts';
-export type {
-  PreserveParagraphRoots,
-  SurfacePaintObserver,
-  SurfacePaintFrame,
-} from './surface-paint-observer.ts';
 export type { CompareDocumentsDialog, CompareDocumentsDialogHost } from '../contracts/modules.ts';
 export type {
   CompareDocumentsChromeHandlers,
@@ -798,6 +763,9 @@ export type {
   ReplaceDocumentRefusal,
   ReplaceDocumentRefusalReason,
   ReplaceDocumentRequest,
+  DocumentOpenFailure,
+  DocumentOpenFailureReason,
+  DocumentOpenDiagnosticCode,
 } from '../contracts/replace-document.ts';
 export {
   COMPARE_DOCUMENTS_PHASE_ATTRIBUTE,
@@ -811,31 +779,6 @@ export {
   type WatermarkSize,
 } from './watermark-geometry.ts';
 
-/** The Bookmark dialog's list order and name rules, shared by the React and Vue dialogs. */
-export {
-  bookmarkDialogInitialName,
-  bookmarkDialogNameState,
-  bookmarkDialogRows,
-  goToBookmarkGroups,
-  goToBookmarkMatch,
-  goToBookmarkRows,
-  goToBookmarkTarget,
-  type BookmarkDialogNameState,
-  type GoToBookmarkGroup,
-  type BookmarkSortOrder,
-} from './bookmark-dialog-model.ts';
-
-export type {
-  InlineWidgetMetrics,
-  InlineWidgetMetricsProvider,
-  InlineWidgetRequest,
-} from '../contracts/inline-widget-metrics.ts';
-export type { InlineWidgetSpanRecord } from '../layout/inline-widget-layout.ts';
-
-export {
-  setSurfaceInlineWidgetMetrics,
-  type InlineWidgetMetricsSnapshot,
-} from './surface-inline-widget-metrics.ts';
 export { unsupportedElementRuleMatches } from '../layout/unsupported-content-types.ts';
 
 export type {
@@ -844,12 +787,82 @@ export type {
   DrawingSupportIssue,
 } from '../store/package/drawing-support.ts';
 
+export {
+  LANGUAGE_CHOICES,
+  languageChoices,
+  languageDisplayName,
+  normalizeLanguageOptions,
+  type LanguageChoice,
+  type LanguageOption,
+} from './language-chrome.ts';
 export { drawingPreviewDocx } from './drawing-preview.ts';
 export type {
   DrawingPreviewPackageLimits,
   DrawingPreviewPackageResult,
 } from '../store/package/drawing-preview-package.ts';
-export * from './chart-controls.ts';
+export {
+  CHART_INSERT_CHOICES,
+  chartTypeLabelKey,
+  chartTypeIconPaths,
+  listenPaneRequests,
+  requestPane,
+  takePaneRequest,
+  takePaneRequestFor,
+  openChartPaneFor,
+  chartPaneAvailable,
+  openChartPaneAt,
+  paneAvailable,
+  type EditorPaneId,
+  type PaneRequest,
+  type PaneRequestListenerOptions,
+  type PaneRequestOptions,
+} from './chart-chrome.ts';
+export {
+  CHART_LEGEND_CHOICES,
+  CHART_STANDARD_COLORS,
+  CHART_THEME_SLOTS,
+  CHART_TYPE_CHOICES,
+  MAX_CHART_POINTS,
+  MAX_CHART_SERIES,
+  chartAxisTitleLabels,
+  chartColorCommand,
+  chartColorGrid,
+  chartColorLabel,
+  chartColorOfPick,
+  chartColorPick,
+  chartColorPickOf,
+  chartColorPicks,
+  chartPaneCommand,
+  chartPaneDraftContinues,
+  chartPaneDraftKey,
+  chartPaneNumericX,
+  chartPickHex,
+  chartRowFocusAfterRemove,
+  chartSeriesNote,
+  chartThemeHexes,
+  chartTitleCommand,
+  chartTypeChangeNote,
+  chartTypeHint,
+  chartValueText,
+  focusChartPane,
+  focusChartSwatch,
+  moveChartSwatchFocus,
+  nextChartCategoryLabel,
+  parseChartValue,
+  type ChartColorPick,
+  type ChartPaneChange,
+  type ChartPaneResult,
+  type ChartSwatch,
+  type ChartTranslate,
+} from './chart-pane.ts';
+export {
+  editSelectedChartData,
+  execSelectedChart,
+  readChartAppearance,
+  readSelectedChart,
+  type SelectedChartCommand,
+  type SelectedChartView,
+} from './selected-chart.ts';
 export {
   openShapePane,
   paneTitleKey,
@@ -931,7 +944,14 @@ export {
   type PaneSectionId,
   type PaneSectionIds,
 } from './pane-sections.ts';
-export type { SurfaceChartOps } from './surface-chart-ops.ts';
+export * from './surface-ops-exports.ts';
+export type {
+  EmbeddedObjectLanes,
+  EmbeddedObjectReplacement,
+  TrackedPictureReplacement,
+} from '../store/store/tree-package-embedded-objects.ts';
+export type { ImageTransactOptions } from '../store/store/tree-package-images.ts';
+export type { ImageByteCommand } from '../contracts/embedded-object.ts';
 export type {
   ChartCopySource,
   ChartIntentResult,
@@ -977,18 +997,4 @@ export {
   passDrawingFramePress,
 } from './drawing-overlay-press.ts';
 export { leaveGroupMember } from './group-member-selection.ts';
-
-export {
-  isRibbonTableCommand,
-  ribbonSelection,
-  revealRibbonTab,
-  ribbonGroups,
-  ribbonBands,
-  ribbonKeyTab,
-  ribbonTableCommands,
-  ribbonTabs,
-  type RibbonGroup,
-  type RibbonSlot,
-  type RibbonTab,
-  type RibbonTabControls,
-} from './ribbon.ts';
+export * from './application-adapter-exports.ts';

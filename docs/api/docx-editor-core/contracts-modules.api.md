@@ -105,6 +105,7 @@ export type CompareDocumentsEngineErrorCode =
 export interface CompareDocumentsEngineOptions {
     readonly authorName?: string;
     readonly detectFormatChanges?: boolean;
+    readonly keepOriginalRevisions?: boolean;
     readonly removeDateAndTime?: boolean;
 }
 
@@ -182,6 +183,13 @@ export type CompareDocumentsRefusalReason =
 /** The result needs a part type that the original document does not declare. */
 | 'packageStructure'
 /**
+* With `keepOriginalRevisions`: the original holds a tracked change that the compare cannot
+* keep, such as a move or a table property change, the revised document changes formatting
+* that the original records a change on, or the result does not prove that it keeps them.
+* Compare again without the option.
+*/
+| 'originalRevisions'
+/**
 * The result fails the check: accepting all changes does not give the revised text, rejecting
 * them does not give the original text, or a tracked change cannot be accepted or rejected.
 */
@@ -191,6 +199,7 @@ export type CompareDocumentsRefusalReason =
 export interface CompareDocumentsRequest {
     readonly authorName?: string;
     readonly detectFormatChanges?: boolean;
+    readonly keepOriginalRevisions?: boolean;
     readonly removeDateAndTime?: boolean;
     readonly revised: Uint8Array;
 }
@@ -209,10 +218,12 @@ export interface EditorModule {
     readonly collaboration?: CollaborationModuleContribution;
     readonly customNodePayloadNamespaces?: readonly string[];
     readonly customNodes?: readonly unknown[];
+    readonly hyphenation?: HyphenationModuleContribution;
     readonly id: string;
     readonly onCustomNodeDiagnostic?: (diagnostic: unknown) => void;
     readonly onDiagnostic?: (event: EditorDiagnostic) => void;
     readonly paragraphAppearance?: ParagraphAppearanceContribution;
+    readonly proofing?: ProofingModuleContribution;
     readonly review?: ReviewModuleContribution;
     readonly wantsDiagnostic?: (kind: EditorDiagnosticKind) => boolean;
 }
@@ -226,11 +237,18 @@ export interface EditorModuleRegistry {
     // (undocumented)
     readonly customNodes: readonly unknown[];
     readonly diagnosticListeners: readonly ((event: EditorDiagnostic) => void)[];
+    readonly hyphenation: HyphenationModuleContribution | null;
     // (undocumented)
     readonly paragraphAppearance: ParagraphAppearanceContribution | null;
+    readonly proofing: ProofingModuleContribution | null;
     // (undocumented)
     readonly review: ReviewModuleContribution | null;
     readonly wantsDiagnostic: (kind: EditorDiagnosticKind) => boolean;
+}
+
+// @public
+export interface HyphenationModuleContribution {
+    readonly defaultLanguage?: string;
 }
 
 // @public
@@ -256,6 +274,8 @@ export interface OoxmlPackage {
     readonly partBytes: ReadonlyMap<string, Uint8Array>;
     readonly parts: ReadonlyMap<string, OoxmlPart>;
     readonly relationships: ReadonlyMap<string, readonly RelationshipRecord[]>;
+    readonly storedPartNames?: ReadonlyMap<string, string>;
+    readonly unreadParts?: readonly OoxmlUnreadPart[];
 }
 
 // @public
@@ -267,6 +287,16 @@ export interface OoxmlPart {
     readonly name: string;
     // (undocumented)
     readonly root: OoxmlElement;
+}
+
+// @public
+export type OoxmlReadRejection = XmlRejection | 'missing-root' | 'multiple-roots' | 'invalid-name' | 'invalid-namespace' | 'undeclared-prefix' | 'duplicate-expanded-attribute';
+
+// @public
+export interface OoxmlUnreadPart {
+    readonly partName: string;
+    readonly reason: OoxmlReadRejection;
+    readonly role: 'custom-xml' | 'document-properties';
 }
 
 // @public
@@ -311,6 +341,53 @@ export interface ParagraphAppearanceDefaults {
     };
     // (undocumented)
     readonly strike?: boolean;
+}
+
+// @public
+export interface ProofingBinding {
+    destroy(): void;
+    takeNativeFocus(event: PointerEvent): boolean;
+}
+
+// @public
+export interface ProofingHost {
+    adoptPendingSelection(apply?: () => void): void;
+    around(event: Event, run: () => void): void;
+    deleteSelection(): void;
+    holdSelection(hold: boolean): void;
+    isComposing(): boolean;
+    mirrorSelection(claim?: boolean): void;
+    readonly pages: HTMLElement;
+    paintedText(paragraphId: string, anchor: Node | null, changes?: ProofingSpanChanges): string | null;
+    repaint(refusal?: 'stale-selection'): void;
+    selection(): ProofingSelection;
+    setSelection(next: ProofingSelection): void;
+    textOf(paragraphId: string): string;
+    type(text: string): void;
+    typingPending(removedRun?: ProofingSelection): boolean;
+}
+
+// @public
+export interface ProofingModuleContribution {
+    bind(host: ProofingHost): ProofingBinding;
+}
+
+// @public
+export interface ProofingPosition {
+    readonly offset: number;
+    readonly paragraphId: string;
+}
+
+// @public
+export interface ProofingSelection {
+    readonly anchor: ProofingPosition;
+    readonly head: ProofingPosition;
+}
+
+// @public
+export interface ProofingSpanChanges {
+    readonly added: (element: HTMLElement) => boolean;
+    readonly erased: ReadonlySet<string>;
 }
 
 // @public
@@ -508,5 +585,8 @@ export interface RevisionMarkupDialogHost extends RevisionMarkupDialogSession {
 
 // @public
 export type TargetMode = 'Internal' | 'External';
+
+// @public
+export type XmlRejection = 'too-large' | 'dtd-forbidden' | 'entity-forbidden' | 'too-deep' | 'too-many-elements' | 'invalid-limits' | 'parse-error';
 
 ```

@@ -19,7 +19,7 @@ import {
   isFitMode,
   reviewPaneEntitledZoom,
 } from './zoom-fit.ts';
-import { hostWindowOf } from './host-realm.ts';
+import { hostTimers, hostWindowOf } from './host-realm.ts';
 
 /** What the controller needs from the editor it serves. */
 export interface ZoomControllerHost {
@@ -27,8 +27,14 @@ export interface ZoomControllerHost {
   container(): HTMLElement | null;
   /** The active mode. Read every time — a `setZoomMode` must take effect without a re-install. */
   mode(): ZoomMode;
-  /** One page's width at 100%, in CSS pixels, or null before the first layout. */
-  pageWidthPx(): number | null;
+  /**
+   * One page's width at 100%, in CSS pixels, or null before the first layout.
+   *
+   * With `current` false, the host answers from the last published layout and leaves a
+   * pending pass to its own task: a resize, an attach, or a mode change only decorates the
+   * view. `refitIfPageResized` passes true, because there the page itself changed size.
+   */
+  pageWidthPx(current: boolean): number | null;
   /**
    * The authored page width in twips, or null with no document.
    *
@@ -53,7 +59,10 @@ export interface ZoomControllerHost {
 export interface ZoomController {
   /** Compute a fit without applying it or changing the last observed page. */
   measureFit(pageWidth: () => number | null, opening?: boolean): number | null;
-  /** Start observing. Safe to call again; the previous observation is dropped first. */
+  /**
+   * Start observing. Safe to call again; the previous observation is dropped first. A mount that
+   * already painted at the fit of `fittedScroller` is not fitted a second time.
+   */
   attach(fittedScroller?: HTMLElement | null): void;
   /** Recompute now — after a load, a page-setup change, or a mode change. */
   refit(): void;
@@ -66,7 +75,15 @@ export interface ZoomController {
    * and a real refit only on one that moved the page.
    */
   refitIfPageResized(): void;
-  /** Stop observing the viewport. */
+  /**
+   * Recompute ONLY if the published first page is a different width than the last fit read.
+   *
+   * A fit that is not about a page change reads the published layout, which can still lag a
+   * page-setup change whose pass is pending. The publish that ends that pass calls this, so
+   * the fit catches up without forcing the pass itself. A number comparison otherwise.
+   */
+  refitIfPublishedPageResized(): void;
+  /** Stop observing and cancel any pending frame. */
   detach(): void;
 }
 
@@ -139,8 +156,19 @@ function availableWidth(container: HTMLElement, reviewPaneScrolls = false): numb
 export function createZoomController(host: ZoomControllerHost): ZoomController {
   let observer: ResizeObserver | null = null;
   let observed: HTMLElement | null = null;
+  // Cancelled on the window that issued it: the scroller can move to another one in between.
+  const frames = hostTimers(() => observed);
+  let frame: number | null = null;
   /** The authored page width the last fit was computed against; see `refitIfPageResized`. */
   let fittedPageWidthTwips: number | null = null;
+  /** The page width in CSS px the last fit read; see `refitIfPublishedPageResized`. */
+  let fittedPageWidthPx: number | null = null;
+
+  function cancelFrame(): void {
+    if (frame === null) return;
+    frames.cancelAnimationFrame(frame);
+    frame = null;
+  }
 
   function measureFit(pageWidth: () => number | null, opening = false): number | null {
     const mode = host.mode();
@@ -169,11 +197,38 @@ export function createZoomController(host: ZoomControllerHost): ZoomController {
     });
   }
 
-  function refit(): void {
-    const next = measureFit(host.pageWidthPx);
-    if (next !== null) fittedPageWidthTwips = host.pageWidthTwips();
+  function refit(current = false): void {
+    const next = measureFit(() => {
+      const width = host.pageWidthPx(current);
+      if (width !== null) {
+        fittedPageWidthTwips = host.pageWidthTwips();
+        fittedPageWidthPx = width;
+      }
+      return width;
+    });
     if (next === null || next === host.zoom()) return;
+    // A rescale keeps the viewport centre in place, which scrolls sideways once the page is
+    // wider than the box (`overflow: 'scroll'`). A reader at the start edge stays there.
+    const container = host.container();
+    const scroller = container && surfaceScroller(container);
+    const atStart = scroller !== null && scroller.scrollLeft === 0;
     host.applyZoom(next);
+    if (atStart && scroller && scroller.scrollLeft !== 0) scroller.scrollLeft = 0;
+  }
+
+  function schedule(): void {
+    // No rAF (headless, a detached document) means measure now. Losing the coalescing is a
+    // performance cost; losing the fit is a correctness one.
+    if (!observed || typeof hostWindowOf(observed).requestAnimationFrame !== 'function') {
+      refit();
+      return;
+    }
+    frames.migrate();
+    if (frame !== null) return;
+    frame = frames.requestAnimationFrame(() => {
+      frame = null;
+      refit(false);
+    });
   }
 
   return {
@@ -181,7 +236,18 @@ export function createZoomController(host: ZoomControllerHost): ZoomController {
     refitIfPageResized(): void {
       const twips = host.pageWidthTwips();
       if (twips === null || twips === fittedPageWidthTwips) return;
-      refit();
+      refit(true);
+    },
+
+    refitIfPublishedPageResized(): void {
+      if (fittedPageWidthPx === null || !isFitMode(host.mode())) return;
+      const published = host.pageWidthPx(false);
+      if (published === null || published === fittedPageWidthPx) return;
+      // Asked once per width: a box that cannot be measured yet must not schedule a frame on
+      // every later publish. The refit runs in a frame when the host has one, out of the
+      // publish that called, because a rescale repaints every page.
+      fittedPageWidthPx = published;
+      schedule();
     },
 
     attach(fittedScroller): void {
@@ -202,19 +268,22 @@ export function createZoomController(host: ZoomControllerHost): ZoomController {
         observer.observe(scroller);
         if (scroller === fittedScroller) {
           fittedPageWidthTwips = host.pageWidthTwips();
+          fittedPageWidthPx = host.pageWidthPx(false);
           return;
         }
       }
       refit();
     },
-    refit,
+    refit: () => refit(false),
     detach(): void {
+      cancelFrame();
       observer?.disconnect();
       observer = null;
       observed = null;
       // The next document may be any size; a width carried over from the last one would make
       // the guard above answer "unchanged" for a page that changed completely.
       fittedPageWidthTwips = null;
+      fittedPageWidthPx = null;
     },
   };
 }

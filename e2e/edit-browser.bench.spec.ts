@@ -1,3 +1,4 @@
+import { checked } from '../scripts/bench/action-evidence.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -13,6 +14,7 @@ import {
   TRACKED_EXPECTED_LAYOUT_WORK,
 } from './edit-browser-bench-gates.js';
 import {
+  type BrowserSample,
   EDIT_BROWSER_FIXTURE,
   EDIT_BROWSER_HUGE_FIXTURE,
   EDIT_BROWSER_PINNED_HUGE_FIXTURE,
@@ -116,7 +118,7 @@ test('browser editing latency is measurable and structurally stable', async ({
     text: string;
   }): Promise<ScenarioReport> {
     const samples = [];
-    const selfTestBaselineSamples = [];
+    const selfTestBaselineSamples: BrowserSample[] = [];
     for (let round = 0; round < WARMUP + RUNS; round += 1) {
       if (INJECTED_DELAY_MS > 0) {
         await page.evaluate(() => {
@@ -413,14 +415,12 @@ test('copy and paste latency is measurable and text stays exact', async ({ page,
     );
     expect(prepared?.pageCount).toBeGreaterThan(150);
     const samples: number[] = [];
-    let copied = '';
     for (let index = 0; index < WARMUP + RUNS; index += 1) {
       const sample = await dispatchClipboard(page, 'copy');
       expect(sample.defaultPrevented).toBe(true);
-      copied = sample.text;
+      expect(sample.text).toBe(prepared!.expectedText);
       if (index >= WARMUP) samples.push(sample.taskMs);
     }
-    expect(copied).toBe(prepared!.expectedText);
     console.log(`${scenario.name} copy median ${summarize(samples).medianMs} ms`);
   }
 
@@ -458,8 +458,74 @@ test('copy and paste latency is measurable and text stays exact', async ({ page,
       `${scenario.name} paste median task ${summarize(taskSamples).medianMs} ms, frame ${summarize(frameSamples).medianMs} ms`
     );
   }
+  // A text drag that moves or copies whole paragraphs in the middle of the long document. The
+  // drop is one write, so it lays out once; the task and frame read the cost of that write.
+  for (const scenario of [
+    { name: 'drop-move-paragraph', start: 0.5, end: 0.5, drop: 0.52, copy: false },
+    { name: 'drop-move-multi-paragraph', start: 0.49, end: 0.51, drop: 0.55, copy: false },
+    { name: 'drop-copy-paragraph', start: 0.5, end: 0.5, drop: 0.52, copy: true },
+  ]) {
+    const taskSamples: number[] = [];
+    const frameSamples: number[] = [];
+    for (let index = 0; index < WARMUP + RUNS; index += 1) {
+      const prepared = await page.evaluate(
+        ({ start, end }) => window.__DOCX_EDITOR_E2E__!.prepareClipboardBenchmark(start, end),
+        scenario
+      );
+      expect(prepared?.pageCount).toBeGreaterThan(150);
+      const sample = await page.evaluate(async ({ drop, copy }) => {
+        const began = performance.now();
+        const result = window.__DOCX_EDITOR_E2E__!.dropBenchmarkSelection(drop, copy);
+        const taskMs = performance.now() - began;
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+        return { result, taskMs, frameMs: performance.now() - began };
+      }, scenario);
+      expect(sample.result).toEqual({
+        ok: true,
+        outcome: scenario.copy ? 'copied' : 'moved',
+        writes: 1,
+      });
+      if (index >= WARMUP) {
+        taskSamples.push(sample.taskMs);
+        frameSamples.push(sample.frameMs);
+      }
+      expect(await page.evaluate(() => window.__DOCX_EDITOR_E2E__!.undoBenchmarkEdit())).toBe(true);
+      await twoFrames(page);
+    }
+    console.log(
+      `${scenario.name} median task ${summarize(taskSamples).medianMs} ms, frame ${summarize(frameSamples).medianMs} ms`
+    );
+  }
   assertNoUnexpectedRuntimeErrors(runtimeErrors);
 });
+
+function checkBurstResult(report: BurstReport) {
+  expect(report.processedEvents).toBe(report.requestedEvents);
+  expect(report.materializedPages).toBeLessThanOrEqual(8);
+  expect(report.completionLatency.maxMs).toBeGreaterThan(0);
+  if (isNavigationBurst(report.name)) {
+    expect(report.finalSelection?.head).not.toEqual(report.initialSelection);
+  }
+  assertBurstDocumentState(report);
+}
+
+// CI needs fresh evidence from the generated case even on a shared runner.
+// The standalone benchmark below also enforces its latency limits.
+if (process.env.ACTION_EVIDENCE_DIR) {
+  test('check generated ordered typing coverage', async ({ page }) => {
+    const scenario = DEFAULT_BURST_SCENARIOS.find((item) => item.name === BURST_SCENARIO);
+    if (scenario?.name !== 'editing-ordered-type') throw new Error('Missing ordered input case');
+    const errors = collectRuntimeErrors(page);
+    const report = await runBurst(page, scenario);
+    checkBurstResult(report);
+    expect(report.name).toBe('editing-ordered-type');
+    expect(report.processedEvents).toBeGreaterThan(0);
+    assertNoUnexpectedRuntimeErrors(errors);
+    checked('typing', ['handler:surface-input.ts:createBeforeInputHandler']);
+  });
+}
 
 test('rapid input backlog and retained heap are measurable', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'CDP input scheduling and precise heap use Chromium');
@@ -504,13 +570,7 @@ test('rapid input backlog and retained heap are measurable', async ({ page, brow
   }
 
   for (const report of reports) {
-    expect(report.processedEvents).toBe(report.requestedEvents);
-    expect(report.materializedPages).toBeLessThanOrEqual(8);
-    expect(report.completionLatency.maxMs).toBeGreaterThan(0);
-    if (isNavigationBurst(report.name)) {
-      expect(report.finalSelection?.head).not.toEqual(report.initialSelection);
-    }
-    assertBurstDocumentState(report);
+    checkBurstResult(report);
     if (INJECTED_DELAY_MS === 0) assertBurstLatencyGates(report);
   }
   if (selfTest) {

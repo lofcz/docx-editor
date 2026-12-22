@@ -1,11 +1,7 @@
 // Identity-stable producer strings for layout passes.
 //
-// The producer folds the content-control token in, and that token runs to kilobytes on a
-// control-heavy document. It reaches every section's prepass memo, break-cache key prefix
-// and session comparison — so the string OBJECT must stay stable while its content does,
-// or every one of those `===` checks degrades from a pointer check to a memcmp per section
-// per pass. The inputs are identity-stable when unchanged, so a hit is a handful of
-// pointer compares.
+// Document properties and TOC link styles can change measured text without
+// changing a paragraph. Keep those inputs compact in the section and break keys.
 
 import { sha256FontBytes } from '../store/package/sha256.ts';
 import { noteMarksCacheToken, type NoteMarkContext } from './note-projection.ts';
@@ -15,6 +11,7 @@ import {
   type RevisionDisplayMode,
 } from './revision-projection.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
+import { hyphenationPatternsRevision } from './hyphenation/hyphenation-languages.ts';
 
 /**
  * A small retained LRU. Strings only — it pins a bounded set of control tokens, never their
@@ -41,7 +38,7 @@ function controlProducerDigest(base: string | undefined, token: string): string 
   return `control-producer:v1:${baseDigest}:${tokenDigest}`;
 }
 
-/** The document producer with the control token folded in, identity-stable across passes. */
+/** The document producer with a projection token folded in, stable across passes. */
 export function producerWithControlContext(base: string | undefined, token: string): string {
   const slotIndex = controlProducerSlots.findIndex(
     (candidate) => candidate.base === base && candidate.token === token
@@ -51,7 +48,7 @@ export function producerWithControlContext(base: string | undefined, token: stri
     controlProducerSlots.push(slot);
     return slot.producer;
   }
-  // Control-heavy documents can have a multi-megabyte token. The producer reaches every
+  // A long TOC can have a large token. The producer reaches every
   // paragraph cache key (often more than once at different widths), so retain only its compact
   // collision-resistant digest there. The LRU avoids rehashing hot contexts; eviction affects
   // CPU only, never identity or incremental reuse.
@@ -59,6 +56,25 @@ export function producerWithControlContext(base: string | undefined, token: stri
   controlProducerSlots.push({ base, token, producer });
   if (controlProducerSlots.length > MAX_CONTROL_PRODUCER_SLOTS) controlProducerSlots.shift();
   return producer;
+}
+
+/**
+ * With `w:autoHyphenation` on (ECMA-376 Part 1, §17.15.1.10), each load of hyphenation
+ * patterns can move line breaks. The producer reaches every paragraph break key and every
+ * memo of a story, so the load revision in it makes each of them lay out again. 0 when the
+ * document does not hyphenate, so a load moves nothing in it.
+ */
+function hyphenationRevisionOf(styleCascade: StyleCascadeTable | undefined): number {
+  return styleCascade?.autoHyphenation === true ? hyphenationPatternsRevision() : 0;
+}
+
+/** `producer` with the hyphenation pattern revision, for a story laid out without a pass. */
+export function withHyphenationProducer(
+  producer: string,
+  styleCascade: StyleCascadeTable | undefined
+): string {
+  const revision = hyphenationRevisionOf(styleCascade);
+  return revision > 0 ? `${producer}|hyph:${revision}` : producer;
 }
 
 interface PassProducerEntry {
@@ -69,6 +85,7 @@ interface PassProducerEntry {
   readonly authorFilter: RevisionAuthorFilter | undefined;
   readonly pageNumberFormat: string | undefined;
   readonly compatibilityMode: number | undefined;
+  readonly hyphenation: number;
   readonly producer: string;
 }
 
@@ -90,7 +107,8 @@ function passProducerEntryMatches(
   displayMode: RevisionDisplayMode,
   authorFilter: RevisionAuthorFilter | undefined,
   pageNumberFormat: string | undefined,
-  compatibilityMode: number | undefined
+  compatibilityMode: number | undefined,
+  hyphenation: number
 ): entry is PassProducerEntry {
   return (
     entry != null &&
@@ -100,7 +118,8 @@ function passProducerEntryMatches(
     entry.displayMode === displayMode &&
     entry.authorFilter === authorFilter &&
     entry.pageNumberFormat === pageNumberFormat &&
-    entry.compatibilityMode === compatibilityMode
+    entry.compatibilityMode === compatibilityMode &&
+    entry.hyphenation === hyphenation
   );
 }
 
@@ -129,6 +148,7 @@ export function passProducerOf(
   compatibilityMode?: number
 ): string {
   const entry = styleCascade ? passProducersByCascade.get(styleCascade) : cascadeFreeProducerSlot;
+  const hyphenation = hyphenationRevisionOf(styleCascade);
   if (
     passProducerEntryMatches(
       entry,
@@ -138,7 +158,8 @@ export function passProducerOf(
       displayMode,
       authorFilter,
       pageNumberFormat,
-      compatibilityMode
+      compatibilityMode,
+      hyphenation
     )
   ) {
     return entry.producer;
@@ -151,7 +172,8 @@ export function passProducerOf(
     (displayMode === DEFAULT_REVISION_DISPLAY_MODE ? '' : `|rev:${displayMode}`) +
     (authorFilter ? `|reviewers:${authorFilter.cacheKey}` : '') +
     (pageNumberFormat !== undefined ? `|pnf:${pageNumberFormat}` : '') +
-    (compatibilityMode !== undefined ? `|compat:${compatibilityMode}` : '');
+    (compatibilityMode !== undefined ? `|compat:${compatibilityMode}` : '') +
+    (hyphenation > 0 ? `|hyph:${hyphenation}` : '');
   const fresh: PassProducerEntry = {
     base,
     noteMarks,
@@ -160,6 +182,7 @@ export function passProducerOf(
     authorFilter,
     pageNumberFormat,
     compatibilityMode,
+    hyphenation,
     producer,
   };
   if (styleCascade) passProducersByCascade.set(styleCascade, fresh);

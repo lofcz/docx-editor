@@ -1,6 +1,6 @@
 // A control a content edit emptied shows its prompt again.
 //
-// Word's rule: delete the last character of a text, date or list control and the
+// The rule: delete the last character of a text, date or list control and the
 // placeholder comes back under `w:showingPlcHdr`, ready for the next keystroke to replace
 // it whole. The text is the glossary block's that `w:placeholder/w:docPart` names, which the
 // store hands in through `EditOptions.placeholderText`; without one, the type's own prompt
@@ -10,6 +10,7 @@
 
 import type { ContentControlKind } from '../package/content-control-nodes.ts';
 import {
+  contentControlsIn,
   contentControlPropertiesContainerOf,
   contentControlPropertiesOf,
 } from '../package/content-control-nodes.ts';
@@ -23,22 +24,19 @@ import { MAX_INLINE_CONTAINER_DEPTH } from '../package/ooxml-shared.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { isInlineControl, isWml } from './content-control-checkbox.ts';
 import {
-  clearPlaceholder,
   contentWithText,
   editedProperties,
   enclosingContentControls,
-  placeholderControlForInsertion,
   promptFor,
 } from './tree-op-content-controls.ts';
-import { withParagraphDiff } from './content-control-value-content.ts';
-import { insertsBeforePrompt } from './tree-op-prompt-bias.ts';
 import {
   contentControlContentOf,
+  declaredLockOf,
   findContentControl,
   isRunPropertiesNode,
 } from './tree-op-nodes.ts';
 import { paragraphLength } from './tree-op-segments.ts';
-import type { TreeDocOp, TreeOpEffect, TreeOpResult } from './tree-op-types.ts';
+import type { TreeOpEffect, TreeOpResult } from './tree-op-types.ts';
 
 /** The placeholder of a control without prompt text of its own: five spaces. */
 const DECISION_PLACEHOLDER = '     ';
@@ -62,11 +60,27 @@ export function holdsContent(node: OoxmlNode, depth: number): boolean {
 }
 
 /**
+ * The outermost controls in `node` that are locked against removal. `w:lock` (CT_Lock) with
+ * `ST_Lock` `sdtLocked` or `sdtContentLocked` forbids deleting the control itself (ECMA-376
+ * Part 1, 17.5.2.23 and 17.18.49), so a prompt must not replace content that holds one, even
+ * when the locked control is empty.
+ */
+function removalLockedControls(node: OoxmlNode, depth: number, found: string[] = []): string[] {
+  if (node.kind === 'textValue' || depth > MAX_INLINE_CONTAINER_DEPTH) return found;
+  if (node.kind === 'contentControl' && declaredLockOf(node).wrapper) found.push(node.id);
+  else for (const child of node.children) removalLockedControls(child, depth + 1, found);
+  return found;
+}
+
+/**
  * Restore the prompt of a control the edit in `result` has just emptied. The wrapper stays,
  * the type's prompt goes back under `w:showingPlcHdr`, and the next keystroke replaces it
  * whole. Deleting the last character used to leave a zero-width control the caret could not
  * enter, which read as the control having vanished. A control that still holds content,
- * already shows its prompt, or has no prompt to show leaves `result` unchanged.
+ * already shows its prompt, or has no prompt to show leaves `result` unchanged. A control that
+ * holds a control locked against removal keeps it, and each empty locked control inside shows
+ * the prompt instead: its type's prompt for a content edit, the decision's placeholder for a
+ * decision.
  */
 export function restoreEmptiedPlaceholder(
   result: TreeOpResult,
@@ -91,6 +105,12 @@ export function restoreEmptiedPlaceholder(
   if (!PROMPT_KINDS.has(summary.type) && !untypedPrompt) return result;
   const content = contentControlContentOf(control);
   if (!content || holdsContent(content, 0)) return result;
+  const locked = removalLockedControls(content, 0);
+  if (locked.length > 0) {
+    let restored: TreeOpResult = result;
+    for (const id of locked) restored = restoreEmptiedPlaceholder(restored, id, options, prompt);
+    return restored;
+  }
   const nextId = createNodeIdAllocator(result.part);
   const authored =
     summary.placeholderDocPart === undefined
@@ -154,6 +174,16 @@ const holdsControl = new WeakMap<OoxmlNode, boolean>();
  */
 function holdsContentControl(node: OoxmlNode): boolean {
   if (node.kind === 'textValue') return false;
+  // The block scan already found the w:sdt descendants (CT_SdtBlock,
+  // CT_SdtRun, §§17.5.2.29, 17.5.2.31). Even a bounded scan returns
+  // its first control. Avoid a second memo for all runs and properties.
+  if (
+    node.kind === 'paragraph' ||
+    node.kind === 'table' ||
+    node.kind === 'tableRow' ||
+    node.kind === 'tableCell'
+  )
+    return contentControlsIn(node).length > 0;
   const known = holdsControl.get(node);
   if (known !== undefined) return known;
   let holds = node.kind === 'contentControl';
@@ -251,44 +281,4 @@ export function promptInsertionOffset(
   const paragraph = findNode(part, paragraphId);
   if (!paragraph || paragraph.kind !== 'paragraph') return planned;
   return Math.min(planned, paragraphLength(paragraph));
-}
-
-/**
- * Typing into a prompt REPLACES it. The transition belongs in the store rather than beside
- * the caret: an automation call and a paste insert text too, and a prompt that survived them
- * would leave the typed characters appended to "Click here to enter text.".
- */
-export function applyPromptTextInsertion(
-  part: OoxmlPart,
-  op: Extract<TreeDocOp, { readonly op: 'insertText' }>,
-  options: EditOptions | undefined,
-  apply: (part: OoxmlPart, op: TreeDocOp, options?: EditOptions) => TreeOpResult
-): TreeOpResult | null {
-  const prompt = placeholderControlForInsertion(part, op.paragraphId, op.offset);
-  if (!prompt) return null;
-  const paragraph = findNode(part, op.paragraphId);
-  if (
-    paragraph?.kind === 'paragraph' &&
-    op.inside === undefined &&
-    insertsBeforePrompt(paragraph, op.offset, prompt.control, op.bias)
-  )
-    return null;
-  // The caret's paragraph is the one the prompt is emptied into, so the insert below
-  // still finds it. A prompt whose content cannot be emptied in place is refused, not
-  // flattened by the insertion path: that path would replace the wrapped cell too.
-  const emptied = clearPlaceholder(part, prompt.control.id, options, op.paragraphId);
-  if (!emptied) return { ok: false, reason: 'unsupported' };
-  const result = apply(
-    emptied,
-    {
-      ...op,
-      offset: promptInsertionOffset(emptied, op.paragraphId, prompt.offset),
-      inside: prompt.control.id,
-    },
-    options
-  );
-  // Emptying the prompt may drop its other paragraphs; the insert's effect must say so.
-  const cleared = findNode(emptied, prompt.control.id);
-  if (!result.ok || !cleared) return result;
-  return { ...result, effect: withParagraphDiff(result.effect, prompt.control, cleared) };
 }

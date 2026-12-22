@@ -1,3 +1,4 @@
+import { isFontFamilyName } from '../store/package/font-family-name.ts';
 import { supportedFontFamilies } from '../layout/supported-font-families.ts';
 // Selectable families are independent of the document and loaded font bytes.
 // The standard choices match the standalone FontPicker. Configured and document
@@ -11,9 +12,9 @@ import { supportedFontFamilies } from '../layout/supported-font-families.ts';
 // Symbol faces are NOT excluded, deliberately. The editor asks a resolver for the face a
 // `w:sym` names, so an app can supply the Wingdings a private-use glyph needs — and once it
 // has, the editor can honour that family for text as well, which is the only question the
-// CONFIGURED half of this catalog answers. Word lists installed symbol fonts in its own
+// CONFIGURED half of this catalog answers. A font picker lists installed symbol fonts in its own
 // picker for the same reason. A symbol face also reaches the DOCUMENT half whenever the
-// file declares it in a `w:rFonts`, which Word's checkbox markup does (and which
+// file declares it in a `w:rFonts`, which standard checkbox markup does (and which
 // `applySetContentControlValue` mints when a user ticks one), supplied or not: the document
 // half is a catalog of what the file names, and has always offered names nothing can paint.
 
@@ -37,15 +38,8 @@ const STANDARD_FONT_FAMILIES: readonly string[] = Object.freeze([
 ]);
 
 /**
- * The same family-name bound `document-catalog.ts` and the paint sink enforce: kept in
- * sync by value because each module re-validates at its own boundary (see the note
- * there). Every name this module emits can end up in a CSS `font-family` declaration.
- */
-const FONT_NAME = /^[\p{L}\p{N}\p{M} \-.+_,;]{1,64}$/u;
-
-/**
  * Every family a font picker can offer: standard choices plus the configured catalog
- * (default face, substitution Word-names, host-registered sources) merged with the document's
+ * (default face, substitution family names, host-registered sources) merged with the document's
  * declared families. Deduplicated case-insensitively — configuration first, so its
  * casing wins over a document respelling — and sorted by code point for the same
  * deterministic order as the document derivation. Invalid names are dropped, never
@@ -64,7 +58,7 @@ export function availableFontFamilies(
 ): readonly string[] {
   const byFold = new Map<string, string>();
   const add = (family: string | undefined): void => {
-    if (family === undefined || !FONT_NAME.test(family)) return;
+    if (family === undefined || !isFontFamilyName(family)) return;
     const fold = family.toLowerCase();
     if (!byFold.has(fold)) byFold.set(fold, family);
   };

@@ -9,6 +9,7 @@ import {
   type ShapedGlyph,
   type ShapedCluster,
   type ShapedFontSpan,
+  type ShapingEnvironment,
   type TextShaper,
 } from './shaped-run.ts';
 import { synthesizeSmallCaps } from './synthetic-small-caps.ts';
@@ -19,6 +20,9 @@ import {
   hasColorGlyphTables,
   orderFallbackFacesForCluster,
 } from './color-font-tables.ts';
+import { TEXT_GLYPH_FALLBACK_FAMILY, takesTextGlyphFallbackFirst } from './font-fallback-rules.ts';
+import { hasSymbolPua, needsHostAdvances } from './symbol-encoding.ts';
+import { fallsBackPerCluster } from './font-script-support.ts';
 
 /** Keep fragmented fallback work bounded independently of the original shaping limit. */
 const MAX_FALLBACK_CLUSTERS = 2048;
@@ -28,6 +32,50 @@ const MAX_FALLBACK_CLUSTERS = 2048;
  * each continuation never shapes more than this again.
  */
 const MAX_EMOJI_SEQUENCE = 64;
+
+/**
+ * The environment of a run with another face, or with a fallback order, kept per frozen
+ * environment. A run that needs fallback shapes each cluster in several faces. A new
+ * environment for each of those calls was validated, frozen, and fingerprinted again, which
+ * took more time than the shaping. A frozen environment cannot change, so its identity and
+ * the face give the same environment each time.
+ */
+const environmentsWithFont = new WeakMap<
+  ShapingEnvironment,
+  WeakMap<ResolvedFont, ShapingEnvironment>
+>();
+const environmentsWithFallbackOrder = new WeakMap<
+  ShapingEnvironment,
+  WeakMap<readonly ResolvedFont[], ShapingEnvironment>
+>();
+
+function derivedEnvironment<K extends object>(
+  cache: WeakMap<ShapingEnvironment, WeakMap<K, ShapingEnvironment>>,
+  environment: ShapingEnvironment,
+  key: K,
+  build: () => ShapingEnvironment
+): ShapingEnvironment {
+  if (!Object.isFrozen(environment) || !Object.isFrozen(key)) return build();
+  let byKey = cache.get(environment);
+  if (!byKey) cache.set(environment, (byKey = new WeakMap()));
+  let derived = byKey.get(key);
+  if (!derived) byKey.set(key, (derived = build()));
+  return derived;
+}
+
+/** Whether `font` answers {@link TEXT_GLYPH_FALLBACK_FAMILY}, itself or as its substitute. */
+function isTextGlyphFallbackFace(font: ResolvedFont): boolean {
+  const { family } = font.substitution?.requested ?? font.request;
+  return family.trim().toLowerCase() === TEXT_GLYPH_FALLBACK_FAMILY.toLowerCase();
+}
+
+/** `fonts` with `first` moved to the front in order, or `fonts` when `first` is empty. */
+function textFacesFirst(
+  fonts: readonly ResolvedFont[],
+  first: readonly ResolvedFont[]
+): readonly ResolvedFont[] {
+  return first.length > 0 ? [...first, ...fonts.filter((font) => !first.includes(font))] : fonts;
+}
 
 export function shapeClusterGlyphFallback(
   shaper: TextShaper,
@@ -44,7 +92,9 @@ export function shapeClusterGlyphFallback(
     const next = {
       ...plain,
       text,
-      environment: createShapingEnvironment({ ...input.environment, font }),
+      environment: derivedEnvironment(environmentsWithFont, input.environment, font, () =>
+        createShapingEnvironment({ ...input.environment, font })
+      ),
     };
     return smallCaps(shaper, next, shaper.shape(next));
   };
@@ -55,6 +105,13 @@ export function shapeClusterGlyphFallback(
   const colorFaces = hasColorGlyphTables(input.environment.font)
     ? []
     : fonts.filter(hasColorGlyphTables);
+  // Text characters (`TEXT_GLYPH_FALLBACK_RANGE`) that the run's face lacks take the text face
+  // first: the symbol, math, and Arabic faces ahead of it map many of them too. The painter puts
+  // the same face first in the CSS stack of a run whose script falls back per cluster
+  // (`glyphFallbackStackOf`), so the browser draws those characters in it as well.
+  const textFaces = fallsBackPerCluster(input.environment.script)
+    ? fonts.filter(isTextGlyphFallbackFace)
+    : [];
   // Where the emoji sequence that the last group ends with starts; -1 when it ends with none.
   let sequenceStart = -1;
   for (const cluster of [...primary.clusters].sort((a, b) => a.textStart - b.textStart)) {
@@ -117,7 +174,14 @@ export function shapeClusterGlyphFallback(
       const found = selected.has(key)
         ? selected.get(key)
         : ((missing
-            ? orderFallbackFacesForCluster(fonts, text, clusterAsksForEmoji(text, after))
+            ? textFacesFirst(
+                orderFallbackFacesForCluster(fonts, text, clusterAsksForEmoji(text, after)),
+                textFaces.length > 0 &&
+                  !clusterAsksForEmoji(text, after) &&
+                  takesTextGlyphFallbackFirst(text)
+                  ? textFaces
+                  : []
+              )
             : colorFaces
           ).find((candidate) => {
             try {
@@ -127,10 +191,11 @@ export function shapeClusterGlyphFallback(
             }
           }) ?? null);
       selected.set(key, found ?? null);
-      // A missing cluster that no face draws leaves the run uncovered; an emoji cluster that
-      // no color face draws keeps the primary face's glyph.
+      // A private symbol byte in w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31)
+      // belongs to one face. Keep its missing glyph and advance, so a later
+      // covered cluster can still take its fallback. It stays reportable.
       if (found) font = found;
-      else if (missing) return null;
+      else if (missing && !(text.length === 1 && hasSymbolPua(text))) return null;
     }
     sequenceStart =
       font !== input.environment.font && hasColorGlyphTables(font) ? cluster.textStart : -1;
@@ -139,6 +204,7 @@ export function shapeClusterGlyphFallback(
       previous.end = cluster.textEnd;
     else groups.push({ start: cluster.textStart, end: cluster.textEnd, font });
   }
+  if (groups.length === 1 && groups[0]!.font === input.environment.font) return null;
   const glyphs: ShapedGlyph[] = [],
     clusters: ShapedCluster[] = [],
     fontSpans: ShapedFontSpan[] = [],
@@ -153,7 +219,12 @@ export function shapeClusterGlyphFallback(
     lineGap = 0;
   for (const group of input.environment.direction === 'rtl' ? groups.reverse() : groups) {
     const run = shape(group.font, input.text.slice(group.start, group.end));
-    if (run.glyphs.some((glyph) => glyph.id === 0)) return null;
+    if (
+      group.font === input.environment.font
+        ? needsHostAdvances(run)
+        : run.glyphs.some((glyph) => glyph.id === 0)
+    )
+      return null;
     const first = glyphs.length,
       fontSpan = fontSpans.length;
     for (const glyph of run.glyphs)
@@ -200,6 +271,8 @@ export function shapeClusterGlyphFallback(
         lineGap: fixedPoint(lineGap),
       },
     },
-    { ...input.environment, fallbackOrder: fonts }
+    derivedEnvironment(environmentsWithFallbackOrder, input.environment, fonts, () =>
+      createShapingEnvironment({ ...input.environment, fallbackOrder: fonts })
+    )
   );
 }

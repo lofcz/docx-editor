@@ -7,22 +7,26 @@
   "baseGitCommitDate": "2026-08-24 14:45:47 +0200",
   "inventoryNote": "Kinds, reach, properties, chrome slots, and lifecycle sets are taken from the implementation after rebase onto origin/main. Main added replaceStoryBlocks, setMathEquation, removeMathEquation, and insertFragment (rich-clipboard-fidelity).",
   "counts": {
-    "treeDocOpKinds": 99,
-    "singlePartApply": 85,
-    "headerFooterLifecycle": 7,
+    "treeDocOpKinds": 107,
+    "singlePartApply": 92,
+    "headerFooterLifecycle": 8,
     "noteLifecycle": 5,
     "treeDocOpUnsupported": 2,
     "chromeSlots": 100,
     "chromeCommandWired": 48,
     "chromeProbe": 8,
     "acceptedRunProperties": 20,
+    "chromeSlots": 112,
+    "chromeCommandWired": 56,
+    "chromeProbe": 9,
+    "acceptedRunProperties": 19,
     "acceptedParagraphProperties": 13,
     "insertableContentControlTypes": 5,
     "imageWrapTargets": 9,
     "storyScopeKinds": 3,
-    "namedPackageIntents": 16,
+    "namedPackageIntents": 17,
     "unsupportedRows": 16,
-    "activeOpenSpecChanges": 27
+    "activeOpenSpecChanges": 43
   },
   "storyScopes": [
     {
@@ -75,6 +79,8 @@
       "splitParagraph",
       "splitParagraphMany",
       "joinParagraphs",
+      "joinIntoTable",
+      "pasteTableRows",
       "setRunProperties",
       "setParagraphProperties",
       "setSectionProperties",
@@ -90,12 +96,16 @@
       "deleteBlock",
       "insertTable",
       "moveTable",
+      "moveTableRows",
+      "moveTableRowsOut",
+      "moveTableColumns",
       "insertParagraphBesideTable",
       "insertTableRow",
       "deleteTableRow",
       "insertTableColumn",
       "deleteTableColumn",
       "mergeTableCells",
+      "shiftTableCells",
       "splitTableCell",
       "setTableColumnWidths",
       "setTableRightEdgeWidth",
@@ -111,6 +121,7 @@
       "insertParagraphs",
       "moveInlineDrawing",
       "insertDrawing",
+      "insertEmbeddedObject",
       "replaceDrawingResource",
       "deleteDrawing",
       "resizeDrawing",
@@ -142,6 +153,7 @@
       "unlinkFromPrevious",
       "setSectionFurnitureOptions",
       "setDocumentProtection",
+      "setAutoHyphenation",
       "setWatermark"
     ],
     "noteLifecycle": [
@@ -180,6 +192,8 @@
     "splitParagraph",
     "splitParagraphMany",
     "joinParagraphs",
+    "joinIntoTable",
+    "pasteTableRows",
     "setRunProperties",
     "setParagraphProperties",
     "setSectionProperties",
@@ -197,12 +211,16 @@
     "deleteBlock",
     "insertTable",
     "moveTable",
+    "moveTableRows",
+    "moveTableRowsOut",
+    "moveTableColumns",
     "insertParagraphBesideTable",
     "insertTableRow",
     "deleteTableRow",
     "insertTableColumn",
     "deleteTableColumn",
     "mergeTableCells",
+    "shiftTableCells",
     "splitTableCell",
     "setTableColumnWidths",
     "setTableRightEdgeWidth",
@@ -218,6 +236,7 @@
     "unlinkFromPrevious",
     "setSectionFurnitureOptions",
     "setDocumentProtection",
+    "setAutoHyphenation",
     "setWatermark",
     "insertNote",
     "deleteNote",
@@ -230,6 +249,7 @@
     "insertParagraphs",
     "moveInlineDrawing",
     "insertDrawing",
+    "insertEmbeddedObject",
     "replaceDrawingResource",
     "deleteDrawing",
     "resizeDrawing",
@@ -535,9 +555,13 @@
       "commitPath": "applyTreeOp",
       "storyScopes": ["body", "headerFooter", "notesPart"],
       "storyParity": "same",
-      "commandExposure": ["toggleList"],
+      "commandExposure": ["toggleList", "restartListNumbering", "continueListNumbering"],
       "chromeSlots": ["list.bullet", "list.numbered"],
-      "packageIntents": ["ensureListDefinition", "ensureNumberingLevel"],
+      "packageIntents": [
+        "ensureListDefinition",
+        "ensureNumberingLevel",
+        "ensureRestartedListInstance"
+      ],
       "openSpec": ["typed-ooxml-paragraph-editor"]
     },
     {
@@ -595,6 +619,30 @@
       "openSpec": ["typed-ooxml-paragraph-editor"]
     },
     {
+      "kind": "joinIntoTable",
+      "commitPath": "applyTreeOp",
+      "storyScopes": ["body", "headerFooter", "notesPart"],
+      "storyParity": "same",
+      "commandExposure": ["surface-input"],
+      "packageIntents": [],
+      "openSpec": ["typed-ooxml-paragraph-editor"]
+    },
+    {
+      "kind": "pasteTableRows",
+      "commitPath": "applyTreeOp",
+      "storyScopes": ["body", "headerFooter", "notesPart"],
+      "storyParity": "same",
+      "commandExposure": ["paste"],
+      "packageIntents": [
+        "withPart",
+        "withNewPart",
+        "withRelationship",
+        "withBinaryPart",
+        "withContentTypeOverride"
+      ],
+      "openSpec": ["rich-clipboard-fidelity"]
+    },
+    {
       "kind": "setRunProperties",
       "commitPath": "applyTreeOp",
       "storyScopes": ["body", "headerFooter", "notesPart"],
@@ -649,8 +697,8 @@
       "commitPath": "applyTreeOp",
       "storyScopes": ["body", "headerFooter", "notesPart"],
       "storyParity": "same",
-      "commandExposure": ["setPageSetup"],
-      "chromeSlots": ["file.pageSetup"],
+      "commandExposure": ["setPageSetup", "setPageNumbering"],
+      "chromeSlots": ["file.pageSetup", "insert.pageNumbers"],
       "packageIntents": [],
       "openSpec": ["typed-ooxml-paragraph-editor"]
     },
@@ -785,6 +833,35 @@
       "openSpec": ["typed-ooxml-paragraph-editor"]
     },
     {
+      "kind": "moveTableRows",
+      "commitPath": "applyTreeOp",
+      "storyScopes": ["body", "headerFooter", "notesPart"],
+      "storyParity": "same",
+      "commandExposure": ["moveRow", "surface-table"],
+      "chromeSlots": ["table.moveRowUp", "table.moveRowDown"],
+      "packageIntents": [],
+      "openSpec": ["typed-ooxml-paragraph-editor"]
+    },
+    {
+      "kind": "moveTableRowsOut",
+      "commitPath": "applyTreeOp",
+      "storyScopes": ["body", "headerFooter", "notesPart"],
+      "storyParity": "same",
+      "commandExposure": ["moveRow"],
+      "packageIntents": [],
+      "openSpec": ["typed-ooxml-paragraph-editor"]
+    },
+    {
+      "kind": "moveTableColumns",
+      "commitPath": "applyTreeOp",
+      "storyScopes": ["body", "headerFooter", "notesPart"],
+      "storyParity": "same",
+      "commandExposure": ["moveColumn"],
+      "chromeSlots": ["table.moveColumnLeft", "table.moveColumnRight"],
+      "packageIntents": [],
+      "openSpec": ["typed-ooxml-paragraph-editor"]
+    },
+    {
       "kind": "insertParagraphBesideTable",
       "commitPath": "applyTreeOp",
       "storyScopes": ["body", "headerFooter", "notesPart"],
@@ -839,6 +916,15 @@
       "openSpec": ["typed-ooxml-paragraph-editor"]
     },
     {
+      "kind": "shiftTableCells",
+      "commitPath": "applyTreeOp",
+      "storyScopes": ["body", "headerFooter", "notesPart"],
+      "storyParity": "same",
+      "commandExposure": ["deleteCells"],
+      "packageIntents": [],
+      "openSpec": ["typed-ooxml-paragraph-editor"]
+    },
+    {
       "kind": "splitTableCell",
       "commitPath": "applyTreeOp",
       "storyScopes": ["body", "headerFooter", "notesPart"],
@@ -879,7 +965,8 @@
       "commitPath": "applyTreeOp",
       "storyScopes": ["body", "headerFooter", "notesPart"],
       "storyParity": "all",
-      "commandExposure": [],
+      "commandExposure": ["toggleHeaderRow"],
+      "chromeSlots": ["table.headerRow"],
       "packageIntents": [],
       "openSpec": ["agent-editing-subset"]
     },
@@ -977,6 +1064,15 @@
       "storyScopes": [],
       "storyParity": "n/a",
       "commandExposure": ["toggleDocumentProtection"],
+      "packageIntents": ["withPart", "withNewPart", "withContentTypeOverride", "withRelationship"],
+      "openSpec": ["typed-ooxml-paragraph-editor"]
+    },
+    {
+      "kind": "setAutoHyphenation",
+      "commitPath": "applyLifecycleOp",
+      "storyScopes": [],
+      "storyParity": "n/a",
+      "commandExposure": ["setAutoHyphenation"],
       "packageIntents": ["withPart", "withNewPart", "withContentTypeOverride", "withRelationship"],
       "openSpec": ["typed-ooxml-paragraph-editor"]
     },
@@ -1098,7 +1194,7 @@
       "commitPath": "applyTreeOp",
       "storyScopes": ["body", "headerFooter", "notesPart"],
       "storyParity": "same",
-      "commandExposure": ["insertImage", "insertTextBox"],
+      "commandExposure": ["insertImage", "insertTextBox", "replaceImage"],
       "chromeSlots": ["image.insert", "insert.textBox"],
       "packageIntents": [
         "withBinaryPart",
@@ -1106,6 +1202,15 @@
         "withRelationship",
         "withContentTypeOverride"
       ],
+      "openSpec": ["typed-drawings-and-images"]
+    },
+    {
+      "kind": "insertEmbeddedObject",
+      "commitPath": "applyTreeOp",
+      "storyScopes": ["body", "headerFooter", "notesPart"],
+      "storyParity": "same",
+      "commandExposure": ["replaceEmbeddedObject"],
+      "packageIntents": ["withBinaryPart", "withEmbeddedImage", "withRelationship"],
       "openSpec": ["typed-drawings-and-images"]
     },
     {
@@ -1216,6 +1321,7 @@
       "storyScopes": ["body"],
       "storyParity": "bodyOnly",
       "commandExposure": ["refreshToc"],
+      "chromeSlots": ["insert.refreshToc"],
       "packageIntents": [],
       "openSpec": ["typed-toc-refresh"]
     },
@@ -1242,7 +1348,7 @@
       "commitPath": "applyTreeOp",
       "storyScopes": ["body"],
       "storyParity": "bodyOnly",
-      "commandExposure": ["refreshRefFieldResults"],
+      "commandExposure": ["refreshRefFieldResults", "updateFields"],
       "packageIntents": [],
       "openSpec": []
     },
@@ -1415,6 +1521,12 @@
       "file": "packages/core/src/store/package/numbering-part.ts",
       "publicExport": false,
       "role": "Ensure a numbering level exists for a list definition."
+    },
+    {
+      "name": "ensureRestartedListInstance",
+      "file": "packages/core/src/store/package/numbering-restart.ts",
+      "publicExport": false,
+      "role": "Add a list instance that restarts its definition's numbering."
     }
   ],
   "chromeSlots": {
@@ -1425,6 +1537,7 @@
       "styles.style",
       "font.family",
       "font.size",
+      "font.changeCase",
       "text.bold",
       "text.italic",
       "text.underline",
@@ -1463,6 +1576,7 @@
       "review.comments",
       "review.addComment",
       "review.authors",
+      "review.language",
       "review.editingMode",
       "contentControl.showAll",
       "contentControl.formFill",
@@ -1497,6 +1611,11 @@
       "table.cellFill",
       "table.mergeCells",
       "table.splitCell",
+      "table.headerRow",
+      "table.moveRowUp",
+      "table.moveRowDown",
+      "table.moveColumnLeft",
+      "table.moveColumnRight",
       "paragraph.dialog",
       "file.open",
       "file.save",
@@ -1516,9 +1635,14 @@
       "insert.sectionBreakNextPage",
       "insert.sectionBreakContinuous",
       "insert.toc",
+      "insert.refreshToc",
       "insert.bookmark",
       "insert.goToBookmark",
-      "insert.watermark"
+      "insert.header",
+      "insert.footer",
+      "insert.pageNumbers",
+      "insert.watermark",
+      "layout.hyphenation"
     ],
     "commandWired": [
       "history.undo",
@@ -1556,6 +1680,11 @@
       "review.comments",
       "contentControl.remove",
       "table.mergeCells",
+      "table.headerRow",
+      "table.moveRowUp",
+      "table.moveRowDown",
+      "table.moveColumnLeft",
+      "table.moveColumnRight",
       "insert.textBox",
       "insert.footnote",
       "insert.endnote",
@@ -1567,8 +1696,11 @@
       "insert.sectionBreakNextPage",
       "insert.sectionBreakContinuous",
       "insert.toc",
+      "insert.refreshToc",
       "insert.bookmark",
-      "insert.goToBookmark"
+      "insert.goToBookmark",
+      "insert.header",
+      "insert.footer"
     ],
     "probe": [
       "text.link",
@@ -1578,6 +1710,7 @@
       "table.splitCell",
       "paragraph.dialog",
       "file.pageSetup",
+      "insert.pageNumbers",
       "insert.watermark"
     ],
     "unwiredCommandShaped": [
@@ -1626,7 +1759,7 @@
     },
     {
       "id": "table-properties-header-select",
-      "commands": ["toggleHeaderRow", "selectTableRegion", "setTableProperties"],
+      "commands": ["selectTableRegion", "setTableProperties"],
       "layer": "EditorCommand",
       "evidence": "planTableCommand refuses command '…' is not supported by the tree editor. No TreeDocOp.",
       "openSpec": ["typed-ooxml-paragraph-editor"]
@@ -1846,6 +1979,71 @@
       "notes": "Performance. No new mutation kind."
     },
     {
+      "name": "incremental-document-reads",
+      "role": "independent",
+      "notes": "Read reuse and navigation add no mutation kind."
+    },
+    {
+      "name": "collaboration-conflict-checks",
+      "role": "independent",
+      "notes": "Conflict checks exercise existing operations. They add no mutation kind."
+    },
+    {
+      "name": "collaboration-paragraph-boundaries",
+      "role": "collaboration-packaging",
+      "notes": "Plans how collaboration preserves text across existing joins and splits. Adds no mutation kind."
+    },
+    {
+      "name": "editor-action-work-budgets",
+      "role": "independent",
+      "notes": "Action profiling and read limits add no mutation kind."
+    },
+    {
+      "name": "painted-caret-reads",
+      "role": "independent",
+      "notes": "Native selection lookup adds no mutation kind."
+    },
+    {
+      "name": "incremental-find-results",
+      "role": "independent",
+      "notes": "Incremental search adds no mutation kind."
+    },
+    {
+      "name": "bookmark-point-reads",
+      "role": "independent",
+      "notes": "Single bookmark lookup adds no mutation kind."
+    },
+    {
+      "name": "covered-toc-reads",
+      "role": "independent",
+      "notes": "Table of contents lookup adds no mutation kind."
+    },
+    {
+      "name": "reuse-body-line-ownership",
+      "role": "independent",
+      "notes": "Body line lookup adds no mutation kind."
+    },
+    {
+      "name": "editor-action-triage",
+      "role": "independent",
+      "notes": "Development feedback adds no mutation kind."
+    },
+    {
+      "name": "selected-chart-reads",
+      "role": "independent",
+      "notes": "Chart selection lookup adds no mutation kind."
+    },
+    {
+      "name": "navigation-during-opening",
+      "role": "independent",
+      "notes": "Early navigation adds no mutation kind."
+    },
+    {
+      "name": "large-input-feedback",
+      "role": "independent",
+      "notes": "Browser timing adds no mutation kind."
+    },
+    {
       "name": "document-navigation-pane",
       "role": "independent",
       "notes": "Navigation chrome. No new mutation kind."
@@ -1864,6 +2062,11 @@
       "name": "collaboration-room-compaction",
       "role": "collaboration-packaging",
       "notes": "Compacts a live room's stored history. Adds no TreeDocOp kind, so the freeze holds."
+    },
+    {
+      "name": "guard-incomplete-collaboration-rooms",
+      "role": "collaboration-packaging",
+      "notes": "Preserves pending updates across room saves and upgrades. Adds no TreeDocOp kind."
     }
   ],
   "remainingAmbiguity": [
@@ -1901,7 +2104,7 @@
     },
     {
       "id": "openspec-non-directory",
-      "detail": "openspec/changes/word-fidelity-review-findings.md sits beside change directories. It is not an OpenSpec change."
+      "detail": "openspec/changes/layout-fidelity-review-findings.md sits beside change directories. It is not an OpenSpec change."
     }
   ]
 }

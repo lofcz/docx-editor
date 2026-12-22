@@ -16,11 +16,19 @@ import {
 import { SplitTextSources, type SplitTextRange } from './split-text-sources.ts';
 import { captureInsertionBoundary } from './split-text-boundaries.ts';
 import {
-  MERGED_KINDS,
+  isThreadEntry,
+  orphanThreadEntry,
   sharedChildShell,
   singletonLayout,
+  threadEntryKey,
+  threadEntryResolved,
   type ChildShell,
+  type ShownThreadEntries,
 } from './singleton-children.ts';
+import { isW15Attribute, threadEntryCopiesOf } from './thread-entry-copies.ts';
+import { mergedChildList } from './merged-child-list.ts';
+import { projectedMerges } from './projected-merges.ts';
+import { journalLiveKeys, releaseOrphanEntries } from './thread-entry-liveness.ts';
 import { PACKAGE_NODES_KEY, NODE_TEXT_FIELD, makeTextRecord, type SharedRecord } from './schema.ts';
 import { splitWinnerOrder } from './split-dedup.ts';
 import { splitSiblingOrder, type SiblingRanks } from './split-sibling-order.ts';
@@ -30,7 +38,7 @@ import type { DocumentRegistry } from './registry.ts';
 import type { LogicalId } from './identity.ts';
 import { sharedEffect, type SharedEffect, type SharedNodeDescriptor } from './shared-effect.ts';
 import { routeInlineEffects, type InlinePlan } from './paragraph-text-writer.ts';
-import { atomicRecordOwnership } from './atomic-record-ownership.ts';
+import { totalNodeCount } from './opaque-parts.ts';
 
 type ProjectionRefusal = Extract<ApplyJournalResult, { readonly ok: false }>;
 
@@ -128,8 +136,7 @@ class TextCoordinates {
     if (range) return this.value(range.sourceId).slice(range.start, range.end);
     let value = this.strings.get(id);
     if (value === undefined) {
-      const record = this.registry.hasNode(id) ? this.registry.record(id) : null;
-      value = record && 'value' in record ? record.value : '';
+      value = this.registry.hasNode(id) ? this.registry.textOf(id).toString() : '';
       for (const splice of this.histories.get(id) ?? []) {
         value =
           value.slice(0, splice.start) +
@@ -269,9 +276,6 @@ class VisibleJournalProjection extends JournalProjection {
   ) {
     super(shared);
   }
-  override sharedChildCount(id: LogicalId): number {
-    return this.raw.sharedChildCount(id);
-  }
   override node(id: LogicalId): ReturnType<JournalProjection['node']> {
     const node = super.node(id);
     if (node && !this.filtered.has(id)) {
@@ -326,6 +330,10 @@ export interface ShownTree {
   shownPartChildren(rootId: LogicalId): readonly LogicalId[] | null;
   /** The node the tree shows `id` under, or null when it does not show it. */
   shownParentOf(id: LogicalId): LogicalId | null;
+  /** The members a part root adopted and hides as repeats of ones it shows. */
+  hiddenPartChildren?(rootId: LogicalId): readonly LogicalId[];
+  /** The thread entries the tree shows, by thread part root (`ShownThreadEntries`). */
+  shownThreadEntries?(): ShownThreadEntries | null;
 }
 
 const NOTHING_SHOWN: ShownTree = { shownPartChildren: () => null, shownParentOf: () => null };
@@ -362,7 +370,7 @@ export function projectJournalToShared(
   const incoming = journal.effects.map(sharedEffect);
   const hidden = registry.replacementLoserRuns();
   const minted = incoming.filter((effect) => effect.kind === 'putNode').length;
-  if (registry.nodeCount() + minted > registry.limits.maxNodes) {
+  if (totalNodeCount(registry) + minted > registry.limits.maxNodes) {
     return { ok: false, code: 'too-many-nodes' };
   }
   // Bound incoming lists before collecting future moves. Do not flatten unvalidated
@@ -387,7 +395,7 @@ export function projectJournalToShared(
     }
     if (reinserted.size > registry.limits.maxNodes) return { ok: false, code: 'too-many-nodes' };
   }
-  const raw = new JournalProjection(registry, atomicRecordOwnership(registry, incoming));
+  const raw = new JournalProjection(registry);
   const text = new TextCoordinates(registry, raw);
   const visible = new VisibleJournalProjection(
     registry,
@@ -398,17 +406,26 @@ export function projectJournalToShared(
     (id) => tree.shownPartChildren(id)
   );
   const descriptors = new Map<LogicalId, SharedNodeDescriptor>();
+  // The paraId of each thread entry this journal creates, as the materializer will read it.
+  const entryKeys = new Map<LogicalId, string>();
+  // The tree hides a peer's thread entry whose comment is gone. One this journal creates shows.
+  const liveKeys = journalLiveKeys(() => tree.shownThreadEntries?.() ?? null, entryKeys);
+  // The thread entries this journal creates resolved, which the rule prefers over a copy.
+  const resolvedEntries = new Set<LogicalId>();
   const kindOf = (id: LogicalId): string | null => descriptors.get(id)?.kind ?? registry.kindOf(id);
   const shellOf = (id: LogicalId): ChildShell | null => {
     const descriptor = descriptors.get(id);
     if (!descriptor) return sharedChildShell(registry, id);
-    return descriptor.kind === 'textValue'
-      ? { kind: 'textValue', namespaceUri: '', localName: '' }
-      : {
-          kind: descriptor.kind,
-          namespaceUri: descriptor.qname.namespaceUri,
-          localName: descriptor.qname.localName,
-        };
+    if (descriptor.kind === 'textValue')
+      return { kind: 'textValue', namespaceUri: '', localName: '' };
+    const key = entryKeys.get(id);
+    return {
+      kind: descriptor.kind,
+      namespaceUri: descriptor.qname.namespaceUri,
+      localName: descriptor.qname.localName,
+      ...(key === undefined ? {} : { key }),
+      ...(resolvedEntries.has(id) ? { resolved: true } : {}),
+    };
   };
   // Indexes of the children a replica shows under `parentId`, in the order it shows them.
   // This is the materializer's rule, so a local edit's visible indexes map back exactly:
@@ -492,7 +509,9 @@ export function projectJournalToShared(
     const layout = singletonLayout(
       parentKind === 'generic' ? (shellOf(parentId) ?? parentKind) : parentKind,
       base.map((index) => children[index]!),
-      shellOf
+      shellOf,
+      liveKeys(parentId),
+      parentKind === 'paragraphProperties' && merges.copiesOf(parentId).length > 0
     );
     if (!layout) return { positions: base, companions: new Map(), repeats };
     const companions = new Map<number, readonly number[]>();
@@ -614,9 +633,22 @@ export function projectJournalToShared(
     const shown = tree.shownPartChildren(parentId);
     const parent = raw.node(parentId);
     if (!shown || !parent || parent.isText) return;
+    // Repeats it hides are listed after what it shows, so the singleton rule hides them
+    // again and deleting the member they repeat deletes them with it.
+    const repeats = tree.hiddenPartChildren?.(parentId) ?? [];
     const listed = parent.children;
-    if (shown.length === listed.length && shown.every((id, at) => listed[at] === id)) return;
-    for (const id of shown) {
+    // A thread entry the tree hides for a deleted comment stays where it is listed.
+    const keys = liveKeys(parentId);
+    const plain = keys ? listed.filter((id) => !orphanThreadEntry(id, shellOf(id), keys)) : listed;
+    if (
+      repeats.length === 0 &&
+      shown.length === plain.length &&
+      shown.every((id, at) => plain[at] === id)
+    ) {
+      return;
+    }
+    const order = [...shown, ...repeats];
+    for (const id of order) {
       if (listed.includes(id)) continue;
       for (const lister of registry.listingParents(id)) {
         const source = raw.node(lister);
@@ -631,13 +663,13 @@ export function projectJournalToShared(
         });
       }
     }
-    const kept = listed.filter((id) => !shown.includes(id));
+    const kept = listed.filter((id) => !order.includes(id));
     emit({
       kind: 'spliceChildren',
       parentLogicalId: parentId,
       start: 0,
       deleteCount: listed.length,
-      childLogicalIds: [...shown, ...kept],
+      childLogicalIds: [...order, ...kept],
     });
   };
   // A proposal of a concurrent split shows on another paragraph mark than the one that lists
@@ -721,67 +753,15 @@ export function projectJournalToShared(
       childLogicalIds: adopted,
     });
   };
-  // The children a winning property container shows from its hidden copies, in shared state.
-  const mergedCopiesOf = (containerId: LogicalId): LogicalId[] => {
-    if (!MERGED_KINDS.has(kindOf(containerId) ?? '')) return [];
-    const parentId = registry.parentOf(containerId);
-    const parent = parentId ? raw.node(parentId) : null;
-    if (!parentId || !parent || parent.isText) return [];
-    const copies = visibleLayout(parentId, parent.children).companions.get(
-      parent.children.indexOf(containerId)
-    );
-    // A copy that shows on another paragraph mark (`split-mark-moves.ts`) merges nowhere here.
-    const moves = splitMarkMoves(registry);
-    return (copies ?? [])
-      .map((index) => parent.children[index]!)
-      .filter((id) => !moves.movedOut(parentId, id));
-  };
-  const mergedChildrenOf = (containerId: LogicalId): LogicalId[] => {
-    const out: LogicalId[] = [];
-    for (const copyId of mergedCopiesOf(containerId)) {
-      const copy = raw.node(copyId);
-      if (copy && !copy.isText) out.push(...copy.children);
-    }
-    return out;
-  };
-  // A winning property container also shows the children of the copies a concurrent peer
-  // wrote (`partitionWithMerges`). Before a journal addresses its children, list those where
-  // they are shown, after its own, so the edit lands on the property its author saw.
-  const mergedWhereShown = new Set<LogicalId>();
-  const listMergedWhereShown = (containerId: LogicalId): void => {
-    if (mergedWhereShown.has(containerId) || !MERGED_KINDS.has(kindOf(containerId) ?? '')) return;
-    mergedWhereShown.add(containerId);
-    // A mark's run properties can themselves be children of merged paragraph properties.
-    // Collect the outer copies first so the inner edit reaches every listing it stands for.
-    const parentId = registry.parentOf(containerId);
-    if (parentId) listMergedWhereShown(parentId);
-    const container = raw.node(containerId);
-    if (!container || container.isText) return;
-    const moved: LogicalId[] = [];
-    for (const copyId of mergedCopiesOf(containerId)) {
-      const copy = raw.node(copyId);
-      if (!copy || copy.isText || copy.children.length === 0) continue;
-      const children = [...copy.children];
-      emit({
-        kind: 'spliceChildren',
-        parentLogicalId: copyId,
-        start: 0,
-        deleteCount: children.length,
-        childLogicalIds: [],
-      });
-      for (const id of children) {
-        if (!container.children.includes(id) && !moved.includes(id)) moved.push(id);
-      }
-    }
-    if (moved.length === 0) return;
-    emit({
-      kind: 'spliceChildren',
-      parentLogicalId: containerId,
-      start: raw.node(containerId)!.children.length,
-      deleteCount: 0,
-      childLogicalIds: moved,
-    });
-  };
+  const merges = projectedMerges({
+    kindOf,
+    registry,
+    raw,
+    shellOf,
+    companionsOf: (parentId, children) => visibleLayout(parentId, children).companions,
+  });
+  const mergedChildrenOf = merges.childrenOf;
+
   const recording: SplitTextRecordingRegistry = {
     limits: registry.limits,
     projectedTextValue: (id) => (raw.node(id)?.isText ? text.value(id) : null),
@@ -836,6 +816,19 @@ export function projectJournalToShared(
       projectEffect(visible, effect);
       if (effect.kind === 'putNode')
         descriptors.set(effect.descriptor.logicalId, effect.descriptor);
+      if (effect.kind === 'setAttribute' && isW15Attribute(effect.qname, 'paraId')) {
+        const shell = shellOf(effect.logicalId);
+        if (shell && descriptors.has(effect.logicalId) && isThreadEntry(shell)) {
+          if (effect.value === null) entryKeys.delete(effect.logicalId);
+          else entryKeys.set(effect.logicalId, threadEntryKey(effect.value));
+        }
+      }
+      const writesDone = effect.kind === 'setAttribute' && isW15Attribute(effect.qname, 'done');
+      if (writesDone && descriptors.has(effect.logicalId)) {
+        if (effect.value !== null && threadEntryResolved(effect.value)) {
+          resolvedEntries.add(effect.logicalId);
+        } else resolvedEntries.delete(effect.logicalId);
+      }
       if (effect.kind === 'spliceText') {
         const range = text.range(effect.logicalId);
         emit(
@@ -854,21 +847,24 @@ export function projectJournalToShared(
         listPartMembersAsShown(effect.parentLogicalId);
         listMarksWhereShown(effect.parentLogicalId);
         listAdoptedWhereShown(effect.parentLogicalId);
-        listMergedWhereShown(effect.parentLogicalId);
         const parent = raw.node(effect.parentLogicalId);
         if (!parent || parent.isText) return { ok: false, code: 'invalid-bound' };
-        const { positions, companions, repeats } = visibleLayout(
+        const list = mergedChildList(
+          raw,
           effect.parentLogicalId,
-          parent.children
+          merges.copiesOf(effect.parentLogicalId),
+          emit
         );
+        const children = list.children();
+        const { positions, companions, repeats } = visibleLayout(effect.parentLogicalId, children);
         const removed = positions
           .slice(effect.start, effect.start + effect.deleteCount)
-          .map((index) => parent.children[index]!);
+          .map((index) => children[index]!);
         if (effect.deleteCount === 0) {
           const ids = effect.childLogicalIds;
-          emit({
+          list.splice({
             ...effect,
-            start: insertionIndex(effect.parentLogicalId, parent.children, effect.start, ids),
+            start: insertionIndex(effect.parentLogicalId, children, effect.start, ids),
           });
         } else {
           // Delete only visible entries. Hidden entries between them belong to another branch;
@@ -887,13 +883,13 @@ export function projectJournalToShared(
             // Delete from the highest index down, then insert where the range began.
             const doomed = [...selected, ...hiddenCopies].sort((left, right) => right - left);
             for (const index of doomed) {
-              emit({ ...effect, start: index, deleteCount: 1, childLogicalIds: [] });
+              list.splice({ ...effect, start: index, deleteCount: 1, childLogicalIds: [] });
             }
-            const after = raw.node(effect.parentLogicalId);
-            if (effect.childLogicalIds.length > 0 && after && !after.isText) {
+            const after = list.children();
+            if (effect.childLogicalIds.length > 0) {
               const ids = effect.childLogicalIds;
-              const at = insertionIndex(effect.parentLogicalId, after.children, effect.start, ids);
-              emit({ ...effect, start: at, deleteCount: 0 });
+              const at = insertionIndex(effect.parentLogicalId, after, effect.start, ids);
+              list.splice({ ...effect, start: at, deleteCount: 0 });
             }
             selected.length = 0;
           }
@@ -901,7 +897,7 @@ export function projectJournalToShared(
           while (end > 0) {
             let first = end - 1;
             while (first > 0 && selected[first - 1] === selected[first]! - 1) first -= 1;
-            emit({
+            list.splice({
               ...effect,
               start: selected[first]!,
               deleteCount: end - first,
@@ -929,24 +925,42 @@ export function projectJournalToShared(
         listPartMembersAsShown(effect.destinationParentLogicalId);
         listMarksWhereShown(effect.destinationParentLogicalId);
         listAdoptedWhereShown(effect.destinationParentLogicalId);
-        listMergedWhereShown(effect.destinationParentLogicalId);
         const parent = raw.node(effect.destinationParentLogicalId);
         if (!parent || parent.isText) return { ok: false, code: 'invalid-bound' };
-        const children = parent.children.filter((id) => id !== effect.logicalId);
+        const list = mergedChildList(
+          raw,
+          effect.destinationParentLogicalId,
+          merges.copiesOf(effect.destinationParentLogicalId),
+          emit
+        );
+        const children = list.children().filter((id) => id !== effect.logicalId);
+        const index = insertionIndex(
+          effect.destinationParentLogicalId,
+          children,
+          effect.destinationIndex,
+          [effect.logicalId]
+        );
+        const target = list.position(index, effect.logicalId);
         emit({
           ...effect,
-          destinationIndex: insertionIndex(
-            effect.destinationParentLogicalId,
-            children,
-            effect.destinationIndex,
-            [effect.logicalId]
-          ),
+          destinationParentLogicalId: target.parent,
+          destinationIndex: target.index,
         });
+      } else if (writesDone && !descriptors.has(effect.logicalId)) {
+        const copies = threadEntryCopiesOf(registry, raw, tree, effect.logicalId);
+        emit(effect);
+        for (const copy of copies) emit({ ...effect, logicalId: copy });
       } else {
         emit(effect);
+        if (effect.kind === 'setAttribute') {
+          for (const copy of merges.mirrorsOf(effect.logicalId))
+            emit({ ...effect, logicalId: copy });
+        }
       }
       if (refusal) return refusal;
     }
+    releaseOrphanEntries(registry, raw, incoming, tree.shownThreadEntries?.() ?? null, emit);
+    if (refusal) return refusal;
     return { ok: true, journal: { effects }, plan: routed.plan, listed };
   } finally {
     text.destroy();

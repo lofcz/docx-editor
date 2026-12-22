@@ -1,4 +1,5 @@
-// Word's "field shading: when selected", which is a CARET question, not a layout one.
+import { paintedTargets } from '../output/semantic-paint-retained.ts';
+// "Field shading: when selected", which is a CARET question, not a layout one.
 //
 // The mode shades a field only while the insertion point is inside it. Resolving that in layout
 // would put the caret into the per-block cache key and remeasure the document on every arrow
@@ -10,8 +11,6 @@
 // most one query per caret move, against a document that never relayouts.
 
 const ACTIVE_CLASS = 'docx-field-atom--active';
-/** What paint adds only where shading is enabled for that field. */
-const SHADABLE_CLASS = 'docx-field-atom';
 
 /** Where the caret is, in the model's own addressing. */
 export interface FieldShadingCaret {
@@ -39,7 +38,7 @@ const shadingStateByLayer = new WeakMap<HTMLElement, LayerShadingState>();
  *
  * `caret` is null when the selection is not collapsed, and every mark then comes off: a range
  * draws its own highlight, and a second background under one end of it reads as a second
- * selection. Focus and IME composition are deliberately NOT part of that test — Word keeps a
+ * selection. Focus and IME composition are deliberately NOT part of that test — the engine keeps a
  * field shaded while the caret is in it, and losing the shading on every blur would flicker it
  * away each time the user reached for the toolbar.
  *
@@ -81,17 +80,17 @@ export function syncActiveFieldShading(
   // engine-minted, but it is built from a PART NAME, and part names come out of the file — so
   // it is attacker-influenced text, and the only way to interpolate it safely into a selector
   // is not to.
-  const candidates = pagesLayer.getElementsByClassName(SHADABLE_CLASS);
-  if (candidates.length === 0) return;
-  for (let i = 0; i < candidates.length; i++) {
-    const candidate = candidates[i] as HTMLElement;
-    if (candidate.dataset.paragraphId !== caret.paragraphId) continue;
+  const candidates = paintedTargets(pagesLayer, 'field', caret.paragraphId);
+  for (const candidate of candidates) {
+    // Repeated w:fldChar results (CT_FldChar, ECMA-376 Part 1 §17.16.18)
+    // can put two candidates on every sheet. Read the fixed attribute directly.
+    if (candidate.getAttribute('data-paragraph-id') !== caret.paragraphId) continue;
     // An editable saved result publishes the range of the whole result on each of its pieces.
     const start = Number(candidate.dataset.fieldResultStart ?? candidate.dataset.start);
     const end = Number(candidate.dataset.fieldResultEnd ?? candidate.dataset.end);
     if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
     // Half-open on the left, INCLUSIVE on the right: a field is one model unit, so a caret
-    // resting at either edge is a caret Word considers inside it. Excluding the trailing edge
+    // resting at either edge is a caret inside it. Excluding the trailing edge
     // made the shading flicker off as the caret arrived at the field from the left.
     if (caret.offset < start || caret.offset > end) continue;
     // Every span, not the first. Line breaking splits a field's result at its spaces like any

@@ -39,6 +39,8 @@ export const MC_NAMESPACE_URI = 'http://schemas.openxmlformats.org/markup-compat
 export const XSI_NAMESPACE_URI = 'http://www.w3.org/2001/XMLSchema-instance';
 /** The `w14` wordml-2010 extension namespace — `w14:paraId`/`w14:textId` live here. */
 export const W14_NAMESPACE_URI = 'http://schemas.microsoft.com/office/word/2010/wordml';
+/** The `w15` namespace of comment thread entries (`w15:commentEx`), an extension. */
+export const W15_NAMESPACE_URI = 'http://schemas.microsoft.com/office/word/2012/wordml';
 /** @internal */
 export const DRAWINGML_MAIN_NAMESPACE_URI = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 export const WP_NAMESPACE_URI =
@@ -98,7 +100,21 @@ export function splitQNameShared(authoredName: string): ExpandedName {
 }
 
 /** Attribute lists shorter than this find duplicates by a scan instead of a set. */
-const SCANNED_ATTRIBUTES = 8;
+export const SCANNED_ATTRIBUTES = 8;
+
+/** Compare expanded names in a short, already visited prefix of an attribute list. */
+export function hasEarlierAttribute(
+  attributes: readonly { readonly namespaceUri: string; readonly localName: string }[],
+  count: number,
+  namespaceUri: string,
+  localName: string
+): boolean {
+  for (let i = 0; i < count; i++) {
+    const earlier = attributes[i]!;
+    if (earlier.localName === localName && earlier.namespaceUri === namespaceUri) return true;
+  }
+  return false;
+}
 
 /**
  * Throw when `attributes` already holds the expanded name. Most lists are short, and a scan
@@ -112,10 +128,8 @@ export function rejectDuplicateAttribute(
   state: { seen: Set<string> | undefined }
 ): void {
   if (attributes.length < SCANNED_ATTRIBUTES) {
-    for (const earlier of attributes) {
-      if (earlier.localName === localName && earlier.namespaceUri === namespaceUri)
-        throw new TreeReadError('duplicate-expanded-attribute');
-    }
+    if (hasEarlierAttribute(attributes, attributes.length, namespaceUri, localName))
+      throw new TreeReadError('duplicate-expanded-attribute');
     return;
   }
   if (!state.seen) {
@@ -311,8 +325,8 @@ export function isRangeMarkerKind(
  * Content that is PRESERVED rather than structural, and may therefore sit anywhere a
  * `generic` child may sit.
  *
- * Bookmark markers are the reason this exists. Word writes them between block-level
- * siblings as freely as it writes them between runs — around a table, around a row, at the
+ * Bookmark markers are the reason this exists. Files carry them between block-level
+ * siblings as freely as between runs — around a table, around a row, at the
  * top of the body — so once they carry a typed kind, every container that previously
  * accepted them only as `generic` would stop recognising its own children and DEMOTE. A
  * demoted `w:body` is not a cosmetic loss: nothing downstream finds a paragraph in it, so a
@@ -349,24 +363,17 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
       return children.every(
         (child) => child.kind === 'paragraph' || child.kind === 'table' || isPreservedChild(child)
       );
-    case 'paragraph': {
-      for (let i = 0; i < children.length; i += 1) {
-        const child = children[i]!;
-        if (child.kind === 'paragraphProperties') {
-          if (i !== 0) return false;
-          continue;
-        }
-        if (
-          child.kind !== 'run' &&
-          !isContentRevisionKind(child.kind) &&
-          child.kind !== 'fldSimple' &&
-          !isPreservedChild(child)
-        ) {
-          return false;
-        }
-      }
-      return true;
-    }
+    // w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) allows one leading
+    // property record. A property at any later index also covers duplicates.
+    case 'paragraph':
+      return children.every((child, index) =>
+        child.kind === 'paragraphProperties'
+          ? index === 0
+          : child.kind === 'run' ||
+            isContentRevisionKind(child.kind) ||
+            child.kind === 'fldSimple' ||
+            isPreservedChild(child)
+      );
     /**
      * A hyperlink holds runs and range markers. Anything else it wraps — a drawing, a
      * complex field, a nested content control — stays generic AT ITS POSITION rather than
@@ -377,60 +384,45 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
      * (ECMA-376 §17.16.22), which lists `w:hyperlink` among its members, so nesting is
      * schema-legal and a reader that demoted it would stop the inner link's runs painting.
      */
-    case 'hyperlink': {
+    case 'hyperlink':
       // `EG_PContent` includes the revision wrappers, and a tracked edit inside a link is
       // ordinary, so a `w:ins` here must not demote the link.
-      for (let i = 0; i < children.length; i += 1) {
-        const child = children[i]!;
-        if (
-          child.kind !== 'run' &&
-          child.kind !== 'drawing' &&
+      return children.every(
+        (child) =>
+          child.kind === 'run' ||
+          child.kind === 'drawing' ||
           // `w:fldSimple` is an `EG_PContent` member too, and a linked heading followed by its
           // page number is exactly how a table of contents entry is written. Omitting it
           // demoted the LINK, and layout drops a generic paragraph child whole — so the entry's
           // words and its number both disappeared, not just the field.
-          child.kind !== 'fldSimple' &&
-          !isContentRevisionKind(child.kind) &&
-          !isPreservedChild(child)
-        ) {
-          return false;
-        }
-      }
-      return true;
-    }
+          child.kind === 'fldSimple' ||
+          isContentRevisionKind(child.kind) ||
+          isPreservedChild(child)
+      );
     case 'bookmarkStart':
     case 'bookmarkEnd':
       return children.length === 0;
-    case 'run': {
-      for (let i = 0; i < children.length; i += 1) {
-        const child = children[i]!;
-        const kind = child.kind;
-        if (kind === 'runProperties') {
-          if (i !== 0) return false;
-          continue;
-        }
-        if (
-          kind !== 'text' &&
-          kind !== 'deletedText' &&
-          kind !== 'tab' &&
-          kind !== 'hardBreak' &&
-          kind !== 'bookmarkStart' &&
-          kind !== 'bookmarkEnd' &&
-          kind !== 'commentReference' &&
-          kind !== 'fldChar' &&
-          kind !== 'instrText' &&
-          kind !== 'noteReference' &&
-          kind !== 'noteRef' &&
-          kind !== 'separator' &&
-          kind !== 'continuationSeparator' &&
-          kind !== 'drawing' &&
-          kind !== 'generic'
-        ) {
-          return false;
-        }
-      }
-      return true;
-    }
+    // The same leading-property rule applies to w:r (CT_R, §17.3.2.25).
+    case 'run':
+      return children.every((child, index) =>
+        child.kind === 'runProperties'
+          ? index === 0
+          : child.kind === 'text' ||
+            child.kind === 'deletedText' ||
+            child.kind === 'tab' ||
+            child.kind === 'hardBreak' ||
+            child.kind === 'bookmarkStart' ||
+            child.kind === 'bookmarkEnd' ||
+            child.kind === 'commentReference' ||
+            child.kind === 'fldChar' ||
+            child.kind === 'instrText' ||
+            child.kind === 'noteReference' ||
+            child.kind === 'noteRef' ||
+            child.kind === 'separator' ||
+            child.kind === 'continuationSeparator' ||
+            child.kind === 'drawing' ||
+            child.kind === 'generic'
+      );
     // Revision wrappers carry run-level content and may nest — an insertion inside a
     // deletion is ordinary in a two-round review. Deliberately permissive, like the table
     // arms: demotion to generic is the safe fallback and generic round-trips losslessly.
@@ -444,7 +436,7 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
           child.kind === 'drawing' ||
           // Admitted DELIBERATELY WIDER than the schema: `CT_RunTrackChange` takes
           // `EG_ContentRunContent`, which does not list `w:fldSimple` (that is `EG_PContent`).
-          // Word writes the shape anyway for an inserted cross-reference, and refusing it
+          // Files carry the shape anyway for an inserted cross-reference, and refusing it
           // demoted the WRAPPER rather than the field — the revision stopped being a revision,
           // so the insertion left the page and the review surface together. Demotion is the
           // safe fallback only where the thing demoted is the odd one out; here it is not.
@@ -468,61 +460,42 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
       return children.every(
         (child) => child.kind === 'paragraph' || child.kind === 'table' || isPreservedChild(child)
       );
-    case 'runProperties': {
-      for (let i = 0; i < children.length; i += 1) {
-        if (children[i]!.kind !== 'generic') return false;
-      }
-      return true;
-    }
+    case 'runProperties':
+      return children.every((child) => child.kind === 'generic');
     case 'paragraphProperties': {
-      let seenRPr = false;
-      for (let i = 0; i < children.length; i += 1) {
-        const child = children[i]!;
-        if (child.kind === 'runProperties') {
-          if (seenRPr) return false;
-          seenRPr = true;
-          continue;
-        }
-        if (child.kind !== 'generic') return false;
-        if (
-          seenRPr &&
-          (child.namespaceUri !== WML_NAMESPACE_URI || !PPR_ELEMENTS_AFTER_RPR.has(child.localName))
-        ) {
-          return false;
-        }
-      }
-      return true;
+      const runProperties = children.findIndex((child) => child.kind === 'runProperties');
+      return (
+        children.every((child) => child.kind === 'runProperties' || child.kind === 'generic') &&
+        children.filter((child) => child.kind === 'runProperties').length <= 1 &&
+        (runProperties < 0 ||
+          children
+            .slice(runProperties + 1)
+            .every(
+              (child) =>
+                child.kind === 'generic' &&
+                child.namespaceUri === WML_NAMESPACE_URI &&
+                PPR_ELEMENTS_AFTER_RPR.has(child.localName)
+            ))
+      );
     }
     case 'text':
-    case 'deletedText': {
-      for (let i = 0; i < children.length; i += 1) {
-        if (children[i]!.kind !== 'textValue') return false;
-      }
-      return true;
-    }
+    case 'deletedText':
+      return children.every((child) => child.kind === 'textValue');
     case 'tab':
     case 'hardBreak':
       return children.length === 0;
-    case 'fldChar': {
+    case 'fldChar':
       // `w:ffData` and any other payload stay generic — never typed as executable.
-      for (let i = 0; i < children.length; i += 1) {
-        if (children[i]!.kind !== 'generic') return false;
-      }
-      return true;
-    }
-    case 'instrText': {
-      for (let i = 0; i < children.length; i += 1) {
-        if (children[i]!.kind !== 'textValue') return false;
-      }
-      return true;
-    }
+      return children.every((child) => child.kind === 'generic');
+    case 'instrText':
+      return children.every((child) => child.kind === 'textValue');
     /**
      * `CT_SimpleField`'s content model is `EG_PContent` (§17.16.19), exactly like a
      * hyperlink's — so a revision wrapper inside one is schema-legal and must not demote it.
      *
      * It is also the ONLY way to strike a simple field: `CT_RunTrackChange` takes
      * `EG_ContentRunContent`, which has no `w:fldSimple` in it, so the deletion cannot go
-     * around the field and has to go inside it. Word writes that shape, and refusing it here
+     * around the field and has to go inside it. Files carry that shape, and refusing it here
      * demoted every such field to `generic` on READ as well — losing its addressing.
      */
     case 'fldSimple':
@@ -550,49 +523,27 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
       return children.length === 0;
     // Table arms are deliberately permissive (no ordering constraints): demotion to
     // generic on any violation is the safe fallback, and generic round-trips losslessly.
-    case 'table': {
-      let tblPrCount = 0;
-      let tblGridCount = 0;
-      for (let i = 0; i < children.length; i += 1) {
-        const child = children[i]!;
-        const kind = child.kind;
-        if (kind === 'tableProperties') {
-          if (++tblPrCount > 1) return false;
-        } else if (kind === 'tableGrid') {
-          if (++tblGridCount > 1) return false;
-        } else if (kind !== 'tableRow' && !isPreservedChild(child)) {
-          return false;
-        }
-      }
-      return true;
-    }
-    case 'tableRow': {
-      for (let i = 0; i < children.length; i += 1) {
-        const child = children[i]!;
-        if (child.kind !== 'tableCell' && !isPreservedChild(child)) return false;
-      }
-      return true;
-    }
-    case 'tableCell': {
-      for (let i = 0; i < children.length; i += 1) {
-        const child = children[i]!;
-        if (
-          child.kind !== 'paragraph' &&
-          child.kind !== 'table' &&
-          !isPreservedChild(child)
-        ) {
-          return false;
-        }
-      }
-      return true;
-    }
+    case 'table':
+      return (
+        children.every(
+          (child) =>
+            child.kind === 'tableRow' ||
+            child.kind === 'tableProperties' ||
+            child.kind === 'tableGrid' ||
+            isPreservedChild(child)
+        ) &&
+        children.filter((child) => child.kind === 'tableProperties').length <= 1 &&
+        children.filter((child) => child.kind === 'tableGrid').length <= 1
+      );
+    case 'tableRow':
+      return children.every((child) => child.kind === 'tableCell' || isPreservedChild(child));
+    case 'tableCell':
+      return children.every(
+        (child) => child.kind === 'paragraph' || child.kind === 'table' || isPreservedChild(child)
+      );
     case 'tableGrid':
-    case 'tableProperties': {
-      for (let i = 0; i < children.length; i += 1) {
-        if (children[i]!.kind !== 'generic') return false;
-      }
-      return true;
-    }
+    case 'tableProperties':
+      return children.every((child) => child.kind === 'generic');
     case 'contentControl':
       return validContentControlChildren(children);
     case 'contentControlProperties':
@@ -624,7 +575,7 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
   }
 }
 
-/** XML 1.0 whitespace — the set Word uses for `w:t` boundary semantics. */
+/** XML 1.0 whitespace — the set used for `w:t` boundary semantics. */
 export function isXmlWhitespaceChar(char: string): boolean {
   return char === ' ' || char === '\t' || char === '\r' || char === '\n';
 }

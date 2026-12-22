@@ -1,3 +1,5 @@
+// A w:tab (CT_Empty, ECMA-376 Part 1 §17.3.3.32) advances the line according
+// to its tab stop. Stop the forward scan when the following content settles the answer.
 // The measured piece a broken line is assembled from, and the three pure readings taken over
 // a piece run: where content still follows a tab, how wide the segment after one is, and
 // where a `w:ptab` lands. Extracted from paragraph-flow so that module stays inside its line
@@ -9,13 +11,15 @@ import { PAGE_BREAK_CHAR, type OoxmlProperty } from '@docx-editor.dev/core/store
 import type { FieldAwarePiece, PositionalTab } from './field-projection.ts';
 import type { TabLeader } from './paragraph-tabs.ts';
 import { measureInlineDrawing } from './drawing-layout.ts';
+import type { EquationSpanRecord } from './equation-layout.ts';
 import { canChopPiece } from './layout-owned-piece.ts';
 import { displayText, runStylesEqual, type ResolvedRunStyle } from './run-style.ts';
 import { styleForFontSlot } from './script-itemization.ts';
-import { isFormFieldPlaceholder } from './fixed-width-spaces.ts';
+import { isFormFieldPlaceholder, placeholderMeasureText } from './fixed-width-spaces.ts';
 import * as lineEndSpaces from './line-end-whitespace.ts';
 import { withoutLineEndWhitespace } from './trailing-spaces.ts';
 import type { TextMeasurer } from './semantic-records.ts';
+import { legacyCheckboxAdvancePt } from './field-pieces.ts';
 
 /** One measurable piece of a paragraph: text carrying one property set. */
 export interface Piece {
@@ -29,6 +33,8 @@ export interface Piece {
   readonly projected?: boolean;
   /** When set, measure this instead of `text` (note-mark width reservation). */
   readonly measureText?: string;
+  /** Width of an automatic note number after choosing a font. */
+  readonly noteAdvancePt?: number;
   /** Note citation / mark navigation for paint. */
   readonly noteNav?: {
     readonly scopeId: string;
@@ -44,7 +50,11 @@ export interface Piece {
   /** Bounded OMML equation occupying one UTF-16 model unit. */
   readonly equation?: FieldAwarePiece['equation'];
   readonly inlineWidget?: FieldAwarePiece['inlineWidget'];
+  /** With {@link equation}: the layout inputs that do not live on the shared projection. */
+  readonly equationLayout?: FieldAwarePiece['equationLayout'];
   readonly unsupported?: FieldAwarePiece['unsupported'];
+  /** A field result that lays out as one atom, such as a legacy form control. */
+  readonly fieldAtom?: FieldAwarePiece['fieldAtom'];
   /**
    * The `w:rFonts` slot this piece's text resolves its face through, from
    * `applyEastAsiaFontSlots`. `style` stays the run's real resolution; every measurement
@@ -55,9 +65,37 @@ export interface Piece {
 }
 
 /**
+ * The placeholder of an anchored drawing (`wp:anchor`, CT_Anchor, ECMA-376 Part 1 §20.4.2.3),
+ * or of a hidden or unprojected one. It takes no room on its line, so a tab before it that
+ * reaches the text edge keeps its line, as a tab at the paragraph end does.
+ */
+export function isAnchorPlaceholder(
+  piece: Pick<
+    FieldAwarePiece,
+    | 'projected'
+    | 'text'
+    | 'inlineDrawing'
+    | 'equation'
+    | 'unsupported'
+    | 'noteSeparator'
+    | 'advance'
+  >
+): boolean {
+  return (
+    piece.projected === true &&
+    piece.text === '\uFFFC' &&
+    !piece.inlineDrawing &&
+    !piece.equation &&
+    !piece.unsupported &&
+    !piece.noteSeparator &&
+    !piece.advance
+  );
+}
+
+/**
  * Whether anything that occupies space still follows this tab on its own line.
  *
- * A TRAILING tab does not wrap in Word — same rule as a trailing space. Header lines are
+ * A TRAILING tab does not wrap — same rule as a trailing space. Header lines are
  * routinely authored as `LEFT<tab><tab><tab>RIGHT<tab><tab>`, and treating the last tabs
  * as wrappable opened a new line per tab: the header grew by several lines, and because a
  * header's flow height sets the body's effective top margin, the body was pushed down the
@@ -68,6 +106,74 @@ export interface Piece {
 export function placeableContentSuffixes(
   pieces: readonly Piece[],
   pageBreaksIgnored = false
+): (pieceIndex: number, boundary: number) => boolean {
+  // w:tab (CT_Empty, ECMA-376 Part 1 §17.3.3.32) needs the following
+  // content. Many paragraphs never ask, so build the suffix table on first use.
+  //
+  // Most questions are answered a few characters after the boundary: the space between two
+  // words is followed by the next word. A bounded forward scan answers those without the
+  // table, which holds one entry per character of the paragraph. A long run of spaces or tabs
+  // exhausts the budget, and the table answers from then on, so no question costs more than
+  // the budget plus one table lookup.
+  let table: readonly Uint8Array[] | undefined;
+  return (pieceIndex, boundary) => {
+    if (table === undefined) {
+      const scanned = scanForPlaceableContent(pieces, pieceIndex, boundary, pageBreaksIgnored);
+      if (scanned !== undefined) return scanned;
+      table = buildSuffixes(pieces, pageBreaksIgnored);
+    }
+    return table[pieceIndex]![boundary] === 1;
+  };
+}
+
+/** Characters and pieces one forward scan may visit before the suffix table is built. */
+const CONTENT_SCAN_BUDGET = 64;
+
+/**
+ * The answer {@link buildSuffixes} records at `boundary` of `pieces[pieceIndex]`, found by a
+ * forward scan: the first character or piece that decides it, with the same rules. Undefined
+ * when the budget runs out first.
+ */
+function scanForPlaceableContent(
+  pieces: readonly Piece[],
+  pieceIndex: number,
+  boundary: number,
+  pageBreaksIgnored: boolean
+): boolean | undefined {
+  // Match a lookup outside the suffix array even before the table exists.
+  if (!Number.isInteger(boundary) || boundary < 0 || boundary > pieces[pieceIndex]!.text.length)
+    return false;
+  let budget = CONTENT_SCAN_BUDGET;
+  let cursor = boundary;
+  for (let index = pieceIndex; index < pieces.length; index += 1) {
+    const piece = pieces[index]!;
+    if (
+      piece.inlineDrawing ||
+      piece.equation ||
+      piece.unsupported ||
+      piece.inlineWidget ||
+      isFormFieldPlaceholder(piece)
+    )
+      return true;
+    if (!isAnchorPlaceholder(piece)) {
+      const text = piece.text;
+      for (; cursor < text.length; cursor += 1) {
+        if ((budget -= 1) < 0) return undefined;
+        const ch = text[cursor]!;
+        if (ch === PAGE_BREAK_CHAR && pageBreaksIgnored) continue;
+        if (ch === '\n' || ch === PAGE_BREAK_CHAR) return false;
+        if (ch !== '\t' && !lineEndSpaces.isCollapsibleLineEndWhitespace(ch)) return true;
+      }
+    }
+    if ((budget -= 1) < 0) return undefined;
+    cursor = 0;
+  }
+  return false;
+}
+
+function buildSuffixes(
+  pieces: readonly Piece[],
+  pageBreaksIgnored: boolean
 ): readonly Uint8Array[] {
   const suffixes = new Array<Uint8Array>(pieces.length);
   let follows = false;
@@ -75,20 +181,17 @@ export function placeableContentSuffixes(
     const piece = pieces[pieceIndex]!;
     const suffix = new Uint8Array(piece.text.length + 1);
     suffix[piece.text.length] = follows ? 1 : 0;
-    // An inline picture, widget, and the placeholder of an empty text form field take room.
-    if (piece.inlineDrawing || piece.inlineWidget || isFormFieldPlaceholder(piece)) {
+    // An inline picture, widget, equation, unsupported atom, or empty text form field takes room.
+    if (
+      piece.inlineDrawing ||
+      piece.equation ||
+      piece.inlineWidget ||
+      piece.unsupported ||
+      isFormFieldPlaceholder(piece)
+    ) {
       suffix.fill(1);
-    } else if (!piece.text.includes('\n') && !piece.text.includes(PAGE_BREAK_CHAR)) {
-      // Without a break the answer can change only once, after the last placeable character.
-      let end = piece.text.length;
-      if (!follows) {
-        while (end > 0) {
-          const ch = piece.text[end - 1]!;
-          if (ch !== '\t' && !lineEndSpaces.isCollapsibleLineEndWhitespace(ch)) break;
-          end -= 1;
-        }
-      }
-      suffix.fill(1, 0, end);
+    } else if (isAnchorPlaceholder(piece)) {
+      suffix.fill(follows ? 1 : 0);
     } else {
       for (let cursor = piece.text.length - 1; cursor >= 0; cursor -= 1) {
         const ch = piece.text[cursor]!;
@@ -125,6 +228,14 @@ export interface TabWordBreaks {
   joinedAt(piece: Piece, offset: number): boolean;
 }
 
+// A w:tab (CT_Empty, ECMA-376 Part 1 §17.3.3.32) aligns a FORMTEXT
+// result (§17.16.5.22) between w:fldChar delimiters (CT_FldChar, §17.16.18).
+// Use the same placeholder advances as line layout. Measuring the literal
+// en spaces can move the tab too far right and wrap the field by itself.
+function tabMeasureText(piece: Piece, text: string, style: ResolvedRunStyle): string {
+  return displayText(placeholderMeasureText(piece, text), style);
+}
+
 /** The word right after a tab: its width, and whether every piece of it may be chopped. */
 export interface WordAfterTab {
   readonly width: number;
@@ -154,7 +265,9 @@ export function measureWordAfterTab(
   const result = (): WordAfterTab => ({ width, choppable });
   for (let index = pieceIndex; index < pieces.length; index += 1) {
     const piece = pieces[index]!;
-    if (piece.unsupported || piece.inlineDrawing || piece.equation) return result();
+    if (piece.unsupported || piece.inlineDrawing || piece.equation || piece.inlineWidget)
+      return result();
+    if (isAnchorPlaceholder(piece)) continue;
     const style = styleForFontSlot(piece.style, piece.fontSlot);
     if (isOptionalHyphenPiece(piece)) {
       if (word) width += measurer.measure('-', style);
@@ -190,7 +303,8 @@ export function measureWordAfterTab(
     const slice = piece.text.slice(from, to);
     const visible = pageBreaksIgnored ? slice.replaceAll(PAGE_BREAK_CHAR, '') : slice;
     if (visible) {
-      width += measurer.measure(displayText(visible, style), style);
+      width +=
+        piece.noteAdvancePt ?? measurer.measure(tabMeasureText(piece, visible, style), style);
       if (!canChopPiece(piece)) choppable = false;
     }
     if (ended) return result();
@@ -235,11 +349,13 @@ export function measureTabSegmentOnLine(
   let last = '\t';
   for (let index = pieceIndex; index < pieces.length; index += 1) {
     const piece = pieces[index]!;
-    if (piece.unsupported || piece.inlineDrawing || piece.equation) return null;
+    if (piece.unsupported || piece.inlineDrawing || piece.equation || piece.inlineWidget)
+      return null;
+    if (isAnchorPlaceholder(piece)) continue;
     if (isOptionalHyphenPiece(piece)) return null;
     if (piece.text === PAGE_BREAK_CHAR && pageBreaksIgnored) continue;
     const style = styleForFontSlot(piece.style, piece.fontSlot);
-    const measure = (text: string) => measurer.measure(displayText(text, style), style);
+    const measure = (text: string) => measurer.measure(tabMeasureText(piece, text, style), style);
     let consumed = index === pieceIndex ? offsetInPiece : 0;
     for (const boundary of breaks.boundaries(piece)) {
       if (boundary <= consumed) continue;
@@ -252,7 +368,7 @@ export function measureTabSegmentOnLine(
         penBeforeWord = pen;
       }
       const visible = lineEndSpaces.wordInkWidth(candidate, measure);
-      const width = measure(piece.measureText ?? candidate);
+      const width = piece.noteAdvancePt ?? measure(piece.measureText ?? candidate);
       const spaces = lineEndSpaces.isCollapsibleLineEndWhitespace(candidate);
       const inkWidth = spaces ? 0 : (visible ?? width);
       if (pen + inkWidth > room + 0.001)
@@ -295,7 +411,12 @@ export function measureFollowingTabSegment(
   pieceIndex: number,
   offsetInPiece: number,
   measurer: TextMeasurer,
-  pageBreaksIgnored = false
+  pageBreaksIgnored: boolean,
+  /**
+   * The paragraph's cached equation layouter, so an inline equation (`m:oMath`, ECMA-376 Part 1,
+   * 22.1.2.77) measures the same width that it takes when it is placed on the line.
+   */
+  equationLayoutOf: (piece: Piece) => EquationSpanRecord | null
 ): {
   width: number;
   inkWidth: number;
@@ -330,15 +451,25 @@ export function measureFollowingTabSegment(
   });
   for (let index = pieceIndex; index < pieces.length; index += 1) {
     const piece = pieces[index]!;
+    // Both the whole segment and its fitting prefix align w:tab (CT_Empty,
+    // ECMA-376 Part 1 §17.3.3.32) to its stop (CT_TabStop, §17.3.1.37).
+    // wp:anchor (CT_Anchor, §20.4.2.3) contributes no inline advance.
+    if (isAnchorPlaceholder(piece)) continue;
     const style = styleForFontSlot(piece.style, piece.fontSlot);
-    // An inline picture, placeholder, or host widget advances the segment by its own width.
+    // An inline picture, equation, placeholder, or host widget advances the segment by its own width. So
+    // does a legacy check box (`FORMCHECKBOX`, §17.16.5.20): it takes the advance the line
+    // gives it, not the width of its placeholder glyph.
     const atomWidth = piece.inlineWidget
       ? piece.inlineWidget.width
       : piece.unsupported
         ? piece.unsupported.width
         : piece.inlineDrawing
           ? measureInlineDrawing(piece.inlineDrawing.projection).totalWidth
-          : undefined;
+          : piece.equation
+            ? equationLayoutOf(piece)!.geometry.box.width
+            : piece.fieldAtom?.formControl?.kind === 'checkbox'
+              ? legacyCheckboxAdvancePt(measurer, piece.style)
+              : undefined;
     if (atomWidth !== undefined) {
       if (inNumber && numberEnd === undefined && !sawDecimal) numberEnd = width;
       width += atomWidth;
@@ -360,8 +491,8 @@ export function measureFollowingTabSegment(
       return pageBreaksIgnored ? slice.replaceAll(PAGE_BREAK_CHAR, '') : slice;
     };
     const measure = (end: number) =>
-      end > from ? measurer.measure(displayText(visibleSlice(end), style), style) : 0;
-    const segmentWidth = measure(to);
+      end > from ? measurer.measure(tabMeasureText(piece, visibleSlice(end), style), style) : 0;
+    const segmentWidth = piece.noteAdvancePt ?? measure(to);
     if (!sawDecimal) {
       const dot = piece.text.indexOf('.', from);
       if (numberEnd === undefined) {
@@ -389,7 +520,7 @@ export function measureFollowingTabSegment(
         width +
         (ink.length === to - from
           ? segmentWidth
-          : measurer.measure(displayText(ink, style), style));
+          : measurer.measure(tabMeasureText(piece, ink, style), style));
     width += segmentWidth;
     if (to < piece.text.length) {
       endsAtTab = piece.text[to] === '\t';
@@ -452,7 +583,7 @@ function oneShapedItem(before: Piece, after: Piece): boolean {
  *
  * ONLY `w:alignment` is honoured here; the reference is always the paragraph's own text
  * column (`indentLeft`..`rightEdge`), which is what `w:relativeTo="margin"` — the value
- * every contents field Word generates carries — means. `indent` differs from it only for
+ * every generated contents field carries — means. `indent` differs from it only for
  * an indented paragraph and `leftMargin` only for a ptab pointing backwards, both of which
  * the clamp in `tabAdvanceWidth` already resolves to no advance. `positionalTabOf` still
  * validates the attribute so a hostile value cannot reach geometry if that changes.

@@ -16,7 +16,7 @@
 //
 // A file using neither can still state a reply in Part 1 terms alone, by anchoring it over
 // exactly the characters the parent covers — the ranges are the only part of a thread that
-// survives a producer dropping the extension parts. Read all three, explicit before inferred;
+// survives the loss of the extension parts. Read all three, explicit before inferred;
 // a comment whose text merely opens with "Reply:" is prose and is never treated as structure.
 //
 // IT LIVES IN THE STORE LANE, so every lane reads a reviewer's remarks through one derivation.
@@ -131,7 +131,7 @@ interface MarkerPoint {
  * boundary it sits on, and that boundary is only right if everything before it measured what
  * the ops and the caret say it measures. The private count got two things wrong: it never
  * descended into `w:hyperlink`, so a comment after a link anchored short by the link's length
- * and markers written INSIDE one — which is what Word writes when you comment on link text —
+ * and markers written INSIDE one — which is how files mark a comment on link text —
  * yielded no anchor at all and reported the comment orphaned; and it gave a note reference or
  * an atomic field nothing where the model gives them one unit each.
  */
@@ -224,7 +224,7 @@ function computeMarkersInParagraph(
  * Every comment anchor in one story, in document order.
  *
  * Overlapping and nested ranges are supported because each anchor is resolved independently —
- * Word produces both, and a model that assumed ranges nest cleanly would mis-anchor them.
+ * files contain both, and a model that assumed ranges nest cleanly would mis-anchor them.
  *
  * A start with no matching end anchors to the end of its own paragraph and is reported orphaned
  * rather than guessed at: extending it to the next end marker would attach a reviewer's remark
@@ -297,7 +297,7 @@ function commentAnchorsOfStoryWithPolicy(
  * Every authored paragraph in one story part, in reading order.
  *
  * A notes part also holds separator and continuation-separator stories. They are not editable
- * caret roots, but layout renders them and Word can retain comment markers inside them. Export
+ * caret roots, but layout renders them and they can hold comment markers. Export
  * provenance therefore scans the whole supplied story part, including normal notes, separators,
  * table cells, content controls, and nested textbox stories.
  */
@@ -407,40 +407,79 @@ export function commentsOfPart(part: OoxmlPart): CommentRecord[] {
   const visit = (node: OoxmlNode): void => {
     if (node.kind === 'textValue') return;
     if (node.kind === 'comment') {
-      const id = wml(node, 'id');
-      if (id !== undefined) {
-        const blocks: OoxmlElement[] = [];
-        for (const child of node.children) {
-          if (child.kind === 'paragraph' || child.kind === 'table') blocks.push(child);
-        }
-        const initials = wml(node, 'initials');
-        const date = wml(node, 'date');
-        let last: OoxmlElement | undefined;
-        for (let index = blocks.length - 1; index >= 0; index -= 1) {
-          if (blocks[index]?.kind !== 'paragraph') continue;
-          last = blocks[index];
-          break;
-        }
-        const paraId = last ? attribute(last, W14_NAMESPACE_URI, 'paraId') : undefined;
-        // A comment naming ITSELF as parent is a file defect, not a cycle to propagate.
-        const rawParent = attribute(node, W16CID_NAMESPACE_URI, 'parentId');
-        const parentCommentId = rawParent === id ? undefined : rawParent;
-        comments.push({
-          id,
-          author: wml(node, 'author') ?? '',
-          ...(initials === undefined ? {} : { initials }),
-          ...(date === undefined ? {} : { date }),
-          blocks,
-          ...(paraId === undefined ? {} : { paraId }),
-          ...(parentCommentId === undefined ? {} : { parentCommentId }),
-        });
-      }
+      const record = commentRecordOf(node);
+      if (record) comments.push(record);
       return;
     }
     for (const child of node.children) visit(child);
   };
   visit(part.root);
   return comments;
+}
+
+/**
+ * One `w:comment` (`CT_Comment`, ECMA-376 Part 1, 17.13.4.2) as a record, or `undefined` when
+ * it has no `@w:id`.
+ *
+ * A reply-rich thread holds tens of thousands of these, so each comment reads its attribute
+ * list once and its children once. Each attribute keeps its first value, as `attribute` does.
+ * Optional fields are assigned only when present, in the order the record type declares them.
+ */
+function commentRecordOf(node: OoxmlElement): CommentRecord | undefined {
+  let id: string | undefined;
+  let author: string | undefined;
+  let initials: string | undefined;
+  let date: string | undefined;
+  let rawParent: string | undefined;
+  for (const entry of node.attributes) {
+    if (entry.namespaceUri === WML_NAMESPACE_URI) {
+      switch (entry.localName) {
+        case 'id':
+          id ??= entry.value;
+          break;
+        case 'author':
+          author ??= entry.value;
+          break;
+        case 'initials':
+          initials ??= entry.value;
+          break;
+        case 'date':
+          date ??= entry.value;
+          break;
+      }
+    } else if (entry.namespaceUri === W16CID_NAMESPACE_URI && entry.localName === 'parentId') {
+      rawParent ??= entry.value;
+    }
+  }
+  if (id === undefined) return undefined;
+  const blocks: OoxmlElement[] = [];
+  let last: OoxmlElement | undefined;
+  for (const child of node.children) {
+    if (child.kind === 'paragraph') {
+      blocks.push(child);
+      last = child;
+    } else if (child.kind === 'table') {
+      blocks.push(child);
+    }
+  }
+  const paraId = last ? attribute(last, W14_NAMESPACE_URI, 'paraId') : undefined;
+  const record: {
+    id: string;
+    author: string;
+    initials?: string;
+    date?: string;
+    // Optional until it is set below, so it keeps its place after `date` in key order.
+    blocks?: readonly OoxmlElement[];
+    paraId?: string;
+    parentCommentId?: string;
+  } = { id, author: author ?? '' };
+  if (initials !== undefined) record.initials = initials;
+  if (date !== undefined) record.date = date;
+  record.blocks = blocks;
+  if (paraId !== undefined) record.paraId = paraId;
+  // A comment naming ITSELF as parent is a file defect, not a cycle to propagate.
+  if (rawParent !== undefined && rawParent !== id) record.parentCommentId = rawParent;
+  return record as CommentRecord;
 }
 
 /**
@@ -456,16 +495,27 @@ export function threadStateOfPart(part: OoxmlPart): Map<string, CommentThreadSta
   const visit = (node: OoxmlNode): void => {
     if (node.kind === 'textValue') return;
     if (node.namespaceUri === W15_NAMESPACE_URI && node.localName === 'commentEx') {
-      const paraId = attribute(node, W15_NAMESPACE_URI, 'paraId');
+      // One read of the attribute list, each attribute at its first value as `attribute`
+      // returns it, and no temporary objects: a reply-rich thread has a record per reply.
+      let paraId: string | undefined;
+      let parent: string | undefined;
+      let done: string | undefined;
+      for (const entry of node.attributes) {
+        if (entry.namespaceUri !== W15_NAMESPACE_URI) continue;
+        if (entry.localName === 'paraId') paraId ??= entry.value;
+        else if (entry.localName === 'paraIdParent') parent ??= entry.value;
+        else if (entry.localName === 'done') done ??= entry.value;
+      }
       if (paraId !== undefined) {
-        const parent = attribute(node, W15_NAMESPACE_URI, 'paraIdParent');
-        const done = attribute(node, W15_NAMESPACE_URI, 'done');
-        states.set(paraId.toUpperCase(), {
-          ...(parent === undefined ? {} : { parentParaId: parent.toUpperCase() }),
-          // `@w15:done` is `ST_OnOff`: absent reads as false, and only the true spellings
-          // count. A file writing `done="0"` means unresolved, not resolved.
-          done: done === '1' || done === 'true' || done === 'on',
-        });
+        // `@w15:done` is `ST_OnOff`: absent reads as false, and only the true spellings
+        // count. A file writing `done="0"` means unresolved, not resolved.
+        const resolved = done === '1' || done === 'true' || done === 'on';
+        states.set(
+          paraId.toUpperCase(),
+          parent === undefined
+            ? { done: resolved }
+            : { parentParaId: parent.toUpperCase(), done: resolved }
+        );
       }
       return;
     }

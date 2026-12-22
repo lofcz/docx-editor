@@ -79,7 +79,10 @@ const MAX_FLATTEN_DEPTH = 8;
  * container's text with it. It applies to nothing there.
  */
 export function staysGenericUnder(localName: string, parent: string): boolean {
-  if (parent === 'p') return RUN_CONTENT.has(localName);
+  // ECMA-376 Part 1: w:p (CT_P, §17.3.1.22) cannot contain w:rPr directly.
+  // w:rPr formats a run (CT_RPr, §17.3.2.28) or the paragraph mark (CT_ParaRPr,
+  // §17.3.1.29) under w:pPr. Preserve a stray w:rPr without hiding its siblings.
+  if (parent === 'p') return localName === 'rPr' || RUN_CONTENT.has(localName);
   return (localName === 'pPr' || localName === 'rPr') && INLINE_WRAPPERS.has(parent);
 }
 
@@ -114,36 +117,31 @@ export function repairedChildren(
   children: readonly OoxmlNode[],
   id: string
 ): readonly OoxmlNode[] {
-  // An empty child list cannot hold nesting paragraphs, repairable runs, out-of-order
-  // property children, or a trailing table. Skipping early avoids WeakMap and array work
-  // for the vast majority of leaf elements (`w:rFonts`, `w:sz`, `w:b`, `w:tcW`, ...).
   if (children.length === 0) return children;
   const kind = opened.candidateKind;
   if (kind === 'text' || kind === 'deletedText') {
-    const own = ownXmlSpace(opened.attributes);
-    return displayedText(children, own ?? rootPreserves.get(opened.metadata) ?? false);
-  }
-  let hasNesting = false;
-  let hasRepairable = false;
-  for (let i = 0; i < children.length; i += 1) {
-    const child = children[i]!;
-    if (child.kind === 'textValue' || child.namespaceUri !== WML_NAMESPACE_URI) continue;
-    const local = child.localName;
-    if (local === 'p' && !hasNesting && isNestingParagraph(child)) {
-      hasNesting = true;
-    } else if (local === 'r' && !hasRepairable && isRepairableRun(child)) {
-      hasRepairable = true;
-    }
+    return displayedText(
+      children,
+      ownXmlSpace(opened.attributes) ?? rootPreserves.get(opened.metadata) ?? false
+    );
   }
   let out = children;
-  if (hasNesting) {
-    out = children.flatMap((child) =>
-      isNestingParagraph(child) ? (flattenedParagraph(child) ?? [child]) : [child]
-    );
-    // Flattening a nested paragraph can expose a repairable run inside `out`.
-    if (!hasRepairable) hasRepairable = out.some(isRepairableRun);
+  // Only w:p and w:r (CT_P, CT_R, ECMA-376 Part 1 §§17.3.1.22,
+  // 17.3.2.25) need these checks. Flattening changes the children
+  // to inspect for hidden runs, so check the new list in that case.
+  let rebuildRuns = false;
+  for (const child of children) {
+    if (child.kind === 'textValue') continue;
+    if (child.localName === 'p' && isNestingParagraph(child)) {
+      out = children.flatMap((node) =>
+        isNestingParagraph(node) ? (flattenedParagraph(node) ?? [node]) : [node]
+      );
+      rebuildRuns = out.some(isRepairableRun);
+      break;
+    }
+    if (!rebuildRuns && child.localName === 'r' && isRepairableRun(child)) rebuildRuns = true;
   }
-  if (hasRepairable) {
+  if (rebuildRuns) {
     const rootPreserve = rootPreserves.get(opened.metadata) ?? false;
     let changed = false;
     const rebuilt = out.flatMap((child) => {
@@ -349,18 +347,13 @@ function paragraphChildren(
   id: string,
   nested: readonly OoxmlElement[] = []
 ): readonly OoxmlNode[] {
+  // w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) with its only w:pPr
+  // (CT_PPr, §17.3.1.26) first needs no merge, move or demotion.
   if (nested.length === 0) {
-    // Fast path for the 99.9% common case: either no `pPr` at all, or a single typed
-    // leading `paragraphProperties` at index 0 with no other `pPr` anywhere in `children`.
-    let needsRepair = false;
     const start = children[0]?.kind === 'paragraphProperties' ? 1 : 0;
-    for (let i = start; i < children.length; i += 1) {
-      if (isParagraphProperties(children[i]!)) {
-        needsRepair = true;
-        break;
-      }
-    }
-    if (!needsRepair) return children;
+    let index = start;
+    while (index < children.length && !isParagraphProperties(children[index]!)) index++;
+    if (index === children.length) return children;
   }
 
   // Typed `w:pPr` elements before the first content apply; empty markers between them do not
@@ -408,19 +401,13 @@ function paragraphChildren(
 }
 
 function tableChildren(children: readonly OoxmlNode[]): readonly OoxmlNode[] {
-  let propertyCount = 0;
-  let gridCount = 0;
-  for (let i = 0; i < children.length; i += 1) {
-    const kind = children[i]!.kind;
-    if (kind === 'tableProperties') propertyCount += 1;
-    else if (kind === 'tableGrid') gridCount += 1;
-  }
-  if (propertyCount <= 1 && gridCount <= 1) return children;
   const properties = children.filter(
     (child): child is OoxmlElement => child.kind === 'tableProperties'
   );
-  const firstGrid = children.find((child) => child.kind === 'tableGrid');
+  const grids = children.filter((child) => child.kind === 'tableGrid');
+  if (properties.length <= 1 && grids.length <= 1) return children;
   const merged = properties.length > 1 ? mergedTableProperties(properties) : null;
+  const firstGrid = grids[0];
   return children.flatMap((child) => {
     if (child.kind === 'tableProperties' && merged) return child === properties[0] ? [merged] : [];
     if (child.kind === 'tableGrid' && child !== firstGrid) return [genericSubtree(child)];
@@ -450,14 +437,7 @@ function mergedTableProperties(properties: readonly OoxmlElement[]): OoxmlElemen
 }
 
 function rowChildren(children: readonly OoxmlNode[]): readonly OoxmlNode[] {
-  let hasParagraph = false;
-  for (let i = 0; i < children.length; i += 1) {
-    if (children[i]!.kind === 'paragraph') {
-      hasParagraph = true;
-      break;
-    }
-  }
-  if (!hasParagraph) return children;
+  if (!children.some((child) => child.kind === 'paragraph')) return children;
   // Whether the next cell after each position is typed, in one backward pass.
   const typedCellFollows = new Array<boolean>(children.length).fill(false);
   let typed = false;

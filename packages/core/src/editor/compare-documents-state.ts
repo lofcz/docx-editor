@@ -22,6 +22,7 @@ import type { CompareDocumentsDialog, ReviewModuleContribution } from '../contra
 import { readDocumentProtection } from '../store/package/document-protection.ts';
 import { settingsPartOf } from '../store/package/note-properties.ts';
 import { commandProtectionRefusal } from './command-protection.ts';
+import { surfacePackageLimits } from './surface-package-limits.ts';
 import { createEditorAnnouncer } from './editor-announcer.ts';
 import { createT, en } from '@docx-editor.dev/i18n/runtime';
 import { hostTimers } from './host-realm.ts';
@@ -115,7 +116,7 @@ const ENGINE_EXEC_CODES: Partial<Record<CompareDocumentsErrorCode, ExecErrorCode
 function invalidOption(request: CompareDocumentsRequest): string | null {
   if (request.authorName !== undefined && typeof request.authorName !== 'string')
     return 'authorName must be a string';
-  for (const name of ['detectFormatChanges', 'removeDateAndTime'] as const)
+  for (const name of ['detectFormatChanges', 'removeDateAndTime', 'keepOriginalRevisions'] as const)
     if (request[name] !== undefined && typeof request[name] !== 'boolean')
       return `${name} must be a boolean`;
   return null;
@@ -252,6 +253,7 @@ export function createCompareDocumentsState(host: CompareDocumentsStateHost) {
         ...(authorName ? { authorName } : {}),
         detectFormatChanges: request.detectFormatChanges !== false,
         ...(request.removeDateAndTime === true ? { removeDateAndTime: true } : {}),
+        ...(request.keepOriginalRevisions === true ? { keepOriginalRevisions: true } : {}),
       },
     };
   };
@@ -346,7 +348,8 @@ export function createCompareDocumentsState(host: CompareDocumentsStateHost) {
     signal.throwIfAborted();
     const after = current();
     if (!after.ok) return after;
-    const read = readOoxmlPackage(result.bytes);
+    // The result is read with the budgets the open document was read with.
+    const read = readOoxmlPackage(result.bytes, surfacePackageLimits(surface));
     if (!read.ok)
       return { ok: false, code: 'unsupported', reason: `the compare result cannot be read` };
     return install(read.package, result.revisionCount);

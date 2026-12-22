@@ -13,6 +13,7 @@ import type {
   ParagraphFragmentRecord,
 } from './semantic-records.ts';
 import type { TableFloatXSpec, TableFloatYSpec } from './table-float-properties.ts';
+import { movedListMarker } from './list-marker-move.ts';
 
 const MAX_FRAME_PT = 1584;
 const MAX_FRAME_NODES = 10000;
@@ -57,7 +58,8 @@ function coordinate(value: string | undefined): number | null {
 /** Reject content whose pagination or external anchors need a separate frame story. */
 export function supportsParagraphFrameContent(
   paragraph: OoxmlElement,
-  drawings?: InlineDrawingLayoutContext
+  drawings?: InlineDrawingLayoutContext,
+  onPictureAnchor?: () => void
 ): boolean {
   const pending = [paragraph];
   let count = 0;
@@ -74,7 +76,25 @@ export function supportsParagraphFrameContent(
         resource?.kind === 'ready' ||
         (resource?.kind === 'unrenderable' &&
           (resource.mime === 'image/x-emf' || resource.mime === 'image/x-wmf'));
-      if (projection?.kind !== 'inline' || projection.textboxStory || !drawable) return false;
+      if (!projection || projection.textboxStory || !drawable) return false;
+      if (projection.kind !== 'inline') {
+        // Only a nonwrapping picture has no independent flow to resolve.
+        // wp:anchor (CT_Anchor, ECMA-376 Part 1 §20.4.2.3) with
+        // wp:wrapNone (CT_WrapNone, §20.4.2.15).
+        const position = projection.position;
+        if (
+          !onPictureAnchor ||
+          projection.kind !== 'anchored' ||
+          !projection.picture ||
+          projection.wrapGeometry?.element !== 'none' ||
+          position?.horizontal.relativeFrom !== 'column' ||
+          position.horizontal.offsetEmu === null ||
+          position.vertical.relativeFrom !== 'paragraph' ||
+          position.vertical.offsetEmu === null
+        )
+          return false;
+        onPictureAnchor();
+      }
       continue;
     }
     if (node.namespaceUri !== W) return false;
@@ -174,7 +194,7 @@ export function readParagraphFrame(properties: readonly OoxmlProperty[]): Paragr
   if (dropCap !== undefined && !['none', 'drop', 'margin'].includes(dropCap)) return null;
   if (dropCap === 'drop' || dropCap === 'margin') return null;
 
-  // Word defaults both anchors to text (MS-OE376 2.1.48).
+  // Both anchors default to text (MS-OE376 2.1.48).
   const horizontalAnchor = attributes.hAnchor ?? 'text';
   const verticalAnchor = attributes.vAnchor ?? 'text';
   if (
@@ -219,7 +239,10 @@ export function readParagraphFrame(properties: readonly OoxmlProperty[]): Paragr
     ...(effectiveYAlign ? { yAlign: effectiveYAlign as TableFloatYSpec } : {}),
     anchorLocked: ['1', 'true', 'on'].includes(anchorLock ?? ''),
     wrap: (yAlign === 'inline' ? 'notBeside' : wrap) as ParagraphFrameWrap,
-    hSpace: wrap === 'around' || wrap === 'auto' ? hSpace : 0,
+    // w:framePr (CT_FramePr, ECMA-376 Part 1, 17.3.1.11) defines hSpace
+    // for around. A rectangular text frame has no custom contour, so we
+    // use around spacing for auto, tight and through (ST_Wrap, 17.18.104).
+    hSpace: wrap === 'none' || wrap === 'notBeside' ? 0 : hSpace,
     vSpace,
     horizontalAnchor: horizontalAnchor as ParagraphFrame['horizontalAnchor'],
     verticalAnchor: verticalAnchor as ParagraphFrame['verticalAnchor'],
@@ -233,6 +256,12 @@ export interface ParagraphFrameOrigins {
   readonly page: LayoutBox;
   readonly margin: LayoutBox;
   readonly text: LayoutBox;
+  /**
+   * The top of the anchor paragraph above its space before and its top border. The `w:y`
+   * offset of a text-anchored frame (§17.3.1.11 framePr, ST_VAnchor §17.18.100) measures from
+   * there. Absent where it is the top of `text`.
+   */
+  readonly textTop?: number;
 }
 
 export function frameOrigins(
@@ -243,10 +272,12 @@ export function frameOrigins(
     margin: Readonly<{ top: number; right: number; bottom: number; left: number }>;
   }>,
   inset: number,
-  text: LayoutBox
+  text: LayoutBox,
+  textTop?: number
 ): ParagraphFrameOrigins {
   const boundedText = { ...text, height: Math.max(0, text.height) };
   return {
+    ...(textTop === undefined ? {} : { textTop }),
     pageNumber,
     page: {
       x: -geometry.margin.left,
@@ -290,7 +321,8 @@ export function paragraphFrameOrigin(
   const slackY = vertical.height - frameSize.height;
   let y: number;
   // A negative text offset raises the frame above its anchor, but never past the page top.
-  if (frame.verticalAnchor === 'text') y = Math.max(origins.page.y, vertical.y + frame.y);
+  if (frame.verticalAnchor === 'text')
+    y = Math.max(origins.page.y, (origins.textTop ?? vertical.y) + frame.y);
   else if (!frame.yAlign) y = vertical.y + frame.y;
   else if (frame.yAlign === 'center') y = vertical.y + slackY / 2;
   else if (frame.yAlign === 'bottom' || frame.yAlign === 'outside') y = vertical.y + slackY;
@@ -327,18 +359,7 @@ export function translateParagraphFragment(
     ...(fragment.borders
       ? { borders: fragment.borders.map((border) => ({ ...border, box: move(border.box) })) }
       : {}),
-    // The picture bullet shares the marker's coordinate space, so it moves with the marker.
-    ...(fragment.marker
-      ? {
-          marker: {
-            ...fragment.marker,
-            box: move(fragment.marker.box),
-            ...(fragment.marker.picture
-              ? { picture: { ...fragment.marker.picture, box: move(fragment.marker.picture.box) } }
-              : {}),
-          },
-        }
-      : {}),
+    ...(fragment.marker ? { marker: movedListMarker(fragment.marker, move) } : {}),
     lines: fragment.lines.map((line) => ({
       ...line,
       box: move(line.box),

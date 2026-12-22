@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { readOoxmlPackage, readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
+import { createSessionBreakCache } from '../layout-cache.ts';
+import { measuredParagraphTestRecorder } from '../paragraph-break-request.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
 import { buildStyleCascadeTable } from '../style-cascade.ts';
 import { paragraphFragmentsOf } from '../semantic-records.ts';
@@ -11,7 +13,7 @@ import { openTreeSession } from '@docx-editor.dev/core/binding';
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const FIXTURE = resolve(
   import.meta.dir,
-  '../../../../../e2e/fixtures/comprehensive-word-element-test.docx'
+  '../../../../../e2e/fixtures/comprehensive-element-test.docx'
 );
 
 const measurer = createFixedMeasurer(6, 14);
@@ -128,7 +130,7 @@ describe('list layout markers and indents', () => {
 });
 
 describe('comprehensive fixture sections 4.1–4.3', () => {
-  test('marker texts and indent geometry match Word Online expectations', () => {
+  test('marker texts and indent geometry match the expected values', () => {
     const bytes = new Uint8Array(readFileSync(FIXTURE));
     const loaded = readOoxmlPackage(bytes);
     if (!loaded.ok) throw new Error(loaded.reason);
@@ -229,4 +231,27 @@ describe('comprehensive fixture sections 4.1–4.3', () => {
     expect(before.includes('First bullet item')).toBe(true);
     expect(before.startsWith('•')).toBe(false);
   });
+});
+
+test('repeated list paragraphs keep their labels and current marker geometry', () => {
+  const { part, numberingIndex } = loadDoc(
+    p('same', '2').repeat(12) + p('same', '1').repeat(4) + p('same', '1', '1'),
+    NUM
+  );
+  const expected = layoutSemanticDocument(part, 1, { measurer, numberingIndex });
+  const log = measuredParagraphTestRecorder();
+  try {
+    const drawn = layoutSemanticDocument(part, 1, {
+      measurer,
+      numberingIndex,
+      cache: createSessionBreakCache<never>(),
+    });
+    expect(drawn.pages).toEqual(expected.pages);
+    expect(
+      drawn.pages.flatMap((page) => paragraphFragmentsOf(page).map((f) => f.marker?.text))
+    ).toEqual([...Array.from({ length: 12 }, (_, i) => i + 1 + '.'), '•', '•', '•', '•', '○']);
+    expect(log.paragraphIds.length).toBeLessThan(15);
+  } finally {
+    log.dispose();
+  }
 });

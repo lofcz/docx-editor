@@ -1,7 +1,7 @@
 import { caretAt } from '@docx-editor.dev/core/layout';
 import { parentNodeOf, MAX_STORY_SDT_NESTING } from '@docx-editor.dev/core/store';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
-import { isInHostUi } from './dom-selection.ts';
+import { isInHostUi } from './surface-host-ui.ts';
 
 /** Restore a native input caret before an unclaimed text key reaches the browser. */
 export function prepareCollapsedBrowserInput(

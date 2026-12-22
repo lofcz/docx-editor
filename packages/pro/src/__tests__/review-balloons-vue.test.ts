@@ -6,7 +6,7 @@ Production use requires a commercial agreement: licensing@eigenpal.com
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 import { describe, expect, test } from 'bun:test';
-import { defineComponent, h } from 'vue';
+import { defineComponent, h, nextTick } from 'vue';
 import { useEditorEvent } from '@docx-editor.dev/vue';
 import type { DocxEditorInstance } from '@docx-editor.dev/core/editor';
 import { mountEditorTree } from '../../../vue/test/helpers/mount.ts';
@@ -20,7 +20,9 @@ import {
   checkReadOnlyBalloon,
   checkBalloonFollowsLayout,
   checkCommentClickOpensPane,
+  checkEmptyPaneNamesBalloons,
   checkRevealOpensPane,
+  DRAG_SOURCE,
   checkRevealReopensBalloon,
   checkReplyCards,
   checkStructuralCaret,
@@ -126,6 +128,26 @@ describe('Vue review layout preferences', () => {
       expect(kinds().every((kind) => kind === 'comment')).toBe(true);
       await change(() => mounted.editor().setReviewPaneOptions({ revisionsIn: 'pane' }));
       expect(kinds()).toContain('insert');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  test('after a tracked drag, the empty pane says that balloons show the changes', async () => {
+    const mounted = mountReview(
+      DRAG_SOURCE,
+      {},
+      { author: 'Grace Hopper' },
+      { revisionsIn: 'balloons', opening: 'manual' }
+    );
+    try {
+      await flush();
+      await waitFor(() => mounted.container.querySelector('[data-paragraph-id]') !== null);
+      await checkEmptyPaneNamesBalloons(
+        mounted.container,
+        mounted.editor() as DocxEditorInstance,
+        change
+      );
     } finally {
       mounted.unmount();
     }
@@ -273,7 +295,7 @@ describe('Vue review layout preferences', () => {
     }
   });
 
-  test('Next Change reopens a closed balloon on the change it lands on again', async () => {
+  test('Escape cancels a pending balloon and Next Change can open it again', async () => {
     const mounted = mountReview(
       ROW_SOURCE,
       {},
@@ -286,7 +308,11 @@ describe('Vue review layout preferences', () => {
       await checkRevealReopensBalloon(
         mounted.container,
         mounted.editor() as DocxEditorInstance,
-        change
+        change,
+        async (run) => {
+          run();
+          await nextTick();
+        }
       );
     } finally {
       mounted.unmount();

@@ -1,5 +1,5 @@
 import type { BlockFragmentRecord, LayoutBox, PageRecord } from '../layout/semantic-records.ts';
-import type { RetainedPage } from './semantic-paint-paragraph-roots.ts';
+import type { RetainedPage } from './semantic-paint-retained.ts';
 import {
   canRetainPaintedParagraph,
   retainPaintedParagraph,

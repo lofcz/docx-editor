@@ -64,6 +64,12 @@ export interface AnchorSnapshot {
     readonly story: string;
 }
 
+// @internal
+export const APPLICATION_PARAGRAPH_PROPERTIES: readonly OoxmlProperty[];
+
+// @internal
+export const APPLICATION_RUN_PROPERTIES: readonly OoxmlProperty[];
+
 // @public
 export function applyEdits(part: OoxmlPart, edits: readonly ((current: OoxmlPart) => OoxmlEditResult)[], options?: EditOptions): OoxmlEditResult;
 
@@ -160,6 +166,7 @@ export function authoredFootnotePropertiesFromSectPr(sectPr: OoxmlNode | null | 
 
 // @public
 export interface AuthoredNoteProperties {
+    readonly format?: string;
     // (undocumented)
     readonly numFmt?: string;
     // (undocumented)
@@ -189,6 +196,7 @@ export function blankDocumentBytes(options?: BlankDocumentOptions): Uint8Array;
 export interface BlankDocumentOptions {
     readonly bidiLanguage?: string;
     readonly direction?: 'ltr' | 'rtl';
+    readonly language?: string;
 }
 
 // @public
@@ -478,6 +486,9 @@ export function childElements(node: Extract<XmlNode, {
     type: 'element';
 }>[];
 
+// @internal
+export function clampMetafileBitmapSources(bytes: Uint8Array): Uint8Array;
+
 // @public
 export function cleanupOrphanImageMedia(pkg: OoxmlPackage, ownerPart: string, previousMediaPart: string | null, previousRelationshipId: string | null): OoxmlPackage;
 
@@ -715,6 +726,9 @@ export interface ComparisonResult {
     // (undocumented)
     readonly right?: string;
 }
+
+// @public
+export const COMPOUND_FILE_DETAIL = "compound-file";
 
 // @public
 export interface ConformanceFixture {
@@ -1147,10 +1161,10 @@ export const DEFAULT_LIMITS: ResourceLimits;
 // @public
 export const DEFAULT_MAX_EDITABLE_STORY_PARTS = 64;
 
-// @public (undocumented)
+// @public
 export const DEFAULT_OMML_LIMITS: Readonly<{
     maxDepth: 24;
-    maxNodes: 256;
+    maxNodes: 2048;
     maxTextLength: 512;
 }>;
 
@@ -1226,6 +1240,9 @@ export const DEPENDENCY_KEY_IDS: {
 
 // @public
 export function deriveOoxmlIndexes(pkg: OoxmlPackage, revision: number): OoxmlIndexes;
+
+// @public
+export function describeDocumentRejection(reason: string, detail?: string, limit?: string): string;
 
 // @public
 export function detectBodyTocs(part: OoxmlPart): readonly DetectedToc[];
@@ -1554,7 +1571,7 @@ export interface DrawingTextDefaults {
 
 // @public
 export type DrawingTreeDocOp = Extract<TreeDocOp, {
-    readonly op: 'moveInlineDrawing' | 'insertDrawing' | 'replaceDrawingResource' | 'deleteDrawing' | 'resizeDrawing' | 'cropDrawing' | 'positionDrawing' | 'setDrawingWrap' | 'setDrawingMetadata' | 'setDrawingLocks' | 'transformDrawing' | 'setShapeFormat';
+    readonly op: 'moveInlineDrawing' | 'insertDrawing' | 'insertEmbeddedObject' | 'replaceDrawingResource' | 'deleteDrawing' | 'resizeDrawing' | 'cropDrawing' | 'positionDrawing' | 'setDrawingWrap' | 'setDrawingMetadata' | 'setDrawingLocks' | 'transformDrawing' | 'setShapeFormat';
 }>;
 
 // @public
@@ -1566,6 +1583,8 @@ export interface EditOptions {
     // @internal
     readonly placeholderText?: (docPart: string) => string | undefined;
     readonly revisionIds?: () => string;
+    // @internal
+    readonly tocStyles?: OoxmlElement;
     readonly trackedRevisionIds?: TransactionRevisionIds;
 }
 
@@ -1624,13 +1643,9 @@ export function ensureNumberingLevel(pkg: OoxmlPackage, numId: string, level: nu
 
 // @public
 export interface EquationBoxEdges {
-    // (undocumented)
     readonly bottom: boolean;
-    // (undocumented)
     readonly left: boolean;
-    // (undocumented)
     readonly right: boolean;
-    // (undocumented)
     readonly top: boolean;
 }
 
@@ -1644,11 +1659,13 @@ export interface EquationBoxStrikes {
 
 // @public
 export interface EquationControlSource {
+    readonly controlColor?: string;
     readonly controlFontSizePt?: number;
+    readonly controlHighlight?: string;
     readonly controlProperties?: true;
 }
 
-// @public (undocumented)
+// @public
 export type EquationExpression = {
     readonly items: readonly EquationExpression[];
     readonly kind: 'row';
@@ -1656,12 +1673,15 @@ export type EquationExpression = {
     readonly fontSizePt?: number;
     readonly format?: {
         readonly bold?: boolean;
+        readonly color?: string;
         readonly fontFamily?: string;
         readonly fontSizePt?: number;
+        readonly highlight?: string;
         readonly italic?: boolean;
         readonly literal?: boolean;
         readonly mathStyle?: 'p' | 'b' | 'i' | 'bi';
         readonly normalText?: boolean;
+        readonly shading?: EquationRunShading;
     };
     readonly kind: 'text';
     readonly value: string;
@@ -1684,11 +1704,14 @@ export type EquationExpression = {
     readonly superscript?: EquationExpression;
 } & EquationControlSource) | ({
     readonly body: EquationExpression;
+    readonly grow?: true;
     readonly kind: 'nary';
     readonly limitLocation?: 'undOvr' | 'subSup';
     readonly lowerLimit?: EquationExpression;
+    readonly lowerLimitHidden?: true;
     readonly operator: string;
     readonly upperLimit?: EquationExpression;
+    readonly upperLimitHidden?: true;
 } & EquationControlSource) | ({
     readonly closing: string;
     readonly grow: boolean;
@@ -1697,6 +1720,15 @@ export type EquationExpression = {
     readonly opening: string;
     readonly separator: string;
     readonly shape: 'centered' | 'match';
+} & EquationControlSource) | ({
+    readonly baseJustification: 'top' | 'center' | 'bottom';
+    readonly columnGap: EquationMatrixSpacing;
+    readonly columns: readonly EquationMatrixColumnGroup[];
+    readonly hidePlaceholders: boolean;
+    readonly kind: 'matrix';
+    readonly minColumnWidth: number;
+    readonly rowSpacing: EquationMatrixSpacing;
+    readonly rows: readonly (readonly EquationExpression[])[];
 } & EquationControlSource) | ({
     readonly body: EquationExpression;
     readonly hidden: EquationBoxEdges;
@@ -1708,7 +1740,49 @@ export type EquationExpression = {
 };
 
 // @public
+export type EquationExpressionOmmlResult = {
+    readonly equation: OoxmlGenericElementNode;
+    readonly expression: EquationExpression;
+    readonly ok: true;
+} | {
+    readonly ok: false;
+    readonly reason: EquationExpressionRejection;
+};
+
+// @public
+export type EquationExpressionRejection = 'invalid-expression' | 'invalid-xml-text' | 'depth-limit' | 'node-limit' | 'text-limit' | 'ragged-matrix' | 'matrix-size' | 'run-format' | 'unwritable';
+
+// @internal
+export function equationExpressionReplacementOmml(expression: unknown, nextId: NextNodeId, replacing: OoxmlNode | null, limits?: OmmlLimits): EquationExpressionOmmlResult;
+
+// @public
 export function equationExpressionToLinearMath(expression: EquationExpression): string;
+
+// @internal
+export function equationLinearMathLimit(expression: EquationExpression): 'depth-limit' | 'node-limit' | 'text-limit' | null;
+
+// @public
+export interface EquationMatrixColumnGroup {
+    readonly count: number;
+    readonly justification: 'left' | 'center' | 'right';
+}
+
+// @internal
+export function equationMatrixColumnJustification(columns: readonly EquationMatrixColumnGroup[], index: number): 'left' | 'center' | 'right';
+
+// @public
+export interface EquationMatrixSpacing {
+    readonly rule: 0 | 1 | 2 | 3 | 4;
+    readonly value: number;
+}
+
+// @public
+export interface EquationRunShading {
+    readonly color?: string;
+    readonly fill?: string;
+    readonly pattern: string;
+    readonly themeColor?: string;
+}
 
 // @public
 export function equationsOfAtom(node: OoxmlNode): readonly OoxmlGenericElementNode[];
@@ -1886,6 +1960,12 @@ export type FontStyleKey = 'regular' | 'bold' | 'italic' | 'boldItalic';
 // @public
 export type FootnotePosition = 'pageBottom' | 'beneathText' | 'sectEnd' | 'docEnd';
 
+// @internal
+export const FORMAT_DEFAULT_EAST_ASIAN_FAMILY = "SimSun";
+
+// @internal
+export const FORMAT_DEFAULT_LATIN_FAMILY = "Times New Roman";
+
 // @public
 export function formatNoteScopeId(noteKind: NoteKind, noteId: number): string;
 
@@ -1915,8 +1995,20 @@ export interface FormattingRevisionAuthorFilter {
 // @public
 export function formsProtectionEnabled(root: OoxmlNode | null | undefined): boolean;
 
+// @internal
+export interface FragmentCellTarget {
+    readonly column?: number;
+    readonly offset: number;
+    readonly paragraphId: string;
+    readonly row: number;
+}
+
 // @public
 export interface FragmentCoverage {
+    readonly cellBlock?: {
+        readonly cellIds: readonly string[];
+        readonly tableId: string;
+    };
     readonly coveredParagraphIds: readonly string[];
     readonly endOffset: number;
     readonly fullyCoveredBlockIds: readonly string[];
@@ -1942,6 +2034,13 @@ export type FragmentExtractResult = {
     readonly reason: FragmentExtractRejection;
 };
 
+// @internal
+export interface FragmentLanding {
+    readonly offset: number;
+    readonly ops: readonly TreeDocOp[];
+    readonly paragraphId: string;
+}
+
 // @public (undocumented)
 export type FragmentMergeRejection = 'no-fragment-document' | 'no-target-part' | 'merge-refused' | 'unsupported-content';
 
@@ -1964,8 +2063,13 @@ export interface FragmentPasteEnd {
 // @public (undocumented)
 export interface FragmentPasteInput {
     readonly actorId?: string;
+    // @internal
+    readonly cells?: readonly FragmentCellTarget[];
     readonly fragmentBytes: Uint8Array;
+    // @internal
     readonly historyGroup?: HistoryGroup;
+    // @internal
+    readonly landing?: (story: OoxmlPart) => FragmentLanding | null;
     // (undocumented)
     readonly lastMarkCovered: boolean;
     // (undocumented)
@@ -1974,6 +2078,10 @@ export interface FragmentPasteInput {
     readonly paragraphId: string;
     readonly priorOps?: readonly TreeDocOp[];
     readonly revision?: RevisionAttributionInput;
+    readonly tableRows?: {
+        readonly rowId: string;
+        readonly tableId: string;
+    };
 }
 
 // @public (undocumented)
@@ -2008,12 +2116,14 @@ export function glossaryPartOf(pkg: OoxmlPackage): OoxmlPart | null;
 
 // @internal
 export interface GroupTextboxProjection {
+    readonly fitsText?: true;
     readonly frameEmu: Readonly<{
         cx: number;
         cy: number;
         x: number;
         y: number;
     }>;
+    readonly memberIndex?: number;
     readonly memberNodeId: string;
     readonly rotationDegrees: number;
     readonly story: TextboxStoryProjection;
@@ -2091,6 +2201,9 @@ export type HeaderFooterLifecycleOp = {
 } | {
     readonly enforce: boolean;
     readonly op: 'setDocumentProtection';
+} | {
+    readonly on: boolean;
+    readonly op: 'setAutoHyphenation';
 } | {
     readonly op: 'setWatermark';
     readonly watermark: PackageWatermarkWrite | null;
@@ -2475,6 +2588,17 @@ export function insertCustomNodeWrite(store: TreeDocumentStore, write: InsertCus
 dataOwnerPartName?: string): CustomNodeWriteResult;
 
 // @public
+export interface InsertEmbeddedObjectOp {
+    readonly afterNodeId?: string;
+    readonly object: OoxmlGenericElementNode;
+    readonly offset: number;
+    readonly op: 'insertEmbeddedObject';
+    readonly paragraphId: string;
+    readonly revision: RevisionAttributionInput;
+    readonly runProperties?: OoxmlRunPropertiesNode;
+}
+
+// @public
 export interface InsertEquationOp {
     readonly length: number;
     readonly nodes: readonly OoxmlNode[];
@@ -2550,11 +2674,12 @@ export interface InsertTableOp {
     readonly revision?: RevisionAttributionInput;
     // (undocumented)
     readonly rows: number;
+    readonly splitAt?: number;
 }
 
 // @public (undocumented)
 export type InsertTextOp = {
-    readonly bias?: 'left' | 'right';
+    readonly bias?: TextInsertionBias;
     readonly inside?: string;
     readonly offset: number;
     readonly op: 'insertText';
@@ -2831,8 +2956,11 @@ export type LinearMathParseResult = {
     readonly reason: LinearMathRejection;
 };
 
-// @public (undocumented)
-export type LinearMathRejection = 'empty' | 'invalid-syntax' | 'invalid-xml-text' | 'depth-limit' | 'node-limit' | 'text-limit';
+// @public
+export type LinearMathRejection = 'empty' | 'invalid-syntax' | 'invalid-xml-text' | 'depth-limit' | 'node-limit' | 'text-limit' | 'ragged-matrix' | 'matrix-size';
+
+// @internal
+export function linearMathReplacementOmml(input: string, nextId: NextNodeId, replacing: OoxmlNode | null, limits?: OmmlLimits): LinearMathOmmlResult;
 
 // @public
 export function linearMathToOmml(input: string, nextId: NextNodeId, limits?: OmmlLimits): LinearMathOmmlResult;
@@ -3140,11 +3268,43 @@ export interface ModelChangeSummary {
 export function moveNode(part: OoxmlPart, nodeId: string, destinationParentId: string, destinationIndex: number, options?: EditOptions): OoxmlEditResult;
 
 // @public (undocumented)
+export interface MoveTableColumnsOp {
+    // (undocumented)
+    readonly beforeGridColumnId: string | null;
+    // (undocumented)
+    readonly gridColumnIds: readonly string[];
+    readonly op: 'moveTableColumns';
+    // (undocumented)
+    readonly tableId: string;
+}
+
+// @public (undocumented)
 export interface MoveTableOp {
     // (undocumented)
     readonly beforeBlockId: string;
     readonly op: 'moveTable';
     // (undocumented)
+    readonly tableId: string;
+}
+
+// @public (undocumented)
+export interface MoveTableRowsOp {
+    // (undocumented)
+    readonly beforeRowId: string | null;
+    readonly op: 'moveTableRows';
+    // (undocumented)
+    readonly revision?: RevisionAttributionInput;
+    readonly rowIds: readonly string[];
+    // (undocumented)
+    readonly tableId: string;
+}
+
+// @public (undocumented)
+export interface MoveTableRowsOutOp {
+    readonly direction: 'up' | 'down';
+    readonly op: 'moveTableRowsOut';
+    readonly revision?: RevisionAttributionInput;
+    readonly rowIds: readonly string[];
     readonly tableId: string;
 }
 
@@ -3357,6 +3517,17 @@ export interface OffsetSpan {
     // (undocumented)
     readonly start: number;
 }
+
+// @internal
+export interface OmittedDocDefaults {
+    // (undocumented)
+    readonly paragraph: boolean;
+    // (undocumented)
+    readonly run: boolean;
+}
+
+// @internal
+export function omittedDocDefaults(stylesRoot: OoxmlElement | null): OmittedDocDefaults;
 
 // @public (undocumented)
 export interface OmmlEquationProjection {
@@ -3827,20 +3998,20 @@ export interface OoxmlPackage {
     readonly partBytes: ReadonlyMap<string, Uint8Array>;
     readonly parts: ReadonlyMap<string, OoxmlPart>;
     readonly relationships: ReadonlyMap<string, readonly RelationshipRecord[]>;
+    readonly storedPartNames?: ReadonlyMap<string, string>;
+    readonly unreadParts?: readonly OoxmlUnreadPart[];
 }
 
 // @public
 export interface OoxmlPackageLimits {
     readonly maxRelationships?: number;
     readonly maxXmlParts?: number;
-    // (undocumented)
-    readonly xml?: XmlLimits;
-    // (undocumented)
-    readonly zip?: ZipLimits;
+    readonly xml?: Partial<XmlLimits>;
+    readonly zip?: Partial<ZipLimits>;
 }
 
 // @public
-export type OoxmlPackageRejection = ZipRejection | OoxmlReadRejection | 'no-content-types' | 'bad-content-types' | 'no-main-document' | 'bad-relationship-target' | 'duplicate-relationship-id' | 'too-many-relationships' | 'too-many-xml-parts';
+export type OoxmlPackageRejection = ZipRejection | OoxmlReadRejection | 'no-content-types' | 'bad-content-types' | 'no-main-document' | 'bad-relationship-target' | 'duplicate-relationship-id' | 'too-many-relationships' | 'too-many-xml-parts' | 'not-wordprocessingml' | 'legacy-binary-format' | 'password-protected';
 
 // @public
 export type OoxmlPackageResult = {
@@ -3986,6 +4157,13 @@ export interface OoxmlTextNode {
 export function ooxmlTreesEqual(left: OoxmlPart | OoxmlNode, right: OoxmlPart | OoxmlNode): boolean;
 
 // @public
+export interface OoxmlUnreadPart {
+    readonly partName: string;
+    readonly reason: OoxmlReadRejection;
+    readonly role: 'custom-xml' | 'document-properties';
+}
+
+// @public
 export interface OoxmlWmlValAttribute extends OoxmlAttributeBase {
     // (undocumented)
     readonly kind: 'wmlVal';
@@ -4124,6 +4302,9 @@ export type PackageTransactResult = {
 export const PAGE_BREAK_CHAR = "\f";
 
 // @public
+export type PageNumberFormat = 'decimal' | 'lowerRoman' | 'upperRoman' | 'lowerLetter' | 'upperLetter';
+
+// @public
 export type ParagraphBorderEdgeName = 'top' | 'left' | 'bottom' | 'right' | 'between' | 'bar';
 
 // @public
@@ -4208,6 +4389,18 @@ export function parseTocInstruction(raw: string): TocInstruction | null;
 
 // @public
 export function partNameKey(partName: string): string;
+
+// @public
+export interface PasteTableRowsOp {
+    // (undocumented)
+    readonly blocks: readonly OoxmlNode[];
+    // (undocumented)
+    readonly op: 'pasteTableRows';
+    // (undocumented)
+    readonly rowId: string;
+    // (undocumented)
+    readonly tableId: string;
+}
 
 // @public
 export interface PersistencePort {
@@ -4344,6 +4537,9 @@ export interface ReadEmbeddedFontsOptions {
     readonly maxFontBytes?: number;
     readonly maxFonts?: number;
 }
+
+// @internal
+export function readHalfPointMeasure(raw: string | undefined, allowNegative?: boolean): number | null;
 
 // @public
 export function readOnOffChild(parent: OoxmlNode, localName: string, namespaceUri?: string): boolean;
@@ -4532,6 +4728,7 @@ export function resolveContentTypeOf(pkg: OoxmlPackage, partName: string): strin
 
 // @public
 export interface ResolvedEndnoteProperties {
+    readonly format?: string;
     // (undocumented)
     readonly numFmt: string;
     // (undocumented)
@@ -4544,6 +4741,7 @@ export interface ResolvedEndnoteProperties {
 
 // @public
 export interface ResolvedFootnoteProperties {
+    readonly format?: string;
     // (undocumented)
     readonly numFmt: string;
     // (undocumented)
@@ -4927,6 +5125,9 @@ export const RUNTIME_PORT_IDS: {
 // @public
 export function runWithRevisionIdReservations<T>(reservations: readonly RevisionIdReservation[], run: () => T): T;
 
+// @internal
+export function sameEquationExpression(input: EquationExpression, written: EquationExpression): boolean;
+
 // @public
 export function sanitizeHref(raw: string): HrefProjection;
 
@@ -5082,6 +5283,19 @@ export interface SetLegacyDropdownOp {
     // (undocumented)
     readonly selectedIndex: number;
 }
+
+// @public
+export type SetMathEquationOp = {
+    readonly equationId: string;
+    readonly expression?: never;
+    readonly linear: string;
+    readonly op: 'setMathEquation';
+} | {
+    readonly equationId: string;
+    readonly expression: EquationExpression;
+    readonly linear?: never;
+    readonly op: 'setMathEquation';
+};
 
 // @public
 export function setPackageCommentResolved(packageStore: TreePackageStore, commentId: string, resolved: boolean, historyGroup?: HistoryGroup): SetCommentResolvedResult;
@@ -5336,6 +5550,14 @@ export type TableCellPropertyOp = {
 };
 
 // @public
+export interface TableHeaderRowFlag {
+    // (undocumented)
+    readonly flag: 'on' | 'off' | 'clear';
+    // (undocumented)
+    readonly rowId: string;
+}
+
+// @public
 export interface TableLook {
     // (undocumented)
     readonly columnBanding: boolean;
@@ -5429,6 +5651,7 @@ export interface TextboxStoryProjection {
     readonly strokeHex: string | null;
     readonly strokeInset?: true;
     readonly strokeWidthEmu: number;
+    readonly unpaintedStrokeWidthEmu?: number;
     readonly verticalAnchor: 'top' | 'center' | 'bottom';
 }
 
@@ -5486,6 +5709,9 @@ export function textFormFieldsOf(paragraph: OoxmlParagraphNode): readonly TextFo
 export type TextFormFieldType = 'regular' | 'number' | 'date';
 
 // @public
+export type TextInsertionBias = 'left' | 'right' | 'preceding';
+
+// @public
 export interface TextMatchOptions {
     readonly from?: number;
     // (undocumented)
@@ -5514,7 +5740,7 @@ export interface TextOccurrences {
 // @public
 export function threadStateOfPart(part: OoxmlPart): Map<string, CommentThreadState>;
 
-// @public
+// @public @deprecated
 export const TOC_LEVEL_INDENT_TWIPS: Twips;
 
 // @public
@@ -5563,7 +5789,7 @@ export interface TocInstruction {
     readonly raw: string;
 }
 
-// @public
+// @public @deprecated
 export function tocLeftIndentTwips(level: number): Twips;
 
 // @public
@@ -5604,7 +5830,7 @@ export interface TransportPort {
 }
 
 // @public
-export const TREE_DOC_OP_KINDS: readonly ["replaceStoryBlocks", "insertText", "deleteText", "setParagraphMarkRevision", "proposeParagraphMerge", "insertCommentMarker", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "setRevisionAttribution", "insertTab", "insertHardBreak", "insertPageBreak", "insertPageField", "insertComplexField", "insertEquation", "setFieldCode", "setListLevel", "setListNumbering", "setParagraphTabStops", "setParagraphBorders", "setParagraphMarkProperties", "splitParagraph", "splitParagraphMany", "joinParagraphs", "setRunProperties", "setParagraphProperties", "setSectionProperties", "setSectionMark", "insertHyperlink", "setHyperlinkTarget", "removeHyperlink", "setMathEquation", "removeMathEquation", "setContentControlValue", "removeContentControl", "insertInlineContentControl", "addRepeatingSectionItem", "removeRepeatingSectionItem", "deleteBlock", "insertTable", "moveTable", "insertParagraphBesideTable", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "mergeTableCells", "splitTableCell", "setTableColumnWidths", "setTableRightEdgeWidth", "setTableRowHeight", "setTableProperties", "authorTable", "setTableCellBorders", "setTableCellFill", "setTableCellVerticalAlignment", "createHeaderFooter", "deleteHeaderFooter", "linkToPrevious", "unlinkFromPrevious", "setSectionFurnitureOptions", "setDocumentProtection", "setWatermark", "insertNote", "deleteNote", "convertNote", "convertAllNotes", "setNoteProperties", "setContentControlProperties", "insertContentControl", "insertFragment", "insertParagraphs", "moveInlineDrawing", "insertDrawing", "replaceDrawingResource", "deleteDrawing", "resizeDrawing", "cropDrawing", "positionDrawing", "setDrawingWrap", "setDrawingMetadata", "setDrawingLocks", "transformDrawing", "setShapeFormat", "insertToc", "replaceTocResult", "removeToc", "rewriteTocPageNumbers", "refreshFieldResults", "setFieldResult", "setTextFormFieldDefault", "commitTextFormField", "setLegacyCheckbox", "setLegacyDropdown", "insertBuildingBlock", "insertBookmark", "deleteBookmark"];
+export const TREE_DOC_OP_KINDS: readonly ["replaceStoryBlocks", "insertText", "deleteText", "setParagraphMarkRevision", "proposeParagraphMerge", "insertCommentMarker", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "setRevisionAttribution", "insertTab", "insertHardBreak", "insertPageBreak", "insertPageField", "insertComplexField", "insertEquation", "setFieldCode", "setListLevel", "setListNumbering", "setParagraphTabStops", "setParagraphBorders", "setParagraphMarkProperties", "splitParagraph", "splitParagraphMany", "joinParagraphs", "joinIntoTable", "pasteTableRows", "setRunProperties", "setParagraphProperties", "setSectionProperties", "setSectionMark", "insertHyperlink", "setHyperlinkTarget", "removeHyperlink", "setMathEquation", "removeMathEquation", "setContentControlValue", "removeContentControl", "insertInlineContentControl", "addRepeatingSectionItem", "removeRepeatingSectionItem", "deleteBlock", "insertTable", "moveTable", "moveTableRows", "moveTableRowsOut", "moveTableColumns", "insertParagraphBesideTable", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "mergeTableCells", "shiftTableCells", "splitTableCell", "setTableColumnWidths", "setTableRightEdgeWidth", "setTableRowHeight", "setTableProperties", "authorTable", "setTableCellBorders", "setTableCellFill", "setTableCellVerticalAlignment", "createHeaderFooter", "deleteHeaderFooter", "linkToPrevious", "unlinkFromPrevious", "setSectionFurnitureOptions", "setDocumentProtection", "setAutoHyphenation", "setWatermark", "insertNote", "deleteNote", "convertNote", "convertAllNotes", "setNoteProperties", "setContentControlProperties", "insertContentControl", "insertFragment", "insertParagraphs", "moveInlineDrawing", "insertDrawing", "insertEmbeddedObject", "replaceDrawingResource", "deleteDrawing", "resizeDrawing", "cropDrawing", "positionDrawing", "setDrawingWrap", "setDrawingMetadata", "setDrawingLocks", "transformDrawing", "setShapeFormat", "insertToc", "replaceTocResult", "removeToc", "rewriteTocPageNumbers", "refreshFieldResults", "setFieldResult", "setTextFormFieldDefault", "commitTextFormField", "setLegacyCheckbox", "setLegacyDropdown", "insertBuildingBlock", "insertBookmark", "deleteBookmark"];
 
 // @public
 export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
@@ -5627,6 +5853,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     }[];
     readonly instruction: string;
     readonly op: 'insertToc';
+    readonly splitAt?: number;
 } | InsertTextOp | DeleteTextOp | {
     readonly kind: 'ins' | 'del';
     readonly op: 'setParagraphMarkRevision';
@@ -5642,6 +5869,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly offset: number;
     readonly op: 'insertCommentMarker';
     readonly paragraphId: string;
+    readonly threadCommentIds?: readonly string[];
 } | {
     readonly localName?: string;
     readonly op: 'acceptRevision';
@@ -5683,8 +5911,10 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly bias?: 'left' | 'right';
     readonly offset: number;
     readonly op: 'insertPageBreak';
+    readonly ownParagraph?: boolean;
     readonly paragraphId: string;
     readonly revision?: RevisionAttributionInput;
+    readonly runProperties?: readonly OoxmlProperty[];
 } | InsertPageFieldOp | InsertComplexFieldOp | SetFieldResultOp | InsertEquationOp | {
     readonly level: number;
     readonly op: 'setListLevel';
@@ -5720,7 +5950,12 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly firstId: string;
     readonly op: 'joinParagraphs';
     readonly secondId: string;
-} | {
+}
+/** Delete the mark of a paragraph that a table follows: its content joins the first cell. */
+| {
+    readonly op: 'joinIntoTable';
+    readonly paragraphId: string;
+} | PasteTableRowsOp | {
     readonly characterStyle?: string | null;
     readonly end: number;
     readonly op: 'setRunProperties';
@@ -5729,6 +5964,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly revision?: RevisionAttributionInput;
     readonly start: number;
     readonly targetRunIds?: readonly string[];
+    readonly withoutDirection?: boolean;
 } | {
     readonly op: 'setParagraphProperties';
     readonly paragraphId: string;
@@ -5736,6 +5972,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly revision?: RevisionAttributionInput;
 } | {
     readonly anchorParagraphId?: string;
+    readonly breakType?: 'nextPage' | 'continuous';
     readonly marginBottomTwips?: number;
     readonly marginLeftTwips?: number;
     readonly marginRightTwips?: number;
@@ -5743,6 +5980,8 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly op: 'setSectionProperties';
     readonly orientation?: 'portrait' | 'landscape';
     readonly pageHeightTwips?: number;
+    readonly pageNumberFormat?: PageNumberFormat | null;
+    readonly pageNumberStart?: number | null;
     readonly pageWidthTwips?: number;
 } | {
     readonly breakType?: 'nextPage' | 'continuous';
@@ -5778,11 +6017,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
         readonly start: number;
     };
     readonly revision?: RevisionAttributionInput;
-} | {
-    readonly equationId: string;
-    readonly linear: string;
-    readonly op: 'setMathEquation';
-} | {
+} | SetMathEquationOp | {
     readonly equationId: string;
     readonly op: 'removeMathEquation';
 } | {
@@ -5810,7 +6045,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
 } | {
     readonly blockId: string;
     readonly op: 'deleteBlock';
-} | InsertTableOp | MoveTableOp | InsertParagraphBesideTableOp | {
+} | InsertTableOp | MoveTableOp | MoveTableRowsOp | MoveTableRowsOutOp | MoveTableColumnsOp | InsertParagraphBesideTableOp | {
     readonly op: 'insertTableRow';
     readonly revision?: RevisionAttributionInput;
     readonly rowId: string;
@@ -5848,6 +6083,11 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly revision?: RevisionAttributionInput;
     readonly tableId: string;
 } | {
+    readonly cellIds: readonly string[];
+    readonly direction: 'left' | 'up';
+    readonly op: 'shiftTableCells';
+    readonly tableId: string;
+} | {
     readonly cellId: string;
     readonly columnDistribution?: 'equal-width' | 'existing-grid';
     readonly columns: number;
@@ -5856,6 +6096,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly rows: number;
     readonly tableId: string;
 } | {
+    readonly layoutWidthsTwips?: readonly number[];
     readonly leftGridColumnId: string;
     readonly leftWidthTwips: number;
     readonly op: 'setTableColumnWidths';
@@ -5866,6 +6107,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
 } | {
     readonly columnWidthTwips: number;
     readonly gridColumnId: string;
+    readonly layoutWidthsTwips?: readonly number[];
     readonly op: 'setTableRightEdgeWidth';
     readonly revision?: RevisionAttributionInput;
     readonly tableId: string;
@@ -5889,6 +6131,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly autoFit?: 'contents' | 'window' | 'fixed';
     readonly columnWidthsTwips?: readonly number[];
     readonly headerRowCount?: number;
+    readonly headerRowFlags?: readonly TableHeaderRowFlag[];
     readonly indentTwips?: number;
     readonly justification?: 'left' | 'center' | 'right' | null;
     readonly op: 'setTableProperties';
@@ -5906,9 +6149,7 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly revision?: RevisionAttributionInput;
     readonly rowId: string;
     readonly tableId: string;
-}
-/** Cell borders, fill, and vertical alignment; `revision` records old `w:tcPr` values. */
-| (TableCellPropertyOp & {
+} | (TableCellPropertyOp & {
     readonly revision?: RevisionAttributionInput;
 }) | {
     readonly evenAndOddHeaders?: boolean;
@@ -5942,6 +6183,11 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
 } | {
     readonly enforce: boolean;
     readonly op: 'setDocumentProtection';
+}
+/** Turn `w:autoHyphenation` (§17.15.1.10) on or off in `settings.xml`. Package-level. */
+| {
+    readonly on: boolean;
+    readonly op: 'setAutoHyphenation';
 } | {
     readonly op: 'setWatermark';
     readonly watermark: PackageWatermarkWrite | null;
@@ -6010,13 +6256,15 @@ export type TreeDocOp = SetFieldCodeOp | SetParagraphBordersOp | {
     readonly op: 'moveInlineDrawing';
     readonly paragraphId: string;
 } | {
+    readonly afterNodeId?: string;
     readonly bias?: 'left' | 'right';
     readonly drawing: OoxmlDrawingNode;
     readonly offset: number;
     readonly op: 'insertDrawing';
     readonly paragraphId: string;
     readonly revision?: RevisionAttributionInput;
-} | {
+    readonly runProperties?: OoxmlRunPropertiesNode;
+} | InsertEmbeddedObjectOp | {
     readonly drawingNodeId: string;
     readonly op: 'replaceDrawingResource';
     readonly relationshipId: string;
@@ -6272,7 +6520,13 @@ export type TreeOpRejection = 'unknown-op' | 'unknown-paragraph' | 'not-a-paragr
 * another author's pending insertion. The container cannot split, and nested words would
 * become part of that author's proposal.
 */
-| 'unsupported-revision:foreign-insertion' | 'tree-invariant'
+| 'unsupported-revision:foreign-insertion'
+/**
+* The write names an inline content control that a tracked deletion strikes whole, so the
+* control has no live place for new text. Text typed at a caret there lands beside the
+* deletion instead; a write that names the control as its target is refused.
+*/
+| 'deleted-content-control' | 'tree-invariant'
 /** No content control in this part carries the addressed node id. */
 | 'unknown-content-control'
 /** The addressed node exists and is not a `w:sdt`. */
@@ -6302,10 +6556,18 @@ export type TreeOpRejection = 'unknown-op' | 'unknown-paragraph' | 'not-a-paragr
 * mapping cannot be trusted and the inserted row would not match it.
 */
 | 'row-hides-cell'
+/** Nothing a row can pass (a paragraph or a block content control) is beside the table. */
+| 'no-block-beside-table'
 /** The table carries a legacy `w:hMerge`, which grid edits cannot place. */
 | 'table-has-merge'
 /** The cells to merge do not cover one rectangle, or cover only one cell. */
 | 'cells-not-rectangle'
+/**
+* The cells cannot shift: a selected cell is part of a vertical merge, or, to shift up, the
+* selection is no rectangle or a lower row has a merged cell, a cell across its edge, or a
+* skipped grid column.
+*/
+| 'cells-cannot-shift'
 /** A cell merged over several rows splits only into a divisor of them. */
 | 'split-rows-not-divisor'
 /** The cells hold a tracked cell insertion, deletion, or merge. */
@@ -6402,8 +6664,10 @@ export class TreePackageStore {
     // (undocumented)
     get packageRevision(): number;
     partFor(scope: StoryScope): OoxmlPart | null;
+    // @internal
+    promoteGroupedStoryTransaction(beforePackage: OoxmlPackage, store: TreeDocumentStore, checkpoint: TreeDocumentCheckpoint, historyGroup: HistoryGroup | undefined): TreeModelChange;
     promoteStoryTransactionToPackageUnit(beforePackage: OoxmlPackage, store: TreeDocumentStore, checkpoint: TreeDocumentCheckpoint,
-    _beforeDepth?: number, historyGroup?: HistoryGroup): TreeModelChange;
+    _beforeDepth?: number): TreeModelChange;
     publishRemotePackage(pkg: OoxmlPackage, attribution: RemotePackageAttribution): PackageTransactResult;
     publishStoryWrite(change: TreeModelChange | null): TreeModelChange | null;
     // (undocumented)
@@ -6580,15 +6844,9 @@ export interface VectorPattern {
 
 // @public
 export interface VectorShapeComponent {
-    readonly arrowheadsEmu?: readonly (readonly Readonly<{
-        x: number;
-        y: number;
-    }>[])[];
+    readonly arrowheadsEmu?: readonly (readonly VectorShapePoint[])[];
     readonly belowPicture?: true;
-    readonly clipEmu?: readonly (readonly Readonly<{
-        x: number;
-        y: number;
-    }>[])[];
+    readonly clipEmu?: readonly (readonly VectorShapePoint[])[];
     // (undocumented)
     readonly fillAlpha: number;
     readonly fillGradient?: VectorGradient;
@@ -6596,6 +6854,8 @@ export interface VectorShapeComponent {
     readonly fillHex: string | null;
     readonly fillPattern?: VectorPattern;
     readonly fillRule?: 'nonzero';
+    // @internal
+    readonly groupMemberIndex?: number;
     readonly picturesBelow?: number;
     readonly shadow?: ShapeShadow;
     readonly shadowOnly?: true;
@@ -6614,10 +6874,20 @@ export interface VectorShapeComponent {
     readonly strokeWidthEmu: number;
     readonly subpathsClosed?: readonly boolean[];
     // (undocumented)
-    readonly subpathsEmu: readonly (readonly Readonly<{
-        x: number;
-        y: number;
-    }>[])[];
+    readonly subpathsEmu: readonly (readonly VectorShapePoint[])[];
+}
+
+// @public
+export interface VectorShapePoint {
+    readonly cubicTo?: Readonly<{
+        steps: number;
+        x1: number;
+        x2: number;
+        y1: number;
+        y2: number;
+    }>;
+    readonly x: number;
+    readonly y: number;
 }
 
 // @public
@@ -6636,10 +6906,7 @@ export interface VectorShapeProjection {
     readonly strokeAlpha?: number;
     readonly strokeHex: string | null;
     readonly strokeWidthEmu: number;
-    readonly subpathsEmu: readonly (readonly Readonly<{
-        x: number;
-        y: number;
-    }>[])[];
+    readonly subpathsEmu: readonly (readonly VectorShapePoint[])[];
 }
 
 // @internal
@@ -6797,7 +7064,6 @@ export const XML_NAMESPACE_URI = "http://www.w3.org/XML/1998/namespace";
 
 // @public
 export interface XmlLimits {
-    // (undocumented)
     readonly maxBytes: number;
     readonly maxElements?: number;
 }
@@ -6830,7 +7096,6 @@ export type XmlResult = {
 
 // @public
 export interface ZipLimits {
-    // (undocumented)
     readonly maxEntries: number;
     readonly maxRatio?: number;
     readonly maxTotalBytes: number;

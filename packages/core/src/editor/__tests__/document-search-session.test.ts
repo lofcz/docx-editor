@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import * as frames from '../../binding/document-search-frames.ts';
+import { collectTextMatches } from '../../binding/document-search.ts';
 import { docx } from './paginated-surface-fixtures.ts';
 import { mountAnchorEditor } from './scroll-to-anchor-fixture.ts';
 import {
@@ -99,6 +101,50 @@ describe('createDocumentSearch', () => {
     expect(search.getState().matches).toHaveLength(3);
   });
 
+  // One refresh can follow several keystrokes in one w:p (CT_P, ECMA-376 Part 1
+  // §17.3.1.22). The refresh must reuse the results and not walk the story again.
+  test('Find read limits for typing bursts between refreshes', async () => {
+    const body = Array.from({ length: 600 }, (_, i) => p(i % 50 ? `other ${i}` : 'key text'));
+    const { editor } = mount(docx(body.join('')));
+    const session = editor.surface!.session;
+    const search = createDocumentSearch(editor);
+    search.find('key');
+    const type = (index: number, keys: number) => {
+      const caret = { paragraphId: session.paragraphIds()[index]!, offset: 0 };
+      editor.exec({ type: 'setSelection', range: { anchor: caret, head: caret } });
+      for (let key = 0; key < keys; key++)
+        expect(editor.exec({ type: 'insertText', text: 'key ' }).ok).toBe(true);
+    };
+    const walks = spyOn(frames, 'searchStoryParagraphs');
+    try {
+      const counts: number[] = [];
+      for (const keys of [1, 3, 5]) {
+        walks.mockClear();
+        type(300, keys);
+        await wait(SEARCH_DEBOUNCE_MS + 30);
+        counts.push(walks.mock.calls.length);
+        const fresh = collectTextMatches(session.part(), 'key').matches;
+        expect(search.getState().matches.map((m) => [m.blockId, m.start])).toEqual(
+          fresh.map((m) => [m.blockId, m.start])
+        );
+      }
+      expect(counts, 'binding.search: a typing burst must not walk the story').toEqual([0, 0, 0]);
+      // Edits of two paragraphs in one refresh take the complete search.
+      walks.mockClear();
+      type(300, 2);
+      type(100, 2);
+      await wait(SEARCH_DEBOUNCE_MS + 30);
+      expect(walks).toHaveBeenCalledTimes(1);
+      // Twelve original matches, nine from the bursts and four from this refresh.
+      expect(search.getState().matches).toHaveLength(25);
+      expect(search.getState().matches).toHaveLength(
+        collectTextMatches(session.part(), 'key').matches.length
+      );
+    } finally {
+      walks.mockRestore();
+    }
+  });
+
   test('match options apply to the current query', () => {
     const { editor } = mount();
     const search = createDocumentSearch(editor);
@@ -194,6 +240,58 @@ describe('createDocumentSearch', () => {
     };
     expect(search.next({ focus: true })).toBe(true);
     expect(focused).toBe(1);
+  });
+
+  test('navigation gives focus back when the selection write focuses the pages', () => {
+    const { editor, host } = mount();
+    const search = createDocumentSearch(editor);
+    const input = document.createElement('input');
+    document.body.append(input);
+    cleanups.push(() => input.remove());
+    // A browser focuses the editing host that gets a selection. The test DOM does not, so the
+    // stub does it, as the browser does.
+    const pages = host.querySelector<HTMLElement>('[contenteditable]')!;
+    const selectMatch = editor.selectMatch.bind(editor);
+    editor.selectMatch = (match) => {
+      pages.focus();
+      return selectMatch(match);
+    };
+    input.focus();
+    search.find('Supplier');
+    expect(search.next()).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect(search.next()).toBe(true);
+    expect(search.getState().activeIndex).toBe(1);
+    expect(document.activeElement).toBe(input);
+    // The selection is on the match, and the document did not change.
+    expect(editor.query({ type: 'selectedText' })).toBe('Supplier');
+    expect(search.find('Supplier')).toHaveLength(3);
+    // Focus in the pages stays in the pages.
+    pages.focus();
+    expect(search.next()).toBe(true);
+    expect(document.activeElement).toBe(pages);
+  });
+
+  test('navigation gives focus back to a search box in a shadow root', () => {
+    const shadowHost = document.createElement('div');
+    document.body.append(shadowHost);
+    cleanups.push(() => shadowHost.remove());
+    const root = shadowHost.attachShadow({ mode: 'open' });
+    const { editor, host, scroller } = mount();
+    const input = document.createElement('input');
+    // The editor and its search box both live in the shadow root.
+    root.append(input, scroller);
+    const search = createDocumentSearch(editor);
+    const pages = host.querySelector<HTMLElement>('[contenteditable]')!;
+    const selectMatch = editor.selectMatch.bind(editor);
+    editor.selectMatch = (match) => {
+      pages.focus();
+      return selectMatch(match);
+    };
+    input.focus();
+    search.find('Supplier');
+    expect(search.next()).toBe(true);
+    expect(root.activeElement).toBe(input);
   });
 
   test('the active match stays on its occurrence when an edit adds an earlier match', async () => {

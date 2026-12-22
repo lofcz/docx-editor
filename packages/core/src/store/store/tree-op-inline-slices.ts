@@ -1,9 +1,5 @@
 import type { OoxmlNode, OoxmlRunNode } from '../package/ooxml-tree.ts';
 import { textElement } from './tree-op-inline-elements.ts';
-import {
-  recordNativeTextSlice,
-  recordNativeTextMerge,
-} from '../package/canonical-primitive-capture.ts';
 const XML = 'http://www.w3.org/XML/1998/namespace';
 /** A native boundary space must survive when fragments are sliced or joined. */
 function sliceAttributes(source: Exclude<OoxmlNode, { kind: 'textValue' }>, value: string) {
@@ -15,37 +11,17 @@ function sliceAttributes(source: Exclude<OoxmlNode, { kind: 'textValue' }>, valu
     : source.attributes;
 }
 /** Keep source element metadata on native range slices; mint only their structural identities. */
-export function inlineTextSlice(
-  mint: () => string,
-  value: string,
-  source: OoxmlNode,
-  sourceOffset: number,
-  retainIdentity = false
-): OoxmlNode {
+export function inlineTextSlice(mint: () => string, value: string, source: OoxmlNode): OoxmlNode {
   if (source.kind !== 'text' && source.kind !== 'deletedText') return textElement(mint, value);
   const created = textElement(mint, value, source.kind);
-  const attributes = sliceAttributes(source, value);
-  // One trailing fragment keeps the observed leaf. Other fragments mint independent IDs.
-  // Shared text can then anchor unchanged source characters across an inserted control.
-  const retained =
-    retainIdentity && source.children.length === 1 && source.children[0]?.kind === 'textValue'
-      ? { ...source.children[0], value }
-      : null;
-  const leaf = retained ?? (created.kind !== 'textValue' ? created.children[0] : undefined);
-  if (
-    source.children.length === 1 &&
-    source.children[0]?.kind === 'textValue' &&
-    leaf?.kind === 'textValue'
-  )
-    recordNativeTextSlice(source.children[0], leaf, sourceOffset);
   return {
     ...source,
-    id: retained ? source.id : created.id,
-    attributes,
-    children: retained ? [retained] : created.kind === 'textValue' ? [] : created.children,
+    id: created.id,
+    attributes: sliceAttributes(source, value),
+    children: created.kind === 'textValue' ? [] : created.children,
   } as OoxmlNode;
 }
-/** Join adjacent text leaves without treating the result as one source slice. */
+/** Join two adjacent text elements under the first one's metadata. */
 export function inlineTextMerged(mint: () => string, left: OoxmlNode, right: OoxmlNode): OoxmlNode {
   if (left.kind === 'textValue' || right.kind === 'textValue')
     throw new Error('Expected text elements.');
@@ -57,9 +33,7 @@ export function inlineTextMerged(mint: () => string, left: OoxmlNode, right: Oox
     a.value + b.value,
     left.kind === 'deletedText' ? 'deletedText' : 'text'
   );
-  if (created.kind === 'textValue' || created.children[0]?.kind !== 'textValue')
-    throw new Error('Expected text leaf.');
-  recordNativeTextMerge(a, b, created.children[0]);
+  if (created.kind === 'textValue') throw new Error('Expected text element.');
   return {
     ...left,
     id: created.id,

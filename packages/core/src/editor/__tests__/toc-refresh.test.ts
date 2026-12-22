@@ -2,56 +2,15 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
 import { describe, expect, test } from 'bun:test';
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { strFromU8, unzipSync } from 'fflate';
 import { paragraphFragmentsOf } from '../../layout/index.ts';
 import { createDocxEditor } from '../docx-editor.ts';
+import { setDeferredLayoutForTest } from '../surface-deferred-layout.ts';
+import { reviewModule } from '../../../../pro/src/review/review-module.ts';
+import { serializeOoxmlPart } from '../../store/package/ooxml-serialize.ts';
 
-const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
-const REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
-const OD = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
-const STYLE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles';
+import { docx, HEADING, TOC_CONTENT, CURRENT_TOC_CONTENT } from './toc-refresh-fixtures.ts';
 
-const STYLES =
-  `<w:styles xmlns:w="${W}">` +
-  '<w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style>' +
-  '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>' +
-  '<w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="toc 1"/></w:style>' +
-  '</w:styles>';
-
-function docx(body: string): Uint8Array {
-  return zipSync({
-    '[Content_Types].xml': strToU8(
-      `<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
-        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'
-    ),
-    '_rels/.rels': strToU8(
-      `<Relationships xmlns="${REL}"><Relationship Id="rId1" Type="${OD}" Target="word/document.xml"/></Relationships>`
-    ),
-    'word/_rels/document.xml.rels': strToU8(
-      `<Relationships xmlns="${REL}"><Relationship Id="rId9" Type="${STYLE_REL}" Target="styles.xml"/></Relationships>`
-    ),
-    'word/styles.xml': strToU8(STYLES),
-    'word/document.xml': strToU8(
-      `<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`
-    ),
-  });
-}
-
-const TOC_CONTENT =
-  '<w:p><w:r><w:fldChar w:fldCharType="begin"/><w:instrText> TOC \\o "1-1" \\h </w:instrText><w:fldChar w:fldCharType="separate"/></w:r></w:p>' +
-  '<w:p><w:r><w:t>Old cached entry</w:t></w:r></w:p>' +
-  '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
-const HEADING =
-  '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Introduction</w:t></w:r></w:p>';
-/** A cached result whose row NAMES the heading, which is how a click resolves its target. */
-const CURRENT_TOC_CONTENT = TOC_CONTENT.replace(
-  '<w:p><w:r><w:t>Old cached entry</w:t></w:r></w:p>',
-  '<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:t>Introduction</w:t></w:r>' +
-    '<w:r><w:ptab w:alignment="right" w:relativeTo="margin" w:leader="dot"/></w:r>' +
-    '<w:r><w:t>1</w:t></w:r></w:p>'
-);
 const BODY =
   '<w:sdt><w:sdtPr><w:alias w:val="Contents"/></w:sdtPr><w:sdtContent>' +
   TOC_CONTENT +
@@ -66,6 +25,12 @@ const EMPTY_TOC =
 async function documentXml(editor: ReturnType<typeof createDocxEditor>): Promise<string> {
   const bytes = new Uint8Array(await editor.save());
   return strFromU8(unzipSync(bytes)['word/document.xml']!);
+}
+
+/** The main document part the editor holds, read without a save's field refresh. */
+function heldDocumentXml(editor: ReturnType<typeof createDocxEditor>): string {
+  const pkg = editor.surface!.session.currentPackage();
+  return serializeOoxmlPart(pkg.parts.get(pkg.mainDocumentPart)!);
 }
 
 describe('TOC refresh editor lane', () => {
@@ -87,7 +52,9 @@ describe('TOC refresh editor lane', () => {
     const row = [...container.querySelectorAll<HTMLElement>('a.docx-hyperlink')]
       .find((element) => element.textContent?.includes('Introduction'))
       ?.closest<HTMLElement>('.docx-paragraph-fragment');
-    expect(row?.getAttribute('contenteditable')).toBe('false');
+    // Read-only, but editable to the browser, so a keystroke there reaches the engine's refusal.
+    expect(row?.hasAttribute('data-docx-read-only')).toBe(true);
+    expect(row?.getAttribute('contenteditable')).toBeNull();
     expect(row?.getAttribute('aria-readonly')).toBeNull();
 
     // Convergence had no digit to move — the heading is on page 1 either way — and a pass that
@@ -151,7 +118,8 @@ describe('TOC refresh editor lane', () => {
       (element) => element.textContent?.includes('Old cached entry')
     );
     const rowFragment = row!.closest<HTMLElement>('.docx-paragraph-fragment')!;
-    expect(rowFragment.getAttribute('contenteditable')).toBe('false');
+    expect(rowFragment.hasAttribute('data-docx-read-only')).toBe(true);
+    expect(rowFragment.getAttribute('contenteditable')).toBeNull();
     expect(rowFragment.getAttribute('aria-readonly')).toBeNull();
     const rowParagraphId = rowFragment.dataset.paragraphId!;
     editor.surface!.setSelection({
@@ -177,6 +145,14 @@ describe('TOC refresh editor lane', () => {
       ok: true,
       changed: true,
     });
+    // A refresh from the table's own menu leaves the caret in its first row.
+    const caretRow = editor.surface!.state().selection.head.paragraphId;
+    expect(
+      container
+        .querySelector(`.docx-paragraph-fragment[data-paragraph-id="${caretRow}"]`)
+        ?.hasAttribute('data-docx-read-only')
+    ).toBe(true);
+    expect(editor.snapshot().writeLock?.code).toBe('tableOfContents');
     let xml = await documentXml(editor);
     expect(xml).toContain('Introduction');
     expect(xml).toContain('TOC1');
@@ -184,7 +160,11 @@ describe('TOC refresh editor lane', () => {
     const entryLink = [...container.querySelectorAll<HTMLElement>('a.docx-hyperlink')].find(
       (anchor) => anchor.textContent?.includes('Introduction')
     );
-    const jump = new MouseEvent('click', { bubbles: true, cancelable: true });
+    // A plain click on a row link places the caret only: the link lane does not follow it.
+    const resting = editor.snapshot().selection;
+    entryLink!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(editor.snapshot().selection).toEqual(resting);
+    const jump = new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true });
     entryLink!.dispatchEvent(jump);
     expect(jump.defaultPrevented).toBe(true);
     expect(editor.query({ type: 'isInsideToc', pos: 0 })).toBe(false);
@@ -239,12 +219,89 @@ describe('TOC refresh editor lane', () => {
     expect(await documentXml(editor)).toContain('<w:t>2</w:t>');
 
     // The digits are a step of their own: undoing them leaves the break and the entry alone.
+    // Read the held document: a save refreshes the stale TOC page number again (#2483).
     expect(editor.exec({ type: 'undo' }).ok).toBe(true);
-    const xml = await documentXml(editor);
+    const xml = heldDocumentXml(editor);
     expect(xml).toContain('<w:t>1</w:t>');
     expect(xml).toContain('w:br');
     expect(xml).toContain('Introduction');
     editor.destroy();
+  });
+
+  test('a single refresh numbers offscreen headings from the expanded table', () => {
+    // The new rows take more than one page. Force the layout pass to yield
+    // while the later pages still contain the old heading positions.
+    const headings = Array.from({ length: 70 }, (_, index) => {
+      const heading = HEADING.replace('Introduction', `Chapter ${index + 1}`);
+      // Start a page every four headings (w:pageBreakBefore, CT_OnOff, ECMA-376 §17.3.1.23).
+      if (index > 0 && index % 4 === 0) {
+        return heading.replace('</w:pPr>', '<w:pageBreakBefore/></w:pPr>');
+      }
+      return heading;
+    }).join('');
+    const bytes = docx(BODY.replace(HEADING, headings));
+    function numbers(budget: number) {
+      const container = document.createElement('div');
+      const editor = createDocxEditor({ container, document: bytes });
+      const restore = setDeferredLayoutForTest(1, budget);
+      try {
+        expect(editor.exec({ type: 'refreshToc' }).ok).toBe(true);
+        // A save would refresh the table again and hide an incorrect first pass.
+        return [...heldDocumentXml(editor).matchAll(/<w:t>(\d+)<\/w:t>/g)].map((m) => m[1]);
+      } finally {
+        restore();
+        editor.destroy();
+      }
+    }
+    const expected = numbers(Infinity);
+    expect(expected).toHaveLength(70);
+    expect(numbers(0)).toEqual(expected);
+  });
+
+  test('a refresh that moves the headings it lists is one undo step', () => {
+    // Seventy rows push every heading two pages down, so the page numbers need more than one
+    // pass. The rows and all passes are one step: one undo brings back the cached result.
+    const headings = Array.from(
+      { length: 70 },
+      (_, at) =>
+        HEADING.replace('Introduction', `Chapter ${at + 1}`) +
+        '<w:p><w:r><w:t>Text</w:t></w:r></w:p>'
+    ).join('');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const editor = createDocxEditor({ container });
+    editor.load(docx(BODY.replace(HEADING, headings)));
+    expect(heldDocumentXml(editor)).toContain('Old cached entry');
+    expect(editor.exec({ type: 'refreshToc' })).toEqual({ ok: true, changed: true });
+    expect(heldDocumentXml(editor)).not.toContain('Old cached entry');
+    expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+    expect(heldDocumentXml(editor)).toContain('Old cached entry');
+    expect(editor.exec({ type: 'redo' }).ok).toBe(true);
+    expect(heldDocumentXml(editor)).toContain('Chapter 70');
+    editor.destroy();
+    container.remove();
+  });
+
+  test('suggesting refuses a refresh with a reason, instead of writing it untracked', () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const editor = createDocxEditor({ container, author: 'Reviewer', modules: [reviewModule()] });
+    editor.load(docx(BODY));
+    expect(editor.setEditingMode('suggesting').ok).toBe(true);
+    for (const mode of ['entire', 'pageNumbers'] as const) {
+      const refusal = {
+        ok: false,
+        code: 'unsupported',
+        reason: 'suggesting cannot refresh a table of contents; stop suggesting to refresh it',
+      };
+      expect(editor.can({ type: 'refreshToc', mode })).toEqual(refusal);
+      expect(editor.exec({ type: 'refreshToc', mode })).toEqual(refusal);
+    }
+    expect(heldDocumentXml(editor)).toContain('Old cached entry');
+    expect(editor.setEditingMode('editing').ok).toBe(true);
+    expect(editor.exec({ type: 'refreshToc' })).toEqual({ ok: true, changed: true });
+    editor.destroy();
+    container.remove();
   });
 
   test('a right-click publishes the TOC it landed on, and only that one', () => {
@@ -420,22 +477,31 @@ describe('TOC refresh editor lane', () => {
     expect(editor.snapshot().tocContext).not.toBeNull();
 
     // Same for the left-click that navigates: it arrives with the pointer entering too.
-    const jump = new MouseEvent('click', { button: 0, bubbles: true, cancelable: true });
+    const jump = new MouseEvent('click', {
+      button: 0,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
     rowOf().dispatchEvent(jump);
     expect(jump.defaultPrevented).toBe(true);
     editor.destroy();
   });
 
-  test('an empty TOC paints exactly one box, with no second boundary and no label chip', () => {
+  test('an empty TOC paints one box at rest, and its TOC chrome stays hidden until hover', () => {
     const container = document.createElement('div');
     document.body.append(container);
     const editor = createDocxEditor({ container });
     editor.load(docx(EMPTY_TOC + HEADING));
 
-    expect(container.querySelectorAll('[data-docx-toc-empty]')).toHaveLength(1);
-    expect(container.querySelectorAll('[data-docx-toc]')).toHaveLength(0);
-    expect(container.querySelector('.docx-content-control-boundary')).toBeNull();
-    expect(container.querySelector('.docx-content-control-label')).toBeNull();
+    expect(container.querySelectorAll('.docx-toc-empty-placeholder')).toHaveLength(1);
+    // The label tab with Refresh is there for hover, and nothing else is visible at rest.
+    const empty = container.querySelectorAll<HTMLElement>('[data-docx-toc][data-toc-empty]');
+    expect(empty).toHaveLength(1);
+    expect(empty[0]!.hasAttribute('data-boundary-visible')).toBe(false);
+    expect(empty[0]!.hasAttribute('data-hover')).toBe(false);
+    expect(empty[0]!.querySelector('.docx-toc-tab__refresh')).not.toBeNull();
+    expect(container.querySelector('.docx-content-control-label:not(.docx-toc-tab)')).toBeNull();
 
     // Populating the region hands the chrome back: hover-only boundary, nothing at rest.
     expect(editor.exec({ type: 'refreshToc', mode: 'entire' }).ok).toBe(true);
@@ -457,7 +523,18 @@ describe('TOC refresh editor lane', () => {
     );
     expect(row?.querySelector('a.docx-hyperlink')).toBeNull();
 
-    const jump = new MouseEvent('click', { button: 0, bubbles: true, cancelable: true });
+    // A plain click only places the caret, as on other text; Ctrl/Cmd+click goes to the heading.
+    const before = editor.snapshot().selection;
+    const plain = new MouseEvent('click', { button: 0, bubbles: true, cancelable: true });
+    row!.dispatchEvent(plain);
+    expect(plain.defaultPrevented).toBe(false);
+    expect(editor.snapshot().selection).toEqual(before);
+    const jump = new MouseEvent('click', {
+      button: 0,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
     row!.dispatchEvent(jump);
     expect(jump.defaultPrevented).toBe(true);
     expect(editor.query({ type: 'isInsideToc', pos: 0 })).toBe(false);
@@ -510,7 +587,7 @@ describe('TOC refresh editor lane', () => {
     editor.destroy();
   });
 
-  test('the caret crosses a TOC in both directions instead of stalling at its edge', () => {
+  test('the caret steps through a TOC in both directions instead of stalling at its edge', () => {
     const container = document.createElement('div');
     document.body.append(container);
     const editor = createDocxEditor({ container });
@@ -520,31 +597,30 @@ describe('TOC refresh editor lane', () => {
     const ids = surface.session.paragraphIds();
     const above = ids[0]!;
     const below = ids[ids.length - 1]!;
-
-    // Forwards. A read-only region the caret can neither enter nor cross makes everything
-    // past it unreachable from the keyboard, which is what stepping by CHARACTER produced:
-    // the first step stayed inside the row it started in and the escape gave up there.
-    surface.setSelection({
-      anchor: { paragraphId: above, offset: 0 },
-      head: { paragraphId: above, offset: 0 },
-    });
-    // The rows are crossed; the editable closing line that holds the end mark is a stop.
     const closing = ids[ids.length - 2]!;
-    surface.navigate('down');
-    expect(surface.state().selection.head).toEqual({ paragraphId: closing, offset: 0 });
-    surface.navigate('down');
-    expect(surface.state().selection.head.paragraphId).toBe(below);
-    expect(surface.isInsideToc(surface.state().selection.head.paragraphId)).toBe(false);
-
-    // Backwards.
-    surface.setSelection({
-      anchor: { paragraphId: below, offset: 0 },
-      head: { paragraphId: below, offset: 0 },
-    });
-    surface.navigate('up');
-    expect(surface.state().selection.head).toEqual({ paragraphId: closing, offset: 0 });
-    surface.navigate('up');
-    expect(surface.state().selection.head.paragraphId).toBe(above);
+    const walk = (from: string, command: 'up' | 'down') => {
+      surface.setSelection({
+        anchor: { paragraphId: from, offset: 0 },
+        head: { paragraphId: from, offset: 0 },
+      });
+      const visited = [from];
+      for (let step = 0; step < ids.length + 2; step += 1) {
+        surface.navigate(command);
+        const head = surface.state().selection.head.paragraphId;
+        if (head === visited[visited.length - 1]) break;
+        visited.push(head);
+      }
+      return visited;
+    };
+    // Every row is a stop, and the motion reaches the far side. A region the caret can
+    // neither enter nor cross makes everything past it unreachable from the keyboard.
+    const down = walk(above, 'down');
+    expect(down).toContain(closing);
+    expect(down).toContain(below);
+    expect(down.some((id) => surface.isInsideToc(id))).toBe(true);
+    const up = walk(below, 'up');
+    expect(up).toContain(closing);
+    expect(up).toContain(above);
     editor.destroy();
   });
 
@@ -561,10 +637,139 @@ describe('TOC refresh editor lane', () => {
       (element) => element.textContent?.includes('Old cached entry')
     );
 
-    const jump = new MouseEvent('click', { button: 0, bubbles: true, cancelable: true });
+    const jump = new MouseEvent('click', {
+      button: 0,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
     row!.dispatchEvent(jump);
     expect(jump.defaultPrevented).toBe(false);
     expect(editor.snapshot().selection).toEqual(before);
+    editor.destroy();
+  });
+});
+
+describe('a caret in a TOC row', () => {
+  function mountToc() {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const editor = createDocxEditor({ container });
+    editor.load(
+      docx(
+        '<w:sdt><w:sdtPr><w:alias w:val="Contents"/></w:sdtPr><w:sdtContent>' +
+          CURRENT_TOC_CONTENT +
+          '</w:sdtContent></w:sdt>' +
+          HEADING
+      )
+    );
+    const surface = editor.surface!;
+    const row = [...container.querySelectorAll<HTMLElement>('.docx-paragraph-fragment')].find(
+      (element) => element.hasAttribute('data-docx-read-only')
+    )!;
+    const place = (paragraphId: string, offset: number) =>
+      surface.setSelection({ anchor: { paragraphId, offset }, head: { paragraphId, offset } });
+    return { container, editor, surface, row, place };
+  }
+
+  test('shows the TOC boundary and label without repainting the row', () => {
+    const { container, editor, surface, row, place } = mountToc();
+    const chrome = () => container.querySelector<HTMLElement>('[data-docx-toc]')!;
+    expect(chrome().hasAttribute('data-active')).toBe(false);
+    place(row.dataset.paragraphId!, 2);
+    expect(chrome().hasAttribute('data-active')).toBe(true);
+    expect(chrome().hasAttribute('data-boundary-visible')).toBe(true);
+    // The row is the same node: a repaint here detached the target of a right-click.
+    expect(row.isConnected).toBe(true);
+    const heading = surface.session.paragraphIds().at(-1)!;
+    place(heading, 0);
+    expect(chrome().hasAttribute('data-active')).toBe(false);
+    expect(chrome().hasAttribute('data-boundary-visible')).toBe(false);
+    editor.destroy();
+  });
+
+  test('the edge before a field that starts its row is outside, as the write rule says', () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const editor = createDocxEditor({ container });
+    // The field begins in the first row's own paragraph, so offset 0 is before the field.
+    editor.load(
+      docx(
+        TOC_CONTENT.replace(
+          '</w:r></w:p><w:p><w:r><w:t>Old cached entry</w:t></w:r></w:p>',
+          '</w:r><w:r><w:t>Old cached entry</w:t></w:r></w:p>'
+        ) + HEADING
+      )
+    );
+    const surface = editor.surface!;
+    const chrome = () => container.querySelector<HTMLElement>('[data-docx-toc]')!;
+    const first = surface.session.paragraphIds()[0]!;
+    surface.setSelection({
+      anchor: { paragraphId: first, offset: 4 },
+      head: { paragraphId: first, offset: 4 },
+    });
+    expect(chrome().hasAttribute('data-active')).toBe(true);
+    surface.setSelection({
+      anchor: { paragraphId: first, offset: 0 },
+      head: { paragraphId: first, offset: 0 },
+    });
+    expect(chrome().hasAttribute('data-active')).toBe(false);
+    // The keyboard menu there offers no TOC actions either.
+    container
+      .querySelector('.docx-pages')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect(editor.snapshot().tocContext).toBeNull();
+    editor.destroy();
+  });
+
+  test('a menu opened from the keyboard targets the TOC at the caret', () => {
+    const { container, editor, row, place } = mountToc();
+    place(row.dataset.paragraphId!, 2);
+    // Shift+F10 and the Menu key fire on the focused pages layer, at no point or at the caret.
+    for (const at of [{}, { clientX: 140, clientY: 60 }]) {
+      container
+        .querySelector('.docx-pages')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ...at }));
+      expect(editor.snapshot().tocContext).not.toBeNull();
+      // A click clears it for the next menu.
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    }
+    editor.destroy();
+  });
+
+  test('undo of a menu refresh returns the caret to its row; a stale menu target moves nothing', () => {
+    const { editor, surface, row, place } = mountToc();
+    place(row.dataset.paragraphId!, 2);
+    const before = surface.state().selection;
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect(editor.exec({ type: 'refreshToc', mode: 'entire' }).ok).toBe(true);
+    expect(editor.snapshot().writeLock?.code).toBe('tableOfContents');
+    const refreshed = surface.state().selection;
+    expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+    expect(surface.state().selection).toEqual(before);
+    expect(editor.exec({ type: 'redo' }).ok).toBe(true);
+    expect(surface.state().selection).toEqual(refreshed);
+    expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+    // The menu closed and the caret moved to the heading: a toolbar refresh leaves it there.
+    const heading = surface.session.paragraphIds().at(-1)!;
+    place(heading, 3);
+    const resting = surface.state().selection;
+    expect(editor.exec({ type: 'refreshToc', mode: 'entire' }).ok).toBe(true);
+    expect(surface.state().selection.head.paragraphId).toBe(resting.head.paragraphId);
+    editor.destroy();
+  });
+
+  test('a right-click in a range that ends in a row targets the TOC', () => {
+    const { container, editor, surface, row } = mountToc();
+    const heading = surface.session.paragraphIds().at(-1)!;
+    surface.setSelection({
+      anchor: { paragraphId: heading, offset: 4 },
+      head: { paragraphId: row.dataset.paragraphId!, offset: 2 },
+    });
+    container
+      .querySelector(`.docx-paragraph-fragment[data-paragraph-id="${heading}"]`)!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect(editor.snapshot().tocContext).not.toBeNull();
     editor.destroy();
   });
 });

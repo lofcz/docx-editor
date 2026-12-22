@@ -22,12 +22,12 @@
 // is fetched, resolved, or evaluated. A projection that reached for a part would be a
 // zero-click load of a target an untrusted file chose.
 
-import { isOmmlEquationAtom } from './omml-display.ts';
 import { isAtomicContentControl } from './atomic-content-control.ts';
+import { CONTROL, paragraphContentFlags } from './paragraph-content-flags.ts';
 import { inlineCharacterTextOf } from './hyphen-text.ts';
 import { hardBreakKind } from './hard-break.ts';
 import { nextStripedDecimalId, resolveAllocationActor } from './actor-scoped-ids.ts';
-import { isInlineRunContainer, W14_NAMESPACE_URI, WML_NAMESPACE_URI } from './ooxml-shared.ts';
+import { W14_NAMESPACE_URI, WML_NAMESPACE_URI } from './ooxml-shared.ts';
 import type {
   OoxmlContentControlContentNode,
   OoxmlContentControlEndPropertiesNode,
@@ -37,13 +37,15 @@ import type {
   OoxmlNode,
 } from './ooxml-tree.ts';
 
+export { contentControlLevelOf, type ContentControlLevel } from './content-control-level.ts';
+
 /** How deep controls may nest before a walk stops descending. Shared by every lane. */
 export const MAX_CONTENT_CONTROL_NESTING = 32;
 
 /** Cap on controls one walk reports, so a hostile file cannot make a read unbounded. */
 export const MAX_CONTENT_CONTROLS_PER_PART = 10_000;
 
-/** `CT_SdtPr/w:id` is `ST_DecimalNumber`; Word treats it as a signed 32-bit integer. */
+/** `CT_SdtPr/w:id` is `ST_DecimalNumber`, kept in the signed 32-bit integer range. */
 export const CONTENT_CONTROL_ID_MAX = 0x7fffffff;
 
 /** `ST_Lock` (§17.5.2.24). An absent `w:lock` is `unlocked`. */
@@ -65,11 +67,11 @@ const LOCK_VALUES: ReadonlySet<string> = new Set([
 /**
  * What kind of control this is.
  *
- * `checkbox` is the Microsoft `w14:checkbox` extension rather than an ECMA-376 type
+ * `checkbox` is the `w14:checkbox` extension rather than an ECMA-376 type
  * element, and the two are not mutually exclusive with "declares no type": four controls
  * in the comprehensive fixture declare the extension and no `w:`-prefixed type, so a scan
  * that read only the ECMA-376 choice reported them untyped. `untyped` means the control
- * declares neither — a rich-text container, which is what Word treats it as.
+ * declares neither — which makes it a rich-text container.
  */
 /** Which kind of control a `w:sdt` is, and therefore what a written value must look like. */
 export type ContentControlKind =
@@ -149,8 +151,8 @@ export interface ContentControlDataBinding {
 /**
  * A control's whole `w:sdtPr`, projected into one typed shape.
  *
- * What every other lane reads instead of walking `localName` strings — which also means a Word
- * re-save that demotes the properties node to generic does not break the projection.
+ * What every other lane reads instead of walking `localName` strings — which also means a
+ * re-saved file that demotes the properties node to generic does not break the projection.
  */
 export interface ContentControlProperties {
   readonly type: ContentControlKind;
@@ -190,7 +192,7 @@ export function isContentControlContentNode(
  * A `w:sdt` wrapper, TYPED or DEMOTED.
  *
  * Flattening predates typing and must not stop at a control the reader refused to type: a
- * demoted wrapper still renders its content in place in Word, so a walk that only saw the
+ * demoted wrapper still holds content that renders in place, so a walk that only saw the
  * typed kind would drop every paragraph inside a malformed control out of the story.
  */
 export function isContentControlWrapper(node: OoxmlNode): boolean {
@@ -264,7 +266,7 @@ export function flattenContentControls(
   return flat;
 }
 
-/** A control's `w:sdtPr`, or null. Matches structurally, so a Word-demoted node still resolves. */
+/** A control's `w:sdtPr`, or null. Matches structurally, so a demoted node still resolves. */
 export function contentControlPropertiesNodeOf(
   control: OoxmlNode
 ): OoxmlContentControlPropertiesNode | undefined {
@@ -435,6 +437,7 @@ function dateOf(typeElement: OoxmlElement): ContentControlDateFormat {
  * absent property means, so no caller has to branch on the container's existence.
  */
 export function contentControlPropertiesOf(control: OoxmlNode): ContentControlProperties {
+  if (propertyReads) propertyReads.count += 1;
   const sdtPr = contentControlPropertiesContainerOf(control);
   const alias = wmlAttribute(namedChild(sdtPr, WML_NAMESPACE_URI, 'alias') ?? EMPTY, 'val');
   const tag = wmlAttribute(namedChild(sdtPr, WML_NAMESPACE_URI, 'tag') ?? EMPTY, 'val');
@@ -479,7 +482,7 @@ export function contentControlPropertiesOf(control: OoxmlNode): ContentControlPr
       break;
     }
   }
-  // The Microsoft extension is read BEFORE a control is called untyped: it lives outside
+  // The `w14` extension is read BEFORE a control is called untyped: it lives outside
   // `CT_SdtPr`'s type choice, so "declares no ECMA-376 type" and "is a checkbox" are not
   // mutually exclusive — four controls in the comprehensive fixture are exactly that.
   const checkboxElement = namedChild(sdtPr, W14_NAMESPACE_URI, 'checkbox');
@@ -550,45 +553,18 @@ function onOffAttribute(element: OoxmlElement, localName: string): boolean | und
   return !(raw === '0' || raw === 'false' || raw === 'off');
 }
 
-/** Where a control sits, read off what its content holds. */
-export type ContentControlLevel = 'block' | 'inline' | 'row' | 'cell' | 'empty';
-
-/**
- * How deeply a control is nested inside other controls.
- *
- * Bounded by {@link MAX_CONTENT_CONTROL_NESTING}: nesting depth comes from a file and is a
- * recursion bound.
- */
-export function contentControlLevelOf(control: OoxmlNode): ContentControlLevel {
-  const content = contentControlContentNodeOf(control);
-  if (!content) return 'empty';
-  let sawInline = false;
-  for (const child of content.children) {
-    if (child.kind === 'textValue') continue;
-    if (child.kind === 'tableRow') return 'row';
-    if (child.kind === 'tableCell') return 'cell';
-    if (child.kind === 'paragraph' || child.kind === 'table') return 'block';
-    if (child.kind === 'contentControl') {
-      const nested = contentControlLevelOf(child);
-      if (nested !== 'empty') return nested;
-      continue;
-    }
-    if (
-      child.kind === 'run' ||
-      child.kind === 'fldSimple' ||
-      isInlineRunContainer(child) ||
-      isOmmlEquationAtom(child)
-    ) {
-      sawInline = true;
-      continue;
-    }
-    // A generic child (a drawing, an `mc:AlternateContent`) says nothing about the level
-    // by itself; the level comes from the typed content beside it, if any.
+// The transaction and the toolbar read the same w:sdtPr (CT_SdtPr,
+// ECMA-376 Part 1, 17.5.2.38) and w:dataBinding (CT_DataBinding, §17.5.2.6).
+// Reuse these private reads only for unchanged controls. Keep the public
+// reader independent so a caller cannot mutate the lock or binding facts.
+const accessProperties = new WeakMap<OoxmlNode, ContentControlProperties>();
+export function controlAccessProperties(control: OoxmlNode): ContentControlProperties {
+  let properties = accessProperties.get(control);
+  if (!properties) {
+    properties = contentControlPropertiesOf(control);
+    accessProperties.set(control, properties);
   }
-  if (sawInline) return 'inline';
-  // A `w:sdt` whose content holds only generic children is a control the reader could not
-  // classify; treating it as block keeps it flattening the way it did while generic.
-  return content.children.length === 0 ? 'empty' : 'block';
+  return properties;
 }
 
 /** One control, plus how deeply it is nested and the controls that enclose it. */
@@ -617,6 +593,7 @@ function collectContentControlsIn(
   const entries: ContentControlEntry[] = [];
   const walk = (node: OoxmlNode, depth: number, ancestors: OoxmlContentControlNode[]): void => {
     if (node.kind === 'textValue' || entries.length >= limit) return;
+    if (node.kind === 'paragraph' && !(paragraphContentFlags(node) & CONTROL)) return;
     for (const child of node.children) {
       if (entries.length >= limit) return;
       if (child.kind === 'contentControl') {
@@ -695,7 +672,48 @@ export function carryEmptyContentControlsAcrossRunPropertyEdit(
   }
 }
 
+/**
+ * Editing w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) or splitting a control-free
+ * w:p (CT_P, §17.3.1.22) preserves sibling w:sdt nodes (CT_SdtBlock or
+ * CT_SdtRun, §§17.5.2.29 and 17.5.2.31). A rebuilt ancestor control needs
+ * a fresh entry. Use only on the unique-id path, where siblings keep identity.
+ * @internal
+ */
+export function carryControlsAcrossTextEdit(
+  path: readonly OoxmlNode[],
+  replacement: OoxmlNode | null,
+  root: OoxmlElement,
+  tail?: OoxmlElement
+): void {
+  const entries = defaultContentControlsInCache.get(path[0]!);
+  if (!entries || path.some((node) => node.kind === 'contentControl')) return;
+  const old = path[path.length - 1]!;
+  if (
+    (old.kind === 'textValue' && replacement?.kind === 'textValue') ||
+    (old.kind === 'paragraph' &&
+      replacement?.kind === 'paragraph' &&
+      defaultContentControlsInCache.get(old)?.length === 0 &&
+      contentControlsIn(replacement).length === 0 &&
+      (!tail || contentControlsIn(tail).length === 0))
+  ) {
+    defaultContentControlsInCache.set(root, entries);
+  }
+}
+
 let controlScans: { count: number } | null = null;
+let propertyReads: { count: number } | null = null;
+
+/** @internal Counts `contentControlPropertiesOf` reads while `run` executes, for scaling tests. */
+export function countContentControlPropertyReadsForTest(run: () => void): number {
+  const observer = { count: 0 };
+  propertyReads = observer;
+  try {
+    run();
+  } finally {
+    propertyReads = null;
+  }
+  return observer.count;
+}
 
 /** @internal Counts whole-subtree control scans while `run` executes, for scaling tests. */
 export function countContentControlScansForTest(run: () => void): number {
@@ -799,6 +817,36 @@ export function contentControlTextOf(control: OoxmlNode, lineBreak?: string): st
 }
 
 const MAX_TEXT_NODES = 100_000;
+
+/**
+ * The control kinds whose value is one string that a custom XML node can hold: plain text
+ * (`w:text`, §17.5.2.44), check box, drop-down list, combo box and date. A binding on one of
+ * these is two-way. An edit to the control writes its value back to the node it is bound to
+ * (`w:dataBinding`, §17.5.2.6), so the edit is allowed.
+ */
+const VALUE_BOUND_KINDS: ReadonlySet<ContentControlKind> = new Set([
+  'plainText',
+  'checkbox',
+  'dropDownList',
+  'comboBox',
+  'date',
+]);
+
+/** Whether a binding on a control of this kind writes edits back to its store node. */
+export function isValueBoundKind(kind: ContentControlKind): boolean {
+  return VALUE_BOUND_KINDS.has(kind);
+}
+
+/**
+ * Whether the control's `w:dataBinding` makes its content read-only.
+ *
+ * A binding on a value kind (see {@link isValueBoundKind}) is two-way, so it never locks.
+ * A binding on any other kind, such as rich text or a picture, mirrors a node that one edit
+ * cannot write back, so the content stays read-only.
+ */
+export function bindingLocksContent(properties: ContentControlProperties): boolean {
+  return properties.dataBinding !== undefined && !isValueBoundKind(properties.type);
+}
 
 /**
  * Resolve the lock a position inherits from the controls enclosing it.
@@ -908,7 +956,7 @@ function usedContentControlIds(root: OoxmlNode): Set<string> {
  * The next `w:id` to write.
  *
  * Solo: one past the document's own maximum. Never a clock, a timestamp, a random source
- * or a hash: those collide with ids already in the file and produce values Word rejects.
+ * or a hash: those collide with ids already in the file and produce invalid values.
  * Null when the document already reaches the signed 32-bit bound, so the caller refuses
  * rather than wrapping into a negative id. Hostile or out-of-range existing values are
  * ignored for seeding rather than counted past.

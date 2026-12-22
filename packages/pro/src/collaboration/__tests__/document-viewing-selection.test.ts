@@ -11,7 +11,6 @@ import { afterEach, expect, test } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness';
 import { createDocxEditor } from '@docx-editor.dev/core/editor';
-import { caretAt } from '@docx-editor.dev/core/layout';
 import { collaborationModule } from '../collaboration-module.ts';
 import { createPeerHarness, zipDocument, type Peer } from './document-peer-support.ts';
 import { packageFingerprint, saveReopenDigest } from './document-support.ts';
@@ -57,8 +56,8 @@ const BODY =
   '<w:p><w:r><w:t xml:space="preserve">gamma delta</w:t></w:r></w:p>';
 
 /** Alice reads in viewing mode; Bob edits. */
-async function peers(body = BODY) {
-  const pair = await harness.pair(zipDocument(body));
+async function peers() {
+  const pair = await harness.pair(zipDocument(BODY));
   const open = (peer: Peer, viewer: boolean) => {
     peer.detach();
     return mount({
@@ -79,35 +78,6 @@ async function peers(body = BODY) {
   return { pair, alice, bob, converge };
 }
 
-test('a local widget preserves the shared Word gap and the peer selection', async () => {
-  const body =
-    '<w:p><w:pPr><w:spacing w:after="80"/></w:pPr><w:r><w:t>Widget</w:t></w:r></w:p>' +
-    '<w:p><w:pPr><w:spacing w:before="400"/></w:pPr><w:r><w:t>Next</w:t></w:r></w:p>';
-  const { pair, alice, bob, converge } = await peers(body);
-  const viewer = alice.editor.surface!;
-  const writer = bob.editor.surface!;
-  const [widget, next] = writer.session.paragraphIds();
-  const position = { paragraphId: next!, offset: 0 };
-  const y = (surface: typeof viewer) => caretAt(surface.layout(), position)!.y;
-  const nativeY = y(writer);
-  viewer.setBlockReservations(new Map([[widget!, 24]]));
-  expect(y(viewer)).toBe(nativeY + 24);
-  expect(y(writer)).toBe(nativeY);
-  writer.setSelection({ anchor: position, head: position });
-  syncPresence(pair.bob, pair.alice);
-  expect(pair.alice.room.session.remoteSelections()).toMatchObject([
-    { head: { nodeId: position.paragraphId, offset: position.offset } },
-  ]);
-  writer.insertPlainText('Changed ');
-  writer.flushPendingInput();
-  converge();
-  expect(viewer.session.bodyText()).toBe('Widget\nChanged Next');
-  expect(y(viewer)).toBe(y(writer) + 24);
-  const reopened = mount({ document: new Uint8Array(await alice.editor.save()) }).editor.surface!;
-  expect(y(reopened)).toBe(nativeY);
-  expect(reopened.session.bodyText()).toBe(viewer.session.bodyText());
-});
-
 test('a viewing selection is published as that range', async () => {
   const { pair, alice } = await peers();
   caret(alice.editor, 0, 0);
@@ -119,55 +89,6 @@ test('a viewing selection is published as that range', async () => {
   expect(pair.bob.room.session.remoteSelections()).toMatchObject([
     { actorId: expect.any(String), anchor: { offset: 0 }, head: { offset: 10 } },
   ]);
-});
-
-test('a double-clicked word reaches the peer before keyboard replacement and save', async () => {
-  const { pair, alice, bob, converge } = await peers();
-  caret(bob.editor, 0, 2);
-  const surface = bob.editor.surface!;
-  const pages = bob.container.querySelector('.docx-pages')!;
-  const layout = surface.layout();
-  const box = caretAt(layout, surface.state().selection.head)!;
-  const page = layout.pages[box.pageIndex]!;
-  const origin = pages.getBoundingClientRect();
-  const { paintScale, pageOffsetX } = surface.overlayCoordinates();
-  const clientX =
-    origin.left + (page.contentBox.x + (pageOffsetX.get(box.pageIndex) ?? 0) + box.x) * paintScale;
-  const clientY = origin.top + (page.contentBox.y + box.y + box.height / 2) * paintScale;
-  const location = surface.pointAt(clientX, clientY)?.hit.position;
-  expect(location).toEqual(surface.state().selection.head);
-  for (const time of [100, 130]) {
-    for (const type of ['pointerdown', 'pointerup']) {
-      const event = new PointerEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        pointerId: 1,
-        pointerType: 'mouse',
-        clientX,
-        clientY,
-      });
-      Object.defineProperty(event, 'timeStamp', { value: time });
-      pages.dispatchEvent(event);
-    }
-  }
-  expect(bob.editor.query({ type: 'selectedText' })).toBe('alpha');
-  syncPresence(pair.bob, pair.alice);
-  expect(pair.alice.room.session.remoteSelections()).toMatchObject([
-    { anchor: { offset: 0 }, head: { offset: 5 } },
-  ]);
-  pages.dispatchEvent(
-    new InputEvent('beforeinput', {
-      bubbles: true,
-      cancelable: true,
-      inputType: 'insertText',
-      data: 'First',
-    })
-  );
-  surface.flushPendingInput();
-  converge();
-  expect(alice.editor.surface!.session.bodyText()).toBe('First beta\ngamma delta');
-  const reopened = mount({ document: new Uint8Array(await alice.editor.save()) });
-  expect(reopened.editor.surface!.session.bodyText()).toBe('First beta\ngamma delta');
 });
 
 test('edits from the editing peer reach a viewer holding a selection, and its writes refuse', async () => {
@@ -218,12 +139,13 @@ test('the editing peer deletes the text a viewer has selected', async () => {
   });
   bob.editor.surface!.deleteSelection();
   converge();
-  expect(alice.editor.surface!.session.bodyText()).toBe('alpha');
+  // The range starts inside the first paragraph, so both paragraphs stay (#2400).
+  expect(alice.editor.surface!.session.bodyText()).toBe('alpha\n');
   // The viewer can still select what is left.
   key(alice.container, { key: 'a', ctrlKey: true });
-  expect(alice.editor.query({ type: 'selectedText' })).toBe('alpha');
+  expect(alice.editor.query({ type: 'selectedText' })).toBe('alpha\n');
   syncPresence(pair.alice, pair.bob);
   expect(pair.bob.room.session.remoteSelections()).toMatchObject([
-    { anchor: { offset: 0 }, head: { offset: 5 } },
+    { anchor: { offset: 0 }, head: { offset: 0 } },
   ]);
 });

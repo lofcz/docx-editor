@@ -1,131 +1,14 @@
-import { XML_NAMESPACE_URI } from './ooxml-shared.ts';
 import type {
+  OpenedElement,
   OoxmlAttribute,
   OoxmlElement,
   OoxmlNamespaceBinding,
   OoxmlNode,
 } from './ooxml-tree.ts';
-import type { XmlNode } from './xml-reader.ts';
 
-export const EMPTY_ATTRIBUTES: readonly OoxmlAttribute[] = Object.freeze([]);
+const EMPTY_ATTRIBUTES: readonly OoxmlAttribute[] = Object.freeze([]);
 export const EMPTY_NAMESPACE_BINDINGS: readonly OoxmlNamespaceBinding[] = Object.freeze([]);
 export const EMPTY_NODE_CHILDREN: readonly OoxmlNode[] = Object.freeze([]);
-export const EMPTY_XML_CHILDREN: readonly XmlNode[] = Object.freeze([]);
-
-export function freezeNamespaceBindings(
-  authored: readonly OoxmlNamespaceBinding[]
-): readonly OoxmlNamespaceBinding[] {
-  if (authored.length === 0) return EMPTY_NAMESPACE_BINDINGS;
-  if (Object.isFrozen(authored)) return authored;
-  for (let i = 0; i < authored.length; i += 1) Object.freeze(authored[i]!);
-  return Object.freeze(authored);
-}
-
-export function freezeAttributesList(
-  attributes: readonly OoxmlAttribute[]
-): readonly OoxmlAttribute[] {
-  if (!Object.isFrozen(attributes)) {
-    for (let i = 0; i < attributes.length; i += 1) Object.freeze(attributes[i]!);
-    Object.freeze(attributes);
-  }
-  return attributes;
-}
-
-export function freezeChildrenList(
-  finalChildren: readonly OoxmlNode[],
-  converted: readonly OoxmlNode[],
-  deepFreeze: (node: OoxmlNode) => OoxmlNode
-): readonly OoxmlNode[] {
-  if (finalChildren.length === 0) return EMPTY_NODE_CHILDREN;
-  if (finalChildren !== converted) {
-    for (let i = 0; i < finalChildren.length; i += 1) {
-      const child = finalChildren[i]!;
-      if (!Object.isFrozen(child)) deepFreeze(child);
-    }
-  }
-  return Object.isFrozen(finalChildren) ? finalChildren : Object.freeze(finalChildren);
-}
-
-export function buildFrozenElement(
-  id: string,
-  kind: OoxmlElement['kind'],
-  namespaceUri: string,
-  localName: string,
-  prefix: string | undefined,
-  authoredNamespaces: readonly OoxmlNamespaceBinding[],
-  attributes: readonly OoxmlAttribute[],
-  finalChildren: readonly OoxmlNode[],
-  converted: readonly OoxmlNode[]
-): OoxmlElement {
-  const namespaceBindings =
-    authoredNamespaces === EMPTY_NAMESPACE_BINDINGS
-      ? EMPTY_NAMESPACE_BINDINGS
-      : freezeNamespaceBindings(authoredNamespaces);
-  const frozenAttributes =
-    attributes === EMPTY_ATTRIBUTES ? EMPTY_ATTRIBUTES : freezeAttributesList(attributes);
-  const children =
-    finalChildren === EMPTY_NODE_CHILDREN
-      ? EMPTY_NODE_CHILDREN
-      : freezeChildrenList(finalChildren, converted, deepFreezeNode);
-  const node =
-    prefix === undefined
-      ? {
-          id,
-          kind,
-          namespaceUri,
-          localName,
-          namespaceBindings,
-          attributes: frozenAttributes,
-          children,
-        }
-      : {
-          id,
-          kind,
-          namespaceUri,
-          localName,
-          prefix,
-          namespaceBindings,
-          attributes: frozenAttributes,
-          children,
-        };
-  return Object.freeze(node) as OoxmlElement;
-}
-
-export function deepFreezeNode(node: OoxmlNode): OoxmlNode {
-  if (Object.isFrozen(node)) return node;
-  if (node.kind === 'textValue') return Object.freeze(node);
-  if (!Object.isFrozen(node.attributes)) {
-    for (const attribute of node.attributes) Object.freeze(attribute);
-    Object.freeze(node.attributes);
-  }
-  if (!Object.isFrozen(node.namespaceBindings)) {
-    for (const binding of node.namespaceBindings) Object.freeze(binding);
-    Object.freeze(node.namespaceBindings);
-  }
-  for (const child of node.children) deepFreezeNode(child);
-  Object.freeze(node.children);
-  return Object.freeze(node);
-}
-
-export function resolvedXmlSpace(
-  attributes: readonly OoxmlAttribute[],
-  inheritedPreserve: boolean
-): boolean {
-  if (attributes.length === 0) return inheritedPreserve;
-  for (let i = 0; i < attributes.length; i += 1) {
-    const attribute = attributes[i]!;
-    if (attribute.namespaceUri === XML_NAMESPACE_URI && attribute.localName === 'space') {
-      return attribute.value === 'preserve'
-        ? true
-        : attribute.value === 'default'
-          ? false
-          : inheritedPreserve;
-    }
-  }
-  return inheritedPreserve;
-}
-
-export type { OoxmlElement };
 
 const MAX_ENTRIES = 2_048;
 const MAX_KEY_BYTES = 1024 * 1024;
@@ -145,8 +28,101 @@ function attributesKey(attributes: readonly OoxmlAttribute[]): string {
   return key;
 }
 
+// Only the two XML readers establish this fact, on the frozen root.
+// They assign the part name and each retained child index, starting at
+// #0. No authored attribute supplies a node id. Never infer this from a
+// root id alone, or carry it across a structural edit.
+interface ReadFacts {
+  readonly pathsIntact: boolean;
+  readonly dirtyAttribute: boolean;
+}
+const readFacts = new WeakMap<OoxmlElement, ReadFacts>();
+
+export function hasParsedPaths(root: OoxmlElement): boolean {
+  return readFacts.get(root)?.pathsIntact === true;
+}
+
+/**
+ * Whether an XML reader built this root, with or without a repair, or paragraph-identity
+ * normalization rebuilt such a root. The readers freeze the whole tree (`deepFreezeNode`),
+ * and normalization freezes every node it rebuilds, so nothing under this root can change.
+ */
+export function isReaderTree(root: OoxmlElement): boolean {
+  return readFacts.has(root);
+}
+
+/** w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) identity normalization
+ * replaces attributes and namespace bindings only. */
+export function carryReadFacts(before: OoxmlElement, after: OoxmlElement): void {
+  const facts = readFacts.get(before);
+  if (facts) readFacts.set(after, facts);
+}
+
+// w:dirty (ST_OnOff, §22.9.2.7) can mark a w:fldChar (CT_FldChar,
+// §17.16.18) or a w:fldSimple (CT_SimpleField, §17.16.19). Count every
+// spelling of the local name. Only an unchanged read can prove absence.
+export function readWithoutDirtyFields(root: OoxmlElement): boolean {
+  const facts = readFacts.get(root);
+  return !!facts?.pathsIntact && !facts.dirtyAttribute;
+}
+
 /** Shares immutable metadata within one part read, without retaining document nodes. */
 export class OoxmlReadMetadata {
+  pathsIntact = true;
+  private dirtyAttribute = false;
+
+  finish(root: OoxmlElement): OoxmlElement {
+    readFacts.set(root, { pathsIntact: this.pathsIntact, dirtyAttribute: this.dirtyAttribute });
+    return root;
+  }
+
+  // Fast XML reads share frozen attribute records, especially for w:p,
+  // w:r and w:t (CT_P, CT_R, CT_Text, ECMA-376 Part 1 §§17.3.1.22,
+  // 17.3.2.25, 17.3.3.31). Resolve the same start tag once per context.
+  // Never reuse its content, path, or decision about its children's kinds.
+  private readonly openings = new Map<
+    string,
+    {
+      record: object;
+      inherited: ReadonlyMap<string, string>;
+      preserve: boolean;
+      value: OpenedElement;
+    }
+  >();
+
+  opening(parent: OpenedElement, name: string, record: object): OpenedElement | undefined {
+    const known = this.openings.get(name);
+    if (
+      !known ||
+      known.record !== record ||
+      known.inherited !== parent.declarations.bindings ||
+      known.preserve !== parent.preserve
+    )
+      return;
+    const before = known.value.parent!;
+    const after = parent.childParent;
+    if (before === after) return known.value;
+    if (
+      before.wmlLocalName !== after.wmlLocalName ||
+      before.kind !== after.kind ||
+      before.localName !== after.localName ||
+      before.namespaceUri !== after.namespaceUri ||
+      before.attributes !== after.attributes
+    )
+      return;
+    return known.value;
+  }
+
+  rememberOpening(parent: OpenedElement, name: string, record: object, value: OpenedElement): void {
+    if (name.length > 128 || this.openings.size >= 128 || !Object.isFrozen(record)) return;
+    this.openings.set(name, {
+      record,
+      inherited: parent.declarations.bindings,
+      preserve: parent.preserve,
+      value: { ...value, id: '', retainedChildren: [] },
+    });
+  }
+
   private readonly attributes = new Map<string, readonly OoxmlAttribute[]>();
   private keyBytes = 0;
   /** Reads of a shared, frozen authored record, with the namespace scope they were read in. */
@@ -154,51 +130,6 @@ export class OoxmlReadMetadata {
     object,
     { readonly bindings: ReadonlyMap<string, string>; readonly read: unknown }
   >();
-  /** 1-slot scope cache: 99%+ of elements in a part share the root namespace bindings map. */
-  private lastNameBindings: ReadonlyMap<string, string> | undefined;
-  private lastNameMap: Map<string, unknown> | undefined;
-  private lastEmptyDeclBindings: ReadonlyMap<string, string> | undefined;
-  private lastEmptyDecl:
-    | {
-        readonly bindings: ReadonlyMap<string, string>;
-        readonly authored: readonly OoxmlNamespaceBinding[];
-      }
-    | undefined;
-
-  /** Reuse the `{ bindings, authored: EMPTY_NAMESPACE_BINDINGS }` wrapper for one scope. */
-  emptyDeclarations(bindings: ReadonlyMap<string, string>): {
-    readonly bindings: ReadonlyMap<string, string>;
-    readonly authored: readonly OoxmlNamespaceBinding[];
-  } {
-    if (this.lastEmptyDeclBindings === bindings && this.lastEmptyDecl !== undefined) {
-      return this.lastEmptyDecl;
-    }
-    const decl = { bindings, authored: EMPTY_NAMESPACE_BINDINGS };
-    this.lastEmptyDeclBindings = bindings;
-    this.lastEmptyDecl = decl;
-    return decl;
-  }
-
-  /** Memoize expanded element name resolution for `(authoredName, bindings)` within one part read. */
-  resolveElementName<T>(
-    authoredName: string,
-    bindings: ReadonlyMap<string, string>,
-    resolve: (authoredName: string, bindings: ReadonlyMap<string, string>) => T
-  ): T {
-    let map: Map<string, unknown>;
-    if (this.lastNameBindings === bindings && this.lastNameMap !== undefined) {
-      map = this.lastNameMap;
-    } else {
-      map = new Map<string, unknown>();
-      this.lastNameBindings = bindings;
-      this.lastNameMap = map;
-    }
-    const cached = map.get(authoredName);
-    if (cached !== undefined) return cached as T;
-    const resolved = resolve(authoredName, bindings);
-    if (map.size < MAX_ENTRIES) map.set(authoredName, resolved);
-    return resolved;
-  }
 
   /**
    * The read of the authored attribute `record` in scope `bindings`, remembered. Only a frozen
@@ -216,6 +147,16 @@ export class OoxmlReadMetadata {
 
   shareAttributes(attributes: readonly OoxmlAttribute[]): readonly OoxmlAttribute[] {
     if (attributes.length === 0) return EMPTY_ATTRIBUTES;
+    // A w:rPrChange (CT_RPrChange, ECMA-376 Part 1 §17.13.5.31) carries
+    // a revision id. Avoid building a long key for each distinct change.
+    // Repeated start tags still share their read. deepFreezeNode freezes
+    // the other lists before the reader publishes the part.
+    let unique = false;
+    for (const attribute of attributes) {
+      if (attribute.localName === 'dirty') this.dirtyAttribute = true;
+      if (attribute.localName === 'id' || attribute.localName === 'paraId') unique = true;
+    }
+    if (unique) return attributes;
     const key = attributesKey(attributes);
     // A hit does not move the entry. Reordering on every hit cost more than the sharing saved
     // on a long part; eviction stays oldest-first.
@@ -227,11 +168,22 @@ export class OoxmlReadMetadata {
     Object.freeze(attributes);
     this.attributes.set(key, attributes);
     this.keyBytes += bytes;
-    for (const [oldest] of this.attributes) {
-      if (this.attributes.size <= MAX_ENTRIES && this.keyBytes <= MAX_KEY_BYTES) break;
+    if (this.attributes.size <= MAX_ENTRIES && this.keyBytes <= MAX_KEY_BYTES) return attributes;
+    for (const oldest of this.attributes.keys()) {
       this.attributes.delete(oldest);
       this.keyBytes -= oldest.length * 2;
+      if (this.attributes.size <= MAX_ENTRIES && this.keyBytes <= MAX_KEY_BYTES) break;
     }
     return attributes;
   }
+}
+
+// Parsed w:p, w:r and w:t (ECMA-376 Part 1 §§17.3.1.22 CT_P, 17.3.2.25 CT_R,
+// 17.3.3.31 CT_Text) name their parent. Compare without slicing each path.
+// Moved nodes and minted ids still need explicit parent entries.
+export function namesParent(id: string, parent: string): boolean {
+  const dot = parent.length;
+  if (id[dot] !== '.' || !id.startsWith(parent)) return false;
+  const hash = id.lastIndexOf('#');
+  return hash >= 0 && hash < dot && id.lastIndexOf('.') === dot;
 }

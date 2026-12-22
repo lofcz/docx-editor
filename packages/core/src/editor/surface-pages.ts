@@ -1,3 +1,4 @@
+import { scrollBandIntoView, type ContentScrollOptions } from './surface-content-scroll.ts';
 // Browser-only page viewport helpers. DOM-free document assembly lives in layout.
 
 import {
@@ -8,11 +9,11 @@ import {
   pagesToMaterialize,
   type CreateDocumentFurnitureSourceOptions,
   type CreateDocumentNotesInputOptions,
-  type PageRecord,
   type SemanticLayout,
   type SemanticSelection,
 } from '@docx-editor.dev/core/layout';
 import type { HeadlessDocumentView } from '@docx-editor.dev/core/store';
+import { retainedPaints, type RetainedPage } from '../output/semantic-paint-retained.ts';
 import { hostWindowOf } from './host-realm.ts';
 
 export const createSurfaceStyleDeps = createDocumentStyleDependencies;
@@ -37,6 +38,32 @@ export function createNotesLayoutInput(
 
 export function surfaceScroller(container: HTMLElement): HTMLElement | null {
   return container.closest('.docx-editor__scroll-container') as HTMLElement | null;
+}
+
+// A positioned mount can sit below a stack of w:comment cards
+// (CT_Comment, ECMA-376 Part 1 §17.13.4.2) or w:ins suggestions
+// (CT_RunTrackChange, §17.13.5.18). Its offsetTop is relative to that
+// mount. Use the same origin as viewportInLayout, even after the stack
+// changes height. Hosts without layout boxes expose only offsetTop.
+export function surfaceTopInScroller(container: HTMLElement, scroller: HTMLElement): number {
+  // The surface usually sits directly in the scroller or in a positioned
+  // mount. These offsets are already in scroll pixels, even in a scaled host.
+  const mount = container.offsetParent;
+  if (mount === scroller) return container.offsetTop;
+  if (mount && 'offsetParent' in mount && mount.offsetParent === scroller) {
+    return (
+      (mount as HTMLElement).offsetTop + mount.clientTop + container.offsetTop - mount.scrollTop
+    );
+  }
+  const box = container.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  if (!hasBoxes(box, view)) return container.offsetTop;
+  // A static scroller may not be an offset parent. Rectangles include the
+  // host transform, while scrollTop and the border use unscaled CSS pixels.
+  const height = scroller.offsetHeight;
+  const scale =
+    height && view.height && Math.abs(view.height - height) > 0.5 ? view.height / height : 1;
+  return (box.top - view.top) / scale - scroller.clientTop + scroller.scrollTop;
 }
 
 /** The scroller's horizontal scroll range, or Infinity when it reports none. */
@@ -73,10 +100,8 @@ export function setInlineScrollOffset(scroller: HTMLElement, offset: number): vo
 }
 
 /** Whether layout gave the container and scroller real boxes (a test DOM gives none). */
-function hasBoxes(container: HTMLElement, scroller: HTMLElement): boolean {
-  const containerRect = container.getBoundingClientRect();
-  const scrollerRect = scroller.getBoundingClientRect();
-  return containerRect.width !== 0 || scrollerRect.width !== 0;
+function hasBoxes(box: DOMRect, view: DOMRect): boolean {
+  return !!(box.width || view.width || box.height || view.height || box.top || view.top);
 }
 
 /** The viewport's horizontal centre, in layout points from the container's left edge. */
@@ -86,11 +111,13 @@ export function viewportCentreX(
   scale: number
 ): number {
   const half = scroller.clientWidth / 2;
-  if (!hasBoxes(container, scroller)) {
+  const box = container.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  if (!hasBoxes(box, view)) {
     return (inlineScrollOffset(scroller) - container.offsetLeft + half) / scale;
   }
-  const left = scroller.getBoundingClientRect().left + scroller.clientLeft;
-  return (left + half - container.getBoundingClientRect().left) / scale;
+  const left = view.left + scroller.clientLeft;
+  return (left + half - box.left) / scale;
 }
 
 /**
@@ -105,42 +132,71 @@ export function centreViewportOn(
   scale: number
 ): void {
   const half = scroller.clientWidth / 2;
-  if (!hasBoxes(container, scroller)) {
+  const box = container.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  if (!hasBoxes(box, view)) {
     setInlineScrollOffset(scroller, x * scale + container.offsetLeft - half);
     return;
   }
-  const left = scroller.getBoundingClientRect().left + scroller.clientLeft;
-  const drift = container.getBoundingClientRect().left + x * scale - (left + half);
+  const left = view.left + scroller.clientLeft;
+  const drift = box.left + x * scale - (left + half);
   setInlineScrollOffset(scroller, inlineScrollOffset(scroller) + drift);
 }
 
-/** Capture the reader's position before rescaling, then restore it after the new pages are painted. */
-export function viewportAnchorForZoom(
+/**
+ * What a rescale keeps in place, in layout points: the viewport centre, or the start edge of an
+ * axis (null) where the reader stands at it and an automatic fit moves the scale.
+ */
+export interface ViewportCentreAnchor {
+  readonly scroller: HTMLElement;
+  readonly x: number | null;
+  readonly y: number | null;
+}
+
+export function viewportCentreAnchor(
   container: HTMLElement,
   scale: number,
-  preserveStartEdges: boolean
-): ((nextScale: number) => void) | null {
+  preserveStartEdges = false
+): ViewportCentreAnchor | null {
   const scroller = surfaceScroller(container);
   if (!scroller) return null;
-  const x =
-    preserveStartEdges && scroller.scrollLeft === 0
-      ? null
-      : viewportCentreX(container, scroller, scale);
-  const y =
-    preserveStartEdges && scroller.scrollTop === 0
-      ? null
-      : (scroller.scrollTop - container.offsetTop + scroller.clientHeight / 2) / scale;
-  return (nextScale) => {
-    const top =
-      y === null ? 0 : Math.max(0, y * nextScale + container.offsetTop - scroller.clientHeight / 2);
-    const max =
-      top > 0 && Number.isFinite(scroller.scrollHeight)
-        ? Math.max(0, scroller.scrollHeight - scroller.clientHeight)
-        : null;
-    if (x !== null) centreViewportOn(container, scroller, x, nextScale);
-    else if (scroller.scrollLeft !== 0) scroller.scrollLeft = 0;
-    scroller.scrollTop = max === null ? top : Math.min(top, max);
+  return {
+    scroller,
+    x:
+      preserveStartEdges && scroller.scrollLeft === 0
+        ? null
+        : viewportCentreX(container, scroller, scale),
+    y:
+      preserveStartEdges && scroller.scrollTop === 0
+        ? null
+        : (scroller.scrollTop -
+            surfaceTopInScroller(container, scroller) +
+            scroller.clientHeight / 2) /
+          scale,
   };
+}
+
+/** Put the anchored centre back in the middle of the viewport at `scale`, clamped to the range. */
+export function restoreViewportCentre(
+  container: HTMLElement,
+  anchor: ViewportCentreAnchor,
+  scale: number
+): void {
+  const { scroller, x, y } = anchor;
+  const targetTop =
+    y === null
+      ? 0
+      : Math.max(
+          0,
+          y * scale + surfaceTopInScroller(container, scroller) - scroller.clientHeight / 2
+        );
+  const maxTop =
+    targetTop > 0 && Number.isFinite(scroller.scrollHeight)
+      ? Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      : null;
+  if (x !== null) centreViewportOn(container, scroller, x, scale);
+  else if (scroller.scrollLeft !== 0) scroller.scrollLeft = 0;
+  scroller.scrollTop = maxTop === null ? targetTop : Math.min(targetTop, maxTop);
 }
 
 /**
@@ -159,14 +215,9 @@ export function viewportInLayout(
   container: HTMLElement,
   scroller: HTMLElement,
   scale: number,
-  height: number
+  height = scroller.clientHeight
 ): { top: number; height: number } {
-  const containerRect = container.getBoundingClientRect();
-  const scrollerRect = scroller.getBoundingClientRect();
-  const topPx =
-    scroller.scrollTop !== 0 && containerRect.top === 0 && scrollerRect.top === 0
-      ? scroller.scrollTop - container.offsetTop
-      : scrollerRect.top + scroller.clientTop - containerRect.top;
+  const topPx = scroller.scrollTop - surfaceTopInScroller(container, scroller);
   return { top: topPx / scale, height: height / scale };
 }
 
@@ -196,7 +247,8 @@ const TWO_PAGE_SET: ReadonlySet<number> = new Set([0, 1]);
 export function visiblePageSet(
   container: HTMLElement,
   layout: SemanticLayout,
-  selection: SemanticSelection,
+  /** Null for the viewport alone, without the pages the selection's ends pin. */
+  selection: SemanticSelection | null,
   scale: number,
   anchoredTop?: number
 ): ReadonlySet<number> | undefined {
@@ -214,9 +266,14 @@ export function visiblePageSet(
       : { top: anchoredTop, height: height / scale };
   const pinned: number[] = [];
   const collapsed =
+    selection !== null &&
     selection.anchor.paragraphId === selection.head.paragraphId &&
     selection.anchor.offset === selection.head.offset;
-  const positions = collapsed ? [selection.head] : [selection.anchor, selection.head];
+  const positions = !selection
+    ? []
+    : collapsed
+      ? [selection.head]
+      : [selection.anchor, selection.head];
   for (const position of positions) {
     const caret = caretAt(layout, position);
     if (caret) pinned.push(caret.pageIndex);
@@ -322,18 +379,20 @@ export function surfaceExtent(
 ): SurfaceExtent {
   const last = layout.pages[layout.pages.length - 1];
   const height = last ? last.box.y + last.box.height : 0;
-  const widthPages = materialize
-    ? layout.pages.filter((page) => materialize.has(page.index))
-    : layout.pages;
   let width = 0;
+  let firstWidth: number | undefined;
+  let mixed = false;
   const wideTables = [];
-  for (const page of widthPages) {
+  for (const page of layout.pages) {
+    if (materialize && !materialize.has(page.index)) continue;
+    firstWidth ??= page.box.width;
+    mixed ||= firstWidth !== page.box.width;
     width = Math.max(width, page.box.x + page.box.width);
     const spill = tableSpill(page);
     if (spill.left || spill.right) wideTables.push({ page, spill });
   }
   const pageOffsetX = new Map<number, number>();
-  if (new Set(widthPages.map((page) => page.box.width)).size > 1) {
+  if (mixed) {
     for (const page of layout.pages) {
       pageOffsetX.set(page.index, (width - page.box.width) / 2 - page.box.x);
     }
@@ -369,25 +428,24 @@ export function equalSurfaceExtents(left: SurfaceExtent, right: SurfaceExtent): 
   return true;
 }
 
-interface AppliedPageOffsetsState {
-  readonly scale: number;
-  readonly pageCount: number;
-  readonly extent: SurfaceExtent;
-}
-const appliedPageOffsetsState = new WeakMap<HTMLElement, AppliedPageOffsetsState>();
+// A uniform page width needs no overrides unless the previous paint centered mixed widths.
+const centeredLayers = new WeakSet<HTMLElement>();
+// Mixed w:pgSz widths (CT_PageSz, ECMA-376 Part 1 §17.6.13) can centre
+// hundreds of sheets. A replacement frame gets a fresh retained entry.
+const appliedLeft = new WeakMap<RetainedPage, number>();
+/** Built pages whose sheet widens its clip for a table past the paper, per pages layer. */
+const spilledPages = new WeakMap<HTMLElement, ReadonlySet<HTMLElement>>();
 
-function applyPageOffsetToElement(
-  element: HTMLElement,
-  page: PageRecord,
-  extent: SurfaceExtent,
-  scale: number
-): void {
-  const offsetX = extent.pageOffsetX.get(page.index) ?? 0;
-  const nextLeft = `${(page.box.x + offsetX) * scale}px`;
-  if (element.style.left !== nextLeft) element.style.left = nextLeft;
-  if (element.dataset.materialized !== 'true') return;
-  const { left, right } = tableSpill(page);
-  if (left || right) {
+/** Let a table wider than the paper paint past the sheet, and undo it once the table fits. */
+function applyTableSpill(pagesLayer: HTMLElement, layout: SemanticLayout, scale: number): void {
+  const before = spilledPages.get(pagesLayer);
+  let now: Set<HTMLElement> | undefined;
+  for (const page of layout.pages) {
+    const { left, right } = tableSpill(page);
+    if (!left && !right) continue;
+    const element = pagesLayer.children.item(page.index) as HTMLElement | null;
+    if (element?.dataset.pageIndex !== String(page.index)) continue;
+    if (element.dataset.materialized !== 'true') continue;
     const clipLeft = `${-left * scale}px`;
     const clipRight = `${-right * scale}px`;
     if (element.style.getPropertyValue('--docx-table-clip-left') !== clipLeft)
@@ -395,11 +453,16 @@ function applyPageOffsetToElement(
     if (element.style.getPropertyValue('--docx-table-clip-right') !== clipRight)
       element.style.setProperty('--docx-table-clip-right', clipRight);
     if (!element.hasAttribute('data-table-overflow')) element.dataset.tableOverflow = '';
-  } else if (element.hasAttribute('data-table-overflow')) {
+    (now ??= new Set()).add(element);
+  }
+  for (const element of before ?? []) {
+    if (now?.has(element)) continue;
     delete element.dataset.tableOverflow;
     element.style.removeProperty('--docx-table-clip-left');
     element.style.removeProperty('--docx-table-clip-right');
   }
+  if (now) spilledPages.set(pagesLayer, now);
+  else spilledPages.delete(pagesLayer);
 }
 
 /**
@@ -407,9 +470,7 @@ function applyPageOffsetToElement(
  *
  * The painter reconciles page children in record order, including virtual shells, so indexing
  * that retained list is O(1); a selector here used to make one DOM query for every page on
- * every keystroke (hundreds of queries in a long document). When scale, page count, and
- * surface extent are unchanged, non-materialized virtual shells keep their existing left
- * offset and only materialized sheets (plus any fresh shell without a left offset) update.
+ * every keystroke (hundreds of queries in a long document).
  */
 export function applyPageOffsets(
   pagesLayer: HTMLElement,
@@ -417,35 +478,107 @@ export function applyPageOffsets(
   extent: SurfaceExtent,
   scale: number
 ): void {
-  const previous = appliedPageOffsetsState.get(pagesLayer);
-  const children = pagesLayer.children;
-  if (
-    previous &&
-    previous.scale === scale &&
-    previous.pageCount === layout.pages.length &&
-    children.length === layout.pages.length &&
-    equalSurfaceExtents(previous.extent, extent)
-  ) {
-    for (let i = 0; i < children.length; i += 1) {
-      const element = children[i] as HTMLElement;
-      // Virtual unmaterialized shells are empty divs; `firstChild === null` avoids touching
-      // the `DOMStringMap` proxy across hundreds of shells on every keystroke.
-      if (element.firstChild === null || element.dataset.materialized !== 'true') continue;
-      const page = layout.pages[i];
-      if (page && element.dataset.pageIndex === String(page.index)) {
-        applyPageOffsetToElement(element, page, extent, scale);
-      }
-    }
-    return;
-  }
+  applyTableSpill(pagesLayer, layout, scale);
+  if (extent.pageOffsetX.size) centeredLayers.add(pagesLayer);
+  else if (!centeredLayers.delete(pagesLayer)) return;
+  const paint = retainedPaints.get(pagesLayer);
+  const frames = paint?.records === layout.pages && paint.visible ? paint.pages : undefined;
   for (const page of layout.pages) {
-    const element = children.item(page.index) as HTMLElement | null;
+    const offsetX = extent.pageOffsetX.get(page.index) ?? 0;
+    const left = (page.box.x + offsetX) * scale;
+    const frame = frames?.[page.index];
+    if (frame?.record === page && appliedLeft.get(frame) === left) continue;
+    const element = pagesLayer.children.item(page.index) as HTMLElement | null;
     if (element?.dataset.pageIndex !== String(page.index)) continue;
-    applyPageOffsetToElement(element, page, extent, scale);
+    if (element.style.left !== `${left}px`) element.style.left = `${left}px`;
+    if (frame?.element === element) appliedLeft.set(frame, left);
   }
-  appliedPageOffsetsState.set(pagesLayer, {
-    scale,
-    pageCount: layout.pages.length,
-    extent,
-  });
+}
+
+/** A repaint at a new scale preserves the centre of the scroller and the IME anchor. */
+export function createScaleChange(host: {
+  container(): HTMLElement;
+  scale(): number;
+  apply(scale: number): void;
+  owedAnchor(): ReturnType<typeof viewportCentreAnchor>;
+  hold(anchor: ReturnType<typeof viewportCentreAnchor>): boolean;
+  flushLayout(): void;
+  render(notify?: boolean): void;
+  rematerialize(): void;
+}) {
+  const { flushLayout, render, rematerialize } = host;
+  return (nextScale: number, preserveStartEdges = false) => {
+    if (!(nextScale > 0) || !Number.isFinite(nextScale)) return false;
+    const scale = host.scale();
+    if (nextScale === scale) return true;
+
+    // A REPAINT, NOT A RELAYOUT. Layout is in points and every measurer measures at one
+    // scale whatever the zoom (`MEASUREMENT_SCALE`, or a host measurer that answers in
+    // points), so the layout in hand is the layout at the new scale too. Only the painted
+    // pages, which multiply by `scale`, change. Re-running layout here made every zoom step
+    // a full pass over the document. TOTAL by construction: a zoom click gets an answer,
+    // never an exception. The anchor read and the paint are inside the guard, and the
+    // rollback carries its own.
+    try {
+      // Land an owed layout pass first, so the paint below shows the current revision and
+      // the anchor reads current geometry. Buffered typing stays buffered: it lands on its
+      // own timer and repaints, at the new scale, as it did before.
+      flushLayout();
+      // Preserve the viewport centre in layout coordinates across the repaint.
+      const anchor =
+        host.owedAnchor() ?? viewportCentreAnchor(host.container(), scale, preserveStartEdges);
+      host.apply(nextScale);
+      // An input method is composing into the painted page: every page rebuilds at a new
+      // scale, which would replace its nodes. The paint waits for `compositionend`, as a
+      // collaborator's layout does (see `render`), and restores the centre then.
+      if (host.hold(anchor)) return true;
+      render();
+      if (anchor) {
+        restoreViewportCentre(host.container(), anchor, nextScale);
+        // The paint above chose its pages for the scroll offset the viewport had BEFORE the
+        // restore. Building the destination band here keeps the zoom to one turn; leaving it
+        // to the scroll listener showed the user shells for a frame.
+        rematerialize();
+      }
+      return true;
+    } catch {
+      host.apply(scale);
+      // NESTED, because the rollback paints too: whatever failed the rescale can fail the
+      // recovery, and the caller still has to be told "no". The previous paint stands, and
+      // the next commit or scroll repaints it.
+      try {
+        render(false);
+      } catch {
+        /* nothing left to try; the answer below is the whole contract */
+      }
+      return false;
+    }
+  };
+}
+/**
+ * Scroll the surface's container so a band of CONTENT space is in view.
+ *
+ * Layout coordinates, scaled here — never element measurement. The page a reveal is
+ * asked for is usually one that has not been materialized yet, so it has no element to
+ * read a position from; the records always know where it is.
+ */
+export function scrollSurfaceToContentY(
+  container: HTMLElement,
+  scale: number,
+  payOwedPaint: () => void,
+  rematerialize: () => void,
+  contentY: number,
+  contentHeight: number,
+  options?: ContentScrollOptions
+): boolean {
+  const scroller = surfaceScroller(container);
+  if (!scroller || scroller.clientHeight === 0) return false;
+  payOwedPaint();
+  const top = contentY * scale + surfaceTopInScroller(container, scroller);
+  if (!scrollBandIntoView(scroller, top, contentHeight * scale, options)) return true;
+  // Materialization follows the scroller, and a programmatic scroll fires `scroll`
+  // asynchronously — repaint now so the revealed page is BUILT rather than a blank
+  // sheet the caller has to scroll again to fill.
+  rematerialize();
+  return true;
 }

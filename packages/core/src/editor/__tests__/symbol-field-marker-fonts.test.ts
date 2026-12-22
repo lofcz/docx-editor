@@ -1,12 +1,16 @@
 import { numberingFontInputs } from '../numbering-font-inputs.ts';
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
+import * as synthesized from '../../layout/synthesized-font-families.ts';
 import { readFileSync } from 'node:fs';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { createDocxEditor } from '../docx-editor.ts';
 import type { FontResolutionRequest } from '../font-composition.ts';
 import { docx } from './paginated-surface-fixtures.ts';
-import { openTreeSession } from '../../binding/tree-session.ts';
-import { resolverGlyphFontFamilies } from '../resolver-glyph-font-families.ts';
+import { openTreeSessionView } from '../../binding/tree-session.ts';
+import {
+  prepareNumberingFonts,
+  resolverGlyphFontFamilies,
+} from '../resolver-glyph-font-families.ts';
 import {
   symbolFieldFontFamilies,
   usedNumberingFontFamilies,
@@ -99,7 +103,7 @@ test('requests the font of a used numbering bullet', async () => {
 });
 
 test('a private-use bullet asks for its face without naming it in the picker or the notice', async () => {
-  // Word's default bullet: `w:lvlText` U+F0B7 with `w:rFonts w:ascii="Symbol"`. The face is
+  // The standard default bullet: `w:lvlText` U+F0B7 with `w:rFonts w:ascii="Symbol"`. The face is
   // what a resolver must be asked for AND what sizes the marker's line, but the document
   // never declares Symbol for text, so neither the picker's document half nor the
   // substitution notice may gain it.
@@ -242,7 +246,7 @@ test('deduplicates field, symbol, and marker faces without mutating the session'
   const bytes = withNumbering(
     symbolField('Wingdings') + '<w:p><w:r><w:sym w:font="wingdings" w:char="F0FC"/></w:r></w:p>'
   );
-  const opened = openTreeSession(bytes);
+  const opened = openTreeSessionView(bytes);
   if (!opened.ok) throw new Error(opened.reason);
   const before = opened.session.currentPackage();
   expect(resolverGlyphFontFamilies(opened.session).map((family) => family.toLowerCase())).toContain(
@@ -273,8 +277,43 @@ test('resolves a used marker through paragraph style and numbering-level overrid
   ).toEqual(['Marker Face']);
 });
 
+test('typing before the first font read keeps the prepared numbering scan', () => {
+  const opened = openTreeSessionView(withNumbering('<w:p><w:r><w:t>item</w:t></w:r></w:p>'));
+  if (!opened.ok) throw new Error(opened.reason);
+  const original = opened.session.numberingRoot()!;
+  let reads = 0;
+  const numbering = {
+    ...original,
+    get children() {
+      reads++;
+      return original.children;
+    },
+  };
+  const session = { ...opened.session, numberingRoot: () => numbering };
+  const paragraphId = session.paragraphIds()[0]!;
+  Array.from(prepareNumberingFonts(session, session.part()));
+  expect(reads).toBeGreaterThan(0);
+  reads = 0;
+  expect(
+    session.applyTreeOps([{ op: 'insertText', paragraphId, offset: 0, text: 'a' }]).committed
+  ).toBe(true);
+  const before = resolverGlyphFontFamilies(session);
+  expect(reads).toBe(0);
+  expect(
+    session.applyTreeOps([{ op: 'setListNumbering', paragraphId, numId: '1', level: 0 }]).committed
+  ).toBe(true);
+  // The numbering part is the same, so its index is reused; the markers are walked again.
+  const walks = spyOn(synthesized, 'usedNumberingFontFamilies');
+  try {
+    expect(resolverGlyphFontFamilies(session)).not.toEqual(before);
+    expect(walks).toHaveBeenCalledTimes(1);
+  } finally {
+    walks.mockRestore();
+  }
+});
+
 test('text edits reuse marker inputs and paragraph formatting refreshes marker faces', () => {
-  const opened = openTreeSession(withNumbering('<w:p><w:r><w:t>item</w:t></w:r></w:p>'));
+  const opened = openTreeSessionView(withNumbering('<w:p><w:r><w:t>item</w:t></w:r></w:p>'));
   if (!opened.ok) throw new Error(opened.reason);
   const session = opened.session;
   const paragraphId = session.paragraphIds()[0]!;
@@ -290,6 +329,10 @@ test('text edits reuse marker inputs and paragraph formatting refreshes marker f
     session.applyTreeOps([{ op: 'setListNumbering', paragraphId, numId: '1', level: 0 }]).committed
   ).toBe(true);
   expect(inputs()).not.toEqual(before);
+  expect(resolverGlyphFontFamilies(session)).toContain('Wingdings');
+  session.undo();
+  expect(resolverGlyphFontFamilies(session)).not.toContain('Wingdings');
+  session.redo();
   expect(resolverGlyphFontFamilies(session)).toContain('Wingdings');
 });
 

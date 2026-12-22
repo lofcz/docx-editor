@@ -15,7 +15,6 @@ import {
 import {
   bodyLinePlacementTestRecorder,
   placeBodyLine,
-  sameBodyLineAtAnotherTop,
   type BodyLinePlacement,
 } from '../body-line-placement.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
@@ -414,8 +413,10 @@ describe('body lines beside a float', () => {
           );
         }
       }
-      // Each alignment places the line once in full; the lower top takes that alignment.
-      expect(counts.placed).toBe(placements);
+      // Each alignment places the line once in full, or copies the alignment of a line with
+      // the same spans. The lower top takes that alignment.
+      expect(counts.placed + counts.copied).toBe(placements);
+      expect(counts.placed).toBeGreaterThan(0);
       expect(counts.moved).toBe(placements);
     });
   }
@@ -498,7 +499,6 @@ describe('placeBodyLine', () => {
     expect(counts.moved).toBe(1);
     expect(lower.record).toEqual(plain(placement(line, { y: 240 })));
     expect(lower.record.box.y).toBe(240);
-    expect(sameBodyLineAtAnotherTop(first.record, lower.record)).toBe(true);
     expect(lower.record.spans.every((placed) => placed.box.y === 240)).toBe(true);
     // The first record is untouched, and each top hands its own record back.
     expect(first.record.box.y).toBe(100);
@@ -518,8 +518,6 @@ describe('placeBodyLine', () => {
     ['paragraph properties', { props: [{ localName: 'jc', attributes: { val: 'distribute' } }] }],
     ['measurer', { measurer: createFixedMeasurer(7) }],
     ['style cascade', { styleCascade: {} as BodyLinePlacement['styleCascade'] }],
-    ['paragraph', { paragraphId: 'p2' }],
-    ['line index', { lineIndex: 3 }],
   ] as const satisfies readonly (readonly [string, Partial<BodyLinePlacement>])[]) {
     test(`a different ${name} places the line in full`, () => {
       const line = frozenLine(pending());
@@ -529,7 +527,23 @@ describe('placeBodyLine', () => {
       expect(counts.placed).toBe(2);
       expect(counts.moved + counts.reused).toBe(0);
       expect(other.record).not.toBe(first.record);
-      expect(sameBodyLineAtAnotherTop(first.record, other.record)).toBe(false);
+      expect(other.record).toEqual(plain(placement(line, change)));
+    });
+  }
+
+  for (const [name, change] of [
+    ['paragraph', { paragraphId: 'p2' }],
+    ['line index', { lineIndex: 3 }],
+  ] as const satisfies readonly (readonly [string, Partial<BodyLinePlacement>])[]) {
+    test(`a different ${name} copies the kept alignment into a record of its own`, () => {
+      const line = frozenLine(pending());
+      const counts = record();
+      const first = placeBodyLine(placement(line));
+      const other = placeBodyLine(placement(line, change));
+      expect(counts.placed).toBe(1);
+      expect(counts.copied).toBe(1);
+      expect(counts.moved + counts.reused).toBe(0);
+      expect(other.record).not.toBe(first.record);
       expect(other.record).toEqual(plain(placement(line, change)));
     });
   }
@@ -631,6 +645,27 @@ describe('placeBodyLine', () => {
     }
     expect(kept).toEqual(plain(placement(line)));
     expect(moved).toEqual(plain(placement(line, { y: 240 })));
+  });
+
+  test('a dropped trial top cannot hide the alignment of the published top', async () => {
+    const line = frozenLine(pending());
+    const counts = record();
+    const shown = placeBodyLine(placement(line));
+    const dropTrial = () => new WeakRef(placeBodyLine(placement(line, { y: 240 })).record);
+    const trial = dropTrial();
+    expect(counts.moved).toBe(1);
+    // A later search can drop the newest placement while the page on
+    // screen still holds the first. Either one gives the same alignment.
+    for (let i = 0; i < 5 && trial.deref() !== undefined; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      Bun.gc(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    const next = placement(line, { paragraphId: 'p2', y: 360 });
+    expect(placeBodyLine(next).record).toEqual(plain(next));
+    expect(shown.record.range.paragraphId).toBe('p1');
+    expect(counts.placed).toBe(1);
+    expect(counts.copied).toBe(1);
   });
 
   test('a placement after the kept record was collected places the line in full', async () => {

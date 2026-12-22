@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createDocxEditor } from '../docx-editor.ts';
-import { blankDocumentBytes } from '../blank-document.ts';
+import { blankDocumentBytes } from '../../store/package/blank-document.ts';
 import {
   canonicalOoxmlFingerprint,
   paragraphTextOf,

@@ -6,6 +6,7 @@
 // geometry memoizes per page object — a typing pass that reuses 675 of 677 pages walks the
 // spans of the two pages it rebuilt, not the whole document.
 
+import { withoutContentControls } from './content-control-quiet-pass.ts';
 import { FieldResultsModeMemo } from '../store/package/field-result-mode.ts';
 import type {
   OoxmlElement,
@@ -49,8 +50,15 @@ import {
   contentControlSubtreeToken,
 } from './content-control-context-token.ts';
 
-import { modelRangeOf } from './content-control-model-range.ts';
+import { modelRangeOf, sameModelRange } from './content-control-model-range.ts';
 import { depthBelowGlyphs } from './run-text-effect-extent.ts';
+import { equationPaintField } from './equation-paint-box.ts';
+import {
+  fragmentsForBlockControl,
+  paragraphPaintField,
+  tablePaintField,
+  type PlacedBlockBox,
+} from './content-control-block-fragments.ts';
 
 export { contentControlContextToken };
 
@@ -106,18 +114,25 @@ const collectedIndexByAnchor = new FieldResultsModeMemo<
   }
 >();
 
+function firstStoryChildOf(part: OoxmlPart): OoxmlNode | null {
+  for (const story of storyRootsOf(part)) {
+    if (story.root.kind === 'textValue') continue;
+    for (const child of story.root.children) {
+      if (child.kind !== 'textValue') return child;
+    }
+  }
+  return null;
+}
+
 export function collectedControlIndexOf(part: OoxmlPart): CollectedControlIndex {
   const cached = collectedControlIndexes.get(part);
   if (cached !== undefined) return cached;
   const lists = collectControlLists(part);
-  const anchors = storyAnchorChildrenOf(part, storyRootsOf(part));
-  for (const anchor of anchors) {
-    const slot = collectedIndexByAnchor.get(anchor);
-    if (slot && sameRefs(slot.lists, lists)) {
-      collectedControlIndexes.set(part, slot.index);
-      for (const each of anchors) collectedIndexByAnchor.set(each, slot);
-      return slot.index;
-    }
+  const anchor = firstStoryChildOf(part);
+  const slot = anchor ? collectedIndexByAnchor.get(anchor) : undefined;
+  if (slot && sameRefs(slot.lists, lists)) {
+    collectedControlIndexes.set(part, slot.index);
+    return slot.index;
   }
   const controls: CollectedControl[] = [];
   for (const list of lists) {
@@ -135,8 +150,7 @@ export function collectedControlIndexOf(part: OoxmlPart): CollectedControlIndex 
     neededParagraphIds,
     neededToken: `${[...neededBlockIds].sort().join(',')};${[...neededParagraphIds].sort().join(',')}`,
   };
-  const slot = { lists, index };
-  for (const anchor of anchors) collectedIndexByAnchor.set(anchor, slot);
+  if (anchor) collectedIndexByAnchor.set(anchor, { lists, index });
   collectedControlIndexes.set(part, index);
   return index;
 }
@@ -294,14 +308,10 @@ function collectControlLists(part: OoxmlPart): readonly (readonly CollectedContr
 
 const topLevelBlockControls = new FieldResultsModeMemo<OoxmlNode, readonly CollectedControl[]>();
 
-interface PlacedBlockBox {
-  readonly pageIndex: number;
-  readonly blockId: string;
-  readonly box: LayoutBox;
-}
-
 interface PlacedSpanBox {
   readonly pageIndex: number;
+  /** The painted extent, when the span paints past its band (an equation). */
+  readonly paintBox?: LayoutBox;
   readonly paragraphId: string;
   readonly start: number;
   readonly end: number;
@@ -360,7 +370,7 @@ interface PlacedGeometryIndex {
 /** More lines than one page can carry; keeps composite line keys ordered across pages. */
 const PAGE_LINE_ORDINAL_SPAN = 1 << 20;
 
-interface PageGeometryContribution {
+export interface PageGeometryContribution {
   /** Version of the needed-id sets this contribution was filtered under. */
   readonly neededStamp: number;
   readonly blocks: readonly PlacedBlockBox[];
@@ -413,10 +423,12 @@ function pageContribution(
     if (fragment.kind === 'paragraph') {
       if (index.neededBlockIds.has(fragment.paragraphId)) {
         work && (work.geometryEntries += 1);
+        const box = shift(paragraphContentBounds(fragment));
         blocks.push({
           pageIndex,
           blockId: fragment.paragraphId,
-          box: shift(paragraphContentBounds(fragment)),
+          box,
+          ...paragraphPaintField(fragment, box, offsetX, offsetY),
         });
       }
       const needSpans = index.neededParagraphIds.has(fragment.paragraphId);
@@ -438,18 +450,25 @@ function pageContribution(
         const lineSpans: PlacedSpanBox[] = [];
         for (const span of line.spans) {
           work && (work.geometryEntries += 1);
+          const band: LayoutBox = {
+            x: span.box.x + offsetX,
+            y: span.box.y + line.leading + offsetY,
+            width: span.box.width,
+            height: textHeight,
+          };
           lineSpans.push({
             pageIndex,
             paragraphId: span.range.paragraphId,
             start: span.range.start,
             end: span.range.end,
             line: lineKey,
-            box: {
-              x: span.box.x + offsetX,
-              y: span.box.y + line.leading + offsetY,
-              width: span.box.width,
-              height: textHeight,
-            },
+            box: band,
+            // A fragment that clips to its box shows no ink past it (`clipToBox`).
+            ...equationPaintField(
+              band,
+              fragment.clipToBox ? undefined : span.equation,
+              span.box.y + line.baseline + offsetY
+            ),
           });
         }
         // An inline drawing occupies one model unit and no span, and it can be a control's
@@ -473,7 +492,13 @@ function pageContribution(
     }
     if (index.neededBlockIds.has(fragment.tableId)) {
       work && (work.geometryEntries += 1);
-      blocks.push({ pageIndex, blockId: fragment.tableId, box: shift(fragment.box) });
+      const box = shift(fragment.box);
+      blocks.push({
+        pageIndex,
+        blockId: fragment.tableId,
+        box,
+        ...tablePaintField(fragment, box, offsetX, offsetY),
+      });
     }
     // Nothing inside is needed: count its lines as the walk below would, one clamp per line.
     const lines = linesOfUnneededTable(fragment, index.neededBlockIds, index.neededParagraphIds);
@@ -503,17 +528,11 @@ function pageContribution(
   return contribution;
 }
 
-function placedGeometryOf(
-  layout: SemanticLayout,
-  index: CollectedControlIndex,
-  work?: ContentControlBoundaryWork
-): PlacedGeometryIndex {
-  const stamp = neededStampOf(index.neededToken);
+function placedGeometryOf(contributions: readonly PageGeometryContribution[]): PlacedGeometryIndex {
   const blocksById = new Map<string, PlacedBlockBox[]>();
   const spansByParagraph = new Map<string, PlacedSpanBox[]>();
   const repeatedParagraphs = new Set<string>();
-  for (const page of layout.pages) {
-    const contribution = pageContribution(page, index, stamp, work);
+  for (const contribution of contributions) {
     for (const entry of contribution.blocks) {
       const entries = blocksById.get(entry.blockId);
       if (entries) entries.push(entry);
@@ -534,32 +553,6 @@ function placedGeometryOf(
   return { blocksById, spansByParagraph, repeatedParagraphs };
 }
 
-function fragmentsForBlockControl(
-  blockIds: readonly string[],
-  geometry: PlacedGeometryIndex,
-  work?: ContentControlBoundaryWork
-): ContentControlGeometryFragment[] {
-  const byPage = new Map<number, LayoutBox[]>();
-  const seen = new Set<string>();
-  for (const blockId of blockIds) {
-    if (seen.has(blockId)) continue;
-    seen.add(blockId);
-    work && (work.blockLookups += 1);
-    for (const entry of geometry.blocksById.get(blockId) ?? []) {
-      work && (work.blockCandidates += 1);
-      const list = byPage.get(entry.pageIndex);
-      if (list) list.push(entry.box);
-      else byPage.set(entry.pageIndex, [entry.box]);
-    }
-  }
-  return [...byPage.entries()]
-    .sort(([a], [b]) => a - b)
-    .flatMap(([pageIndex, boxes]) => {
-      const box = unionLayoutBoxes(boxes);
-      return box ? [{ pageIndex, box }] : [];
-    });
-}
-
 function fragmentsForInlineControl(
   paragraphId: string,
   range: { readonly start: number; readonly end: number },
@@ -570,7 +563,11 @@ function fragmentsForInlineControl(
   const placed = geometry.spansByParagraph.get(paragraphId) ?? [];
   // Grouped per LINE, not per page: a wrapped control publishes one fragment per line it
   // touches, so chrome never paints a union rectangle over the words beside it.
-  const byLine = new Map<number, { pageIndex: number; boxes: LayoutBox[] }>();
+  // `paints` holds each span's drawn box, which differs from its band only for an equation.
+  const byLine = new Map<
+    number,
+    { pageIndex: number; boxes: LayoutBox[]; paints: LayoutBox[]; painted: boolean }
+  >();
   // Paragraph spans are emitted in source-range order. Binary search skips all spans ending
   // before this control, so sibling controls do not repeatedly scan the paragraph prefix.
   //
@@ -599,9 +596,16 @@ function fragmentsForInlineControl(
       if (repeated) continue;
       break;
     }
-    const group = byLine.get(span.line);
-    if (group) group.boxes.push(span.box);
-    else byLine.set(span.line, { pageIndex: span.pageIndex, boxes: [span.box] });
+    const group = byLine.get(span.line) ?? {
+      pageIndex: span.pageIndex,
+      boxes: [],
+      paints: [],
+      painted: false,
+    };
+    byLine.set(span.line, group);
+    group.boxes.push(span.box);
+    group.paints.push(span.paintBox ?? span.box);
+    group.painted ||= span.paintBox !== undefined;
   }
   // Empty range (empty control): fall back to a zero-width box at the caret when a span
   // touches the insertion point, otherwise leave fragments empty.
@@ -648,7 +652,8 @@ function fragmentsForInlineControl(
     .sort(([a], [b]) => a - b)
     .flatMap(([, group]) => {
       const box = unionLayoutBoxes(group.boxes);
-      return box ? [{ pageIndex: group.pageIndex, box }] : [];
+      const paintBox = group.painted ? unionLayoutBoxes(group.paints) : null;
+      return box ? [{ pageIndex: group.pageIndex, box, ...(paintBox ? { paintBox } : {}) }] : [];
     });
 }
 
@@ -667,18 +672,31 @@ interface ControlChromeMetadata {
 
 const controlChromeMemos = new WeakMap<OoxmlElement, ControlChromeMetadata>();
 
+/** Control types whose binding writes edits back to the store node (`isValueBoundKind`). */
+const TWO_WAY_BOUND_TYPES: ReadonlySet<ContentControlBoundaryRecord['controlType']> = new Set([
+  'plainText',
+  'checkbox',
+  'dropdown',
+  'comboBox',
+  'date',
+]);
+
 function controlChromeOf(control: OoxmlElement): ControlChromeMetadata {
   const cached = controlChromeMemos.get(control);
   if (cached !== undefined) return cached;
   const properties = contentControlPropertiesOf(control);
   const alias = propertyVal(properties, 'alias');
   const tag = propertyVal(properties, 'tag');
+  const controlType = mapContentControlType(properties);
   const chrome: ControlChromeMetadata = {
     ...(alias !== undefined ? { alias } : {}),
     ...(tag !== undefined ? { tag } : {}),
-    controlType: mapContentControlType(properties),
+    controlType,
     placeholder: propertyChild(properties, 'showingPlcHdr') !== undefined,
-    bound: propertyChild(properties, 'dataBinding') !== undefined,
+    // A binding on a value kind is two-way (`dataBinding`, §17.5.2.6), so it locks nothing.
+    bound:
+      propertyChild(properties, 'dataBinding') !== undefined &&
+      !TWO_WAY_BOUND_TYPES.has(controlType),
   };
   controlChromeMemos.set(control, chrome);
   return chrome;
@@ -692,10 +710,43 @@ function boundaryRecordOf(
   const fragments =
     collected.level === 'inline' && collected.paragraphId && collected.range
       ? fragmentsForInlineControl(collected.paragraphId, collected.range, geometry, work)
-      : fragmentsForBlockControl(collected.blockIds, geometry, work);
-  // One source for the chrome fields: a field added to the record has one place to be
-  // forgotten, not two, and the no-geometry path can never drift from this one.
-  return { ...recordWithoutGeometry(collected), fragments };
+      : fragmentsForBlockControl(collected.blockIds, geometry.blocksById, work);
+  // A control on one page shares this record with that page, so it names its first fragment.
+  return { ...boundaryRecord(collected, fragments), firstFragmentIndex: 0 };
+}
+
+function sameBoundaryRecord(
+  left: ContentControlBoundaryRecord,
+  right: ContentControlBoundaryRecord
+): boolean {
+  return (
+    left.id === right.id &&
+    left.alias === right.alias &&
+    left.tag === right.tag &&
+    left.controlType === right.controlType &&
+    left.lock === right.lock &&
+    left.effectiveLock === right.effectiveLock &&
+    left.placeholder === right.placeholder &&
+    left.bound === right.bound &&
+    left.nestingDepth === right.nestingDepth &&
+    left.level === right.level &&
+    left.firstFragmentIndex === right.firstFragmentIndex &&
+    sameModelRange(left.range, right.range) &&
+    sameGeometryFragments(left.fragments, right.fragments)
+  );
+}
+
+function sameBoundaryList(
+  left: readonly ContentControlBoundaryRecord[] | undefined,
+  right: readonly ContentControlBoundaryRecord[]
+): boolean {
+  if (!left) return right.length === 0;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index] && !sameBoundaryRecord(left[index]!, right[index]!))
+      return false;
+  }
+  return true;
 }
 
 /** Copy layout-level content-control metadata onto a pages/revision shell. */
@@ -728,13 +779,11 @@ const wrappedPages = new WeakMap<
  * an identity-reused page. When no page wrapper needs rewriting, the prior `pages` array is
  * kept by reference so a no-change resume still satisfies `layout.pages` identity.
  */
+import { placedControlBoundaries } from './content-control-placement.ts';
 import {
   boundaryParts,
   collectedControlIndexOverParts,
-  rememberBoundaryLayout,
-  sameBoundaryList,
-  storyAnchorChildrenOf,
-  tryCarryBoundaryLayout,
+  sameGeometryFragments,
 } from './content-control-boundary-parts.ts';
 
 export function attachContentControlBoundaries(
@@ -762,49 +811,27 @@ export function attachContentControlBoundaries(
     const pagesHaveControls = layout.pages.some(
       (page) => page.contentControls !== undefined && page.contentControls.length > 0
     );
-    if (
-      !pagesHaveControls &&
-      layout.controlContextToken === token &&
-      sameBoundaryList(layout.contentControls, [])
-    ) {
-      return layout;
-    }
-    const pages = pagesHaveControls
-      ? layout.pages.map((page) =>
-          page.contentControls !== undefined && page.contentControls.length > 0
-            ? { ...page, contentControls: [] }
-            : page
-        )
-      : layout.pages;
-    return {
-      ...layout,
-      pages,
-      contentControls: [],
-      controlContextToken: token,
-    };
+    if (!pagesHaveControls) return withoutContentControls(layout);
+    const pages = layout.pages.map((page) =>
+      page.contentControls !== undefined && page.contentControls.length > 0
+        ? { ...page, contentControls: [] }
+        : page
+    );
+    return { ...layout, pages, contentControls: [], controlContextToken: token };
   }
 
   const index = collectedControlIndexOverParts(parts);
-  if (!work) {
-    const stamp = neededStampOf(index.neededToken);
-    const carried = tryCarryBoundaryLayout(layout, index, token, (page) => {
-      const contribution = pageContribution(page, index, stamp);
-      return contribution.blocks.length > 0 || contribution.spans.length > 0;
-    });
-    if (carried) return carried;
-  }
-  const geometry = placedGeometryOf(layout, index, work);
-  const contentControls = index.controls.map((entry) => boundaryRecordOf(entry, geometry, work));
-  const byPage = new Map<number, ContentControlBoundaryRecord[]>();
-  for (const record of contentControls) {
-    for (const [fragmentIndex, fragment] of record.fragments.entries()) {
-      work && (work.pageFragments += 1);
-      const list = byPage.get(fragment.pageIndex);
-      const pageRecord = { ...record, firstFragmentIndex: fragmentIndex, fragments: [fragment] };
-      if (list) list.push(pageRecord);
-      else byPage.set(fragment.pageIndex, [pageRecord]);
-    }
-  }
+  const stamp = neededStampOf(index.neededToken);
+  const contributions = layout.pages.map((page) => pageContribution(page, index, stamp, work));
+  const { contentControls, byPage } = placedControlBoundaries(
+    index,
+    contributions,
+    () => {
+      const geometry = placedGeometryOf(contributions);
+      return index.controls.map((entry) => boundaryRecordOf(entry, geometry, work));
+    },
+    work
+  );
 
   if (
     layout.controlContextToken === token &&
@@ -846,7 +873,6 @@ export function attachContentControlBoundaries(
     return layout;
   }
 
-  rememberBoundaryLayout(index, token, layout.pages, pages, contentControls);
   return {
     ...layout,
     pages,
@@ -882,7 +908,7 @@ export function contentControlRecordsInPart(
     // wrapping a table matched nothing and dropped out of the roster entirely.
     return paragraphsUnder(collected.control).some((id) => withinParagraphs.has(id));
   });
-  return controls.map(recordWithoutGeometry);
+  return controls.map((entry) => boundaryRecord(entry));
 }
 
 /** Every paragraph id anywhere under a control, tables and nested controls included. */
@@ -930,10 +956,13 @@ export function contentControlHoldingParagraph(
     if (!holds) continue;
     if (!found || collected.nestingDepth >= found.nestingDepth) found = collected;
   }
-  return found ? recordWithoutGeometry(found) : null;
+  return found ? boundaryRecord(found) : null;
 }
 
-function recordWithoutGeometry(collected: CollectedControl): ContentControlBoundaryRecord {
+function boundaryRecord(
+  collected: CollectedControl,
+  fragments: readonly ContentControlGeometryFragment[] = []
+): ContentControlBoundaryRecord {
   const chrome = controlChromeOf(collected.control);
   return {
     id: collected.control.id,
@@ -946,7 +975,7 @@ function recordWithoutGeometry(collected: CollectedControl): ContentControlBound
     bound: chrome.bound,
     nestingDepth: collected.nestingDepth,
     level: collected.level,
-    fragments: [],
+    fragments,
     ...modelRangeOf(collected),
   };
 }

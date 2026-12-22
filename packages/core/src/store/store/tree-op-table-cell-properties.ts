@@ -1,3 +1,4 @@
+import { buildRowGridSlots } from './tree-op-table-vmerge.ts';
 import { createTableReadCache } from './table-read-cache.ts';
 // Selected-cell border and fill TreeDocOps (table-editing task 6).
 //
@@ -22,13 +23,11 @@ import {
   type OoxmlNode,
   type OoxmlPart,
   type OoxmlTableCellNode,
-  type OoxmlTableRowNode,
 } from '../package/ooxml-tree.ts';
 import {
   DEFAULT_TABLE_TOPOLOGY_LIMITS,
   MAX_TABLE_BORDER_SIZE_EIGHTHS,
   MAX_TABLE_CELL_SELECTION_COUNT,
-  MAX_TABLE_COLUMNS,
   MIN_TABLE_BORDER_SIZE_EIGHTHS,
   resolveTableTopologyLimits,
   type TableTopologyLimits,
@@ -225,47 +224,6 @@ function countWmlChildren(container: OoxmlElement, localName: string): number {
   return count;
 }
 
-function readGridSpan(cellProperties: OoxmlElement | undefined): number {
-  const raw = cellProperties && wmlChildNamed(cellProperties, 'gridSpan');
-  const value = raw && wmlAttributeValue(raw, 'val');
-  if (!value || !/^\d{1,7}$/.test(value)) return 1;
-  const span = Number(value);
-  return Number.isInteger(span) && span > 1 ? Math.min(span, MAX_TABLE_COLUMNS) : 1;
-}
-
-function readGridSkip(rowProperties: OoxmlElement | undefined, localName: string): number {
-  const raw = rowProperties && wmlChildNamed(rowProperties, localName);
-  const value = raw && wmlAttributeValue(raw, 'val');
-  if (!value || !/^\d{1,7}$/.test(value)) return 0;
-  const count = Number(value);
-  return Number.isInteger(count) && count > 0 ? Math.min(count, MAX_TABLE_COLUMNS) : 0;
-}
-
-function readVMergeKind(cellProperties: OoxmlElement | undefined): 'none' | 'restart' | 'continue' {
-  const vMerge = cellProperties && wmlChildNamed(cellProperties, 'vMerge');
-  if (!vMerge) return 'none';
-  return wmlAttributeValue(vMerge, 'val') === 'restart' ? 'restart' : 'continue';
-}
-
-function buildRowGridSlots(
-  row: OoxmlTableRowNode
-): readonly { startCol: number; span: number; vMergeKind: 'none' | 'restart' | 'continue' }[] {
-  const trPr = wmlChildNamed(row, 'trPr');
-  const gridBefore = readGridSkip(trPr, 'gridBefore');
-  let cursor = gridBefore;
-  const slots: { startCol: number; span: number; vMergeKind: 'none' | 'restart' | 'continue' }[] =
-    [];
-  for (const child of row.children) {
-    if (child.kind !== 'tableCell') continue;
-    const tcPr = wmlChildNamed(child, 'tcPr');
-    const startCol = Math.min(cursor, MAX_TABLE_COLUMNS);
-    const span = Math.min(readGridSpan(tcPr), Math.max(0, MAX_TABLE_COLUMNS - startCol));
-    slots.push({ startCol, span, vMergeKind: readVMergeKind(tcPr) });
-    cursor = startCol + span;
-  }
-  return slots;
-}
-
 export interface PlacedCellIndex {
   readonly placed: readonly PlacedCell[];
   readonly byId: ReadonlyMap<string, PlacedCell>;
@@ -422,6 +380,8 @@ function readPlacedCellIndex(
     index: { placed, byId, byRow, intervalAtRow, visualMembersByOwnerId: frozenMembers },
   };
 }
+
+const validChains = new WeakSet<PlacedCellIndex>();
 
 export function validateVMergeChains(index: PlacedCellIndex): boolean {
   const openChains = new Map<string, number>();
@@ -664,7 +624,11 @@ export function validateCellSelection(
   );
   if (budgetRejection) return { ok: false, reason: budgetRejection };
 
-  if (!validateVMergeChains(index)) return { ok: false, reason: 'tree-invariant' };
+  // Several toolbar commands check the same immutable placement.
+  if (!validChains.has(index)) {
+    if (!validateVMergeChains(index)) return { ok: false, reason: 'tree-invariant' };
+    validChains.add(index);
+  }
 
   resetTestPhysicalGridSlotScanCount();
   resetTestVisualOwnerCounters();

@@ -43,6 +43,8 @@ export type PreparedBlock =
        */
       readonly borderGroupKey: string;
       readonly shading: string | undefined;
+      /** Shading + borders + box insets (`paragraphFillGroupKey`); `''` without shading. */
+      readonly fillGroupKey: string;
       readonly inheritedRunProperties: readonly OoxmlProperty[];
       readonly markRunProperties: readonly OoxmlProperty[];
       readonly tabStops: ResolvedTabStops;
@@ -65,6 +67,8 @@ export type PreparedBlock =
  * input it derives from is unchanged. Stored through the session's opaque `prepass` slot.
  */
 export interface SectionPrepass {
+  /** Ownership of the prepared break keys. */
+  readonly keyScope?: object;
   /** Anchor membership and break eligibility derived from the prepared section blocks. */
   readonly positioned: PositionedTableFlowPolicy;
   /** Frame admission depends on column policy and probe-disabled paragraph IDs. */
@@ -87,7 +91,9 @@ export interface SectionPrepass {
   readonly projectionEpoch: string;
   readonly prepared: PreparedBlock[];
   readonly keys: string[];
-  readonly paragraphDocumentOrder: ReadonlyMap<string, number>;
+  readonly paragraphDocumentOrder: { ranks?: ReadonlyMap<string, number> };
+  /** Bare marks immediately before a recorded text boundary. */
+  readonly savedMarks: ReadonlySet<number>;
   readonly keepsNext: boolean[];
   readonly markerTexts: (string | undefined)[];
   readonly tocToken: string;
@@ -98,6 +104,8 @@ export interface SectionPrepass {
    */
   readonly refToken: string;
   readonly flowKeys: string[];
+  /** {@link flowKeys} before the keep-chain fold: a kept head's key without its chain. */
+  readonly keepBaseKeys: string[];
   /** The extended flow keys by base key and suffix, which the next pass answers from. */
   readonly flowKeyIntern: FlowKeyIntern;
   readonly terminalTextTables: TerminalTextTableGroup | undefined;

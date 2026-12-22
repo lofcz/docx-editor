@@ -241,8 +241,8 @@ test('deleting a revision while another participant edits its text converges', a
     });
     sync(a, b);
     await converged(a, b);
-    // Untracked replacement is committed independently. Rejecting the earlier insertion
-    // preserves the collaborator's replacement without leaving it pending.
+    // A deletion removes only the text its author saw: the replacement typed meanwhile stays
+    // whole. It was typed untracked, so it stays outside the insertion it replaced text in.
     expect(
       b.editor
         .getReviewItems({ pairReplacements: false })

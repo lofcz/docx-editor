@@ -1,5 +1,52 @@
 # @docx-editor.dev/docx-to-markdown
 
+## 2.46.0
+
+### Patch Changes
+
+- 6d1d63c: For Markdown conversion in Next.js, add `@docx-editor.dev/docx-to-markdown` to `serverExternalPackages`. Leave `@docx-editor.dev/core` out so Turbopack can bundle the editor stylesheet without warnings.
+- Updated dependencies: @docx-editor.dev/core@2.46.0, @docx-editor.dev/fonts@2.46.0
+
+## 2.45.1
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/fonts@2.45.1
+
+## 2.45.0
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/core@2.45.0, @docx-editor.dev/fonts@2.45.0
+
+## 2.44.0
+
+### Minor Changes
+
+- 32096e4: Use `describeDocumentRejection` to explain why a package failed to open. PDF export, Markdown export, and document comparison identify the limit that stopped processing. Fixes #2692 and #2695
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/core@2.44.0, @docx-editor.dev/fonts@2.44.0
+
+## 2.43.0
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/core@2.43.0, @docx-editor.dev/fonts@2.43.0
+
+## 2.42.1
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/fonts@2.42.1
+
+## 2.42.0
+
+### Patch Changes
+
+- Updated dependencies: @docx-editor.dev/core@2.42.0, @docx-editor.dev/fonts@2.42.0
+
 ## 2.41.1
 
 ### Patch Changes

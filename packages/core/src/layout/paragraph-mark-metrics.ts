@@ -1,5 +1,11 @@
+import { PAGE_BREAK_CHAR } from '@docx-editor.dev/core/store';
 import { displayText, type ResolvedRunStyle } from './run-style.ts';
-import { isHeightlessSpan, lineBandText, positionedRunMetrics } from './pending-line.ts';
+import {
+  growLineMetrics,
+  isHeightlessSpan,
+  lineBandText,
+  positionedRunMetrics,
+} from './pending-line.ts';
 import { lineBoxMetrics, textEffectLineBox } from './run-text-effect-extent.ts';
 import type { StyleSpanRecord, TextMeasurer } from './semantic-records.ts';
 import { styleForFontSlot, type FontSlot } from './script-itemization.ts';
@@ -32,25 +38,42 @@ export function lineBoxStyleOf(style: ResolvedRunStyle): ResolvedRunStyle {
 }
 
 /**
- * The line box a line break (`w:br`) gives the line it ends: the full-size face box of the
- * break's run ({@link lineBoxStyleOf}). A break that stands alone on its line, after nothing
+ * The line box a line break (`w:br`, CT_Br, ECMA-376 17.3.3.1) adds to the line it ends.
+ *
+ * After text or an inline picture that gave the line height, the break adds nothing: the line
+ * keeps the box of that content, so a larger run that holds the break does not raise a text
+ * line, and a picture line ended by a break gets no text descent. On any other line the break
+ * adds the full-size face box of its run ({@link lineBoxStyleOf}). A break that stands alone on its line, after nothing
  * but spaces, also takes the room of its run's text effects (`textEffectLineBox`), as the
- * paragraph mark does on an empty line. After text, the break's effects add nothing.
+ * paragraph mark does on an empty line. The break span on a sized line is no taller than that
+ * line, because paint and the character fill band read span heights for the glyph band.
+ *
+ * A page or column break (`w:type` `page` or `column`) passes `ownBox`: on a line that its
+ * content has not sized, it adds the plain box of its run. After such content it adds nothing.
  */
 export function breakLineBox(
   line: {
+    readonly height: number;
     readonly spans: readonly Pick<StyleSpanRecord, 'text'>[];
     readonly drawings: readonly unknown[];
   },
   measurer: Pick<TextMeasurer, 'lineMetrics'>,
-  style: ResolvedRunStyle
+  style: ResolvedRunStyle,
+  ownBox = false
 ): { readonly height: number; readonly baseline: number } {
+  const blank = (span: Pick<StyleSpanRecord, 'text'>) =>
+    span.text === '\n' || isHeightlessSpan(span);
+  const sizedByContent =
+    line.height > 0 &&
+    (line.drawings.length > 0 ||
+      line.spans.some((span) => !blank(span) && span.text !== PAGE_BREAK_CHAR));
+  if (sizedByContent) return NO_BOX;
+  if (ownBox) return measurer.lineMetrics(style);
   const fullSize = lineBoxStyleOf(style);
-  const alone =
-    line.drawings.length === 0 &&
-    line.spans.every((span) => span.text === '\n' || isHeightlessSpan(span));
+  const alone = line.drawings.length === 0 && line.spans.every(blank);
   return alone ? lineBoxMetrics(measurer, fullSize) : measurer.lineMetrics(fullSize);
 }
+const NO_BOX = Object.freeze({ height: 0, baseline: 0 });
 
 /**
  * The room that text effects take on a line that is about to close: returns the room above the
@@ -95,6 +118,16 @@ export function textEffectRoom(
   // marker that sets no ascent on this line sets no room either.
   const markerAscent = Math.max(0, marker.ascent ?? 0);
   const markerRoom = markerAscent > 0 ? Math.min(markerAscent, Math.max(0, marker.room ?? 0)) : 0;
+  // The font slot and full-size script style keep the w:rPr effects
+  // (CT_RPr, ECMA-376 Part 1 §17.3.2.28). Without one, measuring the
+  // same glyphs again cannot add any room to this line.
+  if (
+    markerRoom === 0 &&
+    (markStyle
+      ? !markStyle.textEffectExtent
+      : !line.spans.some((span) => span.style.textEffectExtent))
+  )
+    return 0;
   const glyphs = { ascent: markerAscent - markerRoom, descent: 0 };
   const grown = { ascent: markerAscent, descent: 0 };
   let effects = markerRoom > 0;
@@ -176,11 +209,36 @@ export function growScriptLineMetrics(
       styleForFontSlot(lineBoxStyleOf(span.style), span.fontSlot),
       lineBandText(span, span.text)
     );
-    ascent = Math.max(ascent, metrics.baseline);
-    descent = Math.max(descent, metrics.height - metrics.baseline);
+    // w:vertAlign (CT_VerticalAlignRun, ECMA-376 Part 1 §17.3.2.42)
+    // keeps the original band. Add w:position (CT_SignedHpsMeasure,
+    // §17.3.2.24) once on the side the full-size run moves toward.
+    const shift = span.style.baselineShiftPt;
+    ascent = Math.max(ascent, metrics.baseline + Math.max(0, shift));
+    descent = Math.max(descent, metrics.height - metrics.baseline - Math.min(0, shift));
   }
   const raised = ascent - line.baseline;
   line.baseline = ascent;
   line.height = ascent + descent;
   return raised;
+}
+
+/**
+ * A wrapped blank line takes the size (w:sz, CT_HpsMeasure, ECMA-376 Part 1, 17.3.2.38)
+ * of its final space (w:t, CT_Text, §17.3.3.31) or tab (w:tab, CT_Empty, §17.3.3.32).
+ * Only the last line contains the paragraph mark (w:rPr, CT_ParaRPr, §17.3.1.29).
+ */
+export function spaceOnlyLineBox(
+  spans: readonly Pick<StyleSpanRecord, 'text' | 'style' | 'fontSlot'>[],
+  measurer: Pick<TextMeasurer, 'lineMetrics'>
+): { height: number; baseline: number } | undefined {
+  const last = spans.at(-1);
+  if (!last || !spans.every((span) => /^[ \t\u2002\u2003\u2005]+$/.test(span.text)))
+    return undefined;
+  const style = lineBoxStyleOf(styleForFontSlot(last.style, last.fontSlot));
+  const box = { height: 0, baseline: 0 };
+  growLineMetrics(
+    box,
+    textEffectLineBox(positionedRunMetrics(measurer.lineMetrics(style), style), style)
+  );
+  return box;
 }

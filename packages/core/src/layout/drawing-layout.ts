@@ -1,5 +1,10 @@
 import * as drawingFormat from './inline-drawing-formatting.ts';
-import { inlineEffectInsetsPt, inlinePictureExtent } from './inline-picture-extent.ts';
+import {
+  inlineEffectInsetsPt,
+  inlinePictureExtent,
+  inlinePicturePaintSize,
+} from './inline-picture-extent.ts';
+import { placeFloatLayoutBox } from './float-placement.ts';
 import type { DrawingChartSummary } from '../store/package/chart-summary.ts';
 import { revisionMarkupHidesDrawing } from './revision-markup-projection.ts';
 // Drawing extents convert from EMUs to points here; intrinsic image dimensions do not resize layout.
@@ -55,7 +60,7 @@ import {
 } from './drawing-geometry.ts';
 import { shiftGeometry } from './inline-drawing-clip.ts';
 import type { LayoutBox } from './semantic-records.ts';
-import { textboxPlacementProjection } from './textbox-placement.ts';
+import { textboxStoryOf, textSizedProjection } from './textbox-placement.ts';
 import { withGroupTextboxStories } from './group-textbox-layout.ts';
 import {
   drawingPaintFields,
@@ -167,6 +172,7 @@ export function inlineDrawingVerticalLayout(
 ): InlineDrawingVerticalLayout {
   // A quarter-turned shape sits on the line as its turned box, with its extent centred in it.
   const height = measure.height + 2 * measure.turnedInset;
+  if (runPositionPt < 0) return loweredDrawingLayout(measure, height, -runPositionPt);
   // The bottom effect extent sits on the baseline with the drawing: a short drawing keeps it
   // inside the text ascent.
   const boxTopY = Math.max(
@@ -176,12 +182,34 @@ export function inlineDrawingVerticalLayout(
   const extentTopY = boxTopY + measure.turnedInset;
   const drawingBottom = boxTopY + height + measure.effectB;
   const baseline = Math.max(textBaseline, drawingBottom + runPositionPt);
-  // A drawing raised by its run's `w:position` can move the baseline.
-  // Its line still holds the text descent.
-  const textBottom = runPositionPt ? textLineHeight + baseline - textBaseline : textLineHeight;
-  // The top effect extent is part of the line, as the bottom one is.
-  const lineHeight = Math.max(textBottom, drawingBottom + measure.distB);
+  // A drawing raised by its run's `w:position` (CT_SignedHpsMeasure, ECMA-376 Part 1,
+  // 17.3.2.24) can move the baseline. The drawing then stands on that baseline as an
+  // unraised one does: its run adds no text descent below it. Text on the same line keeps
+  // its own descent (`inline-object-line-descent`).
+  const lineHeight = Math.max(textLineHeight, drawingBottom + measure.distB);
   return Object.freeze({ extentTopY, lineHeight, baseline });
+}
+
+/**
+ * A drawing lowered `drop` points by its run's `w:position` (CT_SignedHpsMeasure, ECMA-376
+ * Part 1, 17.3.2.24). Only the drop and `distB` go below the baseline. The run's font still
+ * sets the least height of the line; the line flow adds that when it closes the line
+ * (`loweredRunHeight`), above the baseline.
+ */
+function loweredDrawingLayout(
+  measure: InlineDrawingMeasure,
+  height: number,
+  drop: number
+): InlineDrawingVerticalLayout {
+  const above = measure.distT + measure.effectT + height + measure.effectB - drop;
+  const below = drop + measure.distB;
+  const baseline = Math.max(above, 0);
+  const boxTopY = baseline + drop - height - measure.effectB;
+  return Object.freeze({
+    extentTopY: boxTopY + measure.turnedInset,
+    lineHeight: baseline + below,
+    baseline,
+  });
 }
 
 /** @deprecated Prefer {@link inlineDrawingVerticalLayout}. */
@@ -402,7 +430,8 @@ export {
   clipInlineDrawingToBodyBand,
 } from './inline-drawing-clip.ts';
 
-export type DrawingAnchorStoryKind = 'body' | 'header' | 'footer' | 'footnote' | 'endnote';
+export type { DrawingAnchorStoryKind } from './drawing-anchor-frame-context.ts';
+import type { DrawingAnchorFrameContext } from './drawing-anchor-frame-context.ts';
 
 /** Named fallback when a positioning frame cannot be resolved (OpenSpec 4.6). */
 export type AnchoredDrawingLayoutFallback = 'unresolvable-frame' | 'page-defer-exhausted';
@@ -429,82 +458,7 @@ const VERTICAL_FRAMES: ReadonlySet<string> = new Set([
   'topMargin',
 ]);
 
-export interface DrawingAnchorFrameContext {
-  readonly pageNumber: number;
-  readonly pageWidth: number;
-  readonly pageHeight: number;
-  readonly marginLeft: number;
-  readonly marginRight: number;
-  /**
-   * Authored `w:pgMar` bottom. The bottom margin band (the `bottomMargin` frame, and the
-   * `insideMargin` and `outsideMargin` frames on even pages) starts there: a page-setup
-   * landmark, so a footer taller than that margin must not move it.
-   */
-  readonly marginBottom: number;
-  /**
-   * Distance from the frame origin (the body content box top) up to the sheet top, and from
-   * the content box bottom down to the sheet bottom. NOT the authored `w:pgMar` values: a
-   * header taller than the top margin pushes the body content box down, and a page-relative
-   * anchor resolved against the authored margin then lands that difference too low (#274).
-   * HF stories keep authored page/landmark insets; attached pages supply effective margin frames.
-   * Horizontal insets stay authored because nothing pushes the content box sideways; future
-   * gutters or binding offsets need their own field.
-   */
-  readonly contentInsetTop: number;
-  readonly contentInsetBottom: number;
-  readonly contentWidth: number;
-  readonly verticalMarginFrame?: { readonly top: number; readonly height: number };
-  /**
-   * The sheet's margin box on the inline axis, where it is not the content box: a section that
-   * starts with `w:type="continuous"` (17.6.22) has its own `w:pgMar` (17.6.11) side margins,
-   * and the `margin` frame (ST_RelFromH, 20.4.3.4) stays on the margins of the shared sheet.
-   */
-  readonly horizontalMarginFrame?: { readonly left: number; readonly width: number };
-  /** Sheet top in header story coordinates. Body stories use their content inset. */
-  readonly topMarginFrameOrigin?: number;
-  /**
-   * Height of the top margin band: from the sheet top to the body content top on this page. A
-   * header taller than the top margin pushes the body down and makes the band taller. Header
-   * and footer stories set it; the body uses its content inset, which already includes that.
-   */
-  readonly topMarginBandHeight?: number | undefined;
-  /** Body flow height on the current page (may shrink for notes/HF reserves). */
-  readonly contentHeight: number;
-  /** Content band between the insets: pageHeight − contentInsetTop − contentInsetBottom. */
-  readonly contentBandHeight: number;
-  readonly paragraphBox: LayoutBox;
-  readonly anchorLineBox: LayoutBox;
-  readonly anchorCharacterX: number;
-  readonly columnBox: LayoutBox;
-  readonly cellBox: LayoutBox | null;
-  /** Cell text column, excluding padding; the physical cell still owns clipping. */
-  readonly cellContentBox?: LayoutBox;
-  readonly layoutInCell: boolean;
-  /** The cell box is a real table cell, not a header, footer or text-box story box. */
-  readonly inTableCell?: boolean;
-  readonly ownerPartName: string;
-  readonly storyKind: DrawingAnchorStoryKind;
-  /**
-   * A wrapping body object positioned from its paragraph never starts above the content box
-   * top (`wrappedAnchorsStayBelowTopMargin`). Set by the body frame base in modern modes.
-   */
-  readonly wrappedParagraphAnchorsBelowContentTop?: boolean;
-  /** A column `left`/`right` alignment keeps the paragraph indents (legacy modes). */
-  readonly columnAlignmentFollowsIndents?: boolean;
-  /**
-   * Where a wrapping body object positioned from its paragraph or line must end: the content
-   * box bottom in modern modes (`wrappedAnchorsEndAtBottomMargin`), the sheet bottom in legacy
-   * modes (`wrappedAnchorsEndOnSheet`). Set only by the body frame base, so a story without a
-   * real sheet never lifts an object.
-   */
-  readonly wrappedParagraphAnchorBottom?: 'margin' | 'sheet';
-  /**
-   * Called whenever a frame or alignment resolution reads the parity of
-   * {@link pageNumber}. Incremental layout listens so it knows a section's
-   * geometry depends on where in the document its pages start.
-   */
-  readonly onPageParityRead?: () => void;
-}
+export type { DrawingAnchorFrameContext } from './drawing-anchor-frame-context.ts';
 
 export interface ResolvedAnchoredPosition {
   readonly x: number;
@@ -557,6 +511,12 @@ export interface AnchoredDrawingRecord extends Omit<
    * `layoutInCell="0"`. Everywhere else it is the authored `wp:anchor/@layoutInCell`.
    */
   readonly layoutInCell: boolean;
+  /**
+   * The left and right edges of the table cell (`w:tc`, ECMA-376 Part 1 §17.4.65) that lays
+   * the object out, in the record's coordinates. Set only for an object laid out in a real
+   * table cell: its wrap reaches the text of that cell and of no other.
+   */
+  readonly cellSpan?: { readonly left: number; readonly right: number };
   readonly relativeHeight: number;
   readonly wrap: Exclude<ImageWrapTarget, 'inline'>;
   readonly layoutFallback?: AnchoredDrawingLayoutFallback;
@@ -936,45 +896,35 @@ export function resolveAnchoredDrawingPosition(
     });
   }
 
-  const x = positionFromHorizontal(
-    horizontalFrame,
-    position.horizontal.align,
-    position.horizontal.offsetEmu,
-    measure.width,
-    ctx
-  );
-  const y = positionFromVertical(
-    verticalFrame,
-    position.vertical.align,
-    position.vertical.offsetEmu,
-    measure.height,
-    ctx
-  );
-  if (x === null || y === null) {
-    return Object.freeze({
-      x: 0,
-      y: 0,
-      horizontalFrame,
-      verticalFrame,
-      horizontalFrameOrigin,
-      verticalFrameOrigin,
-      layoutFallback: 'unresolvable-frame',
-    });
-  }
-
+  const horizontal = position.horizontal;
+  const vertical = position.vertical;
+  const placed = placeFloatLayoutBox({
+    projection,
+    extent: measure,
+    ctx,
+    horizontal: (size) =>
+      positionFromHorizontal(horizontalFrame, horizontal.align, horizontal.offsetEmu, size, ctx),
+    horizontalAligned: horizontal.align !== null,
+    vertical: (size) =>
+      positionFromVertical(verticalFrame, vertical.align, vertical.offsetEmu, size, ctx),
+    verticalAligned: vertical.align !== null,
+    settleTop: (top, height) =>
+      wrappedParagraphAnchorBottomTop(
+        wrappedParagraphAnchorTop(top, verticalFrame, projection.wrap, ctx),
+        height,
+        verticalFrame,
+        projection.wrap,
+        ctx
+      ),
+  });
   return Object.freeze({
-    x,
-    y: wrappedParagraphAnchorBottomTop(
-      wrappedParagraphAnchorTop(y, verticalFrame, projection.wrap, ctx),
-      measure.height,
-      verticalFrame,
-      projection.wrap,
-      ctx
-    ),
+    x: placed?.x ?? 0,
+    y: placed?.y ?? 0,
     horizontalFrame,
     verticalFrame,
     horizontalFrameOrigin,
     verticalFrameOrigin,
+    ...(placed ? {} : { layoutFallback: 'unresolvable-frame' as const }),
   });
 }
 
@@ -1004,6 +954,7 @@ export function buildAnchoredDrawingRecord(options: {
   readonly start: number;
   readonly resolved: ResolvedAnchoredPosition;
   readonly layoutInCell: boolean;
+  readonly cellSpan?: { readonly left: number; readonly right: number };
   readonly clipRegion?: LayoutBox;
   readonly verticalPageTop?: number | undefined;
   readonly horizontalPageLeft?: number | undefined;
@@ -1053,6 +1004,7 @@ export function buildAnchoredDrawingRecord(options: {
     behindDocument: anchorMeta?.behindDocument ?? false,
     allowOverlap: anchorMeta?.allowOverlap ?? true,
     layoutInCell: options.layoutInCell,
+    ...(options.cellSpan ? { cellSpan: options.cellSpan } : {}),
     relativeHeight: anchorMeta?.relativeHeight ?? 0,
     wrap: projection.wrap === 'inline' ? 'inFront' : projection.wrap,
     ...(options.sourceOrder !== undefined ? { sourceOrder: options.sourceOrder } : {}),
@@ -1148,6 +1100,7 @@ export function publishAnchoredDrawingsForParagraph(
       | 'layoutInCell'
     >;
     readonly columnBox: LayoutBox;
+    readonly passageColumns?: { readonly wrapped: LayoutBox; readonly unwrapped: LayoutBox };
     readonly cellContentBox?: LayoutBox;
     readonly pageClip: LayoutBox;
     readonly measurer?: import('./semantic-records.ts').TextMeasurer;
@@ -1207,18 +1160,25 @@ export function publishAnchoredDrawingsForParagraph(
       paragraphBox: options.paragraphBox,
       anchorLineBox: anchorLine.box,
       anchorCharacterX: anchorCharacterXOnLine(anchorLine, characterFrameOffset, options.measurer),
-      columnBox: options.columnBox,
+      columnBox:
+        options.passageColumns &&
+        horizontalFrame === 'column' &&
+        projection.position?.horizontal.align === null &&
+        projection.position?.vertical.relativeFrom === 'paragraph'
+          ? projection.wrap === 'inFront' || projection.wrap === 'behind'
+            ? options.passageColumns.unwrapped
+            : options.passageColumns.wrapped
+          : options.columnBox,
       cellBox: options.cellBox,
       cellContentBox: options.cellContentBox,
       layoutInCell,
       inTableCell: options.cellAnchorScope?.inTableCell === true,
     });
-    // An unwrapped text box sizes its own width, so its story lays out before placement.
-    const textboxStory =
-      projection.textboxStory && options.layoutTextboxStory
-        ? options.layoutTextboxStory(projection)
-        : undefined;
-    const placed = textboxPlacementProjection(projection, textboxStory);
+    // The story the record paints.
+    const textboxStory = textboxStoryOf(projection, options.layoutTextboxStory);
+    // A text box, or a group of text boxes, that its text sizes places, paints and wraps at
+    // that size; the same placement wrap zones and line heights read.
+    const placed = textSizedProjection(projection, options.layoutTextboxStory);
     const resolved = resolveAnchoredDrawingPosition(placed, frameContext);
     // A record laid out in its cell resolves against the cell box, in story coordinates.
     const resolvedInCell = layoutInCell && usableCellBox(options.cellBox);
@@ -1263,6 +1223,14 @@ export function publishAnchoredDrawingsForParagraph(
       start: characterFrameOffset,
       resolved,
       layoutInCell,
+      ...(resolvedInCell && options.cellAnchorScope?.inTableCell === true
+        ? {
+            cellSpan: Object.freeze({
+              left: options.cellBox!.x,
+              right: options.cellBox!.x + options.cellBox!.width,
+            }),
+          }
+        : {}),
       clipRegion,
       ...pageAxes,
       revisions,
@@ -1272,7 +1240,7 @@ export function publishAnchoredDrawingsForParagraph(
         : {}),
       ...(textboxStory !== undefined ? { textboxStory } : {}),
     });
-    records.push(withGroupTextboxStories(record, projection, options.layoutTextboxStory));
+    records.push(withGroupTextboxStories(record, placed, options.layoutTextboxStory));
   }
   return Object.freeze(records);
 }
@@ -1317,12 +1285,13 @@ export function buildInlineDrawingRecord(options: {
       ? layoutTextArt(art, measure.width, measure.height, options.measurer)
       : null;
   const extentX = options.slotX + measure.distL + measure.effectL;
+  const paintSize = inlinePicturePaintSize(options.input.projection, measure.width, measure.height);
   const geometry = drawingGeometryFromProjection({
     projection: options.input.projection,
     anchorX: extentX,
     anchorY: options.y,
-    extentWidth: measure.width,
-    extentHeight: measure.height,
+    extentWidth: paintSize.width,
+    extentHeight: paintSize.height,
   });
   // A turned, shadowed or outlined text box, or turned text art, reaches past its extent; the
   // clip keeps that reach.

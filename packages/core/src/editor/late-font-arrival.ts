@@ -1,11 +1,21 @@
 import {
   lateAnswerFailures,
   lateAnswerHasFaces,
+  MAX_DEFERRED_STEPS,
   mergeDeferredAnswer,
+  splitDeferredAnswer,
   withoutReportedFailures,
 } from '../layout/font-deferred.ts';
 import { fontRequestKey } from '../layout/font-resource.ts';
-import type { FontConfigurationFragment } from './font-composition.ts';
+import type { FontConfiguration } from '../contracts/editor.ts';
+import type {
+  FontConfigurationBase,
+  FontConfigurationFragment,
+  FontResolutionRequest,
+  FontResolver,
+} from './font-composition.ts';
+import { composeFontOrigins, defineFontResolver } from './font-resolver.ts';
+import { hostTimers } from './host-realm.ts';
 
 /**
  * How long late faces may hold `resolving` and the substitution notice. A stalled download
@@ -24,6 +34,54 @@ export function lateFontOrigins(
   installed: FontConfigurationFragment | undefined
 ): readonly FontConfigurationFragment[] {
   return installed ? [full, withoutReportedFailures(installed)] : [full];
+}
+
+/**
+ * The answer to one font request: `late` faces over the `installed` ones, a fixed
+ * configuration as it is, or the resolver's answer after the faces it gave before.
+ */
+export async function answerFontRequest(
+  configured: FontConfiguration | FontConfigurationFragment | FontResolver | undefined,
+  installed: FontConfigurationBase | undefined,
+  late: LateFontBatch | undefined,
+  request: FontResolutionRequest,
+  onOriginFailure: (failure: { cause: unknown }) => void,
+  follow: (
+    later: Promise<FontConfigurationFragment | undefined>,
+    now: FontConfigurationFragment | undefined,
+    step: number
+  ) => void,
+  yieldForInput: () => Promise<void>
+) {
+  if (late) {
+    // Each answer takes precedence over the preceding composition. Keep the validation,
+    // budgets and deferred chain of each one. Shape and lay out w:rFonts (CT_Fonts,
+    // ECMA-376 Part 1 §17.3.2.26) only once for the faces that reached the same pause.
+    let combined = installed;
+    let start = performance.now();
+    for (const { full, step } of late) {
+      if (request.signal?.aborted) return;
+      const duplicate = lateFacesInstalled(full, combined);
+      const answer = duplicate
+        ? full
+        : await composeFontOrigins(lateFontOrigins(full, combined), request, { onOriginFailure });
+      if (request.signal?.aborted) return;
+      const { now, later } = answer ? splitDeferredAnswer(answer) : { now: answer };
+      if (later) follow(later, now, step);
+      if (!duplicate) combined = now;
+      // Hashing several large faces can occupy the browser for many frames. Return
+      // control between expensive compositions and before shaping the last one.
+      if (late.length > 1 && performance.now() - start >= 8) {
+        await yieldForInput();
+        start = performance.now();
+      }
+    }
+    return combined;
+  }
+  if (typeof configured !== 'function') return configured;
+  if (!installed) return configured(request);
+  const origins = [installed, defineFontResolver((next) => configured(next))];
+  return composeFontOrigins(origins, request, { onOriginFailure });
 }
 
 /**
@@ -61,7 +119,10 @@ export function lateFacesInstalled(
 export interface LateFontDelivery {
   readonly full: FontConfigurationFragment;
   readonly token: object;
+  readonly step: number;
 }
+
+export type LateFontBatch = readonly LateFontDelivery[];
 
 /**
  * Tracks faces a font origin delivers after the first paint, from the promise to the end of
@@ -70,7 +131,7 @@ export interface LateFontDelivery {
  * {@link LATE_FONT_WAIT_MS}.
  */
 export function createLateFontArrival(options: {
-  readonly deliver: (generation: number, delivery: LateFontDelivery) => void;
+  readonly deliver: (generation: number, batch: LateFontBatch) => void;
   readonly changed: () => void;
   /** Failures a raw resolver's late answer carries; a composition reported its own. */
   readonly report: (cause: unknown) => void;
@@ -82,6 +143,8 @@ export function createLateFontArrival(options: {
    * most {@link EDIT_PAUSE_MAX_MS}. Omitted, they install when they arrive.
    */
   readonly editedAt?: () => number;
+  /** Read the current mount when scheduling work, including after a move to a pop-out. */
+  readonly node?: () => Node | null | undefined;
 }) {
   const timers = new Map<object, ReturnType<typeof globalThis.setTimeout>>();
   /** Stop waiting for `token`; `quiet` when the caller announces the change itself. */
@@ -92,19 +155,61 @@ export function createLateFontArrival(options: {
     timers.delete(token);
     if (!quiet) options.changed();
   };
+  type Arrival = { delivery: LateFontDelivery; current: () => boolean };
+  const waiting = new Map<number, Arrival[]>();
+  const scheduler = hostTimers(options.node ?? (() => null));
+  const enqueue = (generation: number, arrival: Arrival): void => {
+    if (!options.editedAt) return options.deliver(generation, [arrival.delivery]);
+    const pending = waiting.get(generation);
+    if (pending) {
+      pending.push(arrival);
+      return;
+    }
+    // A continuous edit must not cause a separate three-second timer and a full layout
+    // for every download. The first ready face sets the deadline for the whole batch.
+    const group = [arrival];
+    waiting.set(generation, group);
+    void whenEditsPause(options.editedAt).then(() => {
+      if (waiting.get(generation) !== group) return;
+      waiting.delete(generation);
+      const batch: LateFontDelivery[] = [];
+      for (const { current, delivery } of group) {
+        if (current()) batch.push(delivery);
+        else settle(delivery.token);
+      }
+      if (batch.length) options.deliver(generation, batch);
+    });
+  };
   return {
+    yieldForInput: () => new Promise<void>((resume) => scheduler.setTimeout(resume, 0)),
+    /** A fully installed batch must not switch the editor back to the resolving state. */
+    skipInstalled(
+      batch: LateFontBatch | undefined,
+      installed: FontConfigurationFragment | undefined,
+      generation: number,
+      current: () => boolean
+    ): boolean {
+      if (!batch?.every(({ full }) => lateFacesInstalled(full, installed))) return false;
+      for (const { full, step } of batch) {
+        const { now, later } = splitDeferredAnswer(full);
+        if (later) this.track(later, now, generation, current, step);
+      }
+      return true;
+    },
     pending: (): boolean => timers.size > 0,
     /** Forget every load's late faces; a new document or font configuration starts with none. */
     clear: (): void => {
       for (const timer of timers.values()) globalThis.clearTimeout(timer);
       timers.clear();
+      for (const group of waiting.values()) group.length = 0;
+      waiting.clear();
     },
     /**
      * Stop waiting for `delivery`, quietly: call it just BEFORE installing it, so the one
      * announcement the installation makes already reads `resolving` and the notice correctly.
      */
-    settle: (delivery: LateFontDelivery | undefined): void => {
-      if (delivery) settle(delivery.token, true);
+    settle: (batch: LateFontBatch | undefined): void => {
+      for (const delivery of batch ?? []) settle(delivery.token, true);
     },
     /**
      * Queue `later` for installation once it lands, unless the load moved on (`current`). It
@@ -116,8 +221,15 @@ export function createLateFontArrival(options: {
       later: Promise<FontConfigurationFragment | undefined>,
       installed: FontConfigurationFragment | undefined,
       generation: number,
-      current: () => boolean
+      current: () => boolean,
+      previousSteps = 0
     ): void {
+      if (previousSteps >= MAX_DEFERRED_STEPS) {
+        options.report(
+          new RangeError(`Font loading stopped after ${MAX_DEFERRED_STEPS} deferred steps`)
+        );
+        return;
+      }
       const token = {};
       timers.set(
         token,
@@ -140,10 +252,8 @@ export function createLateFontArrival(options: {
             options.report(cause);
             return settle(token);
           }
-          if (!options.editedAt) return options.deliver(generation, { full, token });
-          void whenEditsPause(options.editedAt).then(() =>
-            current() ? options.deliver(generation, { full, token }) : settle(token)
-          );
+          const delivery = { full, token, step: previousSteps + 1 };
+          enqueue(generation, { delivery, current });
         },
         () => settle(token)
       );

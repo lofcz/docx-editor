@@ -49,20 +49,27 @@ def test_unserved_family_is_reported(narrow_pages):
     result = convert(_with_family(narrow_pages, "Roboto"))
     assert result.missing_fonts == ["Roboto"]
     assert not result.fonts_complete
-    assert [w.code for w in result.warnings] == ["incomplete-font"]
+    # Roboto draws in a fallback face of other widths, as PDF conversion reports it.
+    assert [w.code for w in result.warnings] == ["font-substitution"]
 
 
 def test_google_fallback_serves_catalog_family(narrow_pages, network):
     from docx_to_markdown import convert
 
-    without = convert(_with_family(narrow_pages, "Fira Sans"))
-    assert without.missing_fonts == ["Fira Sans"]
-    with_google = convert(_with_family(narrow_pages, "Fira Sans"), google_fonts=True)
+    # Fira Sans and the fallback both fit two paragraphs per page in this fixture.
+    # At the fixture width of 2880 twips the condensed face fits three. At 2820 both fit two.
+    # Keep a width that distinguishes their metrics when you change the fixture or the font.
+    family = "Fira Sans Extra Condensed"
+    document = _with_family(narrow_pages, family)
+    without = convert(document)
+    assert without.missing_fonts == [family]
+    with_google = convert(document, google_fonts=True)
     assert with_google.missing_fonts == []
     assert with_google.fonts_complete
-    fira = with_google.font_resolution.family("Fira Sans")
+    fira = with_google.font_resolution.family(family)
     assert fira is not None and {face.via for face in fira.faces} == {"direct"}
-    assert with_google.page_count != without.page_count
+    assert with_google.markdown == without.markdown
+    assert with_google.page_count < without.page_count
 
 
 def test_read_face_from_bundled_files(font_assets):
@@ -89,7 +96,7 @@ def test_font_files_scans_a_directory(font_assets):
     from docx_to_markdown import font_files
 
     faces = font_files(font_assets)
-    assert len(faces) == 31
+    assert len(faces) == sum(1 for path in font_assets.iterdir() if path.suffix in {".ttf", ".otf"})
     families = {f.family for f in faces}
     assert {"Carlito", "Caladea", "Liberation Sans", "TeX Gyre Adventor"} <= families
     carlito = sorted((f.weight, f.style) for f in faces if f.family == "Carlito")

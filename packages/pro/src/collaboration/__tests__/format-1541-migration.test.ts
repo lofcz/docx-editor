@@ -64,10 +64,7 @@ async function formatRoom1531(): Promise<{ state: Uint8Array; exported: Uint8Arr
   Y.applyUpdate(room, seeded.state);
   // What the earlier build's export gives: the same document, read before the format moves.
   const exported = readCollaborationDocument(room);
-  const earlier = room.getMap('docx-package-meta-v1');
-  earlier.set('sharedSchemaVersion', 5);
-  earlier.set('repairVersion', 3);
-  earlier.set('canonicalModelVersion', 1);
+  room.getMap('docx-package-meta-v1').set('repairVersion', 3);
   return { state: Y.encodeStateAsUpdate(room), exported };
 }
 

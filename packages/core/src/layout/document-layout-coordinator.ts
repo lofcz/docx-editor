@@ -12,13 +12,9 @@ import {
   type CreateDocumentNotesInputOptions,
 } from './document-notes-input.ts';
 import {
-  sectionFurniturePrefixOf,
+  readDocumentFurniture,
   type DocumentFurnitureSource,
 } from './document-furniture-source.ts';
-import { limitBodyBlocks } from './body-block-limit.ts';
-import { enumerateDocumentSectionsFromBlocks } from './section-properties.ts';
-import { storyBlocks } from './story-roots.ts';
-import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
 import type { LayoutSession } from './layout-session.ts';
 import type { NumberingIndex } from './numbering-index.ts';
 import type { ParagraphLayoutCache } from './layout-cache.ts';
@@ -53,6 +49,7 @@ export const SEMANTIC_LAYOUT_OPTION_ROLES = Object.freeze({
   producer: 'document-coordinator',
   session: 'document-coordinator',
   furniture: 'document-coordinator',
+  furniturePageCount: 'layout-internal',
   displayMode: 'document-coordinator',
   revisionAuthorFilter: 'document-coordinator',
   sectionFurniture: 'document-coordinator',
@@ -258,45 +255,16 @@ function* layoutDocumentViewInModeSteps(
     blockReservations: options.blockReservations,
     contentControlCollapse: options.contentControlCollapse,
   } satisfies Record<CoordinatorInputsFor<'semantic-layout'>, unknown>;
-  const styleCascadeValue = semanticInputs.styleCascade?.();
-  const numberingIndexValue = semanticInputs.numberingIndex?.();
-  let sectionFurniture: readonly (import('./page-furniture-insets.ts').PageFurniture | undefined)[];
-  if (semanticInputs.bodyBlockLimit !== undefined) {
-    const part = semanticInputs.view.part();
-    const mode = semanticInputs.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE;
-    const allBlocks = storyBlocks(
-      part,
-      mode,
-      semanticInputs.revisionAuthorFilter,
-      styleCascadeValue,
-      numberingIndexValue
-    );
-    const { blocks } = limitBodyBlocks(allBlocks, {
-      bodyBlockLimit: semanticInputs.bodyBlockLimit,
-    });
-    if (blocks.length < allBlocks.length) {
-      const prefixSectionCount = enumerateDocumentSectionsFromBlocks(part, blocks).sections.length;
-      sectionFurniture = sectionFurniturePrefixOf(semanticInputs.furniture, prefixSectionCount);
-    } else {
-      sectionFurniture = semanticInputs.furniture.sectionFurniture();
-    }
-  } else {
-    sectionFurniture = semanticInputs.furniture.sectionFurniture();
-  }
   const semanticOptions = {
     measurer: semanticInputs.measurer,
     cache: semanticInputs.cache,
     session: semanticInputs.session,
     producer: semanticInputs.producer,
-    styleCascade: styleCascadeValue,
+    styleCascade: semanticInputs.styleCascade?.(),
     defaultTabStopPt: semanticInputs.defaultTabStopPt,
     compatibilityMode: semanticInputs.compatibilityMode?.(),
-    numberingIndex: numberingIndexValue,
-    sectionFurniture,
-    furniture:
-      sectionFurniture.length > 0
-        ? sectionFurniture[sectionFurniture.length - 1]
-        : semanticInputs.furniture.furniture(),
+    numberingIndex: semanticInputs.numberingIndex?.(),
+    ...readDocumentFurniture(semanticInputs.furniture),
     // A settings.xml flag: every section's resolved parts carry the same value.
     evenAndOddHeaders:
       semanticInputs.view.headerFooterPartsBySection()[0]?.evenAndOddHeaders === true,
@@ -322,6 +290,7 @@ function* layoutDocumentViewInModeSteps(
     blockReservations: semanticInputs.blockReservations,
     contentControlCollapse: semanticInputs.contentControlCollapse,
   } satisfies SemanticLayoutOptions & Record<DocumentCoordinatedSemanticOption, unknown>;
+  yield;
   return yield* layoutSemanticDocumentSteps(
     semanticInputs.view.part(),
     semanticInputs.revision,

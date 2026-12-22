@@ -1,28 +1,9 @@
+import type { CellSelection } from '../layout/semantic-cell-selection.ts';
 import type { SemanticSelection } from '../layout/semantic-interaction.ts';
 import { findNode, paraIdOf } from '../store/index.ts';
 import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
+import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 import { undoHistoryPosition } from '../store/store/undo-history-position.ts';
-
-/** Resolve a history mark in the active story without choosing a DOM selection owner. */
-export function selectionAfterHistory(
-  mark: { paragraphId: string; start: number; end: number } | SemanticSelection | null,
-  current: SemanticSelection,
-  order: readonly string[],
-  shared: boolean,
-  clamp: (selection: SemanticSelection) => SemanticSelection
-): SemanticSelection {
-  if (!mark) return clamp(current);
-  if ('anchor' in mark) {
-    const local = !shared && [mark.anchor, mark.head].every((p) => order.includes(p.paragraphId));
-    return local ? mark : clamp(mark);
-  }
-  const restored = {
-    anchor: { paragraphId: mark.paragraphId, offset: mark.start },
-    head: { paragraphId: mark.paragraphId, offset: mark.end },
-  };
-  // Another story's mark stays outside the active editable region.
-  return order.includes(mark.paragraphId) ? restored : clamp(restored);
-}
 
 interface SavedPosition {
   readonly nodeId: string;
@@ -31,19 +12,36 @@ interface SavedPosition {
 }
 interface SavedSelection {
   readonly partName: string;
+  readonly root: WeakRefOf<OoxmlPart['root']>;
   readonly anchor: SavedPosition;
   readonly head: SavedPosition;
   /** The selected picture or chart, so a step back selects it again rather than a caret. */
   readonly drawing: string | null;
+  /**
+   * The selected cell rectangle, so a step back selects the same cells rather than the text
+   * range that stands in for them. Undo of a cell clear selects the cleared cells again.
+   */
+  readonly cells: CellSelection | null;
   readonly outsidePromptId: string | undefined;
+  /**
+   * The selection stands for the edited content, not for the author's caret: a table edit
+   * made with the caret elsewhere. A shared undo then restores it, not the room's caret.
+   */
+  readonly standsForEdit: boolean;
 }
 interface Entry {
   readonly before: SavedSelection;
   readonly after: SavedSelection;
+  readonly answeredFieldUpdate: boolean;
 }
 
 /** Local selection metadata for the document's existing undo items. */
 export class DocumentSelectionHistory {
+  // The notice belongs to this editor. Relate the first document update to
+  // its undo item. Keep updateFields (CT_OnOff, ECMA-376 Part 1, 17.15.1.90)
+  // and dirty on fldChar and fldSimple (CT_FldChar and CT_SimpleField,
+  // Part 1, 17.16.18 and 17.16.19) unchanged.
+  readonly fieldUpdateNotice = { handled: false };
   private readonly entries = new WeakMap<object, Entry>();
   private readonly position;
   /** The entry the last edit closed, until the end of the turn. */
@@ -54,7 +52,9 @@ export class DocumentSelectionHistory {
     private readonly part: () => OoxmlPart,
     private readonly revision: () => number,
     private readonly drawing: () => string | null = () => null,
-    private readonly outsidePrompt: () => string | undefined = () => undefined
+    private readonly outsidePrompt: () => string | undefined = () => undefined,
+    private readonly cells: () => CellSelection | null = () => null,
+    private readonly standsForEdit: () => boolean = () => false
   ) {
     this.position = owner ? undoHistoryPosition(owner) : undefined;
   }
@@ -72,10 +72,13 @@ export class DocumentSelectionHistory {
     const selection = this.selection();
     return {
       partName: part.name,
+      root: weakRefOf(part.root),
       anchor: position(selection.anchor),
       head: position(selection.head),
       drawing: this.drawing(),
+      cells: this.cells(),
       outsidePromptId: this.outsidePrompt(),
+      standsForEdit: this.standsForEdit(),
     };
   }
 
@@ -84,13 +87,21 @@ export class DocumentSelectionHistory {
     if (!this.position) return () => {};
     const revision = this.revision();
     const before = this.save();
+    const handled = this.fieldUpdateNotice.handled;
+    const previous = this.position.current();
     return () => {
-      const key = this.position!.current();
+      const position = this.position!;
+      const key = position.current();
       if (!key || revision === this.revision()) return;
-      this.position!.captureEditSelection?.();
+      // A frame that extended a history group replaced the top entry: the group keeps the
+      // selection its first frame started from.
+      const replaced = previous !== null && previous !== key && position.merged?.(previous);
+      const earlier = this.entries.get(key) ?? (replaced ? this.entries.get(previous) : undefined);
       this.entries.set(key, {
-        before: this.entries.get(key)?.before ?? before,
+        before: earlier?.before ?? before,
         after: this.save(),
+        answeredFieldUpdate:
+          !!earlier?.answeredFieldUpdate || (!handled && this.fieldUpdateNotice.handled),
       });
       this.lastClosed = { key, revision: this.revision() };
       queueMicrotask(() => {
@@ -108,7 +119,7 @@ export class DocumentSelectionHistory {
     if (!closed || this.position?.current() !== closed.key) return;
     if (this.revision() !== closed.revision) return;
     const entry = this.entries.get(closed.key);
-    if (entry) this.entries.set(closed.key, { before: entry.before, after: this.save() });
+    if (entry) this.entries.set(closed.key, { ...entry, after: this.save() });
   }
 
   step(direction: 'undo' | 'redo', run: () => boolean) {
@@ -116,18 +127,29 @@ export class DocumentSelectionHistory {
     const changed = run();
     const key = direction === 'undo' ? undoKey : this.position?.current();
     const entry = key ? this.entries.get(key) : undefined;
+    if (changed && entry?.answeredFieldUpdate)
+      this.fieldUpdateNotice.handled = direction === 'redo';
     const saved = direction === 'undo' ? entry?.before : entry?.after;
     return {
       changed,
       selection: saved ? this.resolve(saved) : null,
       drawing: saved?.drawing ?? null,
+      cells: saved?.cells ?? null,
       outsidePromptId: saved?.outsidePromptId,
+      standsForEdit: saved?.standsForEdit ?? false,
     };
   }
 
   private resolve(saved: SavedSelection): SemanticSelection | null {
     const part = this.part();
     if (part.name !== saved.partName) return null;
+    // Local undo can restore the identical immutable tree. Its w:p nodes
+    // (CT_P, ECMA-376 Part 1 §17.3.1.22) still have the saved ids. A merged
+    // edit or a shared undo can supply a different tree. Resolve its stable ids below.
+    if (saved.root.deref() === part.root) {
+      const original = ({ nodeId, offset }: SavedPosition) => ({ paragraphId: nodeId, offset });
+      return { anchor: original(saved.anchor), head: original(saved.head) };
+    }
     const ids = new Map<string, string>();
     const pending = [part.root];
     while (pending.length) {

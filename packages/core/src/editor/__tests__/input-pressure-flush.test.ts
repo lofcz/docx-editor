@@ -16,8 +16,9 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { editors, INLINE_PICTURE, open } from './drawing-paste-fixture.ts';
 import type { PaginatedSurface } from '../paginated-surface.ts';
-import { mount, paragraph, putCaret } from './paginated-surface-fixtures.ts';
+import { mount, paragraph, putCaret, stubInputPending } from './paginated-surface-fixtures.ts';
 
 afterEach(() => {
   document.getSelection()?.removeAllRanges();
@@ -25,19 +26,6 @@ afterEach(() => {
 
 function tick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-/** Queued browser input, for as long as the returned restore has not run. */
-function stubInputPending(pending: () => boolean = () => true): () => void {
-  const descriptor = Object.getOwnPropertyDescriptor(window.navigator, 'scheduling');
-  Object.defineProperty(window.navigator, 'scheduling', {
-    configurable: true,
-    value: { isInputPending: pending },
-  });
-  return () => {
-    if (descriptor) Object.defineProperty(window.navigator, 'scheduling', descriptor);
-    else delete (window.navigator as Navigator & { scheduling?: unknown }).scheduling;
-  };
 }
 
 /**
@@ -98,61 +86,6 @@ function withPressureAndExpensiveLayout(
 }
 
 describe('commit-tail layout deferral under input pressure', () => {
-  test('an isolated browser key lands before the timer, but queued keys share their task', async () => {
-    let pending = false;
-    const restore = stubInputPending(() => pending);
-    const { surface, container } = mount(paragraph('tail'));
-    try {
-      putCaret(surface, 0);
-      keystroke(container, 'a');
-      await Promise.resolve();
-      expect(surface.session.bodyText()).toBe('atail');
-      keystroke(container, 'b');
-      pending = true;
-      await Promise.resolve();
-      expect(surface.session.bodyText()).toBe('atail');
-      keystroke(container, 'c');
-      await tick();
-      expect(surface.session.bodyText()).toBe('abctail');
-      pending = false;
-      surface.enqueueType('d');
-      await Promise.resolve();
-      expect(surface.session.bodyText()).toBe('abctail');
-      await tick();
-      expect(surface.session.bodyText()).toBe('abcdtail');
-    } finally {
-      surface.destroy();
-      container.remove();
-      restore();
-    }
-  });
-
-  test('rapid input after the first paint shares one subsequent transaction', async () => {
-    const restore = stubInputPending(() => false);
-    const clock = stubClock(0);
-    const { surface, container } = mount(paragraph('tail'));
-    try {
-      putCaret(surface, 0);
-      keystroke(container, 'a');
-      await Promise.resolve();
-      const revision = surface.session.packageRevision();
-      expect(surface.session.bodyText()).toBe('atail');
-      keystroke(container, 'b');
-      await Promise.resolve();
-      keystroke(container, 'c');
-      await Promise.resolve();
-      expect(surface.session.packageRevision()).toBe(revision);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(surface.session.bodyText()).toBe('abctail');
-      expect(surface.session.packageRevision()).toBe(revision + 1);
-    } finally {
-      surface.destroy();
-      container.remove();
-      clock();
-      restore();
-    }
-  });
-
   test('an expensive commit under pressure defers layout to its own task, then paints', async () => {
     await withPressureAndExpensiveLayout(async (surface, container) => {
       putCaret(surface, 0);
@@ -340,4 +273,64 @@ describe('the deferral lane stays off outside its two conditions', () => {
       restorePressure();
     }
   });
+});
+
+describe('navigation after a composition before an inline picture', () => {
+  for (const extend of [false, true]) {
+    test(`${extend ? 'Shift+' : ''}ArrowLeft uses the composed text before the deferred paint`, async () => {
+      const { surface, container } = await open(
+        `<w:p>${INLINE_PICTURE}<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>`
+      );
+      const pages = container.querySelector<HTMLElement>('.docx-pages')!;
+      const selection = document.getSelection()!;
+      const restore = stubInputPending();
+      try {
+        pages.focus();
+        putCaret(surface, 0);
+        const compose = (type: string, data = '') => {
+          const event = new CompositionEvent(type, { bubbles: true });
+          Object.defineProperty(event, 'data', { value: data });
+          pages.dispatchEvent(event);
+        };
+        const input = (node: Text, data: string, at: number) => {
+          node.insertData(at, data);
+          selection.setBaseAndExtent(node, at + data.length, node, at + data.length);
+          pages.dispatchEvent(
+            new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', data })
+          );
+          compose('compositionend', data);
+        };
+        compose('compositionstart');
+        const text = document.createTextNode('');
+        pages.querySelector('.docx-inline-drawing-advance')!.before(text);
+        input(text, '카', 0);
+        compose('compositionstart');
+        input(text, '노', 1);
+        pages.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key: 'ArrowLeft',
+            shiftKey: extend,
+          })
+        );
+
+        expect(selection.focusNode?.textContent).toBe('카노');
+        expect(selection.focusOffset).toBe(1);
+        expect(selection.anchorOffset).toBe(extend ? 2 : 1);
+        await tick();
+        expect(surface.state().selection.head.offset).toBe(1);
+        if (!extend) {
+          compose('compositionstart');
+          input(selection.focusNode as Text, '부', selection.focusOffset);
+          surface.flushPendingInput();
+          expect(surface.session.bodyText()).toBe('카부노\uFFFC tail');
+        }
+      } finally {
+        restore();
+        for (const editor of editors.splice(0)) editor.destroy();
+        container.remove();
+      }
+    });
+  }
 });

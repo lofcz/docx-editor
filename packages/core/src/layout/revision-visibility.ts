@@ -2,8 +2,8 @@ import { isJoinedParagraph } from '../store/package/retired-paragraph.ts';
 // Which paragraphs a tracked revision removes from the laid-out document.
 //
 // A `w:del` on the paragraph MARK (17.13.5.15, `w:pPr/w:rPr/w:del`) says the mark itself was
-// deleted, which in Word joins the paragraph to the one after it. When everything the
-// paragraph would have rendered is deleted too, that join leaves nothing at all — Word shows
+// deleted, which joins the paragraph to the one after it. When everything the
+// paragraph would have rendered is deleted too, that join leaves nothing at all — layout shows
 // no line where the paragraph was.
 //
 // Layout does not render deleted run content (a `w:del` is not a run container it walks, and
@@ -12,9 +12,9 @@ import { isJoinedParagraph } from '../store/package/retired-paragraph.ts';
 // content down the page and off it. This module identifies exactly that case.
 //
 // The narrow condition matters. A paragraph whose CONTENT is deleted but whose mark survives
-// is a paragraph Word still shows as empty, and suppressing it would delete a blank line the
+// is a paragraph that still shows as empty, and suppressing it would delete a blank line the
 // document really has. A paragraph whose mark is deleted but which still renders something
-// has to keep its box, because that content is visible and Word merely merges it forward —
+// has to keep its box, because that content is visible and the join merely merges it forward —
 // dropping it would lose text. Only the intersection is removed.
 
 import type { OoxmlElement, OoxmlNode } from '@docx-editor.dev/core/store';
@@ -100,12 +100,10 @@ export function paragraphMarkDeleted(paragraph: OoxmlNode): boolean {
  * block list that changed shape with the display mode would move section boundaries under it.
  *
  * Descending into insertions is load-bearing: a paragraph whose mark is struck and whose
- * content is an insertion is Word's shape for "this line was added, then merged upward", and
+ * content is an insertion is the standard shape for "this line was added, then merged upward", and
  * treating its content as unrendered dropped the added words from every mode.
  *
- * `skipHiddenRuns` also treats a run whose DIRECT `w:rPr` sets `w:vanish` as rendering nothing.
- * Direct formatting decides the toggle outright, so that answer needs no style cascade; a run
- * hidden only through a style still counts as rendering, which keeps its line.
+ * The optional predicate also skips hidden runs. Story layout can resolve their styles.
  */
 function rendersNoText(
   node: OoxmlNode,
@@ -113,7 +111,7 @@ function rendersNoText(
   displayMode: RevisionDisplayMode,
   authorFilter?: RevisionAuthorFilter,
   revisions: readonly RevisionAttribution[] = [],
-  skipHiddenRuns = false
+  skipHiddenRuns?: (run: OoxmlElement) => boolean
 ): boolean {
   if (node.kind === 'textValue') return true;
   // Past the cap the strict walk cannot see the content, so it assumes some is there.
@@ -122,7 +120,7 @@ function rendersNoText(
     for (const child of children) {
       if (child.kind === 'textValue') continue;
       if (child.kind === 'run') {
-        if (skipHiddenRuns && runDirectlyHidden(child)) continue;
+        if (skipHiddenRuns?.(child)) continue;
         for (const grand of child.children) {
           if (grand.kind === 'text') {
             for (const value of grand.children) {
@@ -208,15 +206,16 @@ function runDirectlyHidden(run: OoxmlElement): boolean {
 /**
  * Would this paragraph put anything visible on the page in this display mode?
  *
- * The {@link revisionRemovesParagraph} walk, with directly hidden runs counted as rendering
+ * The {@link revisionRemovesParagraph} walk, with hidden runs counted as rendering
  * nothing too. Unrecognised content still counts as rendering.
  */
 export function paragraphRendersNothingVisible(
   paragraph: OoxmlNode,
   displayMode: RevisionDisplayMode,
-  authorFilter?: RevisionAuthorFilter
+  authorFilter?: RevisionAuthorFilter,
+  isHidden: (run: OoxmlElement) => boolean = runDirectlyHidden
 ): boolean {
-  return rendersNoText(paragraph, 0, displayMode, authorFilter, [], true);
+  return rendersNoText(paragraph, 0, displayMode, authorFilter, [], isHidden);
 }
 
 /**

@@ -1,11 +1,10 @@
 import { copyLineHangingPunctuation } from './line-hanging-punctuation.ts';
-import { freezeWithLiteralGeometry, literalLineGeometry } from './literal-line-geometry.ts';
 import { automaticTextSpacingBefore } from './cjk-automatic-spacing.ts';
 // The broken-but-unplaced line: the record breakParagraph accumulates and pagination
 // budgets, before placement publishes a LineRecord from it. Extracted from paragraph-flow
 // so the flow module stays under its line budget; paragraph-flow re-exports everything here.
 
-import { baselineShiftPtOf, type ResolvedRunStyle } from './run-style.ts';
+import type { ResolvedRunStyle } from './run-style.ts';
 import { lineEffectRoom, textEffectLineBox } from './run-text-effect-extent.ts';
 import { isIdeographicForLineBreak, lastCodePointOf } from './cjk-line-break.ts';
 import type { RevisionAttribution } from './revision-projection.ts';
@@ -16,10 +15,16 @@ import { topAndBottomSkipBeforeLine, type ExclusionZone } from './drawing-exclus
 import type { ModelRange } from './field-pieces.ts';
 import { whiteSpaceTextOf } from './fixed-width-spaces.ts';
 import type { WrapSegment } from './line-wrap-passages.ts';
-import type { SpaceShrinkFloor } from './space-shrink-rule.ts';
+import type { SpaceShrinkFloor, SpaceShrinkRule } from './space-shrink-rule.ts';
 import { PAGE_BREAK_CHAR } from '@docx-editor.dev/core/store';
+import { breaksAtCharacters, spreadsCharacterGaps } from './cjk-typography.ts';
 
 export interface PendingLine {
+  /**
+   * A repeated w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) can share frozen
+   * spans with the paragraph that supplied its break. Use the destination
+   * paragraph ID at placement. The span range can still name the source.
+   */
   readonly spans: StyleSpanRecord[];
   readonly drawings: InlineDrawingRecord[];
   readonly start: number;
@@ -37,11 +42,13 @@ export interface PendingLine {
   /**
    * Auto/atLeast line-spacing depth below the painted glyph band.
    *
-   * Word lets this external depth cross the bottom text margin when the glyphs themselves
+   * Layout lets this external depth cross the bottom text margin when the glyphs themselves
    * still fit. Pagination therefore budgets {@link height} minus this amount at a page
    * bottom, while paint keeps the full box and padding.
    */
   trailingSpacing: number;
+  /** Height that floating objects must clear after line spacing and marker alignment. */
+  wrapHeight?: number;
   /** Room of text effects below the glyph band (`LineEffectRoom`); it must fit on the page. */
   effectDepth?: number;
   /** The part of {@link leading} that is room of text effects (`LineEffectRoom`). */
@@ -50,18 +57,40 @@ export interface PendingLine {
   hangingMarkBlank?: number;
   /** Character highlight and shading band shared by the line's runs (`setCharacterFillBand`). */
   characterFillBand?: LineRecord['characterFillBand'];
+  /**
+   * The line holds only the section mark after a closing text-wrapping break
+   * (`section-mark-tail.ts`). At a page bottom all of it may cross the bottom text margin.
+   */
+  sectionMarkOnly?: true;
   /** When true, layout must start a new page after this line is placed. */
   pageBreakAfter?: boolean;
   /** When true, layout must advance to the next authored section column. */
   columnBreakAfter?: boolean;
+  /**
+   * An ADVANCE field moved the pen on this line (`advance-field-flow.ts`). The line then holds
+   * content: a word that does not fit after the move wraps whole to the next line.
+   */
+  penMoved?: true;
   /** An authored line break (`w:br` textWrapping or `w:cr`), never an automatic wrap. */
   manualBreakAfter?: true;
+  /**
+   * The paragraph breaks at the character level (`breaksAtCharacters`), so the spaces that end
+   * the line are content: right and centered alignment counts them instead of hanging them.
+   */
+  readonly spacesAreContent?: true;
+  /**
+   * A justified line that ends in spaces spreads every character gap (`spreadsCharacterGaps`).
+   * Without it, such a line hangs its end spaces as under word wrapping.
+   */
+  readonly spreadsCharacterGaps?: true;
   /**
    * The flow kept the paragraph's last word on this line by borrowing inter-word space.
    * Alignment compresses a paragraph's last line only when this is set, never for another
    * overflow such as hanging punctuation.
    */
   spaceShrink?: true;
+  /** The justified line keeps its spacing rule across measurement and placement. */
+  readonly proportionalStretch?: true;
   /**
    * The flow admitted a word on this line by borrowing inter-word space, so its natural
    * content can run past its float passage while the compressed line stays inside it.
@@ -94,13 +123,15 @@ export interface PendingLine {
    * first line after page breaks that open it ({@link holdsOnlyPageBreak}). Absent when zero.
    */
   firstLineOffset?: number;
+  /** Where the list marker sits against the line's baseline (`LineMarkerDrop`). */
+  markerDrop?: number;
   /**
    * The horizontal passage a float left this line, when that passage is narrower than the
    * paragraph's measure and holds the whole line.
    *
    * `start` is where the line's content begins (after any first-line indent) and `end` is the
    * passage's right edge, both in paragraph-local coordinates. Centring, right alignment and
-   * justification align INSIDE this passage: Word centres a heading between the two pictures
+   * justification align INSIDE this passage: layout centres a heading between the two pictures
    * beside it, not between the page margins, and stretches a justified line to the float's
    * near edge rather than through it. Absent when no float shortens the line, when the line
    * steps over a float into a later passage, or when the passage is the whole measure.
@@ -161,7 +192,7 @@ const ZERO_WIDTH_OPENER = /^[\u200b-\u200f\u2060\ufeff]$/u;
  * in, so a segment too wide for that passage is broken there by character rather than moved
  * below the floats.
  *
- * Two cases, both observed in reference renders: the line opens with a zero-width character,
+ * Two cases: the line opens with a zero-width character,
  * which fits any passage and so admits it; or the line continues a segment that the line
  * before cut by character because it did not fit. The line breaker reports that cut as
  * `continuesCutSegment`; the text alone cannot tell it, since a line also ends legally after
@@ -210,14 +241,43 @@ export function onlyPageBreaksBefore(
 }
 
 /**
+ * An empty line that opens at model offset `start`, with the character-break flags of its
+ * paragraph's `typography` ({@link PendingLine.spacesAreContent}).
+ */
+export function emptyPendingLine(
+  start: number,
+  typography: Parameters<typeof spreadsCharacterGaps>[0],
+  spacing?: SpaceShrinkRule
+): PendingLine {
+  // Every closed line opens the next, so the flags are set in place, in the order a spread
+  // of each would add them, rather than through three spread objects.
+  const line: { -readonly [K in keyof PendingLine]: PendingLine[K] } = {
+    spans: [],
+    drawings: [],
+    start,
+    end: start,
+    width: 0,
+    height: 0,
+    baseline: 0,
+    leading: 0,
+    trailingSpacing: 0,
+  };
+  if (spacing?.proportionalStretch) line.proportionalStretch = true;
+  if (breaksAtCharacters(typography)) line.spacesAreContent = true;
+  if (spreadsCharacterGaps(typography)) line.spreadsCharacterGaps = true;
+  return line;
+}
+
+/**
  * Whether a line holds anything that the next word must follow. A page break that a table
  * cell ignores has no extent, so a line that holds only such breaks is still at its start.
  */
 export function lineHoldsContent(
-  line: Pick<PendingLine, 'spans' | 'drawings'>,
+  line: Pick<PendingLine, 'spans' | 'drawings' | 'penMoved'>,
   pageBreaksIgnored: boolean
 ): boolean {
-  if (line.drawings.length > 0 || (line.spans.length > 0 && !pageBreaksIgnored)) return true;
+  if (line.penMoved || line.drawings.length > 0) return true;
+  if (line.spans.length > 0 && !pageBreaksIgnored) return true;
   return line.spans.some((span) => span.text !== PAGE_BREAK_CHAR);
 }
 
@@ -287,7 +347,9 @@ export function positionedRunMetrics(
   metrics: { readonly height: number; readonly baseline: number },
   style?: ResolvedRunStyle
 ): { readonly height: number; readonly baseline: number } {
-  const shift = style?.baselineShiftPt ? baselineShiftPtOf(style) : 0;
+  // Only w:position (CT_SignedHpsMeasure, ECMA-376 Part 1 §17.3.2.24)
+  // moves the line band. The script displacement belongs to the glyphs.
+  const shift = style?.baselineShiftPt ?? 0;
   return shift ? { height: metrics.height, baseline: metrics.baseline + shift } : metrics;
 }
 
@@ -310,8 +372,7 @@ export function growLineMetricsForText(
   style?: ResolvedRunStyle
 ): void {
   if (isHeightlessWhitespace(text)) return;
-  // Face metrics already include script scaling. Only translate their baseline;
-  // paint keeps the original face box and applies the same glyph displacement.
+  // The full-size script band is added by growScriptLineMetrics after wrapping.
   growLineMetrics(line, runLineBox(metrics, style));
 }
 
@@ -342,6 +403,7 @@ const SPAN_DECORATIONS: Record<Exclude<keyof StyleSpanRecord, 'range' | 'text' |
   syntheticBold: true,
   glyphOffsetPt: true,
   borderBaselinePt: true,
+  lineEndBlankPt: true,
   caretEdges: true,
   tabLeader: true,
   tabLeaderAdvancePt: true,
@@ -414,8 +476,16 @@ function seamIsMergeable(previous: StyleSpanRecord, current: StyleSpanRecord): b
  */
 export function coalesceIdeographicSpans(line: PendingLine): void {
   if (line.spans.length < 2) return;
-  const merged: StyleSpanRecord[] = [];
-  for (let index = 0; index < line.spans.length;) {
+  // A Latin line has no mergeable seam: answer it with one pass and no copy.
+  let firstSeam = 0;
+  while (
+    firstSeam + 1 < line.spans.length &&
+    !seamIsMergeable(line.spans[firstSeam]!, line.spans[firstSeam + 1]!)
+  )
+    firstSeam += 1;
+  if (firstSeam + 1 >= line.spans.length) return;
+  const merged: StyleSpanRecord[] = line.spans.slice(0, firstSeam);
+  for (let index = firstSeam; index < line.spans.length;) {
     // Scan the whole mergeable group first, then build ONE span from it — merging into a
     // growing accumulator re-copied every seam, an O(m²) cost per group. Adjacent-pair
     // seams test the same conditions the accumulator did: the decoration and height
@@ -472,14 +542,28 @@ export function pendingLineFlowExtent(
   );
 }
 
+/** Keep the line breaker's clearance height when the page moves the line to a different band. */
+export function heightForWrap(line: Pick<PendingLine, 'height' | 'wrapHeight'>): number {
+  return line.wrapHeight ?? line.height;
+}
+
+/**
+ * Keep the same clearance after placement. A w:tblpPr table (CT_TblPPr, ECMA-376
+ * Part 1 §17.4.57) can overlap the extra w:spacing (CT_Spacing, §17.3.1.33)
+ * below a line without moving its anchor to a new page.
+ */
+export function lineBoxForWrap(line: LineRecord): LineRecord['box'] {
+  return line.wrapHeight === undefined ? line.box : { ...line.box, height: line.wrapHeight };
+}
+
 /** Recompute topAndBottom skip at placement time from live page zones and absolute line top. */
 export function pendingLineExclusionSkipAtPlacement(
-  line: Pick<PendingLine, 'height' | 'exclusionSkipBefore'>,
+  line: Pick<PendingLine, 'height' | 'wrapHeight' | 'exclusionSkipBefore'>,
   lineTopY: number,
   zones: readonly ExclusionZone[]
 ): number {
   return Math.max(
-    topAndBottomSkipBeforeLine(lineTopY, line.height, zones),
+    topAndBottomSkipBeforeLine(lineTopY, heightForWrap(line), zones),
     line.exclusionSkipBefore ?? 0
   );
 }
@@ -488,7 +572,7 @@ export function pendingLineFlowExtentAtPlacement(
   lineTopY: number,
   line: Pick<
     PendingLine,
-    'height' | 'trailingSpacing' | 'exclusionSkipBefore' | 'anchorClearanceBefore'
+    'height' | 'wrapHeight' | 'trailingSpacing' | 'exclusionSkipBefore' | 'anchorClearanceBefore'
   >,
   zones: readonly ExclusionZone[],
   tail = 0
@@ -507,13 +591,12 @@ export function pendingLineFlowExtentAtPlacement(
  * quietly corrupt every subsequent reuse.
  */
 export function frozenLine(line: PendingLine): PendingLine {
-  const retained = literalLineGeometry(line);
   return copyLineHangingPunctuation(
     line,
-    freezeWithLiteralGeometry(retained, {
-      spans: retained
-        ? []
-        : line.spans.map((span) => Object.freeze({ ...span, box: Object.freeze({ ...span.box }) })),
+    Object.freeze({
+      spans: line.spans.map((span) =>
+        Object.freeze({ ...span, box: Object.freeze({ ...span.box }) })
+      ),
       drawings: line.drawings.map((drawing) =>
         Object.freeze({
           ...drawing,
@@ -528,13 +611,17 @@ export function frozenLine(line: PendingLine): PendingLine {
       baseline: line.baseline,
       leading: line.leading,
       trailingSpacing: line.trailingSpacing,
+      ...(line.wrapHeight !== undefined ? { wrapHeight: line.wrapHeight } : {}),
       ...lineEffectRoom(line),
       ...(line.hangingMarkBlank ? { hangingMarkBlank: line.hangingMarkBlank } : {}),
       ...(line.characterFillBand ? { characterFillBand: line.characterFillBand } : {}),
       ...(line.pageBreakAfter ? { pageBreakAfter: true } : {}),
       ...(line.columnBreakAfter ? { columnBreakAfter: true } : {}),
       ...(line.manualBreakAfter ? { manualBreakAfter: true } : {}),
+      ...(line.spacesAreContent ? { spacesAreContent: true } : {}),
+      ...(line.spreadsCharacterGaps ? { spreadsCharacterGaps: true } : {}),
       ...(line.spaceShrink ? { spaceShrink: true } : {}),
+      ...(line.proportionalStretch ? { proportionalStretch: true } : {}),
       ...(line.compressesSpaces ? { compressesSpaces: line.compressesSpaces } : {}),
       ...(line.deletedRanges ? { deletedRanges: Object.freeze(line.deletedRanges) } : {}),
       ...(line.exclusionSkipBefore ? { exclusionSkipBefore: line.exclusionSkipBefore } : {}),
@@ -544,6 +631,7 @@ export function frozenLine(line: PendingLine): PendingLine {
         ? { anchorClearanceBefore: line.anchorClearanceBefore }
         : {}),
       ...(line.firstLineOffset ? { firstLineOffset: line.firstLineOffset } : {}),
+      ...(line.markerDrop ? { markerDrop: line.markerDrop } : {}),
       ...(line.wrapSegment ? { wrapSegment: Object.freeze({ ...line.wrapSegment }) } : {}),
       ...(line.wrapPassages
         ? {
@@ -553,7 +641,7 @@ export function frozenLine(line: PendingLine): PendingLine {
       ...(line.wrapMirrored ? { wrapMirrored: true } : {}),
       ...(line.anchorRevisions ? { anchorRevisions: Object.freeze(line.anchorRevisions) } : {}),
       ...(line.changeSites ? { changeSites: Object.freeze(line.changeSites) } : {}),
-    })
+    }) as PendingLine
   );
 }
 
@@ -571,6 +659,36 @@ export function lineContentX(
   fallback: number
 ): number {
   return lineContentEdges(spans, drawings)?.left ?? fallback;
+}
+
+/** The last column of w:gridSpan (CT_DecimalNumber, ECMA-376 Part 1 §17.4.17)
+ * has a shared edge when w:tblGrid (CT_TblGrid, §17.4.48) has another column. */
+export interface CellLineBounds {
+  readonly left: number;
+  readonly right: number;
+  readonly sharedRight: boolean;
+  readonly sharedLeft?: boolean;
+}
+
+/**
+ * A negative w:ind (CT_Ind, ECMA-376 Part 1 §17.3.1.12) can put the mark
+ * inside w:tcMar (CT_TcMar, §17.4.68) or w:tblCellMar (CT_TblCellMar, §17.4.42).
+ * Test the physical cell edges. If w:jc (CT_Jc, §17.3.1.13)
+ * puts the mark on a shared edge, a click would select the next cell.
+ */
+export function cellLineContentX(
+  spans: readonly StyleSpanRecord[],
+  drawings: readonly InlineDrawingRecord[],
+  fallback: number,
+  cell: CellLineBounds | undefined
+): number {
+  const content = lineContentEdges(spans, drawings);
+  if (content) return content.left;
+  if (!cell) return fallback;
+  if (fallback <= cell.left)
+    return cell.sharedLeft ? Math.min(cell.right, cell.left + 1) : cell.left;
+  if (fallback < cell.right || (fallback === cell.right && !cell.sharedRight)) return fallback;
+  return Math.max(cell.left, cell.right - 1);
 }
 
 /**

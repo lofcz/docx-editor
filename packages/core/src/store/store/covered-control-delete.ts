@@ -9,7 +9,8 @@
 // the prompt of the control where the deletion starts.
 //
 // A checkbox or a picture control goes whole whenever the deletion holds all of it: its glyph or
-// its picture is the whole control, and it has no prompt to show.
+// its picture is the whole control, and it has no prompt to show. So does a control that a host
+// draws as one box (`drawnWhole`).
 //
 // A control inside a control that the deletion holds whole gets no op of its own: the outer
 // control's action takes it too.
@@ -23,8 +24,10 @@
 // - `contentLocked` and `sdtContentLocked`: the content cannot be edited. A deletion past both
 //   boundaries asks to remove the control: the store allows that for `contentLocked` and
 //   refuses it for `sdtContentLocked`. Any other deletion that holds the content refuses,
-//   except the editor's deletion keys on a selection of exactly that control's content
-//   (`lockedSelection`): the editor shows such a selection as the control selected whole.
+//   except an editor selection (`lockedSelection`): a selection that holds the whole content
+//   asks to remove the control, also when it ends at a boundary. The editor shows such a
+//   selection as holding the control whole, and the control can be deleted only entirely
+//   (`ST_Lock`, §17.18.49).
 // - `sdtLocked`: the control cannot be removed. A deletion past both of its boundaries asks to
 //   remove it, and the store refuses the whole edit.
 
@@ -73,10 +76,13 @@ export function coveredControlDeleteOps(
   options: {
     readonly prompts?: 'skip' | 'remove';
     /**
-     * The piece is the editor's selection of one locked control: its content exactly. The
-     * deletion keys remove such a control, as they remove a control selected by a first press.
+     * The piece is the editor's selection. A locked control whose whole content it holds goes
+     * as a node, also when the piece stops at one of its boundaries: the editor shows such a
+     * selection as holding the control, and a first press next to the control selects it so.
      */
     readonly lockedSelection?: boolean;
+    /** A control the host draws as one box: it has no text to empty, so it goes whole. */
+    readonly drawnWhole?: (controlId: string) => boolean;
   } = {}
 ): TreeDocOp[] | null {
   const { paragraphId, start, end } = piece;
@@ -111,9 +117,13 @@ export function coveredControlDeleteOps(
     // Locked content goes only with the control: inside a boundary, the text deletion over
     // it refuses.
     else if (lockForbidsEdit(lock)) {
-      const selected = options.lockedSelection === true && span.start === start && span.end === end;
-      action = (before && after) || selected ? 'remove' : null;
-    } else if (properties.type === 'checkbox' || properties.type === 'picture') action = 'remove';
+      action = (before && after) || options.lockedSelection === true ? 'remove' : null;
+    } else if (
+      properties.type === 'checkbox' ||
+      properties.type === 'picture' ||
+      options.drawnWhole?.(entry.node.id)
+    )
+      action = 'remove';
     else if (before && after) action = 'remove';
     else if (before || after) action = 'empty';
     else action = null; // Exactly the content: the text deletion empties it, and it shows its prompt.

@@ -1,6 +1,16 @@
+import { paragraphIndexIn } from '../layout/document-order.ts';
+import {
+  PAGE_BREAK_SCOPE_REFUSAL,
+  TRACKED_TABLE_PAGE_BREAK_REFUSAL,
+} from './surface-section-breaks.ts';
+import { pageBreakSplitsTable } from '../store/store/tree-op-page-break-table.ts';
+import { paragraphBreakSplitsInlineControl } from '../store/store/tree-op-inline-control-spans.ts';
+import { partOfNodeId, storyParagraphOrder } from './surface-scope.ts';
+import { NO_SECTION_BREAK_REFUSAL } from './section-break-edits.ts';
 import { textboxInsertionRefusal } from './textbox-commands.ts';
 import { guardTableControlPlan } from './surface-table-control-policy.ts';
 import { tocAtPosition } from './surface-toc-ranges.ts';
+import { LIST_VALUE_REFUSALS } from './surface-list-restart.ts';
 import { replacesSelection, surfaceCrossNoteRefusal } from './surface-note-story.ts';
 import { formsProtectionRefusal } from '../store/store/tree-op-content-controls.ts';
 import { settingsPartOf } from '../store/package/note-properties.ts';
@@ -8,12 +18,14 @@ import {
   commandProtectionRefusal,
   contentLockPolicyFor,
   FORMS_WRITE_REASON,
+  STORE_REJECTION_REASONS,
 } from './command-protection.ts';
-import { contentLockFormatRefusal } from './content-lock-format-refusal.ts';
+import { contentLockEditRefusal, contentLockFormatRefusal } from './content-lock-format-refusal.ts';
 import { paragraphFormatLockRefusal } from './paragraph-format-lock-refusal.ts';
 import { tocCommandRefusal } from './toc-command-refusal.ts';
 import { fieldCodeJoinRefusal } from './field-code-join-refusal.ts';
 import { mergeTargets } from './docx-editor-selection-edits.ts';
+import { documentRefusal } from './exec-document-refusal.ts';
 // Snapshot derivations for `createDocxEditor` (editor seam).
 //
 // The reads that turn a mounted surface into contract values: run formatting, page setup,
@@ -45,11 +57,24 @@ import { clipboardSelectedDrawing, drawingCopyRefusal } from './surface-drawing-
 /** Whether a command may run, and the engine's own refusal when it may not. */
 export type CommandGate =
   | { ok: true; tablePlan?: import('./table-command-plan.ts').TableCommandPlan }
-  | { ok: false; refusal: Exclude<ExecResult, { ok: true }> };
+  | {
+      ok: false;
+      refusal: Exclude<ExecResult, { ok: true }>;
+      /**
+       * A content lock or a data binding refused the write. `exec` records the reason as
+       * `lastRejection`, as the store does when it refuses the same write.
+       */
+      recordsRejection?: true;
+    };
 import { tableContextAt } from '@docx-editor.dev/core/layout';
 import { tableAnchorAt } from '../layout/semantic-cell-selection.ts';
+import { paragraphMaybeInTableCell } from './caret-table-candidate.ts';
 import { splitCellLimits } from '../store/store/tree-op-table-split.ts';
-import { ownProposedTableIn, suggestingStructureRefusal } from './surface-suggesting-structure.ts';
+import {
+  ownProposedTableIn,
+  SUGGESTING_TOC_REFRESH_REFUSAL,
+  suggestingStructureRefusal,
+} from './surface-suggesting-structure.ts';
 import {
   isTableEditorCommand,
   planTableCommand,
@@ -58,10 +83,16 @@ import {
 } from './table-command-plan.ts';
 import { suggestingAuthorOf } from './table-cell-structure-plan.ts';
 import { findNode, paragraphTextOf, parentNodeOf } from '@docx-editor.dev/core/store';
-import { allParagraphs } from '../binding/tree-binding.ts';
+import type { OoxmlParagraphNode } from '@docx-editor.dev/core/store';
+import { allParagraphs } from '../binding/story-paragraphs.ts';
 import { paragraphStyleId } from '../binding/document-outline.ts';
-import type { PaginatedSurface } from './paginated-surface-contract.ts';
+import type { PaginatedSurface, ScaleMutableSurface } from './paginated-surface-contract.ts';
 import { bookmarkCommandRefusal } from './docx-editor-bookmarks.ts';
+import {
+  NO_TOC_IN_DOCUMENT,
+  TOC_EXISTS_REFUSAL,
+  TOC_NOT_REFRESHABLE,
+} from './surface-toc-commands.ts';
 
 /**
  * THE unified formatting derivation — the one place surface formatting becomes the
@@ -82,6 +113,7 @@ export function runFormattingOf(surface: PaginatedSurface | null): RunFormatting
     ...(formatting.color ? { color: { kind: 'hex' as const, value: formatting.color } } : {}),
     ...(formatting.highlight ? { highlight: formatting.highlight } : {}),
     ...(formatting.fontFamily ? { fontFamily: formatting.fontFamily } : {}),
+    ...(formatting.language ? { language: formatting.language } : {}),
     ...(formatting.fontSizeHalfPoints !== null
       ? { fontSizePt: formatting.fontSizeHalfPoints / 2 }
       : {}),
@@ -124,7 +156,7 @@ export function pageSetupWhileOpening(
  * THE page-setup derivation — `getPageSetup()` and `snapshot().pageSetup` both read
  * this shape, so the dialog and the rulers can never disagree about the section. In a
  * multi-section document it is the CARET's section, which is what a ruler reflects
- * when the caret crosses a section boundary — Word's behaviour.
+ * when the caret crosses a section boundary.
  */
 export function pageSetupOf(surface: PaginatedSurface | null): PageSetup | null {
   if (!surface) return null;
@@ -140,6 +172,12 @@ export function pageSetupOf(surface: PaginatedSurface | null): PageSetup | null 
       left: section.margins.leftTwips,
     },
     gutterTwips: section.margins.gutterTwips,
+    ...(section.pageNumbering?.fmt !== undefined
+      ? { pageNumberFormat: section.pageNumbering.fmt }
+      : {}),
+    ...(section.pageNumbering?.start !== undefined
+      ? { pageNumberStart: section.pageNumbering.start }
+      : {}),
   };
 }
 
@@ -162,6 +200,16 @@ export function selectionRangeOf(surface: PaginatedSurface | null): DocRange | n
     const paraId = surface.session.paraIdOf(anchor.paragraphId);
     if (paraId === null) return null;
     return { from: { paraId }, to: { paraId } };
+  }
+  // The canonical body order already ranks its w:p elements (CT_P,
+  // ECMA-376 Part 1 §17.3.1.22). Read just two ids for a body selection.
+  const body = storyParagraphOrder(surface.session, { kind: 'body' });
+  const a = paragraphIndexIn(body, anchor.paragraphId);
+  const b = paragraphIndexIn(body, head.paragraphId);
+  if (a >= 0 && b >= 0) {
+    const from = surface.session.paraIdOf(a < b ? anchor.paragraphId : head.paragraphId);
+    const to = surface.session.paraIdOf(a < b ? head.paragraphId : anchor.paragraphId);
+    return from === null || to === null ? null : { from: { paraId: from }, to: { paraId: to } };
   }
   const anchors = surface.session.paragraphAnchors();
   const anchorParaId = anchors.paraIdByNode.get(anchor.paragraphId);
@@ -303,6 +351,21 @@ export function tableCommandState(
     : { can: { ok: false, code: plan.code, reason: plan.reason }, plan };
 }
 
+/**
+ * The refusal `exec` returns for a refused gate. A lock refused the write before the store saw
+ * it, so the reason is recorded as the store would record it: `snapshot().lastRejection` then
+ * explains the refused write.
+ */
+export function recordedRefusal(
+  gated: Extract<CommandGate, { ok: false }>,
+  surface: PaginatedSurface | null
+): Exclude<ExecResult, { ok: true }> {
+  if (gated.recordsRejection) {
+    (surface as ScaleMutableSurface | null)?.publishRefusal(gated.refusal.reason);
+  }
+  return gated.refusal;
+}
+
 export function gateCommand(
   command: EditorCommand,
   surface: PaginatedSurface | null,
@@ -367,7 +430,9 @@ export function gateCommand(
   const chartProtection = chartCommandContentRefusal(surface, command);
   if (chartProtection) return { ok: false, refusal: chartProtection };
   const locked = contentLockFormatRefusal(command, surface, contentLockPolicyFor(surface));
-  if (locked) return { ok: false, refusal: locked };
+  if (locked) return { ok: false, refusal: locked, recordsRejection: true };
+  const contentLocked = support.mutating ? contentLockEditRefusal(command, surface) : null;
+  if (contentLocked) return { ok: false, refusal: contentLocked, recordsRejection: true };
   const paragraphLocked = paragraphFormatLockRefusal(
     command,
     surface,
@@ -386,9 +451,21 @@ export function gateCommand(
     const refusal = textboxInsertionRefusal(surface);
     return refusal ? { ok: false, refusal } : { ok: true };
   }
+  // Restart and continue are gated on the list at the caret, so their rows show why not.
+  const listRefusal =
+    command.type === 'restartListNumbering'
+      ? surface.restartListNumberingRefusal(command.startAt)
+      : command.type === 'continueListNumbering'
+        ? surface.continueListNumberingRefusal(command.startAt)
+        : null;
+  if (listRefusal) {
+    // A value out of range is the caller's argument; anything else is the list at the caret.
+    const code = LIST_VALUE_REFUSALS.has(listRefusal) ? 'invalidArgs' : 'unsupported';
+    return { ok: false, refusal: { ok: false, code, reason: listRefusal } };
+  }
   // History commands are gated on the HISTORY, not just the mode: `can` drives the
   // toolbar's enabled state, and an undo button that stays live over an empty stack
-  // silently no-ops — Word greys it out.
+  // silently no-ops — it must be disabled.
   // Indent is gated the same way, and for the same reason: a list item at level 0 cannot
   // outdent, and one whose definition declares no deeper level cannot indent without
   // losing its marker entirely.
@@ -471,6 +548,14 @@ export function gateCommand(
       refusal: { ok: false, code: 'notFound', reason: NO_COPIED_FORMATTING },
     };
   }
+  // Remove Link acts on the link at the caret, so a caret outside every link has nothing to
+  // remove. The read walks only the caret's paragraph, so it is cheap enough for `can`.
+  if (command.type === 'removeHyperlink' && !surface.hyperlinks.linkAtCaret()) {
+    return {
+      ok: false,
+      refusal: { ok: false, code: 'notFound', reason: 'there is no hyperlink at the selection' },
+    };
+  }
   if (command.type === 'undo' && !surface.state().canUndo) {
     return {
       ok: false,
@@ -489,7 +574,9 @@ export function gateCommand(
       refusal: {
         ok: false,
         code: 'unsupported',
-        reason: 'a table can only be inserted at a caret in editable body, cell, or note text',
+        reason:
+          caretInsideInlineControl(surface, TABLE_SCOPES) ??
+          'a table can only be inserted at a caret in editable body, cell, or note text',
       },
     };
   }
@@ -501,8 +588,17 @@ export function gateCommand(
       refusal: {
         ok: false,
         code: 'unsupported',
-        reason: 'a table of contents can only be inserted in the editable document body',
+        reason:
+          caretInsideInlineControl(surface, TOC_SCOPES) ??
+          'a table of contents can only be inserted in the editable document body',
       },
+    };
+  }
+  // After the caret and mode gates, so a view or protected caret names its real blocker.
+  if (command.type === 'insertToc' && surface.hasTableOfContents()) {
+    return {
+      ok: false,
+      refusal: { ok: false, code: 'unsupported', reason: TOC_EXISTS_REFUSAL },
     };
   }
   if (command.type === 'editTextFormField' && !surface.canEditTextFormField())
@@ -510,19 +606,43 @@ export function gateCommand(
       ok: false,
       refusal: { ok: false, code: 'unsupported', reason: 'field options are unavailable' },
     };
-  if (command.type === 'refreshToc' && !surface.canRefreshToc(command.tocId)) {
+  if (command.type === 'refreshToc' && surface.editingMode() === 'suggest') {
     return {
       ok: false,
-      refusal: {
-        ok: false,
-        code: 'notFound',
-        reason: 'there is no refreshable table of contents at the selection',
-      },
+      refusal: { ok: false, code: 'unsupported', reason: SUGGESTING_TOC_REFRESH_REFUSAL },
     };
+  }
+  if (command.type === 'refreshToc' && !surface.canRefreshToc(command.tocId)) {
+    // A TOC that resolves but cannot be rebuilt is `unsupported`; no TOC to address is
+    // `notFound`. With none in the document, "at the selection" would send the user looking.
+    const found = surface.hasTocTarget(command.tocId);
+    const reason = found
+      ? TOC_NOT_REFRESHABLE
+      : surface.hasTableOfContents()
+        ? 'there is no refreshable table of contents at the selection'
+        : NO_TOC_IN_DOCUMENT;
+    return {
+      ok: false,
+      refusal: { ok: false, code: found ? 'unsupported' : 'notFound', reason },
+    };
+  }
+  if (command.type === 'updateFields') {
+    const refusal = surface.fieldUpdateRefusal(command.scope ?? 'selection');
+    if (refusal) return { ok: false, refusal: { ok: false, ...refusal } };
   }
   if (command.type === 'removeToc') {
     const refusal = surface.removeTocRefusal(command.tocId);
     if (refusal) return { ok: false, refusal: { ok: false, ...refusal } };
+  }
+  if (command.type === 'removeSectionBreak' || command.type === 'setSectionBreakType') {
+    const reason =
+      command.type === 'removeSectionBreak'
+        ? surface.sectionBreakRemovalRefusal()
+        : surface.sectionBreakTypeRefusal(command.breakType);
+    if (reason) {
+      const code = reason === NO_SECTION_BREAK_REFUSAL ? 'notFound' : 'unsupported';
+      return { ok: false, refusal: { ok: false, code, reason } };
+    }
   }
   if (command.type === 'insertPageField') {
     const active = surface.activeScope?.() ?? { kind: 'body' as const };
@@ -571,7 +691,7 @@ export function gateCommand(
     }
     // Suggesting mode: a break that RETYPES the following section cannot be proposed. `w:type`
     // lands on the section that starts at the mark, which hangs on a paragraph the break does
-    // not touch, and Word's record for that — `w:sectPrChange` — is one this engine refuses in
+    // not touch, and the record for that — `w:sectPrChange` — is one this engine refuses in
     // accept and reject. Written untracked it would survive the reject that removes the split.
     //
     // Asked of the SURFACE rather than answered here. The two inputs are both ones only it
@@ -582,16 +702,15 @@ export function gateCommand(
     const refusal = surface.sectionBreakRefusal(
       command.kind === 'section' ? 'nextPage' : 'continuous'
     );
-    if (refusal) {
-      return { ok: false, refusal: { ok: false, code: 'unsupported', reason: refusal } };
-    }
+    // The code `exec` returns for the same reason: `locked` for a control that holds it.
+    if (refusal) return { ok: false, refusal: documentRefusal(refusal) };
   }
   // A page break is body structure for the same reason, and the sibling arm above missed it.
   // Only the body paginates: a header is laid out ONCE per variant at flow height and attached
   // to every page, and a note flows inside the note area. So `w:br w:type="page"` written into
   // `header1.xml` or `footnotes.xml` is markup nothing reads. The command reported `ok`, the
   // part changed, and the screen did not — which is the failure mode this gate exists to stop.
-  // Word disables the gesture in those stories for the same reason.
+  // The gesture is disabled in those stories for the same reason.
   if (command.type === 'insertBreak' && command.kind === 'page') {
     const active = surface.activeScope?.() ?? { kind: 'body' as const };
     if (active.kind !== 'body') {
@@ -600,8 +719,18 @@ export function gateCommand(
         refusal: {
           ok: false,
           code: 'unsupported',
-          reason: 'a page break can only be inserted in the editable document body',
+          reason: PAGE_BREAK_SCOPE_REFUSAL,
         },
+      };
+    }
+    const head = surface.state().selection.head;
+    if (
+      surface.editingMode() === 'suggest' &&
+      pageBreakSplitsTable(surface.session.part(), head.paragraphId)
+    ) {
+      return {
+        ok: false,
+        refusal: { ok: false, code: 'unsupported', reason: TRACKED_TABLE_PAGE_BREAK_REFUSAL },
       };
     }
   }
@@ -633,30 +762,8 @@ export function gateCommand(
   return { ok: true };
 }
 
-/**
- * Whether the caret's paragraph can possibly sit in a table — answered from the tree's
- * O(1) node index, so the snapshot derive does not build the layout's whole table index
- * (a walk over every placed cell of every page) just to learn the caret is in plain body
- * text. Answers TRUE on any doubt — an unknown part, an unknown node, a demoted generic
- * cell — so the full `tableContextAt` path keeps the final word.
- */
 function caretMaybeInTableCell(surface: PaginatedSurface, paragraphId: string): boolean {
-  const part = surface.session.part();
-  // Only the body story's ids resolve against the body part; a header, footer or note
-  // paragraph falls through to the full path.
-  if (!paragraphId.startsWith(`${part.name}#`)) return true;
-  if (!findNode(part, paragraphId)) return true;
-  let current = parentNodeOf(part, paragraphId);
-  let hops = 0;
-  while (current) {
-    if (current.kind === 'tableCell') return true;
-    // A demoted table's cell is a generic `w:tc`; the layout will not index it as a
-    // table, but stay conservative and let the full path answer.
-    if (current.kind === 'generic' && current.localName === 'tc') return true;
-    if ((hops += 1) > 64) return true;
-    current = parentNodeOf(part, current.id);
-  }
-  return false;
+  return paragraphMaybeInTableCell(surface.session.part(), paragraphId);
 }
 
 export function selectedTableOf(surface: PaginatedSurface | null): {
@@ -704,6 +811,9 @@ export function tableContextOf(surface: PaginatedSurface | null): TableContext |
     // A rectangle reports its top-left, which is where its commands are anchored.
     rowIndex: cells ? cells.rows.from : context.rowIndex,
     columnIndex: cells ? cells.columns.from : context.columnIndex,
+    // Chrome labels its delete rows by these ("Delete rows" over a selection of several).
+    selectedRows: cells ? cells.rows.to - cells.rows.from + 1 : 1,
+    selectedColumns: cells ? cells.columns.to - cells.columns.from + 1 : 1,
   };
 }
 
@@ -755,4 +865,32 @@ function selectedChartOf(surface: PaginatedSurface): boolean {
   if (!record) return false;
   const pkg = surface.session.currentPackage();
   return chartTargetIn(pkg, record.ownerPartName, record.drawingNodeId) !== null;
+}
+
+/** The stories that take a table, and the one that takes a table of contents. */
+const TABLE_SCOPES: ReadonlySet<string> = new Set(['body', 'headerFooter', 'note']);
+const TOC_SCOPES: ReadonlySet<string> = new Set(['body']);
+
+/**
+ * The store's reason when the caret is strictly inside an inline content control, in a story
+ * that takes the block. A table or a table of contents splits the caret's paragraph there, and
+ * a split inside an inline `w:sdt` (CT_SdtRun, ECMA-376 Part 1, 17.5.2.31) would leave two
+ * controls with one `w:id` (17.5.2.18). In another story, such as a text box, the story is the
+ * real blocker, so the caller names that instead.
+ */
+function caretInsideInlineControl(
+  surface: PaginatedSurface,
+  scopes: ReadonlySet<string>
+): string | null {
+  if (!scopes.has(surface.activeScope().kind)) return null;
+  const { head } = surface.state().selection;
+  const part = partOfNodeId(surface.session, head.paragraphId) ?? surface.session.part();
+  const paragraph = findNode(part, head.paragraphId);
+  if (paragraph?.kind !== 'paragraph') return null;
+  // A text box paragraph sits inside a paragraph of the story that holds the drawing.
+  for (let up = parentNodeOf(part, paragraph.id); up; up = parentNodeOf(part, up.id))
+    if (up.kind === 'paragraph') return null;
+  return paragraphBreakSplitsInlineControl(paragraph as OoxmlParagraphNode, head.offset)
+    ? STORE_REJECTION_REASONS['indivisible-content']!
+    : null;
 }

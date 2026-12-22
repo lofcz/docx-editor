@@ -18,6 +18,7 @@ import {
 } from '@docx-editor.dev/react';
 import { DocxEditorReview } from '../react/index.ts';
 import { reviewModule } from '../index.ts';
+import { repeatInput } from '../../../react/test/repeat-key.ts';
 import {
   BALLOON_SOURCE,
   checkChangeBalloons,
@@ -25,6 +26,8 @@ import {
   checkReadOnlyBalloon,
   checkBalloonFollowsLayout,
   checkCommentClickOpensPane,
+  checkEmptyPaneNamesBalloons,
+  DRAG_SOURCE,
   checkRevealOpensPane,
   checkRevealReopensBalloon,
   checkReplyCards,
@@ -156,10 +159,45 @@ describe('React review layout preferences', () => {
     }
   });
 
-  test('Next Change reopens a closed balloon on the change it lands on again', async () => {
+  test('after a tracked drag, the empty pane says that balloons show the changes', async () => {
+    const { view, editor } = mount(
+      { revisionsIn: 'balloons', opening: 'manual' },
+      <DocxEditorReview />,
+      DRAG_SOURCE
+    );
+    try {
+      await checkEmptyPaneNamesBalloons(view.container, editor(), change);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  for (const revisionsIn of ['pane', 'balloons'] as const) {
+    test(`repeated Next Change returns to the only change in ${revisionsIn}`, async () => {
+      const { view, editor } = mount({ revisionsIn }, <DocxEditorReview />, ROW_SOURCE);
+      try {
+        await change(() => {});
+        const [item] = editor().getReviewItems({ placement: false });
+        await repeatInput(90, () => {
+          expect(editor().exec({ type: 'navigateReviewChange', direction: 'next' }).ok).toBe(true);
+        });
+        await change(() => {});
+        expect(editor().getActivatedReviewItemKey()).toBe(item!.key);
+        const balloon = view.container.querySelector('[data-testid="review-balloon"]');
+        expect(balloon !== null).toBe(revisionsIn === 'balloons');
+        if (balloon) expect(balloon.querySelector('[role="dialog"]')).toBe(document.activeElement);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+
+  test('Escape cancels a pending balloon and Next Change can open it again', async () => {
     const { view, editor } = mount({ revisionsIn: 'balloons' }, <DocxEditorReview />, ROW_SOURCE);
     try {
-      await checkRevealReopensBalloon(view.container, editor(), change);
+      await checkRevealReopensBalloon(view.container, editor(), change, (run) =>
+        repeatInput(60, run)
+      );
     } finally {
       view.unmount();
     }

@@ -1,8 +1,9 @@
+import type { LayoutSteps } from './layout-steps.ts';
 // The table a body flow paginates: its structure at the column width, the page- or
 // margin-positioned break that moves it into the flow, and whether it stays out of flow.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
-import { readTableStructure, type SemanticTableStructure } from './semantic-table.ts';
+import { readTableStructureSteps, type SemanticTableStructure } from './semantic-table.ts';
 import { autofitContextOf } from './table-autofit-widths.ts';
 import type { TableFlowCursor } from './table-flow-cursor.ts';
 import {
@@ -11,6 +12,8 @@ import {
   type PinnedTableBreak,
 } from './table-pinned-break.ts';
 import { isInFlowTextTable } from './table-text-float-break.ts';
+import { tableTextFrame } from './framed-table-float.ts';
+import { tableWidthReuseScope } from './table-width-reuse-scope.ts';
 import { withoutFloatingTableZones } from './table-float-overlap.ts';
 import type { TableFlowDeps } from './semantic-table-layout.ts';
 
@@ -27,8 +30,11 @@ export interface FlowTable {
 }
 
 /** Read `table` for the flow at its column width; undefined when it has no rows. */
-export function readFlowTable(table: OoxmlElement, flow: TableFlowCursor): FlowTable | undefined {
-  const authored = readTableStructure(
+export function* readFlowTable(
+  table: OoxmlElement,
+  flow: TableFlowCursor
+): LayoutSteps<FlowTable | undefined> {
+  const authored = yield* readTableStructureSteps(
     table,
     flow.columnWidth(),
     0,
@@ -52,7 +58,12 @@ export function readFlowTable(table: OoxmlElement, flow: TableFlowCursor): FlowT
   // Both kinds of breaking positioned table may split any row (`table-text-float-break.ts`).
   const textFlow = isInFlowTextTable(authored, outOfFlow);
   const structure = pinnedBreak || textFlow ? withSplittableRows(authored) : authored;
-  const flowDeps = outOfFlow || textFlow ? withoutFloatingTableZones(flow.deps) : flow.deps;
+  // A w:tblpPr table (CT_TblPPr, ECMA-376 Part 1 §17.4.57) still floats when it
+  // breaks at the margin. Its cells must not wrap around its own previous fragments.
+  const flowDeps =
+    outOfFlow || textFlow || pinnedBreak
+      ? withoutFloatingTableZones(flow.deps, tableTextFrame(table) ? table.id : undefined)
+      : flow.deps;
   const cellDeps = withParentTableLayout(authored, flowDeps);
   return { structure, pinnedBreak, outOfFlow, textFlow, cellDeps };
 }
@@ -68,11 +79,17 @@ export function withParentTableLayout(
 ): TableFlowDeps {
   if (deps.parentTableFixed || !structure.layoutFixed || !holdsNestedTable(structure)) {
     return deps.parentTableFixed && !structure.layoutFixed
-      ? { ...deps, parentTableFixed: undefined }
+      ? { ...deps, parentTableFixed: undefined, nestedRowScope: undefined }
       : deps;
   }
   let known = fixedParentDeps.get(deps);
-  if (!known) fixedParentDeps.set(deps, (known = { ...deps, parentTableFixed: true }));
+  if (!known) {
+    const nestedRowScope = tableWidthReuseScope(deps);
+    fixedParentDeps.set(
+      deps,
+      (known = { ...deps, parentTableFixed: true, ...(nestedRowScope ? { nestedRowScope } : {}) })
+    );
+  }
   return known;
 }
 const fixedParentDeps = new WeakMap<TableFlowDeps, TableFlowDeps>();

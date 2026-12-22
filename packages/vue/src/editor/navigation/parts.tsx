@@ -13,10 +13,12 @@ import { selectDocumentAbsent } from '../document-presence';
 import { useEditorState } from '../useEditorState';
 import { usePlatformShortcut } from '../usePlatformShortcut';
 import { useLiveNavigationContext } from './navigation-context';
+import { ReplaceSection, ReplaceToggle } from './parts-replace';
 import { findKeyShortcuts, goToKeyShortcuts, goToShortcutLabel } from './navigation-keys';
 import type { NavigationTab as NavigationTabId } from './useNavigationPane';
 
 import type { DocxEditorChildren } from '../../docx-editor-children';
+import { isComposingKeyEvent } from '@docx-editor.dev/core/editor';
 
 /** Shared props for the pane's structural parts. @public */
 export interface NavigationPartProps {
@@ -163,9 +165,10 @@ export const NavigationTab = defineComponent({
         <button
           type="button"
           role="tab"
-          id={`docx-nav-tab-${props.value}`}
+          data-docx-nav-tab={props.value}
+          id={`${nav.paneId}-tab-${props.value}`}
           aria-selected={selected}
-          aria-controls={`docx-nav-panel-${props.value}`}
+          aria-controls={`${nav.paneId}-panel-${props.value}`}
           tabindex={selected ? 0 : -1}
           class={cx('docx-nav__tab', selected && 'docx-nav__tab--selected', props.className)}
           style={props.style}
@@ -215,7 +218,7 @@ const SearchBox = defineComponent({
           autofocus={props.autoFocus}
           onInput={(event) => props.onChange((event.target as HTMLInputElement).value)}
           onKeydown={(event: KeyboardEvent) => {
-            if (!props.onEnter || event.key !== 'Enter' || event.isComposing) return;
+            if (!props.onEnter || event.key !== 'Enter' || isComposingKeyEvent(event)) return;
             event.preventDefault();
             props.onEnter(event.shiftKey);
           }}
@@ -266,8 +269,9 @@ export const NavigationHeadings = defineComponent({
           class={cx('docx-nav__panel', props.className)}
           style={props.style}
           role="tabpanel"
-          id="docx-nav-panel-headings"
-          aria-labelledby="docx-nav-tab-headings"
+          data-docx-nav-panel="headings"
+          id={`${nav.paneId}-panel-headings`}
+          aria-labelledby={`${nav.paneId}-tab-headings`}
           hidden={hidden}
         >
           <SearchBox
@@ -391,8 +395,9 @@ export const NavigationFind = defineComponent({
           class={cx('docx-nav__panel', props.className)}
           style={props.style}
           role="tabpanel"
-          id="docx-nav-panel-find"
-          aria-labelledby="docx-nav-tab-find"
+          data-docx-nav-panel="find"
+          id={`${nav.paneId}-panel-find`}
+          aria-labelledby={`${nav.paneId}-tab-find`}
           hidden={hidden}
         >
           <SearchBox
@@ -410,32 +415,36 @@ export const NavigationFind = defineComponent({
               else search.next();
             }}
           />
-          <div
-            class="docx-nav__options"
-            role="group"
-            aria-label={t('navigation.find.optionsAriaLabel')}
-          >
-            <label class="docx-nav__option">
-              <input
-                type="checkbox"
-                checked={search.matchCase.value}
-                onChange={(event) =>
-                  search.setMatchCase((event.target as HTMLInputElement).checked)
-                }
-              />
-              {t('navigation.find.matchCase')}
-            </label>
-            <label class="docx-nav__option">
-              <input
-                type="checkbox"
-                checked={search.wholeWord.value}
-                onChange={(event) =>
-                  search.setWholeWord((event.target as HTMLInputElement).checked)
-                }
-              />
-              {t('navigation.find.wholeWord')}
-            </label>
+          <div class="docx-nav__options-row">
+            <div
+              class="docx-nav__options"
+              role="group"
+              aria-label={t('navigation.find.optionsAriaLabel')}
+            >
+              <label class="docx-nav__option">
+                <input
+                  type="checkbox"
+                  checked={search.matchCase.value}
+                  onChange={(event) =>
+                    search.setMatchCase((event.target as HTMLInputElement).checked)
+                  }
+                />
+                {t('navigation.find.matchCase')}
+              </label>
+              <label class="docx-nav__option">
+                <input
+                  type="checkbox"
+                  checked={search.wholeWord.value}
+                  onChange={(event) =>
+                    search.setWholeWord((event.target as HTMLInputElement).checked)
+                  }
+                />
+                {t('navigation.find.wholeWord')}
+              </label>
+            </div>
+            <ReplaceToggle />
           </div>
+          <ReplaceSection />
           <div class="docx-nav__resultbar">
             <span class="docx-nav__count" aria-live="polite">
               {!hasQuery
