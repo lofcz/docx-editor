@@ -19,7 +19,7 @@ const OD = `${R}/officeDocument`;
 const NUMBERING_PART = '/word/numbering.xml';
 const HEADER_REL_TYPE = `${R}/header`;
 
-function blankDoc(): Uint8Array {
+function blankDoc(extra: Record<string, string> = {}): Uint8Array {
   return zipSync({
     '[Content_Types].xml': strToU8(
       `<Types xmlns="${CT}">` +
@@ -36,11 +36,15 @@ function blankDoc(): Uint8Array {
         '<w:sectPr/>' +
         '</w:body></w:document>'
     ),
+    ...Object.fromEntries(Object.entries(extra).map(([name, text]) => [name, strToU8(text)])),
   });
 }
 
-function openStore(options?: ConstructorParameters<typeof TreePackageStore>[2]): TreePackageStore {
-  const result = readOoxmlPackage(blankDoc());
+function openStore(
+  options?: ConstructorParameters<typeof TreePackageStore>[2],
+  bytes = blankDoc()
+): TreePackageStore {
+  const result = readOoxmlPackage(bytes);
   if (!result.ok) throw new Error(result.reason);
   const main = result.package.parts.get(result.package.mainDocumentPart);
   if (!main) throw new Error('no main');
@@ -585,5 +589,32 @@ describe('package shell persistence across lifecycle undo/redo', () => {
     expect(
       shellStore.currentPackage().parts.has(`/word/_rels/${headerName.slice('/word/'.length)}.rels`)
     ).toBe(true);
+  });
+
+  // A digital signature origin (ECMA-376 Part 2, 13.2.2) is an empty part that is not XML. Its
+  // relationships name the signatures, so an undo must not take them for a leftover.
+  test('undo keeps the relationships of a part that is not XML', () => {
+    const rels = '_xmlsignatures/_rels/origin.sigs.rels';
+    const store = openStore(
+      undefined,
+      blankDoc({
+        '_xmlsignatures/origin.sigs': '',
+        [rels]: `<Relationships xmlns="${REL}"><Relationship Id="rId1" Type="${REL}/digital-signature/signature" Target="sig1.xml"/></Relationships>`,
+      })
+    );
+    const before = store.currentPackage().parts.get(`/${rels}`);
+    expect(before).toBeDefined();
+    const paragraphId = firstParagraphId(store);
+    expect(
+      store.transact({ kind: 'body' }, (ctx) => {
+        ctx.apply({ op: 'insertText', paragraphId, offset: 0, text: 'x' });
+      }).ok
+    ).toBe(true);
+    expect(store.undo()).not.toBeNull();
+    expect(store.currentPackage().parts.get(`/${rels}`)).toBe(before!);
+    expect(store.redo()).not.toBeNull();
+    expect(store.currentPackage().parts.get(`/${rels}`)).toBe(before!);
+    const saved = readOoxmlPackage(writeOoxmlPackage(store.currentPackage()));
+    expect(saved.ok && saved.package.parts.has(`/${rels}`)).toBe(true);
   });
 });
