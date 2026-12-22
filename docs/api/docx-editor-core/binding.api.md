@@ -367,6 +367,8 @@ export interface TreeTransactionContext {
     applyPackage(edit: (pkg: OoxmlPackage) => OoxmlPackage): boolean;
     applyTo(partName: string, op: TreeDocOp): boolean;
     currentPackage(): OoxmlPackage;
+    // @internal
+    peekPackage?(): OoxmlPackage;
     selectionAfter(selection: SelectionMark | null): void;
     selectionBefore(selection: SelectionMark | null): void;
 }

@@ -237,6 +237,7 @@ export interface PaintOptions {
     // (undocumented)
     readonly includePartial?: boolean;
     readonly materialize?: ReadonlySet<number>;
+    readonly paper?: boolean;
     readonly readOnlyParagraphIds?: ReadonlySet<string>;
     // (undocumented)
     readonly revisionKindColors?: boolean;

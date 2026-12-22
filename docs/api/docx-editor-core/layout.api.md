@@ -1217,7 +1217,7 @@ export interface EquationFractionGeometry extends EquationGeometryBase, Equation
 }
 
 // @public (undocumented)
-export type EquationGeometry = EquationTextGeometry | EquationRowGeometry | EquationFractionGeometry | EquationRadicalGeometry | EquationBarGeometry | EquationBorderBoxGeometry | EquationDelimiterGeometry | EquationMatrixGeometry | EquationScriptGeometry | EquationNaryGeometry;
+export type EquationGeometry = EquationTextGeometry | EquationRowGeometry | EquationFractionGeometry | EquationRadicalGeometry | EquationBarGeometry | EquationBorderBoxGeometry | EquationDelimiterGeometry | EquationMatrixGeometry | EquationStackGeometry | EquationScriptGeometry | EquationNaryGeometry;
 
 // @public
 export interface EquationMatrixGeometry extends EquationGeometryBase {
@@ -1294,9 +1294,40 @@ export interface EquationSpanRecord {
 }
 
 // @public
+export interface EquationStackGeometry extends EquationGeometryBase, EquationRuleColor {
+    readonly countedInk?: {
+        readonly ascent: number;
+        readonly descent: number;
+    };
+    readonly hidden?: true;
+    readonly items: readonly EquationGeometry[];
+    // (undocumented)
+    readonly kind: 'stack';
+    // (undocumented)
+    readonly strokes: readonly EquationStroke[];
+}
+
+// @public
 export interface EquationStretch {
     readonly originY: number;
     readonly scale: number;
+}
+
+// @public
+export interface EquationStroke {
+    // (undocumented)
+    readonly cx?: number;
+    // (undocumented)
+    readonly cy?: number;
+    readonly width: number;
+    // (undocumented)
+    readonly x1: number;
+    // (undocumented)
+    readonly x2: number;
+    // (undocumented)
+    readonly y1: number;
+    // (undocumented)
+    readonly y2: number;
 }
 
 // @public (undocumented)
@@ -2210,6 +2241,12 @@ export function isWholeGraphemeHorizontalBoundary(run: ShapedRun, utf16Offset: n
 export function itemizeScriptFontSlots(text: string, paragraphOffset: number, embedding: BidiEmbeddingLevels): readonly ScriptItem[];
 
 // @public
+export interface KeyedParagraphRect extends SelectionRect {
+    // (undocumented)
+    readonly key: number;
+}
+
+// @public
 export interface KeyedRange {
     // (undocumented)
     readonly from: SemanticPosition;
@@ -3118,6 +3155,23 @@ export interface PageMarginSettings {
 export function pageMarginSettingsFrom(settingsRoot: OoxmlElement | null | undefined): Pick<PageMarginSettings, 'mirrorMargins' | 'gutterAtTop'> | undefined;
 
 // @public
+export interface PageNodeBox {
+    // (undocumented)
+    readonly box: LayoutBox;
+    // (undocumented)
+    readonly kind: PageNodeKind;
+    readonly lines?: LayoutBox;
+    // (undocumented)
+    readonly nodeId: string;
+}
+
+// @public
+export function pageNodeBoxes(page: PageRecord, wanted: ReadonlySet<string>): PageNodeBox[];
+
+// @public
+export type PageNodeKind = 'paragraph' | 'table' | 'row' | 'cell' | 'drawing' | 'equation';
+
+// @public
 export interface PageRecord {
     readonly anchoredDrawings?: readonly AnchoredDrawingRecord[];
     readonly box: LayoutBox;
@@ -3423,6 +3477,19 @@ export function paragraphMarkRevisionsOf(paragraph: OoxmlNode): readonly Revisio
 
 // @public
 export function paragraphOrderOfPart(part: OoxmlPart): ReadonlyMap<string, number>;
+
+// @public
+export interface ParagraphRange {
+    // (undocumented)
+    readonly end: number;
+    // (undocumented)
+    readonly key: number;
+    // (undocumented)
+    readonly start: number;
+}
+
+// @public
+export function paragraphRangeRects(layout: SemanticLayout, byParagraph: ReadonlyMap<string, readonly ParagraphRange[]>, pages?: ReadonlySet<number>, measurer?: TextMeasurer): KeyedParagraphRect[];
 
 // @public
 export function paragraphSectionNode(paragraph: OoxmlElement): OoxmlElement | undefined;
@@ -5083,6 +5150,9 @@ export interface StoryDrawingHost {
     readonly anchoredDrawings?: readonly AnchoredDrawingRecord[];
     readonly fragments: readonly BlockFragmentRecord[];
 }
+
+// @public
+export function storyListItemSteps(blocks: readonly OoxmlElement[], index: NumberingIndex, styleCascade: StyleCascadeTable | undefined, isFontAvailable?: (family: string) => boolean): Generator<void, ReadonlyMap<string, ResolvedListItem>>;
 
 // @public
 export interface StoryParagraphFragmentContext {

@@ -2891,6 +2891,7 @@ export type EquationExpression = {
 } & EquationControlSource) | ({
     readonly denominator: EquationExpression;
     readonly kind: 'fraction';
+    readonly noBar?: true;
     readonly numerator: EquationExpression;
 } & EquationControlSource) | ({
     readonly degree?: EquationExpression;
@@ -2933,6 +2934,33 @@ export type EquationExpression = {
     readonly hidden: EquationBoxEdges;
     readonly kind: 'borderBox';
     readonly strikes: EquationBoxStrikes;
+} & EquationControlSource) | ({
+    readonly body: EquationExpression;
+    readonly character: string;
+    readonly kind: 'accent';
+} & EquationControlSource) | ({
+    readonly body: EquationExpression;
+    readonly character: string;
+    readonly kind: 'groupCharacter';
+    readonly position: 'top' | 'bottom';
+    readonly verticalJustification: 'top' | 'bottom';
+} & EquationControlSource) | ({
+    readonly base: EquationExpression;
+    readonly kind: 'limit';
+    readonly limit: EquationExpression;
+    readonly position: 'above' | 'below';
+} & EquationControlSource) | ({
+    readonly body: EquationExpression;
+    readonly kind: 'function';
+    readonly name: EquationExpression;
+} & EquationControlSource) | ({
+    readonly body: EquationExpression;
+    readonly kind: 'phantom';
+    readonly show: boolean;
+    readonly transparent: boolean;
+    readonly zeroAscent: boolean;
+    readonly zeroDescent: boolean;
+    readonly zeroWidth: boolean;
 } & EquationControlSource) | {
     readonly kind: 'fallback';
     readonly text: string;
@@ -3931,6 +3959,9 @@ export function mixedFieldsOf(format: ParagraphFormatRead): ParagraphDialogMixed
 // @public
 export function mountPaginatedSurface(container: HTMLElement, bytes: Uint8Array, options?: PaginatedSurfaceOptions): OpenPaginatedResult;
 
+// @public
+export function mountPaperView(surface: PaginatedSurface, pages: PaperPages, host: HTMLElement, options: PaperViewOptions): PaperView;
+
 // @public @deprecated (undocumented)
 export const moveChartSwatchFocus: (grid: HTMLElement | null, key: string) => boolean;
 
@@ -4151,6 +4182,9 @@ export type OpenPaginatedResult = {
 };
 
 // @public
+export function openPaperPages(surface: PaginatedSurface): PaperPages;
+
+// @public
 export function opensBrowserContextMenu(event: MouseEvent): boolean;
 
 // @public
@@ -4298,6 +4332,7 @@ export interface PaginatedSurface extends SurfaceBlockReservations, SurfaceConte
     }): void;
     activeReviewKey(): string | null;
     activeScope(): ViewScope;
+    addOverlay(className: string, painter: SurfaceOverlayPainter): SurfaceHostOverlay;
     applyAutomationOps(staged: (relate: (url: string) => string | null) => readonly TreeDocOp[] | null, scope?: StoryScope, packageEdits?: readonly ((pkg: OoxmlPackage) => OoxmlPackage)[], requiresReview?: boolean,
     separateHistoryOrCarry?: boolean | ((selection: SemanticSelection) => SemanticSelection),
     packageEditPhase?: 'before' | 'after',
@@ -4335,7 +4370,7 @@ export interface PaginatedSurface extends SurfaceBlockReservations, SurfaceConte
     canInsertToc(): boolean;
     canRefreshToc(tocId?: string): boolean;
     caretClientRect(): HighlightRect | null;
-    clearFormatting(): void;
+    clearFormatting(scope?: 'all' | 'characters'): void;
     collaborationSession(): EditorCollaborationSession | null;
     commitReviewOps(run: (historyToken: symbol | undefined) => {
         readonly committed: boolean;
@@ -4605,6 +4640,7 @@ export interface PaginatedSurfaceOptions {
     readonly fieldResults?: FieldResultsMode;
     readonly fieldShading?: FieldShadingMode;
     readonly fontAlias?: (family: string) => string | undefined;
+    readonly fontsPending?: () => boolean;
     readonly hiddenRevisionAuthors?: readonly string[];
     readonly imageDecodePort?: ImageDecodePort;
     readonly limits?: OoxmlPackageLimits;
@@ -4634,6 +4670,7 @@ export interface PaginatedSurfaceOptions {
     readonly onTiming?: (phase: 'layout' | 'paint' | 'input', value: number) => void;
     // (undocumented)
     readonly onToggleParagraphMarks?: () => void;
+    readonly paintedFonts?: () => Pick<EmbeddedFontFaceRegistration, 'showIn' | 'faces'> | null | undefined;
     // @internal
     readonly pairsReplacements?: () => boolean;
     readonly paragraphAppearance?: ParagraphAppearanceContribution;
@@ -4740,6 +4777,79 @@ export function paneSlots(pane: EditorPaneId): readonly ChromeSlotId[];
 
 // @public
 export const paneTitleKey: (pane: EditorPaneId) => 'chart.pane.title' | 'shape.pane.title';
+
+// @public
+export interface PaperMarkup {
+    // (undocumented)
+    readonly html: string;
+    // (undocumented)
+    readonly resources: readonly PaperResource[];
+}
+
+// @public
+export function paperMarkup(pages: PaperPages, reference: (id: string) => string, options?: PaperPrintOptions): Promise<PaperMarkup>;
+
+// @public
+export interface PaperPages {
+    current(): SemanticLayout | null;
+    dispose(): void;
+    // @internal
+    faces(): readonly PaintedFontFace[];
+    layout(options?: {
+        readonly urgent?: boolean;
+    }): Promise<SemanticLayout>;
+    setProjection(projection: PaperProjection | null): void;
+    // @internal
+    settled(urgent: boolean): Promise<PaperLayout>;
+    sheetsIn(target: Document, signal?: AbortSignal): Promise<PrintSheets>;
+    subscribe(onChange: () => void): () => void;
+}
+
+// @public
+export interface PaperPlace {
+    // (undocumented)
+    readonly page: number;
+    // (undocumented)
+    readonly pages: number;
+}
+
+// @public (undocumented)
+export interface PaperPrintOptions {
+    readonly container?: Element;
+    // (undocumented)
+    readonly signal?: AbortSignal;
+    readonly title?: string;
+}
+
+// @public
+export type PaperProjection = (pkg: OoxmlPackage) => OoxmlPackage;
+
+// @public
+export interface PaperResource {
+    // (undocumented)
+    readonly bytes: Uint8Array;
+    // (undocumented)
+    readonly id: string;
+    // (undocumented)
+    readonly mime: string;
+}
+
+// @public (undocumented)
+export interface PaperView {
+    // (undocumented)
+    destroy(): void;
+    readonly ready: Promise<void>;
+    returnToEditor(): void;
+    // (undocumented)
+    setScale(scale: number): void;
+}
+
+// @public (undocumented)
+export interface PaperViewOptions {
+    readonly onError?: (error: unknown) => void;
+    readonly onPages?: (place: PaperPlace) => void;
+    readonly scale: number;
+}
 
 // @public
 export interface ParagraphAppearanceContext {
@@ -5100,6 +5210,9 @@ export function positionInputFromPropertiesCommand(command: {
 // @public
 export type PreserveParagraphRoots = (pageIndex: number, accepts: (changedRoots: ReadonlySet<HTMLElement>, structural?: boolean) => boolean,
 homeOf?: (root: HTMLElement) => ChildNode) => boolean;
+
+// @public
+export function printPaperPages(pages: PaperPages, options?: PaperPrintOptions): Promise<void>;
 
 // @public
 export function probeTableChromeCommand(slot: TableChromeSlotId, draft?: TableChromeDraft): EditorCommand | null;
@@ -6491,6 +6604,7 @@ export interface SurfaceExtent {
     readonly height: number;
     // (undocumented)
     readonly pageOffsetX: ReadonlyMap<number, number>;
+    readonly wideTables: readonly WideTablePage[];
     // (undocumented)
     readonly width: number;
 }
@@ -6543,6 +6657,12 @@ export interface SurfaceFormatting {
     readonly tabStops: readonly ParagraphTabStop[] | null;
     // (undocumented)
     readonly underline: boolean;
+}
+
+// @public
+export interface SurfaceHostOverlay {
+    remove(): void;
+    repaint(): void;
 }
 
 // @public
@@ -6631,6 +6751,27 @@ export interface SurfaceOverlayCoordinates {
     // (undocumented)
     readonly paintScale: number;
 }
+
+// @public
+export interface SurfaceOverlayFrame {
+    // (undocumented)
+    readonly layer: HTMLElement;
+    // (undocumented)
+    readonly layout: SemanticLayout;
+    // (undocumented)
+    readonly measurer?: TextMeasurer;
+    // (undocumented)
+    readonly pageOffsetX?: ReadonlyMap<number, number>;
+    // (undocumented)
+    readonly pages?: ReadonlySet<number>;
+    // (undocumented)
+    readonly revision: number;
+    // (undocumented)
+    readonly scale: number;
+}
+
+// @public
+export type SurfaceOverlayPainter = (frame: SurfaceOverlayFrame) => void;
 
 // @public
 export interface SurfacePaintFrame {
@@ -6885,6 +7026,9 @@ export function textboxFrameReason(target: {
     readonly textEditable?: boolean;
     readonly textbox?: boolean;
 }, editingMode: string): 'imageOverlay.textLocked' | 'imageOverlay.locked' | null;
+
+// @public
+export function textboxPresenceLayout(layout: SemanticLayout): SemanticLayout;
 
 // @public
 export interface TextFormFieldChromeHandlers {

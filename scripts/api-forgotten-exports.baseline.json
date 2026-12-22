@@ -146,6 +146,7 @@
       "EditorFontError",
       "EditorSnapshot",
       "EmbeddedFont",
+      "EmbeddedFontFaceRegistration",
       "EquationAction",
       "EquationCanResult",
       "ExecResult",
@@ -181,9 +182,12 @@
       "PackageWatermarkWrite",
       "PackageWriteOptions",
       "PaginatedSurfacePerf",
+      "PaintedFontFace",
+      "PaperLayout",
       "ParagraphAnchorIndex",
       "ParagraphDisagreements",
       "PreservedImageMime",
+      "PrintSheets",
       "ReplaceImageOptions",
       "ResolvedRunStyle",
       "RevealOptions",
@@ -210,7 +214,6 @@
       "SurfaceBookmarks",
       "SurfaceEditingMode",
       "SurfaceInsertChartInput",
-      "SurfaceOverlayPainter",
       "TableBorderEdgeTarget",
       "TableBorderSpec",
       "TableBorderStyle",
@@ -228,6 +231,7 @@
       "ValidatedRasterHeader",
       "ViewScope",
       "Watermark",
+      "WideTablePage",
       "ZoomMode"
     ],
     "export": [
@@ -241,9 +245,11 @@
       "ImageDecodePort",
       "ImageResourceLimits",
       "InlineDrawingRecord",
+      "LayoutPace",
       "LayoutShapingInstrumentation",
       "ListMarkerPictureRecord",
       "MarkedFontResolver",
+      "ParagraphLayoutCache",
       "PreparedLayoutFontConfiguration",
       "PreservedImageMime",
       "ResolvedRevisionMarkup",
@@ -416,6 +422,7 @@
       "SiteLocation",
       "TableBorderEdgeTarget",
       "TableBorderSpecInput",
+      "TableRowHeightOp",
       "TextboxLegacyFrame",
       "TocSymbol",
       "TreeDocColorValue",
@@ -423,6 +430,12 @@
       "VectorImageMime",
       "W14_NAMESPACE_URI",
       "WithoutPartResult"
+    ]
+  },
+  "@docx-editor.dev/docx-to-markdown": {
+    "index": [
+      "LayoutPace",
+      "ParagraphLayoutCache"
     ]
   },
   "@docx-editor.dev/i18n": {

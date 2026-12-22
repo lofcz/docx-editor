@@ -2699,7 +2699,9 @@ export interface EditorCommands extends EditorCommandShape<DocEdits>, EditorHead
     changeCase: {
         mode: 'sentence' | 'lowercase' | 'uppercase' | 'capitalizeWords' | 'toggle';
     };
-    clearFormatting: Record<never, never>;
+    clearFormatting: {
+        scope?: 'all' | 'characters';
+    };
     commitTableColumnDividerResize: {
         layoutWidthsTwips?: readonly number[];
         leftWidthTwips: number;
@@ -3443,6 +3445,12 @@ export interface EditorTableMoveCommands {
         direction: 'up' | 'down';
         target?: TableRowOccurrenceTarget;
     };
+    setTableColumnWidth: {
+        widthTwips: number;
+    };
+    setTableRowHeight: {
+        heightTwips: number;
+    };
 }
 
 // @public
@@ -3591,6 +3599,7 @@ export type EquationExpression = {
 } & EquationControlSource) | ({
     readonly denominator: EquationExpression;
     readonly kind: 'fraction';
+    readonly noBar?: true;
     readonly numerator: EquationExpression;
 } & EquationControlSource) | ({
     readonly degree?: EquationExpression;
@@ -3633,6 +3642,33 @@ export type EquationExpression = {
     readonly hidden: EquationBoxEdges;
     readonly kind: 'borderBox';
     readonly strikes: EquationBoxStrikes;
+} & EquationControlSource) | ({
+    readonly body: EquationExpression;
+    readonly character: string;
+    readonly kind: 'accent';
+} & EquationControlSource) | ({
+    readonly body: EquationExpression;
+    readonly character: string;
+    readonly kind: 'groupCharacter';
+    readonly position: 'top' | 'bottom';
+    readonly verticalJustification: 'top' | 'bottom';
+} & EquationControlSource) | ({
+    readonly base: EquationExpression;
+    readonly kind: 'limit';
+    readonly limit: EquationExpression;
+    readonly position: 'above' | 'below';
+} & EquationControlSource) | ({
+    readonly body: EquationExpression;
+    readonly kind: 'function';
+    readonly name: EquationExpression;
+} & EquationControlSource) | ({
+    readonly body: EquationExpression;
+    readonly kind: 'phantom';
+    readonly show: boolean;
+    readonly transparent: boolean;
+    readonly zeroAscent: boolean;
+    readonly zeroDescent: boolean;
+    readonly zeroWidth: boolean;
 } & EquationControlSource) | {
     readonly kind: 'fallback';
     readonly text: string;

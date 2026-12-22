@@ -407,6 +407,8 @@ export interface OpenDocumentForExportOptions {
     readonly fieldDate?: Date;
     readonly imageDecodePort?: ImageDecodePort;
     readonly measurer?: TextMeasurer;
+    // @internal
+    readonly pace?: LayoutPace;
     readonly paragraphAppearance?: ParagraphAppearanceContribution;
     readonly producer?: string;
     readonly resourceTimeoutMs?: number;
@@ -416,6 +418,8 @@ export interface OpenDocumentForExportOptions {
     readonly signal?: AbortSignal;
     // @internal
     readonly singleReaderLayout?: boolean;
+    // @internal
+    readonly warmParagraphCache?: ParagraphLayoutCache<never>;
 }
 
 // @public

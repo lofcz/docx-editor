@@ -1181,7 +1181,9 @@ export interface EditorCommands extends EditorCommandShape<DocEdits>, EditorHead
     changeCase: {
         mode: 'sentence' | 'lowercase' | 'uppercase' | 'capitalizeWords' | 'toggle';
     };
-    clearFormatting: Record<never, never>;
+    clearFormatting: {
+        scope?: 'all' | 'characters';
+    };
     commitTableColumnDividerResize: {
         layoutWidthsTwips?: readonly number[];
         leftWidthTwips: number;
@@ -1909,6 +1911,12 @@ export interface EditorTableMoveCommands {
     moveRow: {
         direction: 'up' | 'down';
         target?: TableRowOccurrenceTarget;
+    };
+    setTableColumnWidth: {
+        widthTwips: number;
+    };
+    setTableRowHeight: {
+        heightTwips: number;
     };
 }
 
