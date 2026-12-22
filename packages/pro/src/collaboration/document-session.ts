@@ -36,25 +36,23 @@ import {
   type StoryScope,
   type TreeDocOp,
 } from '@docx-editor.dev/core/store';
-import type {
-  CollaborationFailure,
-  CollaborationFailureCode,
-  CollaborationIdentity,
-  CollaborationLocalSelection,
-  CollaborationParticipant,
-  CollaborationRemoteSelection,
-  CollaborationStatus,
-  CollaborationSelectionMove,
-  CollaborationStatusSnapshot,
+import {
+  createCollaborationStatusTracker,
+  safeParticipantColor,
+  type CollaborationFailure,
+  type CollaborationFailureCode,
+  type CollaborationIdentity,
+  type CollaborationLocalSelection,
+  type CollaborationParticipant,
+  type CollaborationRemoteSelection,
+  type CollaborationStatus,
+  type CollaborationSelectionMove,
+  type CollaborationStatusSnapshot,
 } from '@docx-editor.dev/core/collaboration';
 import {
   type CanonicalPrimitiveJournal,
   type CollaborationDocumentPort,
 } from '@docx-editor.dev/core/collaboration/replication';
-import {
-  createCollaborationStatusTracker,
-  safeParticipantColor,
-} from '@docx-editor.dev/core/collaboration';
 import { DocumentRegistry, PackageMaterializer, applyPrimitiveJournal } from './document/index.ts';
 import { collectJournalBlobs, putJournalBlobs } from './document-session-blobs.ts';
 import { healTargetOf, RefusalStreak, type HealTarget } from './document-session-heal.ts';
@@ -90,6 +88,7 @@ import { restoreLostTombstones } from './document/tombstone-guard.ts';
 import { keepShownOrders, shownOrdersBefore } from './document/split-sibling-pin.ts';
 import type { CreateDocumentCollaborationOptions } from './document-session-options.ts';
 import { createDocumentReplica } from './document-replica.ts';
+import { DOCUMENT_STRUCTURAL_TEXT_ATTRIBUTE_KEYS } from './document/paragraph-text.ts';
 
 /**
  * Local journals inside this window share one actor undo item: one typing run, not the whole
@@ -101,6 +100,7 @@ export { ATTACH_WATCHDOG_MS_FOR_TESTS } from './document-session-watchdog.ts';
 class DocumentSession implements DocumentCollaborationSession {
   readonly documentId: string;
   readonly sessionId: string;
+  readonly structuralTextAttributeKeys = DOCUMENT_STRUCTURAL_TEXT_ATTRIBUTE_KEYS;
   private currentIdentity: CollaborationIdentity;
   private currentSelection: EncodedSelection | undefined;
   private attachWatchdog: ReturnType<typeof setTimeout> | null = null;
@@ -938,12 +938,12 @@ class DocumentSession implements DocumentCollaborationSession {
   }
 }
 
-export type { DocumentCollaborationSession } from './document-session-contract.ts';
-
 /** Owned full-document collaboration replica. @public */
 export type DocumentCollaborationHandle = CollaborationHandle<DocumentCollaborationSession>;
 
+export type { DocumentCollaborationSession } from './document-session-contract.ts';
 export type { CreateDocumentCollaborationOptions } from './document-session-options.ts';
+export { DOCUMENT_STRUCTURAL_TEXT_ATTRIBUTE_KEYS } from './document/paragraph-text.ts';
 export { readCollaborationDocument } from './document-read.ts';
 
 /**

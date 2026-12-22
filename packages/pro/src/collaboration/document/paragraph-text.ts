@@ -71,6 +71,17 @@ export const INLINE_FIELD = 'inline';
 const KEY_RUN = 'r';
 const KEY_RUN_PROPERTIES = 'rp';
 const KEY_TEXT = 't';
+/**
+ * The shared text attributes that carry a run, its properties element and its text element.
+ * They follow structural edits; the visible properties keep their own keys.
+ *
+ * @public
+ */
+export const DOCUMENT_STRUCTURAL_TEXT_ATTRIBUTE_KEYS: readonly string[] = Object.freeze([
+  KEY_RUN,
+  KEY_RUN_PROPERTIES,
+  KEY_TEXT,
+]);
 const KEY_WRAP = 'w';
 const PROPERTY_PREFIX = 'p:';
 

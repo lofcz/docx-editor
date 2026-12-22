@@ -22,6 +22,7 @@ export type {
   CollaborationSession,
 } from './types.ts';
 export {
+  DOCUMENT_STRUCTURAL_TEXT_ATTRIBUTE_KEYS,
   createDocumentCollaboration,
   readCollaborationDocument,
   type CreateDocumentCollaborationOptions,
