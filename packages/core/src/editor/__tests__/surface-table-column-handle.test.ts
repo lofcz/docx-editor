@@ -91,8 +91,8 @@ function mount(body: string = TABLE, surfaceOptions: PaginatedSurfaceOptions = {
         clientY: sheetY,
       })
     );
-  /** Move the pointer `above` pixels above column `column` of the table that holds `text`. */
-  const hoverColumn = (text: string, column: number, above = 6) => {
+  /** Move the pointer `above` pixels above column `column`, by default just inside its top. */
+  const hoverColumn = (text: string, column: number, above = -2) => {
     const occ = rowOf(text);
     move(
       (edgeX(text, column) + edgeX(text, column + 1)) / 2,
@@ -183,7 +183,7 @@ describe('the column controls', () => {
     // Over the cells the pill lets a press through; near the top edge it takes the pointer.
     expect(pill.dataset.armed).toBe('false');
     const column = pill.dataset.gridColumnId;
-    // Up through the gap, past the band where a column is first picked, to the pill's top: a
+    // Up through the gap, outside the table where a column is not picked, to the pill's top: a
     // 20px button in a 2px padded, 1px bordered pill.
     for (const above of [0, COLUMN_PILL_GAP_PX, 16, COLUMN_PILL_GAP_PX + 26]) {
       mounted.hoverColumn('A1', 1, above);
@@ -199,10 +199,42 @@ describe('the column controls', () => {
     expect(mounted.pill()?.dataset.hover ?? 'false').toBe('false');
   });
 
-  test('a pointer high above the table does not pick a column', () => {
+  test('a pointer in the text above the table does not pick a column', () => {
     const mounted = mount();
-    mounted.hoverColumn('A1', 1, COLUMN_PILL_GAP_PX + 26);
-    expect(mounted.pill()?.dataset.hover ?? 'false').toBe('false');
+    for (const above of [COLUMN_PILL_GAP_PX + 26, 16, 6, 1]) {
+      mounted.hoverColumn('A1', 1, above);
+      expect(mounted.pill()?.dataset.hover ?? 'false').toBe('false');
+    }
+  });
+
+  test('a press in the text just above the table sets the caret and inserts no column', () => {
+    const mounted = mount();
+    mounted.caretIn('B2');
+    const before = mounted.texts();
+    const occ = mounted.rowOf('A1');
+    const x = mounted.edgeX('A1', 0) + 60;
+    const y = occ.pageContentBox.y + occ.table.box.y - 6;
+    mounted.hoverColumn('A1', 0, 6);
+    for (const [type, buttons] of [
+      ['pointerdown', 1],
+      ['pointerup', 0],
+    ] as const)
+      mounted.pages.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons,
+          pointerId: 1,
+          pointerType: 'mouse',
+          clientX: x,
+          clientY: y,
+        })
+      );
+    const { head } = mounted.surface.state().selection;
+    expect(paragraphTextFromLayout(mounted.surface.layout(), head.paragraphId)).toBe('before');
+    expect(head.offset).toBe('before'.length);
+    expect(mounted.texts()).toEqual(before);
   });
 
   test('move down onto the first row at a narrow page top, and let presses on its text through', () => {

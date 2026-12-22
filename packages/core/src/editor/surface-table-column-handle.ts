@@ -62,10 +62,9 @@ import {
 
 /** A press that travels less than this is a click: it opens the column menu. */
 const DRAG_THRESHOLD_PX = 6;
-/** CSS pixels above the table where the pointer first picks a column. */
-const COLUMN_BAND_PX = 16;
 /**
- * CSS pixels above the table where the pointer keeps the hovered column: the gap, the pill (a
+ * The pointer picks a column from inside the table only: a press above it is in the text there.
+ * This is how far above the table, in CSS pixels, it keeps that column: the gap, the pill (a
  * 20px button in a 2px padded, 1px bordered pill), and some air.
  */
 export const COLUMN_REACH_PX = 40;
@@ -898,7 +897,7 @@ export function createTableColumnHandle(host: TableColumnHandleHost): TableColum
         const keeps = hovered?.tableId === table.tableId && hovered.pageIndex === pageIndex;
         // A host style that makes the pill taller keeps it in reach.
         const reach = Math.max(COLUMN_REACH_PX, COLUMN_PILL_GAP_PX + pillHeight + EDGE_GRACE_PX);
-        if (localY < -(keeps ? reach : COLUMN_BAND_PX) / scale) continue;
+        if (localY < -(keeps ? reach : 0) / scale) continue;
         // The reach above a footer can overlap the last body row. Do not cover
         // its dividers with a footer control until the pointer enters the footer.
         if (localY < 0 && !sameStoryPart(host.session(), table.tableId, selection.head.paragraphId))

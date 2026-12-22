@@ -86,7 +86,7 @@ function revealColumn(mounted: Mounted, gridColumn: number) {
   const laid = table(mounted.surface);
   const left = laid.columnEdges[gridColumn]!;
   const right = laid.columnEdges[gridColumn + 1]!;
-  hover(mounted, laid.box.x + (left + right) / 2, laid.box.y - 6);
+  hover(mounted, laid.box.x + (left + right) / 2, laid.box.y + 2);
   const pill = mounted.container.querySelector<HTMLElement>('.docx-table-column-controls')!;
   return {
     pill,
