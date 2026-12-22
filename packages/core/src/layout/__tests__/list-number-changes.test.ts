@@ -558,4 +558,32 @@ describe('list numbers that tracked changes move, in All Markup', () => {
       ['a.', 'added'],
     ]);
   });
+
+  test('an edit that adds the first moving change agrees with a fresh layout', () => {
+    // The table takes the place of one under the same id, as an edit in its cell leaves it. The
+    // body then keeps every other block, and the pass reads the change from the table alone.
+    const numbered =
+      `<w:p><w:pPr>${numPr(0)}<w:pPrChange w:id="1" ${STAMP}><w:pPr/></w:pPrChange></w:pPr>` +
+      '<w:r><w:t>Cell</w:t></w:r></w:p>';
+    const plain = document(item('Before'), table('', row(item('Cell'))), item('After'));
+    const changed = document(item('Before'), table('', row(numbered)), item('After'));
+    const body = plain.root.children[0] as OoxmlElement;
+    const edited = (changed.root.children[0] as OoxmlElement).children[1]!;
+    expect(edited.kind === 'table' && edited.id).toBe((body.children[1] as OoxmlElement).id);
+    // A keystroke keeps the paragraph's `w:pPr` object and every other block.
+    const first = body.children[0] as OoxmlElement;
+    const typed = { ...first, children: [first.children[0]!, { ...first.children[1]! }] };
+    const withBlocks = (...blocks: OoxmlElement['children']) => ({
+      ...plain,
+      root: { ...plain.root, children: [{ ...body, children: blocks }] },
+    });
+    const session = createLayoutSession();
+    const text = withBlocks(typed as OoxmlElement, ...body.children.slice(1));
+    const after = withBlocks(typed as OoxmlElement, edited, ...body.children.slice(2));
+    expect(shown(layout(plain, { session }))).toEqual(['a.', 'b.', 'c.']);
+    expect(shown(layout(text, { session }))).toEqual(['a.', 'b.', 'c.']);
+    const warm = shown(layout(after, { session }));
+    expect(warm).toEqual(shown(layout(after)));
+    expect(warm).toEqual(['a.', 'b.', 'b.→c.']);
+  });
 });

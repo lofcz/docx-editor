@@ -46,7 +46,7 @@ import {
 } from './revision-projection.ts';
 import type { TextMeasurer } from './semantic-records.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
-import { storyBlocks } from './story-roots.ts';
+import { storyBlockChange, storyBlocks } from './story-roots.ts';
 
 /** The inputs of the body's own list walk, which the two views count with too. */
 interface ListWalkInputs {
@@ -120,13 +120,31 @@ function tableMovesListNumbers(node: OoxmlElement): boolean {
   return known;
 }
 
-/** {@link movesListNumbers} for a story, per blocks array. */
+/** {@link movesListNumbers} for a story, per {@link storyBlocks} array. */
 const movingStories = new WeakMap<readonly OoxmlElement[], boolean>();
+
+/**
+ * Whether the edits since a story without moving changes added none, so an edit reads its own
+ * blocks and not the story. False also when no such earlier list is known.
+ */
+function editsMoveNoListNumbers(blocks: readonly OoxmlElement[]): boolean {
+  for (let list = blocks; ;) {
+    const change = storyBlockChange(list);
+    const previous = change?.previous.deref();
+    if (!change || !previous) return false;
+    if (change.replaced.some((position) => movesListNumbers(list[position]!))) return false;
+    if (change.inserted !== undefined && movesListNumbers(list[change.inserted]!)) return false;
+    const known = movingStories.get(previous);
+    if (known !== undefined) return !known;
+    list = previous;
+  }
+}
 
 function storyMovesListNumbers(blocks: readonly OoxmlElement[]): boolean {
   let moves = movingStories.get(blocks);
   if (moves === undefined) {
-    moves = blocks.some(movesListNumbers);
+    // The count reads the paragraphs a hidden mark takes out of the flow, so the check does too.
+    moves = !editsMoveNoListNumbers(blocks) && listCountingBlocks(blocks).some(movesListNumbers);
     movingStories.set(blocks, moves);
   }
   return moves;
@@ -165,8 +183,7 @@ export function withTrackedListNumbers<T extends ListWalkInputs>(
 ): T {
   const listItems = resolved.listItems;
   if (context.displayMode !== 'all-markup' || inputs.listItems || !listItems?.size) return resolved;
-  // The count reads the paragraphs a hidden mark takes out of the flow, so the check does too.
-  if (!storyMovesListNumbers(listCountingBlocks(context.blocks))) return resolved;
+  if (!storyMovesListNumbers(context.blocks)) return resolved;
   const owners = viewOwnersOf(context.session);
   const view = (mode: RevisionDisplayMode, owner: object | undefined) =>
     viewListItems(
