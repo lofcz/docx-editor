@@ -278,7 +278,7 @@ test('a file with oversized output keeps its counts and does not end the run', (
     const log = join(root, 'run.log');
     const fd = openSync(log, 'w');
     const run = spawnSync(
-      process.execPath.includes('bun') ? 'node' : process.execPath,
+      process.execPath,
       [join(root, 'scripts/test/run-parallel.mjs'), '--jobs', '1'],
       { stdio: ['ignore', fd, fd], timeout: 60000 }
     );
