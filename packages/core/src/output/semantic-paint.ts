@@ -349,6 +349,11 @@ export interface PaintOptions {
    */
   readonly activeHeaderFooterPageIndex?: number;
   /**
+   * Paint what a sheet of paper shows: no boundary, name or widget of a content control, and no
+   * invitation to add a header or footer. For pages nobody edits.
+   */
+  readonly paper?: boolean;
+  /**
    * On-demand content-control boundary chrome (show-all and/or caret-entry).
    *
    * Control widgets and boundaries sit above the sheet. A toggle updates that layer
@@ -419,6 +424,7 @@ interface ResolvedPaintContext extends DrawingPaintHostContext {
   readonly urlRegistry: DrawingUrlRegistry | null;
   readonly changeBars: ChangeBarsMode;
   readonly changeBarsToggle: boolean;
+  readonly paper?: boolean;
 }
 
 function asResolvedPaintContext(ctx: DrawingPaintHostContext): ResolvedPaintContext {
@@ -1726,7 +1732,7 @@ function paintPage(
   // click can create the story. Geometry mirrors the pointer's activation band: the full
   // margin strip at content width. Never printed or editable; absent on blank parity sheets.
   for (const kind of ['header', 'footer'] as const) {
-    if (page[kind] || page.parityBlank) continue;
+    if (page[kind] || page.parityBlank || options.paper) continue;
     const band = document.createElement('div');
     band.className = 'docx-hf docx-hf--placeholder';
     band.dataset.docxHf = kind;
@@ -1755,7 +1761,7 @@ function paintPage(
   }
 
   // Edit pills over the body text: the bands they invite into paint under the body.
-  for (const hint of hfHints) element.append(hint);
+  if (!options.paper) for (const hint of hfHints) element.append(hint);
 
   paintContentControlChrome(document, element, page, options);
   // CHANGE BARS. A rule sits in the margin beside every line a revision touches, in
@@ -1970,6 +1976,7 @@ export function paintSemanticLayoutWithAuthorSlots(
     ...(options.showParagraphMarks ? { breakMarks: breakMarksOfLayout(layout, breakStrings) } : {}),
     changeBars: options.changeBars ?? 'all-markup',
     changeBarsToggle: options.changeBarsToggle ?? false,
+    ...(options.paper ? { paper: true } : {}),
     furnitureTextAsAttribute: furnitureText === 'attribute',
     ...(options.shadeFormFields !== undefined ? { shadeFormFields: options.shadeFormFields } : {}),
     ...(revisionStyles ? { revisionStyles } : {}),
@@ -2013,7 +2020,7 @@ export function paintSemanticLayoutWithAuthorSlots(
     `markup:${JSON.stringify(options.revisionMarkup)}|facing:${options.facingPages}|rev:${revisionStyleContextKey(revisionStyles)}|cells:${revisionStyleContextKey(revisionCellStyles)}|marks:${options.showParagraphMarks ?? false}|` +
     // A reused page keeps its painted labels, so the labels and the section kinds key reuse.
     `${resolved.breakMarks ? `breaks:${breakMarkStringsCacheToken(breakStrings)}:${resolved.breakMarks.token}|` : ''}` +
-    `bars:${resolved.changeBars}:${resolved.changeBarsToggle}|furnitureText:${furnitureText}`;
+    `bars:${resolved.changeBars}:${resolved.changeBarsToggle}|furnitureText:${furnitureText}|${resolved.paper ? 'paper' : ''}`;
   const previous = retainedPaints.get(container);
   const parametersUnchanged = previous?.parameters === parameters;
   const chromeChanged = previous?.chromeKey !== chromeKey;

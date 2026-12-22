@@ -109,9 +109,11 @@ export function paintContentControlChrome(
   options: {
     readonly scale: number;
     readonly contentControlChrome?: PaintOptions['contentControlChrome'];
+    readonly paper?: boolean;
   },
   reconcile = false
 ): void {
+  if (options.paper) return;
   const chrome = options.contentControlChrome;
   const suppressed = chrome?.suppressedIds;
   const pageControls = (page.contentControls ?? []).filter(

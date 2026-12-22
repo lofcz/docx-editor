@@ -115,7 +115,9 @@ test('a document that changes while its pages are laid out answers with the new 
 });
 
 test('the sheets hold every page without editing marks or inline styles', async () => {
-  const { pages } = open(LONG);
+  const { pages } = open(
+    `<w:sdt><w:sdtPr><w:alias w:val="Name of the control"/><w:text/></w:sdtPr><w:sdtContent>${paragraph('Controlled')}</w:sdtContent></w:sdt>${LONG}`
+  );
   const layout = await pages.layout();
   const frame = document.createElement('iframe');
   document.body.append(frame);
@@ -124,6 +126,10 @@ test('the sheets hold every page without editing marks or inline styles', async 
   const sheets = await pages.sheetsIn(target);
   expect(sheets.pages).toHaveLength(layout.pages.length);
   expect(sheets.pages.map((page) => page.textContent).join('')).toContain('Paragraph 139');
+  // The names, outlines and widgets of content controls are for the editor.
+  expect(target.body.textContent).toContain('Controlled');
+  expect(target.body.textContent).not.toContain('Name of the control');
+  expect(target.querySelectorAll('button, .docx-content-control-chrome, .docx-hf')).toHaveLength(0);
   expect(
     target.querySelectorAll('[style], [contenteditable], [data-paragraph-id], [data-start]')
   ).toHaveLength(0);
@@ -143,7 +149,7 @@ test('the print view follows the document and leaves it alone', async () => {
   const counts: number[] = [];
   const view = mountPaperView(surface, pages, scroller, {
     scale: 96 / 72,
-    onPages: (count) => counts.push(count),
+    onPages: ({ pages }) => counts.push(pages),
   });
   closing.push(() => {
     view.destroy();

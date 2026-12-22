@@ -721,7 +721,12 @@ export {
   type PaperPrintOptions,
   type PaperResource,
 } from './paper-print.ts';
-export { mountPaperView, type PaperView, type PaperViewOptions } from './paper-view.ts';
+export {
+  mountPaperView,
+  type PaperPlace,
+  type PaperView,
+  type PaperViewOptions,
+} from './paper-view.ts';
 export {
   DEFAULT_REVIEW_PANE,
   resolveReviewPane,

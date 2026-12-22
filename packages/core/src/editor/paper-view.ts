@@ -19,15 +19,22 @@ import {
   equalPageSets,
   retainAdjacentPages,
   surfaceExtent,
+  viewportPage,
   visiblePageSet,
 } from './surface-pages.ts';
+
+/** Where the reader is: the page in the middle of the view, from 1, and the number of pages. @public */
+export interface PaperPlace {
+  readonly page: number;
+  readonly pages: number;
+}
 
 /** @public */
 export interface PaperViewOptions {
   /** CSS pixels for one point, as `EditorSnapshot` reports it: 96/72 at 100 % zoom. */
   readonly scale: number;
-  /** Told after each paint of new pages. */
-  readonly onPages?: (count: number) => void;
+  /** Told which page is in the middle of the view, after new pages and while the reader scrolls. */
+  readonly onPages?: (place: PaperPlace) => void;
   /** Told when the document cannot be laid out. */
   readonly onError?: (error: unknown) => void;
 }
@@ -104,6 +111,7 @@ export function mountPaperView(
         fieldShading: 'never',
         shadeFormFields: false,
         showParagraphMarks: false,
+        paper: true,
         ...(next ? { materialize: next } : {}),
       },
       authorSlots,
@@ -126,7 +134,17 @@ export function mountPaperView(
     size(next.layout, undefined);
     if (keep) scrollToReadingAnchor(container, next.layout, scale, keep);
     paint();
-    options.onPages?.(next.layout.pages.length);
+    place = null;
+    tellPlace();
+  }
+
+  let place: PaperPlace | null = null;
+  function tellPlace(): void {
+    if (!shown) return;
+    const pages = shown.layout.pages.length;
+    const page = viewportPage(container, shown.layout, scale) ?? 1;
+    if (place?.page === page && place.pages === pages) return;
+    options.onPages?.((place = { page, pages }));
   }
 
   let wanted = 0;
@@ -145,6 +163,7 @@ export function mountPaperView(
     frame = document.defaultView!.requestAnimationFrame(() => {
       frame = 0;
       paint(true);
+      tellPlace();
     });
   };
   const scroller = container.closest('.docx-editor__scroll-container');
