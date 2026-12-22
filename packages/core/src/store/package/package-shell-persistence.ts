@@ -20,7 +20,7 @@ import { strFromU8, strToU8 } from 'fflate';
 import { createNodeIdAllocator, insertChildren } from './ooxml-edit.ts';
 import { readOoxmlPart, type OoxmlNode, type OoxmlPart } from './ooxml-tree.ts';
 import { withPart, type OoxmlExternalTarget, type OoxmlPackage } from './ooxml-package.ts';
-import { partNameKey } from './opc-names.ts';
+import { partNameKey, resolveInternalTarget } from './opc-names.ts';
 import { escapeXmlChecked } from './sinks.ts';
 import { HYPERLINK_RELATIONSHIP_TYPE } from './hyperlink.ts';
 import type { RelationshipRecord } from './relationships.ts';
@@ -136,6 +136,18 @@ export function pruneUnreachableHyperlinkShell(
     if (retainedOwnerParts.has(owner)) continue;
     if (pkg.externalTargets.some((entry) => entry.ownerPart === owner)) continue;
     dropOwners.add(owner);
+  }
+  // A file can arrive with a lost part that a relationship still names. Its relationships are
+  // the file's own, not a leftover of this session: undoing a created part also removes the
+  // relationship that names it.
+  if (dropOwners.size > 0) {
+    for (const records of pkg.relationships.values()) {
+      for (const record of records) {
+        if (record.targetMode === 'External') continue;
+        const target = resolveInternalTarget(record.ownerPart, record.rawTarget);
+        if (target.ok) dropOwners.delete(target.partName);
+      }
+    }
   }
   if (dropOwners.size === 0) return pkg;
 

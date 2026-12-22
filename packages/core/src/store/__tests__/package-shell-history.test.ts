@@ -617,4 +617,27 @@ describe('package shell persistence across lifecycle undo/redo', () => {
     const saved = readOoxmlPackage(writeOoxmlPackage(store.currentPackage()));
     expect(saved.ok && saved.package.parts.has(`/${rels}`)).toBe(true);
   });
+
+  test('undo keeps the relationships of a header part that the file lost', () => {
+    const rels = '/word/_rels/header1.xml.rels';
+    const relationship = (type: string, target: string) =>
+      `<Relationships xmlns="${REL}"><Relationship Id="rId1" Type="${type}" Target="${target}"/></Relationships>`;
+    const store = openStore(
+      undefined,
+      blankDoc({
+        'word/_rels/document.xml.rels': relationship(HEADER_REL_TYPE, 'header1.xml'),
+        [rels.slice(1)]: relationship(`${R}/image`, 'media/logo.png'),
+      })
+    );
+    const before = store.currentPackage().parts.get(rels);
+    expect(before).toBeDefined();
+    const paragraphId = firstParagraphId(store);
+    expect(
+      store.transact({ kind: 'body' }, (ctx) => {
+        ctx.apply({ op: 'insertText', paragraphId, offset: 0, text: 'x' });
+      }).ok
+    ).toBe(true);
+    expect(store.undo()).not.toBeNull();
+    expect(store.currentPackage().parts.get(rels)).toBe(before!);
+  });
 });
