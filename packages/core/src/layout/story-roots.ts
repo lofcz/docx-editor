@@ -1,3 +1,4 @@
+import { changedChildren } from '../store/package/child-edits.ts';
 import { tableRecoveryParagraphs } from './table-recovery-paragraphs.ts';
 import { isUnsupportedLayoutParagraph, unsupportedBlockParagraph } from './unsupported-content.ts';
 import { currentFieldResultsMode } from '../store/package/field-result-mode.ts';
@@ -734,12 +735,8 @@ function carriedBlocks(
     if (split) rememberBlocks(key, children, split, unlisted);
     return split;
   }
-  const changed: number[] = [];
-  for (let index = 0; index < children.length; index += 1) {
-    if (children[index] === previous[index]) continue;
-    if (changed.length >= MAX_CARRIED_CHANGES) return undefined;
-    changed.push(index);
-  }
+  const changed = changedChildren(previous, children, MAX_CARRIED_CHANGES);
+  if (!changed) return undefined;
   if (changed.length === 0) return lastList;
   let positions = last.positions;
   if (!positions) {

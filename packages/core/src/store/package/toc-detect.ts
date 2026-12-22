@@ -2,6 +2,7 @@
 // §17.16.18, with `w:instrText`, §17.16.23) and simple fields (`w:fldSimple`, §17.16.19)
 // whose instruction is `TOC` (§17.16.5.68).
 
+import { changedChildren } from './child-edits.ts';
 import { isContentControl, isContentControlContent } from './content-control-walk.ts';
 import {
   fldCharType,
@@ -352,11 +353,12 @@ function rememberDetection(container: OoxmlElement, tocs: readonly DetectedToc[]
 function carriedTocs(container: OoxmlElement): readonly DetectedToc[] | undefined {
   const last = lastDetections.get(container.id);
   const previous = last?.children.deref();
-  if (!last || !previous || previous.length !== container.children.length) return undefined;
-  for (let index = 0; index < container.children.length; index += 1) {
+  const changed =
+    last && previous && changedChildren(previous, container.children, container.children.length);
+  if (!last || !previous || !changed) return undefined;
+  for (const index of changed) {
     const child = container.children[index]!;
     const before = previous[index]!;
-    if (child === before) continue;
     // `detectTocsInContainer` only walks paragraphs and content controls; an edit inside a
     // table or other non-paragraph, non-SDT child cannot change body TOC detection.
     if (

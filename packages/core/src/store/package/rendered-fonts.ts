@@ -30,6 +30,7 @@
 //   the one mark that does NOT count, because layout paints it in that face instead of the
 //   run's — see `GLYPH_MARKS` below. The broad export answer adds marks (`applyMark`).
 
+import { changedChildren } from './child-edits.ts';
 import { composeFontSubtrees } from './subtree-memo-policy.ts';
 import { isEastAsianCodePoint } from './east-asian-code-points.ts';
 import { defaultParagraphStyleIdOfElements } from './default-paragraph-style.ts';
@@ -507,13 +508,17 @@ function composedSummary(
     previousChildren !== undefined &&
     previousChildren.length === children.length &&
     sameThemeFonts(previous.themeFonts, themeFonts);
+  const partOf = (child: OoxmlNode) =>
+    isElement(child) ? summaryOf(child, themeFonts, depth + 1) : null;
+  const changed = reusable
+    ? changedChildren(previousChildren, children, children.length)
+    : undefined;
   let unchanged = reusable;
-  const parts = children.map((child, index) => {
-    if (reusable && child === previousChildren[index]) return previous.parts[index]!;
-    const part = isElement(child) ? summaryOf(child, themeFonts, depth + 1) : null;
-    if (unchanged && !sameProfiles(part, previous!.parts[index]!)) unchanged = false;
-    return part;
-  });
+  const parts = changed ? previous!.parts.slice() : children.map(partOf);
+  for (const index of changed ?? []) {
+    parts[index] = partOf(children[index]!);
+    if (!sameProfiles(parts[index]!, previous!.parts[index]!)) unchanged = false;
+  }
   let summary: MutableSummary;
   if (unchanged) summary = previous!.summary;
   else {

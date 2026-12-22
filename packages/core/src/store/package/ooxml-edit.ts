@@ -9,6 +9,7 @@ import {
 } from './ooxml-index-storage.ts';
 import { derivedParentId, diffPatch, indexedNode, parentIdOf } from './ooxml-index-patch.ts';
 import { hasParsedPaths, namesParent } from './ooxml-read-metadata.ts';
+import { recordChildEdit } from './child-edits.ts';
 import { carryElementTreeKeys } from './subtree-memo-policy.ts';
 import { carryControlsAcrossTextEdit } from './content-control-nodes.ts';
 import type { FieldResultsMode } from './field-result-mode.ts';
@@ -468,6 +469,7 @@ function rebuildSpine(
     if (current) children[at] = current;
     else children.splice(at, 1);
     current = withChildren(parent, children);
+    recordChildEdit(siblings, current.children, at);
     rebuilt.push(current);
   }
   const root = current as OoxmlElement;

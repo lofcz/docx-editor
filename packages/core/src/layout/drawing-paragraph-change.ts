@@ -1,3 +1,4 @@
+import { changedChildren } from '../store/package/child-edits.ts';
 import { WML_NAMESPACE_URI, type OoxmlNode } from '../store/package/ooxml-tree.ts';
 import { MAX_PART_SCAN_ELEMENTS } from '../store/package/drawing-projection.ts';
 import { MAX_XML_DEPTH } from '../store/package/xml-reader.ts';
@@ -65,6 +66,16 @@ export function drawingInputsUnchangedByParagraphEdit(
       ['drawing', 'pict', 'object'].includes(previous.localName)
     )
       return false;
+    const changed = changedChildren(previous.children, next.children, next.children.length);
+    // The same places hold the same children: pair the changed ones.
+    if (changed?.every((at) => previous.children[at]!.id === next.children[at]!.id))
+      return changed.every(
+        (at) =>
+          (previous.localName === 't' &&
+            previous.children[at]!.kind === 'textValue' &&
+            next.children[at]!.kind === 'textValue') ||
+          visit(previous.children[at]!, next.children[at]!, depth + 1)
+      );
     let oldIndex = 0;
     let newIndex = 0;
     while (oldIndex < previous.children.length || newIndex < next.children.length) {

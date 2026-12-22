@@ -1,3 +1,4 @@
+import { changedChildren } from './child-edits.ts';
 import { hasParsedPaths } from './ooxml-read-metadata.ts';
 // OOXML part invariant validation.
 //
@@ -363,7 +364,10 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
     // order. Pair equal ids directly. Only a moved child needs the lookup map.
     const siblings = childContext ? (priorNode as OoxmlElement).children : undefined;
     let priorChildren: Map<string, OoxmlNode> | undefined;
-    for (let index = 0; index < node.children.length; index += 1) {
+    const replaced = siblings && changedChildren(siblings, node.children, node.children.length);
+    const visited = replaced?.length ?? node.children.length;
+    for (let visit = 0; visit < visited; visit += 1) {
+      const index = replaced ? replaced[visit]! : visit;
       const child = node.children[index]!;
       let prior = siblings?.[index];
       if (siblings && prior === child) continue;

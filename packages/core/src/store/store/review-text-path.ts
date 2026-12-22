@@ -5,6 +5,7 @@ import {
   NESTED_PARAGRAPH,
   paragraphContentFlags,
 } from '../package/paragraph-content-flags.ts';
+import { changedChildren } from '../package/child-edits.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { paragraphNestsParagraphs } from './review-paragraph-order.ts';
 import { movedMarkOf } from './revision-table-moved-rows.ts';
@@ -15,25 +16,20 @@ export function changedChild(
   a: OoxmlElement,
   b: OoxmlElement
 ): [OoxmlElement, OoxmlElement] | null {
-  if (a.children.length !== b.children.length) return null;
-  let pair: [OoxmlElement, OoxmlElement] | null = null;
-  for (let i = 0; i < a.children.length; i++) {
-    const left = a.children[i]!;
-    const right = b.children[i]!;
-    if (left === right) continue;
-    if (
-      pair ||
-      left.kind === 'textValue' ||
-      right.kind === 'textValue' ||
-      left.kind !== right.kind ||
-      left.id !== right.id ||
-      left.attributes !== right.attributes ||
-      left.namespaceBindings !== right.namespaceBindings
-    )
-      return null;
-    pair = [left, right];
-  }
-  return pair;
+  const at = changedChildren(a.children, b.children, 1)?.[0];
+  if (at === undefined) return null;
+  const left = a.children[at]!;
+  const right = b.children[at]!;
+  if (
+    left.kind === 'textValue' ||
+    right.kind === 'textValue' ||
+    left.kind !== right.kind ||
+    left.id !== right.id ||
+    left.attributes !== right.attributes ||
+    left.namespaceBindings !== right.namespaceBindings
+  )
+    return null;
+  return [left, right];
 }
 
 // w:r with w:t (CT_R, CT_Text, ECMA-376 Part 1 §§17.3.2.25, 17.3.3.31).
