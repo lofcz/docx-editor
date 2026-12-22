@@ -27,7 +27,7 @@ The DAG was kept identical to the package graph it replaced. A lane quietly gain
 | `output` | `src/output` | `./output` | contracts, store, layout | — | browser |
 | `export` | `src/export` | `./export` | contracts, store, layout | — | neutral |
 | `automation` | `src/automation` | `./automation` | contracts, store, collaboration, layout, export | — | neutral |
-| `editor` | `src/editor` | `./editor` | contracts, store, collaboration, binding, layout, output, automation | — | browser |
+| `editor` | `src/editor` | `./editor` | contracts, store, collaboration, binding, layout, output, export, automation | — | browser |
 
 Responsibilities:
 

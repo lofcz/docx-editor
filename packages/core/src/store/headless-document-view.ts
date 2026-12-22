@@ -152,8 +152,24 @@ function openView(bytes: Uint8Array, normalizeIdentity: boolean): OpenHeadlessDo
 
 /** Internal live read view over the canonical store, preserving node identities for field pagination. */
 export function headlessViewOfStore(store: TreePackageStore): HeadlessDocumentView {
-  const currentPackage = (): OoxmlPackage => store.currentPackage();
-  const mainPart = (): OoxmlPart => store.bodyStore().part;
+  return headlessViewOfPackages({
+    currentPackage: () => store.currentPackage(),
+    mainPart: () => store.bodyStore().part,
+    packageRevision: () => store.packageRevision,
+  });
+}
+
+/** What a read view asks of the packages behind it. @internal */
+export interface PackageSource {
+  currentPackage(): OoxmlPackage;
+  mainPart(): OoxmlPart;
+  /** Rises with every new package. */
+  packageRevision(): number;
+}
+
+/** A read view over packages that no store holds, such as a projection of a live one. @internal */
+export function headlessViewOfPackages(source: PackageSource): HeadlessDocumentView {
+  const { currentPackage, mainPart } = source;
   const rootOf = (relationshipType: string, fallbackName: string): OoxmlElement | null =>
     relatedPart(currentPackage(), currentPackage().mainDocumentPart, relationshipType, fallbackName)
       ?.root ?? null;
@@ -171,7 +187,7 @@ export function headlessViewOfStore(store: TreePackageStore): HeadlessDocumentVi
   const view: HeadlessDocumentView = Object.freeze({
     part: mainPart,
     currentPackage,
-    packageRevision: () => store.packageRevision,
+    packageRevision: source.packageRevision,
     stylesRoot: () => rootOf(REL.styles, '/word/styles.xml'),
     numberingRoot: () => rootOf(REL.numbering, '/word/numbering.xml'),
     settingsRoot: () => rootOf(REL.settings, '/word/settings.xml'),

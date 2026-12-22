@@ -18,7 +18,6 @@ import {
   type HeadlessDocumentRejection,
   type HeadlessDocumentView,
   type ImageDecodePort,
-  type ImageResourceState,
 } from '@docx-editor.dev/core/store';
 import {
   createDocumentFurnitureSource,
@@ -33,13 +32,15 @@ import { createDocumentLinkProjectors } from '../layout/document-link-projector.
 import { createDocumentStyleDependencies } from '../layout/document-style-deps.ts';
 import { copyValidFieldDate } from '../layout/field-date.ts';
 import { createFieldLinkRegistry } from '../layout/field-link-registry.ts';
-import { forEachSemanticDrawing } from '../layout/semantic-record-queries.ts';
+import { layoutHasPendingImages } from '../layout/pending-images.ts';
 import { TablePaginationError } from '../layout/semantic-table-layout.ts';
 import {
-  layoutDocumentView,
+  layoutDocumentViewSteps,
   type LayoutDocumentViewOptions,
 } from '../layout/document-layout-coordinator.ts';
 import { createFixedMeasurer } from '../layout/fixed-measurer.ts';
+import { drainLayoutSteps } from '../layout/layout-steps.ts';
+import { pacedLayout, type LayoutPace } from './paced-layout.ts';
 import { sniffImageMime } from '../store/package/image-resources.ts';
 import { IMAGE_RESOURCE_HARD_CEILINGS } from '../store/runtime/limits.ts';
 import { createInlineDrawingLayoutBundle } from '../layout/inline-drawing-source.ts';
@@ -132,6 +133,10 @@ export interface OpenDocumentForExportOptions {
    * @internal
    */
   readonly singleReaderLayout?: boolean;
+  /** Line breaks of the live view to read, for a caller that also passes its measurer. @internal */
+  readonly warmParagraphCache?: ParagraphLayoutCache<never>;
+  /** Pauses between layout steps. Without it a pass runs to its end. @internal */
+  readonly pace?: LayoutPace;
   /**
    * Show DATE and TIME fields at this moment, as the editor's
    * `fieldDate` option does. This covers complex fields (`w:fldChar`, `CT_FldChar`, ECMA-376
@@ -315,33 +320,6 @@ const REVISION_POLL_INTERVAL_MS = 50;
  */
 const MAX_CONVERGENCE_PASSES = 64;
 
-function resourceIsPending(resource: ImageResourceState): boolean {
-  switch (resource.kind) {
-    case 'pending':
-      return true;
-    case 'ready':
-    case 'unrenderable':
-    case 'external':
-    case 'missing':
-      return false;
-    default:
-      return resource satisfies never;
-  }
-}
-
-function layoutHasPendingImages(layout: SemanticLayout): boolean {
-  let pending = false;
-  forEachSemanticDrawing(layout, ({ drawing }) => {
-    // A group's own picture can settle at once while a layer picture still loads.
-    if (
-      resourceIsPending(drawing.resource) ||
-      drawing.groupPictureLayers?.some((layer) => resourceIsPending(layer.resource))
-    )
-      pending = true;
-  });
-  return pending;
-}
-
 function isDocumentView(source: ExportDocumentSource): source is HeadlessDocumentView {
   return !ArrayBuffer.isView(source);
 }
@@ -419,11 +397,11 @@ export function openDocumentForExport(
   const localParagraphCache = reuseAcrossRevisions
     ? createParagraphLayoutCache<never>()
     : createExportParagraphLayoutCache<never>();
-  const initialParagraphCache = warmLiveCache
-    ? createReadThroughParagraphCache(
-        warmLiveCache.paragraphCache as ParagraphLayoutCache<never>,
-        localParagraphCache
-      )
+  const warmParagraphCache =
+    options.warmParagraphCache ??
+    (warmLiveCache?.paragraphCache as ParagraphLayoutCache<never> | undefined);
+  const initialParagraphCache = warmParagraphCache
+    ? createReadThroughParagraphCache(warmParagraphCache, localParagraphCache)
     : localParagraphCache;
   let resourceEpoch = 0;
   const waiters = new Set<() => void>();
@@ -712,46 +690,58 @@ export function openDocumentForExport(
       if (!seededLayout) state.drawingBundle.sync(state.view);
       const restartedBeforeLayout = restartOnRevisionDrift();
       if (restartedBeforeLayout) return restartedBeforeLayout;
-      const layout = recordHyphenationRequests(
-        requestedPatterns,
-        () =>
-          seededLayout ??
-          layoutDocumentView({
-            view: state.view,
-            revision: state.view.packageRevision(),
-            measurer: state.measurer,
-            cache: state.paragraphCache,
-            session,
-            producer,
-            styleCascade,
-            defaultTabStopPt: state.styles.defaultTabStopPt,
-            numberingIndex: state.styles.numberingIndex,
-            furniture: source,
-            compatibilityMode: state.styles.compatibilityMode,
-            linkProjectors: state.links,
-            projectFieldLink: (spec) => fieldLinks.project(spec),
-            inlineDrawingLayout: state.drawingBundle.bodyContext,
-            inlineDrawingLayoutForPart: (partName) => state.drawingBundle.contextForPart(partName),
-            drawingTokenForParagraph: (paragraph) =>
-              state.drawingBundle.drawingTokenForParagraph(paragraph, state.view.part().name),
-            drawingTokenForParagraphForPart: (partName, paragraph) =>
-              state.drawingBundle.drawingTokenForParagraph(paragraph, partName),
-            drawingLayoutEpoch: state.drawingBundle.cacheTokenForPart(state.view.part().name),
-            drawingLayoutEpochForPart: (partName) =>
-              state.drawingBundle.cacheTokenForPart(partName),
-            displayMode: effectiveLayoutMode,
-            revisionAuthorFilter: effectiveViewFilter,
-            showFieldCodes: false,
-            bodyBlockLimit: undefined,
-            // Export paints every field as one unit; the painted text is the same in both modes.
-            fieldResults: 'atomic',
-            // Exported pages follow the document alone, never a live view's widget measurements.
-            blockReservations: undefined,
-            contentControlCollapse: undefined,
-            // Saved DATE and TIME results unless the caller asked for a moment.
-            fieldDate,
-          } satisfies LayoutDocumentViewOptions & Record<keyof LayoutDocumentViewOptions, unknown>)
-      );
+      const recorded = <T>(run: () => T): T => recordHyphenationRequests(requestedPatterns, run);
+      const steps = () =>
+        layoutDocumentViewSteps({
+          view: state.view,
+          revision: state.view.packageRevision(),
+          measurer: state.measurer,
+          cache: state.paragraphCache,
+          session,
+          producer,
+          styleCascade,
+          defaultTabStopPt: state.styles.defaultTabStopPt,
+          numberingIndex: state.styles.numberingIndex,
+          furniture: source,
+          compatibilityMode: state.styles.compatibilityMode,
+          linkProjectors: state.links,
+          projectFieldLink: (spec) => fieldLinks.project(spec),
+          inlineDrawingLayout: state.drawingBundle.bodyContext,
+          inlineDrawingLayoutForPart: (partName) => state.drawingBundle.contextForPart(partName),
+          drawingTokenForParagraph: (paragraph) =>
+            state.drawingBundle.drawingTokenForParagraph(paragraph, state.view.part().name),
+          drawingTokenForParagraphForPart: (partName, paragraph) =>
+            state.drawingBundle.drawingTokenForParagraph(paragraph, partName),
+          drawingLayoutEpoch: state.drawingBundle.cacheTokenForPart(state.view.part().name),
+          drawingLayoutEpochForPart: (partName) => state.drawingBundle.cacheTokenForPart(partName),
+          displayMode: effectiveLayoutMode,
+          revisionAuthorFilter: effectiveViewFilter,
+          showFieldCodes: false,
+          bodyBlockLimit: undefined,
+          // Export paints every field as one unit; the painted text is the same in both modes.
+          fieldResults: 'atomic',
+          // Exported pages follow the document alone, never a live view's widget measurements.
+          blockReservations: undefined,
+          contentControlCollapse: undefined,
+          // Saved DATE and TIME results unless the caller asked for a moment.
+          fieldDate,
+        } satisfies LayoutDocumentViewOptions & Record<keyof LayoutDocumentViewOptions, unknown>);
+      const unchanged = () =>
+        activeState === state &&
+        state.view.packageRevision() === revision &&
+        state.view.currentPackage() === pkg;
+      const passed = seededLayout
+        ? { layout: seededLayout }
+        : options.pace
+          ? await pacedLayout(recorded(steps), options.pace, unchanged, recorded)
+          : { layout: recorded(() => drainLayoutSteps(steps())) };
+      if (!passed) {
+        // The pass stopped halfway, so its session starts over with the new document.
+        state.sessions.delete(mode);
+        assertActive();
+        return restartOnRevisionDrift() ?? runLayout(mode, revisionRestarts, deadline);
+      }
+      const { layout } = passed;
       // The pass started to load hyphenation patterns for a language it needs. The load moves the
       // layout producer, so the next pass breaks those paragraphs again, headers and footers too.
       // Only a document that turns on `w:autoHyphenation` waits, only for the sets that its passes

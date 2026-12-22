@@ -1,0 +1,149 @@
+import { afterEach, expect, test } from 'bun:test';
+import {
+  serializeOoxmlPart,
+  withPart,
+  readOoxmlPart,
+  type OoxmlPackage,
+} from '@docx-editor.dev/core/store';
+import type { SemanticLayout } from '../../layout/semantic-records.ts';
+import { openPaperPages } from '../paper-pages.ts';
+import { mountPaperView } from '../paper-view.ts';
+import { mount, paragraph } from './paginated-surface-fixtures.ts';
+
+const closing: (() => void)[] = [];
+afterEach(() => {
+  for (const close of closing.splice(0).reverse()) close();
+});
+
+function open(body: string) {
+  const host = mount(body);
+  const pages = openPaperPages(host.surface);
+  closing.push(() => {
+    pages.dispose();
+    host.surface.destroy();
+    host.container.remove();
+  });
+  return { ...host, pages };
+}
+
+const textOf = (layout: SemanticLayout): string[] =>
+  layout.pages.map((page) =>
+    page.fragments
+      .flatMap((fragment) => (fragment.kind === 'paragraph' ? fragment.lines : []))
+      .map((line) => line.spans.map((span) => span.text).join(''))
+      .join('|')
+  );
+
+/** Every paragraph once more, in capitals: a projection that keeps no node of the text it changes. */
+function capitals(pkg: OoxmlPackage): OoxmlPackage {
+  const part = pkg.parts.get(pkg.mainDocumentPart)!;
+  const xml = serializeOoxmlPart(part).replace(
+    /(<w:t[^>]*>)([^<]*)/g,
+    (_, tag, text) => tag + text.toUpperCase()
+  );
+  const read = readOoxmlPart(xml, { name: part.name, contentType: part.contentType });
+  if (!read.ok) throw new Error(read.reason);
+  return withPart(pkg, read.part);
+}
+
+const LONG = Array.from({ length: 140 }, (_, index) => paragraph(`Paragraph ${index}`)).join('');
+
+test('a document without editor room has one layout for the screen and for paper', async () => {
+  const { surface, pages } = open(LONG);
+  expect(await pages.layout()).toBe(surface.layout());
+  surface.type('New ');
+  const next = await pages.layout();
+  expect(next).toBe(surface.layout());
+  expect(textOf(next)[0]).toStartWith('New Paragraph 0');
+});
+
+test('room for block controls stays off the paper', async () => {
+  const plain = open(LONG);
+  const expected = textOf(plain.surface.layout());
+  const { surface, pages } = open(LONG);
+  const ids = surface.session.paragraphIds();
+  surface.setBlockReservations(new Map(ids.slice(0, 30).map((id) => [id, 60])));
+  expect(surface.layout().pages.length).toBeGreaterThan(expected.length);
+  expect(textOf(await pages.layout())).toEqual(expected);
+  // A later edit lays out the changed page again and keeps the others.
+  const before = await pages.layout();
+  surface.setSelection({
+    anchor: { paragraphId: ids.at(-1)!, offset: 0 },
+    head: { paragraphId: ids.at(-1)!, offset: 0 },
+  });
+  surface.type('Last ');
+  const after = await pages.layout();
+  expect(textOf(after).at(-1)).toEndWith('Last Paragraph 139');
+  expect(after.pages[0]).toBe(before.pages[0]!);
+});
+
+test('a projection prints, and the document keeps its own text', async () => {
+  const { surface, pages } = open(paragraph('one') + paragraph('two'));
+  pages.setProjection(capitals);
+  expect(textOf(await pages.layout())).toEqual(['ONE|TWO']);
+  expect(surface.session.bodyText()).toBe('one\ntwo');
+  expect(pages.current()).not.toBeNull();
+  surface.type('x');
+  expect(pages.current()).toBeNull();
+  expect(textOf(await pages.layout())).toEqual(['XONE|TWO']);
+  pages.setProjection(null);
+  expect(await pages.layout()).toBe(surface.layout());
+});
+
+test('a document that changes while its pages are laid out answers with the new pages', async () => {
+  const { surface, pages } = open(LONG);
+  pages.setProjection(capitals);
+  const laidOut = pages.layout();
+  surface.type('late ');
+  expect(textOf(await laidOut)[0]).toStartWith('LATE PARAGRAPH 0');
+});
+
+test('the sheets hold every page without editing marks or inline styles', async () => {
+  const { pages } = open(LONG);
+  const layout = await pages.layout();
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  closing.push(() => frame.remove());
+  const target = frame.contentDocument!;
+  const sheets = await pages.sheetsIn(target);
+  expect(sheets.pages).toHaveLength(layout.pages.length);
+  expect(sheets.pages.map((page) => page.textContent).join('')).toContain('Paragraph 139');
+  expect(
+    target.querySelectorAll('[style], [contenteditable], [data-paragraph-id], [data-start]')
+  ).toHaveLength(0);
+  const css = sheets.style.textContent!;
+  const { width, height } = layout.pages[0]!.box;
+  expect(css).toContain(`@page docx-sheet-1 { size: ${width}pt ${height}pt; margin: 0; }`);
+  sheets.dispose();
+  expect(target.body.childElementCount).toBe(0);
+  expect(target.querySelectorAll('style')).toHaveLength(0);
+});
+
+test('the print view follows the document and leaves it alone', async () => {
+  const { surface, pages } = open(LONG);
+  const scroller = document.createElement('div');
+  scroller.className = 'docx-editor__scroll-container';
+  document.body.append(scroller);
+  const counts: number[] = [];
+  const view = mountPaperView(surface, pages, scroller, {
+    scale: 96 / 72,
+    onPages: (count) => counts.push(count),
+  });
+  closing.push(() => {
+    view.destroy();
+    scroller.remove();
+  });
+  await view.ready;
+  const shown = () => scroller.querySelectorAll('.docx-page').length;
+  expect(shown()).toBe(surface.layout().pages.length);
+  expect(scroller.querySelector('[contenteditable="true"]')).toBeNull();
+  const before = counts.at(-1)!;
+  surface.selectAll();
+  surface.type('Short');
+  await pages.layout();
+  await Promise.resolve();
+  expect(counts.at(-1)).toBeLessThan(before);
+  expect(shown()).toBe(1);
+  view.destroy();
+  expect(scroller.childElementCount).toBe(0);
+});

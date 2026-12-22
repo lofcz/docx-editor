@@ -1,0 +1,188 @@
+// The print view: the paper pages of an open document, to look at.
+//
+// It paints with the painter of the editing surface and builds only the pages near the viewport,
+// as the surface does. It has no caret, no input and no block controls: the document changes
+// through the surface's own commands (page setup, undo), and the view then shows the new pages.
+
+import type { SemanticLayout } from '@docx-editor.dev/core/layout';
+import { detachDrawingUrlRegistry } from '../output/semantic-paint-drawings.ts';
+import { paintSemanticLayoutWithAuthorSlots } from '../output/semantic-paint.ts';
+import type { PaperLayout, PaperPages } from './paper-pages.ts';
+import type { PaginatedSurface } from './paginated-surface-contract.ts';
+import {
+  captureReadingAnchor,
+  scrollToReadingAnchor,
+  type ReadingAnchor,
+} from './surface-reading-anchor.ts';
+import {
+  applyPageOffsets,
+  equalPageSets,
+  retainAdjacentPages,
+  surfaceExtent,
+  visiblePageSet,
+} from './surface-pages.ts';
+
+/** @public */
+export interface PaperViewOptions {
+  /** CSS pixels for one point, as `EditorSnapshot` reports it: 96/72 at 100 % zoom. */
+  readonly scale: number;
+  /** Told after each paint of new pages. */
+  readonly onPages?: (count: number) => void;
+  /** Told when the document cannot be laid out. */
+  readonly onError?: (error: unknown) => void;
+}
+
+/** @public */
+export interface PaperView {
+  /** The first pages are on screen, at the place the reader left in the editor. */
+  readonly ready: Promise<void>;
+  setScale(scale: number): void;
+  /** Show the editor again at the place the reader left here. Call it once the editor is visible. */
+  returnToEditor(): void;
+  destroy(): void;
+}
+
+/**
+ * Show `pages` in `host`, an empty element inside a `.docx-editor__scroll-container`. Open it
+ * while the editor is still laid out, so the view can start where the reader was.
+ * @public
+ */
+export function mountPaperView(
+  surface: PaginatedSurface,
+  pages: PaperPages,
+  host: HTMLElement,
+  options: PaperViewOptions
+): PaperView {
+  const document = host.ownerDocument;
+  const container = document.createElement('div');
+  container.className = 'docx-paginated-surface docx-paper-view';
+  container.setAttribute('data-docx-paper-view', '');
+  host.append(container);
+  let layer = createLayer();
+  let scale = options.scale;
+  let shown: PaperLayout | null = null;
+  let built: ReadonlySet<number> | undefined;
+  let destroyed = false;
+  let frame = 0;
+  let anchor: ReadingAnchor | null = captureReadingAnchor(
+    surface.hostElement(),
+    surface.layout(),
+    surface.overlayCoordinates().paintScale
+  );
+
+  function createLayer(): HTMLElement {
+    const element = document.createElement('div');
+    element.className = 'docx-pages';
+    element.setAttribute('role', 'document');
+    container.append(element);
+    return element;
+  }
+
+  function size(layout: SemanticLayout, visible: ReadonlySet<number> | undefined): void {
+    const extent = surfaceExtent(layout, visible);
+    applyPageOffsets(layer, layout, extent, scale);
+    for (const element of [layer, container]) {
+      element.style.width = `${extent.width * scale}px`;
+      element.style.height = `${extent.height * scale}px`;
+    }
+  }
+
+  function paint(onlyWhenPagesChange = false): void {
+    if (!shown || destroyed) return;
+    const { layout, paint: how, authorSlots } = shown;
+    const visible = visiblePageSet(container, layout, null, scale);
+    const next = retainAdjacentPages(layout, visible, onlyWhenPagesChange ? built : undefined);
+    if (onlyWhenPagesChange && equalPageSets(next, built)) return;
+    built = next;
+    paintSemanticLayoutWithAuthorSlots(
+      layer,
+      layout,
+      {
+        ...how,
+        scale,
+        ariaHidden: false,
+        fieldShading: 'never',
+        shadeFormFields: false,
+        showParagraphMarks: false,
+        ...(next ? { materialize: next } : {}),
+      },
+      authorSlots,
+      'text'
+    );
+    size(layout, visible);
+  }
+
+  function show(next: PaperLayout): void {
+    const keep = shown ? captureReadingAnchor(container, shown.layout, scale) : anchor;
+    anchor = null;
+    if (shown && shown.paint.imageUrlPort !== next.paint.imageUrlPort) {
+      // The pictures of another layout session have their own object URLs.
+      detachDrawingUrlRegistry(layer);
+      layer.remove();
+      layer = createLayer();
+    }
+    shown = next;
+    // The page range exists before the scroll, so the target can be reached, and one paint follows.
+    size(next.layout, undefined);
+    if (keep) scrollToReadingAnchor(container, next.layout, scale, keep);
+    paint();
+    options.onPages?.(next.layout.pages.length);
+  }
+
+  let wanted = 0;
+  async function refresh(): Promise<void> {
+    const request = (wanted += 1);
+    try {
+      const next = await pages.settled(true);
+      if (!destroyed && request === wanted && next !== shown) show(next);
+    } catch (error) {
+      if (!destroyed && request === wanted) options.onError?.(error);
+    }
+  }
+
+  const onScroll = () => {
+    if (frame) return;
+    frame = document.defaultView!.requestAnimationFrame(() => {
+      frame = 0;
+      paint(true);
+    });
+  };
+  const scroller = container.closest('.docx-editor__scroll-container');
+  scroller?.addEventListener('scroll', onScroll, { passive: true });
+  const Resize = document.defaultView?.ResizeObserver;
+  const resized = Resize && scroller ? new Resize(onScroll) : null;
+  if (scroller) resized?.observe(scroller);
+  const unsubscribe = surface.session.subscribe(() => void refresh());
+  const ready = refresh();
+
+  return {
+    ready,
+    setScale(next) {
+      if (next === scale || !(next > 0)) return;
+      const keep = shown ? captureReadingAnchor(container, shown.layout, scale) : null;
+      scale = next;
+      if (!shown) return;
+      size(shown.layout, undefined);
+      if (keep) scrollToReadingAnchor(container, shown.layout, scale, keep);
+      paint();
+    },
+    returnToEditor() {
+      const place = shown ? captureReadingAnchor(container, shown.layout, scale) : anchor;
+      const editor = surface.hostElement();
+      const editorScroller = editor.closest('.docx-editor__scroll-container');
+      if (place)
+        scrollToReadingAnchor(editor, surface.layout(), surface.overlayCoordinates().paintScale, place);
+      else if (shown && editorScroller) editorScroller.scrollTop = 0;
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      unsubscribe();
+      resized?.disconnect();
+      scroller?.removeEventListener('scroll', onScroll);
+      if (frame) document.defaultView!.cancelAnimationFrame(frame);
+      detachDrawingUrlRegistry(layer);
+      container.remove();
+    },
+  };
+}

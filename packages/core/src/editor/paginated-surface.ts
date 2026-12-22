@@ -212,6 +212,7 @@ import {
   type TreeDocOp,
 } from '@docx-editor.dev/core/store';
 import { attachSurfaceExportSeed } from './surface-export-seed.ts';
+import { registerPaperSource } from './paper-source.ts';
 import { resolveSelectedDrawingRecord } from './docx-editor-images.ts';
 import { drawingClipboardDeps } from './drawing-paste-target.ts';
 import { createHiddenMarkEditing, type RevisionView } from './hidden-mark-joins.ts';
@@ -6007,7 +6008,16 @@ export function mountPaginatedSurface(
       bodySelection.rememberCopy(copyFlavoursNow(defer))
   );
   registerContentLockPolicy(surface, options.contentLockPolicy);
-
+  registerPaperSource(surface, {
+    ...{ session, decodePort, paragraphCache: layoutCache, imageUrlPort: paintImageUrlPort },
+    options: () => options,
+    measurer: () => inlineWidgets.native(measurer),
+    producer: () => producer,
+    displayMode: reviewDisplayMode,
+    revisionMarkup: markupSettings.current,
+    authorSlots: () => reviewAuthors.get().value,
+    paint: () => ({ serifHangulFace, drawingStrings, ...(revisionStyles && { revisionStyles }) }),
+  });
   registerTableControlPolicy(surface, options.tableControlRefusal);
   registerSurfacePackageLimits(surface, options.limits);
   legacyCheckboxInteraction = createLegacyCheckboxInteraction({

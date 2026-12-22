@@ -163,7 +163,18 @@ export const CORE_LANES: Readonly<Record<LaneName, Lane>> = Object.freeze({
   editor: {
     directory: 'src/editor',
     package: null,
-    mayImport: ['contracts', 'store', 'collaboration', 'binding', 'layout', 'output', 'automation'],
+    // `export` for the paper pages of an open document: the print view shows the layout that
+    // every exporter reads. The editor loads that lane on demand.
+    mayImport: [
+      'contracts',
+      'store',
+      'collaboration',
+      'binding',
+      'layout',
+      'output',
+      'export',
+      'automation',
+    ],
     environment: 'browser',
     subpath: './editor',
   },

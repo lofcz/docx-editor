@@ -115,6 +115,8 @@ export interface PaginatedSurfaceOptions {
    * page-global CSS font namespace.
    */
   readonly fontAlias?: (family: string) => string | undefined;
+  /** Registers the faces behind `fontAlias` in another document that paints these pages. */
+  readonly showFonts?: (document: Document) => void;
   /** Points to CSS pixels. */
   readonly scale?: number;
   /**

@@ -1,0 +1,263 @@
+// The pages of an open document as paper shows them.
+//
+// The editing surface lays the same document out for the screen: block controls take room, folded
+// controls hide their content, and a host can project it for print (its own labels, formulas and
+// pictures as Word content). Paper has none of the first and all of the last. When neither
+// applies, the layout on screen is already the paper layout and is used as it is. Otherwise a
+// second layout session lays out the projection. It reads the line breaks the surface already
+// found and keeps its own pages, so a later edit lays out only what changed.
+//
+// Everything that shows pages takes them from here: the print view, the printer, a PDF, a page
+// count. They cannot disagree.
+
+import type { HeadlessDocumentView, OoxmlPackage } from '@docx-editor.dev/core/store';
+import type { SemanticLayout } from '@docx-editor.dev/core/layout';
+import type { ExportSession } from '../export/export-session.ts';
+import { headlessViewOfPackages } from '../store/headless-document-view.ts';
+import { DEFAULT_REVISION_MARKUP } from '../contracts/revision-markup.ts';
+import type { ParagraphLayoutCache } from '../layout/layout-cache.ts';
+import { liveSurfaceExportSeedOf } from '../layout/live-surface-export-seed.ts';
+import { layoutHasPendingImages } from '../layout/pending-images.ts';
+import { layoutProjectionOf } from '../layout/revision-projection.ts';
+import { paintPrintSheets, type PrintSheets } from '../output/print-sheets.ts';
+import type { PaintImageUrlPort, PaintOptions } from '../output/semantic-paint.ts';
+import { createBrowserPaintImageUrlPort } from './browser-paint-image-url-port.ts';
+import type { PaginatedSurface } from './paginated-surface-contract.ts';
+import { paperSourceOf, type PaperSource } from './paper-source.ts';
+import { hostWindowOf } from './host-realm.ts';
+
+/** Turns the stored document into the one that is printed. It must not change its input. @public */
+export type PaperProjection = (pkg: OoxmlPackage) => OoxmlPackage;
+
+/** Laid-out paper pages and what painting them needs. @internal */
+export interface PaperLayout {
+  readonly layout: SemanticLayout;
+  readonly paint: PaintOptions;
+  readonly authorSlots: ReadonlyMap<string, number>;
+}
+
+/** The paper pages of one open document. @public */
+export interface PaperPages {
+  /** Replace the projection, for example when a picture of the document has loaded. */
+  setProjection(projection: PaperProjection | null): void;
+  /**
+   * The pages of the document as it is now. Without `urgent` the work waits for idle time.
+   * Rejects when the document cannot be laid out or after `dispose`.
+   */
+  layout(options?: { readonly urgent?: boolean }): Promise<SemanticLayout>;
+  /** The last finished pages, when they still match the document. */
+  current(): SemanticLayout | null;
+  /** The pages with their fonts and pictures, for a view that paints them. @internal */
+  settled(urgent: boolean): Promise<PaperLayout>;
+  /**
+   * Build every page in `target`, a document that holds nothing else, with the fonts of the
+   * editor. Resolves when fonts and pictures are ready to print.
+   */
+  sheetsIn(target: Document, signal?: AbortSignal): Promise<PrintSheets>;
+  /** Free the second layout and its pictures. */
+  dispose(): void;
+}
+
+/** How long one slice of layout may run while somebody waits for the pages. */
+const URGENT_SLICE_MS = 40;
+/** The slice where the browser has no idle callback, and the longest wait for idle time. */
+const QUIET_SLICE_MS = 8;
+const IDLE_WAIT_MS = 1000;
+/** Layout time is not a stuck picture: the export session's own limit covers both. */
+const LAYOUT_LIMIT_MS = 30 * 60_000;
+
+/** Open the paper pages of the document on `surface`. @public */
+export function openPaperPages(surface: PaginatedSurface): PaperPages {
+  const source = paperSourceOf(surface);
+  if (!source) throw new Error('This surface has no paper pages.');
+  return createPaperPages(surface, source);
+}
+
+function createPaperPages(surface: PaginatedSurface, source: PaperSource): PaperPages {
+  const { session } = source;
+  const view = () => hostWindowOf(surface.hostElement());
+  let projection: PaperProjection | null = null;
+  let projected: { from: OoxmlPackage; by: PaperProjection | null; pkg: OoxmlPackage } | null =
+    null;
+  let revision = 0;
+  let exporting: { key: string; session: ExportSession; images: PaintImageUrlPort | null } | null =
+    null;
+  let finished: { key: string; pkg: OoxmlPackage; paper: PaperLayout } | null = null;
+  let urgent = 0;
+  let disposed = false;
+
+  const paperPackage = (): OoxmlPackage => {
+    const from = session.currentPackage();
+    if (projected?.from !== from || projected.by !== projection) {
+      const pkg = projection ? projection(from) : from;
+      if (projected?.pkg !== pkg) revision += 1;
+      projected = { from, by: projection, pkg };
+    }
+    return projected.pkg;
+  };
+  const mainPartOf = (pkg: OoxmlPackage) => pkg.parts.get(pkg.mainDocumentPart)!;
+  const paperView: HeadlessDocumentView = headlessViewOfPackages({
+    currentPackage: paperPackage,
+    mainPart: () => mainPartOf(paperPackage()),
+    packageRevision: () => {
+      paperPackage();
+      return revision;
+    },
+  });
+
+  let sliceEnd = 0;
+  const now = () => performance.now();
+  const pause = (): Promise<void> | null => {
+    if (now() < sliceEnd) return null;
+    return new Promise((resolve) => {
+      const go = (ms: number) => {
+        sliceEnd = now() + ms;
+        resolve();
+      };
+      const win = view();
+      if (urgent > 0) win.setTimeout(() => go(URGENT_SLICE_MS), 0);
+      else if (typeof win.requestIdleCallback === 'function')
+        win.requestIdleCallback(
+          (deadline) => go(Math.min(QUIET_SLICE_MS, deadline.timeRemaining())),
+          {
+            timeout: IDLE_WAIT_MS,
+          }
+        );
+      else win.setTimeout(() => go(QUIET_SLICE_MS), 30);
+    });
+  };
+
+  const viewKey = () =>
+    `${source.producer()}|${source.displayMode()}|${JSON.stringify(source.revisionMarkup())}`;
+  const exportSession = async (key: string) => {
+    if (exporting?.key === key) return exporting;
+    const { openDocumentForExport } = await import('../export/export-session.ts');
+    if (disposed) throw new Error('The paper pages are closed.');
+    exporting?.session.dispose();
+    const markup = source.revisionMarkup();
+    const opened = openDocumentForExport(paperView, {
+      measurer: source.measurer(),
+      producer: source.producer(),
+      warmParagraphCache: source.paragraphCache as ParagraphLayoutCache<never>,
+      imageDecodePort: source.decodePort,
+      displayMode: source.displayMode(),
+      ...(markup === DEFAULT_REVISION_MARKUP ? {} : { revisionMarkup: markup }),
+      resourceTimeoutMs: LAYOUT_LIMIT_MS,
+      pace: pause,
+    });
+    if (!opened.ok) throw new Error(`The paper pages did not open: ${opened.reason}`);
+    const paper = opened.session;
+    const images = createBrowserPaintImageUrlPort({
+      mintValidatedBytes: (validatedHandle, contentId) =>
+        paper.validatedImageBytes({
+          resource: { kind: 'ready', validatedHandle, contentId },
+        } as Parameters<ExportSession['validatedImageBytes']>[0]),
+    });
+    exporting = { key, session: paper, images };
+    return exporting;
+  };
+
+  const paperOf = (layout: SemanticLayout, images: PaintImageUrlPort | null): PaperLayout => {
+    const { fontAlias, defaultFontFamily } = source.options();
+    return {
+      layout,
+      authorSlots: source.authorSlots(),
+      paint: {
+        ...source.paint(),
+        ...(fontAlias ? { fontAlias } : {}),
+        ...(defaultFontFamily ? { defaultFontFamily } : {}),
+        revisionMarkup: source.revisionMarkup(),
+        ...(images ? { imageUrlPort: images } : {}),
+      },
+    };
+  };
+
+  const run = async (): Promise<PaperLayout> => {
+    for (;;) {
+      if (disposed) throw new Error('The paper pages are closed.');
+      const key = viewKey();
+      const pkg = paperPackage();
+      if (finished?.key === key && finished.pkg === pkg) return finished.paper;
+      // Nothing on screen belongs to the editor alone: both views are the same pages.
+      const onScreen =
+        pkg === session.currentPackage()
+          ? (liveSurfaceExportSeedOf(session)?.settledLayoutFor(
+              pkg,
+              layoutProjectionOf(source.displayMode())
+            ) ?? null)
+          : null;
+      let paper: PaperLayout;
+      if (onScreen && !layoutHasPendingImages(onScreen))
+        paper = paperOf(onScreen, source.imageUrlPort);
+      else {
+        const open = await exportSession(key);
+        paper = paperOf(await open.session.layout(), open.images);
+      }
+      // The document or its fonts can change while the pages are laid out.
+      if (viewKey() !== key || paperPackage() !== pkg) continue;
+      finished = { key, pkg, paper };
+      return paper;
+    }
+  };
+
+  let working: Promise<PaperLayout> | null = null;
+  const settled = async (soon: boolean): Promise<PaperLayout> => {
+    if (soon) urgent += 1;
+    try {
+      surface.flushPendingInput();
+      working ??= run().finally(() => {
+        working = null;
+      });
+      return await working;
+    } finally {
+      if (soon) urgent -= 1;
+    }
+  };
+
+  return {
+    setProjection(next) {
+      projection = next;
+    },
+    layout: async (options) => (await settled(options?.urgent === true)).layout,
+    current: () =>
+      finished?.key === viewKey() && finished.pkg === paperPackage() ? finished.paper.layout : null,
+    settled,
+    async sheetsIn(target, signal) {
+      const { layout, paint, authorSlots } = await settled(true);
+      signal?.throwIfAborted();
+      source.options().showFonts?.(target);
+      const styles = view().getComputedStyle(surface.hostElement());
+      urgent += 1;
+      try {
+        const sheets = await paintPrintSheets(target.body, layout, {
+          paint,
+          authorSlots,
+          variable: (name) => styles.getPropertyValue(name),
+          pause,
+          cancelled: () => disposed || signal?.aborted === true,
+        });
+        try {
+          await target.fonts?.ready;
+          await Promise.all(
+            [...target.querySelectorAll('img')].map((image) =>
+              image.decode().catch(() => undefined)
+            )
+          );
+          signal?.throwIfAborted();
+        } catch (error) {
+          sheets.dispose();
+          throw error;
+        }
+        return sheets;
+      } finally {
+        urgent -= 1;
+      }
+    },
+    dispose() {
+      disposed = true;
+      exporting?.session.dispose();
+      exporting = null;
+      finished = null;
+    },
+  };
+}

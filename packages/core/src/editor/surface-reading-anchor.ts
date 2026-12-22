@@ -96,7 +96,23 @@ export function restoreReadingAnchor(
   const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
   // A shorter document clamps the offset to its new end; any other change is the reader's.
   const clamped = Math.abs(scroller.scrollTop - Math.min(anchor.scrollTop, max)) <= 1;
-  if (!clamped) return false;
+  return clamped && scrollToReadingAnchor(container, layout, scale, anchor);
+}
+
+/**
+ * Put the first anchored line that `layout` still has at its distance from the viewport top, in
+ * the scroller of `container`. The anchor can come from another view of the same document.
+ * Returns whether it scrolled.
+ */
+export function scrollToReadingAnchor(
+  container: HTMLElement,
+  layout: SemanticLayout,
+  scale: number,
+  anchor: ReadingAnchor
+): boolean {
+  const scroller = surfaceScroller(container);
+  if (!scroller || scroller.clientHeight <= 0 || !(scale > 0)) return false;
+  const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
   let target: number | null = null;
   for (const line of anchor.lines) {
     const top = lineTop(layout, line.position);
