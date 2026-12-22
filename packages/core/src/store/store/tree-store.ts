@@ -538,8 +538,13 @@ export class TreeDocumentStore {
       return writes ? revisionIdsFor(part) : null;
     };
 
-    // One copy of the parts map for the whole transaction, not one per op.
-    const stagePart = createStagedPackageWriter();
+    // One copy of the parts map for the whole transaction, not one per op. A package handed to
+    // the caller keeps its map: `shared` starts a new copy for the ops that follow.
+    let stagePart = createStagedPackageWriter();
+    const shared = (): OoxmlPackage => {
+      stagePart = createStagedPackageWriter();
+      return working;
+    };
     const retainFormControl = createFormsTextReplacementContext();
     let fillingField: { partName: string; paragraphId: string; fieldNodeId: string } | null = null;
     const applyToPart = (
@@ -647,7 +652,8 @@ export class TreeDocumentStore {
     };
 
     build({
-      currentPackage: () => working,
+      currentPackage: shared,
+      peekPackage: () => working,
       ...bodyBatchHandler(
         (ops) => !applied && !options.actorId && applyToPart(this.storyPartName, ops[0]!, ops)
       ),
@@ -679,7 +685,7 @@ export class TreeDocumentStore {
         resetRevisionCounters();
         let next: OoxmlPackage;
         try {
-          next = edit(working);
+          next = edit(shared());
         } catch (error) {
           if (!isPackageEditRefusal(error)) throw error;
           failure = { reason: error.reason, detail: error.message };

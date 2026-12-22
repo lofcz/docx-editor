@@ -13,6 +13,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   TreeDocumentStore,
+  TreePackageStore,
+  paragraphTextOf,
   readOoxmlPackage,
   readOoxmlPart,
   relationshipsOf,
@@ -354,6 +356,37 @@ describe('the store commits many parts as one transaction', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe('package-invariant');
     expect(store.package).toBe(before);
+  });
+
+  test('a package read inside a transaction keeps its content while later ops stage', () => {
+    const pkg = fixture();
+    const story = storyOf(pkg);
+    const paragraphId = firstParagraphId(story);
+    const insert = (text: string) => ({ op: 'insertText', paragraphId, offset: 0, text }) as const;
+    const stores = [
+      (build: Parameters<TreeDocumentStore['transact']>[0]) =>
+        new TreeDocumentStore(pkg, pkg.mainDocumentPart).transact(build),
+      (build: Parameters<TreeDocumentStore['transact']>[0]) =>
+        new TreePackageStore(pkg, story).transact({ kind: 'body' }, build),
+    ];
+    for (const transact of stores) {
+      const result = transact((ctx) => {
+        ctx.apply(insert('A'));
+        const read = ctx.currentPackage();
+        let edited: OoxmlPackage | null = null;
+        ctx.applyPackage((current) => (edited = current));
+        const held = storyOf(read);
+        ctx.apply(insert('B'));
+        ctx.apply(insert('C'));
+        expect(storyOf(read)).toBe(held);
+        expect(storyOf(edited!)).toBe(held);
+        expect(paragraphTextOf(held, paragraphId)?.startsWith('A')).toBe(true);
+        expect(paragraphTextOf(storyOf(ctx.currentPackage()), paragraphId)?.startsWith('CBA')).toBe(
+          true
+        );
+      });
+      expect(result.ok).toBe(true);
+    }
   });
 
   test('an edit to a non-story part goes through applyTo', () => {

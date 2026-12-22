@@ -423,7 +423,7 @@ export class TreePackageStore {
       (ctx) => {
         packageSelections = capturePackageSelections(ctx);
         const applyTo = (partName: string, op: TreeDocOp): boolean => {
-          const current = ctx.currentPackage(),
+          const current = ctx.peekPackage?.() ?? ctx.currentPackage(),
             target = current.parts.get(partName);
           if (!target) return ctx.applyTo(partName, op);
           if (op.op === 'setListNumbering' && Number(op.numId) > 0) turnsListOn = true;

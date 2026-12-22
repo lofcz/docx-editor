@@ -4,8 +4,17 @@ import type { SelectionMark } from './tree-store.ts';
 
 /** What a transaction body is handed: the working tree, and the means to stage ops against it. */
 export interface TransactionContext {
-  /** Current intermediate package. A read; this does not publish or replace canonical state. */
+  /**
+   * Current intermediate package. A read; this does not publish or replace canonical state.
+   * The returned package never changes: later ops of the transaction stage new ones.
+   */
   currentPackage(): OoxmlPackage;
+  /**
+   * {@link currentPackage} for a read that keeps nothing: the next op changes its parts map in
+   * place. The per-op gates use it, so that they do not cost one map copy per op.
+   * @internal
+   */
+  peekPackage?(): OoxmlPackage;
   /** Stage one op against the STORY part. Returns false once the transaction has failed. */
   apply(op: TreeDocOp): boolean;
   /**
