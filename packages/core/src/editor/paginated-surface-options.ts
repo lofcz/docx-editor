@@ -116,6 +116,8 @@ export interface PaginatedSurfaceOptions {
    * page-global CSS font namespace.
    */
   readonly fontAlias?: (family: string) => string | undefined;
+  /** Whether the document's fonts are still being resolved; its layout then uses other widths. */
+  readonly fontsPending?: () => boolean;
   /** The faces behind `fontAlias`, for another document that paints these pages. */
   readonly paintedFonts?: () =>
     Pick<EmbeddedFontFaceRegistration, 'showIn' | 'faces'> | null | undefined;

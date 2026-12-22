@@ -850,6 +850,7 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
       ...moduleOptions(modules),
       onHostMoved: followHost,
       paintedFonts: () => embeddedFaces,
+      fontsPending: () => fontsResolving || lateFonts.pending(),
       // Host listeners hear a commit after it completes, never from inside the store.
       deferHostNotifications: (run) => events.defer(run, true),
       onDragEvent: (kind, event, position) => {

@@ -17,7 +17,12 @@ export interface PaperSource {
   /** The surface's live options: its painted fonts. */
   readonly options: () => Pick<
     PaginatedSurfaceOptions,
-    'fontAlias' | 'defaultFontFamily' | 'paintedFonts' | 'paragraphAppearance' | 'fieldDate'
+    | 'fontAlias'
+    | 'defaultFontFamily'
+    | 'paintedFonts'
+    | 'fontsPending'
+    | 'paragraphAppearance'
+    | 'fieldDate'
   >;
   readonly measurer: () => TextMeasurer;
   /** Names the measurer; it changes when a font loads. */

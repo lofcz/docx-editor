@@ -67,6 +67,8 @@ const URGENT_SLICE_MS = 40;
 /** The slice where the browser has no idle callback, and the longest wait for idle time. */
 const QUIET_SLICE_MS = 8;
 const IDLE_WAIT_MS = 1000;
+/** How often to look whether the document's fonts have arrived. */
+const FONT_POLL_MS = 30;
 /** Layout time is not a stuck picture: the export session's own limit covers both. */
 const LAYOUT_LIMIT_MS = 30 * 60_000;
 
@@ -183,6 +185,10 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
   const run = async (): Promise<PaperLayout> => {
     for (;;) {
       if (disposed) throw new Error('The paper pages are closed.');
+      if (source.options().fontsPending?.()) {
+        await new Promise<void>((resolve) => view().setTimeout(resolve, FONT_POLL_MS));
+        continue;
+      }
       const key = viewKey();
       const pkg = paperPackage();
       if (finished?.key === key && finished.pkg === pkg) return finished.paper;
