@@ -107,3 +107,13 @@ test('empty titles stay distinct from absent titles and unsafe or missing relati
   );
   expect(result.markdown).not.toContain('javascript:');
 });
+
+test('an equation inside a link stays in the link', async () => {
+  const math =
+    '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>';
+  const text = (value: string) => `<w:r><w:t xml:space="preserve">${value}</w:t></w:r>`;
+  const { result } = await project(
+    fixture(`<w:p>${link('w:anchor="here"', text('Lead ') + math + text(' tail'))}</w:p>`)
+  );
+  expect(result.markdown).toBe('[Lead x tail](#here)');
+});

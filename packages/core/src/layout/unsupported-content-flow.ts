@@ -49,6 +49,8 @@ export function appendEquation(
     box: { x, y: 0, width: box.width, height: box.height },
     projected: true,
     equation,
+    // An equation can sit in a link (`w:hyperlink`, ECMA-376 Part 1, 17.16.22).
+    ...(piece.link ? { link: piece.link } : {}),
     ...paragraphSpanMetadata(piece),
   });
   line.width += box.width;
