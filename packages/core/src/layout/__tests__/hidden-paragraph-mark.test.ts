@@ -4,7 +4,7 @@
 // the same container to take the join.
 
 import { describe, expect, test } from 'bun:test';
-import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
+import { readOoxmlPart, replaceNode, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { numberingFlowBlocks } from '../hidden-paragraph-mark.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
@@ -384,4 +384,48 @@ test('a paragraph style can hide both the mark and content, also through the sty
   // Direct formatting shows the mark again, so the paragraph keeps its line.
   expect(styled('Notes', '', '<w:vanish w:val="0"/>')).toEqual(['before', '', 'after']);
   expect(styled('Notes', '<w:vanish w:val="0"/>')).toEqual(['before', 'noteafter']);
+});
+
+describe('a content control that shows nothing', () => {
+  const control = (content: string) => `<w:sdt><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const HIDING = '<w:rPr><w:vanish/></w:rPr>';
+
+  test('takes no line, also when it holds another one', () => {
+    const hidden = para(text('note', HIDDEN), HIDING);
+    const controls = control(control(hidden) + hidden).repeat(3);
+    const without = linePlacements(layout(para(text('a')) + para(text('b'))));
+    expect(linePlacements(layout(para(text('a')) + controls + para(text('b'))))).toEqual(without);
+    // One visible paragraph of its own, and the control keeps the line of its last mark.
+    expect(
+      lineTexts(layout(para(text('a')) + control(para(text('in')) + hidden) + para(text('b'))))
+    ).toEqual(['a', 'in', '', 'b']);
+    // Nothing follows at the end of the story.
+    expect(lineTexts(layout(para(text('a')) + control(hidden)))).toEqual(['a', '']);
+  });
+});
+
+test('an edit that empties a paragraph hidden by its style removes its line', () => {
+  const styles = buildStyleCascadeTable(
+    read(
+      `<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="Notes"><w:rPr><w:vanish/></w:rPr></w:style></w:styles>`,
+      '/word/styles.xml'
+    ).root
+  );
+  const part = load(
+    para(text('a')) +
+      para(text('shown', '<w:vanish w:val="0"/>'), '<w:pStyle w:val="Notes"/>') +
+      // Text before a table cannot join it, so the paragraph keeps its line while it shows some.
+      `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>${para(text('cell'))}</w:tc></w:tr></w:tbl>` +
+      para(text('b'))
+  );
+  const list = (of: OoxmlPart) => storyBlocks(of, 'all-markup', undefined, styles).length;
+  expect(list(part)).toBe(4);
+  const body = part.root.children[0]!;
+  if (body.kind === 'textValue') throw new Error('no body');
+  const styled = body.children[1]!;
+  if (styled.kind !== 'paragraph') throw new Error('no paragraph');
+  const emptied = { ...styled, children: styled.children.filter((node) => node.kind !== 'run') };
+  const edited = replaceNode(part, styled.id, emptied);
+  if (!edited.ok) throw new Error('the edit failed');
+  expect(list(edited.part)).toBe(3);
 });

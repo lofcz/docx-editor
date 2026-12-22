@@ -51,6 +51,7 @@ import {
   carryNumberingFlow,
   insideFieldCodeSpan,
   numberingFlowBlocks,
+  styleHidesMark,
   withoutHiddenMarkParagraphs,
 } from './hidden-paragraph-mark.ts';
 import { projectRevisionFormatting } from './revision-formatting-projection.ts';
@@ -618,6 +619,10 @@ function markReachesNeighbours(properties: OoxmlNode | undefined): boolean {
   );
 }
 
+/** Whether the paragraph's style hides its mark, which has the same reach. */
+const styleReachesNeighbours = (node: OoxmlNode, styles: StyleCascadeTable | undefined): boolean =>
+  styles !== undefined && node.kind === 'paragraph' && styleHidesMark(node, styles);
+
 /** Changed children past this many lay the story's blocks out again. */
 const MAX_CARRIED_CHANGES = 8;
 
@@ -670,6 +675,7 @@ function splitBlocks(
       (node) =>
         node.kind !== 'paragraph' ||
         markReachesNeighbours(paragraphProperties(node)) ||
+        styleReachesNeighbours(node, styles) ||
         hiddenStyleSeparatorMark(node, styles, false)
     )
   )
@@ -755,6 +761,7 @@ function carriedBlocks(
           after.kind === 'paragraph' &&
           paragraphProperties(before) === paragraphProperties(after) &&
           !markReachesNeighbours(paragraphProperties(after)) &&
+          !styleReachesNeighbours(after, styles) &&
           !reachesFields(before, after) &&
           !insideFieldCodeSpan(lastList, before.id))
       )

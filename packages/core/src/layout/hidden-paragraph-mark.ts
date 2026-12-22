@@ -15,9 +15,11 @@
 //   - The paragraph must render nothing visible. A hidden mark after visible text merges that
 //     text forward, and dropping the box would lose it, so such a paragraph keeps its box.
 //   - A paragraph or table must follow in the same container. The last paragraph of a story,
-//     cell, or content control keeps its line. Before a table the paragraph's own space before
-//     still applies, so one that states a space before keeps its line there. An automatic space
-//     before alone (`w:beforeAutospacing` without a measurement) states none.
+//     cell, or content control keeps its line. A content control whose own paragraphs are all
+//     removed has no line to keep, so there the block after the control is enough. Before a
+//     table the paragraph's own space before still applies, so one that states a space before
+//     keeps its line there. An automatic space before alone (`w:beforeAutospacing` without a
+//     measurement) states none.
 //   - A paragraph carrying `w:sectPr` keeps its box, so section boundaries do not move.
 //
 // A paragraph inside a field instruction leaves the flow under the same conditions, whatever
@@ -210,7 +212,7 @@ function standInFor(block: OoxmlElement, neighbours: HiddenMarkNeighbours): Ooxm
  * style or of a style it is based on (`w:pStyle`, 17.3.1.27; `w:rPr` of a style, 17.7.9.1). The
  * answer is read once per style, so an ordinary document pays one lookup per paragraph.
  */
-function styleHidesMark(block: OoxmlElement, styles: StyleCascadeTable): boolean {
+export function styleHidesMark(block: OoxmlElement, styles: StyleCascadeTable): boolean {
   const properties = wmlChild(block, 'pPr');
   const style = properties && wmlChild(properties, 'pStyle');
   if (!style) return false;
@@ -271,6 +273,25 @@ export function withoutHiddenMarkParagraphs(
   const blocks = entries.map((entry) => entry.block);
   const fieldCodes = scanFieldInstructionParagraphs(blocks);
   const insideInstructions = fieldCodes.inside;
+  // The containers with a block of their own that shows, read once, when a hidden paragraph ends
+  // a content control.
+  let showing: Set<string> | undefined;
+  const controlShowsNothing = (parentKey: string): boolean => {
+    // The empty key is the story or cell itself.
+    if (parentKey === '') return false;
+    if (!showing) {
+      showing = new Set();
+      for (const { block, parentKey: owner } of entries) {
+        if (showing.has(owner)) continue;
+        if (
+          carriesSectionBreak(block) ||
+          !hiddenParagraph(block, displayMode, authorFilter, styles)
+        )
+          showing.add(owner);
+      }
+    }
+    return !showing.has(parentKey);
+  };
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index]!;
     const { block } = entry;
@@ -280,10 +301,11 @@ export function withoutHiddenMarkParagraphs(
     const leaves =
       next !== undefined &&
       (insideInstructions.has(index) ||
-        (next.parentKey === entry.parentKey &&
-          (next.block.kind === 'paragraph' ||
-            (next.block.kind === 'table' && !directSpaceBefore(block))) &&
-          hiddenParagraph(block, displayMode, authorFilter, styles)));
+        ((next.block.kind === 'paragraph' ||
+          (next.block.kind === 'table' && !directSpaceBefore(block))) &&
+          (next.parentKey === entry.parentKey || entry.parentKey !== '') &&
+          hiddenParagraph(block, displayMode, authorFilter, styles) &&
+          (next.parentKey === entry.parentKey || controlShowsNothing(entry.parentKey))));
     if (block.kind === 'paragraph' && leaves && !carriesSectionBreak(block)) {
       (removed ??= new Set()).add(index);
       continue;
