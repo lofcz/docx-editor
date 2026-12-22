@@ -9,7 +9,10 @@ import { readTablePreferredWidth } from '../layout/table-widths.ts';
 import { tableInteractionIndex } from '../layout/semantic-table-interaction.ts';
 import { findNode } from '../store/package/ooxml-edit.ts';
 import type { OoxmlElement } from '../store/package/ooxml-tree.ts';
-import { MAX_TABLE_WIDTH_TWIPS } from '../store/store/table-constraints.ts';
+import {
+  MAX_TABLE_WIDTH_TWIPS,
+  MIN_TABLE_COLUMN_WIDTH_TWIPS,
+} from '../store/store/table-constraints.ts';
 import { readTwipsMeasure } from '../store/units.ts';
 import { wmlAttributeValue, wmlChildNamed } from '../store/store/tree-op-table-shared.ts';
 import { readEditableTableTopology } from '../store/store/tree-op-table-topology.ts';
@@ -72,6 +75,40 @@ export function displayedColumnWidths(table: TableFragmentRecord): number[] {
     : widths;
 }
 
+/** The widths the table shows, or null while its layout is behind the document. */
+function currentColumnWidths(input: TableCommandPlannerInput, tableId: string): number[] | null {
+  const occurrence = tableInteractionIndex(input.layout).occurrences.find(
+    (occ) => occ.table.tableId === tableId
+  );
+  return occurrence && input.layout.revision === input.storeRevision
+    ? displayedColumnWidths(occurrence.table)
+    : null;
+}
+
+/** One width for the named columns. The others keep the width they show (`w:gridCol`, 17.4.16). */
+export function columnWidthOp(
+  input: TableCommandPlannerInput,
+  tableId: string,
+  gridColumnIds: readonly string[],
+  widthTwips: number
+): Extract<TreeDocOp, { op: 'setTableProperties' }> | null {
+  const topo = readEditableTableTopology(input.part.root, tableId);
+  const shown = currentColumnWidths(input, tableId);
+  if (!topo.ok || !shown || gridColumnIds.length === 0) return null;
+  if (!(widthTwips >= MIN_TABLE_COLUMN_WIDTH_TWIPS)) return null;
+  const chosen = new Set(gridColumnIds);
+  const columns = topo.topology.gridColumns;
+  if (columns.length !== shown.length) return null;
+  return {
+    op: 'setTableProperties',
+    tableId,
+    autoFit: 'fixed',
+    columnWidthsTwips: shown.map((width, index) =>
+      chosen.has(columns[index]!.id) ? widthTwips : width
+    ),
+  };
+}
+
 export function tablePropertyOp(
   input: TableCommandPlannerInput,
   tableId: string,
@@ -108,11 +145,9 @@ export function tablePropertyOp(
   }
   let columnWidthsTwips: number[] | undefined;
   if (autoFit === 'fixed') {
-    const occurrence = tableInteractionIndex(input.layout).occurrences.find(
-      (occ) => occ.table.tableId === tableId
-    );
-    if (!occurrence || input.layout.revision !== input.storeRevision) return null;
-    columnWidthsTwips = displayedColumnWidths(occurrence.table);
+    const shown = currentColumnWidths(input, tableId);
+    if (!shown) return null;
+    columnWidthsTwips = shown;
   }
   const op = {
     op: 'setTableProperties' as const,

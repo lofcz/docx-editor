@@ -146,7 +146,7 @@ function dispatchCommand(
       break;
     }
     case 'clearFormatting':
-      mounted.clearFormatting();
+      mounted.clearFormatting(command.scope);
       break;
     case 'copyFormatting':
       // Reports for itself: nothing about the DOCUMENT moved, so the revision comparison the
@@ -641,6 +641,8 @@ function dispatchCommand(
     case 'mergeCells':
     case 'splitCell':
     case 'toggleHeaderRow':
+    case 'setTableRowHeight':
+    case 'setTableColumnWidth':
     case 'selectTableRegion':
     case 'setTableProperties': {
       if (!isTableEditorCommand(command)) {

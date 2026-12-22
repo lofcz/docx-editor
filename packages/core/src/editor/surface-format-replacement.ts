@@ -133,6 +133,6 @@ export function createInteractiveFormat(
     stepFontSize: (...args) => apply((format) => format.stepFontSize(...args)),
     setParagraphProperty: (...args) => apply((format) => format.setParagraphProperty(...args)),
     setParagraphProperties: (...args) => apply((format) => format.setParagraphProperties(...args)),
-    clearFormatting: () => apply((format) => format.clearFormatting()),
+    clearFormatting: (...args) => apply((format) => format.clearFormatting(...args)),
   };
 }

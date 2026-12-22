@@ -340,8 +340,10 @@ export interface PaginatedSurface
    * the text falls back to its style rather than to nothing. Properties an op cannot name
    * (`w:rStyle`, `w:lang`, `w:sectPr`, `w:pBdr`) are preserved for the same reason every
    * other write preserves them.
+   *
+   * `'characters'` leaves the paragraphs as they are.
    */
-  clearFormatting(): void;
+  clearFormatting(scope?: 'all' | 'characters'): void;
   /**
    * Formatting as it stands at the selection, for a toolbar to reflect.
    *

@@ -1,5 +1,5 @@
 /**
- * Table row and column move commands for the Editor facade.
+ * Table row and column move and size commands for the Editor facade.
  *
  * Separated from `editor.ts` so the facade file stays under the max-lines gate. Re-exported
  * from `editor.ts`, so consumers keep importing `@docx-editor.dev/core/contracts/editor`.
@@ -7,8 +7,20 @@
 
 import type { TableColumnOccurrenceTarget, TableRowOccurrenceTarget } from './table-targets.ts';
 
-/** Moves rows (`w:tr`) and columns (`w:gridCol` with their `w:tc`) inside their table. */
+/** Moves and sizes rows (`w:tr`) and columns (`w:gridCol` with their `w:tc`) in their table. */
 export interface EditorTableMoveCommands {
+  /**
+   * Give every selected row a height in twips (`w:trHeight`, CT_Height, ECMA-376 Part 1,
+   * 17.4.80) that grows with its content (`w:hRule="atLeast"`, ST_HeightRule, 17.18.37).
+   * Takes 20 to 31680 twips.
+   */
+  setTableRowHeight: { heightTwips: number };
+  /**
+   * Give every selected column a width in twips (`w:gridCol`, CT_TblGridCol, ECMA-376 Part 1,
+   * 17.4.16). The other columns keep the width they show, so the table grows or shrinks with
+   * the change, and its layout becomes fixed. Refused when the table passes 31680 twips.
+   */
+  setTableColumnWidth: { widthTwips: number };
   /**
    * Move the selected rows one step up or down, as one undoable edit that keeps their
    * content and identity.

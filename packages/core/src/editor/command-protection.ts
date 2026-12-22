@@ -126,6 +126,8 @@ export function commandProtectionRefusal(
       intent = 'runFormat';
       break;
     case 'clearFormatting':
+      intent = command.scope === 'characters' ? 'runFormat' : 'paragraph';
+      break;
     case 'setAlignment':
     case 'setParagraphDirection':
     case 'setLineSpacing':

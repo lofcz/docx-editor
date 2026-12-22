@@ -198,6 +198,8 @@ const TOC_POLICIES: Readonly<Record<EditorCommand['type'], TocPolicy>> = {
   toggleBookmarks: NONE,
   toggleDocumentProtection: NONE,
   toggleHeaderRow: NONE,
+  setTableRowHeight: NONE,
+  setTableColumnWidth: NONE,
   toggleList: { kind: 'paragraphFormat', whole: true },
   restartListNumbering: { kind: 'paragraphFormat', whole: true },
   continueListNumbering: { kind: 'paragraphFormat', whole: true },

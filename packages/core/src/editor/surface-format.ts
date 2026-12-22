@@ -882,7 +882,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       return writeRunProperty(from, to, incoming);
     },
 
-    clearFormatting() {
+    clearFormatting(scope = 'all') {
       if (refuseRunFormat()) return;
       // The eraser, and the split: character formatting is a RANGE, paragraph
       // formatting is not. The selected text loses its direct `w:rPr`; every paragraph the
@@ -962,6 +962,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
               properties: [],
             });
           }
+          if (scope === 'characters') continue;
           // The MARK first: `setParagraphProperties` cannot name `w:rPr`, so it preserves the
           // mark and leaves the container non-empty, and the applier drops a `w:pPr` only once
           // it has no children left. Clearing the paragraph first therefore left an empty
@@ -987,6 +988,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
         commit(() => applyOps(ops, selectionMark()), undefined, { keepCellSelection: rectangular });
       if (
         !rectangular &&
+        scope === 'all' &&
         deps.stage?.({ ids: paragraphIds, ops: build, commit: publish, clearsFormatting: true })
       )
         return;

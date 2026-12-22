@@ -281,6 +281,40 @@ describe('the paragraphs a range touches', () => {
   });
 });
 
+describe('clear character formatting', () => {
+  test('takes the direct run properties and leaves the paragraphs alone', () => {
+    withEditor(
+      p(
+        textRun('bold', '<w:rPr><w:b/></w:rPr>') + textRun(' plain'),
+        '<w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr>'
+      ),
+      (editor) => {
+        select(editor, [0, 0], [0, 10]);
+        const before = authoredParagraphProperties(editor);
+        expect(editor.exec({ type: 'clearFormatting', scope: 'characters' })).toMatchObject({
+          ok: true,
+          changed: true,
+        });
+        expect(authoredRunProperties(editor)).toEqual([[[], []]]);
+        expect(authoredParagraphProperties(editor)).toEqual(before);
+        // Nothing is left to clear, so there is no empty undo step.
+        expect(editor.exec({ type: 'clearFormatting', scope: 'characters' })).toMatchObject({
+          changed: false,
+        });
+      }
+    );
+  });
+
+  test('refuses an unknown scope', () => {
+    withEditor(p(textRun('text')), (editor) => {
+      expect(editor.can({ type: 'clearFormatting', scope: 'paragraphs' } as never)).toMatchObject({
+        ok: false,
+        code: 'invalidArgs',
+      });
+    });
+  });
+});
+
 describe('clear formatting', () => {
   test('the slot is live and the press strips direct run properties from the selection', () => {
     withEditor(

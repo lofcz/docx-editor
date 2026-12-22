@@ -259,7 +259,7 @@ export function contentLockFormatRefusal(
   policy: ContentLockPolicy | undefined
 ): Exclude<ExecResult, { ok: true }> | null {
   if (!RUN_FORMAT_COMMANDS.has(command.type)) return null;
-  const clearing = command.type === 'clearFormatting';
+  const clearing = command.type === 'clearFormatting' && command.scope !== 'characters';
   // The policy lets an UNTRACKED restyle through; a proposed one is still an edit to locked
   // content, so suggesting mode keeps the lock unless the document asks for formatting
   // changes to go untracked.

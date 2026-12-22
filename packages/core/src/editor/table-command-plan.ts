@@ -1,4 +1,4 @@
-import { columnInsertionOps, tablePropertyOp } from './table-grid-sizing.ts';
+import { columnInsertionOps, columnWidthOp, tablePropertyOp } from './table-grid-sizing.ts';
 // Pure table-command planner — sole source for Editor.can and Editor.exec.
 //
 // Resolves caret or rectangular cell selection to canonical ids, builds complete
@@ -146,6 +146,8 @@ const TABLE_COMMANDS = new Set([
   'mergeCells',
   'splitCell',
   'toggleHeaderRow',
+  'setTableRowHeight',
+  'setTableColumnWidth',
   'selectTableRegion',
   'setTableProperties',
 ]);
@@ -563,6 +565,26 @@ export function planTableCommand(input: TableCommandPlannerInput): TableCommandP
           : refusal('unsupported', planned.reason);
       }
       return planValidated(part, [planned.op], { kind: 'preserveSelection' });
+    }
+    case 'setTableRowHeight': {
+      if (!anchor) return refusal('unsupported', 'the selection is not inside a table');
+      const { heightTwips } = command;
+      const ops = rowIdsOfSelection(part, anchor).rowIds.map((rowId): TreeDocOp => ({
+        op: 'setTableRowHeight',
+        tableId: anchor.tableId,
+        rowId,
+        heightTwips,
+        rule: 'atLeast',
+      }));
+      return planValidated(part, ops, { kind: 'preserveSelection' });
+    }
+    case 'setTableColumnWidth': {
+      if (!anchor) return refusal('unsupported', 'the selection is not inside a table');
+      const { gridColumnIds } = gridColumnIdsOfSelection(part, anchor);
+      const op = columnWidthOp(input, anchor.tableId, gridColumnIds, command.widthTwips);
+      return op
+        ? planValidated(part, [op], { kind: 'preserveSelection' })
+        : refusal('invalidArgs', 'column width is outside the supported range');
     }
     case 'insertRow': {
       if (!anchor) return refusal('unsupported', 'the selection is not inside a table');

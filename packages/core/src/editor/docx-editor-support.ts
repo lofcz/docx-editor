@@ -157,7 +157,15 @@ export function classifyCommand(command: EditorCommand): CommandSupport {
             reason: "setParagraphDirection requires a direction of 'ltr' or 'rtl'",
           };
     case 'clearFormatting':
-      return { supported: true, mutating: true };
+      return command.scope === undefined ||
+        command.scope === 'all' ||
+        command.scope === 'characters'
+        ? { supported: true, mutating: true }
+        : {
+            supported: false,
+            code: 'invalidArgs',
+            reason: "clearFormatting scope must be 'all' or 'characters'",
+          };
     // The painter's two halves gate differently, which is why they are two commands: copying
     // formatting reads and writes nothing, so a document open for viewing still allows it —
     // the same reason `selectAll` and `copy` stay live there. Applying is an edit.
@@ -760,6 +768,8 @@ export function classifyCommand(command: EditorCommand): CommandSupport {
     case 'mergeCells':
     case 'splitCell':
     case 'toggleHeaderRow':
+    case 'setTableRowHeight':
+    case 'setTableColumnWidth':
     case 'setTableProperties': {
       const tableSupport = tableCommandCanSupport(command);
       return tableSupport.supported

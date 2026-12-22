@@ -220,6 +220,18 @@ export function tableCommandShapeRefusal(command: EditorCommand): string | null 
       return !isPlainObject(command) || !ownKeysExactly(command, ['type'])
         ? 'toggleHeaderRow command shape is invalid'
         : null;
+    case 'setTableRowHeight':
+      return !isPlainObject(command) ||
+        !ownKeysExactly(command, ['type', 'heightTwips']) ||
+        typeof command.heightTwips !== 'number'
+        ? 'setTableRowHeight command shape is invalid'
+        : null;
+    case 'setTableColumnWidth':
+      return !isPlainObject(command) ||
+        !ownKeysExactly(command, ['type', 'widthTwips']) ||
+        typeof command.widthTwips !== 'number'
+        ? 'setTableColumnWidth command shape is invalid'
+        : null;
     case 'setCellFill':
       if (!isPlainObject(command) || !ownKeysExactly(command, ['type', 'color'])) {
         return 'setCellFill command shape is invalid';

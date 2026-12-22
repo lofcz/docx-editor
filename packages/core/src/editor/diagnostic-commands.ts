@@ -133,6 +133,8 @@ const COMMANDS: Readonly<Record<EditorCommand['type'], true>> = {
   splitParagraph: true,
   toggleDocumentProtection: true,
   toggleHeaderRow: true,
+  setTableRowHeight: true,
+  setTableColumnWidth: true,
   toggleList: true,
   restartListNumbering: true,
   continueListNumbering: true,

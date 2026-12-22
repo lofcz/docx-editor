@@ -59,6 +59,16 @@ import {
 } from './tree-op-tables.ts';
 import type { TreeOpEffect, TreeOpRejection, TreeOpResult } from './tree-op-types.ts';
 
+/** Give one authored table row a height in twips. */
+export type TableRowHeightOp = {
+  readonly op: 'setTableRowHeight';
+  readonly tableId: string;
+  readonly rowId: string;
+  readonly heightTwips: number;
+  /** `w:hRule` (ST_HeightRule, ECMA-376 Part 1, 17.18.37). Default `exact`. */
+  readonly rule?: 'atLeast' | 'exact';
+};
+
 export type TableResizeDocOp =
   | {
       readonly op: 'setTableColumnWidths';
@@ -77,12 +87,7 @@ export type TableResizeDocOp =
       readonly tableWidthTwips: number;
       readonly layoutWidthsTwips?: readonly number[];
     }
-  | {
-      readonly op: 'setTableRowHeight';
-      readonly tableId: string;
-      readonly rowId: string;
-      readonly heightTwips: number;
-    };
+  | TableRowHeightOp;
 
 function ownResizeWidthTwips(op: object, key: string): number | null {
   if (!hasOwnOpKey(op, key)) return null;
@@ -328,6 +333,7 @@ function validateSetTableRowHeightShape(
   ) {
     return 'invalidArgs';
   }
+  if (op.rule !== undefined && op.rule !== 'atLeast' && op.rule !== 'exact') return 'invalidArgs';
   return null;
 }
 
@@ -553,7 +559,7 @@ function applySetTableRowHeight(
   });
   const trHeight = freshWmlElement('trHeight', nextId, wml, [
     attribute('val', String(op.heightTwips)),
-    attribute('hRule', 'exact'),
+    attribute('hRule', op.rule ?? 'exact'),
   ]);
   const existingTrPr = wmlChildNamed(row, 'trPr');
   const trPr = existingTrPr ?? freshWmlElement('trPr', nextId, wml, []);

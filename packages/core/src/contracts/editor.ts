@@ -1058,8 +1058,11 @@ export interface EditorCommands
    * `w:bdr`, a paragraph's `w:pBdr` and `w:outlineLvl` — and are preserved rather than
    * dropped, which is where this stops short of a full clear: clearing a run that carries a
    * character style leaves that style's face on it.
+   *
+   * `scope: 'characters'` clears the character formatting only, Word's Ctrl+Space: the
+   * paragraph keeps its style, alignment, indents and list. The default is `'all'`.
    */
-  clearFormatting: Record<never, never>;
+  clearFormatting: { scope?: 'all' | 'characters' };
   /**
    * Physical alignment on every paragraph the selection touches. A right-to-left paragraph
    * reaches its right margin with `w:jc="left"`, so the written value follows each

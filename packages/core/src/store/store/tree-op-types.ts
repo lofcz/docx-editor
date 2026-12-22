@@ -13,6 +13,7 @@ import type { InsertParagraphsOp } from './tree-op-insert-paragraphs.ts';
 import type { InsertFragmentOp } from './tree-op-fragment.ts';
 import type { InsertBookmarkOp, DeleteBookmarkOp } from './tree-op-bookmarks.ts';
 import type { TableCellPropertyOp } from './tree-op-table-cell-properties.ts';
+import type { TableRowHeightOp } from './tree-op-table-resize.ts';
 import type {
   InsertParagraphBesideTableOp,
   InsertTableOp,
@@ -892,15 +893,7 @@ export type TreeDocOp =
       /** Record old values as Word property-change markup (`w:*PrChange`). */
       readonly revision?: RevisionAttributionInput;
     }
-  | {
-      /** Set one authored table row to an exact height in twips. */
-      readonly op: 'setTableRowHeight';
-      readonly tableId: string;
-      readonly rowId: string;
-      readonly heightTwips: number;
-      /** Record old values as Word property-change markup (`w:*PrChange`). */
-      readonly revision?: RevisionAttributionInput;
-    }
+  | (TableRowHeightOp & { readonly revision?: RevisionAttributionInput })
   | (TableCellPropertyOp & { readonly revision?: RevisionAttributionInput })
   | {
       /** Allocate an empty header/footer part and declare it on a section. Package-level. */
