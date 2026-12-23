@@ -67,6 +67,13 @@ const CUT_REASON = 'a word was cut beside the table, with room for it on the oth
 const BELOW: readonly string[] = ['pictures 11/15', 'pictures 11/12'];
 const BELOW_REASON = 'text stood below a table whose cells no picture reaches, not beside it';
 
+/** Stories where a table goes to the next page as a whole (`leavesFirstRowAlone`). */
+const ALONE: readonly string[] = [
+  ...['text 11/15', 'tables 10/15', 'tables 10/12', 'pictures 6/15', 'pictures 6/12'],
+  ...['pictures 10/15', 'pictures 10/12'],
+];
+const ALONE_REASON = 'the first row of a table stood alone at the foot of a page';
+
 const storyOf = (seed: number, wanted: Wanted, mode: number) => {
   const body = randomBody(seed, wanted);
   return wanted.notes ? documentWithNotes(body, seed, mode) : document(body, mode);
@@ -121,7 +128,9 @@ for (const [name, wanted] of Object.entries(KINDS))
             ? CUT_REASON
             : BELOW.includes(`${name} ${id}`)
               ? BELOW_REASON
-              : undefined;
+              : ALONE.includes(`${name} ${id}`)
+                ? ALONE_REASON
+                : undefined;
         const notes = layout.pages.map(({ footnotes }) =>
           (footnotes?.notes ?? []).map(({ scopeId, box }) => [scopeId, box.y, box.height])
         );
