@@ -32,6 +32,9 @@ class PlacedRowsOnly extends TableRowBoxes {
   override heightOf(): null {
     return null;
   }
+  override startsIn(...[, , , , , probe]: Parameters<TableRowBoxes['startsIn']>): boolean {
+    return probe();
+  }
   override place(): null {
     return null;
   }

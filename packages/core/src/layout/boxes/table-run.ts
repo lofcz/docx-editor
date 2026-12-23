@@ -87,6 +87,8 @@ function cursorOf({ structure, deps, widthPt, memory }: TableContent) {
     shiftAnchor: (paragraph, dy) => deps.onAnchorShift?.(paragraph, dy),
     rowBoxes: {
       heightOf: (row, left, rowDeps) => rowBoxes.heightOf(row, { ...grid, left }, rowDeps, deps),
+      startsIn: (row, left, room, rowDeps, probe) =>
+        rowBoxes.startsIn(row, { ...grid, left }, room, rowDeps, deps, probe),
       place: (row, left, top, rowDeps, asRepeat) =>
         rowBoxes.place(row, { ...grid, left }, top, rowDeps, deps, asRepeat),
     },

@@ -37,7 +37,11 @@ export function probeRowFragmentProgress(
   deps: TableFlowDeps,
   cursors: readonly CellPlaceCursor[],
   cellSpacingPt = 0,
-  options?: { readonly requireEveryCell?: boolean }
+  options?: {
+    readonly requireEveryCell?: boolean;
+    /** Where the asker keeps the breaks of its probes (`breakCacheOver`). */
+    readonly breaks?: TableFlowDeps['cache'];
+  }
 ): boolean {
   let lineCounter = 0;
   // Before mode 15 a cell object that would cross the page keeps its row from starting here.
@@ -46,7 +50,7 @@ export function probeRowFragmentProgress(
     ...stripAnchorSinksForProbe(deps),
     probedRow: row,
     // Reads only: a probe never retains a break, but it may reuse one placement measured.
-    cache: readOnlyBreakCache(deps.cache),
+    cache: options?.breaks ?? readOnlyBreakCache(deps.cache),
     borderOwnershipBudget: undefined,
     vMergeResolveBudget: undefined,
     onCellBreakKey: undefined,

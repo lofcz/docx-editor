@@ -20,6 +20,27 @@ export function registerParagraphCachePeek(cache: object, peek: Peek): void {
 }
 
 /**
+ * A cache that reads through to `cache` without touching it and keeps its own breaks. Its owner
+ * asks about the same paragraphs again when `cache` has dropped them.
+ */
+export function breakCacheOver<T>(cache: ParagraphLayoutCache<T>): ParagraphLayoutCache<T> {
+  const below = readOnlyBreakCache(cache);
+  const own = new Map<string, T>();
+  const get = (key: string): T | undefined => own.get(key) ?? below?.get(key);
+  const keyFor = cache.keyFor?.bind(cache);
+  const over: ParagraphLayoutCache<T> = {
+    ...(keyFor ? { keyFor } : {}),
+    get,
+    set: (key, value) => void own.set(key, value),
+    retain: () => {},
+    clear: () => own.clear(),
+    stats: Object.freeze({ hits: 0, misses: 0, evictions: 0, size: 0 }),
+  };
+  registerParagraphCachePeek(over, get);
+  return over;
+}
+
+/**
  * A cache that answers from `cache` without touching it and ignores every write, or
  * undefined when `cache` is absent or cannot be read without side effects.
  */

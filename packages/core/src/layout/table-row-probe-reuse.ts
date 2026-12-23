@@ -190,9 +190,23 @@ function singlePassRow(row: SemanticTableRow): boolean {
   return eligible;
 }
 
+/** Places a row to learn whether it can start; `breaks` keeps the lines of its paragraphs. */
+export type RowStartProbe = (breaks?: TableFlowDeps['cache']) => boolean;
+
 /** The row boxes of one table (`boxes/table-row-boxes.ts`). Null for a row that has none. */
 export interface RowBoxesOfTable {
   heightOf(row: SemanticTableRow, left: number, deps: TableFlowDeps): number | null;
+  /**
+   * Whether every cell of the row can start in `room`, the height from its top to the end of the
+   * page. `probe` places the row there; it is asked where no earlier answer decides.
+   */
+  startsIn(
+    row: SemanticTableRow,
+    left: number,
+    room: number,
+    deps: TableFlowDeps,
+    probe: RowStartProbe
+  ): boolean;
   /** `asRepeat`: a copy of a header row on a later page. */
   place(
     row: SemanticTableRow,

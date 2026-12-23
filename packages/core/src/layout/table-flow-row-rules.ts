@@ -15,6 +15,7 @@ import {
 } from './repeated-header-border-metrics.ts';
 import type { CellPlaceCursor, TableFlowDeps } from './semantic-table-layout.ts';
 import type { SemanticTableRow, SemanticTableStructure } from './semantic-table.ts';
+import type { RowBoxesOfTable, RowStartProbe } from './table-row-probe-reuse.ts';
 import type { RowVMergeLayoutOptions } from './table-vmerge-heights.ts';
 
 /**
@@ -52,6 +53,8 @@ export interface TableRowRuleInput {
   readonly headerRows: readonly SemanticTableRow[];
   readonly headerGroupHeight: number;
   readonly deps: TableFlowDeps;
+  /** The rows apart from the page, where the flow has them. */
+  readonly boxes?: RowBoxesOfTable | undefined;
   /** `w:cantSplit`, or a header row that keeps whole (`whole-rows`). */
   readonly cantSplit: boolean;
   /** `repeatKeepsWholeRow` applies (before mode 15). */
@@ -200,6 +203,27 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
     // below it. If not, omit the repeat and offer the full page.
     return progressesAt(bodyTop) || (!clearingFloat && startMissesBelowRepeat(bodyTop));
   };
+  /** Every cell of the row can start between the cursor and `bottom`. */
+  const startsAbove = (bottom: number): boolean => {
+    const [left, top, rowDeps] = [input.left(), input.top(), input.rowDeps()];
+    const probe: RowStartProbe = (breaks) =>
+      probeRowFragmentProgress(
+        row,
+        structure.columnWidthsPt,
+        left,
+        top,
+        bottom,
+        false,
+        0,
+        rowDeps,
+        input.cursors(),
+        structure.cellSpacingPt,
+        { requireEveryCell: true, ...(breaks ? { breaks } : {}) }
+      );
+    return input.boxes && !input.isContinuation()
+      ? input.boxes.startsIn(row, left, bottom - top, rowDeps, probe)
+      : probe();
+  };
   const movesWhole = (closingEdge: number): boolean => {
     const top = input.top();
     const bottom = input.bottom();
@@ -210,19 +234,7 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
       top > input.bandTop() &&
       (keepsWholeAt(top) ||
         row.height.rule === 'exact' ||
-        !probeRowFragmentProgress(
-          row,
-          structure.columnWidthsPt,
-          input.left(),
-          top,
-          bottom - closingEdge,
-          false,
-          0,
-          input.rowDeps(),
-          input.cursors(),
-          structure.cellSpacingPt,
-          { requireEveryCell: true }
-        ))
+        !startsAbove(bottom - closingEdge))
     );
   };
   // A splittable row can fit without its bottom rule and still need a cut.

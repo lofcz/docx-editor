@@ -6,13 +6,16 @@
 // first time, so a row never tells how its page was reached.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import { DRAWING, paragraphContentFlags } from '../../store/package/paragraph-content-flags.ts';
 import { sharedCellContentInsets } from '../cell-content-insets-memo.ts';
+import { breakCacheOver } from '../paragraph-cache-peek.ts';
 import type { TableRowFragmentRecord } from '../semantic-records.ts';
 import { layoutRowFragment, type TableFlowDeps } from '../semantic-table-layout.ts';
 import type { SemanticTableRow } from '../semantic-table.ts';
 import { shiftBlocks } from '../table-fragment-finalize.ts';
 import { restamped } from '../table-header-flow-reuse.ts';
 import { sameTableRow } from '../table-page-restart.ts';
+import type { RowStartProbe } from '../table-row-probe-reuse.ts';
 
 export type PlacedRow = ReturnType<typeof layoutRowFragment>;
 
@@ -32,6 +35,19 @@ interface RowBox extends RowGrid {
   /** The row at 0, and where it was placed last. */
   readonly at0: PlacedRow;
   placed: PlacedRow;
+  /** What the row answered at the ends of pages. */
+  starts?: RowStarts;
+}
+
+/**
+ * The rooms in which a row could start and those in which it could not. More room never takes a
+ * start away, so one room of each kind answers for all beyond it.
+ */
+interface RowStarts {
+  /** The lines of its paragraphs, which only the first question breaks. */
+  readonly breaks: TableFlowDeps['cache'];
+  /** By whether the row opens its page. */
+  readonly rooms: Map<boolean | undefined, { least: number; tooSmall: number }>;
 }
 
 /** Ways in which one row can stand: first, last, between others, below a repeat, as a repeat. */
@@ -64,6 +80,14 @@ function same(left: unknown, right: unknown): boolean {
   );
 }
 
+/** A row that asks its page for nothing but height: no picture, and no text along the height. */
+const asksHeightAlone = ({ cells }: SemanticTableRow): boolean =>
+  cells.every(
+    ({ textDirection, blocks }) =>
+      textDirection === 'horizontal' &&
+      !blocks.some((block) => paragraphContentFlags(block) & DRAWING)
+  );
+
 let laidOut: { rows: number } | null = null;
 
 /** @internal Counts the whole rows that are laid out, for tests that must see them kept. */
@@ -86,6 +110,28 @@ export class TableRowBoxes {
   /** The height of the whole row, or null for a row that has no box. */
   heightOf(row: SemanticTableRow, grid: RowGrid, deps: TableFlowDeps, base: TableFlowDeps) {
     return this.boxOf(row, grid, deps, base)?.at0.record.box.height ?? null;
+  }
+
+  /** Whether every cell can start in `room`. A place at the end of a page asks this again and again. */
+  startsIn(
+    row: SemanticTableRow,
+    grid: RowGrid,
+    room: number,
+    deps: TableFlowDeps,
+    base: TableFlowDeps,
+    probe: RowStartProbe
+  ): boolean {
+    const box = asksHeightAlone(row) ? this.boxOf(row, grid, deps, base) : null;
+    if (!box) return probe();
+    box.starts ??= { breaks: deps.cache && breakCacheOver(deps.cache), rooms: new Map() };
+    const { breaks, rooms } = box.starts;
+    let known = rooms.get(deps.rowAtPageStart);
+    if (!known) rooms.set(deps.rowAtPageStart, (known = { least: Infinity, tooSmall: -Infinity }));
+    if (room >= known.least) return true;
+    if (room <= known.tooSmall) return false;
+    const starts = probe(breaks);
+    known[starts ? 'least' : 'tooSmall'] = room;
+    return starts;
   }
 
   /** The whole row with its top at `top`. `base` is what all rows of the table are placed with. */

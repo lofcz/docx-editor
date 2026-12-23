@@ -581,6 +581,7 @@ export function* paginateTableInFlowSteps(
       headerRows,
       headerGroupHeight,
       deps: tableDeps,
+      boxes: flow.rowBoxes,
       cantSplit,
       repeatKeepsWholeRow,
       left: () => tableLeft,
