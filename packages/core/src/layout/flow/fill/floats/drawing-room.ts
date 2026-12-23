@@ -879,7 +879,11 @@ class DrawingRoom implements FloatRoom {
     return this.zones().filter(({ drawingNodeId: id }) => arrived.has(id));
   }
 
-  /** Asks for the page again when one of the floats moves text above its anchor. */
+  /**
+   * Asks for the page again when one of the floats moves text above its anchor. The tables of an
+   * anchor stand in the order of the story, each where the text is after the one before it. So a
+   * page is filled again for one table at a time.
+   */
   private askFor(zones: readonly ExclusionZone[]): void {
     const { known } = this;
     if (this.asksAgain) return;
@@ -892,6 +896,7 @@ class DrawingRoom implements FloatRoom {
       if (table && top !== undefined) known.tops.set(table.tableId, top);
       else if (table) known.running.set(id, table.tableId);
       this.asksAgain = true;
+      if (table) return;
     }
   }
 
