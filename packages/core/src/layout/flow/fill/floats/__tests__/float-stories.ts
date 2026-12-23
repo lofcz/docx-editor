@@ -2,7 +2,6 @@
 
 import { spaceBeside } from '../../../../boxes/neighbour-spacing.ts';
 import type { ParagraphBox } from '../../../../boxes/paragraph-boxes.ts';
-import { bodyAnchorFrameBase } from '../../../../body-flow-helpers.ts';
 import { layoutContext, load } from '../../../../__tests__/anchored-drawing-test-fixtures.ts';
 import { anchoredDrawingAtomsInParagraph } from '../../../../drawing-atom-walk.ts';
 import {
@@ -10,18 +9,22 @@ import {
   createLayoutSession,
   layoutSemanticDocument,
 } from '../../../../index.ts';
-import { paragraphOrderForWrap } from '../../../../paragraph-document-order.ts';
-import { resolveSectionColumns } from '../../../../section-columns.ts';
-import { DEFAULT_SECTION_PROPERTIES } from '../../../../section-properties.ts';
 import type { SectionPrepass } from '../../../../section-prepass-types.ts';
 import { randomFrom } from '../../../__tests__/toy-story.ts';
 import { endsFlow, type FlowToken } from '../../../flow-token.ts';
-import type { BlockCursor, FlowBlock, FlowFacts, PlacedBox } from '../../../page-filler.ts';
+import type {
+  BlockCursor,
+  FlowBlock,
+  FlowFacts,
+  PageEnvironment,
+  PlacedBox,
+} from '../../../page-filler.ts';
 import { BlockReader } from '../../block-reader.ts';
 import { fillRegions } from '../../columns/regions.ts';
 import { columnFiller } from '../../fill-column.ts';
 import { fillBesideDrawings, type PlacedDrawing } from '../drawing-room.ts';
-import type { FloatLayout } from '../float-layout.ts';
+import { floatLayouts } from '../float-layout.ts';
+import { pageFiller } from '../../fill-page.ts';
 
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -93,7 +96,7 @@ export function bothWays(body: string, compatibilityMode: number) {
     inlineDrawingLayout: drawings,
     comparedDriver: true,
   });
-  const { prepared, paragraphDocumentOrder } = session.prepass as SectionPrepass;
+  const { prepared } = session.prepass as SectionPrepass;
   const { paragraphs } = session.boxes!;
   const entries = prepared.map((entry) => {
     if (entry.kind !== 'paragraph') throw new Error('Paragraphs only');
@@ -123,37 +126,6 @@ export function bothWays(body: string, compatibilityMode: number) {
     )
   );
   const anchorIds = new Map([...anchors].map(([drawing, at]) => [drawing, blocks[at]!.id]));
-  const columns = resolveSectionColumns(DEFAULT_SECTION_PROPERTIES.columns, TEXT.width);
-  const layoutOf = (page: number): FloatLayout => ({
-    context: paragraphs.inputs.context,
-    positionOf: (block) => positions.get(block) ?? -1,
-    blockAt: (position) => entries[position],
-    paragraphAt: (position) => entries[position],
-    anchorOf: (drawing) => anchors.get(drawing),
-    order: paragraphOrderForWrap(
-      paragraphDocumentOrder,
-      prepared,
-      TEXT.width,
-      undefined,
-      paragraphs.inputs.context.displayMode,
-      undefined,
-      compatibilityMode
-    ),
-    columns,
-    contentWidth: TEXT.width,
-    frame: (bottom) =>
-      bodyAnchorFrameBase({
-        pageNumber: page,
-        onPageParityRead: () => undefined,
-        geometry,
-        insets: { top: 20, bottom: 20, height: TEXT.height },
-        contentWidth: TEXT.width,
-        contentHeight: bottom,
-        ownerPartName: '/word/document.xml',
-        compatibilityMode,
-      }),
-    standing: [],
-  });
   const unread = (): never => {
     throw new Error('Not read');
   };
@@ -171,12 +143,32 @@ export function bothWays(body: string, compatibilityMode: number) {
     hostedTables: unread,
     sectionMarkRun: unread,
   };
+  const layoutOf = floatLayouts({
+    context: paragraphs.inputs.context,
+    positionOf: (block) => positions.get(block) ?? -1,
+    preparedAt: (position) => entries[position],
+    prepare: unread,
+    sectionAt: () => 'section',
+    facts,
+  });
+  const environment: PageEnvironment = {
+    key: '',
+    section: 'section',
+    geometry,
+    variant: 'default',
+    headerBottom: 0,
+    footerTop: 0,
+    notesRestart: 'continuous',
+  };
+  const fillPage = pageFiller(rules);
   const run = columnFiller(rules);
   const pages: {
     placed: readonly PlacedBox[];
     floats: readonly PlacedDrawing[];
     barred: readonly string[];
   }[] = [];
+  /** The page filler gives each page as the loop of its drawings does. */
+  let connected = true;
   let start: FlowToken = {
     at: { block: blocks[0]!.id, offset: 0 },
     spaceAfter: 0,
@@ -186,16 +178,18 @@ export function bothWays(body: string, compatibilityMode: number) {
   };
   while (!endsFlow(start)) {
     const first = start.at ? positions.get(start.at.block)! : blocks.length;
-    let current = first - 1;
-    const cursor: BlockCursor = {
-      before: blocks[current],
-      peek: (ahead) => blocks[current + ahead],
-      next: () => blocks[(current += 1)],
-      facts,
+    const cursorOf = (own: FlowFacts): BlockCursor => {
+      let current = first - 1;
+      return {
+        before: blocks[current],
+        peek: (ahead) => blocks[current + ahead],
+        next: () => blocks[(current += 1)],
+        facts: own,
+      };
     };
-    const reader = new BlockReader(cursor);
+    const reader = new BlockReader(cursorOf(facts));
     const page = fillBesideDrawings(
-      layoutOf(pages.length + 1),
+      layoutOf({ ...environment, sheet: (pages.length % 2) as 0 | 1 }, TEXT.height),
       start.floats,
       TEXT.height,
       null,
@@ -207,6 +201,11 @@ export function bothWays(body: string, compatibilityMode: number) {
           { section: 'section', bottom: TEXT.height },
           { notes: null, floats }
         )
+    );
+    const whole = fillPage(start, cursorOf({ ...facts, floats: layoutOf }), environment);
+    connected &&= Bun.deepEquals(
+      [whole.content.placed, whole.content.floats, whole.end.floats],
+      [page.text.placed, page.placed, page.rest]
     );
     pages.push({ placed: page.text.placed, floats: page.placed, barred: page.barred });
     if (pages.length > blocks.length * 20) throw new Error('The filler makes no progress');
@@ -304,6 +303,7 @@ export function bothWays(body: string, compatibilityMode: number) {
         pages[page]?.barred.includes(anchorIds.get(drawingNodeId)!)
     );
   return {
+    connected,
     filledCoversText,
     coversText,
     leavesGap,

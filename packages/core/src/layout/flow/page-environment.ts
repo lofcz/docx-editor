@@ -143,6 +143,7 @@ export class PageEnvironments {
     const top = run && !opensSection ? run.top : 0;
     const own = {
       section,
+      sheet: (counts.index % 2) as 0 | 1,
       ...(start?.needsBlank ? { needsBlank: true as const } : {}),
       place: {
         ...(start?.restart === undefined ? {} : { restart: start.restart }),

@@ -70,6 +70,8 @@ export interface CarriedFloat {
   /** How often it was moved on. A float moves on a bounded number of times, then it stays. */
   readonly moves: number;
   readonly row?: TableRowPlace;
+  /** The paragraph that anchors a drawing: a change of it changes the pages after its own. */
+  readonly anchor?: { readonly id: string };
 }
 
 export interface FlowToken {
@@ -157,6 +159,7 @@ export function sameFlowToken(left: FlowToken, right: FlowToken): boolean {
           float.id === other.id &&
           float.kind === other.kind &&
           float.moves === other.moves &&
+          float.anchor === other.anchor &&
           sameRow(float.row, other.row)
         );
       }))

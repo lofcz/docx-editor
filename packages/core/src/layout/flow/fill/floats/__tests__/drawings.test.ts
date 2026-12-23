@@ -10,10 +10,11 @@ import { bothWays, randomStory } from './float-stories.ts';
  * So the pages are compared up to the first page where the old driver shows one of the two.
  */
 function compare(seed: number, mode: number, kinds: Parameters<typeof randomStory>[1]): boolean {
-  const { old, filled, filledCoversText, coversText, leavesGap } = bothWays(
+  const { old, filled, connected, filledCoversText, coversText, leavesGap } = bothWays(
     randomStory(seed, kinds),
     mode
   );
+  expect(connected).toBe(true);
   const count = Math.max(old.length, filled.length);
   for (let page = 0; page < count; page += 1) {
     if (page < filled.length && !(page < old.length && coversText(page)))

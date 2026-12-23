@@ -19,7 +19,6 @@ import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { pageFiller } from './fill/fill-page.ts';
 import type { FlowRules } from './fill/flow-rules.ts';
 import { tableFragment } from './fill/table-rows.ts';
-import { lineAt, lineCount } from './fill/line-runs.ts';
 import type {
   FlowBlock,
   FlowFacts,
@@ -27,6 +26,7 @@ import type {
   SectionFlow as SectionFacts,
 } from './page-filler.ts';
 import { StoryFlow, type FlowStory } from './story-flow.ts';
+import { partLines } from './view/part-lines.ts';
 import { PageRecords, type PlacedPart, type RecordSource } from './view/page-records.ts';
 
 /** What the driver knows of the section in one pass. */
@@ -259,9 +259,7 @@ export class SectionFlow {
         return paragraphFragment(
           {
             entry,
-            lines: boxes.linesOf(box, entry),
-            from: lineAt(profile.lines, placed.from),
-            to: placed.to ? lineAt(profile.lines, placed.to) : lineCount(profile.lines),
+            ...partLines(placed, box.profile, () => boxes.linesOf(box, entry)),
             placed,
             spaceAfter: block.space.after,
             listItem: listItems?.get(entry.paragraph.id) ?? entry.listItem,

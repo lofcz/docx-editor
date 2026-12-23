@@ -132,7 +132,10 @@ export class PageRecords {
         return { part, fragment: source.fragment(part) };
       });
       const fragments = parts.map(({ fragment }) => fragment);
-      made.push({ content, parts, record: source.page(index, fragments, content) });
+      const drawings = content.floats.flatMap(({ record }) => (record ? [record] : []));
+      const page = source.page(index, fragments, content);
+      const record = drawings.length > 0 ? { ...page, anchoredDrawings: drawings } : page;
+      made.push({ content, parts, record });
     }
     this.pages = made;
     return made.map(({ record }) => record);

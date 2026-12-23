@@ -1,8 +1,7 @@
 // Fills one page from its start token. The regions of the page run the text
 // (`columns/regions.ts`), its footnotes take their room from the text (`note-room.ts`), and the
 // page gives both their place and says what it has read.
-//
-// Without floats so far.
+// Its pictures move text in a loop of their own, inside that of the notes (`drawing-room.ts`).
 
 import type {
   BlockCursor,
@@ -12,13 +11,14 @@ import type {
   PlacedNotes,
 } from '../page-filler.ts';
 import type { PageFill } from '../page-entry.ts';
-import type { FlowToken } from '../flow-token.ts';
+import type { CarriedFloat, FlowToken } from '../flow-token.ts';
 import { BlockReader } from './block-reader.ts';
 import { fillRegions } from './columns/regions.ts';
 import { columnFiller } from './fill-column.ts';
+import { fillBesideDrawings } from './floats/drawing-room.ts';
 import type { FlowRules } from './flow-rules.ts';
 import { fillBesideNotes } from './note-room.ts';
-import type { NoteRoom } from './page-parts.ts';
+import type { FloatRoom, NoteRoom } from './page-parts.ts';
 import { tableRules } from './table-rows.ts';
 
 /** The sheet before a section that opens on an odd or an even page. It holds nothing. */
@@ -53,8 +53,17 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
       1,
       geometry.height - margin.top - margin.bottom - headerBottom - footerTop
     );
-    const fill = (notes: NoteRoom | null) =>
-      fillRegions(run, start, reader, { section, bottom: height }, { notes, floats: null });
+    const pictures = reader.facts.floats?.(environment, height);
+    let floats: PageContent['floats'] = [];
+    let owed: readonly CarriedFloat[] = start.floats;
+    const fill = (notes: NoteRoom | null) => {
+      const text = (room: FloatRoom | null) =>
+        fillRegions(run, start, reader, { section, bottom: height }, { notes, floats: room });
+      if (!pictures) return text(null);
+      const page = fillBesideDrawings(pictures, start.floats, height, notes, text);
+      [floats, owed] = [page.placed, page.rest];
+      return page.text;
+    };
     const measured = reader.facts.footnotes?.(environment, height);
     const {
       text,
@@ -71,13 +80,14 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
       .findLast((number) => number !== undefined);
     return {
       start,
-      end: rest.length > 0 ? { ...end, notes: rest } : end,
+      end: rest.length > 0 || owed.length > 0 ? { ...end, notes: rest, floats: owed } : end,
       environment: environment.key,
       reads: reader.reads,
       height: geometry.height,
       ...environment.place,
+      ...pictures?.read,
       ...(restarted === undefined ? {} : { continuesAt: restarted + 1 }),
-      content: { placed, regions, notes, floats: [], retreats },
+      content: { placed, regions, notes, floats, retreats },
     };
   };
   return (start, cursor, environment) => {

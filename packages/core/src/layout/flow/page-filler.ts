@@ -16,6 +16,9 @@
 import type { StoryFacts } from '../../store/story-index/story-facts.ts';
 import type { BlockBox, BoxPart, LineProfile } from '../boxes/block-box.ts';
 import type { PageGeometry } from '../page-geometry.ts';
+import type { AnchoredDrawingRecord } from '../drawing-layout.ts';
+import type { PendingLine } from '../pending-line.ts';
+import type { FloatLayout } from './fill/floats/float-layout.ts';
 import type { PageNotes } from './fill/note-room.ts';
 import type { FlowPlace, FlowToken } from './flow-token.ts';
 import type { PageFill } from './page-entry.ts';
@@ -88,6 +91,8 @@ export interface FlowFacts {
    * before. Absent for a story without footnotes.
    */
   footnotes?(environment: PageEnvironment, height: number): PageNotes;
+  /** What the pictures of a page are placed with. Absent for a story without any. */
+  floats?(environment: PageEnvironment, height: number): FloatLayout;
   /** The sums before a block: list numbers, note numbers, sections. */
   before(block: string): StoryFacts;
   /** The paragraph that a table positioned on the page or margin is anchored to. */
@@ -118,6 +123,11 @@ export interface PageEnvironment {
   /** The number that the page restarts at, and what this environment read of its place. */
   readonly place?: Pick<PageFill<unknown>, 'restart' | 'parity' | 'sequenceParity' | 'sheetParity'>;
   /**
+   * The first sheet of the document is 0, the second 1, the third 0 again. A page that uses it
+   * says so (`sheetParity`), because the key does not hold it.
+   */
+  readonly sheet?: 0 | 1;
+  /**
    * The header shows text of the page. Asked with the filled page: another environment when the
    * header needs another height with that text. After the first answer the header only grows, so
    * this ends.
@@ -130,6 +140,8 @@ export interface LinesBeside {
   readonly lines: LineProfile;
   /** Empty height above each line, where no text fits beside a float. */
   readonly skips: ArrayLike<number> | null;
+  /** The lines themselves, from the start of the part to the end of the paragraph. */
+  readonly broken: readonly PendingLine[];
 }
 
 export interface PlacedBox extends BoxPart {
@@ -145,6 +157,11 @@ export interface PlacedBox extends BoxPart {
    * where it would stand with room, which its shading needs.
    */
   readonly keptBelow?: number;
+  /**
+   * The empty mark that ends a section takes no height here: before a section on the same sheet,
+   * or below the last line that fits. It stands over the place where the flow goes on.
+   */
+  readonly outOfFlow?: true;
   /** The page's own lines, where a float narrows them. They stay with the page, not the box. */
   readonly beside?: LinesBeside;
 }
@@ -191,7 +208,13 @@ export interface PageContent {
   readonly regions: readonly PageRegion[];
   /** The footnotes at the foot of the page, with their separator above. */
   readonly notes: PlacedNotes | null;
-  readonly floats: readonly { readonly id: string; readonly x: number; readonly y: number }[];
+  readonly floats: readonly {
+    readonly id: string;
+    readonly x: number;
+    readonly y: number;
+    /** A picture as paint takes it. */
+    readonly record?: AnchoredDrawingRecord;
+  }[];
   /** Why the search moved the page's end back, for tests and for the routes report. */
   readonly retreats: readonly ('notes' | 'wrap' | 'keep' | 'widow' | 'anchor' | 'balance')[];
 }
