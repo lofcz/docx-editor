@@ -6,7 +6,11 @@ import { applyInsertCommittedPayload } from './tree-op-tracked.ts';
 import type { TextInsertionBias } from './text-edit-op-types.ts';
 import type { TreeOpResult } from './tree-op-types.ts';
 
-/** Untracked content does not join an existing insertion's review ownership. */
+/**
+ * Untracked content does not join an existing insertion's review ownership. The exception is a
+ * caller that places text inside the run that starts at the offset (`bias: 'right'`), for example
+ * new words for words of that run: the run's wrappers come with it, as they do for `'preceding'`.
+ */
 export function committedInsertionWithinRevision(
   part: OoxmlPart,
   paragraph: OoxmlParagraphNode,
@@ -18,7 +22,7 @@ export function committedInsertionWithinRevision(
   owner: OoxmlNode | null,
   bias?: TextInsertionBias
 ): TreeOpResult | null {
-  if (length === 0) return null;
+  if (length === 0 || bias === 'right') return null;
   const landing =
     site.kind === 'withinValue' || site.kind === 'atBoundary'
       ? segmentAncestryNodeId(site.segment)

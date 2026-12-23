@@ -34,8 +34,10 @@ export type InsertTextOp = {
    *
    * `'right'` is for a caller that is not typing but placing text inside the run that
    * STARTS at the offset — the hyperlink editor rewriting a link's display text, where
-   * landing left of the boundary would put the new text outside the link. Ignored when
-   * the offset falls strictly inside a run, which has no boundary to choose.
+   * landing left of the boundary would put the new text outside the link. The run's revision
+   * wrappers come with it: untracked text placed in another author's pending insertion
+   * (`w:ins`, §17.13.5.18) becomes part of that insertion, also strictly inside a run, where
+   * there is no boundary to choose.
    * Explicit `'left'` keeps an inline placeholder at its leading edge outside the write.
    * An omitted bias retains the ordinary placeholder-filling rule. A named owner takes precedence.
    *

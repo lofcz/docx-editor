@@ -3,6 +3,7 @@ import { readOoxmlPart, serializeOoxmlPart, type OoxmlPart } from '../package/oo
 import { canonicalOoxmlFingerprint } from '../package/ooxml-serialize.ts';
 import { bodyStoryRoot, storyParagraphs } from '../package/story-blocks.ts';
 import { contentControlsIn } from '../package/content-control-nodes.ts';
+import { paragraphTextOf } from '../store/paragraph-model-text.ts';
 import { applyTreeOp } from '../store/tree-ops.ts';
 import type { TreeDocOp } from '../store/tree-op-types.ts';
 
@@ -100,6 +101,34 @@ for (const kind of ['plain', 'link', 'namedLink', 'control', 'custom', 'smart'] 
       if (!reopened.ok) throw Error(reopened.reason);
       expect(canonicalOoxmlFingerprint(reopened.part)).toBe(canonicalOoxmlFingerprint(expected));
     });
+for (const [place, start, end, words] of [
+  ['the first word', 0, 2, ['XY', 'cd']],
+  ['a word inside', 1, 3, ['a', 'XY', 'd']],
+  ['the last word', 2, 4, ['ab', 'XY']],
+  ['all words', 0, 4, ['XY']],
+] as const)
+  test(`new text placed in the run for ${place} of a pending insertion stays in that insertion`, () => {
+    const text = (part: OoxmlPart) => paragraphTextOf(part, paragraph(part).id);
+    const before = load('<w:p>' + run('(') + insertion(run('abcd')) + run(')') + '</w:p>');
+    const at = 1;
+    const placed = apply(before, {
+      op: 'insertText',
+      paragraphId: paragraph(before).id,
+      offset: at + start,
+      text: 'XY',
+      bias: 'right',
+    });
+    const changed = apply(placed, {
+      op: 'deleteText',
+      paragraphId: paragraph(placed).id,
+      start: at + start + 2,
+      end: at + end + 2,
+    });
+    expect(text(changed)).toBe('(' + words.join('') + ')');
+    // Rejecting the insertion takes the new text with it, and accepting keeps all of it.
+    expect(text(apply(changed, { op: 'rejectAllRevisions' }))).toBe('()');
+    expect(text(apply(changed, { op: 'acceptAllRevisions' }))).toBe(text(changed));
+  });
 for (const [op, element] of [
   ['insertTab', '<w:tab/>'],
   ['insertHardBreak', '<w:br/>'],
