@@ -120,6 +120,41 @@ describe('the first letter of an empty paragraph', () => {
   });
 });
 
+test('a paragraph inherits the runs of the style that it names now', () => {
+  const style = (id: string, face: string) =>
+    `<w:style w:type="paragraph" w:styleId="${id}"><w:rPr><w:rFonts w:ascii="${face}"/></w:rPr></w:style>`;
+  const named = (id: string, text: string) =>
+    paragraph(`<w:pPr><w:pStyle w:val="${id}"/></w:pPr>${run(text)}`);
+  const parts = unzipSync(docx(named('One', 'First') + paragraph(run('Second'))));
+  const session = open(
+    zipSync({
+      ...parts,
+      '[Content_Types].xml': strToU8(
+        strFromU8(parts['[Content_Types].xml']!).replace(
+          '</Types>',
+          '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'
+        )
+      ),
+      'word/styles.xml': strToU8(
+        `<w:styles xmlns:w="${W}">${style('One', 'Face One')}${style('Two', 'Face Two')}</w:styles>`
+      ),
+    })
+  );
+  const faces = () =>
+    session.paragraphIds().map((id) => session.effectiveRunDefaults(id).fontFamily);
+  const plain = faces()[1];
+  expect(faces()).toEqual(['Face One', plain]);
+  const [paragraphId] = session.paragraphIds();
+  session.applyTreeOps([{ op: 'splitParagraph', paragraphId: paragraphId!, offset: 2 }]);
+  expect(faces()).toEqual(['Face One', 'Face One', plain]);
+  const properties = [{ localName: 'pStyle', attributes: { val: 'Two' } }];
+  session.applyTreeOps([
+    { op: 'setParagraphProperties', paragraphId: paragraphId!, properties },
+  ]);
+  expect(faces()).toEqual(['Face Two', 'Face One', plain]);
+  expect(session.effectiveRunDefaults('no such paragraph').fontFamily).toBe(plain);
+});
+
 describe('the headers of the sections', () => {
   const HEADER = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/header';
   const section = (id: string, title = '') =>

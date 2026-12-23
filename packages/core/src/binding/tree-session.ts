@@ -57,6 +57,7 @@ import {
   ensureHyperlinkRelationship,
   buildBookmarkIndex,
   relationshipTargetIn,
+  findNode,
   normalizeParagraphIdentity,
   paragraphTextOf,
   type BookmarkIndex,
@@ -450,34 +451,19 @@ export function openSession<Extension extends object>(
   let runDefaultsResolver:
     | ((styleId: string | null, runProperties?: readonly RunPropertyLike[]) => StyleRunDefaults)
     | null = null;
-  // Paragraph -> pStyle, per revision. Style-part repair clears this cache explicitly.
-  let pStyleCache: { readonly revision: number; readonly byId: Map<string, string | null> } | null =
-    null;
-  // The same map for header, footer, and note paragraphs, keyed by those parts' identities:
-  // an edit replaces a part rather than mutating it. Read only for a paragraph outside the body.
-  let furniturePStyleCache: {
-    readonly parts: readonly OoxmlPart[];
-    readonly byId: Map<string, string | null>;
-  } | null = null;
-  const furniturePStyleOf = (paragraphId: string): string | null => {
-    const parts = furnitureAndNoteParts();
-    let cache = furniturePStyleCache;
-    if (
-      !cache ||
-      cache.parts.length !== parts.length ||
-      cache.parts.some((part, index) => part !== parts[index])
-    ) {
-      const byId = new Map<string, string | null>();
-      for (const part of parts) {
-        for (const paragraph of allParagraphs(part)) {
-          if (paragraph.kind === 'textValue') continue;
-          byId.set(paragraph.id, paragraphStyleId(paragraph) ?? null);
-        }
-      }
-      cache = { parts, byId };
-      furniturePStyleCache = cache;
+  const pStyleIn = (part: OoxmlPart, paragraphId: string): string | null | undefined => {
+    const paragraph = findNode(part, paragraphId);
+    return paragraph?.kind === 'paragraph' ? (paragraphStyleId(paragraph) ?? null) : undefined;
+  };
+  /** The style that a paragraph names, in the body or else in a header, a footer or a note. */
+  const pStyleOf = (paragraphId: string): string | null => {
+    const inBody = pStyleIn(bodyStore().part, paragraphId);
+    if (inBody !== undefined) return inBody;
+    for (const part of furnitureAndNoteParts()) {
+      const found = pStyleIn(part, paragraphId);
+      if (found !== undefined) return found;
     }
-    return cache.byId.get(paragraphId) ?? null;
+    return null;
   };
   let outlineCache: {
     readonly revision: number;
@@ -853,21 +839,7 @@ export function openSession<Extension extends object>(
           stylesRootNow,
           collectDocumentThemeFonts(themeRootNow, settingsRootNow)
         );
-        const store = bodyStore();
-        if (!pStyleCache || pStyleCache.revision !== store.revision) {
-          const byId = new Map<string, string | null>();
-          for (const paragraph of allParagraphs(store.part)) {
-            // `allParagraphs` collects paragraph ELEMENTS but is typed OoxmlNode.
-            if (paragraph.kind === 'textValue') continue;
-            byId.set(paragraph.id, paragraphStyleId(paragraph) ?? null);
-          }
-          pStyleCache = { revision: store.revision, byId };
-        }
-        // A header, footer, or note paragraph inherits from its own paragraph style too.
-        const styleId = pStyleCache.byId.has(paragraphId)
-          ? (pStyleCache.byId.get(paragraphId) ?? null)
-          : furniturePStyleOf(paragraphId);
-        return runDefaultsResolver(styleId, runProperties);
+        return runDefaultsResolver(pStyleOf(paragraphId), runProperties);
       },
 
       documentOutline() {
