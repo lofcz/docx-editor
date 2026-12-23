@@ -112,6 +112,48 @@ test('a reservation in a table cell makes its row higher, and gives the height b
   }
 });
 
+test('a widget as high as its text keeps the lines together in a cell, and changes no text', async () => {
+  const five = p('One').replace('</w:r>', '<w:br/><w:t>a</w:t>'.repeat(4) + '</w:r>');
+  const table =
+    '<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr>' +
+    '<w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr>' +
+    `<w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${five}</w:tc></w:tr></w:tbl>`;
+  const rowsOn = (doc: ReturnType<typeof open>) =>
+    doc.surface
+      .layout()
+      .pages.map(
+        (page) =>
+          page.fragments.flatMap((block) => (block.kind === 'table' ? block.rows : [])).length
+      );
+  // The table opens at the end of the first page and goes on over the page break.
+  let above = 20;
+  let doc = open(docx(p('Text').repeat(above) + table + p('After')));
+  while (rowsOn(doc)[1] !== 1 && above < 90) {
+    doc.close();
+    doc = open(docx(p('Text').repeat((above += 1)) + table + p('After')));
+  }
+  try {
+    expect(rowsOn(doc)).toEqual([1, 1]);
+    const cell = doc.surface.session
+      .paragraphIds()
+      .find((id) => paragraphTextOf(doc.surface.session.part(), id).startsWith('One'))!;
+    const frames = doc.frames();
+    doc.surface.setBlockReservations(new Map([[doc.idOf('After'), 0]]));
+    await settle();
+    expect(doc.frames()).toBe(frames);
+    doc.surface.setBlockReservations(
+      new Map([
+        [doc.idOf('After'), 0],
+        [cell, 0],
+      ])
+    );
+    await settle();
+    expect(rowsOn(doc)).toEqual([0, 1]);
+  } finally {
+    doc.close();
+  }
+});
+
 test('contextual spacing never absorbs a reservation', async () => {
   const doc = open(docx(contextual('One') + contextual('Two') + contextual('Three')));
   try {

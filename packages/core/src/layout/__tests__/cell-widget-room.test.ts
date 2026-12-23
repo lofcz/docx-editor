@@ -40,7 +40,7 @@ function idOf(part: OoxmlPart, text: string): string {
 
 function documentOf(body: string) {
   const part = load(body);
-  const state = createBlockReservationState();
+  const state = createBlockReservationState(() => true);
   const live = { session: createLayoutSession(), cache: createParagraphLayoutCache<never>() };
   let revision = 0;
   const lay = (options = {}): SemanticLayout =>
@@ -125,6 +125,42 @@ test('a widget that does not fit goes to the next page with its paragraph', () =
   expect(texts(0)).not.toContain('widget');
   expect(texts(1)).toContain('widget');
   expect(last!.box.height).toBeGreaterThanOrEqual(72);
+});
+
+/** A paragraph of several lines, named by the first of them. */
+const lines = (text: string, count: number): string => {
+  const rest = Array.from({ length: count - 1 }, (_, at) => `<w:br/><w:t>${text}-${at}</w:t>`);
+  return p(text).replace('</w:r>', `${rest.join('')}</w:r>`);
+};
+
+test('a widget as high as its text goes to the next page with all lines of its paragraph', () => {
+  // Three lines are left below the text, and the paragraphs have five.
+  const room = documentOf(p('text')).pages().pages[0]!.contentBox.height;
+  const above = Array.from({ length: Math.floor(room / 12) - 3 }, (_, at) => p(`line${at}`));
+  const both = row(lines('left', 5), lines('right', 5));
+  const document = documentOf(above.join('') + table([both]) + p('After'));
+  const heights = (): readonly (readonly number[])[] =>
+    [0, 1].map((page) => rowsOn(document.live(), page).map(({ box }) => Math.round(box.height)));
+  const [[start], [rest]] = heights() as [[number], [number]];
+  expect(start).toBeLessThan(60);
+  expect(rest).toBeLessThan(60);
+  // The hidden text is as high as the widget, so the host asks for no more room.
+  expect(document.reserve({ left: 0, right: 0 })).toBe(true);
+  expect(document.reserve({ left: 0, right: 0 })).toBe(false);
+  document.pages();
+  expect(heights()[0]).toEqual([]);
+  expect(heights()[1]![0]).toBeGreaterThanOrEqual(60);
+  document.reserve({});
+  expect(heights()).toEqual([[start], [rest]]);
+});
+
+test('text higher than a page breaks also below a widget', () => {
+  const room = documentOf(p('text')).pages().pages[0]!.contentBox.height;
+  const long = lines('long', Math.ceil(room / 12) + 5);
+  const document = documentOf(p('Before') + table([row(long, p('beside'))]));
+  const before = plain(document.pages());
+  document.reserve({ long: 0 });
+  expect(plain(document.pages())).toEqual(before);
 });
 
 test('a widget higher than a page is cut at the bottom of its page', () => {

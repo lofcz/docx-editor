@@ -9,6 +9,7 @@ import type {
   SurfaceContentControlCollapse,
 } from './surface-content-control-collapse.ts';
 
+import { paragraphMaybeInTableCell } from './caret-table-candidate.ts';
 import { changedDisclosure } from './disclosure-viewport.ts';
 
 interface SurfaceBlockViewDeps {
@@ -29,11 +30,11 @@ export function createSurfaceBlockView(
   configureInitialBlockView?: ConfigureInitialBlockView
 ) {
   const state = createContentControlCollapseState();
-  const reservations = createBlockReservationState();
   const part = () => {
     const pkg = session.currentPackage();
     return pkg.parts.get(pkg.mainDocumentPart)!;
   };
+  const reservations = createBlockReservationState((id) => paragraphMaybeInTableCell(part(), id));
   if (configureInitialBlockView) {
     const pkg = session.currentPackage();
     const initialPart = pkg.parts.get(pkg.mainDocumentPart)!;

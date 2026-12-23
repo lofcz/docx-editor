@@ -44,6 +44,8 @@ export interface BlockReservations {
   readonly epoch: string;
   /** Points reserved after the paragraph's last line, or 0. */
   extraAfter(paragraphId: string): number;
+  /** Whether a widget lies over the paragraph of a cell without a need for more room. */
+  coversInCell?(paragraphId: string): boolean;
   /** Extra indents of a body paragraph or an in-flow table, keyed by node ID. */
   insetOf?(nodeId: string): BlockInset | undefined;
   /** Where the paragraph stands in the group one widget covers, or undefined outside a group. */
@@ -84,6 +86,7 @@ export function blockReservationToken(
     (place ? `|group:${place}` : '') +
     (box ? `|initial:${box.key}` : '') +
     (extra > 0 ? `|reserve:${extra}` : '') +
+    (reservations?.coversInCell?.(nodeId) ? '|covered' : '') +
     (inset ? `|inset:${inset.left},${inset.right},${inset.top ?? 0},${inset.bottom ?? 0}` : '')
   );
 }
@@ -216,7 +219,8 @@ const NO_WIDGET: CellWidgetRoom = { after: 0, movesOn: false };
 /**
  * The widget over a paragraph in a cell, whose placed lines end at `bottom`. What does not fit goes
  * on with its paragraph, as in the text. A page that the paragraph `opens` keeps it, and cuts the
- * widget at its bottom.
+ * widget at its bottom. The hidden text can be as high as the widget: then nothing is reserved, and
+ * the lines stay together all the same, unless no page holds them.
  */
 export function cellWidgetRoom(
   reservations: BlockReservations | undefined,
@@ -231,7 +235,18 @@ export function cellWidgetRoom(
 ): CellWidgetRoom {
   const { bottom, pageBottom, complete, opens } = at;
   const after = paragraphReservation(reservations, entry, lines, () => pageBottom);
-  if (after <= 0) return NO_WIDGET;
+  if (after <= 0) {
+    const id = entry.paragraph.id;
+    const covered = reservations?.coversInCell?.(id) || initialBlockBoxOf(reservations, id);
+    if (
+      !covered ||
+      complete ||
+      opens ||
+      lines.reduce((sum, line) => sum + line.height, 0) > pageBottom
+    )
+      return NO_WIDGET;
+    return { after: 0, movesOn: true };
+  }
   const left = complete ? Math.max(0, pageBottom - bottom) : 0;
   return { after: Math.min(after, left), movesOn: !opens && after > left + 0.001 };
 }
@@ -315,9 +330,12 @@ export function closingRoom(
 
 /**
  * Mutable host-side holder. `set` and `setInsets` each replace their whole map and report
- * whether any value changed; `option` is the frozen view a layout pass reads.
+ * whether any value changed; `option` is the frozen view a layout pass reads. An entry of 0 tells
+ * of a widget that needs no more room. That matters only to a paragraph that `standsInCell`.
  */
-export function createBlockReservationState(): {
+export function createBlockReservationState(
+  standsInCell: (paragraphId: string) => boolean = () => false
+): {
   setInitialHeights(
     heights: ReadonlyMap<string, (widthPt: number) => number>,
     current: (paragraphId: string) => boolean
@@ -331,6 +349,7 @@ export function createBlockReservationState(): {
   const predicted = new Map<string, number>();
   let insets = new Map<string, BlockInset>();
   let places = new Map<string, 'inner' | 'last'>();
+  let covered: ReadonlySet<string> = new Set();
   let generation = 0;
   let current: BlockReservations | undefined;
   const publish = () => {
@@ -338,16 +357,20 @@ export function createBlockReservationState(): {
     const frozen = values,
       frozenInsets = insets,
       frozenPlaces = places,
+      frozenCovered = covered,
       boxes = opening;
-    current =
-      frozen.size === 0 && frozenInsets.size === 0 && frozenPlaces.size === 0 && boxes.size === 0
-        ? undefined
-        : Object.freeze({
-            epoch: `reserve:${generation}`,
-            extraAfter: (paragraphId: string) => frozen.get(paragraphId) ?? 0,
-            insetOf: (nodeId: string) => frozenInsets.get(nodeId),
-            groupPlaceOf: (paragraphId: string) => frozenPlaces.get(paragraphId),
-          });
+    const isEmpty = [frozen, frozenInsets, frozenPlaces, frozenCovered, boxes].every(
+      ({ size }) => size === 0
+    );
+    current = isEmpty
+      ? undefined
+      : Object.freeze({
+          epoch: `reserve:${generation}`,
+          extraAfter: (paragraphId: string) => frozen.get(paragraphId) ?? 0,
+          coversInCell: (paragraphId: string) => frozenCovered.has(paragraphId),
+          insetOf: (nodeId: string) => frozenInsets.get(nodeId),
+          groupPlaceOf: (paragraphId: string) => frozenPlaces.get(paragraphId),
+        });
     if (current && boxes.size) openingBoxes.set(current, boxes);
   };
   return {
@@ -378,13 +401,19 @@ export function createBlockReservationState(): {
         nextPlaces.size !== places.size ||
         [...nextPlaces].some(([id, place]) => places.get(id) !== place);
       const normalized = new Map<string, number>();
+      const nextCovered = new Set<string>();
       for (const [id, points] of next) {
+        if (typeof id !== 'string' || !id) continue;
         const value = quantizeBlockReservation(points);
-        if (typeof id === 'string' && id && value > 0) normalized.set(id, value);
+        if (value > 0) normalized.set(id, value);
+        else if (covered.has(id) || standsInCell(id)) nextCovered.add(id);
       }
+      const recovered =
+        nextCovered.size !== covered.size || [...nextCovered].some((id) => !covered.has(id));
       const measuredOpening = opening.size ? [...next.keys()].filter((id) => opening.has(id)) : [];
       if (
         !regrouped &&
+        !recovered &&
         !measuredOpening.length &&
         normalized.size === values.size &&
         [...normalized].every(([id, value]) => values.get(id) === value)
@@ -393,6 +422,7 @@ export function createBlockReservationState(): {
       // The measured box takes ownership. Equal geometry leaves the painted pages intact.
       const changed =
         regrouped ||
+        recovered ||
         [...values.keys()].some((id) => !normalized.has(id)) ||
         [...normalized].some(([id, height]) => (values.get(id) ?? predicted.get(id)) !== height) ||
         measuredOpening.some((id) => !normalized.has(id) && (predicted.get(id) ?? 0) > 0);
@@ -405,6 +435,7 @@ export function createBlockReservationState(): {
       }
       values = normalized;
       places = nextPlaces;
+      covered = nextCovered;
       publish();
       return changed;
     },
