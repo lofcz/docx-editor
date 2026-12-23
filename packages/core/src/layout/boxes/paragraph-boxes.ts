@@ -8,6 +8,7 @@
 // from the break cache, or are broken again. Profiles are small and stay with their node.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import { blockReservationToken } from '../block-reservations.ts';
 import { anchoredDrawingAtomsInParagraph } from '../drawing-atom-walk.ts';
 import type { ParagraphLayoutCache } from '../layout-cache.ts';
 import { readOnlyBreakCache } from '../paragraph-cache-peek.ts';
@@ -81,14 +82,14 @@ export class ParagraphBoxes {
    * text. `before` is a box of that paragraph, whose lines above the edit stay.
    */
   boxOf(found: PreparedParagraph, content?: OoxmlElement, before?: ParagraphBox): ParagraphBox {
-    const { context, environment } = this.inputs;
+    const { context } = this.inputs;
     const entry = content ? withContent(found, content) : found;
     const { paragraph } = entry;
     const input: BoxInput = {
       block: paragraph.id,
       content: paragraph,
       widthPt: entry.available,
-      environment,
+      environment: this.environmentOf(paragraph),
     };
     const listItem = this.listItemOf(entry);
     const reads = this.markerReads(entry, listItem);
@@ -131,7 +132,7 @@ export class ParagraphBoxes {
     if (
       !box ||
       box.input.widthPt !== entry.available ||
-      box.input.environment !== this.inputs.environment ||
+      box.input.environment !== this.environmentOf(entry.paragraph) ||
       !sameReads(box.reads, this.markerReads(entry, this.listItemOf(entry)))
     )
       return undefined;
@@ -161,6 +162,12 @@ export class ParagraphBoxes {
     this.lines.delete(box);
     this.lines.set(box, lines);
     if (this.lines.size > HELD_LINES) this.lines.delete(this.lines.keys().next().value!);
+  }
+
+  /** The environment of the section, and the room that the view keeps around this paragraph. */
+  private environmentOf({ id }: OoxmlElement): string {
+    const { context, environment } = this.inputs;
+    return environment + blockReservationToken(context.options.blockReservations, id);
   }
 
   private listItemOf(entry: PreparedParagraph): ResolvedListItem | undefined {

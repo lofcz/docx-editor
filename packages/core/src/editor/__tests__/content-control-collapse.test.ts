@@ -95,7 +95,30 @@ test('collapse removes body flow while canonical content, history, and saved sem
   }
 });
 
-test('a returning disclosure reuses its layout and checks changed host reservations', () => {
+test('a fold leaves the pages before it as they are', () => {
+  const doc = open(
+    Array.from({ length: 200 }, (_, at) => p(`Before ${at}`)).join('') +
+      sdt(p('Summary'), p('Answer')) +
+      p('After')
+  );
+  const owner = doc.ownerOf('Summary');
+  try {
+    const before = doc.surface.layout().pages;
+    expect(before.length).toBeGreaterThan(3);
+    for (const requests of [new Map([[owner, doc.idOf('Summary')]]), new Map()]) {
+      expect(doc.surface.setCollapsedContentControls(requests).ok).toBe(true);
+      doc.surface.flushPendingInput();
+      const { placed, total } = doc.surface.state().perf;
+      expect(placed).toBeGreaterThan(0);
+      expect(placed).toBeLessThan(total / 3);
+      expect(doc.surface.layout().pages[0]!.fragments).toEqual(before[0]!.fragments);
+    }
+  } finally {
+    doc.close();
+  }
+});
+
+test('a returning disclosure has its old places and checks changed host reservations', () => {
   const doc = open(p('Before') + sdt(p('Summary'), p('Answer')) + p('After'));
   const owner = doc.ownerOf('Summary');
   const folded = new Map([[owner, doc.idOf('Summary')]]);
@@ -109,7 +132,6 @@ test('a returning disclosure reuses its layout and checks changed host reservati
     const expandedY = doc.caret('After')!.y;
     change(false);
     change(true);
-    expect(doc.surface.state().perf.placed).toBe(0);
     expect(doc.caret('After')!.y).toBe(expandedY);
 
     change(false);
@@ -122,7 +144,7 @@ test('a returning disclosure reuses its layout and checks changed host reservati
   }
 });
 
-test('the first return to measured disclosure bodies reuses the settled geometry', () => {
+test('the first return to measured disclosure bodies has the settled geometry', () => {
   const field =
     '<w:p><w:sdt><w:sdtPr/><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt></w:p>';
   const source = sdt(p('First'), field) + sdt(p('Second'), p('Details')) + p('After');
@@ -148,7 +170,6 @@ test('the first return to measured disclosure bodies reuses the settled geometry
     const expected = fresh.caret('After')!.y;
     fold(true);
     fold(false);
-    expect(live.surface.state().perf.placed).toBe(0);
     expect(live.caret('After')!.y).toBe(expected);
     fold(true);
     setSurfaceInlineWidgetMetrics(live.surface, measure(96));

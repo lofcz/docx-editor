@@ -61,7 +61,9 @@ function nameOf(table: object | undefined): number {
 /**
  * The environment of a section's boxes: the epochs that its prepass compares. References and
  * drawings count as a whole here, so a new value of one makes every box of the section again.
- * Unless the epochs are `known`, nothing says that two passes have the same inputs.
+ * Folds and the room that the view keeps around a block are not part of it: they move blocks and
+ * change no other box. Unless the epochs are `known`, nothing says that two passes have the same
+ * inputs.
  */
 const boxEnvironment = (prepass: SectionPrepassInputs, known: boolean): string =>
   [
@@ -72,7 +74,7 @@ const boxEnvironment = (prepass: SectionPrepassInputs, known: boolean): string =
     nameOf(prepass.styleCascade),
     nameOf(prepass.numberingIndex),
     prepass.drawingEpoch,
-    prepass.projectionEpoch,
+    prepass.baseProjectionEpoch,
     prepass.tocToken,
     prepass.refToken,
   ].join('\0');
