@@ -1,8 +1,15 @@
 import { expect, test } from 'bun:test';
-import { canonicalOoxmlFingerprint, readOoxmlPart } from '@docx-editor.dev/core/store';
+import {
+  canonicalOoxmlFingerprint,
+  readOoxmlPart,
+  type OoxmlElement,
+} from '@docx-editor.dev/core/store';
 import { resolveEditorModules } from '../../contracts/modules.ts';
 import type { ParagraphAppearanceContribution } from '../../contracts/paragraph-appearance.ts';
-import { withParagraphAppearance } from '../paragraph-appearance.ts';
+import {
+  withParagraphAppearance,
+  withParagraphAppearanceDefaults,
+} from '../paragraph-appearance.ts';
 import { buildStyleCascadeTable } from '../style-cascade.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { linesOf } from '../semantic-records.ts';
@@ -97,6 +104,22 @@ test('ordinary Word controls stay untouched, and fact inputs are immutable', () 
   });
   expect(spans(layout).find((span) => span.text === 'Task')!.style.strike).toBe(false);
   expect(calls).toBe(1);
+});
+
+test('the text of a paragraph without controls is not read', () => {
+  const [body] = part('<w:p><w:r><w:t>Pasted text</w:t></w:r></w:p>').root.children;
+  const paragraph = (body as OoxmlElement).children[0] as OoxmlElement;
+  let reads = 0;
+  const run = Object.defineProperty({ ...paragraph.children[0]! }, 'children', {
+    get() {
+      reads++;
+      return (paragraph.children[0] as OoxmlElement).children;
+    },
+  }) as OoxmlElement;
+  const styles = withParagraphAppearance(buildStyleCascadeTable(null), contribution, 'proposed');
+  const plain = { ...paragraph, children: [run] } as OoxmlElement;
+  expect(withParagraphAppearanceDefaults(styles, plain, [])).toEqual([]);
+  expect(reads).toBe(0);
 });
 
 test('reused IDs with changed callbacks invalidate layout caches and conflicting registrations refuse', () => {

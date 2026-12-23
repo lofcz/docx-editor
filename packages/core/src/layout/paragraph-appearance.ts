@@ -102,7 +102,6 @@ function controlsOf(
   filter: RevisionAuthorFilter | undefined
 ): readonly ParagraphAppearanceControl[] {
   if (paragraph.kind !== 'paragraph') return Object.freeze([]);
-  const offsets = paragraphOffsetIndex(paragraph);
   const controls: ParagraphAppearanceControl[] = [];
   const queue: { node: OoxmlNode; depth: number; revisions: readonly RevisionAttribution[] }[] = [
     { node: paragraph, depth: 0, revisions: [] },
@@ -118,7 +117,8 @@ function controlsOf(
     const revisions = attribution ? withRevision(entry.revisions, attribution) : entry.revisions;
     if (!revisionsVisible(revisions, mode === 'all-markup' ? 'proposed' : mode, filter)) continue;
     if (node.kind === 'contentControl') {
-      const range = offsets.spanOf(node);
+      // Kept with the paragraph. Most paragraphs have no control, and then nobody asks for it here.
+      const range = paragraphOffsetIndex(paragraph).spanOf(node);
       if (range) {
         if (controls.length >= 256)
           throw new RangeError('Paragraph appearance has too many controls.');
