@@ -226,6 +226,8 @@ class DrawingRoom implements FloatRoom {
   private readonly inFrames = new Set<string>();
   /** Where the drawings of a paragraph stood when it was broken last, and how often it was. */
   private readonly own = new Map<string, { zones: readonly ExclusionZone[]; rounds: number }>();
+  /** How far the first line of a paragraph lands below its place (`landing`). */
+  private readonly landings = new Map<string, number>();
   /** The lines of paragraphs ahead, where the keep rules asked for them last. */
   private readonly ahead = new Map<
     string,
@@ -394,7 +396,12 @@ class DrawingRoom implements FloatRoom {
     before: () => FlowBlock | undefined
   ): 'aside' | 'cut' | null {
     if (block.box.profile.kind === 'table') {
-      const table = this.positioned.take(block, y, region, bottomWith);
+      const table = this.positioned.take(
+        block,
+        y + this.anchorLanding(block.id, y, region),
+        region,
+        bottomWith
+      );
       return table && (table === 'text' ? 'cut' : 'aside');
     }
     if (this.goesOnInText(block, before)) return null;
@@ -523,10 +530,12 @@ class DrawingRoom implements FloatRoom {
     const own = this.own.get(block.id)?.zones ?? [];
     const others = own.length > 0 ? [...own, ...this.zones()] : this.zones();
     const top = place.top - place.spaceBefore - place.ruleRoom;
+    if (place.opens && this.positioned.waitingAt(block.id).length > 0)
+      this.landings.set(block.id, this.landingAt(entry, index, place, region));
     const zones = place.opens
       ? this.positioned.zonesAt(
           block.id,
-          top,
+          top + this.landing(block.id),
           region,
           this.frames.zonesAt({ id: block.id, y: place.top, top, region }, others)
         )
@@ -641,8 +650,7 @@ class DrawingRoom implements FloatRoom {
     if (profile.kind !== 'paragraph') return null;
     const zones = this.zones();
     const known = ahead.get(block.id);
-    if (known?.y === y && known.zones === zones && known.width === region.width)
-      return known.lines;
+    if (known?.y === y && known.zones === zones && known.width === region.width) return known.lines;
     const index = layout.positionOf(block.id);
     const entry = layout.paragraphAt(index, region.width);
     if (!entry || entry.frame) return null;
@@ -751,7 +759,12 @@ class DrawingRoom implements FloatRoom {
         const above = placement.placementZonesForLine(entry, index, lines, 0, 0, y, new Map());
         const extent = pendingLineFlowExtentAtPlacement(y, lines[0]!, above, tail);
         if (!opens) return extent;
-        const tables = this.positioned.bandBeside(block.id, y, extent, region);
+        const tables = this.positioned.bandBeside(
+          block.id,
+          y + this.landing(block.id),
+          extent,
+          region
+        );
         return Math.max(extent, this.frames.bandBeside(lines), tables);
       },
       tableSkip: (y) => {
@@ -790,6 +803,42 @@ class DrawingRoom implements FloatRoom {
         return own + tall <= height;
       },
     };
+  }
+
+  /** The `landing` of the anchor of a table whose turn comes at `y`, before the anchor's own. */
+  private anchorLanding(table: string, y: number, region: ColumnRegion): number {
+    const anchor = this.positioned.anchorInRun(table);
+    if (anchor === undefined || this.zones().length === 0) return 0;
+    const index = this.layout.positionOf(anchor);
+    const entry = this.layout.paragraphAt(index, region.width);
+    if (!entry || entry.frame) return 0;
+    const place = { offset: 0, opens: true, top: y, spaceBefore: 0, ruleRoom: 0, joined: 0 };
+    return this.landingAt(entry, index, place, region);
+  }
+
+  /** The `landing` of a paragraph that opens at `place`. */
+  private landingAt(
+    entry: PreparedParagraph,
+    index: number,
+    place: BesidePlace,
+    region: ColumnRegion
+  ): number {
+    const { id } = entry.paragraph;
+    // Its own floats move with the text, so they never move where it lands.
+    const zones = this.zones().filter(({ anchorParagraphId }) => anchorParagraphId !== id);
+    const [line] = zones.length > 0 ? this.breaker(entry, index, place, region, zones)() : [];
+    const band = line
+      ? topAndBottomSkipBeforeLine(place.top, line.height, zones, place.spaceBefore)
+      : 0;
+    return Math.max(line?.exclusionSkipBefore ?? 0, band);
+  }
+
+  /**
+   * How far the floats of other paragraphs move the first line of one down. Its positioned tables
+   * measure from there (`w:tblpY`), so text and table keep the distance that the author gave them.
+   */
+  private landing(paragraph: string): number {
+    return this.landings.get(paragraph) ?? 0;
   }
 
   /** The part of a first line's skip that wrapping bands caused, not the anchor's own clearance. */
@@ -1109,7 +1158,7 @@ class DrawingRoom implements FloatRoom {
       const asides = this.asides();
       this.frames.publish(anchor, this.framePictures(region));
       this.seen = null;
-      this.positioned.publish(paragraph.id, top - opening, region);
+      this.positioned.publish(paragraph.id, top - opening + this.landing(paragraph.id), region);
       this.shareFrames(asides);
       this.seen = null;
     }

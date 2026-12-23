@@ -63,6 +63,10 @@ const CUT: readonly string[] = [
 ];
 const CUT_REASON = 'a word was cut beside the table, with room for it on the other side';
 
+/** Stories where text went below a table, because a picture further down kept it in the text run. */
+const BELOW: readonly string[] = ['pictures 11/15', 'pictures 11/12'];
+const BELOW_REASON = 'text stood below a table whose cells no picture reaches, not beside it';
+
 const storyOf = (seed: number, wanted: Wanted, mode: number) => {
   const body = randomBody(seed, wanted);
   return wanted.notes ? documentWithNotes(body, seed, mode) : document(body, mode);
@@ -115,7 +119,9 @@ for (const [name, wanted] of Object.entries(KINDS))
           ? REASONS[name]!
           : CUT.includes(`${name} ${id}`)
             ? CUT_REASON
-            : undefined;
+            : BELOW.includes(`${name} ${id}`)
+              ? BELOW_REASON
+              : undefined;
         const notes = layout.pages.map(({ footnotes }) =>
           (footnotes?.notes ?? []).map(({ scopeId, box }) => [scopeId, box.y, box.height])
         );

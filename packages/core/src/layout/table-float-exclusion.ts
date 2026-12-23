@@ -259,8 +259,17 @@ export function admitsAtAnchor(
 ): boolean {
   const structure = floatTableStructure(table, flow.width, deps) ?? undefined;
   const cellsTop = cellsTopAtAnchor(structure, deps, flow);
+  const cellsBottom = (): number =>
+    cellsTop === undefined || structure?.float?.vertAnchor !== 'text'
+      ? Infinity
+      : cellsTop +
+        floatingTableBand(table, flow.width, deps, flow.bottom) -
+        Math.max(0, structure.float.yPt);
   if (
-    hasEarlierCellExclusions(table, flow.zones, deps, flow.page, cellsTop, structure, flow.frames)
+    hasEarlierCellExclusions(
+      ...([table, flow.zones, deps, flow.page, cellsTop, structure, flow.frames] as const),
+      cellsBottom
+    )
   )
     return false;
   if (breaksAcrossPages(table, deps, flow)) return false;
@@ -730,10 +739,20 @@ const earliestExclusions = new WeakMap<
   }
 >();
 
-// A page-fixed wp:wrapSquare (CT_WrapSquare, ECMA-376 Part 1 §20.4.2.17)
-// cannot follow text down. When its band clears the w:tblpPr grid
-// (CT_TblPPr, §17.4.57), the paragraph can use the gap between them.
-function fixedSquareClearsGrid(
+/** From where to where an object keeps text away. The band of a contour spans the whole column. */
+function reachAcross({ input, verticalBand }: ExclusionZone): readonly [number, number] {
+  const { polygon, wrapDistances } = input;
+  if (!polygon || polygon.length === 0)
+    return [verticalBand.x, verticalBand.x + verticalBand.width];
+  const across = polygon.map(({ x }) => x);
+  return [Math.min(...across) - wrapDistances.left, Math.max(...across) + wrapDistances.right];
+}
+
+// An object with text on both sides (wp:wrapSquare, CT_WrapSquare, ECMA-376 Part 1 §20.4.2.17, or
+// a contour) moves nothing above or beside its band. When that band clears the w:tblpPr grid
+// (CT_TblPPr, §17.4.57), the paragraph can use the gap between them. The object is anchored before
+// the table, so the table does not move it.
+function objectStandsBesideGrid(
   zone: ExclusionZone,
   structure: SemanticTableStructure | undefined,
   frames: TableAnchorFrames | undefined,
@@ -741,19 +760,15 @@ function fixedSquareClearsGrid(
 ): boolean {
   if (
     zone.sourceKind ||
-    !zone.pageFramedBand ||
-    zone.input.mode !== 'square' ||
+    zone.input.mode === 'topAndBottom' ||
     zone.input.textSide !== 'bothSides' ||
     !frames ||
     structure?.float?.vertAnchor !== 'text'
   )
     return false;
   const left = positionedTableOriginX(structure, frames, compatibilityMode);
-  const band = zone.verticalBand;
-  return (
-    band.x + band.width <= left ||
-    band.x >= left + structure.columnWidthsPt.reduce((sum, width) => sum + width, 0)
-  );
+  const [from, to] = reachAcross(zone);
+  return to <= left || from >= left + structure.columnWidthsPt.reduce((sum, own) => sum + own, 0);
 }
 
 /**
@@ -764,8 +779,8 @@ function fixedSquareClearsGrid(
  * (`wp:wrapSquare`, `CT_WrapSquare`, ECMA-376 Part 1, 20.4.2.17), contour (`wp:wrapTight`,
  * `CT_WrapTight`, 20.4.2.19; `wp:wrapThrough`, `CT_WrapThrough`, 20.4.2.18), and top-and-bottom
  * (`wp:wrapTopAndBottom`, `CT_WrapTopBottom`, 20.4.2.20). The table then floats, and the text
- * after it wraps beside it. A band that reaches down to the cells keeps the table in the row
- * flow unless a fixed square leaves the entire grid clear.
+ * after it wraps beside it. The same holds for a band that starts below `cellsBottom`. A band that
+ * reaches the cells keeps the table in the row flow unless it leaves the entire grid clear.
  */
 export function hasEarlierCellExclusions(
   table: OoxmlElement,
@@ -774,7 +789,8 @@ export function hasEarlierCellExclusions(
   firstPage = 0,
   cellsTop?: number,
   structure?: SemanticTableStructure,
-  frames?: TableAnchorFrames
+  frames?: TableAnchorFrames,
+  cellsBottom: () => number = () => Infinity
 ): boolean {
   if (!deps.pageExclusionZones || !zones?.size) return false;
   if (cellsTop !== undefined) {
@@ -782,8 +798,9 @@ export function hasEarlierCellExclusions(
     const wrapsCells = (zone: ExclusionZone) =>
       zone.sourceKind !== 'table' &&
       zone.verticalBand.y + zone.verticalBand.height > cellsTop + 0.001 &&
-      !fixedSquareClearsGrid(zone, structure, frames, deps.compatibilityMode) &&
-      (deps.paragraphOrderIndex?.(zone.anchorParagraphId) ?? zone.sourceOrder) < tableOrder;
+      !objectStandsBesideGrid(zone, structure, frames, deps.compatibilityMode) &&
+      (deps.paragraphOrderIndex?.(zone.anchorParagraphId) ?? zone.sourceOrder) < tableOrder &&
+      zone.verticalBand.y < cellsBottom() - 0.001;
     if (zones.get(firstPage)?.some(wrapsCells)) return true;
     return hasEarlierCellExclusions(table, zones, deps, firstPage + 1);
   }
