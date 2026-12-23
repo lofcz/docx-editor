@@ -7,6 +7,8 @@
 // every node before it can print, and a rendering service has to receive all of it. So the inline
 // styles become shared classes here, and the editing attributes go.
 
+import { sheetPage } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import type { SemanticLayout } from '../layout/semantic-records.ts';
 import { PAINTED_TEXT_CSS } from './painted-text-sheet.ts';
 import { paintSemanticLayoutWithAuthorSlots, type PaintOptions } from './semantic-paint.ts';
@@ -49,7 +51,15 @@ const EDITING_ATTRIBUTE = /^(?:contenteditable|tabindex|spellcheck|draggable|dat
 const STYLED_ATTRIBUTE =
   /^data-docx-(?:marker|marker-text|scaled|customized|hf-front|z-order|form-checkbox)$|^data-checked$/;
 
+/** Consecutive pages: the position of the first one, from 0, and how many. */
+export interface SheetRange {
+  readonly from: number;
+  readonly count: number;
+}
+
 export interface PrintSheetsOptions {
+  /** The pages to paint. All of them when absent. */
+  readonly range?: SheetRange;
   readonly paint?: PaintOptions;
   readonly authorSlots?: ReadonlyMap<string, number>;
   /** The value of a custom property on the screen, such as the colour of a tracked change. */
@@ -70,13 +80,14 @@ export interface PrintSheets {
 }
 
 /**
- * Paint every page of `layout` as sheets into `root`, an empty element of a document that
- * prints nothing else.
+ * Paint the pages of `layout`, or those of `range`, as sheets into `root`, an empty element of a
+ * document that prints nothing else.
  */
 export async function paintPrintSheets(
   root: HTMLElement,
   layout: SemanticLayout,
   {
+    range,
     paint = {},
     authorSlots,
     variable = () => '',
@@ -121,17 +132,22 @@ export async function paintPrintSheets(
       : {}),
   };
   const pages: HTMLElement[] = [];
+  const sheets = pagesOf(layout);
+  const first = Math.max(0, range?.from ?? 0);
+  const end = Math.min(sheets.count, range ? range.from + range.count : sheets.count);
   // The painter looks at every page it was given, and the browser lays out what it shows. So each
   // group of pages is painted by itself, and the root shows only when all of them are there.
   root.style.display = 'none';
-  for (let at = 0; at < layout.pages.length && !cancelled(); at += PAGES_PER_STEP) {
-    const records = layout.pages.slice(at, at + PAGES_PER_STEP);
+  for (let at = first; at < end && !cancelled(); at += PAGES_PER_STEP) {
+    const records = Array.from({ length: Math.min(PAGES_PER_STEP, end - at) }, (_, next) =>
+      sheetPage(sheets.page(at + next))
+    );
     const group = document.createElement('div');
     root.append(group);
     paintSemanticLayoutWithAuthorSlots(
       group,
       { ...layout, pages: records },
-      { ...options, materialize: new Set(records.map((page) => page.index)) },
+      { ...options, materialize: new Set(records.keys()) },
       authorSlots,
       'text'
     );

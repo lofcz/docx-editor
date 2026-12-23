@@ -256,10 +256,8 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       const styles = view().getComputedStyle(surface.hostElement());
       urgent += 1;
       try {
-        const printed = range
-          ? { ...layout, pages: layout.pages.slice(range.from, range.from + range.count) }
-          : layout;
-        const sheets = await paintPrintSheets(target.body, printed, {
+        const sheets = await paintPrintSheets(target.body, layout, {
+          ...(range ? { range } : {}),
           paint,
           authorSlots,
           variable: (name) => styles.getPropertyValue(name),

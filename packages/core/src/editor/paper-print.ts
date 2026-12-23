@@ -1,6 +1,7 @@
 // The paper pages in a frame of their own: for the browser's print dialog, and as one HTML
 // document with its fonts and pictures for a service that renders a PDF.
 
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { cmapMapsCodePoint, unicodeCmapSubtable } from '../layout/sfnt-cmap-coverage.ts';
 import type { PaintedFontFace } from './embedded-font-faces.ts';
 import type { PaperPages, PaperRange } from './paper-pages.ts';
@@ -130,7 +131,7 @@ export async function* paperMarkupParts(
 ): AsyncGenerator<PaperMarkupPart, void, undefined> {
   const layout = await pages.layout({ urgent: true });
   const resources = createResources();
-  const total = layout.pages.length;
+  const total = pagesOf(layout).count;
   for (let from = 0; from < total; from += pagesPerPart) {
     const count = Math.min(pagesPerPart, total - from);
     const markup = await withSheets(

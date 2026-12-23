@@ -5,6 +5,7 @@
 // through the surface's own commands (page setup, undo), and the view then shows the new pages.
 
 import type { SemanticLayout } from '@docx-editor.dev/core/layout';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { detachDrawingUrlRegistry } from '../output/semantic-paint-drawings.ts';
 import { paintSemanticLayoutWithAuthorSlots } from '../output/semantic-paint.ts';
 import type { PaperLayout, PaperPages } from './paper-pages.ts';
@@ -141,7 +142,7 @@ export function mountPaperView(
   let place: PaperPlace | null = null;
   function tellPlace(): void {
     if (!shown) return;
-    const pages = shown.layout.pages.length;
+    const pages = pagesOf(shown.layout).count;
     const page = viewportPage(container, shown.layout, scale) ?? 1;
     if (place?.page === page && place.pages === pages) return;
     options.onPages?.((place = { page, pages }));
