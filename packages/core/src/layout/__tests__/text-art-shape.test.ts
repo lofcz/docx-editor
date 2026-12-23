@@ -157,3 +157,17 @@ test('the shadow and a flip count, and the ink says how far it reaches', () => {
   const flipped = glyphs({ text: 'HI', ...vml(136), flip: { x: true, y: false } });
   expect(flipped[0]!.left).toBeCloseTo(WIDTH - plain[0]!.right, 1);
 });
+
+test('a further line on an arch stands inside the first, with whole letters', () => {
+  const guides = textWarpGuides('textArchUp', [])!;
+  const text = 'HIIIH\nHIIIH';
+  const boxes = glyphs({ text, guides, fontSizePt: 24, align: 'stretch' });
+  const [outer, inner] = [boxes.slice(0, 5), boxes.slice(5)];
+  expect(inner[2]!.top).toBeGreaterThan(outer[2]!.bottom);
+  expect(inner[2]!.bottom - inner[2]!.top).toBeCloseTo(outer[2]!.bottom - outer[2]!.top, 0);
+  // The letters stand side by side on the shorter line too.
+  for (const line of [outer, inner])
+    for (const [at, { left }] of line.entries())
+      if (at > 0) expect(left).toBeGreaterThan(line[at - 1]!.left);
+  expect(inner[0]!.left).toBeGreaterThan(outer[0]!.left + 5);
+});

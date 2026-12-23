@@ -25,6 +25,7 @@ import type { TextboxOutlineProjection } from '../store/package/legacy-vml-textb
 
 /** Size the string is measured and, without outlines, drawn at; the fit scales it to the box. */
 export const TEXT_ART_FONT_SIZE_PT = 100;
+const EMU_PER_POINT = 12_700;
 const INSET_X_PT = 7.2;
 const INSET_Y_PT = 3.6;
 
@@ -235,7 +236,12 @@ export function withGroupTextArts(
   if (known !== undefined) return known;
   const glyphs = arts.flatMap(({ textArt, sizeEmu: { cx, cy }, matrix }) => {
     const [a, b, c, d, e, f] = matrix;
-    const { components = [] } = layoutTextArt(textArt, cx / 12_700, cy / 12_700, measurer);
+    const { components = [] } = layoutTextArt(
+      textArt,
+      cx / EMU_PER_POINT,
+      cy / EMU_PER_POINT,
+      measurer
+    );
     return components.map((component) =>
       freezeVectorShapeComponent({
         ...component,
@@ -315,12 +321,22 @@ export function turnedTextboxBounds(
         readonly strokeHex: string | null;
         readonly strokeWidthPt: number;
         readonly shadow?: Readonly<{ dx: number; dy: number }>;
+        readonly warp?: readonly VectorShapeComponent[];
+        readonly contentRotation?: Readonly<{ degrees: number }>;
       }
     | null
     | undefined,
   frame: LayoutBox = bounds
 ): LayoutBox {
   if (!story) return bounds;
+  if (story.warp) {
+    // Bent text can stand outside its box, as on an arch.
+    const { warp, ...flat } = story;
+    return unionOf(
+      turnedTextboxBounds(bounds, flat, frame),
+      boundsTurnedAbout(warpBounds(warp, frame), story.contentRotation?.degrees ?? 0, frame)
+    );
+  }
   // An outline polygon can leave its box, as a callout's tail does.
   let [left, top, right, bottom] = [0, 0, 1, 1];
   if (story.outline?.kind === 'polygon') {
@@ -365,6 +381,28 @@ export function turnedTextboxBounds(
     y,
     width: turned.width + Math.abs(shadow.dx),
     height: turned.height + Math.abs(shadow.dy),
+  });
+}
+
+/** The box of all glyphs of bent text, whose drawing is `frame`. */
+function warpBounds(warp: readonly VectorShapeComponent[], frame: LayoutBox): LayoutBox {
+  let [left, top, right, bottom] = [0, 0, frame.width, frame.height];
+  for (const { subpathsEmu, strokeWidthEmu } of warp) {
+    const reach = strokeWidthEmu / 2 / EMU_PER_POINT;
+    for (const points of subpathsEmu)
+      for (const point of points) {
+        const [x, y] = [point.x / EMU_PER_POINT, point.y / EMU_PER_POINT];
+        left = Math.min(left, x - reach);
+        top = Math.min(top, y - reach);
+        right = Math.max(right, x + reach);
+        bottom = Math.max(bottom, y + reach);
+      }
+  }
+  return Object.freeze({
+    x: frame.x + left,
+    y: frame.y + top,
+    width: right - left,
+    height: bottom - top,
   });
 }
 

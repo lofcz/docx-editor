@@ -20,13 +20,17 @@ type Placer = (point: Point) => Point;
 /** Ways of the pen that end where they start. */
 export type Rings = readonly (readonly Point[])[];
 
-/** A line of glyphs before it is bent, in points. */
+/** A line of text before it is bent, in points. */
 export interface ArtLine {
   /** The glyphs of each look, on a baseline at 0. */
   readonly parts: readonly Rings[];
-  readonly ink: TextArtOutline['ink'];
+  /** Null for a line without glyphs, which only takes its room. */
+  readonly ink: TextArtOutline['ink'] | null;
   readonly baseline: number;
 }
+type InkedLine = ArtLine & { readonly ink: TextArtOutline['ink'] };
+export const isInked = <Line extends ArtLine>(line: Line): line is Line & Pick<InkedLine, 'ink'> =>
+  line.ink !== null;
 
 const mix = ([ax, ay]: Point, [bx, by]: Point, share: number): Point => [
   ax + (bx - ax) * share,
@@ -68,10 +72,22 @@ export function ringsOf(path: string, longest: number): Rings {
   return rings.filter(({ length }) => length > 2);
 }
 
+const unit = ([x, y]: Point): Point => {
+  const length = Math.hypot(x, y) || 1;
+  return [x / length, y / length];
+};
+/** Down from a line that runs in `direction`. */
+const dropped = ([x, y]: Point, [dx, dy]: Point, distance: number): Point => [
+  x - dy * distance,
+  y + dx * distance,
+];
+
 /** A line of the shape by the way along it, in points. */
 class Track {
   readonly length: number;
   private readonly ends: readonly number[];
+  /** The direction at each point. Between two points it turns evenly, as on the curve. */
+  private readonly directions: readonly Point[];
 
   constructor(private readonly points: readonly Point[]) {
     let sum = 0;
@@ -80,31 +96,44 @@ class Track {
       return (sum += Math.hypot(point[0] - before[0], point[1] - before[1]));
     });
     this.length = sum;
+    this.directions = points.map((point, at) => {
+      const [from, to] = [points[at - 1] ?? point, points[at + 1] ?? point];
+      return unit([to[0] - from[0], to[1] - from[1]]);
+    });
   }
 
   /** Beyond its ends the line goes straight on. */
   at(way: number): { readonly point: Point; readonly direction: Point } {
-    const { points, ends } = this;
+    const { points, ends, directions } = this;
     let to = ends.findIndex((end, at) => at > 0 && end >= way);
     if (to < 0) to = points.length - 1;
-    const [from, end] = [points[to - 1]!, points[to]!];
-    const length = ends[to]! - ends[to - 1]! || 1;
-    const direction: Point = [(end[0] - from[0]) / length, (end[1] - from[1]) / length];
-    const rest = way - ends[to - 1]!;
-    return { point: [from[0] + direction[0] * rest, from[1] + direction[1] * rest], direction };
+    const share = (way - ends[to - 1]!) / (ends[to]! - ends[to - 1]! || 1);
+    const along = Math.min(1, Math.max(0, share));
+    return {
+      point: mix(points[to - 1]!, points[to]!, share),
+      direction: unit(mix(directions[to - 1]!, directions[to]!, along)),
+    };
+  }
+
+  /** The same line further down, away from the text on it. */
+  below(distance: number): Track {
+    if (distance === 0) return this;
+    return new Track(
+      this.points.map((point, at) => dropped(point, this.directions[at]!, distance))
+    );
   }
 }
 
 /** The lines share the bands between the first and the second track, and so on. */
 function between(
-  lines: readonly (ArtLine | null)[],
+  lines: readonly ArtLine[],
   tracks: readonly Track[]
-): readonly (readonly [ArtLine, Placer])[] {
+): readonly (readonly [InkedLine, Placer])[] {
   const bands = tracks.length / 2;
-  const groups = Array.from({ length: bands }, (): ArtLine[] => []);
+  const groups = Array.from({ length: bands }, (): InkedLine[] => []);
   lines.forEach((line, at) => {
     const band = Math.floor((at * bands) / Math.max(bands, lines.length));
-    if (line) groups[band]!.push(line);
+    if (isInked(line)) groups[band]!.push(line);
   });
   return groups.flatMap((group, band) => {
     const top = Math.min(...group.map(({ ink, baseline }) => baseline + ink.top));
@@ -131,16 +160,15 @@ function between(
  * or in a `room` the place that it has there. A line that is longer than its track gets narrower.
  */
 function along(
-  lines: readonly (ArtLine | null)[],
+  lines: readonly ArtLine[],
   tracks: readonly Track[],
   scale: number,
   room: number | null
-): readonly (readonly [ArtLine, Placer])[] {
+): readonly (readonly [InkedLine, Placer])[] {
   return lines.flatMap((line, at) => {
-    if (!line) return [];
-    const track = tracks[Math.min(at, tracks.length - 1)]!;
-    const last = lines[tracks.length - 1];
-    const below = at < tracks.length ? 0 : line.baseline - (last?.baseline ?? 0);
+    if (!isInked(line)) return [];
+    const own = Math.min(at, tracks.length - 1);
+    const track = tracks[own]!.below((line.baseline - lines[own]!.baseline) * scale);
     const { left, right } = line.ink;
     const width = right - left;
     const taken = room === null ? track.length : Math.min(track.length, width * scale);
@@ -148,8 +176,7 @@ function along(
     const start = gaps > 0 ? ((track.length - taken) * Math.max(0, left)) / gaps : 0;
     const placer: Placer = ([x, y]) => {
       const { point, direction } = track.at(start + ((x - left) * taken) / width);
-      const drop = (y + below) * scale;
-      return [point[0] - direction[1] * drop, point[1] + direction[0] * drop];
+      return dropped(point, direction, y * scale);
     };
     return [[line, placer] as const];
   });
@@ -157,7 +184,7 @@ function along(
 
 /** Bends the glyphs of `lines` into the lines of a shape, given in points. */
 export function bendLines(
-  lines: readonly (ArtLine | null)[],
+  lines: readonly ArtLine[],
   guides: readonly TextArtGuide[],
   { scale = 1, room = null }: Readonly<{ scale?: number; room?: number | null }> = {}
 ): readonly (readonly Rings[])[] {
@@ -213,13 +240,12 @@ export function shapeTextArt(
   const outlines = texts.map((text) => (text.trim() ? outlineOf(text) : null));
   if (texts.some((text, at) => text.trim() && !outlines[at])) return null;
   const widest = Math.max(...outlines.map((one) => (one ? one.ink.right - one.ink.left : 0)));
-  const lines = outlines.map(
-    (one, at): ArtLine | null =>
-      one && {
-        ...inRoom({ ink: one.ink, rings: ringsOf(one.path, widest * LONGEST_STEP) }, widest, align),
-        baseline: at * pitch,
-      }
-  );
+  const lines = outlines.map((one, at): ArtLine => ({
+    ...(one
+      ? inRoom({ ink: one.ink, rings: ringsOf(one.path, widest * LONGEST_STEP) }, widest, align)
+      : { ink: null, parts: [] }),
+    baseline: at * pitch,
+  }));
   const guides = guidesInBox(textArt.guides, {
     x: inset[0],
     y: inset[1],

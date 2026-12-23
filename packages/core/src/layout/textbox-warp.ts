@@ -12,6 +12,7 @@ import { textArtOutline } from './text-art-outline.ts';
 import {
   bendLines,
   guidesInBox,
+  isInked,
   LONGEST_STEP,
   ringsOf,
   type ArtLine,
@@ -33,13 +34,13 @@ interface Look {
 const linesIn = (blocks: readonly BlockFragmentRecord[]): readonly LineRecord[] =>
   blocks.flatMap((block) => (block.kind === 'table' ? [] : block.lines));
 
-/** The glyphs of a line, and how each of its spans looks. Null for a line without ink. */
+/** The glyphs of a line, and how each of its spans looks. */
 function glyphsOf(
   { spans, box, baseline }: LineRecord,
   automaticHex: string,
   longest: number,
   measurer: TextMeasurer
-): (ArtLine & { readonly looks: readonly Look[] }) | null {
+): ArtLine & { readonly looks: readonly Look[] } {
   const parts: Rings[] = [];
   const looks: Look[] = [];
   let ink: ArtLine['ink'] | null = null;
@@ -66,7 +67,7 @@ function glyphsOf(
       bottom: Math.max(ink?.bottom ?? -Infinity, bottom),
     };
   }
-  return ink && { parts, looks, ink, baseline: box.y + baseline };
+  return { parts, looks, ink, baseline: box.y + baseline };
 }
 
 /**
@@ -86,8 +87,8 @@ export function warpTextbox(
   const lines = linesIn(blocks).map((line) =>
     glyphsOf(line, automaticHex, width * LONGEST_STEP, measurer)
   );
-  while (lines.length > 0 && !lines[lines.length - 1]) lines.pop();
-  const inked = lines.filter((line) => line !== null);
+  while (lines.length > 0 && !isInked(lines[lines.length - 1]!)) lines.pop();
+  const inked = lines.filter(isInked);
   if (inked.length === 0) return null;
   const components = bendLines(lines, guidesInBox(guides, area), { room: width }).flatMap(
     (parts, at) =>
