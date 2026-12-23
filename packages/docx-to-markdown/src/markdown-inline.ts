@@ -84,7 +84,7 @@ export function markdownSourceCaptureKey(sourceScope: string, paragraphId: strin
 const MARKDOWN_PUNCTUATION = new Set('\\`*{}[]()#+-.!_|~=');
 const EMPTY_REQUESTED_BOUNDARIES: ReadonlySet<number> = new Set();
 const ESCAPE_ASCII_TABLE = new Uint8Array(128);
-for (const ch of '\\`*{}[]()#+-.!_|~=&<>\r\n\f\t') {
+for (const ch of '\\`*{}[]()#+-.!_|~=&<>:\r\n\f\t') {
   ESCAPE_ASCII_TABLE[ch.charCodeAt(0)] = 1;
 }
 const MARKDOWN_UNICODE_PUNCTUATION = /[\p{P}\p{S}]/u;
@@ -131,6 +131,11 @@ function lineBreak(
   return before !== 'end' && after !== 'end' && (before === 'blank' || after === 'blank')
     ? '<br>'
     : '  \n';
+}
+
+/** GitHub's Markdown makes a link of a written address, backslashes included, unless its colon is escaped. */
+function startsAddress(value: string, colon: number): boolean {
+  return value.startsWith('//', colon + 1) && /https?$/i.test(value.slice(Math.max(0, colon - 5), colon));
 }
 
 function isInWordHyphen(
@@ -251,6 +256,8 @@ function escapedText(
       markdown += '&gt;';
     } else if (character === '\t') {
       markdown += ' ';
+    } else if (character === ':' && startsAddress(value, index)) {
+      markdown += '\\:';
     } else {
       if (MARKDOWN_PUNCTUATION.has(character) && !isInWordHyphen(value, index, adjacent)) {
         markdown += '\\';
@@ -369,6 +376,8 @@ function escapedTextDirectBoundaries(
       markdown += '&gt;';
     } else if (character === '\t') {
       markdown += ' ';
+    } else if (character === ':' && startsAddress(value, index)) {
+      markdown += '\\:';
     } else {
       if (MARKDOWN_PUNCTUATION.has(character) && !isInWordHyphen(value, index, adjacent)) {
         markdown += '\\';
