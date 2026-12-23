@@ -3,7 +3,7 @@ import { readOoxmlPart, type OoxmlElement } from '@docx-editor.dev/core/store';
 import { changedRun } from '../block-run.ts';
 import { createFixedMeasurer, createLayoutSession, layoutSemanticDocument } from '../index.ts';
 import { drainLayoutSteps } from '../layout-steps.ts';
-import { sectionFeatures, sectionWraps } from '../section-features.ts';
+import { sectionFeatures } from '../section-features.ts';
 import type { BlockLayoutOptions } from '../semantic-layout-options.ts';
 import { storyBlocks } from '../story-roots.ts';
 
@@ -75,17 +75,6 @@ describe('the pass after the last float has gone', () => {
       )
     )
   );
-
-  test('still settles, and the one after it does not', () => {
-    const session = createLayoutSession();
-    const plain = bodiesOf(lines.join(''));
-    const wraps = (bodies: readonly OoxmlElement[]) =>
-      drainLayoutSteps(sectionWraps(bodies, { ...options, session }, 400));
-    expect(wraps(plain)).toBe(false);
-    expect(wraps([...plain, ...bodiesOf(table(float, paragraph()))])).toBe(true);
-    expect(wraps(plain)).toBe(true);
-    expect(wraps(plain)).toBe(false);
-  });
 
   test('gives the pages of a first layout', () => {
     const session = createLayoutSession();

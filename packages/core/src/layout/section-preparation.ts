@@ -54,30 +54,6 @@ export function* prepareSectionBlockSteps<Node extends object, Prepared>(
   return prepared;
 }
 
-/** A text edit changes a paragraph root without changing its place in drawing order. */
-export function sameSectionParagraphOrder<
-  Node extends { readonly kind: string; readonly id: string },
->(
-  before: readonly Node[],
-  after: readonly Node[],
-  unchangedTableOrder?: (before: Node, after: Node) => boolean
-): boolean {
-  return (
-    before.length === after.length &&
-    before.every((node, index) => {
-      const next = after[index]!;
-      // A table needs an immutable subtree proof; its ID alone cannot prove order.
-      return (
-        node === next ||
-        (node.kind === 'paragraph' && next.kind === 'paragraph' && node.id === next.id) ||
-        (node.kind === 'table' &&
-          next.kind === 'table' &&
-          unchangedTableOrder?.(node, next) === true)
-      );
-    })
-  );
-}
-
 export function prepassEpochs(
   options: BlockLayoutOptions,
   columns: number,

@@ -13,7 +13,7 @@ import {
   layoutSemanticDocument,
 } from '../index.ts';
 import type { SectionPrepass, SemanticLayoutOptions } from '../semantic-layout.ts';
-import { prepareSectionBlocks, sameSectionParagraphOrder } from '../section-preparation.ts';
+import { prepareSectionBlocks } from '../section-preparation.ts';
 import { sectionBlockSlice } from '../section-prepass-inputs.ts';
 
 describe('section preparation reuses immutable inputs', () => {
@@ -75,14 +75,6 @@ describe('section preparation reuses immutable inputs', () => {
     let calls = 0;
     prepareSectionBlocks(bodies, null, () => ++calls);
     expect(calls).toBe(2);
-  });
-
-  test('paragraph order survives text edits, but table mutations and reorders invalidate it', () => {
-    const p = { kind: 'paragraph', id: 'p' };
-    const t = { kind: 'table', id: 't' };
-    expect(sameSectionParagraphOrder([p, t], [{ ...p }, t])).toBe(true);
-    expect(sameSectionParagraphOrder([p, t], [p, { ...t }])).toBe(false);
-    expect(sameSectionParagraphOrder([p, t], [t, p])).toBe(false);
   });
 });
 

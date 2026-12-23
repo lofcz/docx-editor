@@ -66,7 +66,6 @@ export type NoteLayoutFallbackReason =
   | 'note-count-limit'
   | 'note-fragment-limit'
   | 'note-reflow-exhausted'
-  | 'note-height-cap'
   /** Authored separator/continuationSeparator taller than the content column. */
   | 'note-separator-height-cap'
   | 'note-continuation-notice-height-cap'
@@ -197,11 +196,6 @@ export interface LayoutNoteStoryOptions {
   readonly refFields?: import('./field-ref.ts').RefFieldContext;
   /** Derived display marks for noteRef projection inside the note body. */
   readonly noteMarks?: NoteMarkContext;
-  /**
-   * Cap on flow height for a single note story (points). Hostile notes must not allocate
-   * unbounded page fragments; overflow is split by the pagination layer, not here.
-   */
-  readonly maxFlowHeightPt?: number;
   /** Resolves inline drawing support for the notes part a story lives in. */
   readonly drawingsForPart?: (ownerPartName: string) => NoteStoryDrawings | undefined;
   /** The copy of the note that one further reference shows, with its own mark (`noteInstance`). */
@@ -307,7 +301,6 @@ export function layoutNoteStory(
   const prefix = noteLineIdPrefix(noteKind, noteId) + (from ? `-from-${from.offset}` : '');
   let lineCounter = 0;
   const width = Math.max(1, contentWidth);
-  const maxHeight = options.maxFlowHeightPt ?? Number.POSITIVE_INFINITY;
 
   // noteRef atoms have no @w:id — bind display marks to this story's scope.
   const measureSeparatorMarkers =
@@ -414,21 +407,6 @@ export function layoutNoteStory(
     const last = fragments[fragments.length - 1];
     flowHeight = last ? last.box.y + last.box.height : 0;
     fallbackReason = 'note-fragment-limit';
-  }
-
-  if (flowHeight > maxHeight) {
-    // Truncate to fragments that fit; pagination continues the remainder.
-    const kept: BlockFragmentRecord[] = [];
-    let bottom = 0;
-    for (const fragment of fragments) {
-      const next = fragment.box.y + fragment.box.height;
-      if (next > maxHeight + 0.001 && kept.length > 0) break;
-      kept.push(fragment);
-      bottom = next;
-    }
-    fragments = kept;
-    flowHeight = bottom;
-    fallbackReason = fallbackReason ?? 'note-height-cap';
   }
 
   return {

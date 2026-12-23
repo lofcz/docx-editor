@@ -18,11 +18,7 @@ import {
   type PageFurniture,
   type SemanticLayout,
 } from '../index.ts';
-import {
-  layoutHeaderFooterStory,
-  storyListMarkerToken,
-  type HeaderFooterStoryLayout,
-} from '../hf-layout.ts';
+import { layoutHeaderFooterStory, type HeaderFooterStoryLayout } from '../hf-layout.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
 import { createParagraphLayoutCache, type ParagraphLayoutCache } from '../layout-cache.ts';
 import { flowBlocksInBox } from '../semantic-table-layout.ts';
@@ -594,15 +590,6 @@ describe('list markers inside textbox stories', () => {
   test('a numbered paragraph inside a footer text box paints a marker (fixes #466)', () => {
     const story = footerStoryWithNumbering('%1.');
     expect(markerTexts(storyOfRecord(story))).toEqual(['1.', '2.']);
-  });
-
-  test('storyListMarkerToken descends into the text-box story', () => {
-    const decimal = footerStoryWithNumbering('%1.');
-    const wrapped = footerStoryWithNumbering('(%1)');
-    const token = storyListMarkerToken(decimal);
-    expect(token).toContain('1.');
-    expect(token).toContain('2.');
-    expect(storyListMarkerToken(wrapped)).not.toBe(token);
   });
 
   const NS = `xmlns:w="${W}" xmlns:r="${R}" xmlns:wp="${WP}" xmlns:a="${A}" xmlns:wps="${WPS}"`;

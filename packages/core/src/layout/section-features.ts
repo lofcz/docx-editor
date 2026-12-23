@@ -211,25 +211,3 @@ export function* sectionFeatures(
   if (options.session) counted.set(options.session, { bodies, sets, inputs, features });
   return features;
 }
-
-const laidUnderZones = new WeakSet<LayoutSession>();
-
-/**
- * Whether something in the section can take room from its text. The pass after the last such
- * block has left still answers yes: the pages of the session stand under its zones.
- */
-export function* sectionWraps(
-  bodies: readonly OoxmlElement[],
-  options: BlockLayoutOptions,
-  contentWidth: number
-): LayoutSteps<boolean> {
-  const { styleCascade: styles, session } = options;
-  const { wraps } = yield* sectionFeatures(bodies, options, contentWidth);
-  const now = wraps > 0 || (styles !== undefined && hasStyleFrames(styles));
-  const before = session !== undefined && laidUnderZones.has(session);
-  if (session) {
-    if (now) laidUnderZones.add(session);
-    else laidUnderZones.delete(session);
-  }
-  return now || before;
-}
