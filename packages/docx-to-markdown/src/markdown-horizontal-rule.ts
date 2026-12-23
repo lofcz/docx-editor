@@ -1,4 +1,5 @@
 import type {
+  BlockFragmentRecord,
   ParagraphBorderStrokeRecord,
   ParagraphFragmentRecord,
   SemanticLayout,
@@ -16,8 +17,11 @@ type RuleEdge = ParagraphBorderStrokeRecord['edge'];
  */
 export function rulesOfNextParagraph(layout: SemanticLayout): ReadonlyMap<string, RuleEdge> {
   const rules = new Map<string, RuleEdge>();
-  forEachSemanticStory(layout, ({ host }) => {
-    const { fragments } = host;
+  // The two paragraphs can stand on two pages.
+  let bodyEnd: BlockFragmentRecord | undefined;
+  forEachSemanticStory(layout, ({ story, host }) => {
+    const fragments = story === 'body' && bodyEnd ? [bodyEnd, ...host.fragments] : host.fragments;
+    if (story === 'body') bodyEnd = fragments.at(-1);
     for (let index = 1; index < fragments.length; index += 1) {
       const above = fragments[index - 1]!;
       const below = fragments[index]!;

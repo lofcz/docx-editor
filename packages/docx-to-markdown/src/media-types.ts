@@ -98,10 +98,11 @@ export interface MarkdownLayoutOptions extends MarkdownSourceMapOptions {
   /** Write text that its own run underlines as `<u>text</u>`. Links stay plain. Default: false. */
   readonly underlineTags?: boolean;
   /**
-   * Paragraph IDs whose emphasis comes only from a style: `bold` for table cells, such as the
-   * header row of a table style, and `italic` for headings. When their whole text has it, it is
-   * left out. Default: none. Layout records hold only the resulting look, so the caller compares
-   * the runs with the styles.
+   * Paragraph IDs whose emphasis comes only from a style: `bold` for headings and for table
+   * cells, such as the header row of a table style, and `italic` for headings. When their whole
+   * text has it, it is left out. Without `bold`, every heading that is bold as a whole is written
+   * plain. Layout records hold only the resulting look, so the caller compares the runs with the
+   * styles.
    */
   readonly styledEmphasis?: {
     readonly bold?: readonly string[];

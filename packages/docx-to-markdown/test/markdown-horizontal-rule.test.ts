@@ -167,3 +167,25 @@ test('a rule split into two page fragments retains one closing stroke and one lo
     opened.session.dispose();
   }
 });
+
+test('two rules stay two rules when a page ends between them', async () => {
+  // Which paragraph count puts the page end there depends on the fonts, so try each one.
+  let parted = 0;
+  for (let count = 20; count < 40; count += 1) {
+    const body = p('Text').repeat(count) + rule() + rule() + p('After');
+    const result = await exportMarkdown(docx(body), { ...options, sourceMap: false });
+    expect(result.markdown.endsWith('---\n\n---\n\nAfter')).toBe(true);
+    if (result.pages[1]?.markdown === '---\n\nAfter') parted += 1;
+  }
+  expect(parted).toBeGreaterThan(0);
+}, 60_000);
+
+test('bold over a heading stays when the caller knows its style is not bold', async () => {
+  const source = docx(
+    '<w:p><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Title</w:t></w:r></w:p>'
+  );
+  expect((await exportMarkdown(source)).markdown).toBe('## Title');
+  expect((await exportMarkdown(source, { styledEmphasis: { bold: [] } })).markdown).toBe(
+    '## **Title**'
+  );
+}, 60_000);

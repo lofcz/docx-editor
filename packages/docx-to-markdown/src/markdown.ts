@@ -436,7 +436,11 @@ function paragraphMarkdown(
         ? {
             ...context,
             hardBreakHtml: true,
-            suppressBold: paragraphIsUniformly('bold', fragments),
+            // Without the caller's word, bold over a whole heading is taken for its style's.
+            suppressBold:
+              (context.styledEmphasis !== true ||
+                context.styledBoldParagraphs?.has(first.paragraphId) === true) &&
+              paragraphIsUniformly('bold', fragments),
             suppressItalic:
               context.styledItalicParagraphs?.has(first.paragraphId) === true &&
               paragraphIsUniformly('italic', fragments),
@@ -861,6 +865,7 @@ export function exportMarkdownLayout(
     ...(codeCharacterStyles ? { codeCharacterStyles } : {}),
     ...(inlineControlRanges.size ? { inlineControlRanges } : {}),
     ...(options.underlineTags ? { underlineTags: true } : {}),
+    ...(options.styledEmphasis?.bold ? { styledEmphasis: true } : {}),
     ...(styledBoldParagraphs ? { styledBoldParagraphs } : {}),
     ...(styledItalicParagraphs ? { styledItalicParagraphs } : {}),
     ...(horizontalRuleParagraphStyles

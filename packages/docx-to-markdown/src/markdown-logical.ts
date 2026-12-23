@@ -43,6 +43,8 @@ export interface TranslationContext {
   readonly suppressBold?: boolean;
   readonly suppressItalic?: boolean;
   readonly underlineTags?: boolean;
+  /** The caller says which bold comes from a style. */
+  readonly styledEmphasis?: boolean;
   /** Table paragraphs and headings whose emphasis only their styles give. */
   readonly styledBoldParagraphs?: ReadonlySet<string>;
   readonly styledItalicParagraphs?: ReadonlySet<string>;
