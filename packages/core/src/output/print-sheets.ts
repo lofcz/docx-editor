@@ -9,7 +9,6 @@
 
 import type { SemanticLayout } from '../layout/semantic-records.ts';
 import { PAINTED_TEXT_CSS } from './painted-text-sheet.ts';
-import { detachDrawingUrlRegistry } from './semantic-paint-drawings.ts';
 import { paintSemanticLayoutWithAuthorSlots, type PaintOptions } from './semantic-paint.ts';
 
 /** CSS pixels for one point at full size. */
@@ -89,8 +88,12 @@ export async function paintPrintSheets(
   const style = document.createElement('style');
   const classes = createStyleClasses();
   const sizes = new Map<string, string>();
+  // One address per picture, however many groups of pages show it.
+  const port = paint.imageUrlPort;
+  const addresses = new Map<string, string>();
   const dispose = () => {
-    detachDrawingUrlRegistry(root);
+    for (const address of addresses.values()) port?.revoke(address);
+    addresses.clear();
     root.replaceChildren();
     style.remove();
   };
@@ -102,39 +105,53 @@ export async function paintPrintSheets(
     shadeFormFields: false,
     showParagraphMarks: false,
     paper: true,
+    ...(port
+      ? {
+          imageUrlPort: {
+            create(handle, mime) {
+              let address = addresses.get(handle.resourceKey);
+              if (!address)
+                addresses.set(handle.resourceKey, (address = port.create(handle, mime)));
+              return address;
+            },
+            // The pages stay until `dispose`.
+            revoke: () => undefined,
+          },
+        }
+      : {}),
   };
-  const built = new Set<number>();
-  for (const page of layout.pages) {
-    built.add(page.index);
-    if (built.size % PAGES_PER_STEP !== 0 && built.size !== layout.pages.length) continue;
+  const pages: HTMLElement[] = [];
+  // The painter looks at every page it was given, and the browser lays out what it shows. So each
+  // group of pages is painted by itself, and the root shows only when all of them are there.
+  root.style.display = 'none';
+  for (let at = 0; at < layout.pages.length && !cancelled(); at += PAGES_PER_STEP) {
+    const records = layout.pages.slice(at, at + PAGES_PER_STEP);
+    const group = document.createElement('div');
+    root.append(group);
     paintSemanticLayoutWithAuthorSlots(
-      root,
-      layout,
-      { ...options, materialize: new Set(built) },
+      group,
+      { ...layout, pages: records },
+      { ...options, materialize: new Set(records.map((page) => page.index)) },
       authorSlots,
       'text'
     );
+    const elements = [...group.children] as HTMLElement[];
+    for (const [index, element] of elements.entries()) {
+      const { width, height } = records[index]!.box;
+      const key = `${points(width)} ${points(height)}`;
+      let name = sizes.get(key);
+      if (!name) sizes.set(key, (name = `docx-sheet-${sizes.size + 1}`));
+      element.style.position = 'relative';
+      element.style.left = element.style.top = 'auto';
+      // A sheet a hair taller than its page box starts another page.
+      element.style.height = `${height * SCALE - 0.05}px`;
+      element.style.setProperty('page', name);
+      simplify(element, classes);
+    }
+    pages.push(...elements);
+    group.replaceWith(...elements);
     const wait = pause();
     if (wait) await wait;
-    if (cancelled()) break;
-  }
-  const pages = [...root.children] as HTMLElement[];
-  for (const [index, element] of pages.entries()) {
-    if (index % PAGES_PER_STEP === 0) {
-      const wait = pause();
-      if (wait) await wait;
-      if (cancelled()) break;
-    }
-    const { width, height } = layout.pages[index]!.box;
-    const key = `${points(width)} ${points(height)}`;
-    let name = sizes.get(key);
-    if (!name) sizes.set(key, (name = `docx-sheet-${sizes.size + 1}`));
-    element.style.position = 'relative';
-    element.style.left = element.style.top = 'auto';
-    // A sheet a hair taller than its page box starts another page.
-    element.style.height = `${height * SCALE - 0.05}px`;
-    element.style.setProperty('page', name);
-    simplify(element, classes);
   }
   const pageRules = [...sizes].map(([size, name]) => `@page ${name} { size: ${size}; margin: 0; }`);
   // SAFE: engine constants, lengths, custom properties of the page around the editor, and
@@ -148,6 +165,8 @@ export async function paintPrintSheets(
   });
   style.textContent = `:root { ${values.join(' ')} }\n${css}`;
   document.head.append(style);
+  root.style.removeProperty('display');
+  if (!root.getAttribute('style')) root.removeAttribute('style');
   return { pages, style, dispose };
 }
 
