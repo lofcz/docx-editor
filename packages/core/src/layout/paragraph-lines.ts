@@ -4,6 +4,8 @@
 // navigation built ON these: everything here is a pure read of one immutable layout,
 // memoized per revision, with no knowledge of stops or selections.
 
+import { pagesOf } from './flow/view/pages-of-layout.ts';
+import type { SheetRecord } from './flow/layout-reader.ts';
 import { lineSegments } from './line-segments.ts';
 import {
   carryPageParagraphNames,
@@ -11,7 +13,7 @@ import {
   pageNamedParagraphs,
   paragraphFragmentsOnPage,
 } from './story-fragments.ts';
-import type { LayoutBox, LineRecord, PageRecord, SemanticLayout } from './semantic-records.ts';
+import type { LayoutBox, LineRecord, SemanticLayout } from './semantic-records.ts';
 import { lineAtPosition, paragraphFragmentsOf } from './semantic-records.ts';
 import type { SemanticPosition } from './semantic-interaction.ts';
 
@@ -32,6 +34,12 @@ export interface PlacedLine {
 
 const paragraphLinesCache = new WeakMap<SemanticLayout, Map<string, PlacedLine[]>>();
 
+/** A line on its page. The page's index follows from the layout that shows it. */
+type PageLine = Omit<PlacedLine, 'pageIndex'>;
+
+const placedOn = (lines: readonly PageLine[], pageIndex: number): PlacedLine[] =>
+  lines.map((line) => ({ ...line, pageIndex }));
+
 /**
  * One page's share of that index, remembered on the PAGE record.
  *
@@ -40,7 +48,7 @@ const paragraphLinesCache = new WeakMap<SemanticLayout, Map<string, PlacedLine[]
  * page back as the same object, so typing re-walks the lines of one page rather than every
  * page in the document.
  */
-const pageLinesCache = new WeakMap<PageRecord, ReadonlyMap<string, readonly PlacedLine[]>>();
+const pageLinesCache = new WeakMap<SheetRecord, ReadonlyMap<string, readonly PageLine[]>>();
 
 export function paragraphLinesIndex(layout: SemanticLayout): Map<string, PlacedLine[]> {
   const cached = paragraphLinesCache.get(layout);
@@ -48,10 +56,11 @@ export function paragraphLinesIndex(layout: SemanticLayout): Map<string, PlacedL
   const index = new Map<string, PlacedLine[]>();
   for (const page of layout.pages) {
     pageTraversals += 1;
-    for (const [paragraphId, placed] of pageLines(page)) {
+    for (const [paragraphId, lines] of pageLines(page)) {
+      const placed = placedOn(lines, page.index);
       const entry = index.get(paragraphId);
       if (entry) entry.push(...placed);
-      else index.set(paragraphId, [...placed]);
+      else index.set(paragraphId, placed);
     }
   }
   // Answers already handed out stay the answers: a reader never sees two arrays for one
@@ -63,54 +72,11 @@ export function paragraphLinesIndex(layout: SemanticLayout): Map<string, PlacedL
     }
     requestedParagraphLines.delete(layout);
   }
-  pagesByParagraph.delete(layout);
   paragraphLinesCache.set(layout, index);
   return index;
 }
 
 const requestedParagraphLines = new WeakMap<SemanticLayout, Map<string, readonly PlacedLine[]>>();
-
-// Page membership can survive a width-only table update while line geometry changes.
-// Retain only page numbers, never line or page records from the previous layout.
-const paragraphPageRoutes = new WeakMap<SemanticLayout, Map<string, ReadonlySet<number>>>();
-
-/** @internal Caller proves every paragraph keeps its page membership. */
-export function carryParagraphPageRoutes(previous: SemanticLayout, next: SemanticLayout): void {
-  if (previous === next || previous.pages.length !== next.pages.length) return;
-  let routes = paragraphPageRoutes.get(previous);
-  if (!routes) paragraphPageRoutes.set(previous, (routes = new Map()));
-  // Wrappers can publish before their consumers read lines. Share bounded scalar routes
-  // so those later reads also reach the session that supplies the next width-only update.
-  paragraphPageRoutes.set(next, routes);
-}
-
-// After a few reads, route each w:p (CT_P, ECMA-376 Part 1 §17.3.1.22)
-// to the pages that name it. A drag across the first page must not build
-// line segments for every table cell in the document. Split paragraphs
-// and repeated furniture can appear on several pages.
-const LAZY_PARAGRAPH_READS = 32;
-const pagesByParagraph = new WeakMap<SemanticLayout, Map<string, PageRecord | PageRecord[]>>();
-
-function pagesForParagraph(
-  layout: SemanticLayout,
-  id: string
-): PageRecord | PageRecord[] | undefined {
-  let index = pagesByParagraph.get(layout);
-  if (!index) {
-    index = new Map();
-    for (const page of layout.pages) {
-      pageTraversals++;
-      for (const name of pageNamedParagraphs(page)) {
-        const previous = index.get(name);
-        if (!previous) index.set(name, page);
-        else if (Array.isArray(previous)) previous.push(page);
-        else index.set(name, [previous, page]);
-      }
-    }
-    pagesByParagraph.set(layout, index);
-  }
-  return index.get(id);
-}
 
 let pageTraversals = 0;
 
@@ -119,60 +85,34 @@ export function paragraphLinesPageTraversals(): number {
   return pageTraversals;
 }
 
-function rememberParagraphRoute(
-  layout: SemanticLayout,
-  paragraphId: string,
-  lines: readonly PlacedLine[]
-): readonly PlacedLine[] {
-  if (!lines.length) return lines;
-  let routes = paragraphPageRoutes.get(layout);
-  if (!routes) paragraphPageRoutes.set(layout, (routes = new Map()));
-  if (!routes.has(paragraphId)) {
-    if (routes.size >= LAZY_PARAGRAPH_READS) routes.delete(routes.keys().next().value!);
-    routes.set(paragraphId, new Set(lines.map((entry) => entry.pageIndex)));
-  }
-  return lines;
-}
-
-/** Read one paragraph without copying every page index into a document-wide map. */
+/** Read one paragraph from the pages that name it, without an index of every other one. */
 export function paragraphLinesFor(
   layout: SemanticLayout,
   paragraphId: string
 ): readonly PlacedLine[] {
   const complete = paragraphLinesCache.get(layout);
-  if (complete) return rememberParagraphRoute(layout, paragraphId, complete.get(paragraphId) ?? []);
+  if (complete) return complete.get(paragraphId) ?? [];
   let requested = requestedParagraphLines.get(layout);
   if (!requested) requestedParagraphLines.set(layout, (requested = new Map()));
   const known = requested.get(paragraphId);
-  if (known) return rememberParagraphRoute(layout, paragraphId, known);
-  if (requested.size >= LAZY_PARAGRAPH_READS) {
-    const pages = pagesForParagraph(layout, paragraphId);
-    if (!pages) return [];
-    const lines = Array.isArray(pages)
-      ? pages.flatMap((page) => pageLines(page).get(paragraphId) ?? [])
-      : [...(pageLines(pages).get(paragraphId) ?? [])];
-    requested.set(paragraphId, lines);
-    return rememberParagraphRoute(layout, paragraphId, lines);
-  }
-  const result: PlacedLine[] = [];
-  const route = paragraphPageRoutes.get(layout)?.get(paragraphId);
-  for (const page of layout.pages) {
-    if (route && !route.has(page.index)) continue;
+  if (known) return known;
+  const pages = pagesOf(layout);
+  const result = pages.indexesNaming(paragraphId).flatMap((at) => {
     pageTraversals += 1;
-    const placed = pageLinesFor(page, paragraphId);
-    if (placed) for (const line of placed) result.push(line);
-  }
+    const lines = pageLinesFor(pages.page(at)!.record, paragraphId);
+    // A layout can show some pages of another one, each under its own index.
+    return lines ? placedOn(lines, layout.pages[at]!.index) : [];
+  });
   requested.set(paragraphId, result);
-  return rememberParagraphRoute(layout, paragraphId, result);
+  return result;
 }
 
-const requestedPageLines = new WeakMap<
-  PageRecord,
-  Map<string, readonly PlacedLine[] | undefined>
->();
+/** Paragraphs that a page answers one by one before it indexes all its lines. */
+const SPARSE_READS = 32;
+const requestedPageLines = new WeakMap<SheetRecord, Map<string, readonly PageLine[] | undefined>>();
 
 /** @internal `to` draws the same lines on the same page as `from`; only marker labels moved. */
-export function carryPageLines(from: PageRecord, to: PageRecord): void {
+export function carryPageLines(from: SheetRecord, to: SheetRecord): void {
   const complete = pageLinesCache.get(from);
   if (complete) pageLinesCache.set(to, complete);
   const requested = requestedPageLines.get(from);
@@ -181,7 +121,7 @@ export function carryPageLines(from: PageRecord, to: PageRecord): void {
 }
 
 /** A caret read must not allocate entries for every other paragraph on a changed page. */
-function pageLinesFor(page: PageRecord, paragraphId: string): readonly PlacedLine[] | undefined {
+function pageLinesFor(page: SheetRecord, paragraphId: string): readonly PageLine[] | undefined {
   const complete = pageLinesCache.get(page);
   if (complete) return complete.get(paragraphId);
   // Page membership already records misses. Counting them toward the
@@ -189,8 +129,8 @@ function pageLinesFor(page: PageRecord, paragraphId: string): readonly PlacedLin
   if (!pageNamedParagraphs(page).has(paragraphId)) return undefined;
   let requested = requestedPageLines.get(page);
   if (requested?.has(paragraphId)) return requested.get(paragraphId);
-  if (requested && requested.size >= LAZY_PARAGRAPH_READS) return pageLines(page).get(paragraphId);
-  let found: PlacedLine[] | undefined;
+  if (requested && requested.size >= SPARSE_READS) return pageLines(page).get(paragraphId);
+  let found: PageLine[] | undefined;
   for (const fragment of paragraphFragmentsOnPage(page)) {
     if (fragment.paragraphId !== paragraphId && hasSingleOwner(fragment)) continue;
     for (const line of fragment.lines) {
@@ -205,7 +145,6 @@ function pageLinesFor(page: PageRecord, paragraphId: string): readonly PlacedLin
       if (!lineSegments(line).some((segment) => segment.paragraphId === paragraphId)) continue;
       (found ??= []).push({
         line,
-        pageIndex: page.index,
         ...(fragment.clipToBox ? { clipBox: fragment.box } : {}),
       });
     }
@@ -215,35 +154,33 @@ function pageLinesFor(page: PageRecord, paragraphId: string): readonly PlacedLin
   return found;
 }
 
-function pageLines(page: PageRecord): ReadonlyMap<string, readonly PlacedLine[]> {
+function pageLines(page: SheetRecord): ReadonlyMap<string, readonly PageLine[]> {
   const cached = pageLinesCache.get(page);
   if (cached) return cached;
-  const index = new Map<string, PlacedLine[]>();
+  const index = new Map<string, PageLine[]>();
   /**
    * Under every paragraph the line carries, not just the one it names.
    *
    * A merged line belongs to two paragraphs, and a caret walking either of them has to find
    * it. An ordinary line has one segment and lands in exactly the one bucket it always did.
    */
-  const indexLine = (line: LineRecord, pageIndex: number, clipBox?: LayoutBox): void => {
+  const indexLine = (line: LineRecord, clipBox?: LayoutBox): void => {
     for (const segment of lineSegments(line)) {
-      const placed = { line, pageIndex, ...(clipBox ? { clipBox } : {}) };
+      const placed = { line, ...(clipBox ? { clipBox } : {}) };
       const entry = index.get(segment.paragraphId);
       if (entry) entry.push(placed);
       else index.set(segment.paragraphId, [placed]);
     }
   };
   const indexFragments = (
-    fragments: readonly import('./semantic-records.ts').BlockFragmentRecord[],
-    pageIndex: number
+    fragments: readonly import('./semantic-records.ts').BlockFragmentRecord[]
   ): void => {
     const visit = (
       blocks: readonly import('./semantic-records.ts').BlockFragmentRecord[]
     ): void => {
       for (const block of blocks) {
         if (block.kind === 'paragraph') {
-          for (const line of block.lines)
-            indexLine(line, pageIndex, block.clipToBox ? block.box : undefined);
+          for (const line of block.lines) indexLine(line, block.clipToBox ? block.box : undefined);
           continue;
         }
         for (const row of block.rows) {
@@ -257,16 +194,16 @@ function pageLines(page: PageRecord): ReadonlyMap<string, readonly PlacedLine[]>
   // Body first — primary story for caret stops built elsewhere via paragraphFragmentsOf.
   for (const fragment of paragraphFragmentsOf(page)) {
     for (const line of fragment.lines)
-      indexLine(line, page.index, fragment.clipToBox ? fragment.box : undefined);
+      indexLine(line, fragment.clipToBox ? fragment.box : undefined);
   }
   // Furniture paragraphs share this index so formatting / paragraphTextFromLayout can
   // resolve an open header/footer selection. documentOrder and caretStops stay body-only.
-  if (page.header) indexFragments(page.header.fragments, page.index);
-  if (page.footer) indexFragments(page.footer.fragments, page.index);
+  if (page.header) indexFragments(page.header.fragments);
+  if (page.footer) indexFragments(page.footer.fragments);
   // Note stories (footnotes/endnotes) — same formatting lane as furniture; not body order.
   for (const area of [page.footnotes, page.endnotes]) {
     if (!area) continue;
-    for (const note of area.notes) indexFragments(note.fragments, page.index);
+    for (const note of area.notes) indexFragments(note.fragments);
   }
   requestedPageLines.delete(page);
   pageLinesCache.set(page, index);

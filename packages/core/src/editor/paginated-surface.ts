@@ -1,5 +1,6 @@
 import { createSurfaceAutomation } from './surface-automation.ts';
 import { withParagraphAppearance } from '../layout/paragraph-appearance.ts';
+import { followLayout } from '../layout/flow/view/pages-of-layout.ts';
 import {
   SurfaceInlineWidgetMetrics,
   registerSurfaceInlineWidgetMetrics,
@@ -2048,14 +2049,14 @@ export function mountPaginatedSurface(
   });
   function publishLayout(layout: SemanticLayout): void {
     publishedPackage = session.currentPackage();
-    // Release the previous layout BEFORE the new one replaces it: the roster cache held it by
-    // strong reference, and a 200-page graph kept beside the live one is tens of megabytes.
-    // `layout: null` means "recompute on the next read" while keeping the map, which that read
-    // compares against to decide whether the author set moved. The review queue goes with it.
+    // Release the previous layout BEFORE the new one replaces it: a strong reference would keep
+    // a 200-page graph beside the live one. The map stays, so the next read sees a new author.
     reviewAuthors.releaseLayout();
+    const settled = !deferredLayout.pending() && openingBlockLimit === null;
+    followLayout(currentLayout, layout, settled);
     currentLayout = layout;
     formatBatch.resume();
-    stablePositions.noteLayout(layout, !deferredLayout.pending() && openingBlockLimit === null);
+    stablePositions.noteLayout(layout, settled);
     // A peer's edit can delete selected cells: the rectangle keeps the cells left, or ends.
     cellSelection = remapCellSelection(layout, cellSelection);
     const mapped = far.placed(remoteCaret.map(selection));

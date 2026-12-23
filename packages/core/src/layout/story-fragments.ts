@@ -5,7 +5,8 @@
 // for one when the caret could be in any story.
 
 import { paragraphFragmentsOf, paragraphFragmentsOfBlocks } from './semantic-records.ts';
-import type { PageRecord, ParagraphFragmentRecord } from './semantic-records.ts';
+import type { SheetRecord } from './flow/layout-reader.ts';
+import type { ParagraphFragmentRecord } from './semantic-records.ts';
 
 /**
  * Every paragraph fragment a page DRAWS, in any story.
@@ -25,9 +26,9 @@ import type { PageRecord, ParagraphFragmentRecord } from './semantic-records.ts'
  * paragraph: rebuilding the array per call made a select-all indent quadratic with a bigger
  * constant than the body-only walk it replaced.
  */
-const storyFragmentMemos = new WeakMap<PageRecord, ParagraphFragmentRecord[]>();
+const storyFragmentMemos = new WeakMap<SheetRecord, ParagraphFragmentRecord[]>();
 
-export function paragraphFragmentsOnPage(page: PageRecord): ParagraphFragmentRecord[] {
+export function paragraphFragmentsOnPage(page: SheetRecord): ParagraphFragmentRecord[] {
   const cached = storyFragmentMemos.get(page);
   if (cached) return cached;
   const found = [...paragraphFragmentsOf(page)];
@@ -68,15 +69,15 @@ export function hasSingleOwner(fragment: ParagraphFragmentRecord): boolean {
  * such as the one Enter just created, then skips the page in one lookup. Without it, each new
  * paragraph walked every line of every page before the caret could be placed.
  */
-const namedParagraphsCache = new WeakMap<PageRecord, ReadonlySet<string>>();
+const namedParagraphsCache = new WeakMap<SheetRecord, ReadonlySet<string>>();
 
 /** @internal Caller proves that all fragments and lines name the same paragraphs on this page. */
-export function carryPageParagraphNames(from: PageRecord, to: PageRecord): void {
+export function carryPageParagraphNames(from: SheetRecord, to: SheetRecord): void {
   const named = namedParagraphsCache.get(from);
   if (named) namedParagraphsCache.set(to, named);
 }
 
-export function pageNamedParagraphs(page: PageRecord): ReadonlySet<string> {
+export function pageNamedParagraphs(page: SheetRecord): ReadonlySet<string> {
   const cached = namedParagraphsCache.get(page);
   if (cached) return cached;
   const named = new Set<string>();
@@ -94,6 +95,6 @@ export function pageNamedParagraphs(page: PageRecord): ReadonlySet<string> {
 }
 
 /** Use a known absence without reading deferred rows just to populate the cache. */
-export function pageMayNameParagraph(page: PageRecord, id: string): boolean {
+export function pageMayNameParagraph(page: SheetRecord, id: string): boolean {
   return namedParagraphsCache.get(page)?.has(id) ?? true;
 }

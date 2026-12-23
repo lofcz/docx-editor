@@ -1,5 +1,4 @@
-import { carryFragmentPageRoutes } from './fragment-page-routes.ts';
-import { carryParagraphPageRoutes } from './paragraph-lines.ts';
+import { carryPages } from './flow/view/pages-of-layout.ts';
 import { carryBodyOnlyPages } from './previous-body-pages.ts';
 import { carryTableCaretContexts } from './table-caret-context.ts';
 import type { SemanticLayout } from './semantic-records.ts';
@@ -11,8 +10,7 @@ export function carryLayoutReadCaches(
   retained = next
 ): void {
   carryTableCaretContexts(previous, next);
-  carryParagraphPageRoutes(previous, next);
-  carryFragmentPageRoutes(previous, next);
+  carryPages(previous, next);
   // A wrapper keeps each sheet in place and adds none, so a body-only list stays body-only.
   carryBodyOnlyPages(previous.pages, next.pages);
   // w:vAlign (CT_VerticalJc, ECMA-376 Part 1 §17.6.23) can move the displayed

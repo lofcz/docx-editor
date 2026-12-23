@@ -13,6 +13,9 @@
 
 import type { RevisionAttribution } from '../layout/revision-projection.ts';
 import type { BlockFragmentRecord, SemanticLayout } from '../layout/semantic-records.ts';
+import { pageFold } from '../layout/flow/view/page-fold.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
+import type { SheetRecord } from '../layout/flow/layout-reader.ts';
 import { blockContentSummary } from './block-content-summary.ts';
 import { noteAreaSeparators } from '../layout/note-area-boxes.ts';
 
@@ -444,13 +447,52 @@ function blockAuthors(blocks: readonly BlockFragmentRecord[]): readonly string[]
   return blockContentSummary(blocks).authors;
 }
 
-/**
- * The author→slot map per layout. ONE cache for the whole engine: the painter resolves it
- * for colouring and the surface answers `getReviewAuthors` from it, and before this they
- * each walked the document independently — twice per keystroke for a host with the review
- * rail mounted, for a map that is identical both times.
- */
-const slotCache = new WeakMap<SemanticLayout, ReadonlyMap<string, number>>();
+/** The authors of one page in reading order: body, header, footer, notes, then text boxes. */
+function pageAuthors(page: SheetRecord): readonly string[] {
+  const authors = new Set<string>();
+  const fold = (blocks: readonly BlockFragmentRecord[]): void => {
+    for (const author of blockAuthors(blocks)) authors.add(author);
+  };
+  fold(page.fragments);
+  if (page.header) fold(page.header.fragments);
+  if (page.footer) fold(page.footer.fragments);
+  for (const area of [page.footnotes, page.endnotes]) {
+    if (!area) continue;
+    // The separator is an authored story too, and `paintPageNoteAreas` paints it.
+    for (const separator of noteAreaSeparators(area)) fold(separator.fragments);
+    for (const note of area.notes) fold(note.fragments);
+  }
+  // Text boxes: anchored on the page, and on the furniture stories that carry their own.
+  for (const anchored of [
+    page.anchoredDrawings,
+    page.header?.anchoredDrawings,
+    page.footer?.anchoredDrawings,
+  ]) {
+    if (!anchored) continue;
+    for (const drawing of anchored) {
+      // A hidden record (an MC wrap footprint) paints no revision cue, so it names no author.
+      if (drawing.accessibility.hidden) continue;
+      // The anchored drawing's own tracked change, then any story inside it.
+      for (const { author } of drawing.revisions ?? []) if (author !== '') authors.add(author);
+      if (drawing.textboxStory) fold(drawing.textboxStory.fragments);
+    }
+  }
+  return authors.size === 0 ? NO_AUTHORS : [...authors];
+}
+
+const NO_AUTHORS: readonly string[] = [];
+
+/** `left`, then the authors that only `right` has. The same list when there are none. */
+function joinAuthors(left: readonly string[], right: readonly string[]): readonly string[] {
+  if (left.length === 0 || right.length === 0) return left.length === 0 ? right : left;
+  const added = right.filter((author) => !left.includes(author));
+  return added.length === 0 ? left : [...left, ...added];
+}
+
+const documentAuthors = pageFold({ empty: NO_AUTHORS, of: pageAuthors, join: joinAuthors });
+
+/** One map for a list of authors, for the whole engine: painter, roster and review rail. */
+const slotsByAuthors = new WeakMap<readonly string[], ReadonlyMap<string, number>>();
 
 /**
  * Which colour slot each author gets, by ORDER OF FIRST APPEARANCE in the document.
@@ -465,50 +507,14 @@ const slotCache = new WeakMap<SemanticLayout, ReadonlyMap<string, number>>();
  * silently gives them slot 0 — the first body author's colour — and hides them from the roster
  * a host builds its legend from.
  *
- * Cached per layout, and per block list beneath that, so repeated calls are free.
+ * Joined up the page tree, so an edit reads the pages it changed. An unchanged roster is the
+ * same map for every layout.
  */
 export function authorSlotsOf(layout: SemanticLayout): ReadonlyMap<string, number> {
-  const cached = slotCache.get(layout);
-  if (cached) return cached;
-  const slots = new Map<string, number>();
-  const fold = (blocks: readonly BlockFragmentRecord[]): void => {
-    for (const author of blockAuthors(blocks)) {
-      if (!slots.has(author)) slots.set(author, slots.size);
-    }
-  };
-  for (const page of layout.pages) {
-    fold(page.fragments);
-    if (page.header) fold(page.header.fragments);
-    if (page.footer) fold(page.footer.fragments);
-    for (const area of [page.footnotes, page.endnotes]) {
-      if (!area) continue;
-      // The separator is an authored story too, and `paintPageNoteAreas` paints it.
-      for (const separator of noteAreaSeparators(area)) fold(separator.fragments);
-      for (const note of area.notes) fold(note.fragments);
-    }
-    // Text boxes: anchored on the page, and on the furniture stories that carry their own.
-    for (const anchored of [
-      page.anchoredDrawings,
-      page.header?.anchoredDrawings,
-      page.footer?.anchoredDrawings,
-    ]) {
-      if (!anchored) continue;
-      for (const drawing of anchored) {
-        // A hidden record (an MC wrap footprint) paints no revision cue, so it names no author.
-        if (drawing.accessibility.hidden) continue;
-        // The anchored drawing's own tracked change, then any story inside it.
-        const revisions = drawing.revisions;
-        if (revisions !== undefined) {
-          for (let i = 0; i < revisions.length; i += 1) {
-            const author = revisions[i]!.author;
-            if (author !== '' && !slots.has(author)) slots.set(author, slots.size);
-          }
-        }
-        if (drawing.textboxStory) fold(drawing.textboxStory.fragments);
-      }
-    }
-  }
-  slotCache.set(layout, slots);
+  const authors = documentAuthors(pagesOf(layout));
+  let slots = slotsByAuthors.get(authors);
+  if (!slots)
+    slotsByAuthors.set(authors, (slots = new Map(authors.map((author, slot) => [author, slot]))));
   return slots;
 }
 

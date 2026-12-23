@@ -30,7 +30,7 @@ import type { StoryTurn } from './story-turns.ts';
  * asked for, so interaction sees each caret stop exactly once while paint sees everything.
  */
 export function paragraphFragmentsOf(
-  page: PageRecord,
+  page: Pick<PageRecord, 'fragments'>,
   includeHeaderRepeats = false
 ): ParagraphFragmentRecord[] {
   return paragraphFragmentsOfBlocks(page.fragments, includeHeaderRepeats);

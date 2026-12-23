@@ -20,7 +20,11 @@ import type { LayoutSession } from '../layout/layout-session.ts';
 import type { LayoutSteps } from '../layout/layout-steps.ts';
 import { footnoteReservesEqual } from '../layout/note-reserves.ts';
 import { footnoteReservesFingerprint } from '../layout/note-reserves.ts';
-import type { PageRecord, SemanticLayout } from '../layout/semantic-records.ts';
+import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
+import type { SheetRecord } from '../layout/flow/layout-reader.ts';
+import type { SemanticLayout } from '../layout/semantic-records.ts';
+import { sequenceChanges } from '../store/story-index/sequence-diff.ts';
 
 /** Idle time after the last published layout before the background pass starts. */
 const START_DELAY_MS = 1000;
@@ -59,27 +63,49 @@ export interface CanonicalLayout {
   cancel(): void;
 }
 
-/** Where each page starts, which notes it holds, and the reserves: what the search reads. */
-function pagesSignature(layout: SemanticLayout, reserves: ReadonlyMap<number, number>): string {
-  const pageStart = (page: PageRecord): string => {
-    const first = page.fragments[0];
-    if (!first) return '';
-    const line = first.kind === 'paragraph' ? first.lines[0] : undefined;
-    return `${first.id}:${line?.range.start ?? ''}`;
-  };
-  const notes = (page: PageRecord): string =>
-    (page.footnotes?.notes ?? [])
-      .map((note) => `${note.noteId}${note.continuation ? 'c' : ''}:${note.box.height}`)
-      .join(',');
-  return `${layout.pages.map((page) => `${pageStart(page)}/${notes(page)}`).join('|')}#${footnoteReservesFingerprint(reserves)}`;
+/** What the search for reserves reads of one page: where it starts, and its notes. */
+function pageSignature(page: SheetRecord): string {
+  const first = page.fragments[0];
+  const line = first?.kind === 'paragraph' ? first.lines[0] : undefined;
+  const notes = (page.footnotes?.notes ?? []).map(
+    (note) => `${note.noteId}${note.continuation ? 'c' : ''}:${note.box.height}`
+  );
+  return `${first ? `${first.id}:${line?.range.start ?? ''}` : ''}/${notes.join(',')}`;
 }
+
+/** A layout that a background pass confirmed. */
+interface Verified {
+  readonly pages: LayoutPages;
+  readonly reserves: string;
+}
+
+/** Whether the search would read the same from both. Reads the pages that differ. */
+function readsTheSame(before: Verified, after: Verified): boolean {
+  if (before.reserves !== after.reserves || before.pages.count !== after.pages.count) return false;
+  return sequenceChanges(before.pages.sheets, after.pages.sheets).every(
+    ({ from, to, nextFrom, nextTo }) => {
+      const was = [...before.pages.sheets.iterate(from, to)];
+      const now = [...after.pages.sheets.iterate(nextFrom, nextTo)];
+      return (
+        from === nextFrom &&
+        was.length === now.length &&
+        was.every((sheet, at) => pageSignature(sheet.content) === pageSignature(now[at]!.content))
+      );
+    }
+  );
+}
+
+const readingOf = (layout: SemanticLayout, reserves: ReadonlyMap<number, number>): Verified => ({
+  pages: pagesOf(layout),
+  reserves: footnoteReservesFingerprint(reserves),
+});
 
 export function createCanonicalLayout(host: CanonicalLayoutHost): CanonicalLayout {
   let cancelTimer: (() => void) | null = null;
   let adopting = false;
   let disposed = false;
-  /** The signature of the last layout a background pass confirmed or published. */
-  let verified: string | null = null;
+  /** The last layout that a background pass confirmed or published. */
+  let verified: Verified | null = null;
 
   const stop = (): void => {
     cancelTimer?.();
@@ -100,8 +126,12 @@ export function createCanonicalLayout(host: CanonicalLayoutHost): CanonicalLayou
     const current = host.current();
     // Only a document with footnote reserves can have more than one stable answer.
     if (!reserves || !current) return;
-    const signature = pagesSignature(current, reserves);
-    if (signature === verified) return;
+    const reading = readingOf(current, reserves);
+    if (verified && readsTheSame(verified, reading)) {
+      // Keep the pages of now, not those of an old layout.
+      verified = reading;
+      return;
+    }
     const revision = host.revision();
     const session = host.createSession();
     const steps = host.pass(revision, session);
@@ -122,7 +152,7 @@ export function createCanonicalLayout(host: CanonicalLayoutHost): CanonicalLayou
       const live = host.live().notePageBottomReserves;
       const found = session.notePageBottomReserves ?? new Map<number, number>();
       if (live && footnoteReservesEqual(live, found)) {
-        verified = signature;
+        verified = reading;
         return;
       }
       adopting = true;
@@ -131,7 +161,7 @@ export function createCanonicalLayout(host: CanonicalLayoutHost): CanonicalLayou
       } finally {
         adopting = false;
       }
-      verified = pagesSignature(layout, found);
+      verified = readingOf(layout, found);
     };
     slice();
   };

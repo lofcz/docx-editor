@@ -3,8 +3,8 @@ import { applyTreeOp } from '../../store/store/tree-ops.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { paragraphFragmentsOf } from '../semantic-records.ts';
+import { carryPages } from '../flow/view/pages-of-layout.ts';
 import {
-  carryParagraphPageRoutes,
   paragraphLinesFor,
   paragraphLinesIndex,
   paragraphLinesPageTraversals,
@@ -114,7 +114,7 @@ for (const readAfterCarry of [false, true]) {
     const id = [...all.keys()].at(-1)!;
     const next = { ...layout, pages: layout.pages.map((page) => ({ ...page })) };
     if (!readAfterCarry) paragraphLinesFor(layout, id);
-    carryParagraphPageRoutes(layout, next);
+    carryPages(layout, next);
     if (readAfterCarry) paragraphLinesFor(layout, id);
     const before = paragraphLinesPageTraversals();
     expect(paragraphLinesFor(next, id)).toEqual(all.get(id));

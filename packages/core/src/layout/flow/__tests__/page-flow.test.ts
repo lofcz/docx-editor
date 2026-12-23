@@ -1,7 +1,10 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { PageFlow } from '../page-flow.ts';
 import { checkSettled, settle } from './flow-checks.ts';
 import { randomFrom, toyBlock, ToySource, type ToyBlock } from './toy-story.ts';
+
+// 24 stories with 12 rounds of edits each, every round checked against a fresh layout.
+setDefaultTimeout(120_000);
 
 describe('page flow', () => {
   test('random edits, jumps and interrupted steps give the pages of a fresh layout', () => {

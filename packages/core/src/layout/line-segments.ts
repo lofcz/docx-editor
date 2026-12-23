@@ -1,4 +1,4 @@
-import { fragmentPageRoute, rememberFragmentPageRoute } from './fragment-page-routes.ts';
+import { pagesOf } from './flow/view/pages-of-layout.ts';
 // Which paragraph a line's offsets count in.
 //
 // Two lanes need this and neither may import the other: the interaction lane resolves a
@@ -7,11 +7,7 @@ import { fragmentPageRoute, rememberFragmentPageRoute } from './fragment-page-ro
 import type { InlineDrawingRecord } from './drawing-layout.ts';
 import { documentOrderIndex } from './document-order.ts';
 import { paragraphFragmentsOf } from './semantic-records.ts';
-import {
-  hasSingleOwner,
-  pageMayNameParagraph,
-  paragraphFragmentsOnPage,
-} from './story-fragments.ts';
+import { hasSingleOwner, paragraphFragmentsOnPage } from './story-fragments.ts';
 import type {
   LineRecord,
   ListMarkerRecord,
@@ -384,120 +380,25 @@ export function fragmentOwnsPosition(
 }
 
 /**
- * The fragment that DRAWS a paragraph, wherever it is nested, or null.
- *
- * The fast path is the old lookup by name and returns on the first hit; the walk of the lines
- * runs only when no fragment claims the id, which is the merged case.
+ * The fragment that DRAWS a paragraph, wherever it is nested, or null: the first with its name,
+ * else the first that a merge made draw it.
  */
 export function fragmentHolding(
   layout: SemanticLayout,
   paragraphId: string
 ): ParagraphFragmentRecord | null {
-  const known = HOLDING_INDEXES.get(layout)?.named.get(paragraphId);
-  if (known) return known;
-  const route = fragmentPageRoute(layout, paragraphId);
-  if (route !== undefined) {
-    // A projected view can contain a non-contiguous subset of the pages.
-    const direct = layout.pages[route];
-    const page =
-      direct?.index === route
-        ? direct
-        : layout.pages.find((candidate) => candidate.index === route);
-    if (page) {
-      const fragments = paragraphFragmentsOnPage(page);
-      const named = fragments.find((fragment) => fragment.paragraphId === paragraphId);
-      if (named) return named;
-      const drawn = fragments.find((fragment) =>
-        fragmentParagraphs(fragment).includes(paragraphId)
-      );
-      if (drawn) return drawn;
-    }
+  const pages = pagesOf(layout)
+    .pagesNaming(paragraphId)
+    .map((page) => paragraphFragmentsOnPage(page.record));
+  for (const fragments of pages) {
+    const named = fragments.find((fragment) => fragment.paragraphId === paragraphId);
+    if (named) return named;
   }
-  const index = holdingIndexOf(layout);
-  const named = namedFragment(layout, index, paragraphId);
-  if (named) {
-    rememberFragmentPageRoute(layout, paragraphId, index.pages.get(named)!);
-    return named;
+  for (const fragments of pages) {
+    const drawn = fragments.find((fragment) => fragmentParagraphs(fragment).includes(paragraphId));
+    if (drawn) return drawn;
   }
-  if (!index.drawn) {
-    // Built once, on the first read that no fragment claims by name: the merged case.
-    const drawn = new Map<string, ParagraphFragmentRecord>();
-    for (const page of layout.pages) {
-      for (const fragment of paragraphFragmentsOnPage(page)) {
-        for (const id of fragmentParagraphs(fragment)) if (!drawn.has(id)) drawn.set(id, fragment);
-      }
-    }
-    index.drawn = drawn;
-  }
-  const drawn = index.drawn.get(paragraphId);
-  if (drawn) rememberFragmentPageRoute(layout, paragraphId, index.pages.get(drawn)!);
-  return drawn ?? null;
-}
-
-/**
- * Per layout: the fragments {@link fragmentHolding} answers from, so a read over a long
- * selection walks the pages once instead of once per paragraph.
- *
- * `named` keeps the FIRST fragment in page order that carries each name, and fills page by
- * page only as far as a read needs, so a caret read near the top of a long document still
- * loads only the pages before it. `drawn` is the fallback for a name no fragment carries.
- * Layouts are immutable, so identity is the key.
- */
-interface HoldingIndex {
-  /** Pages read for a single caret before the first multi-paragraph selection. */
-  readonly prefetched: PageRecord[];
-  /** Pages `0..loadedPages - 1` are in `named`. */
-  loadedPages: number;
-  readonly named: Map<string, ParagraphFragmentRecord>;
-  readonly pages: WeakMap<ParagraphFragmentRecord, number>;
-  drawn: ReadonlyMap<string, ParagraphFragmentRecord> | null;
-}
-
-const HOLDING_INDEXES = new WeakMap<SemanticLayout, HoldingIndex>();
-
-function holdingIndexOf(layout: SemanticLayout): HoldingIndex {
-  let index = HOLDING_INDEXES.get(layout);
-  if (!index) {
-    index = { prefetched: [], loadedPages: 0, named: new Map(), pages: new WeakMap(), drawn: null };
-    HOLDING_INDEXES.set(layout, index);
-  }
-  return index;
-}
-
-function namedFragment(
-  layout: SemanticLayout,
-  index: HoldingIndex,
-  paragraphId: string
-): ParagraphFragmentRecord | undefined {
-  // A caret usually asks for just one w:p (CT_P, ECMA-376 Part 1
-  // §17.3.1.22) before the next edit. Keep its route without indexing
-  // every preceding fragment. Further names share the incremental index.
-  if (index.loadedPages === 0 && !index.prefetched.length) {
-    for (const page of layout.pages) {
-      index.prefetched.push(page);
-      if (!pageMayNameParagraph(page, paragraphId)) continue;
-      for (const fragment of paragraphFragmentsOnPage(page)) {
-        if (fragment.paragraphId === paragraphId) {
-          index.named.set(paragraphId, fragment);
-          index.pages.set(fragment, page.index);
-          return fragment;
-        }
-      }
-    }
-    return undefined;
-  }
-  let found = index.named.get(paragraphId);
-  while (!found && index.loadedPages < layout.pages.length) {
-    const at = index.loadedPages++;
-    const page = index.prefetched[at] ?? layout.pages[at]!;
-    if (index.loadedPages === index.prefetched.length) index.prefetched.length = 0;
-    for (const fragment of paragraphFragmentsOnPage(page)) {
-      if (!index.pages.has(fragment)) index.pages.set(fragment, page.index);
-      if (!index.named.has(fragment.paragraphId)) index.named.set(fragment.paragraphId, fragment);
-    }
-    found = index.named.get(paragraphId);
-  }
-  return found;
+  return null;
 }
 
 /**
@@ -520,8 +421,8 @@ export function markerHolding(
     line.spans.every((span) => !/[^\f]/.test(span.text))
   );
   if (!opensWithBreak || first.paragraphId !== paragraphId) return null;
-  for (const page of layout.pages) {
-    for (const fragment of paragraphFragmentsOnPage(page)) {
+  for (const page of pagesOf(layout).pagesNaming(paragraphId)) {
+    for (const fragment of paragraphFragmentsOnPage(page.record)) {
       if (fragment.paragraphId === paragraphId && fragment.marker) return fragment.marker;
     }
   }

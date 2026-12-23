@@ -46,6 +46,10 @@ export interface GapEntry {
 
 export type FlowEntry<Content> = PageEntry<Content> | GapEntry;
 
+/** What the sums need of an entry. */
+export type SummedEntry =
+  Pick<PageEntry<unknown>, 'kind' | 'height' | 'dirty' | 'restart' | 'parity'> | GapEntry;
+
 export interface PageSums {
   readonly pages: number;
   readonly height: number;
@@ -75,7 +79,7 @@ export const NO_PAGES: PageSums = Object.freeze({
 const FIRST_NUMBER = 1;
 const parityOf = (value: number): 0 | 1 => (value & 1 ? 1 : 0);
 
-export function sumsOfEntry(entry: FlowEntry<unknown>): PageSums {
+export function sumsOfEntry(entry: SummedEntry): PageSums {
   if (entry.kind === 'gap')
     return { ...NO_PAGES, pages: entry.pages, height: entry.height, open: 1 };
   const { parity, restart } = entry;
@@ -108,7 +112,7 @@ export function joinPageSums(left: PageSums, right: PageSums): PageSums {
   };
 }
 
-export const PAGE_SUMS: Measure<FlowEntry<never>, PageSums> = {
+export const PAGE_SUMS: Measure<SummedEntry, PageSums> = {
   empty: NO_PAGES,
   measure: sumsOfEntry,
   combine: joinPageSums,

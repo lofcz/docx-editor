@@ -12,6 +12,8 @@ import type {
   SemanticLayout,
   TextMeasurer,
 } from '../layout/semantic-records.ts';
+import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { paragraphContentBounds } from '../layout/paragraph-content-bounds.ts';
 
 // Each full TOC entry (ECMA-376 Part 1 §17.16.5.68) occupies a w:p
@@ -20,6 +22,8 @@ import { paragraphContentBounds } from '../layout/paragraph-content-bounds.ts';
 // Partial w:fldChar ranges (CT_FldChar, §17.16.18) always use live offsets.
 interface TocPageBounds {
   readonly ids: ReadonlySet<string>;
+  /** The pages with an entry, `[from, to)`, in the layout that was read last. */
+  span: { readonly pages: LayoutPages; readonly from: number; readonly to: number } | null;
   readonly pages: WeakMap<PageRecord['fragments'], readonly LayoutBox[]>;
 }
 
@@ -30,12 +34,25 @@ function boundsForEntries(part: OoxmlPart, toc: DetectedToc, ids: Set<string>): 
   const known = start && boundsByStart.get(start);
   if (known && known.ids.size === ids.size && [...ids].every((id) => known.ids.has(id)))
     return known;
-  const next: TocPageBounds = { ids, pages: new WeakMap() };
+  const next: TocPageBounds = { ids, span: null, pages: new WeakMap() };
   if (start) boundsByStart.set(start, next);
   return next;
 }
 
-const startPages = new WeakMap<SemanticLayout, Map<string, number | null>>();
+/** The pages that can hold an entry of the table. Asked again only when one of them changed. */
+function spanOf(bounds: TocPageBounds, pages: LayoutPages, partial: readonly string[]) {
+  const { span } = bounds;
+  if (!span || !pages.keeps(span.pages, span.from, span.to)) {
+    const at = [...bounds.ids, ...partial].flatMap((id) => pages.indexesNaming(id));
+    const from = at.reduce((first, index) => Math.min(first, index), Infinity);
+    const to = at.reduce((last, index) => Math.max(last, index + 1), 0);
+    bounds.span = { pages, from: Math.min(from, to), to };
+  } else if (span.pages !== pages) bounds.span = { ...span, pages };
+  return bounds.span!;
+}
+
+/** Start pages of boundaries that no page record holds yet. */
+const startPages = new WeakMap<SemanticLayout, Map<string, number>>();
 
 /**
  * The page where the content control `controlId` starts, including a synthetic boundary during progressive open. A
@@ -43,18 +60,9 @@ const startPages = new WeakMap<SemanticLayout, Map<string, number | null>>();
  * of the region would cover that page's header.
  */
 export function controlStartPage(layout: SemanticLayout, controlId: string): number | null {
-  let cache = startPages.get(layout);
-  if (!cache) startPages.set(layout, (cache = new Map()));
-  if (cache.has(controlId)) return cache.get(controlId)!;
-  let start: number | null = null;
-  for (const [index, page] of layout.pages.entries()) {
-    if (page.contentControls?.some((control) => control.id === controlId)) {
-      start = index;
-      break;
-    }
-  }
-  cache.set(controlId, start);
-  return start;
+  return (
+    startPages.get(layout)?.get(controlId) ?? pagesOf(layout).indexesOfControl(controlId)[0] ?? null
+  );
 }
 
 export function tocBoundaryForLayout(
@@ -79,20 +87,24 @@ export function tocBoundaryForLayout(
     if (range.start === 0 && range.end === range.length) ids.add(range.paragraphId);
   }
   const bounds = boundsForEntries(part, toc, ids);
-  const partialRects = ranges
-    .filter((range) => range.start > 0 || range.end < range.length)
-    .flatMap((range) =>
-      selectionRects(
-        currentLayout,
-        {
-          anchor: { paragraphId: range.paragraphId, offset: range.start },
-          head: { paragraphId: range.paragraphId, offset: range.end },
-        },
-        [range.paragraphId],
-        measurer
-      )
-    );
-  const fragments = currentLayout.pages.flatMap((page) => {
+  const partialRanges = ranges.filter((range) => range.start > 0 || range.end < range.length);
+  const partialRects = partialRanges.flatMap((range) =>
+    selectionRects(
+      currentLayout,
+      {
+        anchor: { paragraphId: range.paragraphId, offset: range.start },
+        head: { paragraphId: range.paragraphId, offset: range.end },
+      },
+      [range.paragraphId],
+      measurer
+    )
+  );
+  const span = spanOf(
+    bounds,
+    pagesOf(currentLayout),
+    partialRanges.map((range) => range.paragraphId)
+  );
+  const fragments = currentLayout.pages.slice(span.from, span.to).flatMap((page) => {
     let boxes = bounds.pages.get(page.fragments);
     if (!boxes) {
       boxes = paragraphFragmentsOf(page)

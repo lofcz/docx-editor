@@ -99,6 +99,9 @@ describe('bulk paragraph reads', () => {
     expect(paragraphLinesFor({ ...layout, revision: 2 }, ids[42]!)).toHaveLength(1);
     expect(reads).toBe(0);
     expect(paragraphLinesFor(layout, ids.at(-1)!)).toHaveLength(1);
+    // The page's own list of paragraphs answers that. An index of all lines reads the page.
+    expect(reads).toBe(0);
+    paragraphLinesIndex(layout);
     expect(reads).toBeGreaterThan(0);
   });
 
@@ -112,9 +115,8 @@ describe('bulk paragraph reads', () => {
     for (const id of ids) paragraphLinesFor(layout, id);
     for (const id of ids) paragraphLinesFor(layout, id);
     const visited = paragraphLinesPageTraversals() - before;
-    // At most the bounded lazy reads plus one page membership index.
-    expect(visited).toBeLessThanOrEqual(33 * pages);
-    expect(visited).toBeLessThan((ids.length * pages) / 2);
+    // One page for each paragraph, two for a paragraph that a page break splits.
+    expect(visited).toBeLessThanOrEqual(ids.length + pages);
   });
 
   test('answers before and after the switch are the index answers, one array per paragraph', () => {
@@ -131,14 +133,13 @@ describe('bulk paragraph reads', () => {
     expect(paragraphLinesFor(layout, 'absent')).toEqual([]);
   });
 
-  test('a few reads stay lazy without building the page membership index', () => {
+  test('a read visits only the pages that name the paragraph', () => {
     const part = load(MANY);
     const ids = paragraphIds(part);
     const layout = lay(part);
-    const pages = layout.pages.length;
     const before = paragraphLinesPageTraversals();
     for (const id of ids.slice(0, 5)) paragraphLinesFor(layout, id);
-    expect(paragraphLinesPageTraversals() - before).toBe(5 * pages);
+    expect(paragraphLinesPageTraversals() - before).toBe(5);
   });
 });
 

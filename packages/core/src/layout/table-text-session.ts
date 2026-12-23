@@ -1,6 +1,5 @@
 import { carryLayoutReadCaches } from './layout-read-caches.ts';
-import { carryFragmentPageRoutes } from './fragment-page-routes.ts';
-import { carryParagraphPageRoutes } from './paragraph-lines.ts';
+import { carryPages } from './flow/view/pages-of-layout.ts';
 import { carryBodyOnlyPages } from './previous-body-pages.ts';
 import { carryPageParagraphNames } from './story-fragments.ts';
 import { carryPageOrder } from './document-order.ts';
@@ -186,8 +185,7 @@ export function tryUpdateTableSession(input: {
   // It replaces only the sheets that hold the table, and it adds no note sheet.
   carryBodyOnlyPages(oldLayout.pages, update.pages);
   if (update.paragraphPagesUnchanged) {
-    carryParagraphPageRoutes(oldLayout, session.previous);
-    carryFragmentPageRoutes(oldLayout, session.previous);
+    carryPages(oldLayout, session.previous);
     for (let index = 0; index < update.pages.length; index++) {
       const before = oldLayout.pages[index]!;
       const after = update.pages[index]!;
