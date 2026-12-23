@@ -91,17 +91,14 @@ export function restartLevelsOfNum(
 /** The format of a level the definition does not have. */
 const DECIMAL: LevelNumberFormat = { numFmt: 'decimal' };
 
-function levelFormats(
-  index: NumberingIndex,
-  numId: string,
-  starts: readonly number[]
-): { formats: LevelNumberFormat[]; starts: number[] } {
-  const formats: LevelNumberFormat[] = [];
-  for (let ilvl = 0; ilvl <= 8; ilvl += 1) {
-    const resolved = resolveNumberingLevel(index, numId, ilvl);
-    formats.push(resolved?.level ?? DECIMAL);
-  }
-  return { formats, starts: [...starts] };
+type NumberLevels = readonly (NumberingLevel | null)[];
+const formatsByLevels = new WeakMap<NumberLevels, readonly LevelNumberFormat[]>();
+
+/** The formats of the levels of one `w:num`, shared by every item that counts on it. */
+function formatsOf(levels: NumberLevels): readonly LevelNumberFormat[] {
+  let formats = formatsByLevels.get(levels);
+  if (!formats) formatsByLevels.set(levels, (formats = levels.map((level) => level ?? DECIMAL)));
+  return formats;
 }
 
 /**
@@ -221,7 +218,6 @@ export function countedListItem(
 ): ListCounterAdvance | null {
   const resolved = resolveNumberingLevel(index, numId, ilvl);
   if (!resolved) return null;
-  const starts = effectiveStartsForNum(index, numId);
   return shownNumber(
     {
       abstractNumId: resolved.abstractNumId,
@@ -231,8 +227,8 @@ export function countedListItem(
       counters: counters.map((value) => value ?? 0),
     },
     counters.map((value) => value !== null),
-    starts,
-    levelFormats(index, numId, starts).formats
+    effectiveStartsForNum(index, numId),
+    formatsOf(numberLevelsOf(index, numId))
   );
 }
 
@@ -297,7 +293,7 @@ export function createListCounterState(index: NumberingIndex): ListCounterState 
 
       const { abstractNumId, level } = resolved;
       const { counters, initialized, starts } = ensure(abstractNumId, numId);
-      const { formats } = levelFormats(index, numId, starts);
+      const levels = numberLevelsOf(index, numId);
 
       if (!restarted.has(numId) && restartLevelsOf(numId)?.has(ilvl)) {
         initialized[ilvl] = false;
@@ -306,9 +302,9 @@ export function createListCounterState(index: NumberingIndex): ListCounterState 
 
       // Deeper levels restart per `w:lvlRestart` when this ilvl is used.
       for (let deeper = ilvl + 1; deeper <= 8; deeper += 1) {
-        const deeperLevel = resolveNumberingLevel(index, numId, deeper);
+        const deeperLevel = levels[deeper];
         if (!deeperLevel) continue;
-        const trigger = lvlRestartTriggerIlvl(deeper, deeperLevel.level.lvlRestart);
+        const trigger = lvlRestartTriggerIlvl(deeper, deeperLevel.lvlRestart);
         if (trigger !== null && ilvl <= trigger) {
           initialized[deeper] = false;
         }
@@ -329,7 +325,7 @@ export function createListCounterState(index: NumberingIndex): ListCounterState 
         { abstractNumId, numId, ilvl, level, counters: counters.slice() },
         initialized,
         starts,
-        formats
+        formatsOf(levels)
       );
     },
   };
