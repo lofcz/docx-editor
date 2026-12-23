@@ -288,9 +288,10 @@ export function drawsInSameFaces(before: string, after: string): boolean {
 function textSlots(text: string): { eastAsian: boolean; hAnsi: boolean } {
   let eastAsian = false;
   let hAnsi = false;
-  for (const character of text) {
-    const codePoint = character.codePointAt(0)!;
-    if (codePoint < 0x80) continue;
+  for (let at = 0; at < text.length; at += 1) {
+    if (text.charCodeAt(at) < 0x80) continue;
+    const codePoint = text.codePointAt(at)!;
+    if (codePoint > 0xffff) at += 1;
     // No East Asian block stands below Hangul Jamo.
     if (codePoint >= 0x1100) eastAsian ||= isEastAsianCodePoint(codePoint);
     hAnsi ||= isHAnsiCodePoint(codePoint);
