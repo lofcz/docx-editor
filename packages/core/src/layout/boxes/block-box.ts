@@ -17,8 +17,11 @@ import type { ParagraphFragmentRecord, TableFragmentRecord } from '../semantic-r
 
 /** A fact from outside the block, with the value that the box used. */
 export type BoxRead =
-  /** The marker's text decides paint only, as long as it fits the room before the text. */
-  | { readonly kind: 'list-marker'; readonly text: string; readonly roomPt: number }
+  /**
+   * What the marker measures, and the room before the text. Its label decides paint only: a page
+   * that stays gets it afterwards (`relabelListMarkers`).
+   */
+  | { readonly kind: 'list-marker'; readonly shape: string; readonly roomPt: number }
   | { readonly kind: 'note-mark'; readonly note: string; readonly widthPt: number }
   | { readonly kind: 'reference'; readonly field: string; readonly value: string }
   | { readonly kind: 'drawing'; readonly resource: string; readonly epoch: number };

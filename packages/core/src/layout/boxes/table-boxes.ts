@@ -7,6 +7,7 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { PersistentSequence, type Measure } from '../../store/story-index/persistent-sequence.ts';
 import { numberedParagraphsOfBlock } from '../list-block-paragraphs.ts';
+import { tableListItemToken } from '../list-marker-reuse.ts';
 import { readTableStructure, type SemanticTableStructure } from '../semantic-table.ts';
 import { autofitContextOf } from '../table-autofit-widths.ts';
 import { createTableBorderOwnershipBudget } from '../table-borders.ts';
@@ -200,12 +201,12 @@ const sameEdge = (left: ReturnType<typeof edgeOf>, right: ReturnType<typeof edge
   left.style === right.style && left.opensDocument === right.opensDocument;
 
 const sameMarker = (left: BoxRead, right: BoxRead): boolean =>
-  left.kind === 'list-marker' && right.kind === 'list-marker' && left.text === right.text;
+  left.kind === 'list-marker' && right.kind === 'list-marker' && left.shape === right.shape;
 
 /** The markers of the list items in the cells. Their room follows from the cells. */
 const markerReads = (table: OoxmlElement, deps: TableFlowDeps): readonly BoxRead[] =>
   numberedParagraphsOfBlock(table, deps.styleCascade).map(({ id }) => ({
     kind: 'list-marker',
-    text: deps.listItems?.get(id)?.markerText ?? '',
+    shape: tableListItemToken(deps.listItems?.get(id)),
     roomPt: 0,
   }));

@@ -108,7 +108,7 @@ export class FlowBlocks {
       return known;
     }
 
-    const earlier = new Map(known.slice(run.from, run.before).map(({ id, box }) => [id, box]));
+    const earlier = new Map(known.slice(run.from, run.before).map((block) => [block.id, block]));
     const made = prepared
       .slice(run.from, run.after)
       .map((entry) =>
@@ -117,14 +117,15 @@ export class FlowBlocks {
           : boxes.boxOf(
               entry,
               undefined,
-              earlier.get(entry.paragraph.id) as ParagraphBox | undefined
+              earlier.get(entry.paragraph.id)?.box as ParagraphBox | undefined
             )
       );
     const count = prepared.length;
     const moved = run.after - run.before;
     const oldAt = (at: number): FlowBlock | undefined => {
       if (at < run.from) return known[at];
-      return at < run.after ? undefined : known[at - moved];
+      // In the run a block can be the one that it was: a list item with another number.
+      return at < run.after ? earlier.get(made[at - run.from]!.input.block) : known[at - moved];
     };
     const boxAt = (at: number): BlockBox | undefined => made[at - run.from] ?? oldAt(at)?.box;
     const make = (at: number, old: FlowBlock | undefined): FlowBlock => {

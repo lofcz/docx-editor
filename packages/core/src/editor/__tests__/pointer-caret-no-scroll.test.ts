@@ -431,9 +431,8 @@ describe('a shift-extended keyboard move brings its head into view', () => {
     const destination = caretAt(surface.layout(), head)!.pageIndex;
     expect(destination).toBeGreaterThan(2);
     expect(scroller.scrollTop).toBeGreaterThan(0);
-    expect(pages.querySelector<HTMLElement>('[data-page-index="0"]')?.dataset.materialized).toBe(
-      'false'
-    );
+    // A page away from the view is not in the document at all.
+    expect(pages.querySelector('[data-page-index="0"]')).toBeNull();
     expect(
       pages.querySelector<HTMLElement>(`[data-page-index="${destination}"]`)?.dataset.materialized
     ).toBe('true');

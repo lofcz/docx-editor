@@ -16,6 +16,7 @@ import { storePendingLines } from '../paragraph-break-cache-store.ts';
 import { breakPreparedParagraph } from '../paragraph-break-request.ts';
 import { linesAfterEdit } from '../paragraph-edit-reuse.ts';
 import { frozenLine, type PendingLine } from '../pending-line.ts';
+import { listLayoutToken } from '../list-marker-reuse.ts';
 import type { ResolvedListItem } from '../list-resolve.ts';
 import type { BlockBox, BoxInput, BoxRead, ParagraphProfile } from './block-box.ts';
 import { blockTokens } from './block-tokens.ts';
@@ -49,7 +50,7 @@ const NO_READS: readonly BoxRead[] = [];
 
 function sameRead(left: BoxRead, right: BoxRead | undefined): boolean {
   if (left.kind === 'list-marker')
-    return right?.kind === left.kind && left.text === right.text && left.roomPt === right.roomPt;
+    return right?.kind === left.kind && left.shape === right.shape && left.roomPt === right.roomPt;
   return left === right;
 }
 
@@ -209,6 +210,6 @@ export class ParagraphBoxes {
   ): readonly BoxRead[] {
     if (!item) return NO_READS;
     const { firstLineOffset } = this.inputs.context.firstLineSlotOf(entry);
-    return [{ kind: 'list-marker', text: item.markerText, roomPt: firstLineOffset }];
+    return [{ kind: 'list-marker', shape: listLayoutToken(item), roomPt: firstLineOffset }];
   }
 }

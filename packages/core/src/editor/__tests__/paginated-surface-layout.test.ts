@@ -268,7 +268,8 @@ describe('only the pages on screen are built (task 9.4)', () => {
     expect(targetPage).toBeGreaterThan(2);
     const pageEl = (index: number): HTMLElement =>
       host.querySelector<HTMLElement>(`.docx-page[data-page-index="${index}"]`)!;
-    expect(pageEl(targetPage).dataset.materialized).toBe('false');
+    // A page away from the view is not in the document at all.
+    expect(pageEl(targetPage)).toBeNull();
 
     surface.setSelection({
       anchor: { paragraphId: target, offset: 0 },
