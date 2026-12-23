@@ -42,11 +42,26 @@ export function paragraphHasNoDrawing(node: OoxmlNode): boolean {
   );
 }
 
+/** The last answer for each newer tree. It does not keep the older one alive. */
+const answers = new WeakMap<
+  OoxmlNode,
+  { readonly before: WeakRef<OoxmlNode>; readonly unchanged: boolean }
+>();
+
 /** Prove that paragraph edits preserve drawing atoms, their order, and their ancestors. */
 export function drawingInputsUnchangedByParagraphEdit(
   before: OoxmlNode,
   after: OoxmlNode
 ): boolean {
+  if (before === after) return true;
+  const known = answers.get(after);
+  if (known?.before.deref() === before) return known.unchanged;
+  const unchanged = sameDrawingInputs(before, after);
+  answers.set(after, { before: new WeakRef(before), unchanged });
+  return unchanged;
+}
+
+function sameDrawingInputs(before: OoxmlNode, after: OoxmlNode): boolean {
   let visited = 0;
   const ordinary = paragraphHasNoDrawing;
   const visit = (previous: OoxmlNode, next: OoxmlNode, depth: number): boolean => {
