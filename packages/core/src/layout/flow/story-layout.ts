@@ -66,11 +66,28 @@ function legacyFeatureOf({ features }: PassedSection): LegacyFlowFeature | null 
   return features.floatingTables > 0 ? 'positioned-tables' : null;
 }
 
+/** Short data that is read from the document for every version. */
+const NOTE_PROPERTIES: ReadonlySet<string> = new Set<keyof NotesLayoutInput>([
+  'listedSpecialFootnoteIds',
+  'footnotePropsBySection',
+  'endnotePropsBySection',
+  'documentFootnoteProps',
+  'documentEndnoteProps',
+  'lineGridPitchBySection',
+]);
+
 const sameInput = (left: NotesLayoutInput, right: NotesLayoutInput): boolean => {
   const [before, after] = [Object.entries(left), right as unknown as Record<string, unknown>];
   return (
     before.length === Object.keys(right).length &&
-    before.every(([key, value]) => typeof value === 'function' || Object.is(value, after[key]))
+    before.every(
+      ([key, value]) =>
+        typeof value === 'function' ||
+        Object.is(value, after[key]) ||
+        // Two contexts with one token show every field alike (`RefFieldContext`).
+        (key === 'refFields' && left.refFields?.valuesToken === right.refFields?.valuesToken) ||
+        (NOTE_PROPERTIES.has(key) && JSON.stringify(value) === JSON.stringify(after[key]))
+    )
   );
 };
 
@@ -230,9 +247,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
   const pages = flow.pages();
   // The sweep comes after the pages: before them, the lines of the edit are not in the cache yet.
   const sweeps =
-    cache !== undefined &&
-    options.retainKeys === undefined &&
-    (cache.retentionPassDue?.() ?? true);
+    cache !== undefined && options.retainKeys === undefined && (cache.retentionPassDue?.() ?? true);
   if (options.retainKeys || sweeps) for (const name of nameLive) name();
   if (sweeps) cache.retain(live);
   const layout = finalizePageFieldProjection(

@@ -45,6 +45,8 @@ export interface FlowSource<Content> {
 export interface FlowChange {
   readonly from: number;
   readonly to: number;
+  /** Where the change stands in the next version. Absent: at `from`, as nothing before it moved. */
+  readonly now?: number;
 }
 
 let nextPage = 1;
@@ -95,7 +97,7 @@ export class PageFlow<Content> {
       for (let at = first; at < Math.min(this.sequence.size, first + 3); at += 1) {
         const entry = this.sequence.get(at)!;
         if (entry.kind === 'page' && !this.exists(entry.start))
-          this.put(at, { ...entry, start: source.tokenAt(change.from), dirty: true });
+          this.put(at, { ...entry, start: source.tokenAt(change.now ?? change.from), dirty: true });
       }
     }
     if (this.sequence.size === 0) this.addGap(0, source.start, null);

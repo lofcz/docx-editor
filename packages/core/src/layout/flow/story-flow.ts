@@ -1,8 +1,9 @@
 // One story as the page tree reads it: its blocks in order, and the pages that follow from them.
 //
 // A commit gives a new `FlowStory`. Blocks that did not change are the same objects, so the
-// changed run is found by comparing from both ends, and only the pages that read it are filled.
+// changed runs are found by comparing, and only the pages that read one of them are filled.
 
+import { changedRun } from '../block-run.ts';
 import { BlockPlaces } from './block-places.ts';
 import type { BlockCursor, FillPage, FlowBlock, FlowFacts, PageContent } from './page-filler.ts';
 import type { PageEnvironment } from './page-filler.ts';
@@ -170,19 +171,29 @@ class StoryCursor implements BlockCursor {
   }
 }
 
-/** The blocks of the version before that are not the same in the next one; null: all are. */
+/**
+ * The runs of blocks that are not the same in the next version, in order. One edit can change
+ * places far from each other: a new heading renumbers later ones, and the endnotes stand last.
+ * The pages between two runs stay as they are.
+ */
 export function changedBlocks(
   before: readonly FlowBlock[],
-  after: readonly FlowBlock[]
-): FlowChange | null {
-  const least = Math.min(before.length, after.length);
-  let from = 0;
-  while (from < least && before[from] === after[from]) from += 1;
-  if (from === before.length && from === after.length) return null;
-  let end = 0;
-  while (end < least - from && before[before.length - 1 - end] === after[after.length - 1 - end])
-    end += 1;
-  return { from, to: before.length - end };
+  after: readonly FlowBlock[],
+  places: BlockPlaces
+): readonly FlowChange[] {
+  const run = changedRun(before, after);
+  const changes: FlowChange[] = [];
+  // Up to here every block has its place in a change or between two.
+  let [from, now] = [run.from, run.from];
+  for (let at = run.from; at < run.before; at += 1) {
+    const place = places.positionOf(before[at]!.id);
+    if (place < now || after[place] !== before[at]) continue;
+    if (at > from || place > now) changes.push({ from, to: at, now });
+    from = at + 1;
+    now = place + 1;
+  }
+  if (run.before > from || run.after > now) changes.push({ from, to: run.before, now });
+  return changes;
 }
 
 interface ListedPages {
@@ -216,10 +227,10 @@ export class StoryFlow {
    * question for what a page has from text elsewhere (`PageEnvironments.headersSince`).
    */
   follow(story: FlowStory, otherRoom = false, holds?: PageHolds): void {
-    const change = changedBlocks(this.source.story.blocks, story.blocks);
+    const before = this.source.story.blocks;
     this.source = new StorySource(story, this.fillPage, this.source);
     this.listed = null;
-    this.flow.follow(this.source, change ? [change] : []);
+    this.flow.follow(this.source, changedBlocks(before, story.blocks, this.source.places));
     if (otherRoom) this.recheck();
     if (holds)
       this.flow.recheck(({ start, content }, counts) => {
