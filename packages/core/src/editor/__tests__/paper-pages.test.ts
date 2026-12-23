@@ -7,6 +7,7 @@ import {
 } from '@docx-editor.dev/core/store';
 import type { SemanticLayout } from '../../layout/semantic-records.ts';
 import { openPaperPages } from '../paper-pages.ts';
+import { paperMarkup, paperMarkupParts, type PaperMarkupPart } from '../paper-print.ts';
 import { mountPaperView } from '../paper-view.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
 import { docx, mount, paragraph } from './paginated-surface-fixtures.ts';
@@ -139,6 +140,36 @@ test('the sheets hold every page without editing marks or inline styles', async 
   sheets.dispose();
   expect(target.body.childElementCount).toBe(0);
   expect(target.querySelectorAll('style')).toHaveLength(0);
+});
+
+test('a long document leaves in parts that hold every page once', async () => {
+  const { surface, pages } = open(LONG);
+  const total = (await pages.layout()).pages.length;
+  expect(total).toBeGreaterThan(2);
+  const words = (html: string) => [...html.matchAll(/Paragraph \d+/g)].map(([word]) => word);
+  const reference = (id: string) => `https://files.invalid/${id}`;
+  const whole = await paperMarkup(pages, reference);
+  const parts: PaperMarkupPart[] = [];
+  for await (const part of paperMarkupParts(pages, reference, { pagesPerPart: 2 })) {
+    // The sheets of a part are gone before the next one is built.
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
+    parts.push(part);
+  }
+  expect(parts.map(({ from, count, pages }) => [from, count, pages])).toEqual(
+    Array.from({ length: Math.ceil(total / 2) }, (_, index) => [
+      index * 2,
+      Math.min(2, total - index * 2),
+      total,
+    ])
+  );
+  expect(parts.flatMap(({ html }) => words(html))).toEqual(words(whole.html));
+
+  // One state of the document in all parts, or none.
+  const changed = async () => {
+    for await (const _part of paperMarkupParts(pages, reference, { pagesPerPart: 2 }))
+      surface.type('x');
+  };
+  expect(changed()).rejects.toThrow('The document changed while it was printed.');
 });
 
 test('the print view follows the document and leaves it alone', async () => {

@@ -36,6 +36,12 @@ export interface PaperLayout {
   readonly authorSlots: ReadonlyMap<string, number>;
 }
 
+/** Consecutive pages: the position of the first one, from 0, and how many. @public */
+export interface PaperRange {
+  readonly from: number;
+  readonly count: number;
+}
+
 /** The paper pages of one open document. @public */
 export interface PaperPages {
   /** Replace the projection, for example when a picture of the document has loaded. */
@@ -52,10 +58,10 @@ export interface PaperPages {
   /** The pages with their fonts and pictures, for a view that paints them. @internal */
   settled(urgent: boolean): Promise<PaperLayout>;
   /**
-   * Build every page in `target`, a document that holds nothing else, with the fonts of the
-   * editor. Resolves when fonts and pictures are ready to print.
+   * Build every page, or those of `range`, in `target`, a document that holds nothing else, with
+   * the fonts of the editor. Resolves when fonts and pictures are ready to print.
    */
-  sheetsIn(target: Document, signal?: AbortSignal): Promise<PrintSheets>;
+  sheetsIn(target: Document, signal?: AbortSignal, range?: PaperRange): Promise<PrintSheets>;
   /** The faces the pages paint with. @internal */
   faces(): readonly PaintedFontFace[];
   /** Free the second layout and its pictures. */
@@ -243,14 +249,17 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
     current: () =>
       finished?.key === viewKey() && finished.pkg === paperPackage() ? finished.paper.layout : null,
     settled,
-    async sheetsIn(target, signal) {
+    async sheetsIn(target, signal, range) {
       const { layout, paint, authorSlots } = await settled(true);
       signal?.throwIfAborted();
       source.options().paintedFonts?.()?.showIn(target);
       const styles = view().getComputedStyle(surface.hostElement());
       urgent += 1;
       try {
-        const sheets = await paintPrintSheets(target.body, layout, {
+        const printed = range
+          ? { ...layout, pages: layout.pages.slice(range.from, range.from + range.count) }
+          : layout;
+        const sheets = await paintPrintSheets(target.body, printed, {
           paint,
           authorSlots,
           variable: (name) => styles.getPropertyValue(name),

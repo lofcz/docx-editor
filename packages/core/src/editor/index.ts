@@ -713,11 +713,18 @@ export {
   type ChromePrintOptions,
   type ResolvedChromePrintSettings,
 } from './chrome-print.ts';
-export { openPaperPages, type PaperPages, type PaperProjection } from './paper-pages.ts';
+export {
+  openPaperPages,
+  type PaperPages,
+  type PaperProjection,
+  type PaperRange,
+} from './paper-pages.ts';
 export {
   paperMarkup,
+  paperMarkupParts,
   printPaperPages,
   type PaperMarkup,
+  type PaperMarkupPart,
   type PaperPrintOptions,
   type PaperResource,
 } from './paper-print.ts';

@@ -3,7 +3,7 @@
 
 import { cmapMapsCodePoint, unicodeCmapSubtable } from '../layout/sfnt-cmap-coverage.ts';
 import type { PaintedFontFace } from './embedded-font-faces.ts';
-import type { PaperPages } from './paper-pages.ts';
+import type { PaperPages, PaperRange } from './paper-pages.ts';
 
 /** @public */
 export interface PaperPrintOptions {
@@ -21,7 +21,8 @@ export interface PaperPrintOptions {
 async function withSheets<T>(
   pages: PaperPages,
   { container = globalThis.document.body, title, signal }: PaperPrintOptions,
-  use: (frame: Window, sheets: Document) => Promise<T>
+  use: (frame: Window, sheets: Document) => Promise<T>,
+  range?: PaperRange
 ): Promise<T> {
   const frame = container.ownerDocument.createElement('iframe');
   frame.setAttribute('aria-hidden', 'true');
@@ -40,7 +41,7 @@ async function withSheets<T>(
     await loaded;
     const document = frame.contentDocument!;
     if (title) document.title = title;
-    const sheets = await pages.sheetsIn(document, signal);
+    const sheets = await pages.sheetsIn(document, signal, range);
     try {
       signal?.throwIfAborted();
       return await use(frame.contentWindow!, document);
@@ -84,49 +85,120 @@ export interface PaperMarkup {
   readonly resources: readonly PaperResource[];
 }
 
+/** Some of the pages as one HTML document. @public */
+export interface PaperMarkupPart extends PaperMarkup {
+  /** Position of the first page of this part, from 0. */
+  readonly from: number;
+  /** Pages in this part. */
+  readonly count: number;
+  /** Pages of the whole document. */
+  readonly pages: number;
+}
+
 /**
  * The sheets of `pages` as markup for a browser elsewhere, such as a PDF service. `reference`
  * gives the address under which that browser finds the resource `id` (`r1`, `r2`, …).
  * Only the faces that the text needs are resources.
  * @public
  */
-export function paperMarkup(
+export async function paperMarkup(
   pages: PaperPages,
   reference: (id: string) => string,
   options: PaperPrintOptions = {}
 ): Promise<PaperMarkup> {
-  return withSheets(pages, options, async (_target, document) => {
-    const resources: PaperResource[] = [];
-    const add = (mime: string, bytes: Uint8Array): string => {
-      const id = `r${resources.length + 1}`;
-      resources.push({ id, mime, bytes });
-      return reference(id);
-    };
-    const faces = facesOf(document, pages.faces()).map(
-      ({ family, weight, style, unicodeRange, bytes }) =>
-        `@font-face { font-family: "${family}"; font-weight: ${weight}; font-style: ${style};` +
-        `${unicodeRange ? ` unicode-range: ${unicodeRange};` : ''} src: url("${add(
-          bytes[0] === 0x4f ? 'font/otf' : 'font/ttf',
-          bytes
-        )}"); }`
+  for await (const part of paperMarkupParts(pages, reference, {
+    ...options,
+    pagesPerPart: Number.POSITIVE_INFINITY,
+  }))
+    return part;
+  throw new Error('The document has no pages.');
+}
+
+/**
+ * {@link paperMarkup} of a long document, `pagesPerPart` pages at a time. The sheets of a part
+ * are gone before the next one is built, so the memory they take does not grow with the document.
+ * A font or picture that several parts use is the same resource, with the same id, in each.
+ *
+ * All parts show one state of the document. The iteration ends with an error when the document
+ * changes before its last part.
+ * @public
+ */
+export async function* paperMarkupParts(
+  pages: PaperPages,
+  reference: (id: string) => string,
+  { pagesPerPart, ...options }: PaperPrintOptions & { readonly pagesPerPart: number }
+): AsyncGenerator<PaperMarkupPart, void, undefined> {
+  const layout = await pages.layout({ urgent: true });
+  const resources = createResources();
+  const total = layout.pages.length;
+  for (let from = 0; from < total; from += pagesPerPart) {
+    const count = Math.min(pagesPerPart, total - from);
+    const markup = await withSheets(
+      pages,
+      options,
+      (_target, document) => markupOf(document, pages.faces(), resources, reference),
+      { from, count }
     );
-    const pictures = new Map<string, string>();
-    for (const image of document.querySelectorAll<HTMLImageElement>('img[src^="blob:"]')) {
-      const source = image.getAttribute('src')!;
-      let placed = pictures.get(source);
-      if (!placed) {
-        const blob = await (await fetch(source)).blob();
-        placed = add(blob.type, new Uint8Array(await blob.arrayBuffer()));
-        pictures.set(source, placed);
-      }
-      image.setAttribute('src', placed);
+    if (pages.current() !== layout) throw new Error('The document changed while it was printed.');
+    yield { ...markup, from, count, pages: total };
+  }
+}
+
+type Resources = (mime: string, bytes: Uint8Array) => PaperResource;
+
+/**
+ * Every font and picture once, whatever part asks for it. By content: each part gets copies of its
+ * own, and new addresses.
+ */
+function createResources(): Resources {
+  let made = 0;
+  const bySize = new Map<number, PaperResource[]>();
+  return (mime, bytes) => {
+    const alike = bySize.get(bytes.length) ?? [];
+    const known = alike.find(
+      (other) => other.mime === mime && other.bytes.every((byte, index) => byte === bytes[index])
+    );
+    if (known) return known;
+    const resource = { id: `r${++made}`, mime, bytes };
+    bySize.set(bytes.length, [...alike, resource]);
+    return resource;
+  };
+}
+
+async function markupOf(
+  document: Document,
+  registered: readonly PaintedFontFace[],
+  known: Resources,
+  reference: (id: string) => string
+): Promise<PaperMarkup> {
+  const used = new Set<PaperResource>();
+  const place = (resource: PaperResource): string => {
+    used.add(resource);
+    return reference(resource.id);
+  };
+  const faces = facesOf(document, registered).map(
+    ({ family, weight, style, unicodeRange, bytes }) =>
+      `@font-face { font-family: "${family}"; font-weight: ${weight}; font-style: ${style};` +
+      `${unicodeRange ? ` unicode-range: ${unicodeRange};` : ''} src: url("${place(
+        known(bytes[0] === 0x4f ? 'font/otf' : 'font/ttf', bytes)
+      )}"); }`
+  );
+  const pictures = new Map<string, string>();
+  for (const image of document.querySelectorAll<HTMLImageElement>('img[src^="blob:"]')) {
+    const source = image.getAttribute('src')!;
+    let placed = pictures.get(source);
+    if (!placed) {
+      const blob = await (await fetch(source)).blob();
+      placed = place(known(blob.type, new Uint8Array(await blob.arrayBuffer())));
+      pictures.set(source, placed);
     }
-    const style = document.createElement('style');
-    // SAFE: engine-minted family aliases, descriptors, and the addresses of `reference`.
-    style.textContent = faces.join('\n');
-    document.head.append(style);
-    return { html: `<!doctype html>${document.documentElement.outerHTML}`, resources };
-  });
+    image.setAttribute('src', placed);
+  }
+  const style = document.createElement('style');
+  // SAFE: engine-minted family aliases, descriptors, and the addresses of `reference`.
+  style.textContent = faces.join('\n');
+  document.head.append(style);
+  return { html: `<!doctype html>${document.documentElement.outerHTML}`, resources: [...used] };
 }
 
 /** The faces that draw the text of `document`, as CSS font matching picks them. */
