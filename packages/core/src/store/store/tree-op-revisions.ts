@@ -320,8 +320,18 @@ function collectRevisionSitesIn(
 }
 
 export function hasRevisionSite(part: OoxmlPart): boolean {
-  return collectRevisionSitesIn(part, undefined, true, true).length !== 0;
+  let known = partsWithRevisions.get(part.root);
+  if (known === undefined) {
+    known =
+      mayHaveRevisionSite(part.root) &&
+      collectRevisionSitesIn(part, undefined, true, true).length !== 0;
+    partsWithRevisions.set(part.root, known);
+  }
+  return known;
 }
+
+/** By the root of the part: the editor asks after every key, and most parts did not change. */
+const partsWithRevisions = new WeakMap<OoxmlElement, boolean>();
 
 /** Every revision-bearing element in the part. */
 export function collectRevisionSites(part: OoxmlPart): RevisionSite[] {

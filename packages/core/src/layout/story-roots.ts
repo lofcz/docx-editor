@@ -645,7 +645,7 @@ function splitBlocks(
   // A separate numbering flow also needs the removed paragraphs in order.
   if (numberingFlowBlocks(blocks) !== blocks) return;
   const index = previous.findIndex((child, i) => child !== children[i]);
-  if (index < 1 || index + 1 >= previous.length) return;
+  if (index < 0) return;
   const before = previous[index]!;
   const head = children[index]!;
   const tail = children[index + 1]!;
@@ -662,19 +662,26 @@ function splitBlocks(
     if (previous[i] !== children[i + 1]) return;
   }
   const position = blocks.indexOf(before);
+  // Paragraphs join only with their siblings. A control, a table or the end of the control beside
+  // the paragraph is a border already; the ends of the story have rules of their own.
+  const above = previous[index - 1];
+  const below = previous[index + 1];
   if (
     position < 1 ||
-    blocks[position - 1] !== previous[index - 1] ||
-    blocks[position + 1] !== previous[index + 1] ||
+    position + 1 >= blocks.length ||
+    (above?.kind === 'paragraph' && blocks[position - 1] !== above) ||
+    (below?.kind === 'paragraph' && blocks[position + 1] !== below) ||
     reachesFields(before, head) ||
     reachesFields(before, tail)
   )
     return;
-  const local = children.slice(index - 1, index + 3);
+  const local = children
+    .slice(Math.max(0, index - 1), index + 3)
+    .filter((node) => node === head || node === tail || node === above || node === below)
+    .filter((node): node is OoxmlElement => node.kind === 'paragraph');
   if (
     local.some(
       (node) =>
-        node.kind !== 'paragraph' ||
         markReachesNeighbours(paragraphProperties(node)) ||
         styleReachesNeighbours(node, styles) ||
         hiddenStyleSeparatorMark(node, styles, false)
@@ -693,6 +700,35 @@ function splitBlocks(
   // The split is outside every field. Keep the evidence for later edits.
   carryNumberingFlow(blocks, next, new Map());
   return next;
+}
+
+/**
+ * The children that changed, inside every control that holds the whole change. A control passes
+ * its blocks to the flow and says nothing of its own there, so what holds for the children of the
+ * story holds for those of a control.
+ */
+function innermostChange(
+  previous: readonly OoxmlNode[],
+  children: readonly OoxmlNode[]
+): readonly [readonly OoxmlNode[], readonly OoxmlNode[]] {
+  for (let nest = 0; nest < MAX_CONTENT_CONTROL_NESTING; nest += 1) {
+    const changed = changedChildren(previous, children, 1);
+    if (changed?.length !== 1) break;
+    const before = previous[changed[0]!]!;
+    const after = children[changed[0]!]!;
+    if (
+      before.id !== after.id ||
+      unsupportedBlockParagraph(before) ||
+      unsupportedBlockParagraph(after)
+    )
+      break;
+    const inside = blockStoryContainerChildren(before);
+    const nextInside = blockStoryContainerChildren(after);
+    if (!inside || !nextInside) break;
+    previous = inside;
+    children = nextInside;
+  }
+  return [previous, children];
 }
 
 /**
@@ -717,7 +753,7 @@ function splitBlocks(
  */
 function carriedBlocks(
   key: string,
-  children: readonly OoxmlNode[],
+  storyChildren: readonly OoxmlNode[],
   flow: (children: readonly OoxmlNode[]) => OoxmlElement[],
   reachesFields: (before: OoxmlElement, after: OoxmlElement) => boolean,
   unlisted: object | undefined,
@@ -725,14 +761,15 @@ function carriedBlocks(
   allowSplit: boolean
 ): OoxmlElement[] | undefined {
   const last = lastBlocks.get(key);
-  const previous = last?.children.deref();
+  const previousStory = last?.children.deref();
   const lastList = last?.blocks.deref();
-  if (!last || !previous || !lastList) return undefined;
+  if (!last || !previousStory || !lastList) return undefined;
   if (last.unlisted !== unlisted) return undefined;
+  const [previous, children] = innermostChange(previousStory, storyChildren);
   if (previous.length !== children.length) {
     if (!allowSplit || previous.length + 1 !== children.length) return;
     const split = splitBlocks(previous, children, lastList, flow, reachesFields, styles);
-    if (split) rememberBlocks(key, children, split, unlisted);
+    if (split) rememberBlocks(key, storyChildren, split, unlisted);
     return split;
   }
   const changed = changedChildren(previous, children, MAX_CARRIED_CHANGES);
@@ -777,7 +814,7 @@ function carriedBlocks(
   blockChanges.set(blocks, { previous: last.blocks, replaced: replacedPositions });
   carryNumberingFlow(lastList, blocks, replaced);
   // The ids stand at the same places, so the positions carry over.
-  rememberBlocks(key, children, blocks, unlisted, positions);
+  rememberBlocks(key, storyChildren, blocks, unlisted, positions);
   return blocks;
 }
 

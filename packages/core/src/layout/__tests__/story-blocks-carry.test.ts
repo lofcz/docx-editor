@@ -217,6 +217,104 @@ describe('story blocks after an edit to a table of contents field', () => {
   });
 });
 
+describe('story blocks inside content controls', () => {
+  const control = (inside: string) =>
+    `<w:sdt><w:sdtPr/><w:sdtContent>${inside}</w:sdtContent></w:sdt>`;
+
+  test('typing and Enter in one control read no paragraph of another', () => {
+    const source = watchFirstBlock(
+      part(
+        plain('watched') +
+          control(plain('title') + control(plain('label')) + plain('typed') + plain('below')) +
+          control(plain('other'))
+      )
+    );
+    const before = storyBlocks(source.part);
+    const typedId = before.find((block) => JSON.stringify(block).includes('typed'))!.id;
+    const typed = applyTreeOp(source.part, {
+      op: 'insertText',
+      paragraphId: typedId,
+      offset: 2,
+      text: 'x',
+    });
+    if (!typed.ok) throw Error(typed.reason);
+    detectBodyTocs(typed.part);
+    let reads = source.reads();
+    const carried = storyBlocks(typed.part);
+    expect(source.reads()).toBe(reads);
+    // The paragraph stands after a control, so it has no paragraph above it there.
+    const split = applyTreeOp(typed.part, {
+      op: 'splitParagraph',
+      paragraphId: typedId,
+      offset: 3,
+    });
+    if (!split.ok) throw Error(split.reason);
+    detectBodyTocs(split.part);
+    reads = source.reads();
+    const longer = storyBlocks(split.part);
+    expect(source.reads()).toBe(reads);
+    // A cold read takes the place of the last list, so it comes after both.
+    expect(carried).toEqual(storyBlocks(cold(typed.part)));
+    expect(longer).toEqual(storyBlocks(cold(split.part)));
+    expect(longer.length).toBe(before.length + 1);
+  });
+
+  test('random edits give the list of a story nobody read before', () => {
+    let state = 7;
+    const next = (below: number): number => {
+      state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
+      return Math.floor((state / 0x80000000) * below);
+    };
+    const field = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const separator =
+      '<w:p><w:pPr><w:rPr><w:vanish/><w:specVanish/></w:rPr></w:pPr><w:r><w:t>run in</w:t></w:r></w:p>';
+    const blocks = (count: number, depth: number): string =>
+      Array.from({ length: count }, () => {
+        const kind = next(16);
+        if (kind < 4 && depth < 4) return control(blocks(1 + next(4), depth + 1));
+        if (kind === 4) return hiddenNumbered;
+        if (kind === 5) return separator;
+        if (kind === 6) return numbered('item');
+        if (kind === 7) return '<w:p/>';
+        if (kind === 8)
+          return `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>${plain('cell')}</w:tc></w:tr></w:tbl>`;
+        if (kind === 9 && next(3) === 0)
+          return `<w:p>${field('begin')}<w:r><w:instrText> TOC </w:instrText></w:r></w:p>${plain('entry')}<w:p>${field('separate')}${field('end')}</w:p>`;
+        return plain('text');
+      }).join('');
+    for (let document = 0; document < 40; document += 1) {
+      let source = part(plain('start') + blocks(8, 0) + plain('end'));
+      storyBlocks(source);
+      const versions: OoxmlPart[] = [];
+      for (let step = 0; step < 25; step += 1) {
+        const shown = storyBlocks(source).filter(({ kind }) => kind === 'paragraph');
+        const at = next(shown.length - 1);
+        const paragraphId = shown[at]!.id;
+        const edited = applyTreeOp(
+          source,
+          next(3) === 0
+            ? { op: 'splitParagraph', paragraphId, offset: 0 }
+            : next(4) === 0
+              ? { op: 'joinParagraphs', firstId: paragraphId, secondId: shown[at + 1]!.id }
+              : { op: 'insertText', paragraphId, offset: 0, text: 'x' }
+        );
+        if (!edited.ok) continue;
+        source = edited.part;
+        storyBlocks(source);
+        versions.push(source);
+      }
+      // A cold read takes the place of the last list, so all of them come after the edits.
+      for (const version of versions) {
+        const carried = storyBlocks(version);
+        const fresh = storyBlocks(cold(version));
+        expect(ids(carried)).toEqual(ids(fresh));
+        expect(carried).toEqual(fresh);
+        expect(ids(numberingFlowBlocks(carried))).toEqual(ids(numberingFlowBlocks(fresh)));
+      }
+    }
+  });
+});
+
 describe('the paragraphs that hold an ordinary move range', () => {
   const stamp = 'w:author="Ada" w:date="2026-01-01T00:00:00Z"';
   test('a range inside a paragraph names that paragraph', () => {

@@ -6,6 +6,7 @@ import {
   type OoxmlParagraphNode,
   type OoxmlPart,
 } from './ooxml-tree.ts';
+import { ChildCounter } from './child-edits.ts';
 import { WML_NAMESPACE_URI } from './ooxml-shared.ts';
 import type { OoxmlPackage } from './ooxml-package.ts';
 import { mergeMarkedParagraphs } from '../store/paragraph-mark-merge.ts';
@@ -98,13 +99,16 @@ export function isEmptyRetiredParagraph(node: OoxmlNode): boolean {
   );
 }
 
+/** Follows the edits of a long list, so a reader of it after a key looks at the changed blocks. */
+const emptyRetired = new ChildCounter(isEmptyRetiredParagraph);
+
 /**
  * Empty resolved paragraphs omitted from the visible children of one native block container.
  * The required final caret paragraph remains visible. Canonical source identities remain intact.
  * @public
  */
 export function hiddenRetiredParagraphs(children: readonly OoxmlNode[]): ReadonlySet<string> {
-  if (!children.some(isEmptyRetiredParagraph)) return NO_HIDDEN;
+  if (emptyRetired.count(children) === 0) return NO_HIDDEN;
   const retired = children.filter(isEmptyRetiredParagraph);
   const normal = children.some(
     (node) => node.kind === 'paragraph' && !isEmptyRetiredParagraph(node)
