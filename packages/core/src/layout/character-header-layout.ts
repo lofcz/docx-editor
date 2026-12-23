@@ -40,6 +40,9 @@ const sessionSeeds = new WeakMap<
     reserves: readonly number[];
   }
 >();
+/** Whether headers of this session's layout show text of the body (`STYLEREF`). */
+export const showsBodyTextInHeaders = (session: object): boolean => sessionSeeds.has(session);
+
 const fieldsByPart = new WeakMap<OoxmlPart, readonly CharacterStyleField[]>();
 function fields(part: OoxmlPart): readonly CharacterStyleField[] {
   let result = fieldsByPart.get(part);

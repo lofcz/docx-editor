@@ -1,5 +1,7 @@
 import { createSurfaceAutomation } from './surface-automation.ts';
 import { withParagraphAppearance } from '../layout/paragraph-appearance.ts';
+import { KeptPages } from '../layout/kept-pages.ts';
+import { layoutOfTextChange, type KeptPagesHost } from './surface-kept-pages.ts';
 import { createPaintTurn } from './surface-paint-turn.ts';
 import { followLayout } from '../layout/flow/view/pages-of-layout.ts';
 import {
@@ -2010,11 +2012,37 @@ export function mountPaginatedSurface(
     );
   }
 
+  const keptPages: KeptPagesHost = {
+    pages: new KeptPages(),
+    session: () => layoutSession,
+    shown: () => currentLayout,
+    shownPackage: () => publishedPackage,
+    package: () => session.currentPackage(),
+    layOut: (body, revision) => {
+      layoutDocument(revision, undefined, {
+        body,
+        layoutSession,
+        furnitureSource,
+        live: true,
+        authorFilter: revisionFilter(),
+      });
+    },
+    busy: () => formatBatch.pending() || deferredLayout.pending() || openingBlockLimit !== null,
+    reservations: () => blockView.reservations(),
+    collapse: () => blockView.collapseOption(),
+  };
   const scheduler = createLayoutScheduler({
     // Use the same page geometry as the initial layout, including custom paper sizes.
     run: (scope: LayoutScope) => {
       const began = now();
       const settled = openingBlockLimit === null && !deferredLayout.pending();
+      const withText = layoutOfTextChange(keptPages, scope);
+      if (withText) {
+        bodySelection.beforeLayout(scope.revision);
+        lastLayoutMs = now() - began;
+        options.onTiming?.('layout', lastLayoutMs);
+        return withText;
+      }
       finishOpeningPass('replace');
       deferredLayout.abandon();
       historyLayout.beforeLayout(
@@ -2023,7 +2051,8 @@ export function mountPaginatedSurface(
         settled,
         publishedPackage,
         session.currentPackage(),
-        currentLayout.revision
+        currentLayout.revision,
+        keptPages.pages.laggingIn(layoutSession) !== null
       );
       blockView.resumeDisclosureLayout(layoutSession, scope, settled);
       bodySelection.beforeLayout(scope.revision);

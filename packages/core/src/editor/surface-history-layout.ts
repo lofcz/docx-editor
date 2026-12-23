@@ -91,7 +91,9 @@ export class SurfaceHistoryLayout {
     settled: boolean,
     prior: OoxmlPackage,
     next: OoxmlPackage,
-    publishedRevision: number
+    publishedRevision: number,
+    /** The session still describes an earlier text of a paragraph (`layout/kept-pages.ts`). */
+    lagging = false
   ): void {
     const keys = scope.dependencyKeys;
     const onlyStoryChanged =
@@ -101,20 +103,21 @@ export class SurfaceHistoryLayout {
       !settled ||
       !onlyStoryChanged ||
       scope.impact === 'global' ||
-      owner.previous?.revision !== publishedRevision ||
+      (!lagging && owner.previous?.revision !== publishedRevision) ||
       scope.revision !== publishedRevision + 1 ||
       prior.parts.get(prior.mainDocumentPart) === next.parts.get(next.mainDocumentPart)
     ) {
       this.checkpoints = new WeakMap();
       return;
     }
+    // Such a session is no snapshot of the prior part. The snapshots of other parts stay.
     if (!this.moving) {
-      this.remember(prior, owner);
+      if (!lagging) this.remember(prior, owner);
       return;
     }
     const nextPart = next.parts.get(next.mainDocumentPart);
     const saved = nextPart ? this.checkpoints.get(nextPart) : undefined;
-    this.remember(prior, owner);
+    if (!lagging) this.remember(prior, owner);
     if (saved && saved.owner === owner && matchesEnvelope(saved.envelope, next)) {
       const fullPasses = owner.stats.fullPasses;
       saved.restore();

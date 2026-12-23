@@ -69,7 +69,11 @@ function createStructureCache() {
     const known = (owner ? latest.get(owner) : entries)?.find(
       (entry) => entry.table === table && sameContext(entry, context)
     );
-    if (known) return known.structure;
+    if (known) {
+      // The version that is read next to this one is most often made from it.
+      if (owner) rememberLatest(owner, known);
+      return known.structure;
+    }
     const previous = owner
       ? latest.get(owner)?.find((entry) => sameContext(entry, context))
       : undefined;

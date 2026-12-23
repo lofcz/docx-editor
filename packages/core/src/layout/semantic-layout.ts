@@ -8,7 +8,7 @@ import { carryLayoutReadCaches } from './layout-read-caches.ts';
 import { resolveBodyRefFields } from './style-separator-ref.ts';
 import { styleSeparatorToken } from './style-separator-group.ts';
 import { bodyParagraphCacheKey } from './body-paragraph-flow.ts';
-import { boxEnvironment, enterSectionBoxes } from './boxes/section-boxes.ts';
+import * as sectionBoxes from './boxes/section-boxes.ts';
 import { paragraphLinesRequest, type ParagraphLinesContext } from './boxes/paragraph-lines.ts';
 import { layoutWithCharacterHeadersSteps } from './character-header-layout.ts';
 import { contextualParagraphSpacing, flowNeighbourBeside } from './contextual-paragraph-spacing.ts';
@@ -1074,12 +1074,12 @@ function* layoutBlocksPass(
     hostedStory,
     firstLineSlotOf: createListFirstLineMetrics(listItems, measurer),
   };
-  const paragraphBoxes = enterSectionBoxes(session, columns, {
-    context: linesContext,
-    cache,
-    listItems,
-    environment: boxEnvironment(prepass, drawingEpoch !== null && projectionEpoch !== null),
-  });
+  const paragraphBoxes = sectionBoxes.enterSectionBoxes(
+    session,
+    prepass,
+    drawingEpoch !== null && projectionEpoch !== null,
+    { context: linesContext, cache, listItems, columns }
+  );
 
   // NOTHING CHANGED. Every key matches and the document is the same length, so the previous
   // layout still describes it exactly — re-placing it would allocate a second set of
@@ -1419,6 +1419,7 @@ function* layoutBlocksPass(
     displayMode,
     ...(authorFilter ? { revisionAuthorFilter: authorFilter } : {}),
   };
+  sectionBoxes.keepTableInputs(session, tableDeps);
 
   // Returns the other pages as they were, so never when a page's reserve moved.
   const tablePagesKept =

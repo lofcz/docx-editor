@@ -1,7 +1,9 @@
 // The boxes that one section of the old driver keeps between its passes, and what they depend on.
 
 import type { LayoutSession } from '../layout-session.ts';
+import { stillTableDeps } from '../kept-cells.ts';
 import type { SectionPrepass } from '../section-prepass-types.ts';
+import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { ParagraphBoxes, type ParagraphBoxInputs } from './paragraph-boxes.ts';
 
 export interface SectionBoxes {
@@ -9,18 +11,41 @@ export interface SectionBoxes {
   readonly columns: number;
   /** The left edge of the first column. */
   readonly columnX: number;
+  /** What a table row is placed with, from the last pass that placed any block. */
+  readonly tables?: { readonly environment: string; readonly deps: TableFlowDeps };
 }
+
+type SectionInputs = Omit<ParagraphBoxInputs, 'environment'> & {
+  readonly columns: { readonly count: number; readonly lefts: readonly number[] };
+};
 
 /** A pass begins over the section of `session`. A layout without a session keeps no boxes. */
 export function enterSectionBoxes(
   session: LayoutSession | undefined,
-  columns: { readonly count: number; readonly lefts: readonly number[] },
-  inputs: ParagraphBoxInputs
+  prepass: SectionPrepass,
+  epochsKnown: boolean,
+  { columns, ...inputs }: SectionInputs
 ): ParagraphBoxes {
   const paragraphs = session?.boxes?.paragraphs ?? new ParagraphBoxes();
-  paragraphs.enter(inputs);
-  if (session) session.boxes = { paragraphs, columns: columns.count, columnX: columns.lefts[0]! };
+  const environment = boxEnvironment(prepass, epochsKnown);
+  paragraphs.enter({ ...inputs, environment });
+  // A pass that finds nothing changed ends before it makes the inputs of tables.
+  const tables = session?.boxes?.tables;
+  if (session)
+    session.boxes = {
+      paragraphs,
+      columns: columns.count,
+      columnX: columns.lefts[0]!,
+      ...(tables?.environment === environment ? { tables } : {}),
+    };
   return paragraphs;
+}
+
+/** What the pass places table rows with, without the state of the pass. */
+export function keepTableInputs(session: LayoutSession | undefined, deps: TableFlowDeps): void {
+  if (!session?.boxes) return;
+  const { environment } = session.boxes.paragraphs.inputs;
+  session.boxes = { ...session.boxes, tables: { environment, deps: stillTableDeps(deps) } };
 }
 
 const names = new WeakMap<object, number>();
@@ -39,7 +64,7 @@ function nameOf(table: object | undefined): number {
  * drawings count as a whole here, so a new value of one makes every box of the section again.
  * Unless the epochs are `known`, nothing says that two passes have the same inputs.
  */
-export const boxEnvironment = (
+const boxEnvironment = (
   prepass: Pick<
     SectionPrepass,
     | 'producer'
