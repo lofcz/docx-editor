@@ -186,6 +186,10 @@ interface OpenParagraph extends ParagraphBeside {
   readonly skips: ReadonlyMap<number, number>;
 }
 
+/** A square whose text takes its wider side. */
+const isWide = (input: ExclusionZone['input']): boolean =>
+  input.mode === 'square' && input.textSide === 'largest';
+
 const anchoringTables = new WeakMap<OoxmlElement, boolean>();
 /** Whether a cell anchors a drawing. */
 function anchorsDrawings(table: OoxmlElement, drawings: InlineDrawingLayoutContext): boolean {
@@ -840,6 +844,7 @@ class DrawingRoom implements FloatRoom {
   ): TableBeside {
     const { layout, known, frame } = this;
     const { options, styleCascade, displayMode, authorFilter } = layout.context;
+    const columns = layout.columnsOf(region.section);
     const index = layout.positionOf(table.id);
     const entry = layout.blockAt(index)!;
     const within = paragraphDocumentOrderOf(
@@ -859,13 +864,14 @@ class DrawingRoom implements FloatRoom {
     };
     return {
       begin,
+      column: columns.count > 1 ? region.column : undefined,
       deps: {
         anchorFrameBase: frame,
         pageContentClip: () => pageClipRegion(frame()),
         publishAnchoredDrawings: collect,
         collectAnchoredDrawings: collect,
         columnBoxForParagraph: (box) =>
-          columnBoxAt(layout.columnsOf(region.section), region.column, layout.contentWidth, box),
+          columnBoxAt(columns, region.column, layout.contentWidth, box),
         onAnchorShift: (paragraph, dy) => {
           shiftAnchoredDrawingRecords(this.pending, paragraph, dy);
           this.seen = null;
@@ -1081,10 +1087,21 @@ class DrawingRoom implements FloatRoom {
       width: columns.widths[region.column] ?? region.width,
       height: paragraphBox.height,
     };
-    const besideSquare = hasCompatibilityRule(compatibilityMode, 'columnOffsetsBesideSquare');
-    const zones = besideSquare ? this.zones() : undefined;
     const publish = this.picturesOf(paragraph, region);
-    publish(paragraph, { box: paragraphBox, lines }, column, range, zones);
+    const place = (zones?: readonly ExclusionZone[]): void =>
+      publish(paragraph, { box: paragraphBox, lines }, column, range, zones);
+    if (!hasCompatibilityRule(compatibilityMode, 'columnOffsetsBesideSquare')) return place();
+    const { open } = this;
+    const before = this.mark();
+    place(this.zones());
+    if (anchoredDrawingAtomsInParagraph(paragraph, options.inlineDrawingLayout!).length < 2) return;
+    // A square of the paragraph moves the column offsets of its other drawings.
+    const zones = this.zones();
+    if (!zones.some(({ anchorParagraphId: id, input }) => id === paragraph.id && isWide(input)))
+      return;
+    this.reset(before);
+    this.open = open;
+    place(zones);
   }
 
   /** Lines of a paragraph where they stand in its part of the page. */

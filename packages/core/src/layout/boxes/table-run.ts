@@ -19,6 +19,8 @@ export interface TableRunRoom extends Partial<TableFrames> {
   readonly pageBottom?: number | undefined;
   /** The left edge of the column. */
   readonly x: number;
+  /** The column whose floats the rows clear; absent where all floats of the page count. */
+  readonly column?: number | undefined;
   /** Anything stands above the table on this page. */
   readonly pageHoldsContent: boolean;
   following(room: number): number | null | undefined;
@@ -170,6 +172,7 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     ...cursorOf(content),
     cursorY: 0,
     columnLeft: () => here().x,
+    flowColumn: () => here().column,
     contentHeight: () => here().bottom,
     unreservedContentHeight: () => here().pageBottom ?? here().bottom,
     advanceColumn: advance,

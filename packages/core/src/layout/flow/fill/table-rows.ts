@@ -135,12 +135,13 @@ function filled(
   const x = room.x + content.insetPt;
   const name = nameOf(from);
   const { positioned } = room;
+  const column = room.beside?.column;
   const frames = positioned && {
     ...{ frames: positioned.frames, verticalFrames: positioned.verticalFrames },
     mayBreak: positioned.rules.pinnedBreakAllowed?.(content.table.id),
     stackTop: positioned.stackTop,
   };
-  let { run, pages } = runOf(content, name, from, { ...room, ...frames, x });
+  let { run, pages } = runOf(content, name, from, { ...room, ...frames, x, column });
   let limit: RowLimit = { bottom: room.bottom };
   if (room.notes && citesNotes(content.table)) {
     const mark = room.notes.mark();
@@ -149,7 +150,7 @@ function filled(
       if (!tighter) break;
       limit = tighter;
       room.notes.reset(mark);
-      ({ run, pages } = runOf(content, name, from, { ...room, ...limit, ...frames, x }));
+      ({ run, pages } = runOf(content, name, from, { ...room, ...limit, ...frames, x, column }));
     }
   }
   const { next } = run;
@@ -242,10 +243,10 @@ const nameOf = (from: FlowPlace | null): string =>
 function openedAt(
   content: TableContent,
   from: FlowPlace | null,
-  room: Pick<TableRunRoom, 'x' | keyof TableFrames>,
+  room: Pick<TableRunRoom, 'x' | 'column' | keyof TableFrames>,
   told: number = Infinity
 ): TablePages {
-  const { x, frames, verticalFrames } = room;
+  const { x, column, frames, verticalFrames } = room;
   const row = from?.row;
   const since = row?.carried?.since;
   const first = since ? since.from : row;
@@ -253,7 +254,7 @@ function openedAt(
   for (const [at, { sentOn, endsBefore, ...place }] of (since?.pages ?? []).entries()) {
     const run = pages.page(
       {
-        ...{ ...place, x },
+        ...{ ...place, x, column },
         ...(frames && verticalFrames ? { frames, verticalFrames } : {}),
         pageHoldsContent: at === 0 && since!.pageHoldsContent,
         following: () => null,

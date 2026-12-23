@@ -23,6 +23,8 @@ export interface TableBeside {
     | 'paragraphOrderIndex'
     | 'tableProbeFrame'
   >;
+  /** The number of the column, in a section with more than one: other columns keep their floats. */
+  readonly column: number | undefined;
   /** The rows are placed from the start: the page forgets the drawings of a try before. */
   begin(): void;
 }
