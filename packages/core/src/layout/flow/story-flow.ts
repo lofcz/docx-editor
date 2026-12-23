@@ -1,0 +1,197 @@
+// One story as the page tree reads it: its blocks in order, and the pages that follow from them.
+//
+// A commit gives a new `FlowStory`. Blocks that did not change are the same objects, so the
+// changed run is found by comparing from both ends, and only the pages that read it are filled.
+
+import type { BlockCursor, FillPage, FlowBlock, FlowFacts, PageContent } from './page-filler.ts';
+import type { PageEnvironment } from './page-filler.ts';
+import type { FlowPlace, FlowToken, TableRowPlace } from './flow-token.ts';
+import type { PageCounts, PageEntry, PageFill } from './page-entry.ts';
+import { PageFlow, type FlowChange, type FlowSource } from './page-flow.ts';
+
+export interface FlowStory {
+  readonly blocks: readonly FlowBlock[];
+  readonly facts: FlowFacts;
+  /** What a page has from its place: its section, its number, and whether it opens the section. */
+  environmentOf(section: string, counts: PageCounts, opensSection: boolean): PageEnvironment;
+}
+
+export type StoryPage = PageEntry<PageContent>;
+
+const FIRST_PAGE: PageCounts = { number: 1, sequence: 1, index: 0 };
+
+const NO_CARRY = { notes: [], floats: [] } as const;
+
+const startOf = ({ id, box: { profile } }: FlowBlock): FlowPlace => ({
+  block: id,
+  offset: profile.kind === 'paragraph' ? (profile.lines.offsets[0] ?? 0) : 0,
+});
+
+/** Blocks on a page before any was filled. Only the size of the scroll area depends on it. */
+const BLOCKS_PER_PAGE = 25;
+
+class StorySource implements FlowSource<PageContent> {
+  readonly start: FlowToken;
+  private readonly places: ReadonlyMap<string, number>;
+
+  constructor(
+    readonly story: FlowStory,
+    private readonly fillPage: FillPage
+  ) {
+    this.places = new Map(story.blocks.map(({ id }, at) => [id, at]));
+    this.start = this.tokenAt(0);
+  }
+
+  positionOf(block: string): number {
+    return this.places.get(block) ?? -1;
+  }
+
+  compare(left: FlowToken, right: FlowToken): number {
+    if (!left.at || !right.at) return Number(!left.at) - Number(!right.at);
+    const [a, b] = [this.positionOf(left.at.block), this.positionOf(right.at.block)];
+    if (a !== b) return a - b;
+    return left.at.offset - right.at.offset || this.compareRows(a, left.at.row, right.at.row);
+  }
+
+  tokenAt(position: number): FlowToken {
+    const block = this.story.blocks[position];
+    return {
+      at: block ? startOf(block) : null,
+      spaceAfter: 0,
+      opensSection: block?.opensSection ?? false,
+      ...NO_CARRY,
+    };
+  }
+
+  fill(start: FlowToken, counts: PageCounts): PageFill<PageContent> {
+    const { blocks, facts, environmentOf } = this.story;
+    const at = start.at ? this.positionOf(start.at.block) : blocks.length;
+    // A page of carried notes or floats alone belongs to the last section.
+    const block = blocks[at] ?? blocks[blocks.length - 1]!;
+    const opens = start.at !== null && block.opensSection && isStart(start.at, block);
+    const environment = environmentOf(block.section, counts, opens);
+    return this.fillPage(start, new StoryCursor(blocks, at, facts), environment);
+  }
+
+  estimate(from: FlowToken, to: FlowToken | null) {
+    const place = (token: FlowToken | null): number =>
+      token?.at ? this.positionOf(token.at.block) : this.story.blocks.length;
+    const pages = Math.max(1, Math.ceil((place(to) - place(from)) / BLOCKS_PER_PAGE));
+    const { section } = this.story.blocks[Math.min(place(from), this.story.blocks.length - 1)]!;
+    const { height } = this.story.environmentOf(section, FIRST_PAGE, false).geometry;
+    return { pages, height: pages * height };
+  }
+
+  /** Rows of one table in order; in one row, the place with less of its cells first. */
+  private compareRows(
+    at: number,
+    left: TableRowPlace | undefined,
+    right: TableRowPlace | undefined
+  ): number {
+    if (!left || !right) return Number(!!left) - Number(!!right);
+    const { profile } = this.story.blocks[at]!.box;
+    if (profile.kind !== 'table') return 0;
+    if (left.row !== right.row) {
+      const first = [...profile.rows.iterate()].find(
+        ({ row }) => row === left.row || row === right.row
+      );
+      return first?.row === left.row ? -1 : 1;
+    }
+    for (const { cell, at: mine } of left.cells) {
+      const other = right.cells.find((candidate) => candidate.cell === cell)?.at;
+      if (!mine || !other) {
+        if (!!mine !== !!other) return mine ? 1 : -1;
+      } else if (mine.block === other.block && mine.offset !== other.offset)
+        return mine.offset - other.offset;
+      else if (mine.block !== other.block) return 1;
+    }
+    return left.cells.length - right.cells.length;
+  }
+}
+
+const isStart = (place: FlowPlace, block: FlowBlock): boolean =>
+  !place.row && place.offset === startOf(block).offset;
+
+class StoryCursor implements BlockCursor {
+  readonly before: FlowBlock | undefined;
+  private current: number;
+
+  constructor(
+    private readonly blocks: readonly FlowBlock[],
+    first: number,
+    readonly facts: FlowFacts
+  ) {
+    this.current = first - 1;
+    this.before = blocks[first - 1];
+  }
+
+  peek(ahead: number): FlowBlock | undefined {
+    return this.blocks[this.current + ahead];
+  }
+
+  next(): FlowBlock | undefined {
+    return this.blocks[(this.current += 1)];
+  }
+}
+
+/** The blocks of the version before that are not the same in the next one; null: all are. */
+export function changedBlocks(
+  before: readonly FlowBlock[],
+  after: readonly FlowBlock[]
+): FlowChange | null {
+  const least = Math.min(before.length, after.length);
+  let from = 0;
+  while (from < least && before[from] === after[from]) from += 1;
+  if (from === before.length && from === after.length) return null;
+  let end = 0;
+  while (end < least - from && before[before.length - 1 - end] === after[after.length - 1 - end])
+    end += 1;
+  return { from, to: before.length - end };
+}
+
+export class StoryFlow {
+  private source: StorySource;
+  private readonly flow: PageFlow<PageContent>;
+
+  constructor(
+    story: FlowStory,
+    private readonly fillPage: FillPage
+  ) {
+    this.source = new StorySource(story, fillPage);
+    this.flow = new PageFlow<PageContent>(this.source);
+  }
+
+  /** Go on with another version of the same story, under the same settings. */
+  follow(story: FlowStory): void {
+    const change = changedBlocks(this.source.story.blocks, story.blocks);
+    this.source = new StorySource(story, this.fillPage);
+    this.flow.follow(this.source, change ? [change] : []);
+  }
+
+  get settled(): boolean {
+    return this.flow.settled;
+  }
+
+  /** Fill one open page. Answers its index, or -1 when all pages are settled. */
+  step(): number {
+    return this.flow.step();
+  }
+
+  /** The pages in order, up to the first gap. */
+  pages(): readonly StoryPage[] {
+    const pages: StoryPage[] = [];
+    for (const entry of this.flow.entries.iterate()) {
+      if (entry.kind === 'gap') break;
+      pages.push(entry);
+    }
+    return pages;
+  }
+
+  blockAt(position: number): FlowBlock | undefined {
+    return this.source.story.blocks[position];
+  }
+
+  positionOf(block: string): number {
+    return this.source.positionOf(block);
+  }
+}

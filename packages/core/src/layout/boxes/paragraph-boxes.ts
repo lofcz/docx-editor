@@ -143,9 +143,13 @@ export class ParagraphBoxes {
     const cached = entry.key === NO_KEY ? undefined : readOnlyBreakCache(cache)?.get(entry.key);
     if (cached) return cached;
     const request = paragraphLinesRequest(context, entry);
+    const above = before && this.lines.get(before);
+    // The lines of a paragraph as it was prepared stay in the cache, for a later pass and for
+    // other paragraphs with the same content.
+    if (!above && entry.key !== NO_KEY)
+      return breakPreparedParagraph({ ...request, cache, cacheKey: entry.key });
     const breakRequest = (from: typeof request): readonly PendingLine[] =>
       breakPreparedParagraph({ ...from, cache: undefined, cacheKey: null });
-    const above = before && this.lines.get(before);
     return (
       (above &&
         linesAfterEdit(before.input.content as OoxmlElement, above, request, breakRequest)) ??

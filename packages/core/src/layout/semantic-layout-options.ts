@@ -283,6 +283,8 @@ export interface SemanticLayoutOptions {
    * responsive; the final pass has no limit. @internal
    */
   readonly bodyBlockLimit?: number;
+  /** Lay out with today's driver alone, to compare the page flow with it. @internal */
+  readonly comparedDriver?: true;
 }
 
 /** Options of one block layout pass of the story loop in `semantic-layout.ts`. */

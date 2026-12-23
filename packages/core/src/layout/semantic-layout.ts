@@ -1,4 +1,3 @@
-import * as prepassMatch from './section-prepass-inputs.ts';
 import { isContentControlPlaceholder } from './content-control-placeholder.ts';
 import { tableTextFrame } from './framed-table-float.ts';
 import { placeSharedFrameContent, type UnanchoredFrameTables } from './framed-table-flow.ts';
@@ -9,6 +8,7 @@ import { resolveBodyRefFields } from './style-separator-ref.ts';
 import { styleSeparatorToken } from './style-separator-group.ts';
 import { bodyParagraphCacheKey } from './body-paragraph-flow.ts';
 import * as sectionBoxes from './boxes/section-boxes.ts';
+import { flowSection } from './flow/flow-section.ts';
 import { paragraphLinesRequest, type ParagraphLinesContext } from './boxes/paragraph-lines.ts';
 import { layoutWithCharacterHeadersSteps } from './character-header-layout.ts';
 import { contextualParagraphSpacing, flowNeighbourBeside } from './contextual-paragraph-spacing.ts';
@@ -21,7 +21,6 @@ import { tocIdsToken, type TocIdSets } from './toc-id-sets.ts';
 import { createLiveExclusionZones } from './live-exclusion-zones.ts';
 import { paragraphIsRtl } from './rtl-paragraph.ts';
 import * as sectionPrep from './section-preparation.ts';
-import { resolveListAutoSpacing } from './list-auto-spacing.ts';
 import { emptyParagraphStyleFields, markStyleOf } from './empty-paragraph-style.ts';
 import { anchorsFrames, frameOrigins, positionedFrameBottom } from './paragraph-frame.ts';
 import { ParagraphFrameFlow } from './paragraph-frame-flow.ts';
@@ -124,11 +123,7 @@ import {
   markKeepsSpaceBefore,
   markStaysAfterTable,
 } from './section-mark-break.ts';
-import {
-  createTableBorderOwnershipBudget,
-  createTableVMergeResolveBudget,
-  type TableFlowDeps,
-} from './semantic-table-layout.ts';
+import { type TableFlowDeps } from './semantic-table-layout.ts';
 import {
   paginateTableInFlowSteps,
   type TableFlowCursor,
@@ -173,7 +168,6 @@ import { createPreviousPassZones } from './previous-pass-zones.ts';
 import { ownTableKeepsTop, tableBandSpaceAfter } from './table-band-space-after.ts';
 import { hostSheetGeometry } from './continued-sheet-geometry.ts';
 import { TextTableCarry } from './table-text-carry.ts';
-import { documentOpeningCellParagraph } from './table-cell-terminator.ts';
 import { layoutPassContextKey } from './layout-pass-context-key.ts';
 import { controlsForPass } from './content-control-quiet-pass.ts';
 import {
@@ -247,12 +241,13 @@ import {
   type LayoutSteps,
 } from './layout-steps.ts';
 import { preparedBlocks, preparedKeyScope } from './prepared-block-memo.ts';
-import { tableTopLeads } from './cell-edge-neighbours.ts';
 import { tableOpening } from './table-opening.ts';
 import type { BlockLayoutResult } from './column-balance-layout.ts';
 import type { BlockLayoutOptions, SemanticLayoutOptions } from './semantic-layout-options.ts';
-import type { PreparedBlock, SectionPrepass } from './section-prepass-types.ts';
-import { sectionFlowKeys } from './section-flow-keys.ts';
+import type { PreparedBlock } from './section-prepass-types.ts';
+import { sectionBlocks, type SectionBlocks } from './section-blocks.ts';
+import { drivenSection } from './section-driven-prepass.ts';
+import { tableInputsOf } from './boxes/table-inputs.ts';
 
 /**
  * Lay one story part out into pages.
@@ -907,122 +902,126 @@ function* layoutBlocksPass(
   };
   const { framePolicy, drawingEpoch, baseProjectionEpoch, projectionEpoch } =
     sectionPrep.prepassEpochs(options, columns.count, hasInlineDrawingContext);
-  const prepassMemo = session?.prepass as SectionPrepass | null | undefined;
-  const prepassInputs = {
-    keyScope,
-    framePolicy,
-    drawingEpoch,
-    baseProjectionEpoch,
-    blockReservations: options.blockReservations,
-    projectionEpoch,
-    producer,
-    contentWidth,
-    styleCascade,
-    numberingIndex: options.numberingIndex,
-    tocToken,
-    refToken: refFields?.valuesToken ?? '',
-  };
-  const prepassNonListInputsValid = prepassMatch.sectionPrepassInputsMatch(
-    prepassMemo,
-    prepassInputs
-  );
-  const autofitInputsEqual = prepassMatch.autofitPrepassInputsMatch(
-    prepassMemo,
-    prepassInputs,
-    prepassNonListInputsValid
-  );
-  const prepassInputsValid = prepassNonListInputsValid && prepassMemo.listItems === listItems;
-  const prepassValid =
-    prepassInputsValid &&
-    (prepassMemo.bodies === bodies ||
-      (prepassMemo.bodies.length === bodies.length &&
-        prepassMemo.bodies.every((block, index) => block === bodies[index])));
-  if (!prepassValid)
-    yield* prepareLargeTableStructures(
-      bodies,
+  const blocksMemo = session?.prepass as SectionBlocks | null | undefined;
+  const blocks = yield* sectionBlocks(blocksMemo, {
+    bodies,
+    listItems,
+    inputs: {
+      keyScope,
+      framePolicy,
+      drawingEpoch,
+      baseProjectionEpoch,
+      blockReservations: options.blockReservations,
+      projectionEpoch,
+      producer,
       contentWidth,
       styleCascade,
-      displayMode,
-      authorFilter,
-      options.compatibilityMode
-    );
-  const prepass: SectionPrepass = prepassValid ? prepassMemo : yield* buildSectionPrepass();
-  function* buildSectionPrepass(): LayoutSteps<SectionPrepass> {
-    // Frame admission can change during wrap probes without moving resource epochs.
-    const unframed = columns.count === 1 && !options.disabledParagraphFrameIds;
-    const reuse = prepassMatch.resolvePrepassReuse(
-      prepassMemo,
-      prepassInputs,
-      listItems,
-      prepassNonListInputsValid,
-      prepassInputsValid,
-      unframed
-    );
-    const orderSource = (prepassInputsValid && unframed) || autofitInputsEqual ? prepassMemo : null;
-    const prepared = resolveListAutoSpacing(
-      yield* sectionPrep.prepareSectionBlockSteps(
-        bodies,
-        reuse.source,
-        (block) => prepareBlock(block, contentWidth),
-        reuse.stillValid
-      ),
-      options.paragraphLineUnitPt,
-      styleCascade,
-      unframed
-    );
-    if (prepared.length >= 512) yield;
-    const keys = prepared.map((entry) => entry.key);
-    const positioned = tableWrap.anchorFlow(
-      prepared,
-      contentWidth,
-      styleCascade,
-      displayMode,
-      authorFilter,
-      options.compatibilityMode
-    );
-    const terminalTextTables = terminalTables.terminalTextTableGroup(
-      prepared,
-      contentWidth,
-      styleCascade,
-      displayMode,
-      authorFilter,
-      options.compatibilityMode
-    );
-    // The flow keys and what they read: keep flags, marker texts, and the interned keys.
-    if (prepared.length >= 512) yield;
-    const flowFolds = sectionFlowKeys({
-      prepared,
-      keys,
-      positioned,
-      terminalTextTables,
-      styleCascade,
-      listItems,
+      numberingIndex: options.numberingIndex,
       tocToken,
-      tocIds,
-      leadingBreakFlowKeys: leadingBreakGroups.flowKeys,
-      keptTables,
-      flowKeyIntern: prepassMemo?.flowKeyIntern,
-    });
-    return {
-      ...prepassInputs,
-      positioned,
-      bodies,
-      listItems,
-      drawingEpoch: drawingEpoch ?? '',
-      baseProjectionEpoch: baseProjectionEpoch ?? '',
-      projectionEpoch: projectionEpoch ?? '',
-      prepared,
-      keys,
-      paragraphDocumentOrder: sectionPrep.paragraphOrderMemo(orderSource, bodies),
-      ...flowFolds,
-      terminalTextTables,
-    };
+      refToken: refFields?.valuesToken ?? '',
+    },
+    lineUnitPt: options.paragraphLineUnitPt,
+    open: (changed) =>
+      prepareLargeTableStructures(
+        changed,
+        contentWidth,
+        styleCascade,
+        displayMode,
+        authorFilter,
+        options.compatibilityMode
+      ),
+    prepare: (block) => prepareBlock(block, contentWidth),
+  });
+  const epochsKnown = drawingEpoch !== null && projectionEpoch !== null;
+  if (session && epochsKnown) session.prepass = blocks;
+  /** Retain the whole document's live keys — block keys plus recorded table-cell keys. */
+  const publishRetainedKeys = (): void =>
+    retainPassBreakKeys(
+      cache,
+      options.retainKeys,
+      () => blocks.prepared.map((entry) => entry.key),
+      () => blocks.prepared.flatMap((entry) => (entry.kind === 'table' ? [entry.table] : []))
+    );
+
+  const linesContext: ParagraphLinesContext = {
+    options,
+    measurer,
+    producer,
+    styleCascade,
+    displayMode,
+    authorFilter,
+    refFields,
+    bodyPageFields: bodyPageFieldContext,
+    hostedStory,
+    firstLineSlotOf: createListFirstLineMetrics(listItems, measurer),
+  };
+  const paragraphBoxes = sectionBoxes.enterSectionBoxes(session, blocks, epochsKnown, {
+    context: linesContext,
+    cache,
+    listItems,
+    columns,
+  });
+
+  const tableInputs = tableInputsOf(linesContext, cache, blocks.prepared);
+  sectionBoxes.keepTableInputs(session, tableInputs);
+
+  const flowed = flowSection(session, {
+    routed: {
+      options,
+      prepass: blocks,
+      columns: columns.count,
+      wrapsFurniture: furnitureHasWrap || continuedZones !== undefined,
+      heightsDiffer: [1, 2].some((page) => insetsFor(page).height !== insetsFor(0).height),
+    },
+    prepared: blocks.prepared,
+    boxes: paragraphBoxes,
+    context: linesContext,
+    tables: tableInputs,
+    listItems,
+    geometry,
+    column: { left: columns.lefts[0]!, width: contentWidth },
+    heightOf: (page) => Math.max(1, insetsFor(page).height),
+    joins: leadingBreakGroups.joins,
+    shell: contextFor(''),
+    shellOf: pageShell,
+    clipOf: (page) =>
+      pageClipRegion(
+        bodyAnchorFrameBase({
+          pageNumber: page + 1,
+          onPageParityRead: () => undefined,
+          geometry,
+          insets: insetsFor(page),
+          contentWidth,
+          contentHeight: Math.max(1, insetsFor(page).height),
+          ownerPartName: options.inlineDrawingLayout?.ownerPartName ?? WML_MAIN_DOCUMENT_PART,
+          compatibilityMode: options.compatibilityMode,
+        })
+      ),
+    columns,
+    revision,
+    lineCounterStart,
+  });
+  if (flowed) {
+    publishRetainedKeys();
+    return { ...flowed, overflowShellAt };
   }
-  if (session && drawingEpoch !== null && projectionEpoch !== null && !prepassValid) {
-    session.prepass = prepass;
-  }
-  if (!prepassValid && bodies.length >= 512) yield;
-  const { prepared, keys, keepsNext, terminalTextTables } = prepass;
+
+  // THE OLD DRIVER. Everything from here on goes with it.
+  const prepassMemo = blocksMemo?.driven;
+  const {
+    prepass,
+    inputsEqual: prepassInputsValid,
+    rowInputsEqual: autofitInputsEqual,
+  } = yield* drivenSection(blocks, prepassMemo, {
+    options,
+    displayMode,
+    tocIds,
+    // Frame admission can change during wrap probes without moving resource epochs.
+    unframed: columns.count === 1 && !options.disabledParagraphFrameIds,
+    leadingBreakGroups,
+    keptTables,
+  });
+  const { prepared, keepsNext, terminalTextTables } = prepass;
   const paragraphDocumentOrder = paragraphOrderForWrap(
     prepass.paragraphDocumentOrder,
     prepared,
@@ -1036,11 +1035,6 @@ function* layoutBlocksPass(
   const { positionedTables, positionedTablePolicy } = prepass.positioned;
   let unanchoredFrameTables: UnanchoredFrameTables | undefined;
   const hasFramedTables = positionedTables.some(({ table }) => tableTextFrame(table));
-  /** Retain the whole document's live keys — block keys plus recorded table-cell keys. */
-  const publishRetainedKeys = (): void =>
-    retainPassBreakKeys(cache, options.retainKeys, keys, () =>
-      prepared.flatMap((entry) => (entry.kind === 'table' ? [entry.table] : []))
-    );
   const previous = previousBodyLayout(session?.previous ?? null);
   // A geometry or producer change invalidates every checkpoint, because it moves every
   // break; resuming from one would place new content against a stale flow. A parity flip
@@ -1061,25 +1055,6 @@ function* layoutBlocksPass(
   // How many trailing paragraphs are unchanged: where the flow may reconverge. Content after an
   // edit is reused only if it is the same AND lands in the same place; this bounds the first half.
   const commonSuffix = resumable ? commonKeySuffix(flowKeys, session.keys, firstChanged) : 0;
-
-  const linesContext: ParagraphLinesContext = {
-    options,
-    measurer,
-    producer,
-    styleCascade,
-    displayMode,
-    authorFilter,
-    refFields,
-    bodyPageFields: bodyPageFieldContext,
-    hostedStory,
-    firstLineSlotOf: createListFirstLineMetrics(listItems, measurer),
-  };
-  const paragraphBoxes = sectionBoxes.enterSectionBoxes(
-    session,
-    prepass,
-    drawingEpoch !== null && projectionEpoch !== null,
-    { context: linesContext, cache, listItems, columns }
-  );
 
   // NOTHING CHANGED. Every key matches and the document is the same length, so the previous
   // layout still describes it exactly — re-placing it would allocate a second set of
@@ -1344,11 +1319,8 @@ function* layoutBlocksPass(
 
   // Share counters/cache with body flow; budget border ownership and vMerge once per pass.
   const tableDeps: TableFlowDeps = {
-    paragraphLineUnitPt: options.paragraphLineUnitPt,
+    ...tableInputs,
     ...positionedTableDeps(positionedTables, positionedTablePolicy),
-    measurer,
-    cache,
-    producer,
     // Per table node, so retention can name cell entries of tables a resumed pass never places.
     onCellBreakKey: collectingCellBreakKeys.add,
     nextLineId: (paragraphId, start, lineIndex, occurrence) => {
@@ -1358,44 +1330,10 @@ function* layoutBlocksPass(
     // A repeated header keeps its section-local occurrence when a section moves.
     pageOccurrenceKey: () => String(pages.length),
     tableProbeFrame: () => `${pages.length}:${flowColumnIndex}:${contentHeight()}`,
-    styleCascade,
-    // The document's first paragraph keeps its end mark (`cellHidesEndMark`).
-    documentFirstParagraphId:
-      pageIndexStart === 0 && flowStartY === 0
-        ? documentOpeningCellParagraph(bodies[0])
-        : undefined,
-    tableTopLeads: tableTopLeads(prepared, styleCascade),
-    listItems,
-    ...(defaultTabStopPt !== undefined ? { defaultTabStopPt } : {}),
-    compatibilityMode: options.compatibilityMode,
-    ...(options.projectLink ? { projectLink: options.projectLink } : {}),
-    ...(options.projectFieldLink ? { projectFieldLink: options.projectFieldLink } : {}),
-    showFieldCodes: options.showFieldCodes,
-    fieldCodeRanges: options.fieldCodeRanges,
-    tocLinkStyleRanges: options.tocLinkStyleRanges,
-    ...(options.documentProperties ? { documentProperties: options.documentProperties } : {}),
-    // Body flow: page fields in table cells paint a placeholder for document finalize to fill.
-    bodyPageFields: bodyPageFieldContext,
-    ...(refFields ? { refFields } : {}),
-    ...(options.noteMarks ? { noteMarks: options.noteMarks } : {}),
-    // `!== undefined`, matching how every key lane derives the context bit, so the cell
-    // lane's namespace can never disagree with the body's about whether a context exists.
-    ...(options.inlineDrawingLayout !== undefined
-      ? { inlineDrawingLayout: options.inlineDrawingLayout }
-      : {}),
-    ...(options.drawingTokenForParagraph
-      ? { drawingTokenForParagraph: options.drawingTokenForParagraph }
-      : options.drawingLayoutToken
-        ? { drawingLayoutToken: options.drawingLayoutToken }
-        : {}),
-    ...(options.projectionTokenForParagraph
-      ? { projectionTokenForParagraph: options.projectionTokenForParagraph }
-      : {}),
     ...(options.inlineDrawingLayout
       ? {
           anchorFrameBase,
           pageContentClip,
-          hostedStory,
           publishAnchoredDrawings: collectAnchoredDrawings,
           collectAnchoredDrawings,
           columnBoxForParagraph: anchorColumnBox,
@@ -1414,12 +1352,7 @@ function* layoutBlocksPass(
     ...(options.inlineDrawingLayout || furnitureHasWrap
       ? { pageExclusionZones, paragraphOrderIndex: (id: string) => paragraphDocumentOrder.get(id) }
       : {}),
-    borderOwnershipBudget: createTableBorderOwnershipBudget(),
-    vMergeResolveBudget: createTableVMergeResolveBudget(),
-    displayMode,
-    ...(authorFilter ? { revisionAuthorFilter: authorFilter } : {}),
   };
-  sectionBoxes.keepTableInputs(session, tableDeps);
 
   // Returns the other pages as they were, so never when a page's reserve moved.
   const tablePagesKept =
