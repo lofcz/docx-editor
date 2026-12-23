@@ -106,7 +106,11 @@ const footerPart = read(
 );
 const footerFragments = lay(footerPart).pages[0]!.fragments;
 
-/** `layout` with fresh page objects, no published controls, and optionally the footer. */
+/**
+ * `layout` with fresh page objects, no published controls, and optionally the footer. The lists of
+ * blocks are new as well: a list on which no control stands is remembered, and its tables are not
+ * asked again.
+ */
 function fresh(layout: SemanticLayout, footer: boolean): SemanticLayout {
   return {
     ...layout,
@@ -114,6 +118,7 @@ function fresh(layout: SemanticLayout, footer: boolean): SemanticLayout {
     controlContextToken: undefined,
     pages: layout.pages.map(({ contentControls: _controls, ...page }) => ({
       ...page,
+      fragments: [...page.fragments],
       ...(footer
         ? {
             footer: {
