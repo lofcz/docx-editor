@@ -4,6 +4,7 @@
 // reads alongside it.
 
 import { describe, expect, test } from 'bun:test';
+import { ChildFinder } from '../../store/package/child-edits.ts';
 import { readOoxmlPart } from '../../store/package/ooxml-tree.ts';
 import { replaceChildren } from '../../store/package/ooxml-edit.ts';
 import { detectBodyTocs } from '../../store/package/toc-detect.ts';
@@ -445,4 +446,35 @@ describe('story blocks after a table edit', () => {
     expect(numberingFlowBlocks(carried)).toEqual(numberingFlowBlocks(fresh));
     expect(carried[0]).toBe(first[0]);
   });
+});
+
+test('an answer per block is asked again only for the blocks that an edit changed', () => {
+  let source = part(Array.from({ length: 300 }, (_, at) => plain(`text ${at}`)).join(''));
+  let asked = 0;
+  const isShort = (block: OoxmlNode): boolean => {
+    asked += 1;
+    return block.kind === 'paragraph' && block.children.length < 2;
+  };
+  const finder = new ChildFinder(isShort);
+  finder.in(storyBlocks(source));
+  expect(asked).toBe(300);
+  for (let step = 0; step < 40; step += 1) {
+    const body = source.root.children[0] as OoxmlElement;
+    const at = (step * 37) % (body.children.length - 2);
+    const [first, second] = [body.children[at]!, body.children[at + 1]!];
+    const op =
+      step % 3 === 0
+        ? ({ op: 'splitParagraph', paragraphId: first.id, offset: 2 } as const)
+        : step % 3 === 1
+          ? ({ op: 'joinParagraphs', firstId: first.id, secondId: second.id } as const)
+          : ({ op: 'insertText', paragraphId: first.id, offset: 0, text: 'x' } as const);
+    const result = applyTreeOp(source, op);
+    if (!result.ok) throw new Error(result.reason);
+    source = result.part;
+    const blocks = storyBlocks(source);
+    asked = 0;
+    const places = finder.in(blocks);
+    expect(asked).toBeLessThan(4);
+    expect(places).toEqual(blocks.flatMap((block, place) => (isShort(block) ? [place] : [])));
+  }
 });

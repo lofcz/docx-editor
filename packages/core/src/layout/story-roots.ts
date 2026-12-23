@@ -1,6 +1,9 @@
 import {
   changedChildren,
   childSplices,
+  commitChildSplices,
+  joinSplices,
+  recordChildSplices,
   type ChildSplice,
   type ChildSplices,
 } from '../store/package/child-edits.ts';
@@ -571,6 +574,18 @@ export function storyBlockChange(blocks: readonly OoxmlElement[]): BlockChange |
   return blockChanges.get(blocks);
 }
 
+/** The list is also a version of the one before it, so a `ChildFinder` keeps its answers. */
+function rememberChange(
+  previous: OoxmlElement[],
+  blocks: OoxmlElement[],
+  splices: ChildSplices
+): void {
+  blockChanges.set(blocks, { previous: weakRefOf(previous), splices });
+  // Two replaced blocks side by side are one change.
+  recordChildSplices(previous, blocks, joinSplices(splices, []));
+  commitChildSplices(previous, blocks);
+}
+
 function rememberBlocks(
   key: string,
   children: readonly OoxmlNode[],
@@ -687,10 +702,9 @@ function splicedBlocks(
     if (check.length !== run.length || !check.every((block, i) => block === run[i])) return;
   }
   const next = [...blocks.slice(0, at), ...now, ...blocks.slice(at + old.length)];
-  blockChanges.set(next, {
-    previous: weakRefOf(blocks),
-    splices: [{ from: at, to: at + old.length, nextFrom: at, nextTo: at + now.length }],
-  });
+  rememberChange(blocks, next, [
+    { from: at, to: at + old.length, nextFrom: at, nextTo: at + now.length },
+  ]);
   // The change is outside every field. Keep the evidence for later edits.
   carryNumberingFlow(blocks, next, new Map());
   return next;
@@ -811,7 +825,7 @@ function carriedBlocks(
   const splices = replacedPositions
     .sort((left, right) => left - right)
     .map((at) => ({ from: at, to: at + 1, nextFrom: at, nextTo: at + 1 }));
-  blockChanges.set(blocks, { previous: last.blocks, splices });
+  rememberChange(lastList, blocks, splices);
   carryNumberingFlow(lastList, blocks, replaced);
   rememberBlocks(key, storyChildren, blocks, unlisted);
   return blocks;

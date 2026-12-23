@@ -42,6 +42,7 @@
 // Memoize reference scans on immutable paragraphs and blocks.
 
 import * as flags from '../store/package/paragraph-content-flags.ts';
+import { ChildFinder } from '../store/package/child-edits.ts';
 import { visibleHyphenText } from '../store/package/hyphen-text.ts';
 import {
   restoredResultToken,
@@ -486,6 +487,11 @@ function scanBlockRefs(block: OoxmlElement): BlockRefScan {
   return scan;
 }
 
+/** The blocks of a story that hold a field or a bookmark. An edit asks only its own blocks. */
+const blocksWithRefs = new ChildFinder(
+  (block) => block.kind !== 'textValue' && scanBlockRefs(block) !== EMPTY_BLOCK_SCAN
+);
+
 /**
  * Note parts whose stories join the context: their REF fields resolve against the body's
  * bookmarks and numbering (a footnote citing "Section 1.2(c)" targets a body paragraph),
@@ -558,8 +564,8 @@ function buildRefFieldContext(
   const blockScans: BlockRefScan[] = [];
   const budget = referenceBudget(manual);
   const scanStory = (storyBlocks: readonly OoxmlElement[]): void => {
-    for (const block of storyBlocks) {
-      const scan = scanBlockRefs(block);
+    for (const at of blocksWithRefs.in(storyBlocks)) {
+      const scan = scanBlockRefs(storyBlocks[at]!);
       blockScans.push(scan);
       if (!scan.fieldsByParagraph) continue;
       for (const [paragraphId, fields] of scan.fieldsByParagraph) {
