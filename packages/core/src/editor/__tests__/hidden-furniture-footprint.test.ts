@@ -1,6 +1,7 @@
 // Unsupported header/footer placeholders keep their authored wrap when body content fits.
 // If a full-height placeholder prevents layout, one retry yields its exclusion only.
-// The placeholder and source remain visible and unchanged. Supported drawings still refuse.
+// The placeholder and source remain visible and unchanged. So does a supported drawing that
+// leaves no room: the text is laid out as if it did not wrap.
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
@@ -301,14 +302,17 @@ test('hidden furniture does not retry or replace a hostile host failure', async 
 });
 
 describe('supported header drawings that leave no room', () => {
-  test('still refuse to lay out', async () => {
-    await expect(mountWithImages(docx([SUPPORTED_FULL]))).rejects.toThrow(/no room/);
-    await expect(exportedLines(docx([SUPPORTED_FULL]))).rejects.toThrow();
+  test('do not move the text, so the document opens and exports', async () => {
+    const plain = docx([]);
+    const bytes = docx([SUPPORTED_FULL]);
+    expect(await mountedLines(bytes)).toEqual(await mountedLines(plain));
+    expect(await exportedLines(bytes)).toEqual(await exportedLines(plain));
   });
 
-  test('still refuse when an unsupported group is also present', async () => {
+  test('leave the wrap of a smaller group beside them', async () => {
     const bytes = docx([SUPPORTED_FULL, UNSUPPORTED_BAND]);
-    await expect(mountWithImages(bytes)).rejects.toThrow(/no room for body content/);
-    await expect(exportedLines(bytes)).rejects.toThrow();
+    const bandOnly = docx([UNSUPPORTED_BAND]);
+    expect(await mountedLines(bytes)).toEqual(await mountedLines(bandOnly));
+    expect(await exportedLines(bytes)).toEqual(await exportedLines(bandOnly));
   });
 });

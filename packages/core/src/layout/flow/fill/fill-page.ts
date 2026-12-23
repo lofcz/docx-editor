@@ -8,9 +8,11 @@ import type {
   PageContent,
   PageEnvironment,
   PageFiller,
+  PlacedBox,
   PlacedNotes,
 } from '../page-filler.ts';
 import type { PageFill } from '../page-entry.ts';
+import { TablePaginationError } from '../../table-pagination-error.ts';
 import type { CarriedFloat, FlowToken } from '../flow-token.ts';
 import { BlockReader } from './block-reader.ts';
 import { fillRegions } from './columns/regions.ts';
@@ -42,34 +44,53 @@ function blankPage(
 
 /**
  * The page with fewer objects of its header and footer in the way of its text: first without those
- * as tall as the text area, then without any. Null when none is left.
+ * as tall as the text area, then without any.
  */
-function withLessStanding(environment: PageEnvironment, height: number): PageEnvironment | null {
+function withLessStanding(environment: PageEnvironment, height: number): PageEnvironment {
   const { standing = [] } = environment;
-  if (standing.length === 0) return null;
   const lower = standing.filter(
     ({ verticalBand: { y, height: tall } }) => y > 0 || y + tall < height
   );
   return { ...environment, standing: lower.length < standing.length ? lower : [] };
 }
 
+/** What `fill` answers, or null when a table row on the page has no room anywhere. */
+function whenRowsFit<Page>(fill: () => Page): Page | null {
+  try {
+    return fill();
+  } catch (error) {
+    if (error instanceof TablePaginationError) return null;
+    throw error;
+  }
+}
+
+/** Where the first line of a part ends, or where its rows start. */
+function endOfFirstLine({ y, spaceBefore, ruleRoom, from, beside }: PlacedBox): number {
+  const top = y + spaceBefore + ruleRoom;
+  if (!beside) return top;
+  const { offsets, heights } = beside.lines;
+  return top + (heights[Math.max(0, offsets.indexOf(from.offset))] ?? 0);
+}
+
 export const pageFiller: PageFiller<FlowRules> = (rules) => {
   const run = columnFiller(rules, tableRules(rules));
-  /** Objects that leave no room for a single line do not move the text of the page. */
+  /** Objects that leave no room for the first line do not move the text of the page. */
   const fillWith = (
     start: FlowToken,
     reader: BlockReader,
     environment: PageEnvironment
   ): PageFill<PageContent> => {
-    const page = fillAround(start, reader, environment);
-    const { placed, floats, notes } = page.content;
-    const isEmpty = placed.length === 0 && floats.length === 0 && !notes && start.at !== null;
-    if (!environment.standing?.length || !isEmpty) return page;
+    if (!environment.standing?.length || !start.at) return fillAround(start, reader, environment);
+    const page = whenRowsFit(() => fillAround(start, reader, environment));
     const { geometry, headerBottom, footerTop } = environment;
     const { top, bottom } = geometry.margin;
     const height = geometry.height - top - bottom - headerBottom - footerTop;
-    const less = withLessStanding(environment, height);
-    return less ? fillWith(start, reader, less) : page;
+    if (page) {
+      const { placed, floats, notes } = page.content;
+      const opens = placed[0] ? endOfFirstLine(placed[0]) <= height + 0.01 : floats.length || notes;
+      if (opens) return page;
+    }
+    return fillWith(start, reader, withLessStanding(environment, height));
   };
   const fillAround = (
     start: FlowToken,

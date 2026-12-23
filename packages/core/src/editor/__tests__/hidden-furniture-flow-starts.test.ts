@@ -318,14 +318,16 @@ describe('a supported header drawing that leaves no room', () => {
   const build = (h: string) =>
     docx({ rIdH: h }, table(3) + lines(2, 'After') + sectPr({ default: 'rIdH' }));
 
-  test('still refuses a table-first body', async () => {
-    await expect(mountWithImages(build(header(SUPPORTED_FULL)))).rejects.toThrow(/cannot fit/);
-    await expect(exported(build(header(SUPPORTED_FULL)))).rejects.toThrow();
+  test('does not move a table-first body, so the document opens and exports', async () => {
+    const bytes = build(header(SUPPORTED_FULL));
+    expect(await mounted(bytes)).toEqual(await mounted(build(header())));
+    expect(await exported(bytes)).toEqual(await exported(build(header())));
   });
 
-  test('still refuses when an unsupported group is also present', async () => {
+  test('leaves the wrap of a smaller group beside it', async () => {
     const bytes = build(header(SUPPORTED_FULL, UNSUPPORTED_BAND));
-    await expect(mountWithImages(bytes)).rejects.toThrow(/cannot fit/);
-    await expect(exported(bytes)).rejects.toThrow();
+    const bandOnly = build(header(UNSUPPORTED_BAND));
+    expect(await mounted(bytes)).toEqual(await mounted(bandOnly));
+    expect(await exported(bytes)).toEqual(await exported(bandOnly));
   });
 });
