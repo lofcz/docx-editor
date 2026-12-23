@@ -5,6 +5,7 @@
 
 import type { SequenceChange } from '../../store/story-index/sequence-diff.ts';
 import type { StoryFacts } from '../../store/story-index/story-facts.ts';
+import type { BoxChange } from '../boxes/block-box.ts';
 import type { PageRecord } from '../semantic-records.ts';
 import type { FlowPlace } from './flow-token.ts';
 
@@ -14,6 +15,13 @@ export interface Settling<Value> {
   readonly settled: boolean;
 }
 
+/**
+ * What one sheet shows, without its place among the sheets. The corner of `box` is only an
+ * origin: use differences to it. The place, index and number are in {@link PageView}. A page
+ * that moved then keeps this object, and a reader that takes the origin for a place is wrong.
+ */
+export type SheetRecord = Omit<PageRecord, 'id' | 'index' | 'pageFieldSource'>;
+
 export interface PageView {
   readonly id: string;
   readonly index: number;
@@ -22,7 +30,7 @@ export interface PageView {
   readonly height: number;
   readonly number: Settling<number>;
   /** Built when asked, from the page's boxes. The same object while nothing in it changed. */
-  readonly record: PageRecord;
+  readonly record: SheetRecord;
 }
 
 /** Which pages a reader needs to be final before it may go on. */
@@ -44,13 +52,25 @@ export interface LayoutReader {
   isSettled(scope: SettleScope): boolean;
 }
 
+export interface PublishedBoxChange extends BoxChange {
+  /**
+   * The pages of `after` that show the block, by index: `[from, to)`. More than one for a split
+   * paragraph or table. Absent for a header or footer, which every page of its variant shows.
+   */
+  readonly pages?: { readonly from: number; readonly to: number };
+}
+
 /** One publish. Changes name pages by index in the version before and in the new one. */
 export interface LayoutChange {
   readonly before: LayoutReader;
   readonly after: LayoutReader;
   readonly pages: readonly SequenceChange[];
-  /** Boxes with new content in pages that stay as they are: the path of a plain key. */
-  readonly boxes: readonly { readonly block: string; readonly page: number }[];
+  /**
+   * Boxes that this publish replaced, on changed pages and on pages that stay. A plain key is
+   * one entry here and none in `pages`. A block that only moved is not listed, and neither is
+   * one that is gone: `pages` says both.
+   */
+  readonly boxes: readonly PublishedBoxChange[];
   readonly facts: ReadonlySet<keyof StoryFacts>;
   /** Everything is final since this change. Page totals and references may be written now. */
   readonly settledAll: boolean;

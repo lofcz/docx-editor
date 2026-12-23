@@ -38,10 +38,25 @@ export interface LineProfile {
   /** The first model offset of each line, then the end of the last. */
   readonly offsets: Int32Array;
   readonly heights: Float64Array;
-  /** Bits of {@link LINE_BREAK_AFTER}; zero for almost every line. */
+  /**
+   * The part of each height that may hang below the page's text area when the line is the last
+   * one there (`trailingSpacing`). Null when no line has any.
+   */
+  readonly hangs: Float64Array | null;
+  /**
+   * What each line loses when it opens a page (`suppress-top-spacing.ts`). It depends on the
+   * line's baseline, so it is a value per line. Null when no line loses any.
+   */
+  readonly topTrims: Float64Array | null;
+  /** Bits of {@link LINE_FLAGS}; zero for almost every line. */
   readonly flags: Uint8Array;
 }
-export const LINE_BREAK_AFTER = Object.freeze({ page: 1, column: 2 });
+export const LINE_FLAGS = Object.freeze({
+  pageBreakAfter: 1,
+  columnBreakAfter: 2,
+  /** The line holds nothing but the break that ends it: text after it still opens the page. */
+  onlyBreak: 4,
+});
 
 export interface BlockRules {
   readonly spaceBefore: number;
@@ -52,11 +67,27 @@ export interface BlockRules {
   readonly breakBefore: boolean;
   /** Borders and fill join the neighbours with the same key. */
   readonly groupKey: string;
+  readonly borders: BorderRoom;
+}
+
+/**
+ * Flow height of the horizontal rules with their spaces. Which of them applies depends on the
+ * neighbours, so the filler picks: the top rule or, in a group, the rule between; the bottom
+ * rule only where the group ends. A rule counts in the fit of the line next to it.
+ */
+export interface BorderRoom {
+  readonly top: number;
+  readonly between: number;
+  /** The part of `between` that drops at the top of a page. */
+  readonly betweenGap: number;
+  readonly bottom: number;
 }
 
 export interface NoteReference {
   readonly note: string;
   readonly offset: number;
+  /** The line that holds the reference. The first part of the note goes on its page. */
+  readonly line: number;
 }
 
 export interface ParagraphProfile {
@@ -68,15 +99,39 @@ export interface ParagraphProfile {
   readonly anchors: readonly string[];
 }
 
+/** Sums over the blocks of a cell. Spaces between neighbours join as they do in the body. */
+export interface CellSums {
+  readonly height: number;
+  /** Open space at both ends, which joins with the next run of blocks. */
+  readonly spaceBefore: number;
+  readonly spaceAfter: number;
+  readonly notes: number;
+  readonly anchors: number;
+}
+
+/** A cell goes on over a page by its blocks, exactly as the body does. */
+export interface CellProfile {
+  readonly cell: string;
+  readonly insetTop: number;
+  readonly insetBottom: number;
+  /** A sequence, because one cell can hold a whole document. */
+  readonly blocks: PersistentSequence<BlockBox, CellSums>;
+}
+
 export interface RowProfile {
   readonly row: string;
+  /** Of the whole row, when it stands on one page. */
   readonly height: number;
+  /** `w:trHeight` (ECMA-376 Part 1, 17.4.80). A split row applies it again to its parts. */
+  readonly heightRule: { readonly rule: 'auto' | 'atLeast' | 'exact'; readonly value: number };
+  readonly cells: readonly CellProfile[];
   readonly repeatsAsHeader: boolean;
   readonly cantSplit: boolean;
   readonly keepNext: boolean;
   /** The row takes part in a vertical merge, so it breaks only with its band. */
   readonly mergeBand: string | null;
-  readonly notes: readonly NoteReference[];
+  /** The notes that the cells refer to, in order. Their lines are in the cells' boxes. */
+  readonly notes: readonly string[];
   readonly anchors: readonly string[];
   /** Least and preferred width for each grid column that the row's cells set alone. */
   readonly columnWidths: readonly { readonly least: number; readonly preferred: number }[];
@@ -122,4 +177,35 @@ export interface BoxStore {
   /** Drop contents far from the view. Profiles stay. */
   releaseContents(keep: (block: string) => boolean): void;
   readonly bytes: { readonly profiles: number; readonly contents: number };
+}
+
+/**
+ * How a new box differs for pagination.
+ * - `same`: every page keeps it.
+ * - `offsets`: only model offsets moved, as after a key inside a line. Pages that hold the
+ *   block whole keep it. Pages that it is split over are filled again, because their tokens
+ *   name an offset in it.
+ * - `different`: the pages that read the block are filled again.
+ */
+export type ProfileChange = 'same' | 'offsets' | 'different';
+
+/** One block whose box was replaced, with what paint needs to patch it. */
+export interface BoxChange {
+  readonly story: string;
+  readonly block: string;
+  /** Null for a block that had no box before. */
+  readonly before: BlockBox | null;
+  readonly after: BlockBox;
+  readonly profile: ProfileChange;
+  /**
+   * Lines `[from, toBefore)` became `[from, toAfter)`; lines outside look the same and may
+   * only have moved. Absent: paint the whole block.
+   */
+  readonly lines?: { readonly from: number; readonly toBefore: number; readonly toAfter: number };
+  /** For a table: the cells with new boxes, and those boxes. A key in a cell is one line here. */
+  readonly cells?: readonly {
+    readonly row: string;
+    readonly cell: string;
+    readonly boxes: readonly BoxChange[];
+  }[];
 }
