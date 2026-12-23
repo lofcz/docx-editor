@@ -86,8 +86,18 @@ function onOff(raw: string | undefined, reading: Reading[0]): boolean {
   return raw === '1' || raw === 'true' || raw === 'on';
 }
 
-/** Parse a settings root, or `null` for a document without one. */
+const profiles = new WeakMap<OoxmlElement, CompatibilityProfile>();
+let withoutSettings: CompatibilityProfile | undefined;
+
+/** The profile of a settings root, or of `null` for a document without one. Read once for a root. */
 export function compatibilityProfileFromSettings(root: OoxmlElement | null): CompatibilityProfile {
+  if (!root) return (withoutSettings ??= readProfile(null));
+  let profile = profiles.get(root);
+  if (!profile) profiles.set(root, (profile = readProfile(root)));
+  return profile;
+}
+
+function readProfile(root: OoxmlElement | null): CompatibilityProfile {
   const isSettings = root?.namespaceUri === WML_NAMESPACE_URI && root.localName === 'settings';
   const legacy: Partial<Record<LegacyOption, boolean>> = {};
   const settings: Partial<Record<CompatSetting, boolean | 'ambiguous'>> = {};
