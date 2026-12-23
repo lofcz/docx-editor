@@ -4,6 +4,7 @@
 // blocks, the page filler decides where pages end, and the records are made from the placed
 // parts. Nothing is laid out twice, and nothing depends on an earlier result but by reuse.
 
+import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { paragraphFragment } from '../boxes/paragraph-fragment.ts';
 import { fillGroupJoins } from '../cell-border-groups.ts';
 import { changedRun } from '../block-run.ts';
@@ -497,6 +498,11 @@ export class DocumentFlow {
     const pages = this.records.update(this.shown, source, this.shell === shell, count);
     this.shell = shell;
     return this.publish(pages, source);
+  }
+
+  /** Whether a header can show text of one of these paragraphs (`STYLEREF`). */
+  headersRead(paragraphs: readonly OoxmlElement[]): boolean {
+    return this.version?.document.running?.read(paragraphs) ?? false;
   }
 
   /** The section that a page starts in, and the first page that holds a part of it. */

@@ -33,7 +33,6 @@ import { placeBodyLine } from './body-line-placement.ts';
 import type { PreparedParagraph } from './boxes/paragraph-lines.ts';
 import { profileChange } from './boxes/profile-change.ts';
 import type { SectionBoxes } from './boxes/section-boxes.ts';
-import { showsBodyTextInHeaders } from './character-header-layout.ts';
 import { attachContentControlBoundaries } from './content-control-boundary-layout.ts';
 import { pagesOf } from './flow/view/pages-of-layout.ts';
 import { cellFragments, pagesWithCellText, tableAround } from './kept-cells.ts';
@@ -248,7 +247,7 @@ export class KeptPages {
       options.emptyTocSuppressedResultParagraphIds?.has(paragraphId)
     )
       return 'content';
-    if (refFields || showsBodyTextInHeaders(session)) return 'references';
+    if (refFields || session.story?.flow.headersRead([was, now])) return 'references';
     if (section.columns > 1) return 'columns';
     if (pages.some((page) => holdsFloats(shown.pages[page]!))) return 'floats';
 

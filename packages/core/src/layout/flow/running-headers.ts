@@ -148,6 +148,15 @@ export class RunningHeaders {
     );
   }
 
+  /** Whether a header can show text of one of these paragraphs. */
+  read(paragraphs: readonly OoxmlElement[]): boolean {
+    return paragraphs.some((paragraph) =>
+      paragraphOccurrences(paragraph, this.settings).some((own) =>
+        this.queries.some(({ style }) => style === own.style)
+      )
+    );
+  }
+
   /** A header shows numbers of paragraphs, which an edit elsewhere can change. */
   get showsNumbers(): boolean {
     return this.queries.some(({ field }) => field.numberSwitch !== null);
