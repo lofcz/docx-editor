@@ -21,3 +21,7 @@ export class TablePaginationError extends Error {
     this.code = code;
   }
 }
+
+/** A row, or a part of one, that is taller than the page content box. */
+export const overheightError = (message: string): TablePaginationError =>
+  new TablePaginationError('table-row-overheight', message);

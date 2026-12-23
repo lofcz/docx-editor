@@ -29,6 +29,23 @@ export function closesItsMerges(options: RowVMergeLayoutOptions | undefined): bo
   return !options.coveredFromAbove && !(options.detachedSpanHeightPtByCellId?.size ?? 0);
 }
 
+/**
+ * Whether a row taller than every page can stay whole and run past the bottom margin
+ * (`tallRowStaysWhole`): it closes its merges, holds paragraphs only, and no float stands
+ * beside it.
+ */
+export function tallRowRunsPastPage(
+  row: SemanticTableRow,
+  options: RowVMergeLayoutOptions | undefined,
+  deps: TableFlowDeps
+): boolean {
+  return (
+    closesItsMerges(options) &&
+    !deps.pageExclusionZones?.().length &&
+    row.cells.every((cell) => cell.blocks.every((block) => block.kind === 'paragraph'))
+  );
+}
+
 export interface TableRowRuleInput {
   readonly structure: SemanticTableStructure;
   readonly row: SemanticTableRow;

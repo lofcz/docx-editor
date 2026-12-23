@@ -47,9 +47,10 @@ export function* readFlowTable(
   if (!authored || authored.rows.length === 0) return undefined;
   // A page- or margin-positioned table that reaches below the bottom margin breaks across
   // pages in the body flow instead of keeping its sheet position (`table-pinned-break.ts`).
-  const pinnedBreak = flow.positionTextTable
-    ? undefined
-    : pinnedBreakAtCursor(table, authored, flow);
+  const pinnedBreak =
+    flow.positionTextTable || !authored.float
+      ? undefined
+      : pinnedBreakAtCursor(table, authored, flow);
   const outOfFlow =
     pinnedBreak === undefined &&
     authored.float !== undefined &&

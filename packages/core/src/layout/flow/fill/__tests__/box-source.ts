@@ -6,7 +6,8 @@ import type { SectionPrepass } from '../../../section-prepass-types.ts';
 import type { LayoutSession } from '../../../layout-session.ts';
 import type { PageGeometry } from '../../../page-geometry.ts';
 import type { SemanticLayout } from '../../../semantic-records.ts';
-import type { ParagraphBox } from '../../../boxes/paragraph-boxes.ts';
+import type { BlockBox } from '../../../boxes/block-box.ts';
+import { TableBoxes } from '../../../boxes/table-boxes.ts';
 import { spaceBeside } from '../../../boxes/neighbour-spacing.ts';
 import { endsFlow, type FlowToken } from '../../flow-token.ts';
 import type { PageFill } from '../../page-entry.ts';
@@ -20,18 +21,21 @@ const roomOf = (reservations: BlockReservations, id: string): NonNullable<FlowBl
   bottom: reservations.insetOf?.(id)?.bottom ?? 0,
 });
 
-/** The body blocks of a session that laid out one section of paragraphs. */
+/** The body blocks of a session that laid out one section of paragraphs and tables. */
 export function flowBlocks(
   session: LayoutSession,
   rules: FlowRules,
   reservations?: BlockReservations
 ): readonly FlowBlock[] {
-  const { prepared } = session.prepass as SectionPrepass;
-  const { paragraphs } = session.boxes!;
-  const boxes: ParagraphBox[] = prepared.map((entry) => {
-    if (entry.kind !== 'paragraph') throw new Error('Paragraphs only');
-    return paragraphs.boxOf(entry);
-  });
+  const { prepared, contentWidth } = session.prepass as SectionPrepass;
+  const { paragraphs, tables } = session.boxes!;
+  const tableBoxes = new TableBoxes();
+  if (tables) tableBoxes.enter(tables);
+  const boxes: BlockBox[] = prepared.map((entry) =>
+    entry.kind === 'paragraph'
+      ? paragraphs.boxOf(entry)
+      : tableBoxes.boxOf(entry.table, contentWidth)
+  );
   return boxes.map((box, at) => ({
     id: box.input.block,
     box,
@@ -69,7 +73,7 @@ const factsOf = (width: number): FlowFacts => {
   };
 };
 
-function cursorAt(blocks: readonly FlowBlock[], first: number, facts: FlowFacts): BlockCursor {
+export function cursorAt(blocks: readonly FlowBlock[], first: number, facts: FlowFacts): BlockCursor {
   let current = first - 1;
   return {
     before: blocks[first - 1],

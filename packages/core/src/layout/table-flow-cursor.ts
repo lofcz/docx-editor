@@ -1,10 +1,29 @@
 import type { TableFlowDeps } from './semantic-table-layout.ts';
-import type { TableAnchorFrames } from './semantic-table.ts';
+import type { CellPlaceCursor } from './table-cell-cursor.ts';
+import type { HeaderGroupStart } from './table-header-group-start.ts';
+import type { SemanticTableRow, TableAnchorFrames } from './semantic-table.ts';
 import type { TableVerticalAnchorFrames } from './table-float-position.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
 import type { BlockFragmentRecord } from './semantic-records.ts';
 import type { TableFlowPageState, TableResume } from './table-page-restart.ts';
+
+/** The row that opens the next page, and what this page knows of it. */
+export interface TablePageOpening {
+  readonly row: SemanticTableRow;
+  /** How far its cells are placed; absent when none of it stands on this page. */
+  readonly cursors: readonly CellPlaceCursor[] | undefined;
+  /** Whether the next page offers the repeat of the header rows, and later pages do. */
+  readonly repeat: boolean;
+  readonly repeatsEnabled: boolean;
+  readonly start: HeaderGroupStart;
+  readonly headerGroupDegraded: boolean;
+  /** The row's heights where it stood on this page. */
+  readonly naturalHeight: number;
+  readonly baselineBodyHeight: number;
+  /** False when merged text or a rule of this page goes with the row: more than this says. */
+  readonly plain: boolean;
+}
 
 /** The body flow a table is placed into: the cursor it moves, and what it publishes to. */
 export interface TableFlowCursor {
@@ -77,6 +96,13 @@ export interface TableFlowCursor {
    * (`table-page-restart.ts`). The flow keeps the earlier pages.
    */
   readonly resume?: TableResume;
+  /**
+   * The rows of this page are placed and published, and `next` opens the page after it. A flow
+   * that fills one page stops the pagination in the advance that follows.
+   */
+  readonly leavesPage?: (next: TablePageOpening) => void;
+  /** The row that opens the next page, where that is known: a page whose rows are placed again. */
+  readonly endsBefore?: string | undefined;
   /** The flow state a page start records, so that a later pass can restart there. */
   readonly pageStartState?: () => TableFlowPageState | undefined;
 }

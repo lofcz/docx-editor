@@ -32,7 +32,7 @@
 //
 // Carried:
 // - `fragmentIndex`, `repeatsEnabled`, `initialHeaderGroupDegraded`, the header group `start`,
-//   `headerGroupHeight`, and `headerMerged`: decisions taken on earlier pages.
+//   and the header group's plan (`headerPlan`): decisions taken on earlier pages.
 // - The repeat flag the break passed to the opening (`repeat`).
 // - `rowOrdinals`: rebuilt from the kept fragments.
 // - `fragmentsForRow` of the opening row (`MAX_TABLE_ROW_FRAGMENTS`).
@@ -99,6 +99,8 @@ import type {
 import type { TableFlowDeps } from './semantic-table-layout.ts';
 import type { FlowCheckpoint } from './layout-session.ts';
 import type { HeaderGroupStart } from './table-header-group-start.ts';
+import type { HeaderGroupPlan } from './table-header-vmerge.ts';
+import type { CellPlaceCursor } from './table-cell-cursor.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
 import { autofitContextOf } from './table-autofit-widths.ts';
 import {
@@ -133,8 +135,10 @@ export interface TableResume {
   readonly repeatsEnabled: boolean;
   readonly headerGroupDegraded: boolean;
   readonly start: HeaderGroupStart;
-  readonly headerGroupHeight: number;
-  readonly headerMerged: boolean;
+  /** The header group's height and whether a merge plans it. Absent: planned at the page top. */
+  readonly headerPlan?: Pick<HeaderGroupPlan, 'heightPt' | 'planned'>;
+  /** The opening row's cells where the page before cut them. Absent: the row starts here. */
+  readonly cursors?: readonly CellPlaceCursor[] | undefined;
   /** Page fragments the opening row had already counted (`MAX_TABLE_ROW_FRAGMENTS`). */
   readonly fragmentsForRow: number;
   /**
@@ -523,7 +527,7 @@ export function registerRestartedTableKeys(
 /** The page-start state of one table's pagination that can change between page starts. */
 export interface TablePageStartAt extends Omit<
   TableResume,
-  'ordinals' | 'start' | 'headerGroupHeight' | 'headerMerged' | 'readThrough'
+  'ordinals' | 'start' | 'headerPlan' | 'cursors' | 'readThrough'
 > {
   /** The opening row continues nothing: no split, merge carry, closing-rule plan, or force. */
   readonly open: boolean;
@@ -568,8 +572,7 @@ export function tablePageStarts(input: {
       return {
         ...resume,
         start: input.start,
-        headerGroupHeight: input.headerGroupHeight,
-        headerMerged: input.headerMerged,
+        headerPlan: { heightPt: input.headerGroupHeight, planned: input.headerMerged },
         readThrough,
         flow,
         budgets: {

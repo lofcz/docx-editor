@@ -29,7 +29,7 @@ import {
   type TerminalRowAt,
 } from './table-terminal-border-plan.ts';
 import { fragmentRowContentDeps } from './table-fragment-content-insets.ts';
-import { closesItsMerges, tableRowRules } from './table-flow-row-rules.ts';
+import { tableRowRules, tallRowRunsPastPage } from './table-flow-row-rules.ts';
 import {
   headerGroupMoves,
   keptRowGroupMoves,
@@ -44,8 +44,13 @@ import type { CellContentInsets } from './table-cell-geometry.ts';
 import { admitVMergeSpansAt, type RowVMergeLayoutOptions } from './table-vmerge-heights.ts';
 import type { HeaderGroupPlan } from './table-header-vmerge.ts';
 import { createFlowHeaderReuse } from './table-header-flow-reuse.ts';
-import { headerGroupStart, keepsHeaderWhole } from './table-header-group-start.ts';
+import {
+  headerGroupStart,
+  keepsHeaderWhole,
+  leadingHeaderRows,
+} from './table-header-group-start.ts';
 import { createMergedTextCarry, deferMergedTextPastHeadRow } from './table-vmerge-boundary.ts';
+import { overheightError } from './table-pagination-error.ts';
 import {
   createVMergeFragmentCarry,
   type VMergeFragmentCarry,
@@ -68,7 +73,11 @@ import type { TableRowFragmentRecord } from './semantic-records.ts';
 import { createReadHorizon } from './table-read-horizon.ts';
 import { TABLE_ROWS_PER_STEP, type LayoutSteps } from './layout-steps.ts';
 
-import type { TableFlowCursor, TableFlowPlacementResult } from './table-flow-cursor.ts';
+import type {
+  TableFlowCursor,
+  TableFlowPlacementResult,
+  TablePageOpening,
+} from './table-flow-cursor.ts';
 export type { TableFlowCursor, TableFlowPlacementResult } from './table-flow-cursor.ts';
 type RepeatAdmission = (bodyTop: number) => boolean;
 import { cachedRowHeights, POSITIONED_TABLE_LAYOUT_BOTTOM_PT } from './table-flow-row-state.ts';
@@ -149,7 +158,8 @@ export function* paginateTableInFlowSteps(
   const rowProbes = createRowProbeReuse(
     structure.columnWidthsPt,
     structure.cellSpacingPt,
-    takePreviousRows(table, flowDeps)
+    // A page that is filled alone follows from its own inputs, never from an earlier pass.
+    flow.leavesPage ? undefined : takePreviousRows(table, flowDeps)
   );
   // Out-of-cell floats (`layoutInCell="0"` before mode 15) keep the place the unpushed table
   // gives them and push the rows that touch them; see `table-out-of-cell-floats.ts`. Only
@@ -165,11 +175,7 @@ export function* paginateTableInFlowSteps(
   /** One row's natural height at the current table origin, without the terminal rule. */
   const rowHeightOf = (row: SemanticTableRow, top = flow.cursorY, deps = tableDeps): number =>
     rowProbes.measure(row, tableLeft, top, deps) - terminal.exactTerminalBorderPt(row, deps);
-  const headerRows: SemanticTableRow[] = [];
-  for (const row of structure.rows) {
-    if (row.isHeader) headerRows.push(row);
-    else break;
-  }
+  const headerRows = leadingHeaderRows(structure);
   closingReserve = closingReservePt(structure.cellSpacingPt, headerRows.at(-1), pageBottom());
   // A merge inside the header rows is planned where the group is about to be placed, and the
   // same plan places it (`table-header-vmerge.ts`); a repeat at a kept top reuses both.
@@ -185,9 +191,8 @@ export function* paginateTableInFlowSteps(
   const headerPlanAt = (top: number): HeaderGroupPlan => headers.plan(top);
   // A header prefix taller than a true fresh page lays out as ordinary rows; a note reservation
   // only shrinks an advisory band and must never split an otherwise valid prefix.
-  const initialHeaderPlan = resume ? undefined : headerPlanAt(flow.cursorY);
-  const headerGroupHeight = resume?.headerGroupHeight ?? initialHeaderPlan!.heightPt;
-  const headerMerged = resume?.headerMerged ?? initialHeaderPlan!.planned;
+  const { heightPt: headerGroupHeight, planned: headerMerged } =
+    resume?.headerPlan ?? headerPlanAt(flow.cursorY);
   let initialHeaderGroupDegraded =
     resume?.headerGroupDegraded ??
     headerGroupHeight > (flow.unreservedContentHeight?.() ?? contentHeight()) + 0.001;
@@ -247,6 +252,7 @@ export function* paginateTableInFlowSteps(
   let pendingStart: TablePageStart | undefined;
   let pageStartAt:
     ((repeat: boolean, flow?: TableFlowPageState) => TablePageStart | undefined) | undefined;
+  let openingRow: ((repeat: boolean) => TablePageOpening) | undefined;
   const closeTableFragment = (): void => {
     const frameBottom = pageBottom();
     bandTop = 0;
@@ -357,10 +363,7 @@ export function* paginateTableInFlowSteps(
         options
       );
       if (placed.bottom > placementBottom + 0.001) {
-        throw new TablePaginationError(
-          'table-row-overheight',
-          `Table header row ${headerRow.id} overflowed the page content box`
-        );
+        throw overheightError(`Table header row ${headerRow.id} overflowed the page content box`);
       }
       rows.push(placed.record);
       rememberInsets(placed.record, headerDeps);
@@ -377,6 +380,7 @@ export function* paginateTableInFlowSteps(
     repeat = repeatsEnabled
   ): void => {
     closeTableFragment();
+    flow.leavesPage?.(openingRow!(repeat));
     if (newPage) flow.advancePage();
     else advanceColumn();
     openContinuation(admitsBodyAfter, repeat);
@@ -540,7 +544,7 @@ export function* paginateTableInFlowSteps(
       row.cantSplit ||
       (row.isHeader &&
         keepsHeaderWhole(start, bodyRowIndex < firstBodyRowIndex, flow.compatibilityMode));
-    const forceBreak = forceNextFragment;
+    const forceBreak = forceNextFragment || (!resumed && flow.endsBefore === authoredRow.id);
     forceNextFragment = false;
     if (floats) {
       const firstDeps =
@@ -554,8 +558,9 @@ export function* paginateTableInFlowSteps(
     }
     admitSpans(bodyRowIndex, row);
     let terminalDeps: TableFlowDeps | undefined;
-    let cursors: CellPlaceCursor[] = initialCellCursors(row);
-    let isContinuation = false;
+    const continued = resumed ? resume.cursors : undefined;
+    let cursors: readonly CellPlaceCursor[] = continued ?? initialCellCursors(row);
+    let isContinuation = continued !== undefined;
     let fragmentsForRow = resumed ? resume.fragmentsForRow : 0;
     let movedToFreshPage = false;
     const rowDeps = (): TableFlowDeps =>
@@ -696,27 +701,26 @@ export function* paginateTableInFlowSteps(
       vMerge = deferred.options;
       naturalHeight = deferred.heightPt;
     }
+    /** Nothing but its cell cursors goes with the row over a page line. */
+    const plain = () =>
+      !terminalDeps &&
+      !deferred &&
+      // Set only by this row's own placement; a break forced from above was consumed.
+      !forceNextFragment &&
+      vMerge === undefined &&
+      row === authoredRow;
+    const headerGroupDegraded = initialHeaderGroupDegraded;
+    openingRow = (repeat) => ({
+      ...{ row, start, repeat, repeatsEnabled, headerGroupDegraded },
+      ...{ naturalHeight, baselineBodyHeight, plain: plain() },
+      cursors: isContinuation ? cursors : undefined,
+    });
     pageStartAt = (repeat, flowState) =>
       pageStarts.at(flowState, {
-        open:
-          !isContinuation &&
-          !terminalDeps &&
-          !deferred &&
-          // Set only by this row's own placement; a break forced from above was consumed.
-          !forceNextFragment &&
-          vMerge === undefined &&
-          row === authoredRow,
+        ...{ repeat, repeatsEnabled, headerGroupDegraded, naturalHeight, baselineBodyHeight },
+        ...{ rows, rowIndex, bodyRowIndex, fragmentIndex, fragmentsForRow },
+        open: !isContinuation && plain(),
         top: fragmentTop,
-        rows,
-        rowIndex,
-        bodyRowIndex,
-        fragmentIndex,
-        repeat,
-        repeatsEnabled,
-        headerGroupDegraded: initialHeaderGroupDegraded,
-        fragmentsForRow,
-        naturalHeight,
-        baselineBodyHeight,
       });
     if (!resumed && !forceBreak && !startsPage && !keptMoves) tryTerminalFit();
 
@@ -729,8 +733,11 @@ export function* paginateTableInFlowSteps(
       // The page opening reads the heights measured where the row stood before it moved.
       ({ naturalHeight, baselineBodyHeight } = resume);
       openContinuation(admitsRepeatedHeaders, resume.repeat);
-      movedToFreshPage = true;
-      admitSpans(bodyRowIndex, row);
+      if (isContinuation) fragmentCarry.current.continuedAt(bodyRowIndex, flow.cursorY);
+      else {
+        movedToFreshPage = true;
+        admitSpans(bodyRowIndex, row);
+      }
     } else if (
       startsPage ||
       forceBreak ||
@@ -762,19 +769,14 @@ export function* paginateTableInFlowSteps(
       tryTerminalFit();
       fragmentsForRow += 1;
       if (fragmentsForRow > MAX_TABLE_ROW_FRAGMENTS) {
-        throw new TablePaginationError(
-          'table-row-fragment-limit',
-          `Table row ${row.id} exceeded ${MAX_TABLE_ROW_FRAGMENTS} page fragments`
-        );
+        const limit = `Table row ${row.id} exceeded ${MAX_TABLE_ROW_FRAGMENTS} page fragments`;
+        throw new TablePaginationError('table-row-fragment-limit', limit);
       }
 
       const remaining = contentHeight() - flow.cursorY;
       if (remaining <= 0.001 && flow.cursorY > 0) {
         if (movedToFreshPage) {
-          throw new TablePaginationError(
-            'table-row-overheight',
-            `Table row ${row.id} cannot fit after repeated header rows`
-          );
+          throw overheightError(`Table row ${row.id} cannot fit after repeated header rows`);
         }
         breakForContinuation(admitsRepeatedHeaders);
         movedToFreshPage = true;
@@ -807,8 +809,7 @@ export function* paginateTableInFlowSteps(
         // A row admitted at a page start keeps its page. Only its outer closing rule can overflow.
         const terminalExtent = terminal.exactTerminalBorderPt(row, placementDeps);
         if (placed.bottom > contentHeight() + terminalExtent + 0.001) {
-          throw new TablePaginationError(
-            'table-row-overheight',
+          throw overheightError(
             `Table row ${row.id} overflowed the page content box after placement`
           );
         }
@@ -847,10 +848,8 @@ export function* paginateTableInFlowSteps(
           tallRowStaysWhole &&
           breaksPages &&
           !pinnedBreak &&
-          closesItsMerges(vMerge) &&
           bandTop === 0 &&
-          !tableDeps.pageExclusionZones?.().length &&
-          row.cells.every((cell) => cell.blocks.every((block) => block.kind === 'paragraph'));
+          tallRowRunsPastPage(row, vMerge, tableDeps);
         const splitsAnyway = tall && !staysWhole;
         // A tall row stays below repeated header rows only, and leaves authored ones. From
         // mode 15 it opens its fresh page without a repeat (`onlyRepeatedHeaderRows`).
@@ -953,19 +952,18 @@ export function* paginateTableInFlowSteps(
       }
 
       if (!placed.fitted) {
+        if (!placed.nestedSplitBlocked)
+          throw overheightError(
+            `Table row ${row.id} has content that cannot fit a page content box`
+          );
         throw new TablePaginationError(
-          placed.nestedSplitBlocked ? 'table-row-split-unsupported' : 'table-row-overheight',
-          placed.nestedSplitBlocked
-            ? `Table row ${row.id} contains a nested table taller than the page content box`
-            : `Table row ${row.id} has content that cannot fit a page content box`
+          'table-row-split-unsupported',
+          `Table row ${row.id} contains a nested table taller than the page content box`
         );
       }
 
       if (placed.bottom > contentHeight() + 0.001 && !pastMargin) {
-        throw new TablePaginationError(
-          'table-row-overheight',
-          `Table row ${row.id} overflowed the page content box`
-        );
+        throw overheightError(`Table row ${row.id} overflowed the page content box`);
       }
 
       const hasMore = placed.remainder !== null;
