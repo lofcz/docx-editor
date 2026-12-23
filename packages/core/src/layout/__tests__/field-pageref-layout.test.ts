@@ -31,9 +31,9 @@ const SMALL: PageGeometry = {
   margin: { top: 10, right: 10, bottom: 10, left: 10 },
 };
 
-function load(body: string): OoxmlPart {
+function load(body: string, name = '/word/document.xml'): OoxmlPart {
   const result = readOoxmlPart(`<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`, {
-    name: '/word/document.xml',
+    name,
     contentType: 'application/xml',
   });
   if (!result.ok) throw new Error(result.reason);
@@ -269,7 +269,8 @@ describe('a repagination repaints dependent PAGEREF fields in a warm session', (
     const first = layoutSemanticDocument(before, 1, options);
     expect(textsOf(first)).toContain('page 2');
 
-    const inserted = load(filler(6, 'insert'));
+    // Ids come from the part and the place in it, so the new blocks come from another part.
+    const inserted = load(filler(6, 'insert'), '/word/inserted.xml');
     const insertedBlocks = inserted.root.children
       .flatMap((child) => (child.kind === 'textValue' ? [] : child.children))
       .filter((child): child is OoxmlElement => child.kind === 'paragraph');

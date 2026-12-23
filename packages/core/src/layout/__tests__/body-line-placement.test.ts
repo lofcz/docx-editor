@@ -20,6 +20,7 @@ import {
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { createLayoutSession } from '../layout-session.ts';
+import { breakParagraph } from '../paragraph-flow.ts';
 import { frozenLine, type PendingLine } from '../pending-line.ts';
 import { DEFAULT_RUN_STYLE } from '../run-style.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
@@ -28,6 +29,7 @@ import type { OoxmlPart } from '../../store/package/ooxml-package.ts';
 import type { InlineDrawingRecord } from '../drawing-layout.ts';
 import type { LineRecord, SemanticLayout, StyleSpanRecord } from '../semantic-records.ts';
 import { layoutContext, load as loadPart } from './anchored-drawing-test-fixtures.ts';
+import { squareWrapZone } from './float-over-table-harness.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -169,7 +171,7 @@ describe('a full pass over unchanged content', () => {
     expect(second).toEqual(plainLayout(part, notes, 1));
   });
 
-  test('the first pass places each line once, also through footnote reserve rounds', () => {
+  test('the first pass places each line once, also on pages with footnotes', () => {
     const { part, notes } = load(bodyXml(140));
     const counts = record();
     const layout = layoutSemanticDocument(
@@ -178,11 +180,8 @@ describe('a full pass over unchanged content', () => {
       passOptions(notes, createParagraphLayoutCache(), createLayoutSession())
     );
     const lines = bodyLines(layout).length;
-    // A reserve round places a line again at the same top or at another top; neither aligns.
-    // A record that no round holds any more can be placed in full again, so the count of
-    // full placements has no exact upper bound here.
-    expect(counts.placed).toBeGreaterThanOrEqual(lines);
-    expect(counts.moved + counts.reused).toBeGreaterThan(0);
+    expect(layout.pages.some((page) => (page.footnotes?.notes.length ?? 0) > 0)).toBe(true);
+    expect([counts.placed, counts.moved, counts.reused]).toEqual([lines, 0, 0]);
   });
 
   test('lines an edit moved up keep their alignment and equal a pass without reuse', () => {
@@ -315,35 +314,43 @@ describe('body lines beside a float', () => {
       own.dispose();
     }
   };
-  /** A cache, and every broken line it was given to hold. */
-  const recordingCache = (): { cache: BreakCache; held: PendingLine[] } => {
-    const cache: BreakCache = createParagraphLayoutCache();
-    const held: PendingLine[] = [];
-    const set = cache.set.bind(cache);
-    cache.set = (key, lines) => {
-      held.push(...lines);
-      set(key, lines);
-    };
-    return { cache, held };
+  /** How many lines stand beside each picture. */
+  const besidePictures = ({ pages }: SemanticLayout): readonly number[] =>
+    pages.flatMap((page) => {
+      const lines = page.fragments.flatMap((one) => (one.kind === 'paragraph' ? one.lines : []));
+      return (page.anchoredDrawings ?? []).map(
+        ({ y, height }) =>
+          lines.filter(({ box }) => box.y < y + height && box.y + box.height > y).length
+      );
+    });
+  /** The first paragraph of `part` broken beside a float at `left`, as lines that a cache holds. */
+  const brokenBeside = (part: OoxmlPart, left: number, paragraphRtl: boolean) => {
+    const paragraph = part.root.children
+      .flatMap((node) => ('children' in node ? node.children : []))
+      .find((node) => node.kind === 'paragraph')!;
+    const zone = squareWrapZone({
+      anchorParagraphId: 'other',
+      ...{ top: 0, height: 60, left, width: 120, contentWidth: 468 },
+    });
+    return breakParagraph(
+      ...([paragraph, paragraph.id, 0, 468, measurer, undefined, null, [], undefined] as const),
+      ...([undefined, undefined] as const),
+      { paragraphRtl, pageExclusionZones: [zone], paragraphStartY: 0 }
+    ).map(frozenLine);
   };
-  const wrapped = (line: PendingLine): boolean =>
-    line.wrapSegment !== undefined || line.wrapPassages !== undefined;
-
   for (const [name, rtl, word, properties] of [
     ['left-to-right', false, 'wrap', ''],
     ['right-to-left', true, 'אבגד', '<w:bidi/>'],
   ] as const) {
     test(`${name} paragraphs an inserted paragraph moved down equal a pass without reuse`, () => {
       const part = loadPart(floatXml(word, properties));
-      const { cache, held } = recordingCache();
+      const cache: BreakCache = createParagraphLayoutCache();
       const before = layout(part, 1, cache);
       const linesBefore = bodyLines(before);
       expect(before.pages.length).toBeGreaterThan(2);
-      // Lines broke beside each picture: one passage, and a passage on each side.
-      const wrappedBefore = held.filter(wrapped).length;
-      expect(held.filter((line) => line.wrapSegment !== undefined).length).toBeGreaterThan(4);
-      expect(held.filter((line) => line.wrapPassages !== undefined).length).toBeGreaterThan(4);
-      expect(held.some((line) => line.wrapMirrored === true)).toBe(rtl);
+      const wrapped = besidePictures(before);
+      expect(wrapped).toHaveLength(2);
+      expect(Math.min(...wrapped)).toBeGreaterThan(4);
       expect(before).toEqual(withoutReuse(() => layout(part, 1)));
 
       const edited = withLeadingParagraph(part);
@@ -358,9 +365,8 @@ describe('body lines beside a float', () => {
       expect(linesAfter[lead]!.box.y).toBeGreaterThan(linesBefore[0]!.box.y);
       // A float's band is at a place on the page, so a line beside it breaks again at its
       // new top and is placed in full. The lines clear of every float keep their alignment.
-      const brokenAgain = held.filter(wrapped).length - wrappedBefore;
-      expect(brokenAgain).toBeGreaterThan(wrappedBefore / 2);
-      expect(counts.placed).toBeGreaterThanOrEqual(brokenAgain);
+      const [first, second] = besidePictures(after);
+      expect(counts.placed).toBeGreaterThanOrEqual(first! + second!);
       expect(counts.moved).toBeGreaterThan(linesBefore.length / 3);
       const reference = withoutReuse(() => layout(edited, 2));
       const referenceLines = bodyLines(reference);
@@ -375,11 +381,15 @@ describe('body lines beside a float', () => {
 
     test(`${name} lines broken beside a float move to another top with their passages`, () => {
       const part = loadPart(floatXml(word, properties));
-      const { cache, held } = recordingCache();
-      layout(part, 1, cache);
-      const lines = held.filter(wrapped);
+      // A float at the edge leaves each line one passage, and one inside the column leaves two.
+      const lines = [0, 200].flatMap((left) =>
+        brokenBeside(part, left, rtl).filter(
+          (line) => line.wrapSegment !== undefined || line.wrapPassages !== undefined
+        )
+      );
       expect(lines.some((line) => line.wrapSegment !== undefined)).toBe(true);
       expect(lines.some((line) => line.wrapPassages !== undefined)).toBe(true);
+      expect(lines.some((line) => line.wrapMirrored === true)).toBe(rtl);
       expect(lines.every(Object.isFrozen)).toBe(true);
       const counts = record();
       const props: BodyLinePlacement['props'] = [];

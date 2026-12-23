@@ -4,7 +4,6 @@ import {
   createFixedMeasurer,
   createLayoutSession,
   layoutSemanticDocument,
-  observeExclusionLayoutPassesForTest,
 } from '../semantic-layout.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import type { ParagraphFragmentRecord } from '../semantic-records.ts';
@@ -42,8 +41,10 @@ test('a text frame keeps its anchor clear when the available page height changes
     const part = source(`w:y="0" ${position}`, 20, 2);
     const session = createLayoutSession();
     const cache = createParagraphLayoutCache();
-    for (const [revision, reserve] of [0, 130, 110, 100, 0].entries()) {
-      const settings = { ...options, pageBottomReserves: new Map([[0, reserve]]) };
+    for (const [revision, bottom] of [0, 120, 110, 100, 0].entries()) {
+      const { geometry } = options;
+      const margin = { ...geometry.margin, bottom };
+      const settings = { ...options, geometry: { ...geometry, margin } };
       const layout = layoutSemanticDocument(part, revision, { ...settings, session, cache });
       expect(layout.pages).toEqual(layoutSemanticDocument(part, revision, settings).pages);
       const [, first, second, anchor] = paragraphs(layout);
@@ -51,10 +52,10 @@ test('a text frame keeps its anchor clear when the available page height changes
       expect(frame.box.height).toBe(40);
       expect(second!.positionedFrame!.groupId).toBe(frame.groupId);
       expect(frame.anchorId).toBe(anchor!.paragraphId);
-      // Both 20 pt lines of the anchor fit beside the page reserve only at 100 pt or less.
-      expect(frame.box.y).toBe(reserve > 100 ? 0 : 20);
+      // Both 20 pt lines of the anchor fit above the margin only at 100 pt or less.
+      expect(frame.box.y).toBe(bottom > 100 ? 0 : 20);
       expect(anchor!.lines[0]!.box.y).toBe(frame.box.y + frame.box.height);
-      expect(layout.pages[reserve > 100 ? 1 : 0]!.fragments).toContain(first!);
+      expect(layout.pages[bottom > 100 ? 1 : 0]!.fragments).toContain(first!);
     }
   }
 });
@@ -68,16 +69,7 @@ test('unplaceable blocking frame groups fall back without overlapping or droppin
   ] as const) {
     const part = source(attributes, height, members);
     const saved = serializeOoxmlPart(part);
-    let passes = 0;
-    const stop = observeExclusionLayoutPassesForTest(() => {
-      passes++;
-    });
-    let layout: ReturnType<typeof layoutSemanticDocument>;
-    try {
-      layout = layoutSemanticDocument(part, 0, options);
-    } finally {
-      stop();
-    }
+    const layout = layoutSemanticDocument(part, 0, options);
     const blocks = paragraphs(layout);
     expect(
       blocks.filter((block) => block.props.some((prop) => prop.localName === 'framePr'))
@@ -94,7 +86,6 @@ test('unplaceable blocking frame groups fall back without overlapping or droppin
         'Tail'
     );
     expect(layout.pages.every((page) => page.fragments.length > 0)).toBe(true);
-    expect(passes).toBeLessThan(20);
     expect(serializeOoxmlPart(part)).toBe(saved);
   }
 });
