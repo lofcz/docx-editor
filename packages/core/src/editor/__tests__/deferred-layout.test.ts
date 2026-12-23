@@ -238,6 +238,63 @@ describe('pages after the screen finish in the background', () => {
     }
   });
 
+  test('a letter after an Enter needs no pass, and the pages below follow it once', async () => {
+    const { surface, container, dispose } = mount(docx());
+    try {
+      splitFirst(surface);
+      const first = surface.session.paragraphIds()[1]!;
+      for (const [at, key] of ['a', 'b', 'c'].entries()) {
+        const { pages } = surface.publishedLayout();
+        surface.setSelection({
+          anchor: { paragraphId: first, offset: at },
+          head: { paragraphId: first, offset: at },
+        });
+        surface.type(key);
+        expect(container.hasAttribute('data-docx-layout-pending')).toBe(true);
+        // Only the page of the letter is another one.
+        const shown = surface.publishedLayout().pages;
+        expect(shown.filter((page, index) => page !== pages[index])).toHaveLength(1);
+      }
+      expect(linesOf(surface)[1]).toStartWith('0|abc');
+      splitFirst(surface, 1);
+      surface.undo();
+      const cold = coldLines(surface);
+      expect(await settled(surface, cold)).toEqual(cold);
+    } finally {
+      dispose();
+    }
+  });
+
+  test('any order of keys, undo and pauses ends on the cold layout', async () => {
+    for (let seed = 1; seed <= 3; seed += 1) {
+      let state = seed * 7919;
+      const random = (below: number) => {
+        state = (state * 48271) % 2147483647;
+        return state % below;
+      };
+      const { surface, dispose } = mount(docx());
+      try {
+        for (let step = 0; step < 24; step += 1) {
+          const paragraphId = surface.session.paragraphIds()[random(60)]!;
+          const position = { paragraphId, offset: random(3) };
+          surface.setSelection({ anchor: position, head: position });
+          const way = random(7);
+          if (way < 2) surface.splitParagraph();
+          else if (way < 4)
+            surface.type(way === 2 ? 'x' : 'many more words on this line '.repeat(3));
+          else if (way === 4) surface.deleteBackward();
+          else if (way === 5) surface.undo();
+          else surface.redo();
+          if (random(8) === 0) await new Promise((resolve) => setTimeout(resolve, 340));
+        }
+        const cold = coldLines(surface);
+        expect(await settled(surface, cold)).toEqual(cold);
+      } finally {
+        dispose();
+      }
+    }
+  }, 60_000);
+
   test('a host hears the page total the background pass moves', async () => {
     // The commit reports its own layout. The later pages the pass adds move no revision and
     // no caret, so without their own signal a page counter kept the earlier total.
@@ -473,6 +530,83 @@ describe('a pass that cannot be put back', () => {
       deferred.cancel();
       restore();
     }
+  });
+});
+
+describe('the pages below the view', () => {
+  const page = {} as SemanticLayout['pages'][number];
+  const layoutOf = (count: number) =>
+    ({
+      pages: Array.from({ length: count }, () => page),
+      revision: 1,
+    }) as unknown as SemanticLayout;
+
+  function resting() {
+    let current = layoutOf(40);
+    const made: string[] = [];
+    const published: number[] = [];
+    let time = 0;
+    /** One page in each step, reported from the page that the host asks for. */
+    function* pass(name: string): Generator<unknown, SemanticLayout, void> {
+      made.push(name);
+      for (let count = 1; count < 40; count += 1) {
+        time += 20;
+        const after = deferred.pageAfterView();
+        yield after === undefined || count <= after
+          ? undefined
+          : {
+              pages: layoutOf(count).pages,
+              finalize: (pages: unknown[]) => layoutOf(pages.length),
+              coversView: true,
+            };
+      }
+      return layoutOf(40);
+    }
+    const deferred = createDeferredLayout({
+      now: () => time,
+      pageAfterView: () => 2,
+      current: () => current,
+      revision: () => 1,
+      again: () => pass('again') as never,
+      publish: (layout) => {
+        current = layout;
+        published.push(made.length);
+      },
+      snapshot: () => () => {
+        throw new Error('the page tree goes on from any state');
+      },
+    });
+    return { deferred, made, published, pass };
+  }
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  test('wait until no key comes, and are laid out once', async () => {
+    const { deferred, made, published, pass } = resting();
+    for (const name of ['first', 'second', 'third']) {
+      deferred.abandon();
+      deferred.run(pass(name) as never, 1);
+      expect(deferred.resting()).toBe(true);
+      await wait(30);
+      deferred.outdate();
+    }
+    expect(published).toEqual([]);
+    await wait(600);
+    expect(made).toEqual(['first', 'second', 'third', 'again']);
+    expect(published).toHaveLength(1);
+    expect(deferred.pending()).toBe(false);
+  });
+
+  test('are filled at once up to the page that the reader goes to', () => {
+    const { deferred, published, pass } = resting();
+    deferred.run(pass('first') as never, 1);
+    deferred.show(2);
+    expect(published).toEqual([]);
+    deferred.show(3);
+    expect(published).toHaveLength(1);
+    expect(deferred.pending()).toBe(true);
+    deferred.finish();
+    expect(deferred.pending()).toBe(false);
+    expect(published).toHaveLength(2);
   });
 });
 

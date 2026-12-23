@@ -26,6 +26,8 @@ export interface KeptPagesHost {
   layOut(body: OoxmlPart, revision: number): void;
   /** A pass, an opening or a batch of formats is not finished. */
   busy(): boolean;
+  /** Only pages below the view wait for a pass, and that pass reads the whole document anew. */
+  resting(): boolean;
   reservations(): BlockReservations | undefined;
   collapse(): SemanticLayoutOptions['contentControlCollapse'];
   measurer(): SemanticLayoutOptions['measurer'];
@@ -60,7 +62,7 @@ export function layoutOfTextChange(host: KeptPagesHost, scope: LayoutScope): Sem
   const before = was.parts.get(was.mainDocumentPart);
   const after = now.parts.get(now.mainDocumentPart);
   if (!before || !after || before === after) return null;
-  const lagging = host.pages.laggingIn(host.session());
+  const lagging = host.resting() ? null : host.pages.laggingIn(host.session());
   if (lagging !== null && !staysAt(scope, lagging)) host.layOut(before, host.shown().revision);
   const paragraphId = onlyParagraphOf(scope);
   if (paragraphId === null) return null;

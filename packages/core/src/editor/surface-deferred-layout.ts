@@ -30,6 +30,11 @@ let foregroundMs = 40;
 const BACKGROUND_SLICE_MS = 12;
 /** Fewer pages than this left after the screen are cheaper to finish now. */
 const MIN_DEFERRED_PAGES = 8;
+/**
+ * The pages below the view wait this long for another key. Every key can move them again, and
+ * nobody sees them meanwhile.
+ */
+const REST_MS = 300;
 
 let pageAfterViewForTest: number | null = null;
 
@@ -63,6 +68,11 @@ export interface DeferredLayoutHost {
   stablePositions?(): boolean;
   /** A later queued edit supersedes a prepared pass. Resume only the latest. */
   afterInput?(run: () => void): void;
+  /**
+   * A new pass over the document of now. With it, the pages below the view can wait while the
+   * shown pages take further text without a pass ({@link DeferredLayout.outdate}).
+   */
+  again?(): LayoutSteps<SemanticLayout>;
   /** The model revision now; a finished pass for an older one is not published. */
   revision(): number;
   /** Publish a finished layout of the current revision. */
@@ -98,8 +108,17 @@ export interface DeferredLayout {
    * edit lays out from there instead of first paying for the rest of an outdated pass.
    */
   abandon(): void;
-  /** The last page that a pass has to fill before it may pause; undefined once it paused. */
+  /**
+   * The last page that a pass has to fill before it may pause. Once it paused: the page that the
+   * reader went to, or undefined.
+   */
   pageAfterView(): number | undefined;
+  /** Only pages below the view are open, and the shown ones can take text without a pass. */
+  resting(): boolean;
+  /** The shown pages took new text: the rest is laid out from there, after the next pause. */
+  outdate(): void;
+  /** The reader sees a page: when it is still open, it is filled now. */
+  show(page: number): void;
   /** Whether a pass is still finishing in the background. */
   pending(): boolean;
   /** Drop a deferred pass without finishing it: for teardown only. */
@@ -190,8 +209,8 @@ function standsOnPage(
 
 export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
   type Paused = {
-    readonly steps: LayoutSteps<SemanticLayout>;
-    readonly revision: number;
+    steps: LayoutSteps<SemanticLayout>;
+    revision: number;
     readonly restore: () => void;
     /** Main-thread milliseconds the pass has taken so far. */
     spent: number;
@@ -202,8 +221,24 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
     wrapUp: (() => void) | undefined;
     /** Only the pass's answer is left to finish; see {@link LayoutProgress.settled}. */
     settled: boolean;
+    /** Only pages below the view are open; see {@link DeferredLayout.resting}. */
+    readonly rests: boolean;
+    /** The shown pages have text that the pass does not know. */
+    outdated: boolean;
+    /** Pages on screen that stand. */
+    shown: number;
   };
   let paused: Paused | null = null;
+  /** The open page that the reader went to. */
+  let wanted: number | undefined;
+  /** Scheduled work goes on only while nothing else took its place. */
+  let turn = 0;
+  const inTurn = (run: () => void): (() => void) => {
+    const own = (turn += 1);
+    return () => {
+      if (own === turn) run();
+    };
+  };
   /** Read once for each pass. */
   let boundary: { readonly page: number | undefined } | null = null;
   const pageAfterView = (): number | undefined =>
@@ -216,6 +251,8 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
   const setPaused = (next: Paused | null): void => {
     const changed = (paused === null) !== (next === null);
     paused = next;
+    wanted = undefined;
+    turn += 1;
     if (changed) host.pendingChanged?.(next !== null);
   };
 
@@ -223,9 +260,31 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
     if (host.revision() === revision) host.publish(layout);
   };
 
+  const renew = (pass: Paused): void => {
+    if (!pass.outdated) return;
+    pass.steps = host.again!();
+    pass.revision = host.revision();
+    pass.outdated = false;
+  };
+
+  const rest = (): void => {
+    (host.view?.() ?? globalThis).setTimeout(inTurn(drive), REST_MS);
+  };
+
+  /** Show the page that the reader went to, with the pages before it. */
+  const showWanted = (pass: Paused, { coversView, finalize, pages }: LayoutProgress): void => {
+    const previous = host.current();
+    if (wanted === undefined || !coversView || !finalize || !previous) return;
+    if (pages.length <= wanted || host.revision() !== pass.revision) return;
+    wanted = undefined;
+    pass.shown = pages.length;
+    host.publish(finalize([...pages, ...previous.pages.slice(pages.length)]));
+  };
+
   const drive = (): void => {
     const pass = paused;
     if (!pass) return;
+    renew(pass);
     const began = host.now();
     const deadline = began + BACKGROUND_SLICE_MS;
     for (;;) {
@@ -234,6 +293,8 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
         if (next.value.wrapUp) pass.wrapUp = next.value.wrapUp;
         if (next.value.restorable === false) pass.restorable = false;
         if (next.value.settled) pass.settled = true;
+        showWanted(pass, next.value);
+        if (paused !== pass) return;
       }
       if (next.done) {
         setPaused(null);
@@ -244,13 +305,14 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
       if (host.now() >= deadline) break;
     }
     pass.spent += host.now() - began;
-    queueTask(drive, host.view?.());
+    queueTask(inTurn(drive), host.view?.());
   };
 
   const finish = (): void => {
     const pass = paused;
     if (!pass) return;
     const began = host.now();
+    renew(pass);
     setPaused(null);
     settle(drainLayoutSteps(pass.steps), pass.revision);
     report(pass.timed, pass.spent + host.now() - began);
@@ -276,6 +338,9 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
           restorable: true,
           wrapUp: undefined,
           settled: false,
+          rests: false,
+          outdated: false,
+          shown: initial.pages.length,
         });
         const current = paused;
         const resume = () =>
@@ -356,8 +421,12 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
           restorable: progress.restorable !== false,
           wrapUp: progress.wrapUp,
           settled: progress.settled === true,
+          rests: progress.coversView === true && !partial && host.again !== undefined,
+          outdated: false,
+          shown: progress.pages.length,
         });
-        afterPaint(drive, host.view?.());
+        if (paused!.rests) rest();
+        else afterPaint(inTurn(drive), host.view?.());
         return progress.finalize(pages);
       }
     },
@@ -365,8 +434,9 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
     abandon() {
       const pass = paused;
       if (!pass) return;
-      // The session already holds the end of a settled pass: there is nothing to put back.
-      if (pass.settled) {
+      // The session already holds the end of a settled pass: there is nothing to put back. The
+      // page tree goes on from any state, so the pages that stand serve the next pass.
+      if (pass.settled || pass.rests) {
         setPaused(null);
         if (pass.timed) carried += pass.spent;
         return;
@@ -382,7 +452,18 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
       pass.restore();
       if (pass.timed) carried += pass.spent;
     },
-    pageAfterView: () => (paused ? undefined : pageAfterView()),
+    pageAfterView: () => (paused ? wanted : pageAfterView()),
+    resting: () => paused?.rests === true,
+    outdate() {
+      if (!paused?.rests) return;
+      paused.outdated = true;
+      rest();
+    },
+    show(page) {
+      if (!paused?.rests || page < paused.shown || page === wanted) return;
+      wanted = page;
+      inTurn(drive)();
+    },
     pending: () => paused !== null,
     cancel() {
       setPaused(null);

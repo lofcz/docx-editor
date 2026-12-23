@@ -1269,6 +1269,11 @@ export function mountPaginatedSurface(
     partial: () => openingBlockLimit !== null,
     stablePositions: stablePositions.stableAt,
     afterInput: (run) => formatBatch.afterInput(run),
+    again: () =>
+      furnitureLaterSteps(
+        layoutDocumentSteps(session.packageRevision(), undefined, undefined, undefined, true),
+        visiblePages
+      ),
     revision: () => session.packageRevision(),
     publish: (layout) => fieldScope.wrap(() => publishLayout(layout))(),
     snapshot: () => snapshotLayoutSession(layoutSession),
@@ -1715,7 +1720,9 @@ export function mountPaginatedSurface(
     revision: number,
     scope?: LayoutScope,
     context?: LayoutDocumentContext,
-    bodyBlockLimit?: number
+    bodyBlockLimit?: number,
+    /** The host can show the pages of the view before the rest. */
+    canPause = scope !== undefined && context === undefined
   ): LayoutSteps<SemanticLayout> {
     const activeAuthorFilter = context ? context.authorFilter : revisionFilter();
     const usesLive = !context || context.furnitureSource === furnitureSource;
@@ -1763,7 +1770,7 @@ export function mountPaginatedSurface(
       contentControlCollapse: context && !context.live ? undefined : blockView.collapseOption(),
       revisionAuthorFilter: activeAuthorFilter,
       bodyBlockLimit,
-      pageAfterView: scope && !context ? deferredLayout.pageAfterView : undefined,
+      pageAfterView: canPause ? deferredLayout.pageAfterView : undefined,
     } satisfies LayoutDocumentViewOptions & Record<keyof LayoutDocumentViewOptions, unknown>);
   }
 
@@ -2020,8 +2027,12 @@ export function mountPaginatedSurface(
     );
   }
 
+  /** Until the next pass, which reads the new texts itself. */
+  let keptSinceLastPass = new KeptPages();
   const keptPages: KeptPagesHost = {
-    pages: new KeptPages(),
+    get pages() {
+      return keptSinceLastPass;
+    },
     session: () => layoutSession,
     shown: () => currentLayout,
     shownPackage: () => publishedPackage,
@@ -2035,7 +2046,11 @@ export function mountPaginatedSurface(
         authorFilter: revisionFilter(),
       });
     },
-    busy: () => formatBatch.pending() || deferredLayout.pending() || openingBlockLimit !== null,
+    busy: () =>
+      formatBatch.pending() ||
+      (deferredLayout.pending() && !deferredLayout.resting()) ||
+      openingBlockLimit !== null,
+    resting: () => deferredLayout.resting(),
     reservations: () => blockView.reservations(),
     collapse: () => blockView.collapseOption(),
     measurer: () => measurer,
@@ -2046,6 +2061,7 @@ export function mountPaginatedSurface(
       const began = now();
       const withText = layoutOfTextChange(keptPages, scope);
       if (withText) {
+        deferredLayout.outdate();
         bodySelection.beforeLayout(scope.revision);
         lastLayoutMs = now() - began;
         options.onTiming?.('layout', lastLayoutMs);
@@ -2053,6 +2069,7 @@ export function mountPaginatedSurface(
       }
       finishOpeningPass('replace');
       deferredLayout.abandon();
+      keptSinceLastPass = new KeptPages();
       blockView.beforePass(paintObservers.beforeLayout);
       bodySelection.beforeLayout(scope.revision);
       const initial = formatBatch.interim(scope);
@@ -3305,6 +3322,10 @@ export function mountPaginatedSurface(
     // render.
     if (!formatBatch.pending()) flushPendingInputAndLayout();
     else formatBatch.viewportMoved();
+    if (deferredLayout.resting()) {
+      const visible = visiblePages(false);
+      if (visible?.size) deferredLayout.show(Math.max(...visible));
+    }
     if (
       currentLayout === paintedLayout &&
       materializedExtent &&
