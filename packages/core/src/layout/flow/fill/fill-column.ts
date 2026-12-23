@@ -179,6 +179,9 @@ class ColumnRun {
     const table = this.tables.fill(block, profile, from?.row ? from : null, {
       y: this.y,
       bottom: this.bottom,
+      x: this.region.x,
+      pageBottom: this.region.bottom,
+      notes: this.room.notes,
       pageHoldsContent: !this.atPageTop,
       spaceAfter: this.after,
       following: (room) => openingAfter(this.chains, 1, room),

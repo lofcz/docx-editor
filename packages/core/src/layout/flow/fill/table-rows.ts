@@ -6,26 +6,31 @@
 // Every page follows from its token. A run that paused at the end of the page before gives the
 // same rows without opening the table again, so pages that are filled in order go on with it.
 
+import { NOTE, paragraphContentFlags } from '../../../store/package/paragraph-content-flags.ts';
 import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
-import type { BoxPart, TableProfile } from '../../boxes/block-box.ts';
 import { tableContentOf, type TableContent } from '../../boxes/table-boxes.ts';
 import {
   tablePages,
   type TablePages,
   type TableRun,
-  type TableRunRoom,
   type TableRunStart,
 } from '../../boxes/table-run.ts';
 import type { TableFragmentRecord } from '../../semantic-records.ts';
 import { readTableStructure, type SemanticTableRow } from '../../semantic-table.ts';
+import { walkStoryParagraphs } from '../../story-paragraph-walk.ts';
 import { shiftBlocks } from '../../table-fragment-finalize.ts';
 import type { TablePageOpening } from '../../table-flow-cursor.ts';
 import { leadingHeaderRows, type HeaderGroupStart } from '../../table-header-group-start.ts';
-import { tableKeepOpening } from '../../table-row-keeps.ts';
+import { rowKeepsWithNext as recordKeepsWithNext } from '../../note-table-reference-band.ts';
+import { rowKeepsWithNext, rowStartsPage, tableKeepOpening } from '../../table-row-keeps.ts';
 import { sameFlowPlace, type FlowPlace, type TableCarry, type TableSince } from '../flow-token.ts';
 import type { FlowRules } from './flow-rules.ts';
 import type { TablePlaced, TableRoom, TableRules } from './table-parts.ts';
+import { noteReferencesOfRow } from './table-notes.ts';
 import { rowCursors, rowPlaces, type NestedRows } from './table-places.ts';
+
+/** Two heights that differ by less are the same height. */
+const SAME_HEIGHT = 0.001;
 
 /** Header rows that a page break moves into the body's rows (`headerGroupStart`). */
 const ordinary = (start: HeaderGroupStart): boolean =>
@@ -34,10 +39,15 @@ const ordinary = (start: HeaderGroupStart): boolean =>
 export const tableRules = (rules: FlowRules): TableRules => ({
   fill: (block, profile, from, room) => {
     const content = tableContentOf(profile);
-    const whole = wholeAt(content, from, room);
-    return whole
-      ? placedOf(block.id, from, whole, null)
-      : filled(block.id, content, from, room, rules);
+    const mark = room.notes?.mark();
+    const whole = from?.row ? null : wholeAt(content, room);
+    if (whole) {
+      const cites = room.notes !== null && citesNotes(content.table);
+      if (!cites || !limitOfNotes(whole.fragment, room, room, rules))
+        return placedOf(block.id, from, whole, null);
+      room.notes!.reset(mark);
+    }
+    return filled(block.id, content, from, room, rules);
   },
   openingOf: (profile, pageHeight) => {
     const { table, deps, widthPt } = tableContentOf(profile);
@@ -57,73 +67,52 @@ export const tableRules = (rules: FlowRules): TableRules => ({
   },
 });
 
-/** The records of a part, where the filler placed it. */
-export function tableFragment(
-  profile: TableProfile,
-  { from, to }: BoxPart,
-  place: Pick<TableRoom, 'y' | 'bottom' | 'pageHoldsContent'>,
-  x = 0
-): TableFragmentRecord | null {
-  const content = tableContentOf(profile);
-  const whole = to ? null : wholeAt(content, from, place)?.fragment;
-  if (whole && x === 0) return movedTo(whole, place.y);
-  const last = lastRuns.get(content);
-  if (
-    last &&
-    x === 0 &&
-    last.y === place.y &&
-    last.bottom === place.bottom &&
-    last.pageHoldsContent === place.pageHoldsContent &&
-    sameFlowPlace(last.from, from) &&
-    sameFlowPlace(last.end, to)
-  )
-    return last.run.fragment;
-  const room = { ...place, x, following: () => null };
-  const run = openedAt(content, from, x).page(room, nameOf(from));
-  const endsBefore = opensNext(to);
-  if (!endsBefore || opens(run, endsBefore)) return run.fragment;
-  // The filler ended the page above this row for the content below the table.
-  return openedAt(content, from, x).page({ ...room, endsBefore }, nameOf(from)).fragment;
+/** A table that a page held whole, and where it stood. */
+interface Whole {
+  readonly x: number;
+  readonly y: number;
+  readonly run: TableRun;
+}
+const wholes = new WeakMap<TableContent, Whole>();
+
+/**
+ * The table where a page held it whole before, moved to its place on this one. A page holds it
+ * when its height fits: the rows ask for nothing else, or `staysWhole` says so.
+ */
+function wholeAt(content: TableContent, { x, y, bottom }: TableRoom): TableRun | null {
+  const whole = wholes.get(content);
+  if (!whole || whole.x !== x) return null;
+  const { run } = whole;
+  const end = run.y + y - whole.y;
+  if (end > bottom) return null;
+  if (y === whole.y || !run.fragment) return run;
+  const fragment = shiftBlocks([run.fragment], y - whole.y)[0] as TableFragmentRecord;
+  const moved = { ...run, fragment, y: end };
+  wholes.set(content, { x, y, run: moved });
+  return moved;
 }
 
-/** The last place of a whole table: a page that is filled again mostly leaves it there. */
-const moved = new WeakMap<TableFragmentRecord, TableFragmentRecord>();
-function movedTo(whole: TableFragmentRecord, y: number): TableFragmentRecord {
-  const known = moved.get(whole);
-  if (known?.box.y === y) return known;
-  const fragment = shiftBlocks([whole], y)[0] as TableFragmentRecord;
-  moved.set(whole, fragment);
-  return fragment;
+/** Only the height of the table decides whether a page holds it, once it has held it. */
+function staysWhole({ structure, deps }: TableContent): boolean {
+  const { styleCascade, compatibilityMode } = deps;
+  const last = structure?.rows.at(-1);
+  return (
+    last !== undefined &&
+    !rowKeepsWithNext(last, styleCascade) &&
+    !structure!.rows.some((_, at) => rowStartsPage(structure!, at, styleCascade, compatibilityMode))
+  );
 }
 
-/** The row that starts on the next page, or undefined when the next page goes on in a row. */
-const opensNext = (to: FlowPlace | null): string | undefined =>
-  to?.row && to.row.cells.length === 0 ? to.row.row : undefined;
+/** A table that paused at the end of a page, and can go on below it. */
+interface Paused {
+  readonly end: FlowPlace;
+  readonly x: number;
+  readonly pages: TablePages;
+}
+const pausedTables = new WeakMap<TableContent, Paused>();
 
 const opens = ({ next }: TableRun, row: string): boolean =>
   next !== null && next !== 'table' && !next.cursors && next.row.id === row;
-
-/** The whole table where it fits, with its records at the top of a page. */
-function wholeAt(
-  { whole }: TableContent,
-  from: FlowPlace | null,
-  { y, bottom }: Pick<TableRoom, 'y' | 'bottom'>
-): TableRun | null {
-  return !from?.row && whole && y + whole.y <= bottom ? { ...whole, y: y + whole.y } : null;
-}
-
-/** What the last page of a table left: its records, and the run that can go on below them. */
-interface LastRun {
-  readonly from: FlowPlace | null;
-  readonly y: number;
-  readonly bottom: number;
-  readonly pageHoldsContent: boolean;
-  readonly run: TableRun;
-  readonly end: FlowPlace | null;
-  /** Null when the table did not pause in a row. */
-  pages: TablePages | null;
-}
-const lastRuns = new WeakMap<TableContent, LastRun>();
 
 function filled(
   block: string,
@@ -132,23 +121,87 @@ function filled(
   room: TableRoom,
   rules: FlowRules
 ): TablePlaced {
-  const last = lastRuns.get(content);
-  const goesOn = from?.row && last?.pages && sameFlowPlace(last.end, from);
-  const pages = goesOn ? last.pages! : openedAt(content, from, 0);
+  const x = room.x + content.insetPt;
+  const paused = pausedTables.get(content);
+  const goesOn = from?.row && paused?.x === x && sameFlowPlace(paused.end, from);
+  let pages = goesOn ? paused.pages : openedAt(content, from, x);
   // A run goes on once. Another page from the same place opens the table again.
-  if (last) last.pages = null;
-  const run = pages.page({ ...room, x: 0 }, nameOf(from));
+  pausedTables.delete(content);
+  let run = pages.page({ ...room, x }, nameOf(from));
+  let limit: RowLimit = { bottom: room.bottom };
+  if (room.notes && citesNotes(content.table)) {
+    const mark = room.notes.mark();
+    for (;;) {
+      const tighter = limitOfNotes(run.fragment, room, limit, rules);
+      if (!tighter) break;
+      limit = tighter;
+      room.notes.reset(mark);
+      pages = openedAt(content, from, x);
+      run = pages.page({ ...room, ...limit, x }, nameOf(from));
+    }
+  }
   const { next } = run;
   const end =
     next === null
       ? null
       : next === 'table'
         ? { block, offset: 0 }
-        : { block, offset: 0, row: rowPlace(content, next, from, room, rules) };
-  const { y, bottom, pageHoldsContent } = room;
-  const paused = next === null || next === 'table' ? null : pages;
-  lastRuns.set(content, { from, y, bottom, pageHoldsContent, run, end, pages: paused });
+        : { block, offset: 0, row: rowPlace(content, next, from, { ...room, ...limit }, rules) };
+  if (end?.row) pausedTables.set(content, { end, x, pages });
+  if (!end && !from?.row && staysWhole(content)) wholes.set(content, { x: room.x, y: room.y, run });
   return placedOf(block, from, run, end);
+}
+
+/** What footnotes leave the rows of a page. Each search step makes it tighter, so it ends. */
+interface RowLimit {
+  readonly bottom: number;
+  /** The row whose note finds no room here. */
+  readonly endsBefore?: string;
+}
+
+const citing = new WeakMap<object, boolean>();
+/** Whether a cell refers to a footnote or an endnote (CT_FtnEdnRef, ECMA-376 Part 1, 17.11.14). */
+function citesNotes(table: TableContent['table']): boolean {
+  let known = citing.get(table);
+  if (known === undefined) {
+    known = false;
+    for (const paragraph of walkStoryParagraphs([table]))
+      if ((known = (paragraphContentFlags(paragraph) & NOTE) !== 0)) break;
+    citing.set(table, known);
+  }
+  return known;
+}
+
+/**
+ * Puts the notes of the placed rows on the page. Answers a tighter limit when a row has to leave
+ * the page with its note, or to end higher above it, and null when the rows stay as they are.
+ */
+function limitOfNotes(
+  fragment: TableFragmentRecord | null,
+  { notes, pageHoldsContent, pageBottom }: TableRoom,
+  limit: RowLimit,
+  { compatibilityMode }: FlowRules
+): RowLimit | null {
+  if (!fragment || !notes) return null;
+  const { rows, box } = fragment;
+  let opensPart = true;
+  for (const [at, row] of rows.entries()) {
+    if (row.isHeaderRepeat) continue;
+    const above = rows[at - 1];
+    const movable = opensPart ? pageHoldsContent : !!above && !recordKeepsWithNext(above);
+    const place = { blockTop: opensPart ? box.y : row.box.y, movable };
+    opensPart = false;
+    for (const { references, place: at } of noteReferencesOfRow(row, {
+      ...place,
+      pageHeight: pageBottom,
+      compatibilityMode,
+    }))
+      if (notes.admit(references, at) === 'move') return { ...limit, endsBefore: row.id };
+    const { bottom } = notes;
+    if (row.box.y + row.box.height > bottom + SAME_HEIGHT && bottom < limit.bottom - SAME_HEIGHT)
+      return { ...limit, bottom };
+  }
+  return null;
 }
 
 /** Tells the line ids of a header row on one page from those on another. */
@@ -164,25 +217,25 @@ function openedAt(
   content: TableContent,
   from: FlowPlace | null,
   x: number,
-  told = false
+  told: number = Infinity
 ): TablePages {
   const row = from?.row;
   const since = row?.carried?.since;
   const first = since ? since.from : row;
   const pages = tablePages(content, first ? startOf(content, first) : null);
-  for (const [at, { y, bottom, endsBefore }] of (since?.pages ?? []).entries()) {
+  for (const [at, { sentOn, endsBefore, ...place }] of (since?.pages ?? []).entries()) {
     const run = pages.page(
       {
-        ...{ y, bottom, x },
+        ...{ ...place, x },
         pageHoldsContent: at === 0 && since!.pageHoldsContent,
         following: () => null,
-        ...(told ? { endsBefore } : {}),
+        ...(sentOn || at === told ? { endsBefore } : {}),
       },
       ''
     );
     // The rows end the page by their own rules, which is what the next page reads. Only an end
     // that the content below the table asked for has to be told.
-    if (!told && endsBefore && !opens(run, endsBefore)) return openedAt(content, from, x, true);
+    if (endsBefore && at !== told && !opens(run, endsBefore)) return openedAt(content, from, x, at);
   }
   return pages;
 }
@@ -233,7 +286,7 @@ function rowPlace(
   content: TableContent,
   next: TablePageOpening,
   from: FlowPlace | null,
-  { y, bottom, pageHoldsContent }: TableRoom,
+  { y, bottom, pageBottom, pageHoldsContent, endsBefore }: TableRoom & RowLimit,
   rules: FlowRules
 ): NonNullable<FlowPlace['row']> {
   const { row, cursors } = next;
@@ -245,7 +298,12 @@ function rowPlace(
       pageHoldsContent,
       pages: [],
     };
-    const page = { y, bottom, ...(cursors ? {} : { endsBefore: row.id }) };
+    const page = {
+      ...{ y, bottom },
+      ...(bottom === pageBottom ? {} : { pageBottom }),
+      ...(cursors ? {} : { endsBefore: row.id }),
+      ...(endsBefore === row.id && !cursors ? { sentOn: true as const } : {}),
+    };
     since = { ...before, pages: [...before.pages, page] };
   }
   return { row: row.id, cells, carried: carriedOf(next, since, rules) };
@@ -284,6 +342,7 @@ function placedOf(
       opensWith: null,
       ruleRoom: 0,
       closesWithRule: false,
+      rows: fragment,
     },
     y,
     end,

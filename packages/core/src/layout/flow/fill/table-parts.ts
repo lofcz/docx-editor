@@ -4,11 +4,18 @@ import type { TableProfile } from '../../boxes/block-box.ts';
 import type { FlowPlace } from '../flow-token.ts';
 import type { BoxPart } from '../../boxes/block-box.ts';
 import type { FlowBlock } from '../page-filler.ts';
+import type { NoteRoom } from './page-parts.ts';
 
 export interface TableRoom {
+  /** The left edge of the column. */
+  readonly x: number;
   /** Where the table starts, and the last place for a row, in the page's content box. */
   readonly y: number;
   readonly bottom: number;
+  /** The same without the footnotes of the page. A row that has to stay whole may use it. */
+  readonly pageBottom: number;
+  /** The footnotes of the page, which the rows ask for their references. */
+  readonly notes: NoteRoom | null;
   /** Anything stands above the table on this page. */
   readonly pageHoldsContent: boolean;
   /** Space after the block above. */

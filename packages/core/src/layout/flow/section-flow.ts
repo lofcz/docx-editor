@@ -7,7 +7,7 @@ import type { ParagraphBox, ParagraphBoxes } from '../boxes/paragraph-boxes.ts';
 import type { ParagraphLinesContext } from '../boxes/paragraph-lines.ts';
 import { paragraphFragment, type FragmentPlace } from '../boxes/paragraph-fragment.ts';
 import { insetTableColumn, paragraphRoom } from '../block-reservations.ts';
-import type { BlockBox, TableProfile } from '../boxes/block-box.ts';
+import type { BlockBox } from '../boxes/block-box.ts';
 import { TableBoxes } from '../boxes/table-boxes.ts';
 import { spaceBeside } from '../boxes/neighbour-spacing.ts';
 import { fillGroupJoins } from '../cell-border-groups.ts';
@@ -18,7 +18,6 @@ import type { PageRecord } from '../semantic-records.ts';
 import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { pageFiller } from './fill/fill-page.ts';
 import type { FlowRules } from './fill/flow-rules.ts';
-import { tableFragment } from './fill/table-rows.ts';
 import type {
   FlowBlock,
   FlowFacts,
@@ -137,7 +136,13 @@ export class SectionFlow {
     const made: BlockBox[] = [];
     for (const entry of prepared.slice(from, next)) {
       if (entry.kind === 'table') {
-        made.push(this.tables.boxOf(entry.table, tableColumn(pass, entry.table.id).width));
+        made.push(
+          this.tables.boxOf(
+            entry.table,
+            tableColumn(pass, entry.table.id).width,
+            tableColumn(pass, entry.table.id).left - pass.column.left
+          )
+        );
         continue;
       }
       const before = earlier.get(entry.paragraph.id) as ParagraphBox | undefined;
@@ -249,11 +254,8 @@ export class SectionFlow {
         const entry = prepared[flow.positionOf(block.id)]!;
         const { profile } = block.box;
         if (entry.kind === 'table' || profile.kind === 'table') {
-          const { left } = tableColumn(pass, block.id);
-          const place = { y: placed.y, bottom: pass.heightOf(page), pageHoldsContent: !opensPage };
-          const record = tableFragment(profile as TableProfile, placed, place, left);
-          if (!record) throw new Error('A part of a table without rows');
-          return { ...record, id: `${block.id}#f${index}`, fragmentIndex: index };
+          if (!placed.rows) throw new Error('A part of a table without rows');
+          return { ...placed.rows, id: `${block.id}#f${index}`, fragmentIndex: index };
         }
         const box = boxes.boxOf(entry);
         return paragraphFragment(

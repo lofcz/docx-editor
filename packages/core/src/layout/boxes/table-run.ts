@@ -11,6 +11,8 @@ import type { TableContent } from './table-boxes.ts';
 export interface TableRunRoom {
   readonly y: number;
   readonly bottom: number;
+  /** The same without the footnotes of the page; absent where they take no room. */
+  readonly pageBottom?: number | undefined;
   /** The left edge of the column. */
   readonly x: number;
   /** Anything stands above the table on this page. */
@@ -79,6 +81,7 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     columnWidth: () => widthPt,
     columnLeft: () => here().x,
     contentHeight: () => here().bottom,
+    unreservedContentHeight: () => here().pageBottom ?? here().bottom,
     advanceColumn: advance,
     advancePage: advance,
     pageHoldsContent: holdsContent,

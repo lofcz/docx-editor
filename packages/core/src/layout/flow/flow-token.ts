@@ -16,8 +16,31 @@ export interface TableCarry {
   readonly headers: HeaderGroupStart;
   /** The opening row's heights where it stood before it moved here. Null: it did not move. */
   readonly moved: { readonly natural: number; readonly baseline: number } | null;
-  /** Merged cells (`w:vMerge`) whose text goes on beside the rows of this page. */
-  readonly spans: readonly { readonly cell: string; readonly at: FlowPlace }[];
+  /** Set while a merged cell (`w:vMerge`) stands over the page line. */
+  readonly since: TableSince | null;
+}
+
+/**
+ * The pages of a table since the last one that no merge ran into. Merged text, and rows that grow
+ * to hold it, belong to all the rows of their merge, so a page inside one follows from the page
+ * where the merge started. The filler places those rows again to know how the page opens.
+ */
+export interface TableSince {
+  /** Null: the table starts there. */
+  readonly from: TableRowPlace | null;
+  readonly pageHoldsContent: boolean;
+  readonly pages: readonly TablePageRoom[];
+}
+
+export interface TablePageRoom {
+  readonly y: number;
+  readonly bottom: number;
+  /** The bottom without the footnotes of the page, where they took room from the rows. */
+  readonly pageBottom?: number;
+  /** The row that opened the next page, unless that page went on in a row. */
+  readonly endsBefore?: string;
+  /** A footnote sent that row on. Its own rules may have kept it. */
+  readonly sentOn?: true;
 }
 
 export interface TableCellPlace {

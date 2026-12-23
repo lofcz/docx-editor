@@ -187,6 +187,8 @@ export interface BoxPart {
   readonly ruleRoom: number;
   /** The bottom rule ends the group here. False where the group or the block goes on. */
   readonly closesWithRule: boolean;
+  /** The records of a table's part. The filler has to make them to know where the part ends. */
+  readonly rows?: TableFragmentRecord;
 }
 
 /** The records of today, for the part of a block that one page shows. Built on demand. */

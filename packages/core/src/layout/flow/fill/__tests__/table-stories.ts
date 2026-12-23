@@ -7,7 +7,6 @@ import {
   layoutSemanticDocument,
 } from '../../../index.ts';
 import { randomFrom } from '../../__tests__/toy-story.ts';
-import { tableFragment } from '../table-rows.ts';
 import type { FlowBlock } from '../../page-filler.ts';
 import { fillStory, flowBlocks } from './box-source.ts';
 
@@ -146,11 +145,10 @@ export function bothWays(body: string, compatibilityMode: number) {
       )
     ),
     filled: pages.map(({ content }) => {
-      const bottom = geometry.height - geometry.margin.top - geometry.margin.bottom;
       return content.placed.map((part, at) => {
         const { profile } = byId.get(part.block)!.box;
         return profile.kind === 'table'
-          ? plain(tableFragment(profile, part, { y: part.y, bottom, pageHoldsContent: at > 0 }))
+          ? plain(part.rows)
           : [part.block, part.from.offset, plain(part.y)];
       });
     }),

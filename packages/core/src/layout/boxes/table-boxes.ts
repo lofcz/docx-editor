@@ -11,13 +11,11 @@ import { readTableStructure, type SemanticTableStructure } from '../semantic-tab
 import { autofitContextOf } from '../table-autofit-widths.ts';
 import { createTableBorderOwnershipBudget } from '../table-borders.ts';
 import type { TableFlowDeps } from '../table-flow-deps.ts';
-import { POSITIONED_TABLE_LAYOUT_BOTTOM_PT } from '../table-flow-row-state.ts';
 import { tableOpening } from '../table-opening.ts';
-import { rowKeepsWithNext, rowStartsPage } from '../table-row-keeps.ts';
+import { rowKeepsWithNext } from '../table-row-keeps.ts';
 import { createTableVMergeResolveBudget } from '../table-vmerge.ts';
 import type { BlockBox, BoxInput, BoxRead, RowProfile, TableProfile } from './block-box.ts';
 import { tableSpacingFacts } from './neighbour-spacing.ts';
-import { tablePages, type TableRun } from './table-run.ts';
 
 /** What the tables of a section are laid out with. */
 export interface TableBoxInputs {
@@ -34,11 +32,8 @@ export interface TableContent {
   /** Null for a table without a row in this view. */
   readonly structure: SemanticTableStructure | null;
   readonly deps: TableFlowDeps;
-  /**
-   * The table on one page without an end, at the top. Null when a page ends in the table
-   * whatever its height, or when its last row keeps with the content that follows.
-   */
-  readonly whole: TableRun | null;
+  /** How far the view moves the table in from the left edge of its column. */
+  readonly insetPt: number;
   /** Starts another placement: its bounds are whole again, and `part` names its line ids. */
   begin(part: string): void;
 }
@@ -63,28 +58,12 @@ const ROW_COUNT: Measure<RowProfile, number> = {
   combine: (left, right) => left + right,
 };
 
-const UNBOUNDED = {
-  y: 0,
-  x: 0,
-  bottom: POSITIONED_TABLE_LAYOUT_BOTTOM_PT,
-  pageHoldsContent: false,
-};
-
-/** The table as it stands where its place decides nothing. */
-function wholeOf(content: TableContent): TableRun | null {
-  const { structure, deps } = content;
-  const last = structure?.rows.at(-1);
-  if (!last || rowKeepsWithNext(last, deps.styleCascade)) return null;
-  const { styleCascade, compatibilityMode } = deps;
-  if (
-    structure!.rows.some((_, at) => rowStartsPage(structure!, at, styleCascade, compatibilityMode))
-  )
-    return null;
-  const run = tablePages(content, null).page({ ...UNBOUNDED, following: () => undefined }, '');
-  return run.next ? null : run;
-}
-
-function contentOf(table: OoxmlElement, widthPt: number, inputs: TableBoxInputs): TableContent {
+function contentOf(
+  table: OoxmlElement,
+  widthPt: number,
+  insetPt: number,
+  inputs: TableBoxInputs
+): TableContent {
   const borderOwnershipBudget = createTableBorderOwnershipBudget();
   const vMergeResolveBudget = createTableVMergeResolveBudget();
   const { intervalsRemaining } = borderOwnershipBudget;
@@ -97,10 +76,10 @@ function contentOf(table: OoxmlElement, widthPt: number, inputs: TableBoxInputs)
     vMergeResolveBudget,
     pageOccurrenceKey: () => occurrence,
   };
-  let whole: TableRun | null | undefined;
-  const content: TableContent = {
+  return {
     table,
     widthPt,
+    insetPt,
     deps,
     structure: readTableStructure(
       table,
@@ -112,16 +91,12 @@ function contentOf(table: OoxmlElement, widthPt: number, inputs: TableBoxInputs)
       deps.compatibilityMode,
       autofitContextOf(deps)
     ),
-    get whole() {
-      return whole === undefined ? (whole = wholeOf(content)) : whole;
-    },
     begin(part) {
       occurrence = part;
       borderOwnershipBudget.intervalsRemaining = intervalsRemaining;
       vMergeResolveBudget.cellsRemaining = cellsRemaining;
     },
   };
-  return content;
 }
 
 function profileOf(content: TableContent): TableProfile {
@@ -167,13 +142,15 @@ export class TableBoxes {
     this.current = inputs;
   }
 
-  boxOf(table: OoxmlElement, widthPt: number): TableBox {
+  /** `insetPt`: the view keeps that much room on the left of the table in its column. */
+  boxOf(table: OoxmlElement, widthPt: number, insetPt = 0): TableBox {
     if (!this.current) throw new Error('No pass has entered this section');
     const { environment, deps } = this.current;
     const known = this.boxes.get(table);
     const reads = markerReads(table, deps);
     if (
       known?.input.widthPt === widthPt &&
+      tableContentOf(known.profile).insetPt === insetPt &&
       known.input.environment === environment &&
       known.reads.length === reads.length &&
       known.reads.every((read, at) => sameMarker(read, reads[at]!))
@@ -181,7 +158,7 @@ export class TableBoxes {
       return known;
     const box: TableBox = {
       input: { block: table.id, content: table, widthPt, environment },
-      profile: profileOf(contentOf(table, widthPt, this.current)),
+      profile: profileOf(contentOf(table, widthPt, insetPt, this.current)),
       reads,
     };
     this.boxes.set(table, box);
