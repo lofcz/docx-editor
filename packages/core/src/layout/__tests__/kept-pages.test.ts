@@ -54,7 +54,7 @@ class Editor {
   shown: SemanticLayout;
   revision = 1;
   readonly pages = new KeptPages();
-  readonly session = createLayoutSession();
+  session = createLayoutSession();
 
   constructor(body: string) {
     this.part = load(body);
@@ -110,6 +110,12 @@ class Editor {
     const fresh = lay(this.part, this.revision);
     expect(this.shown.pages).toEqual(fresh.pages);
     expect(this.shown.contentControls).toEqual(fresh.contentControls);
+  }
+
+  /** Goes on with a session that knows nothing. */
+  restart(): void {
+    this.session = createLayoutSession();
+    this.pass();
   }
 
   pass(): void {
@@ -194,6 +200,49 @@ describe('the box of changed text', () => {
       }
     }
     expect(boxed).toBeGreaterThan(45);
+  });
+
+  test('takes text in the rows at the edges of the pages, with the same lines', () => {
+    const rows = Array.from({ length: 24 }, (_, at) => {
+      const cell = (text: string) =>
+        `<w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr>${paragraph(run(text))}</w:tc>`;
+      return `<w:tr>${cell(`Row ${at}`)}${cell(words(1 + (at % 5)))}</w:tr>`;
+    });
+    const editor = new Editor(
+      paragraph(run('Before.')) +
+        `<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid>${rows.join('')}</w:tbl>` +
+        paragraph(run('After.'))
+    );
+    const edges = new Set<string>();
+    let split = 0;
+    for (const page of editor.shown.pages)
+      for (const fragment of page.fragments)
+        if (fragment.kind === 'table')
+          for (const row of [fragment.rows[0]!, fragment.rows.at(-1)!]) {
+            if (row.isContinuation) split += 1;
+            const [block] = row.cells[0]!.blocks;
+            if (block?.kind === 'paragraph' && !row.isContinuation) edges.add(block.paragraphId);
+            for (const long of row.cells[1]!.blocks)
+              if (long.kind === 'paragraph') edges.add(long.paragraphId);
+          }
+    expect(editor.shown.pages.length).toBeGreaterThan(3);
+    expect(split).toBeGreaterThan(0);
+    let [boxed, keys] = [0, 0];
+    for (const id of edges)
+      for (const [offset, text] of [
+        [2, 'x'],
+        [1, 'and more words '],
+        [3, null],
+        [0, 'i'],
+      ] as const) {
+        keys += 1;
+        // A pass has tests of its own. This one starts each key from a layout made from nothing.
+        if (editor.edit(id, offset, text)) boxed += 1;
+        else editor.restart();
+        editor.check();
+      }
+    expect(boxed).toBeGreaterThan(keys / 3);
+    expect(boxed).toBeLessThan(keys);
   });
 
   test('a key in a cell keeps the other rows and the blocks around the table', () => {

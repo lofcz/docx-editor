@@ -187,8 +187,8 @@ export function updateTableText(
     return null;
   // Where a row that may split breaks, or whether it starts on a page at all, the paginator
   // decides from the lines of every cell (`rowFollowsBelow`, cell widow control), not from
-  // the row's height. A text edit can change that decision, so such a row is laid out again
-  // when it splits, when it opens a fragment at the top of its column (it may have moved
+  // the row's height. So such a row stays only with the same lines, by number and height: when
+  // it splits, when it opens a fragment at the top of its column (it may have moved
   // there from the page before), or when it ends a fragment the table continues past: there
   // it must also leave room for its own closing edge (`closingEdgePt`), and when it does not,
   // the paginator splits it or moves it by the lines of its cells. A row placed whole between
@@ -199,13 +199,12 @@ export function updateTableText(
     deps.documentFirstParagraphId !== undefined &&
     structure.rows[0]?.cells[0]?.blocks[0]?.id === deps.documentFirstParagraphId &&
     occurrences[0]!.page === pages[0];
-  if (
-    splits &&
-    (occurrences.length > 1 ||
-      (!opensDocument && mayHaveMoved(occurrences[0]!)) ||
-      endsContinuedFragment(occurrences[0]!, pages, after.id))
-  )
-    return null;
+  const linesDecide =
+    header ||
+    (splits &&
+      (occurrences.length > 1 ||
+        (!opensDocument && mayHaveMoved(occurrences[0]!)) ||
+        endsContinuedFragment(occurrences[0]!, pages, after.id)));
   const oldKeys = new Set<string>();
   const newKeys = new Set<string>();
   const replacements = new Map<BlockFragmentRecord, BlockFragmentRecord>();
@@ -388,7 +387,7 @@ export function updateTableText(
     const row = { ...oldRow, cells };
     // A different line height or line count can move the opening or
     // suppress a repeat, even when the header's outer box still fits.
-    if (header && !sameRowHeights(oldRow, row)) return null;
+    if (linesDecide && !sameRowHeights(oldRow, row)) return null;
     const prior = replacements.get(fragment) as typeof fragment | undefined;
     const replacement = {
       ...fragment,
