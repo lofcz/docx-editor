@@ -48,7 +48,13 @@ interface CellPlace {
   readonly block: number;
 }
 
-/** The one paragraph that differs, or null. */
+const propertiesOf = ({ children }: OoxmlElement) =>
+  children.find(({ kind }) => kind === 'paragraphProperties');
+
+/**
+ * The one paragraph that differs, and that in its text alone, or null. Its properties decide more
+ * than its lines: its borders, and the page of its row.
+ */
 function changedParagraph(previous: SemanticTableRow, row: SemanticTableRow): CellPlace | null {
   let found: CellPlace | null = null;
   if (previous.cells.length !== row.cells.length) return null;
@@ -58,7 +64,8 @@ function changedParagraph(previous: SemanticTableRow, row: SemanticTableRow): Ce
     if (before.length !== after.length) return null;
     for (let block = 0; block < after.length; block += 1) {
       if (before[block] === after[block]) continue;
-      if (found || before[block]!.id !== after[block]!.id) return null;
+      const [was, now] = [before[block]!, after[block]!];
+      if (found || was.id !== now.id || propertiesOf(was) !== propertiesOf(now)) return null;
       found = { cell, block };
     }
   }

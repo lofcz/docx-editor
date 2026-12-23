@@ -127,6 +127,16 @@ function pushed(part: OoxmlPart): OoxmlPart {
   return result.ok ? result.part : part;
 }
 
+const spacing = { localName: 'spacing', attributes: { before: '80', after: '0' } };
+/** What a paragraph can say about its page, with or without the space that it leaves. */
+const PROPERTIES = [
+  [],
+  [spacing],
+  [{ localName: 'keepNext' }, spacing],
+  [{ localName: 'keepNext' }],
+  [{ localName: 'pageBreakBefore' }],
+];
+
 function edited(part: OoxmlPart, random: Random): OoxmlPart {
   const ids = [...textsOf(part).keys()];
   const at = random(ids.length);
@@ -135,6 +145,7 @@ function edited(part: OoxmlPart, random: Random): OoxmlPart {
     { op: 'splitParagraph', paragraphId, offset: 0 },
     { op: 'insertText', paragraphId, offset: 0, text: random(2) ? 'x' : 'many words '.repeat(9) },
     { op: 'joinParagraphs', firstId: paragraphId, secondId: ids[at + 1] ?? paragraphId },
+    { op: 'setParagraphProperties', paragraphId, properties: PROPERTIES[random(5)]! },
   ];
   const result = applyTreeOp(part, ops[random(ops.length)]!);
   return result.ok ? result.part : part;
