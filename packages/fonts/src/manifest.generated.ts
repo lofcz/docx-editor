@@ -63,6 +63,11 @@ export const FONT_ASSET_MANIFEST: readonly FontAssetManifestEntry[] = [
     hash: 'sha256:f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595',
   },
   {
+    file: 'LatinModernMath-Regular.otf',
+    byteLength: 733736,
+    hash: 'sha256:6075562b771f8b82f0c179e363389684f2dd09de30038269e2628e504bd7be0f',
+  },
+  {
     file: 'LiberationMono-Bold.ttf',
     byteLength: 307996,
     hash: 'sha256:bd62a0672d0b9b6710b01df434c80ad54fa5f0835207eb7b17b7a761463067bb',
@@ -193,6 +198,7 @@ export const FONT_ASSET_URLS: Readonly<Record<string, URL | string>> = {
   'Carlito-BoldItalic.ttf': new URL('../assets/Carlito-BoldItalic.ttf', import.meta.url),
   'Carlito-Italic.ttf': new URL('../assets/Carlito-Italic.ttf', import.meta.url),
   'Carlito-Regular.ttf': new URL('../assets/Carlito-Regular.ttf', import.meta.url),
+  'LatinModernMath-Regular.otf': new URL('../assets/LatinModernMath-Regular.otf', import.meta.url),
   'LiberationMono-Bold.ttf': new URL('../assets/LiberationMono-Bold.ttf', import.meta.url),
   'LiberationMono-BoldItalic.ttf': new URL(
     '../assets/LiberationMono-BoldItalic.ttf',

@@ -30,7 +30,7 @@ Exact line and page breaks require the font files your document uses. Start with
 | Corbel           | Carlito (similar widths)             | Carlito (similar widths)         |
 | Constantia       | —                                    | PT Serif (similar widths)        |
 | Verdana          | Liberation Sans (different widths)   | —                                |
-| Cambria Math     | Noto Sans Math (different widths)    | —                                |
+| Cambria Math     | Latin Modern Math (different widths) | —                                |
 
 <!-- font-substitutions:end -->
 
@@ -45,7 +45,8 @@ The editor uses fallback fonts for missing families or characters. Configure the
 | Text | Fallback face |
 | --- | --- |
 | A missing family with a serif, sans-serif, or monospaced name | Liberation Serif, Liberation Sans, or Liberation Mono |
-| Cambria Math, mathematical operators and letters | Noto Sans Math |
+| Cambria Math (equations) | Latin Modern Math |
+| Mathematical operators and letters | Noto Sans Math |
 | Symbols, a missing symbol family | Noto Sans Symbols 2 |
 | Arabic | Noto Sans Arabic |
 | Emoji with [`emojiFonts()`](#load-emoji-fonts-on-demand) | Twemoji Mozilla, then Noto Emoji |

@@ -232,6 +232,7 @@ export const PACKAGED_SUBSTITUTE_FAMILIES: ReadonlyMap<string, string> = METRIC_
 export const FALLBACK_FACE_FAMILIES: readonly string[] = Object.freeze([
   SYMBOL_STAND_IN_FAMILY,
   'Noto Sans Math',
+  'Latin Modern Math',
   'Noto Sans Arabic',
   'Twemoji Mozilla',
   'Noto Emoji',
@@ -473,6 +474,7 @@ const SCRIPT_FALLBACK_FACES: ReadonlySet<string> = new Set(
     CJK_FALLBACK_FAMILY,
     SYMBOL_STAND_IN_FAMILY,
     'Noto Sans Math',
+    'Latin Modern Math',
     'Noto Sans Arabic',
     'Twemoji Mozilla',
     'Noto Emoji',
@@ -480,7 +482,7 @@ const SCRIPT_FALLBACK_FACES: ReadonlySet<string> = new Set(
 );
 
 /**
- * Whether `target` is a script or symbol fallback face: the CJK face, the mathematics face, or
+ * Whether `target` is a script or symbol fallback face: the CJK face, a mathematics face, or
  * a symbol, Arabic, or emoji face. A family drawn in one is reported like any other face of
  * other widths, but a strict export accepts it: no text face could do better without the
  * original font.

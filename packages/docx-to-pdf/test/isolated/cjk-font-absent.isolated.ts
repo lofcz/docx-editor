@@ -82,5 +82,5 @@ test('without the CJK package, a Latin document keeps every other packaged face'
     ['font-substitution', 'information'],
   ]);
   const math = result.fontResolution.families.find((family) => family.family === 'Cambria Math');
-  expect(math?.faces[0]?.sourceFamily).toBe('Noto Sans Math');
+  expect(math?.faces[0]?.sourceFamily).toBe('Latin Modern Math');
 });

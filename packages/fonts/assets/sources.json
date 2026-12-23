@@ -213,5 +213,10 @@
       "wdth": 100
     },
     "installedSha256": "97ad7c9db540d795730cda54885e1e5741a0494ef13681d78a73f8a0fbc60b9f"
+  },
+  "LatinModernMath-Regular.otf": {
+    "url": "https://mirrors.ctan.org/fonts/lm-math/opentype/latinmodern-math.otf",
+    "sha256": "6075562b771f8b82f0c179e363389684f2dd09de30038269e2628e504bd7be0f",
+    "installedSha256": "6075562b771f8b82f0c179e363389684f2dd09de30038269e2628e504bd7be0f"
   }
 }

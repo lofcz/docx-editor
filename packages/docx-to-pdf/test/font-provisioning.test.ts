@@ -167,8 +167,8 @@ test('packaged faces are read only for the families that ask for them', async ()
   expect(math.sources.map((source) => source.request.family)).toEqual(['Noto Sans Math']);
   // A substituted family pulls in its stand-in and nothing else.
   const cambria = await supplementalFonts({ families: ['Cambria Math'], defaultFamily: 'Arial' });
-  expect(cambria.sources.map((source) => source.request.family)).toEqual(['Noto Sans Math']);
-  expect(cambria.substitutions.every((s) => s.to.family === 'Noto Sans Math')).toBe(true);
+  expect(cambria.sources.map((source) => source.request.family)).toEqual(['Latin Modern Math']);
+  expect(cambria.substitutions.every((s) => s.to.family === 'Latin Modern Math')).toBe(true);
 });
 
 test('a styled or localized family name resolves to its canonical face', () => {

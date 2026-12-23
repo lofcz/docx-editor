@@ -247,7 +247,9 @@ export const FONT_SUBSTITUTIONS: readonly FontSubstitutionRule[] = deepFreeze([
   },
   { family: 'Constantia', substitutes: [google('PT Serif', 'similar')] },
   { family: 'Verdana', substitutes: [fallback('Liberation Sans')] },
-  { family: 'Cambria Math', substitutes: [fallback('Noto Sans Math')] },
+  // A face with serifs, as Cambria Math has, and the design of the KaTeX faces that web pages
+  // set formulas in. Its line box is the authored one (`authored-line-boxes.ts`).
+  { family: 'Cambria Math', substitutes: [fallback('Latin Modern Math')] },
   ...eastAsian('Noto Sans JP', ['MS Gothic', 'MS PGothic', 'MS UI Gothic', 'MS Mincho']),
   ...eastAsian('Noto Sans JP', ['MS PMincho', 'Meiryo', 'Yu Gothic', 'Yu Mincho']),
   ...eastAsian('Noto Sans SC', ['SimSun', 'NSimSun', 'SimHei', 'FangSong', 'KaiTi']),

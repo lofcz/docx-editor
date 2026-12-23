@@ -84,7 +84,7 @@ describe('the fallback rules read the table', () => {
     expect(namedSubstituteFamily('Georgia')).toBe('Liberation Serif');
     expect(namedSubstituteFamily('Verdana')).toBe('Liberation Sans');
     expect(namedSubstituteFamily('Helvetica')).toBe('Liberation Sans');
-    expect(namedSubstituteFamily('Cambria Math')).toBe('Noto Sans Math');
+    expect(namedSubstituteFamily('Cambria Math')).toBe('Latin Modern Math');
     expect(namedSubstituteFamily('SimSun')).toBe(CJK_FALLBACK_FAMILY);
     expect(namedSubstituteFamily('宋体')).toBe(CJK_FALLBACK_FAMILY);
     // An exact packaged name is the font package's to serve; a style word resolves here.

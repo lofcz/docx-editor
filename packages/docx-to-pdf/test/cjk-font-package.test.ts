@@ -87,7 +87,7 @@ test('without the package, CJK families take the reported stand-in and glyphs na
   const request = { families: ['宋体', 'MS Mincho', CJK, 'Cambria Math'], defaultFamily: 'Arial' };
   expect(await resolvers.cjkFonts(request)).toEqual({ sources: [] });
   const result = await resolvers.supplementalFonts(request);
-  expect(result.sources.map((source) => source.request.family)).toEqual(['Noto Sans Math']);
+  expect(result.sources.map((source) => source.request.family)).toEqual(['Latin Modern Math']);
   expect(result.substitutions.every((s) => s.to.family !== CJK)).toBe(true);
   const standIn = await resolvers.standInFonts({
     families: ['宋体', CJK],

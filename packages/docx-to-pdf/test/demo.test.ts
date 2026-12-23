@@ -28,7 +28,7 @@ test('the editor demo exports with local emoji fonts and multilingual drawings',
       ['SimSun', 'Noto Sans CJK JP'],
       ['MS Gothic', 'Noto Sans CJK JP'],
       ['Malgun Gothic', 'Noto Sans CJK JP'],
-      ['Cambria Math', 'Noto Sans Math'],
+      ['Cambria Math', 'Latin Modern Math'],
     ].map(([family, face]) => [
       'information',
       `${family} is drawn in ${face}, a face with other widths; line and page breaks can differ`,

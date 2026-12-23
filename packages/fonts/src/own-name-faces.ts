@@ -41,6 +41,7 @@ const FALLBACK_FACE_FILES: Readonly<Record<string, string>> = {
   'Noto Sans Symbols 2': 'NotoSansSymbols2-Regular.ttf',
   'Noto Sans Math': 'NotoSansMath-Regular.ttf',
   'Noto Sans Arabic': 'NotoSansArabic-Regular.ttf',
+  'Latin Modern Math': 'LatinModernMath-Regular.otf',
 };
 
 const substitutes: OwnNameFamily[] = [...FAMILY_PLANS].map(([family, plan]) => ({
@@ -53,7 +54,8 @@ const substitutes: OwnNameFamily[] = [...FAMILY_PLANS].map(([family, plan]) => (
   })),
 }));
 
-const fallbacks: OwnNameFamily[] = GLYPH_FALLBACK_FACE_FAMILIES.map((family) => ({
+/** The glyph fallback faces, and the face that draws equations in the place of Cambria Math. */
+const fallbacks: OwnNameFamily[] = Object.keys(FALLBACK_FACE_FILES).map((family) => ({
   family,
   faces: [{ file: FALLBACK_FACE_FILES[family]!, weight: 400, style: 'normal' as const }],
 }));

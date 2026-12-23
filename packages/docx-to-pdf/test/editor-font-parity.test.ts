@@ -54,7 +54,7 @@ const CASES: readonly (readonly [name: string, body: string, fetched: RegExp | n
   ],
   ['a family with a named substitute', paragraph(run('Verdana', SENTENCE)), null],
   ['a family named with a style word', paragraph(run('Times New Roman Bold', SENTENCE)), /Serif/],
-  ['a mathematics family', paragraph(run('Cambria Math', 'x + y ∑ z')), /NotoSansMath/],
+  ['a mathematics family', paragraph(run('Cambria Math', 'x + y ∑ z')), /LatinModernMath/],
   [
     'a symbol in a missing symbol font',
     paragraph(

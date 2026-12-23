@@ -106,8 +106,8 @@ test('a width alias preserves the requested line box unless the host supplies on
   expect(explicit).toEqual({ height: 14, baseline: 11 });
 });
 
-/** A canvas whose fallback face reports a 1.0 em box; `Garamond` resolves when `installed`. */
-function canvasContext(installed: boolean) {
+/** A canvas whose fallback face reports a 1.0 em box; `family` resolves when `installed`. */
+function canvasContext(installed: boolean, family = 'Garamond') {
   let font = '';
   return {
     get font() {
@@ -119,12 +119,12 @@ function canvasContext(installed: boolean) {
     textAlign: 'left',
     textBaseline: 'alphabetic',
     measureText(text: string) {
-      const garamond = installed && font.includes('"Garamond"');
+      const own = installed && font.includes(`"${family}"`);
       const size = Number(/([\d.]+)px/.exec(font)?.[1] ?? 16);
       return {
-        width: text.length * size * (garamond ? 0.45 : 0.5),
-        fontBoundingBoxAscent: size * (garamond ? 0.95 : 0.8),
-        fontBoundingBoxDescent: size * (garamond ? 0.35 : 0.2),
+        width: text.length * size * (own ? 0.45 : 0.5),
+        fontBoundingBoxAscent: size * (own ? 0.95 : 0.8),
+        fontBoundingBoxDescent: size * (own ? 0.35 : 0.2),
         actualBoundingBoxAscent: 0,
         actualBoundingBoxDescent: 0,
         actualBoundingBoxLeft: 0,
@@ -139,6 +139,23 @@ test('in the browser, Garamond keeps its box only when the browser has no Garamo
   expect(missing.lineMetrics(style('Garamond', 8), 'x').height).toBeCloseTo(9, 9);
   const installed = tryCreateCanvasMeasurer({ context: canvasContext(true) as never })!;
   expect(installed.lineMetrics(style('Garamond', 8), 'x').height).not.toBeCloseTo(9, 3);
+});
+
+// The substitute's font box is 1.2 em, and Cambria Math's own one is several ems.
+test('an equation stands on the box of Cambria, whichever face draws it', () => {
+  const box = { height: (10 * 2401) / 2048, baseline: (10 * 1946) / 2048 };
+  for (const metrics of [
+    suppliedFace('Latin Modern Math', 'Cambria Math'),
+    suppliedFace('Cambria Math'),
+    ...[true, false].map((installed) =>
+      tryCreateCanvasMeasurer({
+        context: canvasContext(installed, 'Cambria Math') as never,
+      })!.lineMetrics(style('Cambria Math', 10), 'x')
+    ),
+  ]) {
+    expect(metrics.height).toBeCloseTo(box.height, 9);
+    expect(metrics.baseline).toBeCloseTo(box.baseline, 9);
+  }
 });
 
 test('a missing width alias uses the same line box for canvas and shaped text', () => {

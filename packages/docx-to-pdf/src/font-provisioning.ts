@@ -66,6 +66,7 @@ const supplemental: readonly PackagedFace[] = [
   ],
   ['Noto Sans Math', new NodeURL('NotoSansMath-Regular.ttf', FONT_ASSET_ROOT), 400, 'normal'],
   ['Noto Sans Arabic', new NodeURL('NotoSansArabic-Regular.ttf', FONT_ASSET_ROOT), 400, 'normal'],
+  ['Latin Modern Math', new NodeURL('LatinModernMath-Regular.otf', FONT_ASSET_ROOT), 400, 'normal'],
   ...latinSubstitute('Liberation Sans', 'LiberationSans'),
   ...latinSubstitute('Liberation Serif', 'LiberationSerif'),
   ...latinSubstitute('Liberation Mono', 'LiberationMono'),

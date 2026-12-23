@@ -24,7 +24,7 @@ The packaged and Google Fonts sources draw these document fonts in free faces. A
 | Corbel           | Carlito (similar widths)             | Carlito (similar widths)         |
 | Constantia       | —                                    | PT Serif (similar widths)        |
 | Verdana          | Liberation Sans (different widths)   | —                                |
-| Cambria Math     | Noto Sans Math (different widths)    | —                                |
+| Cambria Math     | Latin Modern Math (different widths) | —                                |
 
 A family that is not in the table, such as Aptos or Garamond, draws in Liberation Sans or Liberation Serif. The editor then shows a font notice, and PDF and Markdown conversion report the family. With `googleFonts()`, Chinese, Japanese, and Korean fonts draw in the Noto face for their region. Without it, they draw in the one CJK face of `@docx-editor.dev/fonts-cjk`, which has Japanese glyph forms. To fix a family, see [When the font notice appears](#when-the-font-notice-appears).
 

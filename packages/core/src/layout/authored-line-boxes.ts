@@ -14,19 +14,30 @@ import { glyphSizeFactorOf, type ResolvedRunStyle } from './run-style.ts';
 // The same box applies to all four faces of each family.
 const LINE_BOXES = new Map(
   [
+    // Equations stand on the box of Cambria. The font's own box makes room for its tallest
+    // grown delimiters, several ems, which no line of an equation takes.
+    Object.freeze({ ...recordedFamily('Cambria Math', 1946, 455), everyFace: true }),
     recordedFamily('Garamond', 1765, 539),
     // ECMA-376 Part 1 §17.8.2 permits preserving the physical metrics of w:rFonts
     // (CT_Fonts, §17.3.2.26). For automatic w:spacing (CT_Spacing, §17.3.1.33),
     // this face has a one-em glyph band plus one fifth of an em above it.
     recordedFamily('Helvetica', 1577, 471, 2048 / 5),
     recordedFamily('Segoe UI', 2210, 514),
-  ].map((record) => [record.family.toLowerCase(), record] as const)
+  ].map((record): readonly [string, RecordedFamily] => [record.family.toLowerCase(), record])
 );
 
 /** A line box as em ratios, the shape of a font substitution's `lineMetrics`. */
 export interface LineBoxEm {
   readonly heightEm: number;
   readonly baselineEm: number;
+}
+
+interface RecordedFamily {
+  readonly family: string;
+  readonly glyphs: LineBoxEm;
+  readonly em: LineBoxEm;
+  /** The box applies to the family's own face as well. */
+  readonly everyFace?: true;
 }
 
 function lineBoxEm(ascent: number, descent: number, gap: number): LineBoxEm {
@@ -36,7 +47,7 @@ function lineBoxEm(ascent: number, descent: number, gap: number): LineBoxEm {
   });
 }
 
-function recordedFamily(family: string, ascent: number, descent: number, gap = 0) {
+function recordedFamily(family: string, ascent: number, descent: number, gap = 0): RecordedFamily {
   const glyphs = lineBoxEm(ascent, descent, 0);
   return Object.freeze({ family, glyphs, em: gap ? lineBoxEm(ascent, descent, gap) : glyphs });
 }
@@ -50,6 +61,12 @@ export function recordedLineBoxFamily(family: string | null | undefined) {
 function recordedSubstitute(requested: string, resolved: string) {
   const recorded = recordedLineBoxFamily(requested);
   return recorded && !sameFontFamily(requested, resolved) ? recorded : undefined;
+}
+
+/** The box that the family's own face takes in the place of the one in its font file. */
+export function ownFaceLineBox(family: string): LineBoxEm | undefined {
+  const recorded = recordedLineBoxFamily(family);
+  return recorded?.everyFace ? recorded.em : undefined;
 }
 
 export function substituteLineBox(requested: string, resolved: string): LineBoxEm | undefined {

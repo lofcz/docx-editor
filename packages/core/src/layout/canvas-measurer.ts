@@ -608,7 +608,10 @@ export function tryCreateCanvasMeasurer(options: CanvasMeasurerOptions = {}): Te
       const recorded = recordedLineBoxFamily(style.fontFamily);
       // With `localFonts: 'off'` no installed face draws, so the authored box applies.
       const installed =
-        !!recorded && usesInstalledFamilies(fontAlias) && browserHasFamily(recorded.family);
+        !!recorded &&
+        !recorded.everyFace &&
+        usesInstalledFamilies(fontAlias) &&
+        browserHasFamily(recorded.family);
       const authored = recorded && !installed && authoredLineBox(style);
       if (authored) {
         metricsCache.set(font, authored);
