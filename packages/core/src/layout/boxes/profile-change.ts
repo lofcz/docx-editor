@@ -112,6 +112,7 @@ function sameRules(before: BlockRules, after: BlockRules): boolean {
     before.widowControl === after.widowControl &&
     before.breakBefore === after.breakBefore &&
     before.groupKey === after.groupKey &&
+    before.fillKey === after.fillKey &&
     before.borders.top === after.borders.top &&
     before.borders.between === after.borders.between &&
     before.borders.betweenGap === after.borders.betweenGap &&

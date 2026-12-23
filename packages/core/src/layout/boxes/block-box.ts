@@ -12,6 +12,7 @@
 // not a special case.
 
 import type { PersistentSequence } from '../../store/story-index/persistent-sequence.ts';
+import type { FlowPlace } from '../flow/flow-token.ts';
 import type { ParagraphFragmentRecord, TableFragmentRecord } from '../semantic-records.ts';
 
 /** A fact from outside the block, with the value that the box used. */
@@ -56,6 +57,8 @@ export const LINE_FLAGS = Object.freeze({
   columnBreakAfter: 2,
   /** The line holds nothing but the break that ends it: text after it still opens the page. */
   onlyBreak: 4,
+  /** The line holds no text, no picture and no break, as the last line after a break can. */
+  empty: 8,
 });
 
 export interface BlockRules {
@@ -65,8 +68,10 @@ export interface BlockRules {
   readonly keepLines: boolean;
   readonly widowControl: boolean;
   readonly breakBefore: boolean;
-  /** Borders and fill join the neighbours with the same key. */
+  /** Borders join the neighbours with the same key, up to a page line. */
   readonly groupKey: string;
+  /** The fill runs through the space to a neighbour with the same key. Paint only. */
+  readonly fillKey: string;
   readonly borders: BorderRoom;
 }
 
@@ -164,10 +169,28 @@ export interface BlockBox {
   readonly reads: readonly BoxRead[];
 }
 
+/**
+ * The part of a block that one page shows, with what the filler decided at its edges. Space and
+ * rules change at a page top and after a leading break, and with the neighbours. A reader takes
+ * them from here and does not decide again.
+ */
+export interface BoxPart {
+  readonly from: FlowPlace;
+  /** Null when the block ends on this page. */
+  readonly to: FlowPlace | null;
+  /** The part of the space before that this page gives. */
+  readonly spaceBefore: number;
+  readonly opensWith: 'top' | 'between' | null;
+  /** Flow height of the opening rule with its spaces, below `spaceBefore`; 0 without a rule. */
+  readonly ruleRoom: number;
+  /** The bottom rule ends the group here. False where the group or the block goes on. */
+  readonly closesWithRule: boolean;
+}
+
 /** The records of today, for the part of a block that one page shows. Built on demand. */
 export interface BoxContent {
   readonly box: BlockBox;
-  fragment(from: number, to: number): ParagraphFragmentRecord | TableFragmentRecord;
+  fragment(part: BoxPart): ParagraphFragmentRecord | TableFragmentRecord;
 }
 
 export interface BoxStore {

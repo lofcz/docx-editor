@@ -14,7 +14,7 @@
 //    `reads`. Every fact is in the token, the environment or the box.
 
 import type { StoryFacts } from '../../store/story-index/story-facts.ts';
-import type { BlockBox } from '../boxes/block-box.ts';
+import type { BlockBox, BoxPart } from '../boxes/block-box.ts';
 import type { PageGeometry } from '../page-geometry.ts';
 import type { FlowPlace, FlowToken } from './flow-token.ts';
 import type { PageFill } from './page-entry.ts';
@@ -31,10 +31,14 @@ export interface FlowBlock {
 
 /** Reads blocks forward from a place. Every block it hands out counts as read. */
 export interface BlockCursor {
-  /** The block before the start: spacing, borders and list spacing join with it. */
+  /**
+   * The block before the start: spacing, borders and list spacing join with it. It is the
+   * current block until the first `next()`.
+   */
   readonly before: FlowBlock | undefined;
   /** The block `ahead` places after the current one; undefined after the story's end. */
   peek(ahead: number): FlowBlock | undefined;
+  /** Goes on to the next block. The first call answers the block that the page starts in. */
   next(): FlowBlock | undefined;
   /** Answers that need more than a bounded look-ahead come from the story index, as reads. */
   readonly facts: FlowFacts;
@@ -66,13 +70,13 @@ export interface PageEnvironment {
   readonly notesRestart: 'continuous' | 'section' | 'page';
 }
 
-export interface PlacedBox {
+export interface PlacedBox extends BoxPart {
   readonly block: string;
-  readonly from: FlowPlace;
-  /** Null when the block ends on this page. */
-  readonly to: FlowPlace | null;
   readonly column: number;
-  /** Relative to the page's content box. */
+  /**
+   * Top of the part, relative to the page's content box. The first line follows below
+   * `spaceBefore` and `ruleRoom`.
+   */
   readonly y: number;
 }
 
@@ -87,6 +91,13 @@ export interface PageContent {
   /** Why the search moved the page's end back, for tests and for the routes report. */
   readonly retreats: readonly ('notes' | 'wrap' | 'keep' | 'widow' | 'anchor' | 'balance')[];
 }
+
+/**
+ * The filler of one document. It is made with the settings that hold for all its pages, such as
+ * the compatibility mode, how spaces add up, and where a paragraph mark after a page break
+ * goes. Other settings make another filler, and every page is filled again.
+ */
+export type PageFiller<Rules> = (rules: Rules) => FillPage;
 
 export type FillPage = (
   start: FlowToken,

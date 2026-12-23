@@ -22,6 +22,7 @@ const RULES = {
   widowControl: true,
   breakBefore: false,
   groupKey: '',
+  fillKey: '',
   borders: { top: 0, between: 0, betweenGap: 0, bottom: 0 },
 };
 const paragraph = (
