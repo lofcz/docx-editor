@@ -20,6 +20,9 @@ export const LEGACY_FLOW_FEATURES = [
   'page-count-headers',
   'reservations',
   'folding',
+  // Lists that depend on what stands before them (`StoryFacts.listExceptions`): the numbers of the
+  // whole story come from a walk.
+  'walked-lists',
 ] as const;
 
 export type LegacyFlowFeature = (typeof LEGACY_FLOW_FEATURES)[number];
