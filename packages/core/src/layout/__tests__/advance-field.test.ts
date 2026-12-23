@@ -36,6 +36,7 @@ import {
 import { buildStyleCascadeTable } from '../style-cascade.ts';
 import { layoutHeaderFooterStory } from '../hf-layout.ts';
 import { paragraphFragmentsOfBlocks } from '../semantic-record-queries.ts';
+import { wordSpans } from './word-spans.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
@@ -73,7 +74,7 @@ const withNext = (content: string, paragraphProperties = '') =>
 const spansOf = (line: LineRecord) => line.spans.filter((span) => span.text.trim().length > 0);
 const spanAt = (layout: SemanticLayout, text: string) => {
   for (const line of linesOf(layout)) {
-    const span = line.spans.find((candidate) => candidate.text.trim() === text);
+    const span = wordSpans(line).find((candidate) => candidate.text.trim() === text);
     if (span) return { line, span };
   }
   throw new Error(`no span ${text}`);

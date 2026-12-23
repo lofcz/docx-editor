@@ -11,12 +11,12 @@ import { fitTextGroupOf } from './fit-text-groups.ts';
 import { isFormFieldPlaceholder } from './fixed-width-spaces.ts';
 import { isLayoutOwnedPiece } from './layout-owned-piece.ts';
 import { pairKern } from './line-end-whitespace.ts';
-import { growLineMetrics, runLineBox, type PendingLine } from './pending-line.ts';
+import { growLineMetrics, isPlainStyle, runLineBox, type PendingLine } from './pending-line.ts';
 import { rememberLineEndHang } from './paragraph-hanging-punctuation.ts';
 import type { CjkParagraphTypography } from './cjk-typography.ts';
 import { isRunKerningEnabled } from './run-kerning.ts';
 import { displayText, type ResolvedRunStyle } from './run-style.ts';
-import type { TextMeasurer } from './semantic-records.ts';
+import type { StyleSpanRecord, TextMeasurer } from './semantic-records.ts';
 
 /** Latin text whose only break opportunities are its spaces and dashes. */
 const PLAIN_TEXT = /^[\u0020-\u007e\u00a1-\u00ac\u00ae-\u024f]+$/;
@@ -68,6 +68,8 @@ export interface PlainWordPlace {
   readonly room: number;
   readonly measurer: TextMeasurer;
   readonly typography: CjkParagraphTypography;
+  /** The words of the line can share a span: no space between them stretches. */
+  readonly joins: boolean;
 }
 
 export interface PlainWordStart {
@@ -83,17 +85,20 @@ export interface PlainWordStart {
  * many boundaries it consumed, and what the line held before the last word it placed.
  */
 export function placePlainWords(
-  { line, piece, paragraphId, face, origin, room, measurer, typography }: PlainWordPlace,
+  place: PlainWordPlace,
   boundaries: readonly number[],
   index: number,
   end: number
 ): { readonly count: number; readonly start: PlainWordStart } | null {
+  const { line, piece, paragraphId, face, origin, room, measurer, typography } = place;
   const { text } = piece;
   let consumed = boundaries[index - 1] ?? 0;
   // A word of this piece and its space stand on the line before the first one.
   if (consumed < 2 || line.spans.length === 0 || line.end !== piece.start + consumed) return null;
   if (text.charCodeAt(consumed - 2) === SPACE) return null;
   const kerns = isRunKerningEnabled(face);
+  if (place.joins && !kerns && isPlainStyle(piece.style))
+    return joinedWords(place, boundaries, index, end);
   const measure = (part: string): number => measurer.measure(displayText(part, face), face);
   let start: PlainWordStart | null = null;
   let count = 0;
@@ -136,4 +141,65 @@ export function placePlainWords(
     consumed = boundary;
   }
   return start && { count, start };
+}
+
+/** As `placePlainWords`: all words but the last share one span, as a carried word takes its own. */
+function joinedWords(
+  { line, piece, paragraphId, face, origin, room, measurer, typography }: PlainWordPlace,
+  boundaries: readonly number[],
+  index: number,
+  end: number
+): { readonly count: number; readonly start: PlainWordStart } | null {
+  const { text } = piece;
+  const from = boundaries[index - 1]!;
+  let last = from;
+  let consumed = from;
+  let before = line.width;
+  let width = line.width;
+  let count = 0;
+  for (; index + count < boundaries.length; count += 1) {
+    const boundary = boundaries[index + count]!;
+    if (
+      boundary > end ||
+      text.charCodeAt(consumed - 1) !== SPACE ||
+      text.charCodeAt(boundary - 1) !== SPACE ||
+      !opensWord(text.charCodeAt(consumed))
+    )
+      break;
+    const next = width + measurer.measure(displayText(text.slice(consumed, boundary), face), face);
+    if (next + CLEAR_ROOM_PT > room) break;
+    last = consumed;
+    consumed = boundary;
+    before = width;
+    width = next;
+  }
+  if (count === 0) return null;
+  const { spans } = line;
+  const place = (first: number, behind: number, x: number, advance: number): StyleSpanRecord => {
+    const word = text.slice(first, behind);
+    const metrics = measurer.lineMetrics(face, displayText(word, face));
+    const span = automaticTextSpan(
+      piece,
+      { paragraphId, start: piece.start + first, end: piece.start + behind },
+      word,
+      piece.style,
+      origin + x,
+      advance,
+      metrics.height,
+      0,
+      false
+    );
+    spans.push(span);
+    growLineMetrics(line, runLineBox(metrics, face));
+    return span;
+  };
+  if (last > from) place(from, last, line.width, before - line.width);
+  const { height, baseline } = line;
+  const start = { span: spans.length, width: before, end: piece.start + last, height, baseline };
+  line.width = before;
+  const span = place(last, consumed, before, width - before);
+  rememberLineEndHang(line, span, piece, measurer, false, room, undefined, typography);
+  line.width = width;
+  line.end = piece.start + consumed;
+  return { count, start };
 }

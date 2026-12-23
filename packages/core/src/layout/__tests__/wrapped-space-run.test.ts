@@ -11,6 +11,7 @@ import { createFixedMeasurer, layoutSemanticDocument, linesOf } from '../index.t
 import { spanOffsetX } from '../semantic-hit-test.ts';
 import { anchorLineStartsByModelOffset } from '../anchor-line-probe.ts';
 import { DEFAULT_RUN_STYLE } from '../run-style.ts';
+import { wordSpans } from './word-spans.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
@@ -172,7 +173,7 @@ describe('same-run trailing spaces at a soft-wrap margin', () => {
     ] as const) {
       const lines = layout(run('XY AB CD'), 55, `<w:pPr><w:jc w:val="${alignment}"/></w:pPr>`);
       expect(texts(lines)).toEqual(['XY AB ', 'CD']);
-      const word = lines[0]!.spans.find((span) => span.text === 'AB')!;
+      const word = wordSpans(lines[0]!).find((span) => span.text === 'AB')!;
       expect(word.box.x + word.box.width).toBe(end);
       expect(word.lineEndWhitespace).toBeUndefined();
       expect(spanOffsetX(word, word.range.end, measurer)).toBe(end);

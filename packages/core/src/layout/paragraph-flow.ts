@@ -778,6 +778,8 @@ export function breakParagraph(
     return { extentTopY: layout.extentTopY };
   };
 
+  // Words share a span where no space between them can stretch or shrink.
+  const joinsWords = flow?.justified === false && !flow.spaceShrink;
   const closeLine = (endsParagraph = false): void => {
     advance.closeLine(); // A field that ended the line before keeps its ascent on this one.
     previousLineCut = false; // Only the oversized-word cut sets it again.
@@ -836,7 +838,7 @@ export function breakParagraph(
       clearEmptyParagraph(paragraphId);
     else if (firstLine && (empty || line.manualBreakAfter)) clearBlockedEmptyLine();
     // Mark wrap advances after merging, using the shape paint receives.
-    coalesceIdeographicSpans(line);
+    coalesceIdeographicSpans(line, joinsWords);
     markPendingLineWrapAdvances(line);
     if (deletedRanges.length > 0) {
       const deleted = rangesWithin(deletedRanges, line.start, line.end);
@@ -1145,6 +1147,7 @@ export function breakParagraph(
             room: lineAvailable(),
             measurer,
             typography,
+            joins: joinsWords,
           },
           boundaries,
           boundaryIndex,

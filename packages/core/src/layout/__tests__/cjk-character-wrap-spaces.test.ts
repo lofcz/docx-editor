@@ -42,7 +42,8 @@ test('a space that does not fit opens the next line and keeps its advance', () =
   expect(lines(paragraph('abcdefghij  klmnopqrs'))).toEqual([['abcdefghij', '  klmnopqr', 's']]);
   // The space keeps its advance: the word after it starts one character in.
   const second = fragments(paragraph(FILLED))[0]!.lines[1]!;
-  expect(second.spans.find((span) => span.text === 'k')!.box.x).toBe(6);
+  expect(second.spans[1]!.text).toMatch(/^k/);
+  expect(second.spans[1]!.box.x).toBe(6);
 });
 
 test('a space that fits stays at the end of its line', () => {

@@ -8,6 +8,7 @@ import { expect, test } from 'bun:test';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { linesOf, type LineRecord } from '../semantic-records.ts';
 import { layoutContext, load, squareAnchorAtLeft } from './anchored-drawing-test-fixtures.ts';
+import { wordSpans } from './word-spans.ts';
 
 const measurer = createFixedMeasurer(6, 14);
 const tab = '<w:r><w:tab/></w:r>';
@@ -33,7 +34,7 @@ function layout(content: string, stop: string, compatibilityMode = 15) {
 const texts = (lines: readonly LineRecord[]) =>
   lines.map((line) => line.spans.map((span) => span.text).join(''));
 const endOf = (line: LineRecord, text: string) => {
-  const span = line.spans.findLast((candidate) => candidate.text.startsWith(text))!;
+  const span = wordSpans(line).findLast((candidate) => candidate.text.startsWith(text))!;
   return span.box.x + measurer.measure(text, span.style);
 };
 

@@ -3,6 +3,7 @@ import { readOoxmlPart } from '@docx-editor.dev/core/store';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { isRunKerningEnabled } from '../run-kerning.ts';
 import type { TextMeasurer } from '../paragraph-flow.ts';
+import { wordSpans } from './word-spans.ts';
 
 // A kerning run applies the font's pair between a word's trailing space and the next letter,
 // as it does inside a word. Words are measured one at a time, so that pair is added when the
@@ -31,7 +32,7 @@ function runSpans(run: string, widthPt: number) {
   });
   return result.pages[0]!.fragments.flatMap((fragment) =>
     fragment.kind === 'paragraph'
-      ? fragment.lines.map((line) => line.spans.map((span) => [span.text, span.box.x]))
+      ? fragment.lines.map((line) => wordSpans(line).map((span) => [span.text, span.box.x]))
       : []
   );
 }

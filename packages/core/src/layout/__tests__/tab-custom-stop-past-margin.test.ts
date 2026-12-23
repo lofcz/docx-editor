@@ -12,6 +12,7 @@ import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.
 import { linesOf } from '../semantic-records.ts';
 import { tabOpensLineEdge } from '../paragraph-tab-flow.ts';
 import { elevenPointDefaults } from './fixtures/eleven-point-defaults.ts';
+import { wordSpans } from './word-spans.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -126,7 +127,7 @@ describe('a tab whose next stop is a custom left stop past the margin, from mode
         `${run('Aa bb cc') + tab}</w:p>`;
       const [first, second] = linesOf(layOut(paragraph, 15));
       expect(second!.spans.map((span) => span.text).join('')).toBe('\t');
-      return first!.spans
+      return wordSpans(first!)
         .filter((span) => span.text.trim() !== '')
         .map((span) => Math.round(first!.box.x + span.box.x));
     };

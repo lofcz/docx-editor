@@ -30,7 +30,6 @@ test('ordinary words share a painted range before a separately clipped space', (
   expect(painted.spans[0]!.text).toBe('abc def hij klm nopq');
   expect(painted.spans[0]!.range.end).toBe(space.range.start);
   expect(painted.spans[1]).toBe(space);
-  expect(line.spans.length).toBeGreaterThan(2);
 });
 
 test('words before the blank that ends a wrapped line share one span and keep its width', () => {

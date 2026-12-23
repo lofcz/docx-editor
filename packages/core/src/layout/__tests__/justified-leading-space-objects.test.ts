@@ -10,6 +10,7 @@ import type { InlineDrawingLayoutContext } from '../drawing-layout.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { linesOf, type LineRecord } from '../semantic-records.ts';
+import { wordSpans } from './word-spans.ts';
 
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
 const DML = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -81,7 +82,7 @@ function firstLine(body: string): LineRecord {
   return linesOf(layout)[0] as LineRecord;
 }
 const x = (line: LineRecord, word: string) =>
-  line.spans.find((span) => span.text.trim() === word)!.box.x;
+  wordSpans(line).find((span) => span.text.trim() === word)!.box.x;
 
 test('a space after an inline picture at the line start stretches', () => {
   const body = (jc: string) => paragraph(picture + run(` ab ${TAIL}`), jc);

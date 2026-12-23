@@ -12,6 +12,7 @@ import { DEFAULT_RUN_STYLE } from '../run-style.ts';
 import { caretAt } from '../semantic-interaction.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { linesOf, type SemanticLayout } from '../semantic-records.ts';
+import { wordSpans } from './word-spans.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const EN = ' ';
@@ -214,7 +215,7 @@ describe('fixed-width spaces and paragraph alignment', () => {
   test('a line without fixed-width spaces keeps a hanging zero-width space in its width', () => {
     const lines = rows(paragraph(run('ALPHA BRAVO CHARLIE  \u200bDELTA'), aligned('right')));
     // The space before the zero-width space stays inside the aligned width.
-    const word = lines[0]!.spans.find((span) => span.text === 'CHARLIE ')!;
+    const word = wordSpans(lines[0]!).find((span) => span.text === 'CHARLIE ')!;
     expect(word.box.x + word.box.width).toBe(MEASURE);
   });
 

@@ -435,9 +435,16 @@ const SPAN_DECORATION_KEYS = Object.keys(SPAN_DECORATIONS) as readonly (keyof St
  * `cjk-line-breaking.test.ts` pin a revised and a linked run so a future defensive copy on
  * that path cannot silently return CJK to one span per ideograph.
  */
-function decorationsMatch(previous: StyleSpanRecord, current: StyleSpanRecord): boolean {
-  for (const key of SPAN_DECORATION_KEYS) {
-    if (previous[key] !== current[key]) return false;
+function decorationsMatch(
+  previous: StyleSpanRecord,
+  current: StyleSpanRecord,
+  endsLine: boolean
+): boolean {
+  for (let index = 0; index < SPAN_DECORATION_KEYS.length; index += 1) {
+    const key = SPAN_DECORATION_KEYS[index]!;
+    if (previous[key] === current[key]) continue;
+    // The blank behind the last word goes to the span that ends the line.
+    if (!endsLine || key !== 'lineEndBlankPt' || previous[key] !== undefined) return false;
   }
   return true;
 }
@@ -445,7 +452,35 @@ function decorationsMatch(previous: StyleSpanRecord, current: StyleSpanRecord): 
 const isSoundMark = (codePoint: number) => codePoint === 0x3099 || codePoint === 0x309a;
 
 /** Whether one ideographic seam between two closed spans carries no information. */
-function seamIsMergeable(previous: StyleSpanRecord, current: StyleSpanRecord): boolean {
+/** Words of Latin text. One that starts with a space keeps its own place: rules count it. */
+const PLAIN_WORDS = /^[\u0021-\u007e\u00a1-\u00ac\u00ae-\u024f][\u0020-\u007e\u00a1-\u00ac\u00ae-\u024f]*$/;
+
+/** Text at its natural advances, with no mark that ends with a word. */
+export function isPlainStyle(style: ResolvedRunStyle): boolean {
+  return (
+    !style.shaping &&
+    !style.border &&
+    !style.shading &&
+    !style.highlight &&
+    !style.bold &&
+    !style.underline &&
+    !style.strike &&
+    !style.doubleStrike &&
+    !style.ligatures &&
+    style.characterSpacingPt === 0 &&
+    style.horizontalScalePercent === 100
+  );
+}
+
+/** Every character stands for itself. */
+const isPlainText = ({ text, range, style }: StyleSpanRecord): boolean =>
+  text.length === range.end - range.start && isPlainStyle(style) && PLAIN_WORDS.test(text);
+
+function seamIsMergeable(
+  previous: StyleSpanRecord,
+  current: StyleSpanRecord,
+  joinsWords: boolean
+): boolean {
   if (previous.glyphOffsetPt || current.glyphOffsetPt) return false;
   // `caretEdges` is measured against a span's own text, so a merge would invalidate it.
   // Placement attaches it AFTER this runs; the guard keeps that ordering from being load-bearing.
@@ -455,12 +490,14 @@ function seamIsMergeable(previous: StyleSpanRecord, current: StyleSpanRecord): b
   if (before === undefined || after === undefined) return false;
   // A sound mark split into its own span (`sound-mark-pieces.ts`) must not rejoin its base.
   if (isSoundMark(before) || isSoundMark(after)) return false;
-  if (!isIdeographicForLineBreak(before) || !isIdeographicForLineBreak(after)) return false;
+  const words = joinsWords && isPlainText(previous) && isPlainText(current);
+  if (!words && (!isIdeographicForLineBreak(before) || !isIdeographicForLineBreak(after)))
+    return false;
   if (previous.range.paragraphId !== current.range.paragraphId) return false;
   if (previous.range.end !== current.range.start) return false;
   if (Math.abs(previous.box.x + previous.box.width - current.box.x) > 0.01) return false;
   if (previous.box.height !== current.box.height) return false;
-  return decorationsMatch(previous, current);
+  return decorationsMatch(previous, current, words);
 }
 
 /**
@@ -474,13 +511,13 @@ function seamIsMergeable(previous: StyleSpanRecord, current: StyleSpanRecord): b
  * Latin word seams are deliberately left alone: their trailing spaces are where
  * justification stretches, and their span shape predates ideographic breaking.
  */
-export function coalesceIdeographicSpans(line: PendingLine): void {
+export function coalesceIdeographicSpans(line: PendingLine, joinsWords = false): void {
   if (line.spans.length < 2) return;
   // A Latin line has no mergeable seam: answer it with one pass and no copy.
   let firstSeam = 0;
   while (
     firstSeam + 1 < line.spans.length &&
-    !seamIsMergeable(line.spans[firstSeam]!, line.spans[firstSeam + 1]!)
+    !seamIsMergeable(line.spans[firstSeam]!, line.spans[firstSeam + 1]!, joinsWords)
   )
     firstSeam += 1;
   if (firstSeam + 1 >= line.spans.length) return;
@@ -494,7 +531,7 @@ export function coalesceIdeographicSpans(line: PendingLine): void {
     let groupEnd = index;
     while (
       groupEnd + 1 < line.spans.length &&
-      seamIsMergeable(line.spans[groupEnd]!, line.spans[groupEnd + 1]!)
+      seamIsMergeable(line.spans[groupEnd]!, line.spans[groupEnd + 1]!, joinsWords)
     ) {
       groupEnd += 1;
     }
@@ -519,6 +556,9 @@ export function coalesceIdeographicSpans(line: PendingLine): void {
       range: { ...first.range, end: line.spans[groupEnd]!.range.end },
       text: parts.join(''),
       box: { ...first.box, width },
+      ...(line.spans[groupEnd]!.lineEndBlankPt === undefined
+        ? {}
+        : { lineEndBlankPt: line.spans[groupEnd]!.lineEndBlankPt }),
     });
     index = groupEnd + 1;
   }

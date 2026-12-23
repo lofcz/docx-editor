@@ -141,7 +141,7 @@ function projectedTextOf(layout: SemanticLayout, lane: StoryLane): string {
 
 function tabbedTextX(layout: SemanticLayout, lane: StoryLane): number {
   const span = spansOf(layout, lane).find(
-    (candidate) => candidate.text === `${lane}-` && !candidate.link
+    (candidate) => candidate.text.startsWith(`${lane}-`) && !candidate.link
   );
   if (!span) throw new Error(`missing ${lane} tabbed span`);
   return span.box.x;

@@ -11,6 +11,7 @@ import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.
 import { hitTestSemantic } from '../semantic-point-queries.ts';
 import { linesOf, type LineRecord } from '../semantic-records.ts';
 import { layoutUnderFloat, loadBody, squareWrapZone } from './float-over-table-harness.ts';
+import { wordSpans } from './word-spans.ts';
 
 // 10pt per character at 11pt, a 300pt measure, and default tab stops every 36pt.
 const measurer = createFixedMeasurer(10, 14);
@@ -44,7 +45,7 @@ function firstLine(body: string, compatibilityMode = 15): LineRecord {
 }
 /** Each word of a line as `[word, start x]`. */
 function words(line: LineRecord): (readonly [string, number])[] {
-  return line.spans
+  return wordSpans(line)
     .filter((span) => span.text.trim() !== '')
     .map((span) => [span.text.trim(), Number(span.box.x.toFixed(4))] as const);
 }
