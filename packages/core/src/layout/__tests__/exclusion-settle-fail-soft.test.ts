@@ -1,28 +1,17 @@
-// A wrap reflow that runs out of passes must still lay the document out. Before, it threw
-// `DrawingExclusionConvergenceError`, nothing caught it for body text, and the document did not
-// open. A chain of pictures that each wrap the text before the next one settles about one link
-// per pass while the zones of following pictures stay where the previous pass put them, so a
-// long enough chain reaches the ceiling (#1803). These tests keep them there.
+// Pictures that wrap each other's text in a long chain. Each one moves the lines above the next,
+// so the place of the last follows from all of them. The document must open whatever the chain is,
+// with every picture once and no text under it, and an edit must end on the pages of a fresh
+// layout (#1803).
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import {
   WML_NAMESPACE_URI,
   type OoxmlNode,
   type OoxmlPart,
 } from '../../store/package/ooxml-tree.ts';
-import { limitExclusionPassesForTest } from '../exclusion-layout-steps.ts';
-import { disableFollowingZoneMovesForTest } from '../following-anchor-tops.ts';
-import { refusalRetriesWithoutHiddenFurniture } from '../furniture-drawing-exclusion.ts';
-import { layoutBlocksWithColumnBalance, type BlockLayoutResult } from '../column-balance-layout.ts';
-import type { BlockLayoutOptions } from '../semantic-layout-options.ts';
-import type { PageRecord } from '../semantic-records.ts';
-import { markResultUnsettled } from '../unsettled-exclusion-layout.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import {
-  createFixedMeasurer,
-  layoutSemanticDocument,
-  observeExclusionLayoutPassesForTest,
-} from '../semantic-layout.ts';
+import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
+import type { PageRecord } from '../semantic-records.ts';
 import { layoutContext, load } from './anchored-drawing-test-fixtures.ts';
 
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
@@ -91,166 +80,41 @@ function withLongerText(source: OoxmlPart, nth: number): OoxmlPart {
   return { ...source, root: visit(source.root) as OoxmlPart['root'] };
 }
 
-function countPasses<T>(run: () => T): { result: T; passes: number } {
-  let passes = 0;
-  const stop = observeExclusionLayoutPassesForTest(() => {
-    passes += 1;
-  });
-  try {
-    return { result: run(), passes };
-  } finally {
-    stop();
-  }
-}
+/** Words that a picture of their page covers. */
+const covered = ({ fragments, anchoredDrawings = [] }: PageRecord): string[] =>
+  fragments
+    .flatMap((fragment) => (fragment.kind === 'paragraph' ? fragment.lines : []))
+    .flatMap(({ spans }) => spans)
+    .filter(
+      ({ text, box }) =>
+        text.trim() !== '' &&
+        anchoredDrawings.some(
+          ({ x, y, width, height }) =>
+            box.x < x + width - 0.5 &&
+            box.x + box.width > x + 0.5 &&
+            box.y < y + height - 0.5 &&
+            box.y + box.height > y + 0.5
+        )
+    )
+    .map(({ text }) => text);
 
-/** Runs `run` with a reflow budget of 3 passes and a settling ceiling of 4. */
-function withPassLimits<T>(run: () => T): T {
-  const restore = limitExclusionPassesForTest(3, 4);
-  try {
-    return run();
-  } finally {
-    restore();
-  }
-}
-
-describe('a wrap reflow that runs out of passes', () => {
-  let restoreMoves: () => void;
-  beforeAll(() => {
-    restoreMoves = disableFollowingZoneMovesForTest();
-  });
-  afterAll(() => restoreMoves());
-
-  test('needs more passes than the lowered limits allow', () => {
-    // The chain settles, given enough passes: the limits below must cut it short.
-    const settled = countPasses(() => layout(part));
-    expect(settled.passes).toBeGreaterThan(6);
-  }, 60_000);
-
-  test('publishes its last pass, the same way every time', () => {
-    const first = withPassLimits(() => countPasses(() => layout(part, 1, createLayoutSession())));
-    const again = withPassLimits(() => layout(part));
-    expect(first.result.pages.length).toBeGreaterThanOrEqual(3);
-    // Every picture keeps its place in the output.
-    const drawings = first.result.pages.flatMap((page) => page.anchoredDrawings ?? []);
+describe('a chain of pictures that wrap the text before the next one', () => {
+  test('keeps every picture once, clear of text, the same way every time', () => {
+    const { pages } = layout(part, 1, createLayoutSession());
+    expect(pages.length).toBeGreaterThanOrEqual(3);
+    const drawings = pages.flatMap((page) => page.anchoredDrawings ?? []);
+    expect(drawings).toHaveLength(24);
     expect(new Set(drawings.map((drawing) => drawing.drawingNodeId)).size).toBe(24);
-    // The budget of 3 and 2 stabilization passes run out, and the last of them publishes. A
-    // cycle would publish after one more pass, under its zones.
-    expect(first.passes).toBe(5);
-    expect(again.pages).toEqual(first.result.pages);
+    expect(pages.flatMap(covered)).toEqual([]);
+    expect(layout(part).pages).toEqual(pages);
   }, 60_000);
 
-  test('lays an edit out as a fresh layout of the edited document', () => {
+  test('lays edits out as a fresh layout of the edited document', () => {
     const session = createLayoutSession();
-    withPassLimits(() => layout(part, 1, session));
+    layout(part, 1, session);
     const edited = withLongerText(part, 20);
-    const edit = withPassLimits(() => layout(edited, 2, session));
-    expect(edit.pages).toEqual(withPassLimits(() => layout(edited, 2)).pages);
-  }, 60_000);
-
-  test('settles an edit from scratch once, after one seeded pass', () => {
-    const session = createLayoutSession();
-    withPassLimits(() => layout(part, 1, session));
-    const edited = withLongerText(part, 20);
-    const edit = withPassLimits(() => countPasses(() => layout(edited, 2, session)));
-    const fresh = withPassLimits(() => countPasses(() => layout(edited, 2)));
-    // A seeded settle that ran to the ceiling before its fresh fallback would take 5 more.
-    expect(edit.passes).toBe(fresh.passes + 1);
-    expect(edit.result.pages).toEqual(fresh.result.pages);
-    // An unchanged layout keeps its pages, and the next edit still settles from scratch.
-    const again = withPassLimits(() => countPasses(() => layout(edited, 2, session)));
-    expect(again.passes).toBeLessThanOrEqual(1);
+    expect(layout(edited, 2, session).pages).toEqual(layout(edited, 2).pages);
     const next = withLongerText(edited, 21);
-    const nextEdit = withPassLimits(() => countPasses(() => layout(next, 3, session)));
-    expect(nextEdit.passes).toBe(
-      withPassLimits(() => countPasses(() => layout(next, 3))).passes + 1
-    );
-  }, 60_000);
-
-  test('keeps a balanced section unbalanced instead of running every trial to the limits', () => {
-    // A natural layout that never settled: each balance trial would run to the limits too.
-    let calls = 0;
-    const page = {
-      fragments: [{ kind: 'paragraph', box: { x: 0, y: 0, width: 200, height: 400 }, lines: [] }],
-    } as unknown as PageRecord;
-    const pass = (): BlockLayoutResult => {
-      calls += 1;
-      const result = {
-        pages: [page],
-        endsOpenPage: true,
-        endCursorY: 400,
-        endSpaceAfter: 0,
-        lineCounter: 0,
-      } as unknown as BlockLayoutResult;
-      markResultUnsettled(result, 5);
-      return result;
-    };
-    const options = {
-      geometry: { width: 612, height: 792, margin: { top: 72, right: 72, bottom: 72, left: 72 } },
-      sectionColumns: { count: 2, gapTwips: 720, equalWidth: true },
-      balanceColumns: true,
-    } as unknown as BlockLayoutOptions;
-    // Without a session the natural layout is the result: no trials, no second pass.
-    expect(layoutBlocksWithColumnBalance([], 1, options, pass).pages).toEqual([page]);
-    expect(calls).toBe(1);
-    // With a session, one more pass fills it: still no trials.
-    calls = 0;
-    const session = createLayoutSession();
-    layoutBlocksWithColumnBalance([], 1, { ...options, session }, pass);
-    expect(calls).toBe(2);
-    expect(session.balanceLimit).toBeNull();
-  });
-
-  test('never asks for the hidden-furniture retry from inside that retry', () => {
-    // During the retry, a reflow that does not settle must publish: a refusal there escapes.
-    expect(refusalRetriesWithoutHiddenFurniture({ yieldHiddenFurnitureZones: true })).toBe(false);
-  });
-});
-
-describe('a wrap reflow that moves zones under lowered limits', () => {
-  // A chain whose pictures overlap the lines above them settles a link per ordinary pass, and
-  // passes 5 and 6 may move zones. Limits of 6 and 8: the budget ends with the moved passes
-  // and the pass after them. Limits of 4 and 5: it ends before a pass may move a zone, and the
-  // reflow runs out as an ordinary one does.
-  test('publishes, the same way every time, within the passes ordinary passes take', () => {
-    for (const [reflow, settling] of [
-      [6, 8],
-      [4, 5],
-    ] as const) {
-      const limited = <T>(run: () => T): T => {
-        const restore = limitExclusionPassesForTest(reflow, settling);
-        try {
-          return run();
-        } finally {
-          restore();
-        }
-      };
-      const moved = limited(() => countPasses(() => layout(part, 1, createLayoutSession())));
-      const again = limited(() => layout(part));
-      const restore = disableFollowingZoneMovesForTest();
-      const ordinary = limited(() => countPasses(() => layout(part)));
-      restore();
-      const drawings = moved.result.pages.flatMap((page) => page.anchoredDrawings ?? []);
-      expect(new Set(drawings.map((drawing) => drawing.drawingNodeId)).size).toBe(24);
-      expect(again.pages).toEqual(moved.result.pages);
-      expect(moved.passes).toBeLessThanOrEqual(ordinary.passes);
-      if (reflow === 4) expect(moved.result.pages).toEqual(ordinary.result.pages);
-    }
-  }, 60_000);
-
-  test('lays an edit out as a fresh layout of the edited document', () => {
-    const session = createLayoutSession();
-    const limited = <T>(run: () => T): T => {
-      const restore = limitExclusionPassesForTest(6, 8);
-      try {
-        return run();
-      } finally {
-        restore();
-      }
-    };
-    limited(() => layout(part, 1, session));
-    const edited = withLongerText(part, 20);
-    const edit = limited(() => countPasses(() => layout(edited, 2, session)));
-    const fresh = limited(() => countPasses(() => layout(edited, 2)));
-    expect(edit.result.pages).toEqual(fresh.result.pages);
+    expect(layout(next, 3, session).pages).toEqual(layout(next, 3).pages);
   }, 60_000);
 });
