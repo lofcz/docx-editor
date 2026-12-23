@@ -13,6 +13,30 @@ import type { SemanticLayoutOptions } from './semantic-layout-options.ts';
 import { styleSeparatorRanges } from './style-separator-group.ts';
 import { tocLinkRangesOf } from './toc-link-formatting.ts';
 
+/**
+ * Whether an empty paragraph gets no line: one that only bounds a table of contents (TOC, ECMA-376
+ * Part 1, 17.16.5.68) or that a shown field code takes the place of. The placeholder of an empty
+ * table of contents keeps its line.
+ */
+export function hidesEmptyLine(
+  paragraphId: string,
+  options: Pick<
+    SemanticLayoutOptions,
+    | 'fieldCodeRanges'
+    | 'tocFieldChromeParagraphIds'
+    | 'emptyTocPlaceholderParagraphIds'
+    | 'emptyTocSuppressedResultParagraphIds'
+  >
+): boolean {
+  if (options.fieldCodeRanges?.get(paragraphId)?.some((range) => range.suppressParagraph))
+    return true;
+  if (options.emptyTocPlaceholderParagraphIds?.has(paragraphId)) return false;
+  return (
+    options.tocFieldChromeParagraphIds?.has(paragraphId) === true ||
+    options.emptyTocSuppressedResultParagraphIds?.has(paragraphId) === true
+  );
+}
+
 /** The flow options a body paragraph takes straight from the layout options. */
 export function bodyParagraphOptionFlow(
   paragraph: OoxmlElement,
@@ -20,6 +44,7 @@ export function bodyParagraphOptionFlow(
 ): Partial<ParagraphFlowOptions> & Pick<TocParagraphFlowOptions, 'tocLinkStyleRanges'> {
   return {
     columnBreaksEndColumns: true,
+    ...(hidesEmptyLine(paragraph.id, options) ? { suppressEmptyPlaceholderLine: true } : {}),
     ...(options.projectLink ? { projectLink: options.projectLink } : {}),
     ...(options.projectFieldLink ? { projectFieldLink: options.projectFieldLink } : {}),
     showFieldCodes: options.showFieldCodes,

@@ -9,6 +9,7 @@
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { blockReservationToken } from '../block-reservations.ts';
+import { hidesEmptyLine } from '../body-paragraph-flow.ts';
 import { anchoredDrawingAtomsInParagraph } from '../drawing-atom-walk.ts';
 import type { ParagraphLayoutCache } from '../layout-cache.ts';
 import { readOnlyBreakCache } from '../paragraph-cache-peek.ts';
@@ -157,7 +158,9 @@ export class ParagraphBoxes {
   }
 
   private breakLines(entry: PreparedParagraph, before?: ParagraphBox): readonly PendingLine[] {
-    const { context, cache } = this.inputs;
+    const { context, cache: shared } = this.inputs;
+    // The key of a paragraph does not say that its line is hidden.
+    const cache = hidesEmptyLine(entry.paragraph.id, context.options) ? undefined : shared;
     const cached = entry.key === NO_KEY ? undefined : readOnlyBreakCache(cache)?.get(entry.key);
     if (cached) return cached;
     const request = paragraphLinesRequest(context, entry);
