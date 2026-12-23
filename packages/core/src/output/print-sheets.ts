@@ -9,7 +9,7 @@
 
 import { sheetPage } from '../layout/flow/view/page-place.ts';
 import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
-import type { SemanticLayout } from '../layout/semantic-records.ts';
+import type { PageRecord, SemanticLayout } from '../layout/semantic-records.ts';
 import { PAINTED_TEXT_CSS } from './painted-text-sheet.ts';
 import { paintSemanticLayoutWithAuthorSlots, type PaintOptions } from './semantic-paint.ts';
 
@@ -139,9 +139,11 @@ export async function paintPrintSheets(
   // group of pages is painted by itself, and the root shows only when all of them are there.
   root.style.display = 'none';
   for (let at = first; at < end && !cancelled(); at += PAGES_PER_STEP) {
-    const records = Array.from({ length: Math.min(PAGES_PER_STEP, end - at) }, (_, next) =>
-      sheetPage(sheets.page(at + next))
-    );
+    const records: PageRecord[] = [];
+    for (let index = at; index < Math.min(end, at + PAGES_PER_STEP); index += 1) {
+      const sheet = sheets.page(index);
+      if (sheet) records.push(sheetPage(sheet));
+    }
     const group = document.createElement('div');
     root.append(group);
     paintSemanticLayoutWithAuthorSlots(
