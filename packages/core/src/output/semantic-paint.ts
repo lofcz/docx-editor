@@ -119,6 +119,7 @@ import { paintPageChangeBars, type ChangeBarsMode } from './semantic-paint-chang
 import { applyHeaderFooterPaintChrome } from './semantic-paint-hf-chrome.ts';
 import { sheetPage } from '../layout/flow/view/page-place.ts';
 import { sheetContext, sheetsToDraw } from './semantic-paint-sheets.ts';
+import { paragraphSetKey } from './paragraph-set-key.ts';
 import { paintTextOnly } from './semantic-paint-text-only.ts';
 import { characterFillLayer } from './semantic-paint-character-fill.ts';
 import {
@@ -1923,9 +1924,7 @@ export function paintSemanticLayoutWithAuthorSlots(
     options.imageUrlPort !== undefined
       ? drawingUrlRegistryFor(container, options.imageUrlPort)
       : null;
-  const readOnlyKey = options.readOnlyParagraphIds
-    ? [...options.readOnlyParagraphIds].sort().join(',')
-    : '';
+  const readOnlyKey = paragraphSetKey(options.readOnlyParagraphIds);
   const emptyTocKey = options.emptyTocPlaceholderIds
     ? [...options.emptyTocPlaceholderIds].sort().join(',')
     : '';

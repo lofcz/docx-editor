@@ -26,11 +26,56 @@ export interface TocParagraphRange {
   readonly startsHere: boolean;
   readonly endsHere: boolean;
 }
-const cache = new FieldResultsModeMemo<object, readonly TocParagraphRange[]>();
-export function tocParagraphRanges(part: OoxmlPart): readonly TocParagraphRange[] {
+/** The ranges of a revision, grouped once for each question that a key asks of them. */
+interface TocRanges {
+  readonly all: readonly TocParagraphRange[];
+  readonly byParagraph: ReadonlyMap<string, readonly TocParagraphRange[]>;
+  readonly byToc: ReadonlyMap<string, readonly TocParagraphRange[]>;
+  readonly paragraphIds: ReadonlySet<string>;
+  readonly fullyProtected: ReadonlySet<string>;
+}
+const cache = new FieldResultsModeMemo<object, TocRanges>();
+const NO_RANGES: readonly TocParagraphRange[] = [];
+function tocRangesOf(part: OoxmlPart): TocRanges {
   const key = tocContentKey(part);
-  const cached = cache.get(key);
-  if (cached) return cached;
+  let ranges = cache.get(key);
+  if (!ranges) {
+    const all = readTocRanges(part);
+    const byParagraph = groupedBy(all, (range) => range.paragraphId);
+    ranges = {
+      all,
+      byParagraph,
+      byToc: groupedBy(all, (range) => range.toc.id),
+      paragraphIds: new Set(byParagraph.keys()),
+      fullyProtected: new Set(
+        all
+          .filter((r) => r.start === 0 && r.end === r.length && !holdsOnlyEndMark(r))
+          .map((r) => r.paragraphId)
+      ),
+    };
+    cache.set(key, ranges);
+  }
+  return ranges;
+}
+function groupedBy(
+  ranges: readonly TocParagraphRange[],
+  idOf: (range: TocParagraphRange) => string
+): ReadonlyMap<string, readonly TocParagraphRange[]> {
+  const groups = new Map<string, TocParagraphRange[]>();
+  for (const range of ranges) {
+    const group = groups.get(idOf(range));
+    if (group) group.push(range);
+    else groups.set(idOf(range), [range]);
+  }
+  return groups;
+}
+export function tocParagraphRanges(part: OoxmlPart): readonly TocParagraphRange[] {
+  return tocRangesOf(part).all;
+}
+function rangesInParagraph(part: OoxmlPart, paragraphId: string): readonly TocParagraphRange[] {
+  return tocRangesOf(part).byParagraph.get(paragraphId) ?? NO_RANGES;
+}
+function readTocRanges(part: OoxmlPart): readonly TocParagraphRange[] {
   const tocs = detectBodyTocs(part);
   const ranges: TocParagraphRange[] = [];
   for (const toc of tocs) {
@@ -59,42 +104,19 @@ export function tocParagraphRanges(part: OoxmlPart): readonly TocParagraphRange[
       });
     }
   }
-  cache.set(key, ranges);
   return ranges;
 }
-// A document may have many TOC fields (ECMA-376 Part 1 §17.16.5.68).
-// Group their paragraphs once for the hover and lock checks on this revision.
-const rangesByToc = new FieldResultsModeMemo<object, Map<string, TocParagraphRange[]>>();
+/** The ranges of one TOC (ECMA-376 Part 1 §17.16.5.68). A document may have many. */
 export function rangesForToc(part: OoxmlPart, id: string): readonly TocParagraphRange[] {
-  const key = tocContentKey(part);
-  let groups = rangesByToc.get(key);
-  if (!groups) {
-    groups = new Map();
-    for (const range of tocParagraphRanges(part)) {
-      const list = groups.get(range.toc.id);
-      if (list) list.push(range);
-      else groups.set(range.toc.id, [range]);
-    }
-    rangesByToc.set(key, groups);
-  }
-  return groups.get(id) ?? [];
+  return tocRangesOf(part).byToc.get(id) ?? NO_RANGES;
 }
-const paragraphIdCache = new FieldResultsModeMemo<object, ReadonlySet<string>>();
 /** The paragraphs that hold part of a TOC field, from {@link tocParagraphRanges}. */
 export function tocParagraphIdSet(part: OoxmlPart): ReadonlySet<string> {
-  const key = tocContentKey(part);
-  const cached = paragraphIdCache.get(key);
-  if (cached) return cached;
-  const ids = new Set(tocParagraphRanges(part).map((range) => range.paragraphId));
-  paragraphIdCache.set(key, ids);
-  return ids;
+  return tocRangesOf(part).paragraphIds;
 }
+/** The paragraphs that hold generated text only. The same set while no TOC changes. */
 export function fullyProtectedTocParagraphs(part: OoxmlPart): ReadonlySet<string> {
-  return new Set(
-    tocParagraphRanges(part)
-      .filter((r) => r.start === 0 && r.end === r.length && !holdsOnlyEndMark(r))
-      .map((r) => r.paragraphId)
-  );
+  return tocRangesOf(part).fullyProtected;
 }
 /** Whether the range's paragraph starts with the end mark, as a closing line does. */
 function holdsOnlyEndMark(range: TocParagraphRange): boolean {
@@ -136,11 +158,8 @@ export function tocAtPosition(
   /** TOCs that the write removes whole: a position in one of them is not a write into it. */
   removed: ReadonlySet<string> = NO_REMOVED_TOCS
 ): DetectedToc | undefined {
-  return tocParagraphRanges(part).find(
-    (r) =>
-      r.paragraphId === position.paragraphId &&
-      !removed.has(r.toc.id) &&
-      contains(r, position.offset)
+  return rangesInParagraph(part, position.paragraphId).find(
+    (r) => !removed.has(r.toc.id) && contains(r, position.offset)
   )?.toc;
 }
 /**
@@ -156,25 +175,9 @@ export function tocHoldsSpan(
   part: OoxmlPart,
   span: { readonly paragraphId: string; readonly start: number; readonly end: number }
 ): boolean {
-  const ranges = tocRangesByParagraph(part).get(span.paragraphId);
-  if (!ranges) return false;
-  return ranges.some((r) => rangeTouches(r, span.start, span.end));
-}
-const byParagraph = new WeakMap<OoxmlPart, ReadonlyMap<string, readonly TocParagraphRange[]>>();
-/** The TOC ranges of each paragraph, so a read over many spans looks each one up once. */
-function tocRangesByParagraph(part: OoxmlPart): ReadonlyMap<string, readonly TocParagraphRange[]> {
-  let map = byParagraph.get(part);
-  if (!map) {
-    const grouped = new Map<string, TocParagraphRange[]>();
-    for (const r of tocParagraphRanges(part)) {
-      const list = grouped.get(r.paragraphId);
-      if (list) list.push(r);
-      else grouped.set(r.paragraphId, [r]);
-    }
-    map = grouped;
-    byParagraph.set(part, map);
-  }
-  return map;
+  return rangesInParagraph(part, span.paragraphId).some((r) =>
+    rangeTouches(r, span.start, span.end)
+  );
 }
 export function selectionTouchesTocRange(
   part: OoxmlPart,
@@ -185,9 +188,7 @@ export function selectionTouchesTocRange(
   if (anchor.paragraphId === head.paragraphId) {
     const start = Math.min(anchor.offset, head.offset),
       end = Math.max(anchor.offset, head.offset);
-    return tocParagraphRanges(part).some(
-      (r) => r.paragraphId === anchor.paragraphId && rangeTouches(r, start, end)
-    );
+    return rangesInParagraph(part, anchor.paragraphId).some((r) => rangeTouches(r, start, end));
   }
   // Whole controls can be removed by a surrounding selection. The operation guard checks
   // writes into generated paragraphs; selection endpoints catch edits starting inside one.
@@ -216,22 +217,21 @@ export function opTouchesTocRange(
   // the table it names. It is not an edit of generated text, so the guard does not stop it.
   if (op.op === 'rewriteTocPageNumbers') return false;
   const all = tocParagraphRanges(part);
-  const ranges =
-    removedTocIds.size === 0 ? all : all.filter((range) => !removedTocIds.has(range.toc.id));
-  if (ranges.length === 0) return false;
+  if (all.length === 0 || all.every((range) => removedTocIds.has(range.toc.id))) return false;
+  const rangesIn = (paragraphId: string) =>
+    rangesInParagraph(part, paragraphId).filter((range) => !removedTocIds.has(range.toc.id));
   // A block before a paragraph inside an existing TOC would land in its field.
   if (op.op === 'insertToc' || op.op === 'insertTable') {
     // A split anchor is a TOC paragraph cut in two: any TOC paragraph refuses it.
     if (op.splitAt !== undefined) {
-      return ranges.some((r) => r.paragraphId === op.beforeParagraphId);
+      return rangesIn(op.beforeParagraphId).length > 0;
     }
     return tocRefusesInsertBefore(part, op.beforeParagraphId);
   }
   const reach = treeOpReach(op);
   if (reach.kind === 'nodes') {
     return reach.targets.some((target) =>
-      ranges.some((r) => {
-        if (target.nodeId !== r.paragraphId) return false;
+      rangesIn(target.nodeId).some((r) => {
         if (target.range) {
           const { start, end } = target.range;
           return rangeTouches(r, before(r.paragraphId, start), before(r.paragraphId, end));
@@ -251,14 +251,13 @@ export function opTouchesTocRange(
   if (reach.kind === 'control' && reach.at && !reach.replacesContent) {
     const { paragraphId } = reach.at;
     const offset = before(paragraphId, reach.at.offset);
-    return ranges.some((r) => r.paragraphId === paragraphId && rangeTouches(r, offset, offset));
+    return rangesIn(paragraphId).some((r) => rangeTouches(r, offset, offset));
   }
   // Page setup names the paragraph whose section it writes; the section is not TOC content.
   if (op.op === 'setSectionProperties') return false;
   // Retain the existing refusal for paragraph ids in other operation shapes.
-  const ids = new Set(ranges.map((r) => r.paragraphId));
   const inspect = (value: unknown, key = ''): boolean => {
-    if (typeof value === 'string') return /(?:Id|Ids)$/.test(key) && ids.has(value);
+    if (typeof value === 'string') return /(?:Id|Ids)$/.test(key) && rangesIn(value).length > 0;
     if (Array.isArray(value)) return value.some((v) => inspect(v, key));
     return (
       !!value && typeof value === 'object' && Object.entries(value).some(([k, v]) => inspect(v, k))
@@ -315,11 +314,11 @@ export function batchTouchesTocRange(
  */
 export function tocProtectsParagraph(part: OoxmlPart, paragraphId: string): boolean {
   // Looked up per paragraph: a toolbar read over Select All asks this of every paragraph.
-  return tocRangesByParagraph(part).get(paragraphId)?.some(paragraphWriteTouches) ?? false;
+  return rangesInParagraph(part, paragraphId).some(paragraphWriteTouches);
 }
 /** Whether a paragraph is a closing line: it starts with a TOC's end mark. */
 export function tocIsClosingLine(part: OoxmlPart, paragraphId: string): boolean {
-  return tocParagraphRanges(part).some((r) => r.paragraphId === paragraphId && holdsOnlyEndMark(r));
+  return rangesInParagraph(part, paragraphId).some(holdsOnlyEndMark);
 }
 /**
  * The paragraph a block inserted at the caret (a table or a TOC) goes before. A block goes
@@ -338,13 +337,11 @@ export function tocBlockAnchor(part: OoxmlPart, paragraphId: string): string | n
  * TOC paragraph except the one where a TOC begins, since a block there would land in the field.
  */
 export function tocRefusesInsertBefore(part: OoxmlPart, paragraphId: string): boolean {
-  return tocParagraphRanges(part).some((r) => r.paragraphId === paragraphId && !r.startsHere);
+  return rangesInParagraph(part, paragraphId).some((r) => !r.startsHere);
 }
 /** Whether the TOC guard refuses a section mark on a paragraph (see `opTouchesTocRange`). */
 export function tocRefusesSectionMark(part: OoxmlPart, paragraphId: string): boolean {
-  return tocParagraphRanges(part).some(
-    (r) => r.paragraphId === paragraphId && !holdsOnlyEndMark(r)
-  );
+  return rangesInParagraph(part, paragraphId).some((r) => !holdsOnlyEndMark(r));
 }
 /**
  * Whether the TOC guard refuses a join of `paragraphIds` into the first one: every one
@@ -356,9 +353,8 @@ export function tocRefusesJoin(
   paragraphIds: readonly string[],
   removed: ReadonlySet<string> = NO_REMOVED_TOCS
 ): boolean {
-  const ranges = tocParagraphRanges(part).filter((r) => !removed.has(r.toc.id));
   return paragraphIds.some((id, index) =>
-    ranges.some((r) => r.paragraphId === id && !(index === 0 && r.endsHere))
+    rangesInParagraph(part, id).some((r) => !removed.has(r.toc.id) && !(index === 0 && r.endsHere))
   );
 }
 /**
@@ -379,9 +375,7 @@ export function tocRefusesTextWrite(
 }
 /** Whether the end of a paragraph, where an anchored object is inserted, is generated. */
 export function tocAtParagraphEnd(part: OoxmlPart, paragraphId: string): boolean {
-  return tocParagraphRanges(part).some(
-    (r) => r.paragraphId === paragraphId && contains(r, r.length)
-  );
+  return rangesInParagraph(part, paragraphId).some((r) => contains(r, r.length));
 }
 /** One paragraph's selected span, `[start, end)` in its own offsets. */
 export interface TocSelectedSpan {
@@ -403,11 +397,9 @@ export function tocRefusesRunFormatting(
   spans: readonly TocSelectedSpan[],
   { whole, writesEmptyMark }: { readonly whole: boolean; readonly writesEmptyMark: boolean }
 ): boolean {
-  const ranges = tocParagraphRanges(part);
-  if (ranges.length === 0 || spans.length === 0) return false;
+  if (tocParagraphRanges(part).length === 0 || spans.length === 0) return false;
   const reaches = (span: TocSelectedSpan, inside: boolean) =>
-    ranges.some((r) => {
-      if (r.paragraphId !== span.paragraphId) return false;
+    rangesInParagraph(part, span.paragraphId).some((r) => {
       if (span.start === span.end)
         return writeLandsInside(r, span.start) || (writesEmptyMark && r.length === 0);
       const end = Math.min(span.end, r.length);
@@ -429,10 +421,8 @@ export function tocRefusesParagraphFormatting(
   paragraphIds: readonly string[],
   whole: boolean
 ): boolean {
-  const ranges = tocParagraphRanges(part);
-  if (ranges.length === 0 || paragraphIds.length === 0) return false;
-  const touches = (id: string) =>
-    ranges.some((r) => r.paragraphId === id && paragraphWriteTouches(r));
+  if (tocParagraphRanges(part).length === 0 || paragraphIds.length === 0) return false;
+  const touches = (id: string) => rangesInParagraph(part, id).some(paragraphWriteTouches);
   return whole ? paragraphIds.some(touches) : paragraphIds.every(touches);
 }
 
@@ -542,12 +532,10 @@ export function tocForElement(
   const owner = tocChromeOwningParagraph(part, paragraphId);
   if (owner) return owner;
   const run = target?.closest<HTMLElement>('[data-start]');
-  return tocParagraphRanges(part).find(
-    (range) =>
-      range.paragraphId === paragraphId &&
-      (run
-        ? Number(run.dataset.start) < range.end && Number(run.dataset.end) > range.start
-        : range.start === 0 && range.end === range.length)
+  return rangesInParagraph(part, paragraphId).find((range) =>
+    run
+      ? Number(run.dataset.start) < range.end && Number(run.dataset.end) > range.start
+      : range.start === 0 && range.end === range.length
   )?.toc;
 }
 

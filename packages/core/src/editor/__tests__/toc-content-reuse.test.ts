@@ -5,7 +5,12 @@ import { readOoxmlPart, type OoxmlPart } from '../../store/package/ooxml-tree.ts
 import { tocContentKey } from '../../store/package/toc-content-key.ts';
 import { detectBodyTocs } from '../../store/package/toc-detect.ts';
 import { applyTreeOp } from '../../store/store/tree-ops.ts';
-import { rangesForToc, tocParagraphIdSet, tocParagraphRanges } from '../surface-toc-ranges.ts';
+import {
+  fullyProtectedTocParagraphs,
+  rangesForToc,
+  tocParagraphIdSet,
+  tocParagraphRanges,
+} from '../surface-toc-ranges.ts';
 
 const run = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`;
 const toc = (entry: string) =>
@@ -46,6 +51,7 @@ test('reuse the same complete range sets across outside text edits and paragraph
   const second = detectBodyTocs(part)[1]!.id;
   const group = rangesForToc(part, second);
   const ids = tocParagraphIdSet(part);
+  const guarded = fullyProtectedTocParagraphs(part);
   expect(group).toHaveLength(3);
   const typed = outside(part, false);
   const split = outside(typed, true);
@@ -53,6 +59,7 @@ test('reuse the same complete range sets across outside text edits and paragraph
     expect(tocParagraphRanges(edited)).toBe(ranges);
     expect(rangesForToc(edited, second)).toBe(group);
     expect(tocParagraphIdSet(edited)).toBe(ids);
+    expect(fullyProtectedTocParagraphs(edited)).toBe(guarded);
   }
   const edit = applyTreeOp(split, {
     op: 'insertText',
