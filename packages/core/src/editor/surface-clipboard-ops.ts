@@ -69,8 +69,7 @@ import { refreshedCellSelection } from '../layout/semantic-cell-selection.ts';
 import { paragraphIndexIn } from '../layout/document-order.ts';
 import type { OoxmlPart } from '@docx-editor.dev/core/store';
 import { parentNodeOf } from '../store/package/ooxml-edit.ts';
-import { stagedPaste } from './clipboard-paste-stage.ts';
-import type { FragmentPasteEnd, PasteStage } from '../store/store/tree-package-fragment.ts';
+import type { FragmentPasteEnd } from '../store/store/tree-package-fragment.ts';
 import { clampTextFormPaste } from './text-form-field-paste.ts';
 import {
   caretRowsTarget,
@@ -138,7 +137,7 @@ export interface SurfaceClipboardDeps {
   projectionSources?(at: SemanticPosition): Pick<HtmlProjectionSources, 'room' | 'linkedPictures'>;
   /** Load the pictures that a paste named by address. */
   loadLinkedPictures?(sources: readonly string[]): void;
-  restoreWholeCut?(text: string, html: string | null, stage?: PasteStage): boolean | null;
+  restoreWholeCut?(text: string, html: string | null): boolean | null;
   localStyles?(text: string, html: string, bytes: Uint8Array): void;
   replacementRange?(): { from: SemanticPosition; to: SemanticPosition };
   /** Range-edit lane: the current selection as a history mark. */
@@ -237,7 +236,7 @@ export interface SurfaceClipboardOps {
     options?: { readonly requireFullFragment?: boolean; readonly fragmentOnly?: boolean }
   ): CopyFlavours;
   /** The paste router entry — fidelity order with continuous degrade to plain. */
-  pasteRichNow(text: string, html: string | null, rtf?: string, stage?: PasteStage): boolean;
+  pasteRichNow(text: string, html: string | null, rtf?: string): boolean;
   /** Arm Cmd+Shift+V: the next paste inside the deadline routes plain. */
   armForcePlainPaste(): void;
 }
@@ -269,12 +268,6 @@ export function createSurfaceClipboardOps(
   /** The cut that the paste the router runs pastes, or null (`clipboard-cut-link.ts`). */
   let pastingCut: string | null = null;
   let pastingWholeWords = false;
-  /** The host's part of the paste the router runs (`clipboard-paste-stage.ts`). */
-  let pasting = stagedPaste(undefined);
-
-  /** Land a fragment, as the paste of the pending cut when it is one, with the host's part. */
-  const landFragment = (ofCut: boolean, run: Parameters<typeof pasting.land>[0]) =>
-    asPasteOfCut(ofCut ? pastingCut : null, () => pasting.land(run));
 
   const refuse = (reason: string): void =>
     deps.commit(
@@ -711,7 +704,7 @@ export function createSurfaceClipboardOps(
         const historyGroup = deps.historyGroup();
         // Only the fragment the cut embedded is that cut's content. A suggested paste moves
         // nothing: the cut text shows struck through until a reviewer accepts the deletion.
-        const result = landFragment(ownCopy && !suggestion, () =>
+        const result = asPasteOfCut(ownCopy && !suggestion ? pastingCut : null, () =>
           session.applyFragmentPaste(
             { kind: 'body' },
             {
@@ -727,7 +720,6 @@ export function createSurfaceClipboardOps(
               ...(suggestion ? { revision: suggestion } : {}),
               ...(historyGroup !== undefined ? { historyGroup } : {}),
               ...(cells ? { cells } : {}),
-              ...(pasting.stage ? { stage: pasting.stage } : {}),
             }
           )
         );
@@ -825,7 +817,7 @@ export function createSurfaceClipboardOps(
         const historyGroup = deps.historyGroup();
         // Rows pasted from the session's last cut are a move of the cut rows, as any other
         // paste of that cut is (`clipboard-cut-link.ts`): a peer's typing in them follows.
-        const result = landFragment(ownCopy && !suggestion, () =>
+        const result = asPasteOfCut(ownCopy && !suggestion ? pastingCut : null, () =>
           session.applyFragmentPaste(
             { kind: 'body' },
             {
@@ -837,7 +829,6 @@ export function createSurfaceClipboardOps(
               ...(actorId !== undefined ? { actorId } : {}),
               ...(suggestion ? { revision: suggestion } : {}),
               ...(historyGroup !== undefined ? { historyGroup } : {}),
-              ...(pasting.stage ? { stage: pasting.stage } : {}),
             }
           )
         );
@@ -862,12 +853,7 @@ export function createSurfaceClipboardOps(
   }
 
   /** The paste router entry — fidelity order with continuous degrade to plain. */
-  function pasteRichNow(
-    text: string,
-    html: string | null,
-    rtf?: string,
-    stage?: PasteStage
-  ): boolean {
+  function pasteRichNow(text: string, html: string | null, rtf?: string): boolean {
     const forcePlain =
       forcePlainPasteArmedAt !== null &&
       deps.now() - forcePlainPasteArmedAt < FORCE_PLAIN_PASTE_WINDOW_MS;
@@ -905,7 +891,7 @@ export function createSurfaceClipboardOps(
     // A text box takes the plain lane: an HTML-only payload brings its visible text there.
     const typed =
       placed && !forcePlain && html && text.trim() === '' ? plainTextFromHtml(html) || text : text;
-    const landed = routeRichPaste(typed, html, forcePlain, rtf, stage);
+    const landed = routeRichPaste(typed, html, forcePlain, rtf);
     // A paste into a text box that lands nothing leaves the box, so the next key does not
     // replace the text the paste selected, and reports that it landed nothing: the store's
     // refusal, such as a locked content control, stays the published reason.
@@ -920,29 +906,25 @@ export function createSurfaceClipboardOps(
     text: string,
     html: string | null,
     forcePlain: boolean,
-    rtf?: string,
-    stage?: PasteStage
+    rtf?: string
   ): boolean {
     // Read again: a paste into a text box takes the text box's plain lane.
     const richStory = (deps.richPasteAllowed?.() ?? true) && deps.storyScope().kind === 'body';
     if (
       richStory &&
       deps.pendingPaste?.(text, forcePlain ? null : html, () =>
-        routeRichPaste(text, html, forcePlain, rtf, stage)
+        routeRichPaste(text, html, forcePlain, rtf)
       )
     )
       return true;
     pasteKeptOnlyText = false;
     routedPlainText = text;
     const restored =
-      !forcePlain && richStory && !deps.cellSelection()
-        ? deps.restoreWholeCut?.(text, html, stage)
-        : null;
+      !forcePlain && richStory && !deps.cellSelection() ? deps.restoreWholeCut?.(text, html) : null;
     if (restored != null) return restored;
     // A paste of this session's last cut moves the cut content (`clipboard-cut-link.ts`).
     pastingCut = forcePlain ? null : pastedCutOf(session, html);
     pastingWholeWords = !forcePlain && isWordPaste(session, html);
-    pasting = stagedPaste(stage);
     const lane = routePaste(
       {
         richLaneOpen:
@@ -967,12 +949,19 @@ export function createSurfaceClipboardOps(
         }),
       }
     );
-    pasting.finish();
     if (lane === 'unsupported-content') {
       // Read again only on refusal: a chart refuses with the sentence hosts translate.
       const fragment = html ? fragmentFromHtml(html) : null;
       const chart = fragment !== null && fragmentRefusalOf(fragment.bytes) === 'chart';
-      refuse(chart ? CHART_CLIPBOARD_REASON : 'unsupported-content');
+      deps.commit(
+        () =>
+          ({
+            committed: false,
+            rejected: true,
+            opCount: 0,
+            reason: chart ? CHART_CLIPBOARD_REASON : 'unsupported-content',
+          }) as TreeApplyResult
+      );
       return false;
     }
     // A rich paste that would split field codes landed as plain text: an informational

@@ -8,7 +8,6 @@ import { fillPendingPicture } from '../store/store/tree-package-pending-pictures
 import { chartLanesFor } from '../store/store/tree-package-charts.ts';
 import { embeddedObjectLanesFor } from '../store/store/tree-package-embedded-objects.ts';
 import { createSessionPackageWriter } from './session-package-writer.ts';
-import { runSessionStage } from './tree-session-stage.ts';
 // The editor and the binding share one canonical editing session. Only the binding
 // entry supplies the optional projection methods from session-projection.ts.
 
@@ -1244,13 +1243,7 @@ export function openSession<Extension extends object>(
       applyDrawingFrameOps: (scope, ops) => applyDrawingFrameOps(packageStore, scope, ops),
       charts: () => chartLanesFor(packageStore),
       embeddedObjects: () => embeddedObjectLanesFor(packageStore),
-      applyFragmentPaste: (scope, input) =>
-        packageStore.applyFragmentPaste(
-          scope,
-          input.stage
-            ? { ...input, stage: (ctx) => void runSessionStage(input.stage, ctx, () => {}) }
-            : input
-        ),
+      applyFragmentPaste: (scope, input) => packageStore.applyFragmentPaste(scope, input),
       replacePackage: (pkg) => replaceWholePackage(packageStore, pkg),
       applyPackageUpdate: (pkg) => applyPackageUpdate(packageStore, pkg),
     },

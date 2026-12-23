@@ -33,7 +33,6 @@ import { findNode } from '../package/ooxml-edit.ts';
 import { storyParagraphs, storyRootsOf } from '../package/story-blocks.ts';
 import type { PackageTransactResult, StoryScope, TreePackageStore } from './tree-package-store.ts';
 import type { TreeDocOp } from './tree-op-types.ts';
-import type { TransactionContext } from './tree-store.ts';
 import type { RevisionAttributionInput } from './tree-op-validate.ts';
 import { trackedFragment } from './clipboard-fragment-tracked.ts';
 import { expandedForCells } from './fragment-cell-source.ts';
@@ -105,16 +104,7 @@ export interface FragmentPasteInput {
    * @internal
    */
   readonly landing?: (story: OoxmlPart) => FragmentLanding | null;
-  /**
-   * Complete the content that just landed, in the same transaction: the document never shows it
-   * without this step, and one undo takes back both. A host uses it to give copied blocks ids of
-   * their own. A throw discards the whole transaction and reaches the caller.
-   */
-  readonly stage?: (ctx: TransactionContext) => void;
 }
-
-/** A host's part of a paste ({@link FragmentPasteInput.stage}). @internal */
-export type PasteStage = NonNullable<FragmentPasteInput['stage']>;
 
 /** The ops and the landing point that {@link FragmentPasteInput.landing} reads. @internal */
 export interface FragmentLanding {
@@ -369,7 +359,7 @@ export function applyFragmentPaste(
               });
               return;
             }
-            if (ctx.apply({ op: 'pasteTableRows', ...input.tableRows, blocks })) input.stage?.(ctx);
+            ctx.apply({ op: 'pasteTableRows', ...input.tableRows, blocks });
             return;
           }
           if (expanded && input.cells) {
@@ -400,7 +390,6 @@ export function applyFragmentPaste(
               next += count;
               if (!applied) return;
             }
-            input.stage?.(ctx);
             return;
           }
           if (
@@ -425,7 +414,6 @@ export function applyFragmentPaste(
               revision: input.revision,
             });
           }
-          input.stage?.(ctx);
         },
         {
           story,

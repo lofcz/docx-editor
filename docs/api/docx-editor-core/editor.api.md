@@ -4491,7 +4491,7 @@ export interface PaginatedSurface extends SurfaceBlockReservations, SurfaceConte
     overlayCoordinates(): SurfaceOverlayCoordinates;
     park(): void;
     parked(): boolean;
-    pasteRich(text: string, html: string | null, rtf?: string, stage?: TreeApplyOptions['stage']): boolean;
+    pasteRich(text: string, html: string | null, rtf?: string): boolean;
     planRangeDeletion(range: SemanticSelection): {
         readonly ops: readonly TreeDocOp[];
         readonly replaceAt: SemanticPosition;

@@ -2106,7 +2106,6 @@ export interface FragmentPasteInput {
     readonly paragraphId: string;
     readonly priorOps?: readonly TreeDocOp[];
     readonly revision?: RevisionAttributionInput;
-    readonly stage?: (ctx: TreeTransactionContext) => void;
     readonly tableRows?: {
         readonly rowId: string;
         readonly tableId: string;
