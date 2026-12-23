@@ -328,6 +328,51 @@ test('an item read alone is the item of the walk', () => {
   for (const [id, item] of read) expect(items.get(part, root, id, look)).toBe(item);
 });
 
+test('a story with LISTNUM fields counts in a walk, through the same reader', () => {
+  const field = (instruction: string) =>
+    `<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> ${instruction} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`;
+  const numbering = numberingPart(abstract(0, [{ start: 1 }, { start: 1 }]) + num(1, 0));
+  const pkg = open(
+    plain() + item(1, 0) + field('LISTNUM \\l 1') + item(1, 0) + item(1, 0),
+    numbering
+  );
+  const changes = new DocumentChanges(pkg, createParagraphRoles());
+  const items = new StoryListItems({
+    storyIndex: (root) => changes.story(root),
+    listCounters: (root, place) => changes.listCounters(root, place),
+    renumbered: (root) => changes.renumbered(root),
+  });
+  const look = {
+    numbering: buildNumberingIndex(pkg.parts.get(NUMBERING)!.root),
+    styles: buildStyleCascadeTable(null),
+    isFontAvailable: undefined,
+  };
+  const markers = (of: OoxmlPackage) =>
+    storyParagraphs(bodyOf(of)).map(
+      ({ id }) => items.get(of.parts.get(DOCUMENT)!, bodyOf(of), id, look)?.markerText
+    );
+  // The field counts on the list of the item before it.
+  expect(markers(pkg)).toEqual([undefined, '1.', undefined, '3.', '4.']);
+  const [first, one, listNum, ...rest] = bodyOf(pkg).children;
+  const typed = JSON.parse(JSON.stringify(first).replace(/p\d+/, 'typed')) as OoxmlElement;
+  const plainEdit = withChildren(pkg, bodyOf(pkg).id, [typed, one!, listNum!, ...rest]);
+  record(changes, plainEdit);
+  const walk = (of: OoxmlPackage) => items.walked(of.parts.get(DOCUMENT)!, bodyOf(of), look);
+  const before = walk(pkg);
+  expect(walk(plainEdit)).toBe(before);
+  const shorter = withChildren(plainEdit, bodyOf(pkg).id, [typed, listNum!, ...rest]);
+  record(changes, shorter);
+  // Without an item before it the field counts on a list of its own.
+  expect(markers(shorter)).toEqual([undefined, undefined, '1.', '2.']);
+  const told: (string | undefined)[] = [];
+  for (;;) {
+    const next = items.nextMoved(shorter.parts.get(DOCUMENT)!, bodyOf(shorter), look);
+    if (!next) break;
+    told.push(next.item?.markerText);
+  }
+  expect(told).toEqual(['1.', '2.', undefined]);
+});
+
 test('a later item changes when the item that spent a restart goes', () => {
   const numbering = numberingPart(
     abstract(0, [{ start: 1 }]) + num(1, 0, [[0, 1]]) + num(2, 0, [[0, 1]])
