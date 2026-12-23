@@ -1,3 +1,4 @@
+import { ChildFinder } from '../store/package/child-edits.ts';
 import { framedTokenJoin } from './layout-cache.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlProperty } from '@docx-editor.dev/core/store';
 
@@ -42,13 +43,14 @@ export function styleSeparatorToken(
   const tokens = members.map((member) => token(member.paragraph));
   return tokens.some(Boolean) ? framedTokenJoin(tokens) : '';
 }
+const grouped = new ChildFinder((block) => groups.has(block));
 const sourceBlockMemos = new WeakMap<readonly OoxmlElement[], readonly OoxmlElement[]>();
 export function styleSeparatorSourceBlocks(
   blocks: readonly OoxmlElement[]
 ): readonly OoxmlElement[] {
   const cached = sourceBlockMemos.get(blocks);
   if (cached) return cached;
-  if (!blocks.some((block) => groups.has(block))) return blocks;
+  if (grouped.in(blocks).length === 0) return blocks;
   const result: OoxmlElement[] = [];
   for (const block of blocks) {
     const members = groups.get(block);
