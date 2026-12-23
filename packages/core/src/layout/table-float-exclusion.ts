@@ -339,21 +339,16 @@ function cellsTopAtAnchor(
   return tableFloatOriginY(float, 0, flow.verticalFrames);
 }
 
-/** A page- or margin-positioned table that reaches below the bottom margin breaks in flow. */
+/**
+ * A page- or margin-positioned table that reaches below the bottom margin breaks in flow. It is
+ * measured at the widths that placement lays it out at.
+ */
 function breaksAcrossPages(
   table: OoxmlElement,
   deps: TableFlowDeps,
   flow: FloatAdmissionFlow
 ): boolean {
-  const structure = readTableStructure(
-    table,
-    flow.width,
-    0,
-    deps.styleCascade,
-    deps.displayMode,
-    deps.revisionAuthorFilter,
-    deps.compatibilityMode
-  );
+  const structure = floatTableStructure(table, flow.width, deps);
   return (
     !!structure &&
     pinnedTableBreak(table, structure, deps, {
