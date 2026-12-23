@@ -9,7 +9,7 @@
 
 import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
 import { ownMarkReferences } from '../../boxes/own-mark-references.ts';
-import { isCarriedHeadRow } from '../../table-carried-head-row.ts';
+import { isCarriedHeadRow, withCarriedHeads } from '../../table-carried-head-row.ts';
 import { tableContentOf, type TableContent } from '../../boxes/table-boxes.ts';
 import { keepRun, keptRun } from '../../boxes/table-memory.ts';
 import {
@@ -22,7 +22,7 @@ import {
   type TableRunStart,
 } from '../../boxes/table-run.ts';
 import { isOutOfFlowFragment } from '../../fragment-flow.ts';
-import type { TableFragmentRecord } from '../../semantic-records.ts';
+import type { TableFragmentRecord, TableRowFragmentRecord } from '../../semantic-records.ts';
 import { readTableStructure, type SemanticTableRow } from '../../semantic-table.ts';
 import { measureRowHeight } from '../../semantic-table-layout.ts';
 import { shiftBlocks } from '../../table-fragment-finalize.ts';
@@ -220,15 +220,22 @@ function limitOfNotes(
   const { rows, box } = fragment;
   const ownMarks = ownMarkReferences(table, deps.displayMode, deps.revisionAuthorFilter);
   let opensPart = true;
+  let carried: TableRowFragmentRecord[] = [];
   for (const [at, row] of rows.entries()) {
     if (row.isHeaderRepeat) continue;
+    // Text of a merge from the page before breaks together with the row that it stands beside.
+    if (isCarriedHeadRow(row)) {
+      carried.push(row);
+      continue;
+    }
     const above = rows[at - 1];
     const movable = opensPart ? pageHoldsContent : !!above && !recordKeepsWithNext(above);
     const keepsStart = !opensPart && !!above && !above.isHeaderRow && recordKeepsWithNext(above);
     const place = { blockTop: opensPart ? box.y : row.box.y, movable, keepsStart };
-    // Text of a merge from the page before stands in a row of no height, with the row below it.
-    opensPart &&= isCarriedHeadRow(row);
-    for (const { references, place: at, endsAt } of noteReferencesOfRow(row, {
+    opensPart = false;
+    const whole = withCarriedHeads(carried, row);
+    carried = [];
+    for (const { references, place: at, endsAt } of noteReferencesOfRow(whole, {
       ...place,
       wholeHeight: () => {
         const own = structure?.rows.find(({ id }) => id === row.id);
