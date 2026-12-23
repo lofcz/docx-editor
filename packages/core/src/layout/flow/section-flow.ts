@@ -20,8 +20,6 @@ import { pageFiller } from './fill/fill-page.ts';
 import type { FlowRules } from './fill/flow-rules.ts';
 import { tableFragment } from './fill/table-rows.ts';
 import { lineAt, lineCount } from './fill/line-runs.ts';
-import type { LegacyFlowFeature } from './legacy-routes.ts';
-import { legacyFeatureOfBlock, legacyFeatureOfBox } from './section-route.ts';
 import type {
   FlowBlock,
   FlowFacts,
@@ -37,7 +35,7 @@ export interface SectionPass {
   readonly boxes: ParagraphBoxes;
   readonly context: ParagraphLinesContext;
   readonly listItems: ReadonlyMap<string, ResolvedListItem> | undefined;
-  /** What tables are placed with, without a place in the flow (`stillTableDeps`). */
+  /** What tables are placed with, without a place in the flow (`tableInputsOf`). */
   readonly tables: TableFlowDeps;
   readonly rules: FlowRules;
   readonly geometry: PageGeometry;
@@ -84,29 +82,12 @@ export class SectionFlow {
     return this.records.kept;
   }
 
-  /** A block that the flow does not lay out yet. While it stays, the section is refused. */
-  private refusal: { readonly entry: PreparedBlock; readonly feature: LegacyFlowFeature } | null =
-    null;
-  get refused(): LegacyFlowFeature | null {
-    return this.refusal?.feature ?? null;
-  }
-
-  /**
-   * The pages of the section, or null when a block needs today's driver (`refused`). They are
-   * the same array when nothing changed.
-   */
-  update(pass: SectionPass): readonly PageRecord[] | null {
-    if (this.refusal && pass.prepared.includes(this.refusal.entry)) return null;
-    this.refusal = null;
-    for (const entry of pass.prepared) {
-      const feature = legacyFeatureOfBlock(entry, pass.context.options.inlineDrawingLayout);
-      if (feature) return this.refuse(entry, feature);
-    }
+  /** The pages of the section. They are the same array when nothing changed. */
+  update(pass: SectionPass): readonly PageRecord[] {
     const environment = `${pass.boxes.inputs.environment}\0${JSON.stringify([pass.rules, pass.geometry, pass.column, [0, 1, 2, 3].map((page) => pass.heightOf(page))])}`;
     const same = this.last !== null && this.environment === environment;
     this.tables.enter({ deps: pass.tables, environment: pass.boxes.inputs.environment });
     const blocks = this.blocksOf(pass, same ? this.last : null);
-    if (!blocks) return null;
     this.filled = 0;
     this.placed = 0;
     const sameShell = this.last?.pass.shell === pass.shell;
@@ -128,19 +109,11 @@ export class SectionFlow {
     return this.pages;
   }
 
-  private refuse(entry: PreparedBlock, feature: LegacyFlowFeature): null {
-    this.refusal = { entry, feature };
-    this.pages = [];
-    this.flow = null;
-    this.last = null;
-    return null;
-  }
-
   /** The blocks of this pass. A block that did not change, nor its neighbours, is the same. */
   private blocksOf(
     pass: SectionPass,
     last: { readonly pass: SectionPass; readonly blocks: readonly FlowBlock[] } | null
-  ): readonly FlowBlock[] | null {
+  ): readonly FlowBlock[] {
     const { prepared, boxes, context, listItems, rules, heightOf } = pass;
     const was = last?.pass.prepared ?? [];
     const known = last?.blocks ?? [];
@@ -168,10 +141,7 @@ export class SectionFlow {
         continue;
       }
       const before = earlier.get(entry.paragraph.id) as ParagraphBox | undefined;
-      const box = boxes.boxOf(entry, undefined, before);
-      const feature = legacyFeatureOfBox(box);
-      if (feature) return this.refuse(entry, feature);
-      made.push(box);
+      made.push(boxes.boxOf(entry, undefined, before));
     }
     const boxesOf = [
       ...known.slice(0, from).map(({ box }) => box),

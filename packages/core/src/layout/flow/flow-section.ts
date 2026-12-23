@@ -71,10 +71,6 @@ export function flowSection(
       pageClip: () => clipOf(page),
     }),
   });
-  if (!made) {
-    count(flow.refused!);
-    return null;
-  }
   // The driver published the pages of the last pass with their fields and controls filled in.
   const published = before.length > 0 && !session?.multi ? session?.previous?.pages : undefined;
   const pages =

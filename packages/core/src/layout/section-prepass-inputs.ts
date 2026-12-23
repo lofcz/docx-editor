@@ -1,7 +1,6 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
-import { blockReservationToken } from './block-reservations.ts';
 import type { LayoutSession } from './layout-session.ts';
-import type { ResolvedListItem } from './list-resolve.ts';
+import type { SectionBlocks } from './section-blocks.ts';
 import type { SectionPrepass } from './section-prepass-types.ts';
 
 export type SectionPrepassInputs = Pick<
@@ -22,10 +21,10 @@ export type SectionPrepassInputs = Pick<
 };
 
 /** List maps compare separately; each prepared table key includes its own list tokens. */
-export function sectionPrepassInputsMatch(
-  previous: SectionPrepass | null | undefined,
+export function sectionPrepassInputsMatch<Previous extends SectionPrepassInputs>(
+  previous: Previous | null | undefined,
   next: SectionPrepassInputs
-): previous is SectionPrepass {
+): previous is Previous {
   return (
     previous != null &&
     next.drawingEpoch !== null &&
@@ -58,43 +57,6 @@ export function autofitPrepassInputsMatch(
   );
 }
 
-/** Pick the strongest partial prepass reuse source when only lists, folds, or reservations moved. */
-export function resolvePrepassReuse(
-  previous: SectionPrepass | null | undefined,
-  inputs: SectionPrepassInputs,
-  listItems: ReadonlyMap<string, ResolvedListItem> | undefined,
-  nonListValid: boolean,
-  inputsValid: boolean,
-  unframed: boolean
-): { source: SectionPrepass | null; stillValid?: (block: OoxmlElement) => boolean } {
-  if (!unframed || !previous) return { source: null };
-  if (inputsValid) return { source: previous };
-  if (nonListValid) {
-    return {
-      source: previous,
-      stillValid: (block) =>
-        block.kind === 'paragraph' &&
-        previous.listItems?.get(block.id) === listItems?.get(block.id),
-    };
-  }
-  if (
-    previous.listItems === listItems &&
-    sectionPrepassInputsMatch(previous, {
-      ...inputs,
-      blockReservations: previous.blockReservations,
-      projectionEpoch: previous.projectionEpoch,
-    })
-  ) {
-    return {
-      source: previous,
-      stillValid: (block) =>
-        blockReservationToken(previous.blockReservations, block.id) ===
-        blockReservationToken(inputs.blockReservations, block.id),
-    };
-  }
-  return { source: null };
-}
-
 /**
  * A w:sectPr (CT_SectPr, ECMA-376 Part 1 §§17.6.17 and 17.6.18) delimits a section.
  * Keep the exact immutable block list when edits before it shift both bounds.
@@ -108,7 +70,7 @@ export function sectionBlockSlice(
   start: number,
   end: number
 ): readonly OoxmlElement[] {
-  const previous = (session?.prepass as SectionPrepass | null | undefined)?.bodies;
+  const previous = (session?.prepass as SectionBlocks | null | undefined)?.bodies;
   if (!previous || previous.length !== end - start) return blocks.slice(start, end);
   for (let i = 0; i < previous.length; i++) {
     if (previous[i] !== blocks[start + i]) return blocks.slice(start, end);

@@ -40,7 +40,8 @@ import type { LayoutSession } from './layout-session.ts';
 import type { PendingLine } from './pending-line.ts';
 import { markRemovedInMode } from './revision-visibility.ts';
 import { paragraphIsRtl } from './rtl-paragraph.ts';
-import type { PreparedBlock, SectionPrepass } from './section-prepass-types.ts';
+import type { SectionBlocks } from './section-blocks.ts';
+import type { PreparedBlock } from './section-prepass-types.ts';
 import type { SemanticLayoutOptions } from './semantic-layout-options.ts';
 import type {
   LineRecord,
@@ -148,7 +149,7 @@ function blockShowing(page: PageRecord, paragraphId: string): string | null {
 
 interface FoundBlock {
   readonly section: SectionBoxes;
-  readonly prepass: SectionPrepass;
+  readonly blocks: SectionBlocks;
   readonly prepared: readonly PreparedBlock[];
   readonly at: number;
 }
@@ -353,7 +354,7 @@ export class KeptPages {
     before: OoxmlPart,
     after: OoxmlPart,
     pages: readonly number[],
-    { section, prepass }: FoundBlock
+    { section, blocks }: FoundBlock
   ): KeptBlock | KeptPagesRefusal {
     const was = findNodeInEarlier(after, before, prepared.id);
     const now = findNode(after, prepared.id);
@@ -363,7 +364,7 @@ export class KeptPages {
     if (session.notePageBottomReserves?.size) return 'content';
     const span = { from: pages[0]!, to: pages[pages.length - 1]! };
     const { deps } = section.tables;
-    const changed = pagesWithCellText(was, now, shown.pages, span, prepass, deps);
+    const changed = pagesWithCellText(was, now, shown.pages, span, blocks, deps);
     if (!changed) return 'row';
     let boundsMoved = false;
     for (const [index, page] of changed) {
@@ -379,14 +380,14 @@ export class KeptPages {
     const near = this.nearSection;
     const ordered = near && sections.includes(near) ? [near, ...sections] : sections;
     for (const section of ordered) {
-      const prepass = section.prepass as SectionPrepass | null;
-      if (!prepass || !section.boxes) continue;
-      const { prepared } = prepass;
+      const blocks = section.prepass as SectionBlocks | null;
+      if (!blocks || !section.boxes) continue;
+      const { prepared } = blocks;
       const at = placeOf(prepared, blockId, section === near ? this.nearPlace : 0);
       if (at < 0) continue;
       this.nearSection = section;
       this.nearPlace = at;
-      return { section: section.boxes, prepass, prepared, at };
+      return { section: section.boxes, blocks, prepared, at };
     }
     return null;
   }

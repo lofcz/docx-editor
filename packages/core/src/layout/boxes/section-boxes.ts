@@ -1,8 +1,7 @@
 // The boxes that one section of the old driver keeps between its passes, and what they depend on.
 
 import type { LayoutSession } from '../layout-session.ts';
-import { stillTableDeps } from '../kept-cells.ts';
-import type { SectionPrepass } from '../section-prepass-types.ts';
+import type { SectionPrepassInputs } from '../section-prepass-inputs.ts';
 import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { ParagraphBoxes, type ParagraphBoxInputs } from './paragraph-boxes.ts';
 
@@ -22,7 +21,7 @@ type SectionInputs = Omit<ParagraphBoxInputs, 'environment'> & {
 /** A pass begins over the section of `session`. A layout without a session keeps no boxes. */
 export function enterSectionBoxes(
   session: LayoutSession | undefined,
-  prepass: SectionPrepass,
+  prepass: SectionPrepassInputs,
   epochsKnown: boolean,
   { columns, ...inputs }: SectionInputs
 ): ParagraphBoxes {
@@ -41,11 +40,11 @@ export function enterSectionBoxes(
   return paragraphs;
 }
 
-/** What the pass places table rows with, without the state of the pass. */
+/** Keeps what the pass places table rows with (`tableInputsOf`). */
 export function keepTableInputs(session: LayoutSession | undefined, deps: TableFlowDeps): void {
   if (!session?.boxes) return;
   const { environment } = session.boxes.paragraphs.inputs;
-  session.boxes = { ...session.boxes, tables: { environment, deps: stillTableDeps(deps) } };
+  session.boxes = { ...session.boxes, tables: { environment, deps } };
 }
 
 const names = new WeakMap<object, number>();
@@ -64,22 +63,12 @@ function nameOf(table: object | undefined): number {
  * drawings count as a whole here, so a new value of one makes every box of the section again.
  * Unless the epochs are `known`, nothing says that two passes have the same inputs.
  */
-const boxEnvironment = (
-  prepass: Pick<
-    SectionPrepass,
-    | 'producer'
-    | 'styleCascade'
-    | 'numberingIndex'
-    | 'drawingEpoch'
-    | 'projectionEpoch'
-    | 'tocToken'
-    | 'refToken'
-  >,
-  known: boolean
-): string =>
+const boxEnvironment = (prepass: SectionPrepassInputs, known: boolean): string =>
   [
     known ? 0 : (unknownPasses += 1),
     prepass.producer,
+    // The line grid of the section, and how its mark ends.
+    prepass.framePolicy,
     nameOf(prepass.styleCascade),
     nameOf(prepass.numberingIndex),
     prepass.drawingEpoch,

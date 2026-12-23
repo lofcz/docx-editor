@@ -15,7 +15,12 @@ import type { PreparedBlock } from './section-prepass-types.ts';
  * text says nothing about the preceding mark. A w:tbl (CT_Tbl, 17.4.37)
  * contributes its first visible paragraph in the active revision view.
  */
-function savedBreakAfterMark(before: PreparedBlock, after: PreparedBlock | undefined): boolean {
+export function savedBreakAfterMark(
+  before: PreparedBlock,
+  after: PreparedBlock | undefined,
+  /** The space above the mark, once its neighbours have taken theirs away. */
+  spaceBefore: () => number
+): boolean {
   if (
     before.kind !== 'paragraph' ||
     !after ||
@@ -24,7 +29,6 @@ function savedBreakAfterMark(before: PreparedBlock, after: PreparedBlock | undef
     // A hanging w:ind (CT_Ind, 17.3.1.12) can mark a list spacer even without numbering.
     before.indent.hanging ||
     before.listItem ||
-    before.spacing.before ||
     !before.paragraph.children.every(
       (child) =>
         child.kind === 'paragraphProperties' ||
@@ -55,7 +59,8 @@ function savedBreakAfterMark(before: PreparedBlock, after: PreparedBlock | undef
     marker.localName === 'lastRenderedPageBreak' &&
     marker.children.length === 0 &&
     text?.kind === 'text' &&
-    text.children.some((child) => child.value.length > 0)
+    text.children.some((child) => child.value.length > 0) &&
+    !spaceBefore()
   );
 }
 
@@ -67,7 +72,9 @@ export function savedBreakFlowKeys(
 ): { keys: string[]; savedMarks: ReadonlySet<number> } {
   const savedMarks = new Set<number>();
   for (let i = 0; i + 1 < prepared.length; i++) {
-    if (savedBreakAfterMark(prepared[i]!, prepared[i + 1])) savedMarks.add(i);
+    const mark = prepared[i]!;
+    const spaceBefore = () => (mark.kind === 'paragraph' ? mark.spacing.before : 0);
+    if (savedBreakAfterMark(mark, prepared[i + 1], spaceBefore)) savedMarks.add(i);
   }
   // A floating table does not open the next line. Its anchor must also keep
   // its own fit rule, even if the anchor paragraph contains no runs.

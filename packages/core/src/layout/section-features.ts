@@ -15,6 +15,7 @@ import type { LayoutSession } from './layout-session.ts';
 import type { LayoutSteps } from './layout-steps.ts';
 import { hasStyleFrames, isFramedBlock } from './paragraph-frame-exclusion.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
+import { paragraphSectionNode } from './section-properties.ts';
 import type { BlockLayoutOptions } from './semantic-layout-options.ts';
 import {
   LARGE_TABLE_CHILDREN,
@@ -22,17 +23,20 @@ import {
   readTableStructure,
 } from './semantic-table.ts';
 import { tableParagraphRows } from './story-paragraph-walk.ts';
+import { resolveParagraphLayoutInputs } from './style-cascade.ts';
 
 /** How many blocks of a section have each feature. */
 export interface SectionFeatures {
   /** A drawing with a place of its own (`wp:anchor`, ECMA-376 Part 1, 20.4.2.3), in a cell too. */
   readonly anchors: number;
-  /** A paragraph in a text frame (`w:framePr`, 17.3.1.11) by its own properties. */
+  /** A paragraph in a text frame (`w:framePr`, 17.3.1.11). */
   readonly frames: number;
   /** A table with a place of its own (`w:tblpPr`, 17.4.57). */
   readonly floatingTables: number;
   /** A reference to a footnote or an endnote (17.11.14, 17.11.7), in a cell too. */
   readonly notes: number;
+  /** A paragraph that ends a section (`w:sectPr` in its properties, 17.6.18). */
+  readonly sectionMarks: number;
   /** Any of the first three that can take room from other text. */
   readonly wraps: number;
 }
@@ -45,6 +49,7 @@ const NONE: FeatureSet = {
   frames: false,
   floatingTables: false,
   notes: false,
+  sectionMarks: false,
   wraps: false,
 };
 
@@ -103,12 +108,22 @@ function* paragraphsOfTable(table: OoxmlElement): Iterable<OoxmlElement> {
   for (const paragraphs of tableParagraphRows(table, undefined, false)) yield* paragraphs;
 }
 
+/** Whether a paragraph or its style names a text frame. */
+const isInFrame = (paragraph: OoxmlElement, { styles, width }: FeatureInputs): boolean =>
+  isFramedBlock(paragraph) ||
+  (styles !== undefined &&
+    hasStyleFrames(styles) &&
+    resolveParagraphLayoutInputs(paragraph, width, styles).props.some(
+      ({ localName }) => localName === 'framePr'
+    ));
+
 function* featuresOf(block: OoxmlElement, inputs: FeatureInputs): LayoutSteps<FeatureSet> {
   if (block.kind === 'paragraph') {
-    const frames = isFramedBlock(block);
-    if (!frames && !(paragraphContentFlags(block) & (DRAWING | NOTE))) return NONE;
+    const frames = isInFrame(block, inputs);
+    const sectionMarks = paragraphSectionNode(block) !== undefined;
+    if (!frames && !sectionMarks && !(paragraphContentFlags(block) & (DRAWING | NOTE))) return NONE;
     const { anchors, notes } = contentOf([block], inputs);
-    return { anchors, frames, floatingTables: false, notes, wraps: anchors || frames };
+    return { ...NONE, anchors, frames, notes, sectionMarks, wraps: anchors || frames };
   }
   // Nobody can say what another block holds.
   if (block.kind !== 'table') return { ...NONE, anchors: true, wraps: true };
@@ -131,6 +146,7 @@ function* featuresOf(block: OoxmlElement, inputs: FeatureInputs): LayoutSteps<Fe
     frames: false,
     floatingTables: float !== undefined,
     notes,
+    sectionMarks: false,
     // An inline vertical position leaves the table between its neighbours.
     wraps: anchors || (float !== undefined && float.ySpec !== 'inline'),
   };
@@ -163,6 +179,7 @@ const NO_FEATURES: SectionFeatures = {
   frames: 0,
   floatingTables: 0,
   notes: 0,
+  sectionMarks: 0,
   wraps: 0,
 };
 

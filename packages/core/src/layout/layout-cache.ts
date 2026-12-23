@@ -676,12 +676,12 @@ export function retainLiveBreakKeys<T>(
 export function retainPassBreakKeys<T>(
   cache: ParagraphLayoutCache<T> | undefined,
   retainKeys: Set<string> | false | undefined,
-  blockKeys: readonly string[],
+  blockKeys: () => readonly string[],
   tables: () => readonly object[]
 ): void {
   if (retainKeys === false) return;
   if (retainKeys === undefined && cache && !(cache.retentionPassDue?.() ?? true)) return;
-  retainLiveBreakKeys(cache, retainKeys, blockKeys, tables());
+  retainLiveBreakKeys(cache, retainKeys, blockKeys(), tables());
 }
 
 /**

@@ -247,6 +247,7 @@ import type { BlockLayoutOptions, SemanticLayoutOptions } from './semantic-layou
 import type { PreparedBlock } from './section-prepass-types.ts';
 import { sectionBlocks, type SectionBlocks } from './section-blocks.ts';
 import { drivenSection } from './section-driven-prepass.ts';
+import { sectionFeatures } from './section-features.ts';
 import { tableInputsOf } from './boxes/table-inputs.ts';
 
 /**
@@ -968,7 +969,8 @@ function* layoutBlocksPass(
   const flowed = flowSection(session, {
     routed: {
       options,
-      prepass: blocks,
+      features: yield* sectionFeatures(bodies, options, contentWidthForReflow),
+      savedMarks: blocks.savedMarks,
       columns: columns.count,
       wrapsFurniture: furnitureHasWrap || continuedZones !== undefined,
       heightsDiffer: [1, 2].some((page) => insetsFor(page).height !== insetsFor(0).height),
