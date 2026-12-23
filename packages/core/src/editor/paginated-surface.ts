@@ -45,6 +45,7 @@ import { createDrawingGestures, drawingKeyMethods } from './surface-drawing-gest
 import { remapDrawingIntent } from './surface-drawing-identity.ts';
 import { createTextboxEditing } from './surface-textbox-editing.ts';
 import { storyOutsideTextbox, textboxOwnerDeps } from './surface-textbox-owner.ts';
+import { textboxOnlyLayout } from './textbox-presence-layout.ts';
 import { createCaretComplexScriptResolver } from './surface-complex-script.ts';
 import { applySurfaceStrings, createEditablePages } from './surface-accessibility.ts';
 import { refreshWriteBlocked, registerRefreshComposition } from './refresh-write-guard.ts';
@@ -5247,9 +5248,11 @@ export function mountPaginatedSurface(
     revealPosition(position, options) {
       beginReveal();
       blockView.reveal([position.paragraphId]);
-      const caret = caretAt(editingLayout(), position);
-      if (!caret && laterOnOpening(position, () => surface.revealPosition(position, options)))
+      const inStory = caretAt(editingLayout(), position);
+      if (!inStory && laterOnOpening(position, () => surface.revealPosition(position, options)))
         return true;
+      // Text in a box is laid out inside its drawing, not among the page's own lines.
+      const caret = inStory ?? caretAt(textboxOnlyLayout(currentLayout), position);
       if (!caret) return false;
       const page = pagesOf(currentLayout).page(caret.pageIndex);
       if (!page) return false;

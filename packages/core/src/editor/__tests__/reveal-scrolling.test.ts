@@ -77,6 +77,23 @@ function mount(): { editor: DocxEditorInstance; scroller: HTMLElement; host: HTM
   return { editor, scroller, host: container };
 }
 
+test('a position in a text box on another page scrolls the box into view, without entering it', () => {
+  const { editor, scroller } = mount();
+  const surface = editor.surface!;
+  const late = { paragraphId: surface.session.paragraphIds()[100]!, offset: 0 };
+  surface.setSelection({ anchor: late, head: late });
+  expect(editor.exec({ type: 'insertTextBox' }).ok).toBe(true);
+  expect(editor.exec({ type: 'insertText', text: 'boxed needle' }).ok).toBe(true);
+  expect(surface.setActiveScope(editor.findMatches('boxed needle')[0]!.scope!)).toBe(true);
+  const { paragraphId } = surface.state().selection.head;
+  surface.setActiveScope({ kind: 'body' });
+  scroller.scrollTop = 0;
+  expect(surface.revealPosition({ paragraphId, offset: 0 }, { block: 'centerIfNeeded' })).toBe(true);
+  expect(scroller.scrollTop).toBeGreaterThan(600);
+  expect(surface.activeScope().kind).toBe('body');
+  editor.destroy();
+});
+
 describe('scrollToPage / scrollToBlock actually scroll', () => {
   test('a later page scrolls into view and reports that it did', () => {
     const { editor, scroller } = mount();
