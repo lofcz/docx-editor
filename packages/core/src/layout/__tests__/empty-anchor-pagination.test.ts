@@ -151,17 +151,24 @@ describe('empty anchor paragraph pagination', () => {
     expect(summary(layout)).toEqual(summary(render(resized)));
     expect(summary(render(resized, session, 3))).toEqual(summary(layout));
   });
-  test('legacy modes retain backward wrapping of fixed anchor bands', () => {
-    for (const mode of [11, 12, 14, undefined]) {
+  test('every mode keeps the rectangles with their anchors, and the heading above them', () => {
+    const modern = summary(render(body('Heading')));
+    for (const mode of [11, 12, 14, undefined, 16]) {
       const part = load(document(body('Heading')));
       const layout = layoutSemanticDocument(part, 1, {
         measurer: createFixedMeasurer(6, 14),
         inlineDrawingLayout: layoutContext(part),
         compatibilityMode: mode,
       });
-      expect(layout.pages[0]!.anchoredDrawings?.length ?? 0).toBe(0);
+      // No rectangle stands on a page without its anchor, so nothing pushes the heading down.
+      for (const page of layout.pages) {
+        const anchors = new Set(paragraphFragmentsOf(page).map(({ paragraphId }) => paragraphId));
+        for (const { anchorParagraphId } of page.anchoredDrawings ?? [])
+          expect(anchors.has(anchorParagraphId)).toBe(true);
+      }
+      expect(paragraphFragmentsOf(layout.pages[0]!)[0]!.box.y).toBe(0);
+      expect(summary(layout)).toEqual(modern);
     }
-    expect(render(body('Heading'), undefined, 1, 16).pages[0]!.anchoredDrawings).toHaveLength(2);
   });
   test('retained layout agrees with fresh layout after heading edits', () => {
     const session = createLayoutSession();
