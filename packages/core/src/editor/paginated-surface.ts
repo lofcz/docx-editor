@@ -133,7 +133,6 @@ import { createDeferredLayout } from './surface-deferred-layout.ts';
 import { createStablePositions } from './surface-stable-positions.ts';
 import { createCurrentPageRead } from './surface-current-page.ts';
 import { createParagraphPlacement } from './surface-paragraph-placement.ts';
-import { createCanonicalLayout } from './surface-canonical-layout.ts';
 import { drainLayoutSteps, type LayoutSteps } from '../layout/layout-steps.ts';
 import { createReviewOrderIndex } from './surface-review-order.ts';
 import { litReviewKeys } from './review-replacement-pairs.ts';
@@ -574,7 +573,7 @@ export function mountPaginatedSurface(
     inlineWidgets.measurer(faceUsage.wrap(options.measurer ?? defaults!.measurer));
   let measurer = surfaceMeasurer();
   const layoutCache = createSessionBreakCache<never>(collaborationSession ? 'shared' : 'local');
-  let layoutSession = createLayoutSession();
+  const layoutSession = createLayoutSession();
   // Counts the times a face that the host page loaded changed what the measurer measures.
   let hostFaceEpoch = 0;
   function producerIdentity(): string {
@@ -2108,31 +2107,7 @@ export function mountPaginatedSurface(
     // another editor sharing the store — still reaches the screen. Otherwise the painted
     // pages keep showing a revision the model has already left.
     renderPublishedLayout();
-    canonicalLayout.request();
   }
-  // Footnote reserves as a one-pass layout finds them; see `surface-canonical-layout.ts`.
-  const canonicalLayout = createCanonicalLayout({
-    now,
-    schedule: (run, delayMs) =>
-      timers.clearTimeout.bind(null, timers.setTimeout(fieldScope.wrap(run), delayMs)),
-    revision: () => session.packageRevision(),
-    live: () => layoutSession,
-    current: () => currentLayout,
-    busy: () => deferredLayout.pending() || openingBlockLimit !== null,
-    pass: (revision, fresh) =>
-      layoutDocumentSteps(revision, undefined, {
-        authorFilter: revisionFilter(),
-        layoutSession: fresh,
-        furnitureSource,
-        live: true,
-      }),
-    createSession: createLayoutSession,
-    adopt: (fresh, layout) => {
-      layoutSession = fresh;
-      publishLayout(layout);
-    },
-  });
-
   // A settled image resource, or hyphenation patterns that a hyphenating document asked for,
   // reach the screen through a queued flush, so a burst lays out once. A sliced opening's later
   // slices and closing full layout read them anyway; a flush then would finish the paused slice
@@ -5870,7 +5845,6 @@ export function mountPaginatedSurface(
       forgetOpeningPageRefs(layoutSession);
       openingBlockLimit = null; // So cancelling a deferred pass clears the pending marker.
       deferredLayout.cancel();
-      canonicalLayout.cancel();
       // Typed-but-unflushed text lands before teardown, so a detach-then-save
       // flow keeps the last keystrokes — all the way to a paint and its state
       // report: the final commit's `onChange` used to come from the synchronous
