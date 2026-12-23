@@ -17,6 +17,8 @@ setDefaultTimeout(120_000);
  * - 22 of 'caps': the paragraph and the one it keeps with fit on the page, which ends at 200 pt. The
  *   old driver sends its last two lines on. 6 of 'page': a frame after the chain takes the room
  *   that the chain was sent on for.
+ * - 33 of 'sections': a section without room on a page does not count it. See `COUNTED` in
+ *   `document-flow.test.ts`.
  */
 const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
   text: ['31/12', '39/15', '39/12'],
@@ -25,14 +27,14 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
     ...['27/15', '27/12', '30/15', '30/12', '31/15', '31/12', '36/12'],
   ],
   caps: ['11/12', '22/15', '31/12'],
-  sections: ['30/15', '30/12'],
+  sections: ['30/15', '30/12', '33/15', '33/12'],
 };
 
 const REASONS: Readonly<Record<string, string>> = {
   text: 'the frame stood over text that wraps around it',
   page: 'a page stayed empty for a frame of the next one, or a chain was sent on for a frame',
   caps: 'the frame stood over text, or a chain that fits was split',
-  sections: 'the frame stood over text that wraps around it',
+  sections: 'the frame stood over text, or a section counted a page that has no room for it',
 };
 
 const KINDS: Readonly<Record<string, Wanted>> = {
