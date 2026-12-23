@@ -54,12 +54,13 @@ export interface ControlIndex {
   readonly controls: readonly CollectedControl[];
   /** How many of the controls are the body's. The others stand on every page of their story. */
   readonly inBody: number;
-  readonly holders: Holders;
+  /** `controlIndexOver` gives an index back with its own, also when a later one moved them on. */
+  holders: Holders;
 }
 
 /**
  * The list that holds each block of a block control, and each paragraph with inline controls.
- * An edit moves them on in place, so only the newest index (`version`) can ask.
+ * An edit moves them on in place, so they answer for the newest index (`version`).
  */
 export interface Holders {
   readonly blocks: Map<string, readonly CollectedControl[]>;
@@ -92,6 +93,13 @@ function holdersOf(
   const holders: Holders = { blocks: new Map(), paragraphs: new Map(), places, version };
   for (const list of lists) addTo(holders, list);
   return holders;
+}
+
+/** The holders of `index` itself. An undo can go on from an index that a later one was made from. */
+function ownHolders(index: ControlIndex): Holders {
+  if (index.holders.version !== index.version)
+    index.holders = holdersOf(index.lists, index.controls, index.version);
+  return index.holders;
 }
 
 /** What the lists `[from, to)` ask for, by its place in {@link Holders}. */
@@ -132,8 +140,10 @@ export function controlIndexOver(
   const lists = own.length === 1 ? own[0]!.lists : own.flatMap((part) => part.lists);
   const inBody = own[0]!.count;
   const { from, before, after } = changedRun(last?.lists ?? [], lists);
-  if (last && from === before && from === after && last.inBody === inBody)
+  if (last && from === before && from === after && last.inBody === inBody) {
+    ownHolders(last);
     return { index: last, change: null };
+  }
   const version = (lastVersion += 1);
   if (!last) {
     const controls = lists.flat();
@@ -146,10 +156,7 @@ export function controlIndexOver(
     };
     return { index, change: null };
   }
-  let { holders } = last;
-  // An undo can go on from an index that a later one was made from.
-  if (holders.version !== last.version)
-    holders = holdersOf(last.lists, last.controls, last.version);
+  const holders = ownHolders(last);
   const [old, now] = [idsOf(last.lists, from, before), idsOf(lists, from, after)];
   const come = new Set<string>();
   moveOn(holders.blocks, old.blocks, now.blocks, come);

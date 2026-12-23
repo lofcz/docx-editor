@@ -260,3 +260,33 @@ test('a control around a paragraph that stands already gets all pages of it', ()
     expect(published(attachContentControlBoundaries(now, part))).toEqual(fromNothing(layout, part));
   }
 });
+
+test('a pass that goes on from an earlier version finds its controls in their places', () => {
+  const part = load(
+    Array.from({ length: 60 }, (_, at) => control(paragraph(run(`control ${at}`)))).join('')
+  );
+  const [body] = part.root.children;
+  if (!body || body.kind === 'textValue') throw new Error('no body');
+  const others = load(control(paragraph(run('one'))) + control(paragraph(run('two'))));
+  const own = (others.root.children[0] as typeof body).children.slice(0, 2);
+  const withBlocks = (children: readonly OoxmlNode[]): OoxmlPart =>
+    ({
+      ...part,
+      root: { ...part.root, children: [{ ...body, children }] },
+    }) as OoxmlPart;
+  const come = own.map((node, at) => ({ ...node, id: `come ${at}` }) as OoxmlNode);
+  const layout = bare(layoutSemanticDocument(part, 1, { measurer, geometry }));
+  const expected = fromNothing(layout, part);
+  // Another first block: the last placement of the earlier version stays at hand.
+  for (const children of [[...come, ...body.children.slice(1)], body.children.slice(3)]) {
+    attachContentControlBoundaries(layout, part);
+    const later = withBlocks(children);
+    attachContentControlBoundaries(
+      bare(layoutSemanticDocument(later, 2, { measurer, geometry })),
+      later
+    );
+    const last = layout.pages.length - 1;
+    const pages = layout.pages.map((page, at) => (at === last ? { ...page } : page));
+    expect(published(attachContentControlBoundaries({ ...layout, pages }, part))).toEqual(expected);
+  }
+});
