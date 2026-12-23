@@ -116,7 +116,8 @@ export class PageRecords {
 
   /**
    * The records of the first `count` pages of `flow`, in order. Without `sameShell` every page is
-   * new. The records of the pages after them are kept for an update that asks for more.
+   * new. Until every page stands, the earlier records are kept: a page after them can still
+   * stand, and a part of a replaced page can go on to a page that is not filled yet.
    */
   update(
     flow: StoryFlow,
@@ -128,7 +129,8 @@ export class PageRecords {
     const before = new Map(this.pages.map((page) => [page.content, page]));
     // A block outside the changed run is the same, and so are its neighbours beside that run.
     const run = changedRun(this.blocks, flow.blocks);
-    const isWhole = count >= pages.length;
+    // Behind a place that no page holds yet, others can still stand.
+    const isWhole = flow.settled && count >= pages.length;
     const ofOneVersion = this.wasWhole;
     this.wasWhole = isWhole;
     // What stood in the last whole update can still stand behind a part of the pages.
@@ -202,8 +204,9 @@ export class PageRecords {
       const fragments = parts.flatMap(({ fragment }) => fragment ?? []);
       made.push({ content, parts, record: source.page(index, fragments, content) });
     }
-    const waiting = isWhole || !sameShell ? [] : pages.slice(count);
-    this.pages = made.concat(waiting.flatMap(({ content }) => before.get(content) ?? []));
+    const stand = new Set(made.map(({ content }) => content));
+    const waiting = isWhole || !sameShell ? [] : this.pages;
+    this.pages = waiting.filter(({ content }) => !stand.has(content)).concat(made);
     return made.map(({ record }) => record);
   }
 

@@ -300,6 +300,11 @@ export class StoryFlow {
     return this.list().pages;
   }
 
+  /** Pages of this version and of the one before that no page has replaced yet. */
+  get size(): number {
+    return this.flow.entries.size;
+  }
+
   /** How many of the first pages stand, while others are still to be filled. */
   get ready(): number {
     return this.list().ready;

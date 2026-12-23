@@ -17,7 +17,7 @@
 import { documentOrder, indexPositions } from '../layout/document-order.ts';
 import { tableContextAt } from '../layout/semantic-cell-selection.ts';
 import { paragraphLinesFor } from '../layout/paragraph-lines.ts';
-import type { SemanticSelection } from '../layout/semantic-interaction.ts';
+import type { SemanticPosition, SemanticSelection } from '../layout/semantic-interaction.ts';
 import { authorSlotsOf } from '../output/revision-presentation.ts';
 import { drainLayoutSteps, type LayoutProgress, type LayoutSteps } from '../layout/layout-steps.ts';
 import type { SemanticLayout } from '../layout/semantic-records.ts';
@@ -52,6 +52,8 @@ export interface DeferredLayoutHost {
   /** The layout on screen now. */
   current(): SemanticLayout | null;
   selection?(): SemanticSelection;
+  /** Where the caret stands after this pass; null when it is not in the body. */
+  caret?(): SemanticPosition | null;
   /**
    * Whether the layout on screen stops before the end of the document, as during an opening.
    * Its later pages do not exist yet, so a pass defers however few of them there are.
@@ -96,6 +98,8 @@ export interface DeferredLayout {
    * edit lays out from there instead of first paying for the rest of an outdated pass.
    */
   abandon(): void;
+  /** The last page that a pass has to fill before it may pause; undefined once it paused. */
+  pageAfterView(): number | undefined;
   /** Whether a pass is still finishing in the background. */
   pending(): boolean;
   /** Drop a deferred pass without finishing it: for teardown only. */
@@ -166,7 +170,15 @@ function openingCaretShown(
   if (!selection) return false;
   const { head, anchor } = selection;
   if (head.paragraphId !== anchor.paragraphId || head.offset !== anchor.offset) return false;
-  const { pages } = progress;
+  return standsOnPage(head, progress, revision);
+}
+
+/** Whether the line of a position is among the pages so far. */
+function standsOnPage(
+  head: SemanticPosition,
+  { pages }: LayoutProgress,
+  revision: number
+): boolean {
   return paragraphLinesFor({ revision, pages }, head.paragraphId).some(
     ({ line, pageIndex }) =>
       line.range.paragraphId === head.paragraphId &&
@@ -192,6 +204,10 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
     settled: boolean;
   };
   let paused: Paused | null = null;
+  /** Read once for each pass. */
+  let boundary: { readonly page: number | undefined } | null = null;
+  const pageAfterView = (): number | undefined =>
+    (boundary ??= { page: pageAfterViewForTest ?? host.pageAfterView() }).page;
   /** Time of dropped passes, owed to the next pass. */
   let carried = 0;
   const report = (timed: boolean, ms: number): void => {
@@ -282,9 +298,7 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
       const shortDeadline = Math.min(deadline, began + BACKGROUND_SLICE_MS);
       // Reading the scroll pane can force browser layout, and a short pass ends without needing
       // it. The first check that does need the boundary captures it for the whole pass.
-      let boundary: { readonly page: number | undefined } | null = null;
-      const afterView = (): number | undefined =>
-        (boundary ??= { page: pageAfterViewForTest ?? host.pageAfterView() }).page;
+      boundary = null;
       const previous = host.current();
       const partial = host.partial?.() === true;
       let progress: LayoutProgress | null = null;
@@ -297,7 +311,7 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
         }
         if (next.value) {
           progress = next.value;
-          const after = partial ? afterView() : undefined;
+          const after = partial ? pageAfterView() : undefined;
           openingTable =
             partial &&
             after !== undefined &&
@@ -316,10 +330,14 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
           (!partial &&
             !progress.settled &&
             previous.pages.length - progress.pages.length < MIN_DEFERRED_PAGES) ||
-          host.now() < (openingTable || progress.settled ? shortDeadline : deadline)
+          host.now() <
+            (openingTable || progress.settled || progress.coversView ? shortDeadline : deadline)
         )
           continue;
-        const after = afterView();
+        // The view follows the caret, so its page is one of those that have to stand.
+        const caret = progress.coversView ? host.caret?.() : null;
+        if (caret && !standsOnPage(caret, progress, revision) && host.now() < deadline) continue;
+        const after = pageAfterView();
         if (after === undefined || (!openingTable && progress.pages.length <= after)) continue;
         // A synchronous format can precede a keyboard gesture. Preserve
         // its full selection, just as on the first screen of a staged edit.
@@ -364,6 +382,7 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
       pass.restore();
       if (pass.timed) carried += pass.spent;
     },
+    pageAfterView: () => (paused ? undefined : pageAfterView()),
     pending: () => paused !== null,
     cancel() {
       setPaused(null);

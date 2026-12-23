@@ -20,6 +20,7 @@ import { paritySheetAt } from '../page-parity-sheet.ts';
 import { copyWithProof } from '../table-budget-proof.ts';
 import { columnSeparatorBoxes, resolveSectionColumns } from '../section-columns.ts';
 import { SHEET_GUTTER_PT } from '../section-page-furniture.ts';
+import { LARGE_TABLE_CHILDREN } from '../semantic-table.ts';
 import type { PreparedBlock } from '../section-prepass-types.ts';
 import type { BlockFragmentRecord, LayoutBox, PageRecord } from '../semantic-records.ts';
 import type { ParagraphBox } from '../boxes/paragraph-boxes.ts';
@@ -48,7 +49,7 @@ import type {
 } from './page-filler.ts';
 import type { PageNoteMarks } from './page-note-marks.ts';
 import type { RunningHeaders, RunningStory } from './running-headers.ts';
-import { sameList, StoryFlow, type FlowStory } from './story-flow.ts';
+import { sameList, StoryFlow, type FlowStory, type StoryPage } from './story-flow.ts';
 import {
   PageRecords,
   type PartNeighbours,
@@ -347,6 +348,12 @@ interface PublishedPage {
   readonly record: PageRecord;
 }
 
+/** How many pages the document has, and each of its sections. */
+interface PageCount {
+  readonly count: number;
+  readonly sizes: ReadonlyMap<number, number>;
+}
+
 export class DocumentFlow {
   private parts = new Map<string, FlowBlocks>();
   private version: Version | null = null;
@@ -356,6 +363,8 @@ export class DocumentFlow {
   private shell = '';
   private records = new PageRecords();
   private shownPages: readonly PageRecord[] = [];
+  /** Of the last version whose pages all stood. */
+  private counted: PageCount | null = null;
   private readonly published = new WeakMap<PageRecord, PublishedPage>();
   /** Pages that the last version filled. */
   filled = 0;
@@ -454,6 +463,19 @@ export class DocumentFlow {
     return this.flow instanceof StoryFlow ? this.flow.ready : 0;
   }
 
+  /** The last page that stands ends between the rows of a table that is long to lay out. */
+  get endsInLongTable(): boolean {
+    const flow = this.shown;
+    const place = flow.pages()[this.ready - 1]?.end.at;
+    const profile = place?.row && flow.blockAt(flow.positionOf(place.block))?.box.profile;
+    return !!profile && profile.kind === 'table' && profile.rows.size >= LARGE_TABLE_CHILDREN;
+  }
+
+  /** Pages of the document so far, also those that are still to be filled. */
+  get pageCount(): number {
+    return this.shown.size;
+  }
+
   /** The records of the first `count` pages, or of all of them. */
   pages(count = Infinity): readonly PageRecord[] {
     const { sections } = this.version!.document;
@@ -507,23 +529,17 @@ export class DocumentFlow {
     const { document } = this.version!;
     const flow = this.shown;
     const entries = flow.pages();
-    // The endnotes after a section stand on its sheets, so those pages count for it.
-    const sizes = new Map<number, number>();
+    // While pages are open the document keeps the count it had. The open ones are not all here,
+    // and pages that stay as they are would show another count for a moment.
+    const counted = this.settled ? null : this.counted;
+    const { count, sizes } = counted ?? this.countPages(entries);
+    if (this.settled) this.counted = { count, sizes };
     const furnitures = new Map<string, string>();
     const furnitureOf = ({ id, furniture }: PageSection): string => {
       let stories = furnitures.get(id);
       if (stories === undefined) furnitures.set(id, (stories = storiesOf(furniture)));
       return stories;
     };
-    for (const { content } of entries) {
-      let last = -1;
-      // The regions of a page stand in the order of their sections.
-      for (const { section } of content.regions) {
-        const own = this.version!.numberOf(section);
-        if (own !== last) sizes.set(own, (sizes.get(own) ?? 0) + 1);
-        last = own;
-      }
-    }
     const before = this.shownPages;
     let marks = NO_MARKS;
     this.shownPages = pages.map((page, index) => {
@@ -553,7 +569,7 @@ export class DocumentFlow {
         format,
         opens,
         furnitureOf(own),
-        source.countsPages(own.furniture) ? entries.length : 0,
+        source.countsPages(own.furniture) ? count : 0,
         values && JSON.stringify([...values]),
         onPage && JSON.stringify([...marks]),
         document.notes?.stories,
@@ -563,7 +579,7 @@ export class DocumentFlow {
       const record = remapPage(
         source.surround(page, index, content, marks, {
           ...fieldSource,
-          pageCount: entries.length,
+          pageCount: count,
           sheetNumber: index + 1,
         }),
         index,
@@ -574,6 +590,21 @@ export class DocumentFlow {
       return numbered;
     });
     return this.shownPages;
+  }
+
+  /** The endnotes after a section stand on its sheets, so those pages count for it. */
+  private countPages(entries: readonly StoryPage[]): PageCount {
+    const sizes = new Map<number, number>();
+    for (const { content } of entries) {
+      let last = -1;
+      // The regions of a page stand in the order of their sections.
+      for (const { section } of content.regions) {
+        const own = this.version!.numberOf(section);
+        if (own !== last) sizes.set(own, (sizes.get(own) ?? 0) + 1);
+        last = own;
+      }
+    }
+    return { count: entries.length, sizes };
   }
 }
 

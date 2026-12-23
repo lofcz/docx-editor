@@ -214,6 +214,30 @@ describe('pages after the screen finish in the background', () => {
     }
   });
 
+  test('the pages shown first are not made again, and count the pages as before', async () => {
+    const { surface, container, dispose } = mount(docx());
+    try {
+      // This one opens another page. Those below leave their number.
+      splitFirst(surface);
+      expect(await settled(surface, coldLines(surface))).not.toEqual([]);
+      for (const step of [() => splitFirst(surface), () => surface.undo(), () => surface.redo()]) {
+        const before = surface.layout().pages.length;
+        step();
+        expect(container.hasAttribute('data-docx-layout-pending')).toBe(true);
+        const shown = surface.publishedLayout().pages;
+        expect(shown[0]!.pageFieldSource?.sectionPageCount).toBe(before);
+        const cold = coldLines(surface);
+        expect(await settled(surface, cold)).toEqual(cold);
+        const final = surface.layout().pages;
+        expect(final.length).toBe(before);
+        expect(final[0] === shown[0]).toBe(true);
+        expect(final.at(-1) === shown.at(-1)).toBe(false);
+      }
+    } finally {
+      dispose();
+    }
+  });
+
   test('a host hears the page total the background pass moves', async () => {
     // The commit reports its own layout. The later pages the pass adds move no revision and
     // no caret, so without their own signal a page counter kept the earlier total.

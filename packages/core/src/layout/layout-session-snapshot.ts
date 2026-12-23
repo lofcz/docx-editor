@@ -35,7 +35,10 @@ export function snapshotLayoutSession(session: LayoutSession): () => void {
   const notes = typeof session.notes === 'object' ? session.notes : null;
   const notesFields = notes ? { ...notes } : null;
   return () => {
+    // The page tree goes on from any state, so the pages that the dropped pass filled stay.
+    const { story } = session;
     Object.assign(session, fields);
+    session.story = story ?? null;
     restoreReserves();
     if (multi && multiFields) Object.assign(multi, multiFields);
     for (const restore of sections) restore();

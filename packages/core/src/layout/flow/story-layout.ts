@@ -45,7 +45,7 @@ import { RunningHeaders } from './running-headers.ts';
 
 /**
  * Pages that are filled before the first report to a host that names no page of its view; each
- * later one waits for twice as many.
+ * later one waits for twice as many. With fewer pages than this left, nobody is told of the view.
  */
 const PAGES_PER_REPORT = 8;
 
@@ -149,6 +149,8 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
     pages: [],
     notes: null,
   };
+  // A pass that is dropped leaves its pages to the next one.
+  if (session) session.story = state;
   const prepared: DocumentSection[] = [];
   const evenAndOddHeaders =
     options.evenAndOddHeaders ??
@@ -242,20 +244,32 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
     );
   flow.follow(documentOf(input, state, prepared, cited, evenAndOddHeaders));
   // A host with a frame to show takes the pages that stand and lets the pass go on after it.
+  const { pageAfterView } = options;
+  // Its pages are final once they stand. Notes and floats can wait for what comes below them.
+  const isPlain = !cited && prepared.every(({ floats }) => !floats);
   let reported = 0;
-  let afterView: number | undefined;
   while (flow.step()) {
-    if (flow.filled === 1) afterView = options.pageAfterView?.();
     const { ready, settled } = flow;
+    const inTable = isPlain && flow.endsInLongTable;
+    // A pause shows the pages twice, which costs as much as filling a few of them.
+    const isFar = flow.pageCount - ready >= PAGES_PER_REPORT;
+    const afterView = isFar || inTable ? pageAfterView?.() : undefined;
+    const isAwaited = !pageAfterView || afterView !== undefined;
     const coversView = afterView !== undefined && ready > afterView;
+    const reachesView = inTable && (!pageAfterView || ready === afterView);
     // A report lists every page that stands, so the pages between two of them grow as well.
-    const enough = Math.max(coversView ? 1 : PAGES_PER_REPORT, reported);
-    if (settled || ready === 0 || flow.filled - reported < enough) {
+    const enough = Math.max(coversView || reachesView ? 1 : PAGES_PER_REPORT, reported);
+    if (!isAwaited || settled || ready === 0 || flow.filled - reported < enough) {
       yield;
       continue;
     }
     reported = flow.filled;
-    yield { pages: flow.pages(ready), finalize, ...(coversView ? { coversView } : {}) };
+    yield {
+      pages: flow.pages(ready),
+      finalize,
+      ...(coversView ? { coversView } : {}),
+      ...(inTable ? { inTable } : {}),
+    };
   }
   const pages = flow.pages();
   // The sweep comes after the pages: before them, the lines of the edit are not in the cache yet.

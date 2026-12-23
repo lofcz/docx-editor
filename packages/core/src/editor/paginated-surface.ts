@@ -1257,12 +1257,15 @@ export function mountPaginatedSurface(
       deferredLayout.pending() || formatBatch.pending() || openingBlockLimit !== null
     );
   }
+  /** Where an undo or a redo puts the caret, while its layout is made. */
+  let historyCaret: SemanticSelection['head'] | null = null;
   const deferredLayout = createDeferredLayout({
     now,
     view: () => hostWindowOf(pagesLayer),
     pageAfterView: bodySelection.pageAfterView,
     current: () => currentLayout,
     selection: () => selection,
+    caret: () => (bodyStory() ? (historyCaret ?? selection.head) : null),
     partial: () => openingBlockLimit !== null,
     stablePositions: stablePositions.stableAt,
     afterInput: (run) => formatBatch.afterInput(run),
@@ -1726,6 +1729,7 @@ export function mountPaginatedSurface(
     drawingBundle.sync(session);
     blockView.reconcile();
     const view = unsupportedProjection.view(session);
+    const bodyPart = session.part().name;
     return yield* layoutDocumentViewSteps({
       view: context?.body ? { ...view, part: () => context.body! } : view,
       revision,
@@ -1743,12 +1747,12 @@ export function mountPaginatedSurface(
       inlineDrawingLayout: drawingBundle.bodyContext,
       inlineDrawingLayoutForPart: (partName) => drawingBundle.contextForPart(partName),
       drawingTokenForParagraph: (paragraph) =>
-        drawingBundle.drawingTokenForParagraph(paragraph, session.part().name),
+        drawingBundle.drawingTokenForParagraph(paragraph, bodyPart),
       drawingTokenForParagraphForPart: (partName, paragraph) =>
         drawingBundle.drawingTokenForParagraph(paragraph, partName),
       // The part-level epoch that lets the section prepass memo trust the tokens above
       // without re-asking every paragraph on every pass.
-      drawingLayoutEpoch: drawingBundle.cacheTokenForPart(session.part().name),
+      drawingLayoutEpoch: drawingBundle.cacheTokenForPart(bodyPart),
       drawingLayoutEpochForPart: (partName) => drawingBundle.cacheTokenForPart(partName),
       // The layout context key already folds the mode in (`|rev:<mode>`), so a surface
       // constructed `proposed` never shares cached pages with an `all-markup` one.
@@ -1759,6 +1763,7 @@ export function mountPaginatedSurface(
       contentControlCollapse: context && !context.live ? undefined : blockView.collapseOption(),
       revisionAuthorFilter: activeAuthorFilter,
       bodyBlockLimit,
+      pageAfterView: scope && !context ? deferredLayout.pageAfterView : undefined,
     } satisfies LayoutDocumentViewOptions & Record<keyof LayoutDocumentViewOptions, unknown>);
   }
 
@@ -5969,9 +5974,15 @@ export function mountPaginatedSurface(
     selectionSync.noteModelMoved();
     // Hold the paint until the restored selection is in the restored layout.
     commitRunDepth += 1;
+    historyCaret = !mark
+      ? null
+      : 'anchor' in mark
+        ? mark.head
+        : { paragraphId: mark.paragraphId, offset: mark.end };
     try {
       flushLayout();
     } finally {
+      historyCaret = null;
       commitRunDepth -= 1;
     }
     const shared = !!collaborationSession;

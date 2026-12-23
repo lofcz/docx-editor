@@ -8,6 +8,21 @@ import type { DocumentSection } from './section-properties.ts';
 import { alignSectionPagesVertically, sectionsAlignVertically } from './section-vertical-align.ts';
 import type { SemanticLayout } from './semantic-records.ts';
 
+/** The pages with the bounds of their content controls and their section-break marks. */
+const withPageMarks = (
+  pages: SemanticLayout,
+  part: OoxmlPart,
+  controls: PassControls,
+  allBlocks: readonly OoxmlElement[]
+): SemanticLayout =>
+  withSectionBreakMarks(
+    controls.empty
+      ? withoutContentControls(pages)
+      : attachContentControlBoundaries(pages, part, controls.token),
+    part,
+    allBlocks
+  );
+
 /**
  * Publish a finished pass: section vertical alignment, content-control boundaries, and
  * section-break marks.
@@ -25,13 +40,7 @@ export function publishLayoutPass(
   blocks: readonly OoxmlElement[]
 ): { readonly published: SemanticLayout; readonly retained: SemanticLayout } {
   const publish = (pages: SemanticLayout): SemanticLayout =>
-    withSectionBreakMarks(
-      controls.empty
-        ? withoutContentControls(pages)
-        : attachContentControlBoundaries(pages, part, controls.token),
-      part,
-      allBlocks
-    );
+    withPageMarks(pages, part, controls, allBlocks);
   // Align the RETAINED pages, not the raw ones: the next pass hands back the retained pages,
   // so the per-page alignment memo must be keyed on them, or every page moves and repaints
   // again on a pass that changed nothing.
@@ -41,23 +50,23 @@ export function publishLayoutPass(
 }
 
 /**
- * Section vertical alignment for the pages a pass shows before it ends, or `undefined` when no
- * section aligns. It moves the pages the pass completed, as the finished pass will, and draws
- * their content-control bounds again where they moved. The pages after them come from the
- * published layout and are aligned already.
+ * {@link publishLayoutPass} for the pages that a pass shows before it ends. A page that stands
+ * comes out as the same object as from the finished pass, so nothing is painted for it again.
+ * Only the pages that the pass completed are aligned: those after them come from the published
+ * layout and are aligned already.
  */
-export function interimSectionAligner(
+export function interimPublisher(
   part: OoxmlPart,
-  controlToken: string,
+  controls: PassControls,
+  allBlocks: readonly OoxmlElement[],
   sections: readonly DocumentSection[],
   blocks: readonly OoxmlElement[]
-): ((layout: SemanticLayout, completed: number) => SemanticLayout) | undefined {
-  if (!sectionsAlignVertically(sections)) return undefined;
+): (layout: SemanticLayout, completed: number) => SemanticLayout {
   return (layout, completed) => {
-    const aligned = alignSectionPagesVertically(layout, sections, blocks, completed);
-    return aligned === layout
-      ? layout
-      : attachContentControlBoundaries(aligned, part, controlToken);
+    const shown = withPageMarks(layout, part, controls, allBlocks);
+    if (!sectionsAlignVertically(sections)) return shown;
+    const aligned = alignSectionPagesVertically(shown, sections, blocks, completed);
+    return aligned === shown ? shown : withPageMarks(aligned, part, controls, allBlocks);
   };
 }
 

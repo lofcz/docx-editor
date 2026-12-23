@@ -718,6 +718,7 @@ export function openDocumentForExport(
           revisionAuthorFilter: effectiveViewFilter,
           showFieldCodes: false,
           bodyBlockLimit: undefined,
+          pageAfterView: undefined,
           // Export paints every field as one unit; the painted text is the same in both modes.
           fieldResults: 'atomic',
           // Exported pages follow the document alone, never a live view's widget measurements.

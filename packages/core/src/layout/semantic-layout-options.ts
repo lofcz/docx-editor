@@ -284,8 +284,9 @@ export interface SemanticLayoutOptions {
    */
   readonly bodyBlockLimit?: number;
   /**
-   * The last page that the host shows, asked once while pages are laid out. As soon as it
-   * stands, the pass reports the pages so far, and the host can show them before the rest.
+   * The last page that the host shows, asked while pages are laid out. As soon as it stands,
+   * the pass reports the pages so far, and the host can show them before the rest. Undefined
+   * when the host waits for all pages: then the pass reports none.
    * @internal
    */
   readonly pageAfterView?: () => number | undefined;

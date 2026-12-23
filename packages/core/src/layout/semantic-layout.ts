@@ -68,7 +68,7 @@ import {
 } from './paragraph-fragment-borders.ts';
 import { heightForWrap, holdsOnlyPageBreak } from './pending-line.ts';
 import {
-  interimSectionAligner,
+  interimPublisher,
   publishLayoutPass,
   withLayoutDisplayMode,
 } from './layout-pass-publish.ts';
@@ -370,10 +370,10 @@ function* layoutInModeSteps(
     inheritNotesLayoutInput(options.notes, refFields ? { ...options, refFields } : options);
   const controls = controlsForPass(part, options);
   const before = options.session?.previous ?? undefined;
-  const aligner = interimSectionAligner(part, controls.token, sections, blocks);
+  const publishInterim = interimPublisher(part, controls, allBlocks, sections, blocks);
   const flowed = yield* withAlignedProgress(
     storyLayout({ part, revision, blocks, sections, options: optionsForBody, notes: notesInput }),
-    aligner
+    publishInterim
   );
   if (flowed) return finish(flowed, before);
   const steps = layoutWithCharacterHeadersSteps(part, optionsForBody, (opts) =>
@@ -381,7 +381,7 @@ function* layoutInModeSteps(
       ? layoutSemanticDocumentWithNotesSteps(part, sections, opts, notesInput, runBodySteps, blocks)
       : runBodySteps(opts)
   );
-  return finish(yield* withAlignedProgress(steps, aligner));
+  return finish(yield* withAlignedProgress(steps, publishInterim));
 }
 
 function* layoutBlocksPass(
