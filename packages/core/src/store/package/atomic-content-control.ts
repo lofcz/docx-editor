@@ -41,8 +41,19 @@ export function withAtomicContentMarker(control: OoxmlContentControlNode): Ooxml
     used.add(prefix);
     return prefix;
   };
-  const atomic = fresh('docxAtomic');
-  const mc = fresh('mcAtomic');
+  // A control whose marker was taken off still declares both prefixes.
+  const added: { prefix: string; namespaceUri: string }[] = [];
+  const prefixOf = (namespaceUri: string, base: string) => {
+    const declared = control.namespaceBindings.find(
+      (binding) => binding.namespaceUri === namespaceUri && binding.prefix
+    );
+    if (declared) return declared.prefix;
+    const prefix = fresh(base);
+    added.push({ prefix, namespaceUri });
+    return prefix;
+  };
+  const atomic = prefixOf(ATOMIC_CONTENT_NAMESPACE, 'docxAtomic');
+  const mc = prefixOf(MC_NAMESPACE_URI, 'mcAtomic');
   const attributes = control.attributes.filter(
     (attribute) =>
       !(
@@ -79,10 +90,6 @@ export function withAtomicContentMarker(control: OoxmlContentControlNode): Ooxml
   return {
     ...control,
     attributes,
-    namespaceBindings: [
-      ...control.namespaceBindings,
-      { prefix: atomic, namespaceUri: ATOMIC_CONTENT_NAMESPACE },
-      { prefix: mc, namespaceUri: MC_NAMESPACE_URI },
-    ],
+    namespaceBindings: [...control.namespaceBindings, ...added],
   };
 }

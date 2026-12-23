@@ -102,3 +102,21 @@ for (const [namespace, value] of [
       applyTreeOp(part, { op: 'insertText', paragraphId: paragraph.id, offset: 0, text: 'peer' }).ok
     ).toBe(true);
   });
+
+test('a control that gets its marker back declares each prefix once', () => {
+  const part = fixture();
+  const marked = withAtomicContentMarker(contentControlsIn(part.root)[0]!.node);
+  const released = {
+    ...marked,
+    attributes: marked.attributes.filter(
+      (attribute) => attribute.namespaceUri !== ATOMIC_CONTENT_NAMESPACE
+    ),
+  };
+  expect(isAtomicContentControl(released)).toBe(false);
+  const again = withAtomicContentMarker(released);
+  expect(isAtomicContentControl(again)).toBe(true);
+  expect(again.namespaceBindings).toEqual(marked.namespaceBindings);
+  const values = (control: typeof marked) =>
+    control.attributes.map(({ localName, value }) => [localName, value]).sort();
+  expect(values(again)).toEqual(values(marked));
+});
