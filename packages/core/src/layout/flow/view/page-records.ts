@@ -84,9 +84,11 @@ function sameShape(left: PlacedBox, right: PlacedBox): boolean {
   );
 }
 
-/** The name of a part by its block and the place where it starts. */
-const startOf = ({ block, from }: PlacedBox): string =>
-  `${block} ${from.offset} ${from.skipped ?? 0}${from.row ? ` ${from.row.row}` : ''}`;
+/** Parts of one block that start at the same place of it. */
+const sameStart = ({ from: left }: PlacedBox, { from: right }: PlacedBox): boolean =>
+  left.offset === right.offset &&
+  (left.skipped ?? 0) === (right.skipped ?? 0) &&
+  left.row?.row === right.row?.row;
 
 /** The place of a block. Most blocks of a page stand right after the one before them. */
 function nextPosition(flow: StoryFlow, block: string, before: number | undefined): number {
@@ -153,9 +155,9 @@ export class PageRecords {
     const others = new OtherPages(before, pages);
     /** The earlier pages after `end`, or with another content, that stand among the first ones. */
     const taken = new Set<number>();
-    const made: MadePage[] = [];
-    const records: PageRecord[] = [];
-    const spans: Spans = { first: [], last: [] };
+    const made = before.slice(0, end);
+    const records = this.records.slice(0, end);
+    const spans: Spans = { first: firsts.slice(0, end), last: lasts.slice(0, end) };
     this.kept = 0;
     for (let index = 0; index < end; index += 1) {
       const { content } = pages[index]!;
@@ -184,13 +186,13 @@ export class PageRecords {
             : from <= run.before && to >= run.from - 1;
         if (!reached || this.stands(flow, source, old)) {
           this.kept += 1;
-          made.push(old);
-          records.push(old.record);
+          made[index] = old;
+          records[index] = old.record;
           // Behind the changed run the places move with it. In the run they are not known.
           const known = !isWhole || from >= run.before || to < run.from;
           const by = isWhole && known && from >= run.before && from !== UNKNOWN ? moved : 0;
-          spans.first.push(known ? from + by : UNKNOWN);
-          spans.last.push(known ? to + by : UNKNOWN);
+          spans.first[index] = known ? from + by : UNKNOWN;
+          spans.last[index] = known ? to + by : UNKNOWN;
           continue;
         }
       }
@@ -198,7 +200,7 @@ export class PageRecords {
       for (const [at, placed] of places.entries()) {
         const position = nextPosition(flow, placed.block, parts[at - 1]?.part.position);
         const block = flow.blockAt(position)!;
-        const same = old?.parts[at] ?? others.replaced().get(startOf(placed));
+        const same = old?.parts[at] ?? others.replaced(placed);
         const isBesideRun = position >= run.from - 1 && position <= run.after;
         const part: PlacedPart = {
           block,
@@ -233,15 +235,11 @@ export class PageRecords {
       }
       const fragments = parts.flatMap(({ fragment }) => fragment ?? []);
       const record = source.page(index, fragments, content);
-      made.push({ content, parts, record });
-      records.push(record);
-      if (isWhole) {
-        spans.first.push(parts.length > 0 ? parts[0]!.part.position : Infinity);
-        spans.last.push(parts.length > 0 ? parts[parts.length - 1]!.part.position : -Infinity);
-      } else {
-        spans.first.push(UNKNOWN);
-        spans.last.push(UNKNOWN);
-      }
+      made[index] = { content, parts, record };
+      records[index] = record;
+      const [opening, closing] = [parts[0]?.part, parts[parts.length - 1]?.part];
+      spans.first[index] = isWhole ? (opening?.position ?? Infinity) : UNKNOWN;
+      spans.last[index] = isWhole ? (closing?.position ?? -Infinity) : UNKNOWN;
     }
     if (!isWhole && sameShell) {
       const keep = (at: number): void => {
@@ -288,7 +286,7 @@ export class PageRecords {
 /** The earlier pages that do not stand at their index, read when one of them is asked for. */
 class OtherPages {
   private indexes: Map<PageContent, number> | null = null;
-  private parts: Map<string, MadePart> | null = null;
+  private parts: Map<string, MadePart[]> | null = null;
 
   constructor(
     private readonly before: readonly MadePage[],
@@ -306,10 +304,15 @@ class OtherPages {
     return this.indexes.get(content);
   }
 
-  /** The parts of pages that no longer stand, by block and start. */
-  replaced(): ReadonlyMap<string, MadePart> {
-    if (this.parts) return this.parts;
-    this.parts = new Map();
+  /** The part of a page that no longer stands which starts where `placed` does. */
+  replaced(placed: PlacedBox): MadePart | undefined {
+    this.parts ??= this.replacedParts();
+    return this.parts.get(placed.block)?.find(({ part }) => sameStart(part.placed, placed));
+  }
+
+  /** By block. Of two parts with one start, that of the newer page stands first. */
+  private replacedParts(): Map<string, MadePart[]> {
+    const found = new Map<string, MadePart[]>();
     const stays = new Set<PageContent>();
     for (let at = 0; at < this.now.length; at += 1) {
       const { content } = this.now[at]!;
@@ -319,10 +322,11 @@ class OtherPages {
       const { content, parts } = this.before[at]!;
       if (content === this.now[at]?.content || stays.has(content)) continue;
       for (const made of parts) {
-        const name = startOf(made.part.placed);
-        if (!this.parts.has(name)) this.parts.set(name, made);
+        const own = found.get(made.part.placed.block);
+        if (own) own.push(made);
+        else found.set(made.part.placed.block, [made]);
       }
     }
-    return this.parts;
+    return found;
   }
 }
