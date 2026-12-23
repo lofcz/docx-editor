@@ -62,8 +62,8 @@ function pages(opened: Opened): HTMLElement {
 async function compose(opened: Opened, data: string): Promise<void> {
   const layer = pages(opened);
   layer.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
-  // The input method writes its text into the painted page at the caret, after `head`.
-  const run = [...layer.querySelectorAll<HTMLElement>('[data-start="6"]')][0]!;
+  // The input method writes its text into the painted page at the caret, after `Alpha head`.
+  const run = layer.querySelector<HTMLElement>('[data-end="10"]')!;
   const node = run.firstChild as Text;
   node.data += data;
   document.getSelection()!.setBaseAndExtent(node, node.data.length, node, node.data.length);

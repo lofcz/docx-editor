@@ -135,6 +135,7 @@ describe('shared paragraph break dependencies', () => {
       undefined,
       {
         ...request.flow,
+        justified: false,
         lineSpacing: formatting.lineSpacing,
         typography: resolveCjkTypography(formatting.props),
         equationCacheToken: 'fixed',

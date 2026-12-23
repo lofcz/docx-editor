@@ -9,8 +9,9 @@ import { docx, paragraph } from './paginated-surface-fixtures.ts';
 // A host learns the height of a card once it is drawn, often while the later pages still open.
 
 const FIRST_CUT = 64;
+const BLOCKS = 600;
 const bytes = docx(
-  Array.from({ length: 600 }, (_, at) => paragraph(`${at} ${'of it '.repeat(60)}`)).join('')
+  Array.from({ length: BLOCKS }, (_, at) => paragraph(`${at} ${'of it '.repeat(60)}`)).join('')
 );
 
 function open(progressiveOpen: boolean) {
@@ -48,11 +49,11 @@ function open(progressiveOpen: boolean) {
 test('room for a block during the opening is made by the pass for the later pages', () => {
   const [opening, whole] = [open(true), open(false)];
   const { surface } = opening;
-  // The pass beyond the first cut has started, and nothing of it is shown.
+  // The pass beyond the first cut has started, and most pages are still to come.
   for (let step = 0; step < 40 && progressiveOpenPending(surface); step += 1)
     continueProgressiveOpen(surface, 0);
   expect(progressiveOpenPending(surface)).toBe(true);
-  expect(opening.laidOut()).toBeLessThanOrEqual(FIRST_CUT);
+  expect(opening.laidOut()).toBeLessThan(BLOCKS / 2);
   opening.room();
   surface.flushPendingInput();
   expect(opening.laidOut()).toBeGreaterThan(FIRST_CUT);

@@ -113,8 +113,8 @@ test('Right crosses the edge of each published prefix', () => {
   }
 });
 
-test('a later footnote keeps a complete layout for arrow movement', () => {
-  // w:footnoteReference (CT_FtnEdnRef, §17.11.14) can change the space for body text.
+test('a later footnote does not finish the opening for arrow movement', () => {
+  // w:footnoteReference (CT_FtnEdnRef, §17.11.14) takes room on its own page only.
   const parts = unzipSync(noteDoc());
   const xml = strFromU8(parts['word/document.xml']!);
   parts['word/document.xml'] = strToU8(xml.replace('<w:body>', '<w:body>' + body));
@@ -123,7 +123,9 @@ test('a later footnote keeps a complete layout for arrow movement', () => {
   expect(progressiveOpenPending(surface)).toBe(true);
   surface.navigate('left');
   expect(surface.state().selection.head).toEqual({ ...at, offset: 2 });
-  expect(progressiveOpenPending(surface)).toBe(false);
+  expect(progressiveOpenPending(surface)).toBe(true);
+  expect(completeProgressiveOpen(surface)).toBe(true);
+  expect(surface.state().selection.head).toEqual({ ...at, offset: 2 });
   expect(surface.layout().pages.at(-1)?.footnotes?.notes.length).toBe(1);
 });
 

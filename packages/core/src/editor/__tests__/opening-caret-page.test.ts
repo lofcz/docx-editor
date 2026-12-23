@@ -79,7 +79,7 @@ function snapshot(surface: PaginatedSurface) {
   };
 }
 
-for (const notes of ['none', 'unused'] as const) {
+for (const notes of ['none', 'unused', 'active'] as const) {
   test(
     'the caret page appears before the next key without finishing the document, notes ' + notes,
     () => {
@@ -98,6 +98,8 @@ for (const notes of ['none', 'unused'] as const) {
       surface.flushPendingInput();
       expect(progressiveOpenPending(surface)).toBe(true);
       completeProgressiveOpen(surface);
+      const [last] = surface.layout().pages.slice(-1);
+      expect(last!.footnotes?.notes.length ?? 0).toBe(notes === 'active' ? 1 : 0);
       const reference = open(bytes, false);
       place(reference, 150);
       reference.type('a');
@@ -115,18 +117,6 @@ for (const notes of ['none', 'unused'] as const) {
     30000
   );
 }
-
-test('a later note keeps the normal pass even before the reference appears', () => {
-  const bytes = source('active');
-  const surface = open(bytes, true);
-  const at = place(surface, 150);
-  expect(documentOrder(surface.layout())).not.toContain(at.paragraphId);
-  expect(continueProgressiveOpen(surface, 10_000)).toBe(true);
-  expect(surface.layout().pages.at(-1)?.footnotes?.notes.length).toBe(1);
-  const reference = open(bytes, false);
-  place(reference, 150);
-  expect(snapshot(surface)).toEqual(snapshot(reference));
-});
 
 test('moving back during font discovery cancels an early publication', () => {
   let wait = true;
