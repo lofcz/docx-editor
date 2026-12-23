@@ -2493,7 +2493,7 @@ export function mountPaginatedSurface(
   }
 
   function resolveBodyContentControlAtCaret(): ContentControlBoundaryRecord | null {
-    const found = contentControlAtSelection(currentLayout, selection, measurer);
+    const found = contentControlAtSelection(currentLayout, selection, measurer, session.part());
     // Belt and braces: the records are the body's, so a match from another part is a bug in
     // the index rather than an answer, and must not become a write. A control a peer inserted
     // during a session has a logical id with no part name, so the part is looked up.

@@ -1,6 +1,8 @@
 import { isContentControl } from '../store/package/content-control-walk.ts';
-import { parentNodeOf } from '../store/package/ooxml-edit.ts';
+import { ancestorsOf, parentNodeOf } from '../store/package/ooxml-edit.ts';
+import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
 import {
+  contentControlHoldingParagraph,
   contentControlRecordOf,
   contentControlRecordsInPart,
 } from '../layout/content-control-boundary-layout.ts';
@@ -25,7 +27,29 @@ import type { TextMeasurer } from '../layout/semantic-records.ts';
 /** A quarter point inside the fragment edge: enough to be inside, too small to cross a glyph. */
 const INSIDE = 0.25;
 
+/**
+ * The control the selection is in. The point on the page finds it, and the paragraph has the last
+ * word: content wider than its cell reaches over the next cell, where the point names the control
+ * of the content and not the one that holds the caret. Text typed for the wrong control is refused.
+ */
 export function contentControlAtSelection(
+  layout: SemanticLayout,
+  selection: SemanticSelection,
+  measurer: TextMeasurer,
+  part: OoxmlPart
+): ContentControlBoundaryRecord | null {
+  const found = contentControlAtPoint(layout, selection, measurer);
+  if (!found || (found.level === 'inline' && !found.range)) return found;
+  const holds = ({ paragraphId }: SemanticPosition): boolean =>
+    found.range
+      ? found.range.paragraphId === paragraphId
+      : ancestorsOf(part, paragraphId).some(({ id }) => id === found.id);
+  if (holds(selection.head) || holds(selection.anchor)) return found;
+  const owner = contentControlHoldingParagraph(part, selection.head.paragraphId);
+  return owner && (contentControlRecordOf(layout, owner.id) ?? owner);
+}
+
+function contentControlAtPoint(
   layout: SemanticLayout,
   selection: SemanticSelection,
   measurer: TextMeasurer
