@@ -47,7 +47,7 @@ import {
 import { cloneWithNewIds, isRunPropertiesNode, parentOf } from './tree-op-nodes.ts';
 import { contains } from './tree-op-split-runs.ts';
 import { isInlineContainerProperty } from '../package/inline-container-properties.ts';
-import { directParentOf } from './tree-op-field-end-site.ts';
+import { directParentOf } from './paragraph-holders.ts';
 import { inlineContainersOf } from './tree-op-nodes.ts';
 import {
   isContentRevisionKind,

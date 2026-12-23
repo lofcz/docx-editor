@@ -250,12 +250,6 @@ export function rangeTouchesContentRestriction(
   return null;
 }
 
-export function holds(node: OoxmlNode, id: string): boolean {
-  if (node.id === id) return true;
-  if (node.kind === 'textValue') return false;
-  return node.children.some((child) => holds(child, id));
-}
-
 /** How a content-bearing range is checked: the insertion bias, and whether a host policy lets a restyle past the lock. */
 export interface ContentEditCheck {
   readonly bias?: TextInsertionBias | undefined;

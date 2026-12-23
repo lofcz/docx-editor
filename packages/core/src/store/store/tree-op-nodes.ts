@@ -27,6 +27,7 @@ import {
   type OoxmlParagraphNode,
 } from '../package/ooxml-tree.ts';
 import { DEPENDENCY_KEY_IDS } from '../registry/frozen-ids.ts';
+import { holdersIn } from './paragraph-holders.ts';
 import { sameChangeAcross } from './same-revision.ts';
 import type { TreeOpEffect, TreeOpResult } from './tree-op-types.ts';
 
@@ -296,29 +297,19 @@ export function inlineContainersOf(
   paragraph: { readonly children: readonly OoxmlNode[] },
   descendantId: string
 ): readonly OoxmlNode[] {
-  let held: OoxmlNode[] | null = null;
-  const path: OoxmlNode[] = [];
-  const visit = (node: OoxmlNode, depth: number): void => {
-    if (node.kind === 'textValue' || held !== null) return;
-    if (depth >= MAX_INLINE_CONTAINER_DEPTH) return;
-    if (node.id === descendantId) {
-      held = path.slice().reverse();
-      return;
-    }
-    const counted =
-      node.kind === 'fldSimple' ||
-      (node.kind === 'generic' && node.localName === 'fldSimple') ||
-      isInlineRunContainer(node) ||
+  const holders = holdersIn(paragraph);
+  const containers: OoxmlNode[] = [];
+  for (let at = holders.get(descendantId); at && at !== paragraph; at = holders.get(at.id))
+    if (
+      at.kind === 'fldSimple' ||
+      (at.kind === 'generic' && at.localName === 'fldSimple') ||
+      isInlineRunContainer(at) ||
       // A content control is a container the same way a link is: typing at its OUTER edge
       // must not join the run inside and grow the control (pro-review-and-custom-nodes 4.6).
-      isContentControlNode(node);
-    const nextDepth = counted ? depth + 1 : depth;
-    if (counted) path.push(node);
-    for (const child of node.children) visit(child, nextDepth);
-    if (counted) path.pop();
-  };
-  for (const child of paragraph.children) visit(child, 0);
-  return held ?? [];
+      isContentControlNode(at)
+    )
+      containers.push(at);
+  return containers.length < MAX_INLINE_CONTAINER_DEPTH ? containers : [];
 }
 
 /** The innermost inline container holding a descendant, or null for a direct child. */

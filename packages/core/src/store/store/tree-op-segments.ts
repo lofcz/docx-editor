@@ -39,11 +39,8 @@ import {
   inlineContainersOf,
   isContentControlNode,
 } from './tree-op-nodes.ts';
-import {
-  afterTrailingFieldEnd,
-  directParentOf,
-  insertionSiteAfterAtom,
-} from './tree-op-field-end-site.ts';
+import { directParentOf, holdersIn, isInside } from './paragraph-holders.ts';
+import { afterTrailingFieldEnd, insertionSiteAfterAtom } from './tree-op-field-end-site.ts';
 import { continuedRevisionRun } from './same-revision.ts';
 import { siteBeforeFieldBegin } from './tree-op-field-edge.ts';
 import { continuedSite, type TextInsertionBias } from './tree-op-trailing-edge-site.ts';
@@ -568,7 +565,8 @@ export type InsertionSite =
 /**
  * Resolve {@link InsertionSite} for an offset, optionally narrowed to one owner's own content.
  *
- * `owner` is the content control a caller NAMED as the destination. Narrowing to it makes a
+ * `owner` is the content control a caller NAMED as the destination, in the paragraph or around
+ * it (`namedOwnerRefusal` refuses any other). Narrowing to it makes a
  * control's trailing edge mean "the end of the field" rather than "the run after it". Without
  * one, an outer run-wrapper edge receives a sibling run.
  */
@@ -577,6 +575,31 @@ export function insertionSite(
   offset: number,
   owner: OoxmlNode | null,
   bias?: TextInsertionBias
+): InsertionSite {
+  const last = lastSites.get(paragraph);
+  if (last && last.offset === offset && last.owner === owner && last.bias === bias)
+    return last.site;
+  const site = resolvedSite(paragraph, offset, owner, bias);
+  lastSites.set(paragraph, { offset, owner, bias, site });
+  return site;
+}
+
+/** The checks of an op and the write itself ask for one place. */
+const lastSites = new FieldResultsModeMemo<
+  OoxmlParagraphNode,
+  {
+    readonly offset: number;
+    readonly owner: OoxmlNode | null;
+    readonly bias: TextInsertionBias | undefined;
+    readonly site: InsertionSite;
+  }
+>();
+
+function resolvedSite(
+  paragraph: OoxmlParagraphNode,
+  offset: number,
+  owner: OoxmlNode | null,
+  bias: TextInsertionBias | undefined
 ): InsertionSite {
   const before =
     owner === null && bias === 'left'
@@ -589,7 +612,7 @@ export function insertionSite(
     // Keep edge insertions in that link while preserving every outer protection gate.
     if (owner.kind === 'hyperlink') {
       const beside = besideRestrictedControlAt(paragraph, offset, raw);
-      if (beside && containsNode(owner, siteLandingNodeId(beside))) return beside;
+      if (beside && isInside(paragraph, owner, siteLandingNodeId(beside))) return beside;
     }
     return raw;
   }
@@ -640,7 +663,7 @@ export function insertsBesideRestrictedControl(
   const controls = restrictedControlsWithEdgeAt(paragraph, offset, paragraphOffsetIndex(paragraph));
   if (controls.length === 0) return false;
   const landingId = siteLandingNodeId(insertionSite(paragraph, offset, null, bias));
-  return controls.every((control) => !containsNode(control, landingId));
+  return controls.every((control) => !isInside(paragraph, control, landingId));
 }
 
 /**
@@ -706,8 +729,11 @@ function rawInsertionSite(
   const bias = preferred === 'preceding' ? 'left' : preferred;
   const offsets = paragraphOffsetIndex(paragraph);
   const all = offsets.segments;
-  const segments =
-    owner === null ? all : all.filter((segment) => containsNode(owner, segment.node.id));
+  // An owner that is no node of the paragraph stands above it and holds all of it.
+  const inner =
+    owner !== null && holdersIn(paragraph).has(owner.id) ? (owner as OoxmlElement) : null;
+  const inOwner = (id: string): boolean => inner === null || isInside(paragraph, inner, id);
+  const segments = inner === null ? all : all.filter((segment) => inOwner(segment.node.id));
 
   for (const segment of segments) {
     if (segment.node.kind !== 'textValue') continue;
@@ -736,7 +762,8 @@ function rawInsertionSite(
     if (biasedContainer) {
       const biasedBoundary = all.find(
         (segment) =>
-          segment.start === offset && containsNode(biasedContainer, segmentAncestryNodeId(segment))
+          segment.start === offset &&
+          isInside(paragraph, biasedContainer, segmentAncestryNodeId(segment))
       );
       if (biasedBoundary) return { kind: 'atBoundary', segment: biasedBoundary };
     }
@@ -747,12 +774,12 @@ function rawInsertionSite(
       const precedingId = preceding?.end === offset ? segmentAncestryNodeId(preceding) : null;
       const holder = directParentOf(paragraph, container.id) ?? paragraph;
       const continued =
-        precedingId !== null && !containsNode(container, precedingId)
+        precedingId !== null && !isInside(paragraph, container, precedingId)
           ? continuedRevisionRun(holder, container, preceding!.runId)
           : null;
       if (continued) return { kind: 'appendToRun', run: continued };
       const followsContentInSameWrapper =
-        precedingId !== null && containsNode(container, precedingId);
+        precedingId !== null && isInside(paragraph, container, precedingId);
       if (!followsContentInSameWrapper) outermostWrapper = index;
     }
     const entered = outermostWrapper >= 0 ? containers[outermostWrapper] : null;
@@ -771,14 +798,14 @@ function rawInsertionSite(
             container.kind === 'generic' &&
             isInlineRunContainer(container) &&
             offsets.spanOf(container)?.end === offset &&
-            !containsNode(container, segmentAncestryNodeId(boundary))
+            !isInside(paragraph, container, segmentAncestryNodeId(boundary))
         )
         .at(-1);
       if (exited) {
         const holder = directParentOf(paragraph, exited.id) ?? paragraph;
         // Both runs must remain in the same enclosing owner. Leaving a hyperlink or
         // control keeps that owner's established boundary behavior.
-        if (containsNode(holder, segmentAncestryNodeId(boundary))) {
+        if (isInside(paragraph, holder, segmentAncestryNodeId(boundary))) {
           const index = holder.children.findIndex((child) => child.id === exited.id);
           return { kind: 'newRun', holder, index: index + 1 };
         }
@@ -826,9 +853,7 @@ function rawInsertionSite(
   const runs =
     owner === null
       ? paragraph.children.filter((child) => child.kind === 'run')
-      : paragraph.children
-          .flatMap((child) => runsUnder(child))
-          .filter((run) => containsNode(owner, run.id));
+      : paragraph.children.flatMap((child) => runsUnder(child)).filter((run) => inOwner(run.id));
   const last = runs[runs.length - 1];
   if (last && last.kind !== 'textValue') {
     // A named owner still LEAVES an inner wrapper at its trailing edge: typing after the last
@@ -841,7 +866,7 @@ function rawInsertionSite(
             .filter(
               (container) =>
                 container.id !== owner.id &&
-                containsNode(owner, container.id) &&
+                inOwner(container.id) &&
                 container.kind !== 'contentControl' &&
                 container.kind !== 'contentControlContent' &&
                 isInlineRunContainer(container) &&
@@ -857,10 +882,7 @@ function rawInsertionSite(
   // which controls receive it. A named owner that HOLDS this paragraph gets the run in the
   // paragraph, which is inside every control between the owner and it; an inline owner gets it
   // as the last child of its own content, beside anything nested there rather than inside it.
-  const holder =
-    owner === null || owner.kind === 'textValue' || containsNode(owner, paragraph.id)
-      ? paragraph
-      : contentHolder(owner);
+  const holder = inner === null ? paragraph : contentHolder(inner);
   return { kind: 'newRun', holder };
 }
 
@@ -885,18 +907,12 @@ export function insertionDestination(
       : site.kind === 'appendToRun' || site.kind === 'atRunIndex'
         ? site.run.id
         : site.holder.id;
+  const holders = holdersIn(paragraph);
   const path = new Set<string>();
-  const collect = (node: OoxmlNode): boolean => {
-    if (node.id === landingNodeId) {
-      path.add(node.id);
-      return true;
-    }
-    if (node.kind === 'textValue') return false;
-    const holds = node.children.some(collect);
-    if (holds) path.add(node.id);
-    return holds;
-  };
-  collect(paragraph);
+  if (landingNodeId === paragraph.id || holders.has(landingNodeId)) {
+    path.add(landingNodeId);
+    for (let at = holders.get(landingNodeId); at; at = holders.get(at.id)) path.add(at.id);
+  }
   return { site, landingNodeId, path };
 }
 
@@ -915,12 +931,6 @@ export function insertionLandingNodeId(
   bias?: TextInsertionBias
 ): string {
   return insertionDestination(paragraph, offset, owner, bias).landingNodeId;
-}
-
-function containsNode(node: OoxmlNode, id: string): boolean {
-  if (node.id === id) return true;
-  if (node.kind === 'textValue') return false;
-  return node.children.some((child) => containsNode(child, id));
 }
 
 /** UTF-16 length of a paragraph under the shared segment model. */

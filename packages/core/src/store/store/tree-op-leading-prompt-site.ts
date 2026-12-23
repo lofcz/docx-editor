@@ -1,6 +1,6 @@
 import { contentControlPropertiesOf, contentControlsIn } from '../package/content-control-nodes.ts';
 import type { OoxmlParagraphNode } from '../package/ooxml-tree.ts';
-import { directParentOf } from './tree-op-field-end-site.ts';
+import { directParentOf } from './paragraph-holders.ts';
 import type { InsertionSite, ParagraphOffsetIndex } from './tree-op-segments.ts';
 
 /** The sibling site before a leading prompt, for an explicit left-biased insertion. */

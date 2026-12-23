@@ -5,6 +5,7 @@
 
 import { isFldChar } from '../package/field-nodes.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlParagraphNode } from '../package/ooxml-tree.ts';
+import { directParentOf } from './paragraph-holders.ts';
 import { inlineContainersOf } from './tree-op-nodes.ts';
 import {
   fieldInsertionEndAt,
@@ -44,17 +45,6 @@ export function insertionSiteAfterAtom(
   let index = holder.children.findIndex((node) => node.id === exited.id) + 1;
   while (holder.children[index]?.kind === 'bookmarkEnd') index += 1;
   return { kind: 'newRun', holder, index };
-}
-
-/** Direct element parent of one descendant within a paragraph. */
-export function directParentOf(parent: OoxmlElement, id: string): OoxmlElement | null {
-  for (const child of parent.children) {
-    if (child.id === id) return parent;
-    if (child.kind === 'textValue') continue;
-    const found = directParentOf(child, id);
-    if (found) return found;
-  }
-  return null;
 }
 
 /**
