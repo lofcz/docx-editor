@@ -30,10 +30,6 @@ import {
 import { observeUnsupportedElements, type UnsupportedElement } from '../index.ts';
 import { WPC_NAMESPACE_URI } from '../../store/package/drawing-canvas-projection.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
-import {
-  furnitureHasHiddenWrap,
-  type ContinuedPageFurniture,
-} from '../../layout/furniture-drawing-exclusion.ts';
 import type { AnchoredDrawingRecord } from '../../layout/drawing-layout.ts';
 import { hitAnchoredDrawingAtPoint } from '../../layout/semantic-hit-test.ts';
 import { drawingPaintsPastBox } from '../../layout/vector-shape-hit.ts';
@@ -569,25 +565,6 @@ describe('a picture of a group that cannot paint', () => {
 
   test('a group whose pictures all paint is not offered', async () => {
     expect(await partial()).toEqual([]);
-  });
-
-  /** Whether layout treats the group, as a wrapping header drawing, as a placeholder. */
-  const placeholderWrap = (surface: PaginatedSurface): boolean =>
-    furnitureHasHiddenWrap(undefined, {
-      header: { anchoredDrawings: [{ ...groupRecord(surface), wrap: 'square' }] },
-    } as unknown as ContinuedPageFurniture);
-
-  test('a group that still paints its shapes keeps its wrap zone on a layout retry', async () => {
-    await withMounted(
-      docx(SHAPES_AND_PICTURES),
-      (s) => expect(placeholderWrap(s)).toBe(false),
-      failAll
-    );
-  });
-
-  test('a group with only failed pictures is a placeholder on a layout retry', async () => {
-    const pictures = picture(0, 20) + picture(150, 60, { rel: 'rIdGif' });
-    await withMounted(docx(pictures), (s) => expect(placeholderWrap(s)).toBe(true), failAll);
   });
 });
 

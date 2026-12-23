@@ -1,10 +1,9 @@
-// A reflow pass moves a following picture's zone with the paragraph top it predicts
-// (`following-anchor-tops.ts`). That move is right only for a picture whose place follows its
-// paragraph's top one for one, so only such a zone carries `paragraphTop`.
+// A picture at an offset below its paragraph moves one for one with the paragraph's top. Only the
+// zone of such a picture carries `paragraphTop`: lines beside it measure from there.
 
 import { describe, expect, test } from 'bun:test';
 import { WML_NAMESPACE_URI } from '../../store/package/ooxml-tree.ts';
-import { collectExclusionZonesByPage, type ExclusionZone } from '../drawing-exclusion.ts';
+import { collectExclusionZonesFromDrawings, type ExclusionZone } from '../drawing-exclusion.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { layoutContext, load } from './anchored-drawing-test-fixtures.ts';
 
@@ -40,10 +39,9 @@ function paragraph(
 const offset = (points: number) =>
   `<wp:positionV relativeFrom="paragraph"><wp:posOffset>${points * EMU_PER_PT}</wp:posOffset></wp:positionV>`;
 
-/** The zone of picture `id` (its docPr id) in `zones`, on any page. */
-function zoneOf(zones: ReadonlyMap<number, readonly ExclusionZone[]>, id: number): ExclusionZone {
-  const all = [...zones.values()].flat();
-  const zone = all.find((candidate) => candidate.drawingNodeId === drawingIds[id - 1]);
+/** The zone of picture `id` (its docPr id), on any page. */
+function zoneOf(id: number): ExclusionZone {
+  const zone = zones.find((candidate) => candidate.drawingNodeId === drawingIds[id - 1]);
   if (!zone) throw new Error(`no zone for picture ${id}`);
   return zone;
 }
@@ -71,21 +69,23 @@ const layout = layoutSemanticDocument(part, 1, {
 const drawingIds = layout.pages
   .flatMap((page) => page.anchoredDrawings ?? [])
   .map((drawing) => drawing.drawingNodeId);
-const zones = collectExclusionZonesByPage(layout.pages, context, 468);
+const zones = layout.pages.flatMap((page) =>
+  collectExclusionZonesFromDrawings(page.anchoredDrawings ?? [], context, 0, 468)
+);
 
 describe('the paragraph top of a following picture zone', () => {
   test('is the frame origin of a picture at an offset below its paragraph', () => {
     expect(drawingIds).toHaveLength(6);
     const drawings = layout.pages.flatMap((page) => page.anchoredDrawings ?? []);
     for (const id of [1, 2]) {
-      const zone = zoneOf(zones, id);
+      const zone = zoneOf(id);
       expect(zone.paragraphTop).toBe(drawings[id - 1]!.verticalFrameOrigin);
     }
   });
 
   test('is absent where the place does not follow the paragraph top one for one', () => {
     // A simple position, an alignment, a place clamped to the content top, and a page frame.
-    for (const id of [3, 4, 5, 6]) expect(zoneOf(zones, id).paragraphTop).toBeUndefined();
+    for (const id of [3, 4, 5, 6]) expect(zoneOf(id).paragraphTop).toBeUndefined();
     const clamped = layout.pages.flatMap((page) => page.anchoredDrawings ?? [])[4]!;
     expect(clamped.verticalFrame).toBe('paragraph');
     expect(clamped.y).toBeGreaterThan(clamped.verticalFrameOrigin - 30);

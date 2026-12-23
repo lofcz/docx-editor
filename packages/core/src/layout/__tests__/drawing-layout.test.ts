@@ -15,7 +15,6 @@ import {
 import type { ImageResourceState } from '../../store/package/image-resources.ts';
 import {
   emuToPoints,
-  lineLayoutAtoms,
   measureInlineDrawing,
   resolveAnchoredDrawingPosition,
   shiftAnchoredDrawingRecords,
@@ -176,19 +175,17 @@ describe('lays out inline drawings', () => {
     );
     const layout = lay(part, layoutContext(part));
     const [line] = linesOf(layout);
-    expect(lineLayoutAtoms(line!).map((atom) => atom.kind)).toEqual([
-      'text',
-      'inlineDrawing',
-      'text',
+    expect(line!.spans.map((span) => [span.text, span.range.start])).toEqual([
+      ['A', 0],
+      ['B', 2],
     ]);
-    expect(lineLayoutAtoms(line!)[1]).toMatchObject({
+    expect(line!.range.end).toBe(3);
+    expect(line!.drawings).toHaveLength(1);
+    expect(line!.drawings![0]).toMatchObject({
       start: 1,
       width: emuToPoints(914400),
       height: emuToPoints(457200),
     });
-    expect(line!.range.end).toBe(3);
-    expect(line!.drawings).toHaveLength(1);
-    expect(line!.drawings![0]!.start).toBe(1);
   });
 
   test('inline wrap distances remain in the projection without changing layout', () => {

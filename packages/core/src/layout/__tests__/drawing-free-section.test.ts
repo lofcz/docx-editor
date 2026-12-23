@@ -2,11 +2,7 @@ import { expect, test } from 'bun:test';
 import { WML_NAMESPACE_URI } from '../../store/package/ooxml-tree.ts';
 import { drawingAtomIdentities } from '../inline-drawing-source.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import {
-  createFixedMeasurer,
-  layoutSemanticDocument,
-  observeExclusionLayoutPassesForTest,
-} from '../semantic-layout.ts';
+import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import {
   layoutContext,
   load,
@@ -24,7 +20,7 @@ const table = (position = '') =>
   '</w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>' +
   '<w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
 
-test('only sections with possible wrapping need a drawing pass after a change', () => {
+test('a session that gains and loses objects to wrap lays each version out as a fresh one', () => {
   const session = createLayoutSession();
   const measurer = createFixedMeasurer(6, 14);
   const floating = '<w:tblpPr w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="100"/>';
@@ -48,16 +44,8 @@ test('only sections with possible wrapping need a drawing pass after a change', 
       inlineDrawingLayout: layoutContext(part),
       drawingLayoutEpoch: String(revision),
     };
-    let passes = 0;
-    const stop = observeExclusionLayoutPassesForTest(() => passes++);
-    const actual = (() => {
-      try {
-        return layoutSemanticDocument(part, revision, { ...options, session });
-      } finally {
-        stop();
-      }
-    })();
-    expect(passes > 0).toBe(wraps);
+    const actual = layoutSemanticDocument(part, revision, { ...options, session });
+    // Without an object to wrap, the pages are those of a layout that knows no drawings.
     const fresh = layoutSemanticDocument(part, revision, wraps ? options : { measurer });
     expect(actual.pages).toEqual(fresh.pages);
   }

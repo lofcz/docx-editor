@@ -335,57 +335,6 @@ export interface InlineDrawingRecord {
   readonly groupTextboxStories?: readonly import('./group-textbox-layout.ts').GroupTextboxStoryRecord[];
 }
 
-export type LineLayoutAtom =
-  | {
-      readonly kind: 'text';
-      readonly start: number;
-      readonly end: number;
-      readonly width: number;
-      readonly height: number;
-    }
-  | {
-      readonly kind: 'inlineDrawing';
-      readonly start: number;
-      readonly width: number;
-      readonly height: number;
-      readonly drawingNodeId: string;
-    };
-
-/** Merge spans and inline drawings on one line into reading-order atoms for tests. */
-export function lineLayoutAtoms(
-  line: Readonly<{
-    readonly range: { readonly start: number; readonly end: number };
-    readonly spans: readonly {
-      readonly range: { readonly start: number; readonly end: number };
-      readonly box: LayoutBox;
-    }[];
-    readonly drawings?: readonly InlineDrawingRecord[];
-  }>
-): readonly LineLayoutAtom[] {
-  const atoms: LineLayoutAtom[] = [];
-  for (const span of line.spans) {
-    if (span.range.end <= span.range.start) continue;
-    atoms.push({
-      kind: 'text',
-      start: span.range.start,
-      end: span.range.end,
-      width: span.box.width,
-      height: span.box.height,
-    });
-  }
-  for (const drawing of line.drawings ?? []) {
-    atoms.push({
-      kind: 'inlineDrawing',
-      start: drawing.start,
-      width: drawing.width,
-      height: drawing.height,
-      drawingNodeId: drawing.drawingNodeId,
-    });
-  }
-  atoms.sort((left, right) => left.start - right.start || (left.kind === 'text' ? -1 : 1));
-  return Object.freeze(atoms);
-}
-
 export interface InlineDrawingLayoutInput {
   readonly drawingNodeId: string;
   readonly ownerPartName: string;

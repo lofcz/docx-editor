@@ -14,7 +14,6 @@ import {
 import {
   anchoredDrawingAtomsInParagraph,
   drawingModelOffsetsInParagraph,
-  lineLayoutAtoms,
   type InlineDrawingLayoutContext,
 } from '../drawing-layout.ts';
 import { paragraphTextOf } from '../../store/store/tree-ops.ts';
@@ -125,11 +124,7 @@ test('lays out a straight VML text path as one inline drawing between adjacent o
       inlineDrawingLayout: bundle.bodyContext,
     });
     const line = linesOf(result)[0]!;
-    expect(lineLayoutAtoms(line).map((atom) => atom.kind)).toEqual([
-      'text',
-      'inlineDrawing',
-      'text',
-    ]);
+    expect(line.spans.map((span) => span.range.start)).toEqual([0, 2]);
     expect(line.drawings).toHaveLength(1);
     expect(line.drawings![0]).toMatchObject({ start: 1, width: 120, height: 30 });
     expect(line.range.end).toBe(3);

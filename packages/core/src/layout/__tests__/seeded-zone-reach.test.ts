@@ -8,7 +8,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, TreeDocumentStore, type OoxmlPart } from '../../store/index.ts';
 import type { ExclusionZone } from '../drawing-exclusion.ts';
-import { exclusionLayoutToken, exclusionMapsEqual } from '../drawing-exclusion.ts';
+import { exclusionLayoutToken } from '../drawing-exclusion.ts';
 import { createSessionBreakCache } from '../layout-cache.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
@@ -190,6 +190,5 @@ describe('seeded exclusion zones keep their reach', () => {
       [zone, pageFramed, reachesEarlier].map((z) => exclusionLayoutToken([z]))
     );
     expect(tokens.size).toBe(3);
-    expect(exclusionMapsEqual(new Map([[0, [zone]]]), new Map([[0, [pageFramed]]]))).toBe(false);
   });
 });

@@ -22,7 +22,6 @@ import {
   breakTimeCellPlacement,
   type CellAnchorScope,
 } from './cell-anchor-layout.ts';
-import { followsParagraphTop } from './following-anchor-tops.ts';
 import { drawingGeometryFromProjection } from './drawing-geometry.ts';
 import { paintLayerOf, type DrawingPaintLayer } from './drawing-overlap.ts';
 import { paragraphBandTop, topAndBottomBandAnchorY } from './top-and-bottom-clearance.ts';
@@ -132,8 +131,6 @@ export interface ExclusionZone {
    * leaves out that move, so it does not chase its anchor.
    */
   readonly reachesEarlierLines?: boolean;
-  /** A departing table moves its own anchor without displacing earlier paragraphs. */
-  readonly anchorOnlyTail?: true;
   /**
    * A text-anchored table, beside which text passes, whose band rises above its anchor top: a
    * negative `w:tblpY`, or a `w:topFromText` larger than the offset. The earlier lines on its page
@@ -202,6 +199,28 @@ export { verticalBandOfExclusion };
 /** Vertical frames whose resolved origin does not depend on where the anchor flows. */
 export function pageFramedVertically(frame: AnchoredDrawingRecord['verticalFrame']): boolean {
   return frame !== 'paragraph' && frame !== 'line';
+}
+
+/**
+ * Whether `drawing` sits at its authored offset below its paragraph's top, so it moves one for
+ * one with that top. A simple position, an unresolvable frame, an alignment, and a place clamped
+ * to the content top or bottom (`anchor-content-top.ts`) do not follow it.
+ */
+function followsParagraphTop(
+  drawing: AnchoredDrawingRecord,
+  projection: DrawingProjection
+): boolean {
+  const vertical = projection.position?.vertical;
+  if (
+    drawing.verticalFrame !== 'paragraph' ||
+    drawing.layoutFallback ||
+    projection.anchor?.simplePos ||
+    !vertical ||
+    vertical.align !== null
+  )
+    return false;
+  const offset = vertical.offsetEmu === null ? 0 : emuToPointsSafe(vertical.offsetEmu);
+  return offset !== null && Math.abs(drawing.y - drawing.verticalFrameOrigin - offset) < 0.001;
 }
 
 export function exclusionZoneFromAnchoredDrawing(options: {
@@ -817,7 +836,7 @@ export function exclusionLayoutToken(
         // paragraph. Only offset zero can also wrap the preceding paragraph.
         // Other frames can depend on the exact line that holds the drawing.
         paragraphSideWrap(zone) && zone.anchorModelStart > 0 ? 1 : zone.anchorModelStart,
-        `${zone.sourceKind ?? ''}${zone.earlierSection ? '+earlier' : ''}${zone.anchorOnlyTail ? '+anchor' : ''}${zoneReachToken(zone)}`,
+        `${zone.sourceKind ?? ''}${zone.earlierSection ? '+earlier' : ''}${zoneReachToken(zone)}`,
         String(zone.sourceOrder),
         String(zone.columnIndex),
         zone.y.toFixed(3),
@@ -862,48 +881,4 @@ export function collectExclusionZonesFromDrawings(
   }
   zones.sort((left, right) => left.sourceOrder - right.sourceOrder);
   return Object.freeze(zones);
-}
-
-export function collectExclusionZonesByPage(
-  pages: readonly import('./semantic-records.ts').PageRecord[],
-  drawingLayout: import('./drawing-layout.ts').InlineDrawingLayoutContext,
-  contentWidth: number,
-  sourceOrderOf?: (drawingNodeId: string) => number | undefined,
-  columnLayout?: ExclusionColumnLayout
-): ReadonlyMap<number, readonly ExclusionZone[]> {
-  exclusionZoneCollectionObserver?.(drawingLayout);
-  const layout: ExclusionColumnLayout =
-    columnLayout ?? Object.freeze({ columnCount: 1, columnGapPt: 0, contentWidth });
-  const out = new Map<number, readonly ExclusionZone[]>();
-  for (const page of pages) {
-    const drawings = page.anchoredDrawings ?? [];
-    const zones = collectExclusionZonesFromDrawings(
-      drawings,
-      drawingLayout,
-      0,
-      contentWidth,
-      sourceOrderOf,
-      layout
-    );
-    if (zones.length > 0) out.set(page.index, zones);
-  }
-  return out;
-}
-
-type ExclusionZoneCollectionObserver = (
-  drawingLayout: import('./drawing-layout.ts').InlineDrawingLayoutContext
-) => void;
-
-let exclusionZoneCollectionObserver: ExclusionZoneCollectionObserver | null = null;
-
-export function exclusionMapsEqual(
-  left: ReadonlyMap<number, readonly ExclusionZone[]>,
-  right: ReadonlyMap<number, readonly ExclusionZone[]>
-): boolean {
-  if (left.size !== right.size) return false;
-  for (const [page, zones] of left) {
-    const other = right.get(page);
-    if (!other || exclusionLayoutToken(zones) !== exclusionLayoutToken(other)) return false;
-  }
-  return true;
 }

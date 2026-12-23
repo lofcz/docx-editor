@@ -9,20 +9,13 @@ import {
 } from '../../store/package/ooxml-tree.ts';
 import { emuToPoints } from '../drawing-layout.ts';
 import type { InlineDrawingLayoutContext } from '../drawing-layout.ts';
-import {
-  collectExclusionZonesByPage,
-  observeExclusionZoneCollectionsForTest,
-} from '../drawing-exclusion.ts';
+import { collectExclusionZonesFromDrawings } from '../drawing-exclusion.ts';
 import { layoutHeaderFooterStory } from '../hf-layout.ts';
 import { drawingAtomIdentities, drawingSourceOrderInPart } from '../inline-drawing-source.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import type { PendingLine } from '../paragraph-flow.ts';
-import {
-  createFixedMeasurer,
-  layoutSemanticDocument,
-  observeExclusionLayoutPassesForTest,
-} from '../semantic-layout.ts';
+import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import {
   paragraphFragmentsOf,
   paragraphFragmentsOfBlocks,
@@ -347,24 +340,7 @@ describe('header page-relative anchor does not size HF box (OpenSpec 4.7)', () =
 });
 
 describe('full-vs-incremental differential over wrap reflow (OpenSpec 9.4)', () => {
-  test('publishes the first stable non-empty exclusion candidate without a cold twin pass', () => {
-    const part = load(squareAnchorAtLeft({ text: 'tail '.repeat(30) }));
-    let passes = 0;
-    const stop = observeExclusionLayoutPassesForTest(() => {
-      passes += 1;
-    });
-    try {
-      layoutSemanticDocument(part, 1, {
-        measurer,
-        inlineDrawingLayout: layoutContext(part),
-      });
-    } finally {
-      stop();
-    }
-    expect(passes).toBe(2);
-  });
-
-  test('reuses seeded exclusion zones without changing layout', () => {
+  test('a second layout in the session gives the pages of a fresh one', () => {
     const session = createLayoutSession();
     const part = load(squareAnchorAtLeft({ text: 'tail '.repeat(30) }));
     layoutSemanticDocument(part, 1, {
@@ -386,66 +362,38 @@ describe('full-vs-incremental differential over wrap reflow (OpenSpec 9.4)', () 
     expect(incremental.pages).toEqual(clean.pages);
   });
 
-  test('drops seeded zones before publishing when the edited pass collects none', () => {
+  test('text no longer wraps an object that an edit moved and stopped from excluding', () => {
     const session = createLayoutSession();
-    const text = 'tail '.repeat(80);
-    const anchored = load(squareAnchorAtLeft({ text }));
-    const baseContext = layoutContext(anchored);
-    layoutSemanticDocument(anchored, 1, {
+    const anchored = load(squareAnchorAtLeft({ text: 'tail '.repeat(80) }));
+    const wrapped = layoutSemanticDocument(anchored, 1, {
       measurer,
-      inlineDrawingLayout: baseContext,
+      inlineDrawingLayout: layoutContext(anchored),
       drawingLayoutEpoch: 'with-anchor',
       session,
     });
 
-    // The leading paragraph moves the live anchor, so the previous-page seed A first relays to
-    // a distinct non-empty map B. The context then models the anchor becoming non-excluding
-    // between relays: the pass laid under B collects zero zones and must be run once more empty.
     const lead = firstParagraph(
       load(
         `<w:document xmlns:w="${WML_NAMESPACE_URI}"><w:body><w:p><w:r><w:t>lead</w:t></w:r></w:p></w:body></w:document>`
       )
     );
     const movedAnchor = withLeadingParagraph(anchored, lead);
-    let collectedMaps = 0;
-    const relayContext: InlineDrawingLayoutContext = {
-      ...baseContext,
-      projectionForAtom: (atomId) => {
-        const projection = baseContext.projectionForAtom?.(atomId) ?? null;
-        return collectedMaps <= 2 ? projection : null;
-      },
-    };
-    const incremental = (() => {
-      const stopObserving = observeExclusionZoneCollectionsForTest((context) => {
-        if (context === relayContext) collectedMaps += 1;
-      });
-      try {
-        return layoutSemanticDocument(movedAnchor, 2, {
-          measurer,
-          inlineDrawingLayout: relayContext,
-          drawingLayoutEpoch: 'moved-anchor',
-          session,
-        });
-      } finally {
-        stopObserving();
-      }
-    })();
-    const cleanContext = layoutContext(movedAnchor);
-    const clean = layoutSemanticDocument(movedAnchor, 2, {
+    const options = {
       measurer,
-      inlineDrawingLayout: {
-        ...cleanContext,
-        projectionForAtom: () => null,
-        project: cleanContext.project,
-      },
+      inlineDrawingLayout: { ...layoutContext(movedAnchor), projectionForAtom: () => null },
       drawingLayoutEpoch: 'non-excluding-anchor',
-    });
-
-    expect(incremental.pages).toEqual(clean.pages);
-    expect(collectedMaps).toBe(3);
+    };
+    const incremental = layoutSemanticDocument(movedAnchor, 2, { ...options, session });
+    expect(incremental.pages).toEqual(layoutSemanticDocument(movedAnchor, 2, options).pages);
+    const narrow = (layout: typeof wrapped) =>
+      paragraphFragmentsOf(layout.pages[0]!)
+        .flatMap((fragment) => fragment.lines)
+        .filter((line) => line.spans[0]!.box.x > 0.001).length;
+    expect(narrow(wrapped)).toBeGreaterThan(0);
+    expect(narrow(incremental)).toBe(0);
   });
 
-  test('wrap-mode change reflows tail pages and invalidates break cache', () => {
+  test('a change of the wrap mode takes no line from the break cache of the mode before', () => {
     const cache = createParagraphLayoutCache<readonly PendingLine[]>();
     const longBody =
       fillerParagraphs(12) +
@@ -476,8 +424,12 @@ describe('full-vs-incremental differential over wrap reflow (OpenSpec 9.4)', () 
       producer: 'exclusion-inc',
     });
 
+    const uncached = layoutSemanticDocument(behindPart, 2, {
+      measurer,
+      inlineDrawingLayout: behindCtx,
+    });
     expect(behindLayout.pages.length).toBeGreaterThanOrEqual(squarePages - 1);
-    expect(cache.stats.hits + cache.stats.misses).toBeGreaterThan(0);
+    expect(behindLayout.pages).toEqual(uncached.pages);
     const squareAnchors = squareLayout.pages.flatMap((page) => page.anchoredDrawings ?? []);
     const behindAnchors = behindLayout.pages.flatMap((page) => page.anchoredDrawings ?? []);
     expect(squareAnchors.some((drawing) => drawing.wrap === 'square')).toBe(true);
@@ -587,12 +539,10 @@ describe('paint order on page record (OpenSpec 4.5)', () => {
       3
     );
 
-    const zones = collectExclusionZonesByPage(reordered.pages, context, CONTENT_WIDTH_PT).get(0);
-    expect(zones?.map((zone) => zone.drawingNodeId)).toEqual([initialIds[1], initialIds[0]]);
-    expect(zones?.map((zone) => zone.sourceOrder)).toEqual([0, 1]);
-    expect(zones?.[1]!.verticalBand.x).toBeGreaterThan(
-      zones?.[0]!.verticalBand.x ?? Number.POSITIVE_INFINITY
-    );
+    const zones = collectExclusionZonesFromDrawings(reorderedAnchors, context, 0, CONTENT_WIDTH_PT);
+    expect(zones.map((zone) => zone.drawingNodeId)).toEqual([initialIds[1], initialIds[0]]);
+    expect(zones.map((zone) => zone.sourceOrder)).toEqual([0, 1]);
+    expect(zones[1]!.verticalBand.x).toBeGreaterThan(zones[0]!.verticalBand.x);
   });
 });
 

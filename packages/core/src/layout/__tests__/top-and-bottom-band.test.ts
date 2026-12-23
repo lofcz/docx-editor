@@ -14,7 +14,7 @@ import {
 } from '../../store/package/drawing-projection.ts';
 import type { ImageResourceState } from '../../store/package/image-resources.ts';
 import type { InlineDrawingLayoutContext } from '../drawing-layout.ts';
-import { collectExclusionZonesByPage } from '../drawing-exclusion.ts';
+import { collectExclusionZonesFromDrawings } from '../drawing-exclusion.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { paragraphFragmentsOf, type PageRecord } from '../semantic-records.ts';
@@ -151,12 +151,17 @@ describe('a topAndBottom band clears the lines of the paragraphs after its ancho
 
   test('a band behind the text publishes its exclusion zone', () => {
     const { layout, inlineDrawingLayout } = layoutOf(doc({ behindDoc: '1', following: 2 }));
-    const zones = collectExclusionZonesByPage(layout.pages, inlineDrawingLayout, CONTENT_WIDTH_PT);
-    const zone = zones.get(0)![0]!;
-    expect(zone.input.mode).toBe('topAndBottom');
-    expect(zone.paintLayer).toBe('behind');
-    expect(zone.verticalBand.y).toBeCloseTo(BAND_TOP, 3);
-    expect(zone.verticalBand.y + zone.verticalBand.height).toBeCloseTo(BAND_BOTTOM, 3);
+    const { anchoredDrawings } = layout.pages[0]!;
+    const [zone] = collectExclusionZonesFromDrawings(
+      anchoredDrawings!,
+      inlineDrawingLayout,
+      0,
+      CONTENT_WIDTH_PT
+    );
+    expect(zone!.input.mode).toBe('topAndBottom');
+    expect(zone!.paintLayer).toBe('behind');
+    expect(zone!.verticalBand.y).toBeCloseTo(BAND_TOP, 3);
+    expect(zone!.verticalBand.y + zone!.verticalBand.height).toBeCloseTo(BAND_BOTTOM, 3);
   });
 
   test('an anchor on a later line keeps a paragraph-framed band where the drawing is', () => {
