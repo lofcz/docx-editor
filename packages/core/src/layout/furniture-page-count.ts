@@ -44,7 +44,7 @@ export function withFurniturePageCount<Furniture extends PageFurniture>(
 }
 
 /** Whether a story's height can follow the page count: section counts and parity stay out. */
-function followsPageCount(story: HeaderFooterStoryLayout): boolean {
+export function heightFollowsPageCount(story: HeaderFooterStoryLayout): boolean {
   const needs = story.pageFieldNeeds;
   return needs.hasNumPages && !needs.hasSectionPages && needs.hasPageParity !== true;
 }
@@ -55,7 +55,7 @@ export function furnitureStoryHeight(
   pageNumber: number,
   pageCount: number | undefined
 ): number {
-  if (pageCount === undefined || !followsPageCount(story)) return story.flowHeight;
+  if (pageCount === undefined || !heightFollowsPageCount(story)) return story.flowHeight;
   return story.withPageContext({ pageNumber, pageCount }).flowHeight;
 }
 
@@ -67,7 +67,7 @@ export function furnitureHeightFollowsPage(
   return (
     pageCount !== undefined &&
     story !== undefined &&
-    followsPageCount(story) &&
+    heightFollowsPageCount(story) &&
     storyNeedsPageFields(story.pageFieldNeeds) &&
     story.pageFieldNeeds.hasPage
   );
@@ -89,7 +89,7 @@ export function furnitureMovesUnderPageCount(
       if (!record) continue;
       const stories = record.kind === 'header' ? furniture.headers : furniture.footers;
       const story = stories.get(record.variant);
-      if (!story || !followsPageCount(story)) continue;
+      if (!story || !heightFollowsPageCount(story)) continue;
       const reserved = furnitureStoryHeight(story, pageNumber, furniture.pageCount);
       if (Math.abs(furnitureStoryHeight(story, pageNumber, count) - reserved) > HEIGHT_TOLERANCE_PT)
         return true;

@@ -126,6 +126,19 @@ export class PageFlow<Content> {
     return at;
   }
 
+  /** Mark the pages that are not right at their place. Answers whether there is one. */
+  recheck(holds: (page: PageEntry<Content>, counts: PageCounts) => boolean): boolean {
+    let found = false;
+    for (let at = 0; at < this.sequence.size; at += 1) {
+      const entry = this.sequence.get(at)!;
+      if (entry.kind === 'gap' || entry.dirty) continue;
+      if (holds(entry, countsAfter(this.sequence.before(at)))) continue;
+      this.put(at, { ...entry, dirty: true });
+      found = true;
+    }
+    return found;
+  }
+
   /** Lay out from `token` inside a gap, before the pages between are known. Answers its index. */
   open(token: FlowToken): number {
     for (let at = 0; at < this.sequence.size; at += 1) {

@@ -7,7 +7,14 @@
 // a change of them fills no page again unless a header or footer gets another height.
 
 import type { FieldPageContext } from '../field-page-furniture.ts';
-import { furnitureHeightFollowsPage } from '../furniture-page-count.ts';
+import {
+  furnitureHeightFollowsPage,
+  furnitureStoryHeight,
+  heightFollowsPageCount,
+  withFurniturePageCount,
+  type CountedPageFurniture,
+} from '../furniture-page-count.ts';
+import type { HeaderFooterStoryLayout } from '../hf-layout.ts';
 import { geometryOnPage, type PageGeometry } from '../page-geometry.ts';
 import {
   createPageContentInsets,
@@ -74,7 +81,7 @@ function insetsAt(place: PagePlace, sheetIndex = 0): PageContentInsets {
  */
 export function numberRead({ geometry, furniture }: PageSection): 'nothing' | 'parity' | 'value' {
   if (furniture) {
-    const count = (furniture as { readonly pageCount?: number }).pageCount;
+    const count = (furniture as CountedPageFurniture).pageCount;
     for (const stories of [furniture.headers, furniture.footers])
       for (const story of stories.values())
         if (furnitureHeightFollowsPage(story, count)) return 'value';
@@ -130,6 +137,34 @@ export class PageEnvironments {
     } | null = null
   ) {}
 
+  /**
+   * The same pages with headers and footers sized for a document of `pageCount` pages. Without a
+   * count they have the size of the text that the file holds.
+   */
+  counted(pageCount: number): PageEnvironments {
+    const sections = new Map(
+      [...this.sections].map(([id, section]) => {
+        const furniture = withFurniturePageCount(section.furniture, pageCount);
+        return [id, furniture ? { ...section, furniture } : section] as const;
+      })
+    );
+    return new PageEnvironments(sections, this.runs, this.facingPages, this.running);
+  }
+
+  /** The page count can give a header or a footer another height (`page-count-flow.ts`). */
+  get sizedByCount(): boolean {
+    return [...this.sections.values()].some(({ furniture }) =>
+      [...(furniture?.headers.values() ?? []), ...(furniture?.footers.values() ?? [])].some(
+        heightFollowsPageCount
+      )
+    );
+  }
+
+  /** For `FlowStory.sizedByNumber`. */
+  get sizedByNumber(): boolean {
+    return [...this.sections.values()].some((section) => numberRead(section) === 'value');
+  }
+
   /** The page that starts in `section`, at its first block or later. */
   of(section: string, counts: PageCounts, opensSection: boolean): PageEnvironment {
     const run = this.runs.get(section);
@@ -163,8 +198,9 @@ export class PageEnvironments {
     const { running } = this;
     const { furniture } = place.section;
     if (!running || !furniture) return around(place);
-    const heightIn = ({ variant }: PageEnvironment, { headers }: PageFurniture): number =>
-      headers.get(variant === 'odd' ? 'default' : variant)?.flowHeight ?? 0;
+    const count = (furniture as CountedPageFurniture).pageCount;
+    const headerIn = ({ variant }: PageEnvironment, { headers }: PageFurniture) =>
+      headers.get(variant === 'odd' ? 'default' : variant);
     /** The page with room for a header of `height`, and what it asks for once it is filled. */
     const withRoom = (
       shows: PageFurniture,
@@ -173,15 +209,15 @@ export class PageEnvironments {
     ): PageEnvironment => ({
       ...around({
         ...place,
-        section: { ...place.section, furniture: withHeaderHeight(shows, height) },
+        section: { ...place.section, furniture: withHeaderHeight(shows, height, place.number) },
       }),
       settle: (placed) => {
         const text = running.headers.furnitureWith(
           furniture,
           running.headers.valuesOn(placed, running.story),
-          { pageNumber: place.number, pageCount: place.number }
+          { pageNumber: place.number, pageCount: count ?? place.number }
         );
-        return settle(heightIn(saved, text), text);
+        return settle(headerIn(saved, text)?.flowHeight ?? 0, text);
       },
     });
     const saved = around(place);
@@ -196,7 +232,8 @@ export class PageEnvironments {
         );
       });
     // The first fill has the header that the file holds.
-    const room = heightIn(saved, furniture);
+    const header = headerIn(saved, furniture);
+    const room = header ? furnitureStoryHeight(header, place.number, count) : 0;
     return withRoom(furniture, room, (needs, shows) =>
       needs === room ? null : grown(shows, needs)
     );
@@ -235,12 +272,28 @@ export class PageEnvironments {
   }
 }
 
-const withHeaderHeight = (furniture: PageFurniture, flowHeight: number): PageFurniture => ({
-  ...furniture,
-  headers: new Map(
-    [...furniture.headers].map(([variant, story]) => [variant, { ...story, flowHeight }] as const)
-  ),
-});
+/** Furniture whose stories have their heights: this one for headers, footers by the page count. */
+function withHeaderHeight(
+  { pageCount, titlePage, evenAndOddHeaders, headers, footers }: CountedPageFurniture,
+  headerHeight: number,
+  pageNumber: number
+): PageFurniture {
+  const sized = (
+    stories: PageFurniture['headers'],
+    heightOf: (story: HeaderFooterStoryLayout) => number
+  ): PageFurniture['headers'] =>
+    new Map(
+      [...stories].map(
+        ([name, story]) => [name, { ...story, flowHeight: heightOf(story) }] as const
+      )
+    );
+  return {
+    titlePage,
+    evenAndOddHeaders,
+    headers: sized(headers, () => headerHeight),
+    footers: sized(footers, (story) => furnitureStoryHeight(story, pageNumber, pageCount)),
+  };
+}
 
 /** The values that the fields of a header or footer show on one page. */
 export type PageFields = FieldPageContext & { readonly sheetNumber: number };

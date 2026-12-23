@@ -6,7 +6,15 @@
 import type { BlockCursor, FillPage, FlowBlock, FlowFacts, PageContent } from './page-filler.ts';
 import type { PageEnvironment } from './page-filler.ts';
 import type { FlowPlace, FlowToken, TableRowPlace } from './flow-token.ts';
-import type { PageCounts, PageEntry, PageFill } from './page-entry.ts';
+import {
+  countsAfter,
+  joinPageSums,
+  NO_PAGES,
+  sumsOfEntry,
+  type PageCounts,
+  type PageEntry,
+  type PageFill,
+} from './page-entry.ts';
 import { PageFlow, type FlowChange, type FlowSource } from './page-flow.ts';
 
 export interface FlowStory {
@@ -14,6 +22,8 @@ export interface FlowStory {
   readonly facts: FlowFacts;
   /** What a page has from its place: its section, its number, and whether it opens the section. */
   environmentOf(section: string, counts: PageCounts, opensSection: boolean): PageEnvironment;
+  /** The room of a page depends on the value of its number, and not only on odd or even. */
+  readonly sizedByNumber?: boolean;
 }
 
 export type StoryPage = PageEntry<PageContent>;
@@ -64,13 +74,20 @@ class StorySource implements FlowSource<PageContent> {
   }
 
   fill(start: FlowToken, counts: PageCounts): PageFill<PageContent> {
-    const { blocks, facts, environmentOf } = this.story;
+    const { blocks, facts } = this.story;
+    const at = start.at ? this.positionOf(start.at.block) : blocks.length;
+    const environment = this.environmentAt(start, counts);
+    return this.fillPage(start, new StoryCursor(blocks, at, facts), environment);
+  }
+
+  /** The environment of a page that starts at `start` in this version. */
+  environmentAt(start: FlowToken, counts: PageCounts): PageEnvironment {
+    const { blocks, environmentOf } = this.story;
     const at = start.at ? this.positionOf(start.at.block) : blocks.length;
     // A page of carried notes or floats alone belongs to the last section.
     const block = blocks[at] ?? blocks[blocks.length - 1]!;
     const opens = start.at !== null && block.opensSection && isStart(start.at, block);
-    const environment = environmentOf(block.section, counts, opens);
-    return this.fillPage(start, new StoryCursor(blocks, at, facts), environment);
+    return environmentOf(block.section, counts, opens);
   }
 
   estimate(from: FlowToken, to: FlowToken | null) {
@@ -152,6 +169,8 @@ export function changedBlocks(
 export class StoryFlow {
   private source: StorySource;
   private readonly flow: PageFlow<PageContent>;
+  /** The pages were asked for their environment since the last one was filled. */
+  private checked: boolean;
 
   constructor(
     story: FlowStory,
@@ -159,22 +178,54 @@ export class StoryFlow {
   ) {
     this.source = new StorySource(story, fillPage);
     this.flow = new PageFlow<PageContent>(this.source);
+    this.checked = !story.sizedByNumber;
   }
 
-  /** Go on with another version of the same story, under the same settings. */
-  follow(story: FlowStory): void {
+  /**
+   * Go on with another version of the same story. `otherRoom`: the version gives the same place
+   * another environment, so every page is asked whether its own still holds.
+   */
+  follow(story: FlowStory, otherRoom = false): void {
     const change = changedBlocks(this.source.story.blocks, story.blocks);
     this.source = new StorySource(story, this.fillPage);
     this.flow.follow(this.source, change ? [change] : []);
+    if (otherRoom) this.recheck();
+    this.checked = !story.sizedByNumber;
   }
 
   get settled(): boolean {
-    return this.flow.settled;
+    return this.checked && this.flow.settled;
   }
 
-  /** Fill one open page. Answers its index, or -1 when all pages are settled. */
+  /**
+   * Fill one open page. Answers its index, or -1 when all pages are settled. Where numbers size
+   * pages, a filled page can move the numbers after it, so the pages are asked again. The first
+   * page that is asked to change has its final number, so this ends.
+   */
   step(): number {
-    return this.flow.step();
+    const at = this.flow.step();
+    if (at >= 0 || this.checked) return at;
+    this.checked = !this.recheck();
+    return this.checked ? -1 : this.flow.step();
+  }
+
+  /** Whether every page keeps its room when the story is `story`, with the same blocks. */
+  holdsIn(story: FlowStory): boolean {
+    const source = new StorySource(story, this.fillPage);
+    let before = NO_PAGES;
+    for (const page of this.pages()) {
+      if (source.environmentAt(page.start, countsAfter(before)).key !== page.environment)
+        return false;
+      before = joinPageSums(before, sumsOfEntry(page));
+    }
+    return true;
+  }
+
+  private recheck(): boolean {
+    return this.flow.recheck(
+      ({ start, environment }, counts) =>
+        this.source.environmentAt(start, counts).key === environment
+    );
   }
 
   /** The pages in order, up to the first gap. */
@@ -185,6 +236,22 @@ export class StoryFlow {
       pages.push(entry);
     }
     return pages;
+  }
+
+  /** What the pages before a page say about its place. */
+  countsAt(index: number): PageCounts {
+    return countsAfter(this.flow.entries.before(index));
+  }
+
+  /** The sheets above a page: their number, and their heights added up. */
+  stackBefore(index: number): { readonly count: number; readonly height: number } {
+    return { count: index, height: this.flow.entries.before(index).height };
+  }
+
+  /** Whether a page that starts there is the first one of its section. */
+  opensSection({ at }: FlowToken): boolean {
+    const block = at && this.blockAt(this.positionOf(at.block));
+    return !!block && block.opensSection && isStart(at, block);
   }
 
   blockAt(position: number): FlowBlock | undefined {

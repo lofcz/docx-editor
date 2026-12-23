@@ -32,7 +32,7 @@ function blankPage(
   return {
     start,
     end: { ...start, blankBefore: true },
-    environment: `blank ${key}`,
+    environment: key,
     reads: { from: cursor.before?.id ?? null, to: start.at?.block ?? null },
     height: geometry.height,
     ...read,
@@ -105,6 +105,11 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
     const { geometry, headerBottom, footerTop } = settled;
     const top = geometry.margin.top + headerBottom;
     const height = geometry.height - top - geometry.margin.bottom - footerTop;
-    return { ...page, content: { ...page.content, area: { top, height } } };
+    // The page belongs to its place, whatever height its header took there.
+    return {
+      ...page,
+      environment: environment.key,
+      content: { ...page.content, area: { top, height } },
+    };
   };
 };
