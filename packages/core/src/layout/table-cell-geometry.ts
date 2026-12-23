@@ -13,6 +13,9 @@ export interface CellContentInsets {
   readonly left: number;
 }
 
+/** Line styles (`w:val`, ST_Border, ECMA-376 Part 1, 17.18.2) of one stroke as wide as the rule. */
+const ONE_STROKE: ReadonlySet<string> = new Set(['single', 'thick', 'dotted', 'dashed']);
+
 export function borderContentInset(
   margin: number,
   edge: CellBorderBox['top'],
@@ -22,8 +25,7 @@ export function borderContentInset(
   if (edge.state !== 'edge') return margin;
   const widthPt = borderExtentPt(edge);
   // Horizontal padding starts at the middle of a collapsed side rule.
-  const halfInset =
-    shared || (collapsedHorizontal && (edge.style === 'single' || edge.style === 'thick'));
+  const halfInset = shared || (collapsedHorizontal && ONE_STROKE.has(edge.style));
   // Preserve the painted clearance of a hairline below the two-eighth
   // minimum for w:sz (CT_Border, ECMA-376 Part 1 §17.3.4). At zero
   // padding, truncating that clearance would put text into the stroke.
