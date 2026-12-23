@@ -7,7 +7,7 @@
 
 import type { NoteReference } from '../../boxes/block-box.ts';
 import type { NoteBox, NotePiece } from '../../boxes/note-boxes.ts';
-import { MIN_FOOTNOTE_BODY_BAND_PT, noteColumnBudgetPt } from '../../note-reserves.ts';
+import { MIN_FOOTNOTE_BODY_BAND_PT, noteColumnBudgetPt } from '../../note-body-band.ts';
 import type { CarriedNote } from '../flow-token.ts';
 import type { PlacedNote, PlacedNotes } from '../page-filler.ts';
 import type { ColumnFill, NoteRoom, ReferencePlace } from './page-parts.ts';

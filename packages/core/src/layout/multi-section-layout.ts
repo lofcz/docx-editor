@@ -58,12 +58,8 @@ import {
 } from './page-furniture-insets.ts';
 import { SHEET_GUTTER_PT } from './section-page-furniture.ts';
 import { documentHasFacingPages, sectionMarginSettings } from './page-margin-settings.ts';
-import {
-  paritySheetAt,
-  registerParityPlan,
-  sectionNeedsParitySheet,
-  type SectionSheetStart,
-} from './page-parity-sheet.ts';
+import { paritySheetAt, sectionNeedsParitySheet } from './page-parity-sheet.ts';
+import { registerParityPlan, type SectionSheetStart } from './parity-sheet-resettle.ts';
 
 type MultiSectionLayoutFieldRole = 'constructed' | 'post-processed';
 

@@ -31,7 +31,7 @@ import {
 } from './note-layout.ts';
 import type { NotesLayoutInput } from './note-layout-input.ts';
 import type { NotePaginationFallbackReason } from './note-pagination.ts';
-import { MIN_FOOTNOTE_BODY_BAND_PT } from './note-reserves.ts';
+import { MIN_FOOTNOTE_BODY_BAND_PT } from './note-body-band.ts';
 import type { NoteAreaRecord, NoteStoryRecord } from './semantic-records.ts';
 
 /** The inputs that say whether a document has a continuation notice in use. */

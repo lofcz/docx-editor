@@ -20,7 +20,7 @@ import {
 import { hitTestSheet } from '../semantic-hit-test.ts';
 import { caretStops, moveCaret } from '../semantic-interaction.ts';
 import { nearestPageWithStops } from '../caret-page-step.ts';
-import { registerParityPlan, resettleParitySheets } from '../page-parity-sheet.ts';
+import { registerParityPlan, resettleParitySheets } from '../parity-sheet-resettle.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const measurer = createFixedMeasurer(6, 14);

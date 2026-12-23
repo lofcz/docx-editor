@@ -4,7 +4,7 @@
 // An insertion in front of either can change the page number that picks its variant.
 
 import { overflowPageShellAt, type OverflowPageShell } from './page-furniture-insets.ts';
-import { layoutHasPageSides, layoutUsesEvenAndOddHeaders } from './page-parity-sheet.ts';
+import { layoutHasPageSides, layoutUsesEvenAndOddHeaders } from './parity-sheet-resettle.ts';
 import { pageEdgeTableIds, pageOnShellSide } from './page-side-resettle.ts';
 import { mapNoteAreaBoxes } from './note-area-boxes.ts';
 import type { LayoutBox, NoteAreaRecord, PageRecord, SemanticLayout } from './semantic-records.ts';

@@ -106,7 +106,7 @@ import type { LayoutSteps } from './layout-steps.ts';
 import { withNoteAreasOnProgress, type NotesBodyOptions } from './note-progress.ts';
 import { overflowRowNote, referenceRowOverflowsPage } from './note-overflow-row.ts';
 import { overflowPageShellAt, type OverflowPageShell } from './page-furniture-insets.ts';
-import { resettleParitySheets } from './page-parity-sheet.ts';
+import { resettleParitySheets } from './parity-sheet-resettle.ts';
 import {
   bodyPageNumbers,
   resettleBodyFurniture,
