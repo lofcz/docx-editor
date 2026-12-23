@@ -303,7 +303,7 @@ export function createTextboxEditing(deps: {
     if (active.owner) return placementOf(base, active, activePage);
     const boxes = boxesOf(base, active);
     const { head } = deps.selection();
-    return boxes.findLast((box) => showsPosition(box, head)) ?? boxes[0] ?? null;
+    return boxes.filter((box) => showsPosition(box, head)).at(-1) ?? boxes[0] ?? null;
   };
   let refused: { readonly drawingNodeId: string; readonly hostParagraphId: string } | null = null;
   /**
