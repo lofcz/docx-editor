@@ -110,6 +110,45 @@ test('an Enter leaves the sheet out of view until the reader scrolls', async () 
   expect(sheet(2)).toBe(element);
 });
 
+test('an undo that brings a line back over the page break leaves the sheet finished', async () => {
+  const { editor, surface, sheet, text, fresh, built } = mount();
+  await built(1);
+  await built(2);
+  const before = fresh(1)!;
+  for (let round = 0; round < 2; round += 1) {
+    surface.splitParagraph();
+    expect(fresh(1)).not.toBe(before);
+    expect(text(1)).toBe(fresh(1));
+    // The line comes back to the foot of the sheet, which is below the view.
+    expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+    expect(fresh(1)).toBe(before);
+    expect(text(1)).toBe(before);
+    expect(sheet(1).hasAttribute('data-docx-unfinished')).toBe(false);
+  }
+});
+
+test('a sheet in view that a key changed for the most part gets the rest without a scroll', async () => {
+  const { surface, scroller, goTo, sheet, text, fresh, built, wrong } = mount();
+  await built(1);
+  await built(2);
+  const pages = surface.layout().pages;
+  const last = pages[4]!.fragments.at(-1)!;
+  if (last.kind !== 'paragraph') throw new Error('no paragraph');
+  const { anchor } = surface.state().selection;
+  surface.setSelection({ anchor, head: { paragraphId: last.paragraphId, offset: 0 } });
+  // Back from the end of the selection to the top of the sheet: half of it is below the view.
+  goTo(1);
+  scroller.scrollTop -= 450;
+  await built(1);
+  expect(surface.deleteSelection()).toBe(true);
+  // The text comes from sheets that were not built. What is in view stands at once.
+  expect(wrong()).toBe(null);
+  expect(text(1)).not.toBe(fresh(1));
+  expect(sheet(1).hasAttribute('data-docx-unfinished')).toBe(true);
+  await built(1);
+  expect(sheet(1).hasAttribute('data-docx-unfinished')).toBe(false);
+});
+
 test('a scroll and the caret bring a waiting sheet up to date at once', async () => {
   const { surface, goTo, first, text, fresh, built, wrong } = mount();
   await built(2);

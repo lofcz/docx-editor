@@ -275,7 +275,6 @@ export function createWaitingSheets(deps: {
       if (!step) {
         readerMoved = false;
         if (scrolled === 'reader') readerScrolled();
-        goOn();
       }
       return {
         painted,
@@ -292,9 +291,12 @@ export function createWaitingSheets(deps: {
         if (pages.has(index)) unfinished.add(id);
         else unfinished.delete(id);
       }
-      if (!growing) return;
-      if (pages.has(growing.index)) unfinished.add(growing.id);
-      else unfinished.delete(growing.id);
+      if (growing) {
+        if (pages.has(growing.index)) unfinished.add(growing.id);
+        else unfinished.delete(growing.id);
+      }
+      // Only now is it known whether a sheet in view shows a part. A step goes on by itself.
+      if (!step) goOn();
     },
     scrolled(by) {
       if (by === 'reader') readerScrolled();

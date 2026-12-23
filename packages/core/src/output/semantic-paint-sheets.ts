@@ -72,6 +72,9 @@ export function isInBand({ box }: BlockFragmentRecord, { top, bottom }: SheetBan
   return box.y < bottom && box.y + box.height > top;
 }
 
+/** What a finished sheet that changed takes on at once out of view: a key changes no more. */
+export const CHANGED_AT_ONCE = 20;
+
 /** The page with the blocks that it `shows`, and the next others up to a weight. */
 export function partOfPage(
   page: PageRecord,

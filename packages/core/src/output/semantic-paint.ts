@@ -122,6 +122,7 @@ import { paintPageChangeBars, type ChangeBarsMode } from './semantic-paint-chang
 import { applyHeaderFooterPaintChrome } from './semantic-paint-hf-chrome.ts';
 import { sheetPage } from '../layout/flow/view/page-place.ts';
 import {
+  CHANGED_AT_ONCE,
   isInBand,
   partOfPage,
   sheetContext,
@@ -2134,7 +2135,11 @@ export function paintSemanticLayoutWithAuthorSlots(
     // One that was finished before only changed. A host can have elements there, so it goes at once.
     if (band ? whole && prior.view.record === view.record : whole || grows === undefined)
       return page;
-    return partOfPage(page, (block) => (!!band && isInBand(block, band)) || stands(block), grows);
+    return partOfPage(
+      page,
+      (block) => (!!band && isInBand(block, band)) || stands(block),
+      grows ?? (whole ? CHANGED_AT_ONCE : 0)
+    );
   };
   const filled = drawn.flatMap((sheet) =>
     sheet.materialized && !leftOf(sheet) ? shownOf(sheet) : []
