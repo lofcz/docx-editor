@@ -28,8 +28,9 @@ import type { SectionProperties } from '../section-properties.ts';
 import type { HeaderFooterStoryRecord, LayoutBox } from '../semantic-records.ts';
 import { headerFooterVariantCanPaint } from '../../store/package/hf-references.ts';
 import type { PageCounts, PageFill } from './page-entry.ts';
-import type { PageContent, PageEnvironment } from './page-filler.ts';
+import type { FlowBlock, PageContent, PageEnvironment } from './page-filler.ts';
 import type { RunningHeaders, RunningStory } from './running-headers.ts';
+import type { PageHolds } from './story-flow.ts';
 
 /** One section as its pages see it. */
 export interface PageSection {
@@ -237,6 +238,35 @@ export class PageEnvironments {
     return withRoom(furniture, room, (needs, shows) =>
       needs === room ? null : grown(shows, needs)
     );
+  }
+
+  /**
+   * For `StoryFlow.follow`, when blocks `was` of the version `before` became `now`: whether the
+   * header of a page takes the height it took. Undefined when no header shows other text.
+   */
+  headersSince(
+    before: PageEnvironments,
+    was: readonly FlowBlock[],
+    now: readonly FlowBlock[]
+  ): PageHolds | undefined {
+    const { running } = this;
+    if (!running || !before.running) return undefined;
+    const { headers } = running;
+    if (!headers.showsNumbers && headers.sameTexts(was, now)) return undefined;
+    return (section, counts, opensSection, { placed }) => {
+      const place = this.placeOf(section, counts, opensSection);
+      const { furniture } = place.section;
+      if (!furniture) return true;
+      const { variant } = environmentOf(place);
+      const heightIn = (story: RunningStory): number | undefined =>
+        headers
+          .furnitureWith(furniture, headers.valuesOn(placed, story), {
+            pageNumber: place.number,
+            pageCount: (furniture as CountedPageFurniture).pageCount ?? place.number,
+          })
+          .headers.get(variant === 'odd' ? 'default' : variant)?.flowHeight;
+      return heightIn(before.running!.story) === heightIn(running.story);
+    };
   }
 
   /**

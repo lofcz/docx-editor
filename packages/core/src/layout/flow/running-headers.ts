@@ -103,33 +103,21 @@ export class RunningHeaders {
     return values;
   }
 
-  /**
-   * The last block whose pages an edit of `[from, to)` can reach through a header: up to the
-   * next text in each style, when the edited blocks hold or held one. Null: no page further on.
-   */
-  reach(
-    before: readonly FlowBlock[],
-    after: readonly FlowBlock[],
-    story: RunningStory,
-    to: number
-  ): number | null {
-    const textOf = (blocks: readonly FlowBlock[], style: string): string =>
-      JSON.stringify(
-        blocks.flatMap((block) =>
-          this.occurrencesOf(block)
-            .filter((occurrence) => occurrence.style === style)
-            .map(({ text }) => text)
-        )
-      );
-    let end: number | null = null;
-    for (const { style } of this.queries) {
-      if (textOf(before, style) === textOf(after, style)) continue;
-      let at = to;
-      for (let block = story.blockAt(at); block; block = story.blockAt((at += 1)))
-        if (this.occurrencesOf(block).some((occurrence) => occurrence.style === style)) break;
-      end = Math.max(end ?? 0, at);
-    }
-    return end;
+  /** Whether these blocks hold the same texts for the headers, in the same order. */
+  sameTexts(before: readonly FlowBlock[], after: readonly FlowBlock[]): boolean {
+    const asked = new Set(this.queries.map(({ style }) => style));
+    const textsOf = (blocks: readonly FlowBlock[]): readonly Occurrence[] =>
+      blocks.flatMap((block) => this.occurrencesOf(block)).filter(({ style }) => asked.has(style));
+    const [old, own] = [textsOf(before), textsOf(after)];
+    return (
+      old.length === own.length &&
+      old.every(({ style, text }, at) => style === own[at]!.style && text === own[at]!.text)
+    );
+  }
+
+  /** A header shows numbers of paragraphs, which an edit elsewhere can change. */
+  get showsNumbers(): boolean {
+    return this.queries.some(({ field }) => field.numberSwitch !== null);
   }
 
   /** The furniture of a section with the header text of one page. */

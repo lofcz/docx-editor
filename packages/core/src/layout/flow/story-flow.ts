@@ -28,6 +28,14 @@ export interface FlowStory {
 
 export type StoryPage = PageEntry<PageContent>;
 
+/** Whether a filled page is still right at its place. */
+export type PageHolds = (
+  section: string,
+  counts: PageCounts,
+  opensSection: boolean,
+  content: PageContent
+) => boolean;
+
 const FIRST_PAGE: PageCounts = { number: 1, sequence: 1, index: 0 };
 
 const NO_CARRY = { notes: [], floats: [] } as const;
@@ -82,12 +90,17 @@ class StorySource implements FlowSource<PageContent> {
 
   /** The environment of a page that starts at `start` in this version. */
   environmentAt(start: FlowToken, counts: PageCounts): PageEnvironment {
-    const { blocks, environmentOf } = this.story;
+    const { section, opensSection } = this.placeOf(start);
+    return this.story.environmentOf(section, counts, opensSection);
+  }
+
+  placeOf(start: FlowToken): Pick<FlowBlock, 'section' | 'opensSection'> {
+    const { blocks } = this.story;
     const at = start.at ? this.positionOf(start.at.block) : blocks.length;
     // A page of carried notes or floats alone belongs to the last section.
     const block = blocks[at] ?? blocks[blocks.length - 1]!;
-    const opens = start.at !== null && block.opensSection && isStart(start.at, block);
-    return environmentOf(block.section, counts, opens);
+    const opensSection = start.at !== null && block.opensSection && isStart(start.at, block);
+    return { section: block.section, opensSection };
   }
 
   estimate(from: FlowToken, to: FlowToken | null) {
@@ -183,13 +196,19 @@ export class StoryFlow {
 
   /**
    * Go on with another version of the same story. `otherRoom`: the version gives the same place
-   * another environment, so every page is asked whether its own still holds.
+   * another environment, so every page is asked whether its own still holds. `holds`: the same
+   * question for what a page has from text elsewhere (`PageEnvironments.headersSince`).
    */
-  follow(story: FlowStory, otherRoom = false): void {
+  follow(story: FlowStory, otherRoom = false, holds?: PageHolds): void {
     const change = changedBlocks(this.source.story.blocks, story.blocks);
     this.source = new StorySource(story, this.fillPage);
     this.flow.follow(this.source, change ? [change] : []);
     if (otherRoom) this.recheck();
+    if (holds)
+      this.flow.recheck(({ start, content }, counts) => {
+        const { section, opensSection } = this.source.placeOf(start);
+        return holds(section, counts, opensSection, content);
+      });
     this.checked = !story.sizedByNumber;
   }
 

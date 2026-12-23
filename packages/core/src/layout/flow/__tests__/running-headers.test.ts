@@ -15,14 +15,17 @@ import type { HeaderFooterStoryRecord } from '../../semantic-records.ts';
 import { buildStyleCascadeTable } from '../../style-cascade.ts';
 import { flowBlocks } from '../fill/__tests__/box-source.ts';
 import { PageEnvironments } from '../page-environment.ts';
-import type { FlowFacts } from '../page-filler.ts';
+import { pageFiller } from '../fill/fill-page.ts';
+import type { FlowBlock, FlowFacts } from '../page-filler.ts';
 import { RunningHeaders, type RunningStory } from '../running-headers.ts';
+import { StoryFlow, type StoryPage } from '../story-flow.ts';
 import { storyPages } from './story-pages.ts';
 import { randomFrom } from './toy-story.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const measurer = createFixedMeasurer(6, 14);
 const width = 280;
+const rules = { compatibilityMode: 15, spacesAddUp: false, markFollowsPageBreak: false };
 
 function load(xml: string, name: string) {
   const read = readOoxmlPart(xml, { name, contentType: 'app/xml' });
@@ -56,7 +59,7 @@ function header(codes: readonly string[]) {
   );
 }
 
-function story(seed: number): string {
+function story(seed: number): readonly string[] {
   const random = randomFrom(seed);
   const words = (count: number) => 'words of text '.repeat(count);
   return Array.from({ length: 10 + random(50) }, (_, at) => {
@@ -65,7 +68,7 @@ function story(seed: number): string {
       return `<w:p><w:pPr><w:pStyle w:val="H"/></w:pPr>${text(`Title ${at} ${'long '.repeat(random(3) * 9)}`)}</w:p>`;
     const term = kind === 1 ? text(`term ${at}`, '<w:rPr><w:rStyle w:val="C"/></w:rPr>') : '';
     return `<w:p>${text(words(1 + random(9)))}${term}${text(words(random(4)))}</w:p>`;
-  }).join('');
+  });
 }
 
 const linesOf = (record: HeaderFooterStoryRecord | undefined) =>
@@ -81,15 +84,15 @@ const CODES = [
   'STYLEREF Term',
 ];
 
-function bothWays(seed: number) {
+function versionOf(paragraphs: readonly string[], codes: readonly string[]) {
   const part = load(
-    `<w:document xmlns:w="${W}"><w:body>${story(seed)}<w:sectPr><w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="300" w:right="200" w:bottom="300" w:left="200" w:header="100" w:footer="100"/></w:sectPr></w:body></w:document>`,
+    `<w:document xmlns:w="${W}"><w:body>${paragraphs.join('')}<w:sectPr><w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="300" w:right="200" w:bottom="300" w:left="200" w:header="100" w:footer="100"/></w:sectPr></w:body></w:document>`,
     '/word/document.xml'
   );
   const furniture: PageFurniture = {
     titlePage: false,
     evenAndOddHeaders: false,
-    headers: new Map([['default', header(CODES.slice(0, 1 + (seed % 3)))]]),
+    headers: new Map([['default', header(codes)]]),
     footers: new Map(),
   };
   const session = createLayoutSession();
@@ -101,8 +104,10 @@ function bothWays(seed: number) {
     sectionFurniture: [furniture],
     comparedDriver: true,
   });
-  const rules = { compatibilityMode: 15, spacesAddUp: false, markFollowsPageBreak: false };
-  const blocks = flowBlocks(session, rules);
+  return { part, furniture, layout, blocks: flowBlocks(session, rules) };
+}
+
+function flowOf({ part, furniture }: ReturnType<typeof versionOf>, blocks: readonly FlowBlock[]) {
   const { properties } = enumerateDocumentSections(part)[0]!;
   const geometry = geometryOfSection(properties);
   const headers = RunningHeaders.of([furniture], styles, {})!;
@@ -127,6 +132,13 @@ function bothWays(seed: number) {
       balances: false,
     }),
   } as Partial<FlowFacts> as FlowFacts;
+  return { blocks, facts, environments };
+}
+
+function bothWays(seed: number) {
+  const version = versionOf(story(seed), CODES.slice(0, 1 + (seed % 3)));
+  const { layout } = version;
+  const { blocks, facts, environments } = flowOf(version, version.blocks);
   const pages = storyPages(blocks, facts, rules, (section, counts, opens) =>
     environments.of(section, counts, opens)
   );
@@ -178,4 +190,51 @@ test('headers show the text of their page, and their height decides the page', (
       });
   }
   expect(same).toBeGreaterThan(40);
+}, 120_000);
+
+test('after an edit, the pages are those of a fresh flow, and few are filled', () => {
+  let [filled, all] = [0, 0];
+  for (let seed = 1; seed <= 20; seed += 1) {
+    const random = randomFrom(seed * 77);
+    const codes = CODES.slice(0, 1 + (seed % 3));
+    let paragraphs = [...story(seed), ...story(seed + 100)];
+    const first = versionOf(paragraphs, codes);
+    let now = flowOf(first, first.blocks);
+    const storyIn = ({ blocks, facts, environments }: typeof now) => ({
+      blocks,
+      facts,
+      environmentOf: (...place: Parameters<PageEnvironments['of']>) => environments.of(...place),
+    });
+    const flow = new StoryFlow(storyIn(now), pageFiller(rules));
+    while (flow.step() >= 0);
+    for (let edit = 0; edit < 6; edit += 1) {
+      const donor = story(seed * 10 + edit + 200);
+      const at = random(paragraphs.length);
+      const next = paragraphs.map((text, own) =>
+        own === at ? donor[random(donor.length)]! : text
+      );
+      const version = versionOf(next, codes);
+      const was = now;
+      const blocks = version.blocks.map((block, own) => (own === at ? block : was.blocks[own]!));
+      now = flowOf(version, blocks);
+      const holds = now.environments.headersSince(
+        was.environments,
+        [was.blocks[at]!],
+        [blocks[at]!]
+      );
+      flow.follow(storyIn(now), false, holds);
+      while (flow.step() >= 0) filled += 1;
+      const fresh = new StoryFlow(storyIn(now), pageFiller(rules));
+      while (fresh.step() >= 0) all += 1;
+      const shown = (pages: readonly StoryPage[]) =>
+        pages.map(({ start, end, content }) => ({ start, end, area: content.area }));
+      expect({ seed, edit, pages: shown(flow.pages()) }).toEqual({
+        seed,
+        edit,
+        pages: shown(fresh.pages()),
+      });
+      paragraphs = next;
+    }
+  }
+  expect(filled).toBeLessThan(all / 2);
 }, 120_000);
