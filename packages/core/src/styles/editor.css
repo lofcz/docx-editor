@@ -1930,6 +1930,14 @@ a.docx-hyperlink:focus-visible,
   z-index: 2;
 }
 
+/* A paragraph is a unit of its own for the browser's paint. A key changes one of them, and the
+ * browser then takes over what it recorded for the others. Without this it goes through every line
+ * of every built sheet again, for each letter. Nothing in a paragraph has to rise over another one:
+ * the z-index of an underscore tab leader is meant for the text of its own line. */
+.docx-paragraph-fragment {
+  isolation: isolate;
+}
+
 .docx-drawing-placeholder-card {
   display: flex;
   align-items: center;
