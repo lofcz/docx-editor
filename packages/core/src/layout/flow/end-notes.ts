@@ -92,9 +92,10 @@ function profileOf(fragment: BlockFragmentRecord): ParagraphProfile {
   if (fragment.kind !== 'paragraph' || fragment.lines.length === 0)
     return paragraph([0, 1], [box.height], {});
   const { lines, props } = fragment;
-  // Borders and their spaces belong to the lines beside them.
+  // Borders and the space before belong to the lines beside them, and the space after does not.
+  const bottom = box.y + box.height - fragment.spacing.after;
   const tops = lines.map((line, at) => (at === 0 ? box.y : line.box.y));
-  const heights = tops.map((top, at) => (tops[at + 1] ?? box.y + box.height) - top);
+  const heights = tops.map((top, at) => (tops[at + 1] ?? bottom) - top);
   const offsets = [...lines.map(({ range }) => range.start), lines[lines.length - 1]!.range.end];
   return paragraph(offsets, heights, paragraphKeeps(props));
 }
@@ -156,7 +157,12 @@ export class EndNotes {
       return {
         id: blockId(run, note.scope, blockOf(fragment)),
         box: boxOf(fragment, profileOf(fragment), width),
-        space: { before, after: isLast ? Math.max(0, note.height - bottom) : 0 },
+        space: {
+          before,
+          after:
+            (fragment.kind === 'paragraph' ? fragment.spacing.after : 0) +
+            (isLast ? Math.max(0, note.height - bottom) : 0),
+        },
       };
     });
     this.made.set(note, { blocks, run });
@@ -246,7 +252,8 @@ export class EndNotes {
     return {
       kind: 'endnotes',
       placement: placement!,
-      box: { x, y: y + top, width, height: bottom - top },
+      // The space after the last note can reach into the bottom margin.
+      box: { x, y: y + top, width, height: Math.min(bottom, page.height) - top },
       ...(separator ? { separator } : {}),
       ...(laterSeparators.length > 0 ? { laterSeparators } : {}),
       notes,
