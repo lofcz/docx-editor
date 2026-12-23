@@ -10,6 +10,7 @@ import { withPart, type OoxmlPackage } from '../package/ooxml-package.ts';
 import type { OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { resolveInternalTarget } from '../package/opc-names.ts';
 import { extentWithin, pendingPictureOf, type PendingPicture } from '../package/pending-picture.ts';
+import { commitInvariantRefusal } from './transaction-commit-invariants.ts';
 import { applyDrawingOp } from './tree-op-drawings.ts';
 import type { TreePackageStore } from './tree-package-store.ts';
 
@@ -79,12 +80,14 @@ function framedPart(
           : stated === 'height'
             ? { cx: cy / ratio, cy }
             : natural;
-    // The same extent as before is written too: the drawing shows another picture now.
-    const resized = applyDrawingOp(next, {
-      op: 'resizeDrawing',
-      drawingNodeId: id,
-      extentEmu: extentWithin(wanted.cx, wanted.cy, maxCx, maxCy),
-    });
+    const extentEmu = extentWithin(wanted.cx, wanted.cy, maxCx, maxCy);
+    if (extentEmu.cx === cx && extentEmu.cy === cy) continue;
+    // The caller checks the changed nodes of all frames together.
+    const resized = applyDrawingOp(
+      next,
+      { op: 'resizeDrawing', drawingNodeId: id, extentEmu },
+      { deferValidation: true }
+    );
     if (resized.ok) next = resized.part;
   }
   return next;
@@ -112,7 +115,9 @@ export function fillPendingPicture(
       (header.pixelHeight * EMU_PER_PIXEL * DEFAULT_DPI) / (header.dpiY ?? DEFAULT_DPI)
     ),
   };
-  // Equal parts of different states stay equal.
+  // Equal parts and pictures of different states stay equal, so a step in the history that
+  // touches neither keeps what the layout knows about them.
+  const owned = new Uint8Array(bytes);
   const framed = new WeakMap<OoxmlPart, OoxmlPart>();
   let filled = false;
   store.completeHistory((pkg) => {
@@ -120,10 +125,15 @@ export function fillPendingPicture(
       [...pendingPartsOf(pkg)].filter(([, entry]) => entry.source === source)
     );
     if (waiting.size === 0) return pkg;
-    filled = true;
+    const touched = new Set<string>();
     let next = withBinaryParts(
       pkg,
-      [...waiting.keys()].map((partName) => ({ partName, bytes, contentType: mime }))
+      [...waiting.keys()].map((partName) => ({
+        partName,
+        bytes: owned,
+        contentType: mime,
+        owned: true,
+      }))
     );
     for (const [owner, records] of pkg.relationships) {
       const part = pkg.parts.get(owner);
@@ -138,8 +148,12 @@ export function fillPendingPicture(
       if (ids.size === 0) continue;
       let own = framed.get(part);
       if (own === undefined) framed.set(part, (own = framedPart(part, ids, natural)));
-      if (own !== part) next = withPart(next, own);
+      if (own === part) continue;
+      next = withPart(next, own);
+      touched.add(owner);
     }
+    if (commitInvariantRefusal(pkg, next, touched) !== null) return pkg;
+    filled = true;
     return next;
   });
   return filled;

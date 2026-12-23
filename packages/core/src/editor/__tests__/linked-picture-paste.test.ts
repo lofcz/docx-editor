@@ -130,6 +130,83 @@ describe('a paste with pictures named by address', () => {
     surface.destroy();
   });
 
+  test('an arriving picture is decoded once and leaves the text and the other steps alone', async () => {
+    const own = host();
+    const decodes: number[] = [];
+    const counting: ImageDecodePort = {
+      decode: (bytes, mime, ...rest) => {
+        decodes.push(validateRasterHeader(bytes, mime)!.pixelWidth);
+        return decodePort.decode(bytes, mime, ...rest);
+      },
+    };
+    const { surface, media } = open({ ...own, imageDecodePort: counting });
+    putCaret(surface, 0);
+    surface.pasteRich(
+      'one',
+      '<p>one <img src="https://page.example/a.png" width="100" height="50"></p>'
+    );
+    surface.type('x');
+    const part = surface.session.part();
+    await own.arrive('https://page.example/a.png', png(400, 100));
+    // The layout with the picture, and all that a second one would need.
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((done) => setTimeout(done, 20));
+    expect(decodes.filter((width) => width === 400)).toHaveLength(1);
+    // Both sides were stated: no node of the document changes for the picture.
+    expect(surface.session.part()).toBe(part);
+    const [picture] = media();
+    expect(pendingPictureOf(picture!)).toBeNull();
+    surface.undo();
+    expect(media()[0]).toBe(picture!);
+    surface.destroy();
+  });
+
+  test('undo and redo put the caret where the paste was, also when its pictures came later', async () => {
+    const own = host();
+    const { surface } = open(own);
+    putCaret(surface, 4);
+    const caret = () => surface.state().selection.head;
+    const before = caret();
+    surface.pasteRich('Head', HTML);
+    const after = caret();
+    expect(after).not.toEqual(before);
+    for (const name of ['a', 'b', 'c'])
+      await own.arrive(`https://page.example/${name}.png`, png(40, 10));
+    surface.undo();
+    expect(caret()).toEqual(before);
+    surface.redo();
+    expect(caret()).toEqual(after);
+    surface.destroy();
+  });
+
+  test('a picture that comes while somebody types changes neither the steps nor the armed format', async () => {
+    const run = async (arrives: boolean) => {
+      const own = host();
+      const { surface, xml } = open(own);
+      const picture = async (name: string) => {
+        if (arrives) await own.arrive(`https://page.example/${name}.png`, png(40, 10));
+      };
+      putCaret(surface, 0);
+      surface.pasteRich('Head', HTML);
+      surface.type('p');
+      await picture('a');
+      surface.type('q ');
+      expect(surface.toggleRunProperty('b')).toBeNull();
+      await picture('b');
+      surface.type('r');
+      expect(xml()).toMatch(/<w:b\/>.{0,80}<w:t[^>]*>r</);
+      const trail: string[] = [];
+      for (let step = 0; step < 5; step += 1) {
+        surface.undo();
+        trail.push(surface.session.bodyText());
+      }
+      surface.destroy();
+      return trail;
+    };
+    const trail = await run(true);
+    expect(trail).toEqual(await run(false));
+    expect(trail.at(-1)).toBe('host text');
+  });
+
   test('a picture that comes after the undo waits in the redo step', async () => {
     const own = host();
     const { surface, pkg, xml } = open(own);

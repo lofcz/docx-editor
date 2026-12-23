@@ -21,10 +21,16 @@ import type { OoxmlPackage } from './ooxml-package.ts';
 import { readPngPhysicalDensity } from './png-physical-density.ts';
 import { validateJpegHeader as readJpegHeader } from './jpeg-header.ts';
 import {
-  IMAGE_RESOURCE_HARD_CEILINGS,
-  resolveImageResourceLimits,
-  type ImageResourceLimits,
-} from '../runtime/limits.ts';
+  DEFAULT_DPI,
+  decodeMemoKey,
+  hasDecodedLength,
+  limitsIdentityKey,
+  rememberDecode,
+  rememberedDecode,
+  settledDecode,
+  type DecodedRaster,
+} from './image-decode-memo.ts';
+import { resolveImageResourceLimits, type ImageResourceLimits } from '../runtime/limits.ts';
 import { createHostAbortController } from '../runtime/host-abort-controller.ts';
 import { resolveSvgIntrinsicSize } from './svg-intrinsic-size.ts';
 
@@ -143,7 +149,6 @@ export interface ImageResourceLookup {
 }
 
 const PNG_SIGNATURE = Object.freeze([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const DEFAULT_DPI = 96;
 /** Maximum prefix inspected for SVG root detection (exported for bounded-scan tests). */
 export const MAX_SVG_SNIFF_BYTES = 512;
 
@@ -678,14 +683,6 @@ interface ImageResourceRegistrySlot {
   readonly lookup: ImageResourceLookup;
 }
 
-const IMAGE_LIMIT_IDENTITY_KEYS = Object.keys(
-  IMAGE_RESOURCE_HARD_CEILINGS
-) as (keyof ImageResourceLimits)[];
-
-function limitsIdentityKey(limits: ImageResourceLimits): string {
-  return IMAGE_LIMIT_IDENTITY_KEYS.map((key) => `${key}=${limits[key]}`).join('\0');
-}
-
 /** pkg → decodePort → normalized limits → lookup (no strong pkg retention beyond WeakMap keys). */
 const imageResourceRegistry = new WeakMap<
   OoxmlPackage,
@@ -775,53 +772,6 @@ export function createImageResourceCache(
   options: CreateImageResourceCacheOptions
 ): ImageResourceLookup {
   return imageResourceLookupFor(initialPkg, options);
-}
-
-/** What a successful raster decode established about some bytes: all the ready state needs. */
-interface DecodedRaster {
-  readonly pixelWidth: number;
-  readonly pixelHeight: number;
-  readonly dpiX: number;
-  readonly dpiY: number;
-}
-
-/** Most decodes one port remembers; each entry is a few numbers. */
-const MAX_REMEMBERED_DECODES = 1024;
-
-/**
- * Decodes each port has finished, by content and limits.
- *
- * A host that reloads the same document makes a new package, so a new lookup, for every load.
- * The pictures are the same bytes: a port that decoded them once answers the same again, so a
- * later lookup on that port skips the decode and can answer at once (see
- * {@link peekImageResource}). Keyed by the port, so the memo lives as long as the port: the
- * editor keeps one port for its lifetime.
- */
-const decodeMemos = new WeakMap<ImageDecodePort, Map<string, DecodedRaster>>();
-/**
- * The byte lengths each port has decoded. Check the length before hashing bytes for a memo lookup.
- * The server header decoder can resolve new pictures directly and bypasses this memo.
- */
-const decodedLengths = new WeakMap<ImageDecodePort, Set<number>>();
-
-function rememberedDecode(port: ImageDecodePort, key: string): DecodedRaster | undefined {
-  return decodeMemos.get(port)?.get(key);
-}
-
-function rememberDecode(
-  port: ImageDecodePort,
-  key: string,
-  byteLength: number,
-  decoded: DecodedRaster
-): void {
-  let memo = decodeMemos.get(port);
-  if (!memo) decodeMemos.set(port, (memo = new Map()));
-  memo.delete(key);
-  memo.set(key, decoded);
-  if (memo.size > MAX_REMEMBERED_DECODES) memo.delete(memo.keys().next().value!);
-  let lengths = decodedLengths.get(port);
-  if (!lengths) decodedLengths.set(port, (lengths = new Set()));
-  if (lengths.size < MAX_REMEMBERED_DECODES) lengths.add(byteLength);
 }
 
 const NON_PICTURE_GRAPHIC = unrenderable(null, 'unknown', 'non-picture-graphic');
@@ -1119,7 +1069,7 @@ function createImageResourceCacheInternal(
     if (existingFlight) return existingFlight;
 
     const decodeCopy = snapshotBytes(snapshotted);
-    const memoKey = decodeMemoKey(contentId, sniffed);
+    const memoKey = decodeMemoKey(contentId, sniffed, limits);
     const remembered = rememberedDecode(decodePort, memoKey);
     if (remembered) {
       return readyRaster(
@@ -1166,19 +1116,7 @@ function createImageResourceCacheInternal(
             return;
           }
 
-          const decodedDpiX =
-            Number.isFinite(decoded.dpiX) && decoded.dpiX > 0 ? decoded.dpiX : DEFAULT_DPI;
-          const decodedDpiY =
-            Number.isFinite(decoded.dpiY) && decoded.dpiY > 0 ? decoded.dpiY : DEFAULT_DPI;
-          const dpiX = header.dpiX ?? decodedDpiX;
-          const dpiY = header.dpiY ?? decodedDpiY;
-
-          const settled = {
-            pixelWidth: decoded.pixelWidth,
-            pixelHeight: decoded.pixelHeight,
-            dpiX,
-            dpiY,
-          };
+          const settled = settledDecode(header, decoded);
           rememberDecode(decodePort, memoKey, decodeCopy.length, settled);
           resolve(
             readyRaster(ownerPartName, resolvedPartName, contentId, decodeCopy, sniffed, settled)
@@ -1237,7 +1175,7 @@ function createImageResourceCacheInternal(
     // For a:blip/@r:embed (CT_Blip, ECMA-376 Part 1, 20.1.8.13), the server
     // decoder needs only the validated header. Settle it during the first layout.
     const headerOnly = decodePort.decode === decodeRasterHeader;
-    if (!headerOnly && !decodedLengths.get(decodePort)?.has(liveBytes.length)) return undefined;
+    if (!headerOnly && !hasDecodedLength(decodePort, liveBytes.length)) return undefined;
     const bytes = headerOnly ? snapshotBytes(liveBytes) : liveBytes;
     const sniffed = sniffImageMime(bytes);
     const claimed = claimedMimeForPart(pkg, resolved.partName);
@@ -1250,7 +1188,7 @@ function createImageResourceCacheInternal(
     const contentId = contentIdOf(bytes);
     const decoded = headerOnly
       ? decodedHeader(header)
-      : rememberedDecode(decodePort, decodeMemoKey(contentId, sniffed));
+      : rememberedDecode(decodePort, decodeMemoKey(contentId, sniffed, limits));
     if (!decoded) return undefined;
     const snapshotted = headerOnly ? bytes : snapshotBytes(bytes);
     const state = readyRaster(
@@ -1263,9 +1201,6 @@ function createImageResourceCacheInternal(
     );
     return storeRelationshipResult(ownerPartName, relationshipId, resolved, state, contentId);
   };
-
-  const decodeMemoKey = (contentId: string, mime: SupportedImageMime): string =>
-    `${contentId}\0${mime}\0${limitsIdentityKey(limits)}`;
 
   const storeRelationshipResult = (
     ownerPartName: string,

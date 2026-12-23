@@ -13,7 +13,9 @@ import {
   type ImageDecodePort,
   type SupportedImageMime,
 } from '../store/package/image-resources.ts';
+import { ORIGIN_IDS } from '../store/registry/frozen-ids.ts';
 import { createHostAbortController } from '../store/runtime/host-abort-controller.ts';
+import type { TreeModelChange } from '../store/store/tree-store.ts';
 import { pendingPictureSources } from '../store/store/tree-package-pending-pictures.ts';
 
 const RASTER_MIMES: readonly string[] = [
@@ -23,6 +25,19 @@ const RASTER_MIMES: readonly string[] = [
   'image/bmp',
   'image/webp',
 ] satisfies readonly SupportedImageMime[];
+
+/**
+ * Whether a change only completes an earlier edit, as a picture does that arrives after its
+ * paste. No text moved, so what the user armed or types meanwhile goes on.
+ */
+export function completesEarlierEdit(change: TreeModelChange): boolean {
+  return (
+    change.origin === ORIGIN_IDS.mutationRepair &&
+    change.dirty.length === 0 &&
+    change.created.length === 0 &&
+    change.deleted.length === 0
+  );
+}
 
 export interface LinkedPictures {
   /** Ask the host for the pictures that a paste brought, each address once. */

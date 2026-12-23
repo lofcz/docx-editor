@@ -344,7 +344,7 @@ import {
 import { adoptKeySelection, createSurfaceBeforeInput } from './surface-before-input.ts';
 import { createClipboardHandlers, createKeyDownHandler } from './surface-input.ts';
 import { createSurfaceClipboardOps, type SurfaceClipboardDeps } from './surface-clipboard-ops.ts';
-import { createLinkedPictures } from './surface-linked-pictures.ts';
+import { completesEarlierEdit, createLinkedPictures } from './surface-linked-pictures.ts';
 import { roomAt } from './image-insert-extent.ts';
 import { createFragmentMove } from './surface-fragment-move.ts';
 import { followedCellSelectionIn } from './surface-cell-selection-follow.ts';
@@ -2149,7 +2149,9 @@ export function mountPaginatedSurface(
     );
     // Before anything downstream can read the index against the new revision.
     reviewOrder.retain(modelChange);
+    const completes = completesEarlierEdit(modelChange);
     if (
+      !completes &&
       modelChange.origin !== ORIGIN_IDS.mutationRemote &&
       modelChange.origin !== ORIGIN_IDS.mutationUndo &&
       modelChange.origin !== ORIGIN_IDS.mutationRedo
@@ -2160,7 +2162,7 @@ export function mountPaginatedSurface(
     // did. This surface's own commits already cleared it before running their ops (and
     // re-arm afterwards, which happens after this fires), so this is only ever the
     // external case.
-    pendingFormats = null;
+    if (!completes) pendingFormats = null;
     if (!typeBuffer.flushing())
       typingHistory.noteForeignChange(modelChange, commitHistoryGroup.value);
     readingAnchor.note(modelChange.origin === ORIGIN_IDS.mutationRemote);

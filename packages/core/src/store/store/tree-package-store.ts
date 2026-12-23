@@ -1056,17 +1056,16 @@ export class TreePackageStore {
     for (const store of this.stories.values()) store.completeHistory(once);
     this.pkg = once(this.pkg);
     for (const order of [this.undoOrder, this.redoOrder]) {
-      order.forEach((pointer, at) => {
-        if (pointer.kind !== 'package') return;
-        const [first, last] = [once(pointer.before), once(pointer.after)];
-        if (first === pointer.before && last === pointer.after) return;
-        order[at] = { ...pointer, before: first, after: last };
-      });
+      for (const pointer of order) {
+        // The same edit, so the same object: the editor keeps the caret of a step by it.
+        if (pointer.kind === 'package')
+          Object.assign(pointer, { before: once(pointer.before), after: once(pointer.after) });
+      }
     }
     if (this.currentPackage() === before) return null;
     this.packageRev += 1;
     return this.publishSynthetic(
-      ORIGIN_IDS.mutationHuman,
+      ORIGIN_IDS.mutationRepair,
       'flow-structural',
       { kind: 'body', partName: this.body.part.name },
       []

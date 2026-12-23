@@ -324,12 +324,8 @@ export class TreeDocumentStore {
     const current = complete(this.current);
     if (current !== this.current) this.rev += 1;
     this.current = current;
-    const entryOf = (entry: HistoryEntry): HistoryEntry => {
-      const pkg = complete(entry.pkg);
-      return pkg === entry.pkg ? entry : { ...entry, pkg };
-    };
     for (const stack of [this.undoStack, this.redoStack]) {
-      stack.forEach((entry, at) => (stack[at] = entryOf(entry)));
+      for (const entry of stack) Object.assign(entry, { pkg: complete(entry.pkg) });
     }
   }
 

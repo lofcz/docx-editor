@@ -13,6 +13,7 @@ import {
   validateRasterHeader,
   type ImageDecodePort,
 } from '../package/image-resources.ts';
+import { validateEmbeddedImageForCommit } from '../package/drawing-package-edit.ts';
 import { readOoxmlPackage, type OoxmlPackage } from '../package/ooxml-package.ts';
 import { projectDrawingsInPackage } from '../package/drawing-projection.ts';
 import { mintValidatedImageBytes } from '../package/validated-image-bytes.ts';
@@ -124,6 +125,24 @@ describe('decoded pictures across packages', () => {
       expect(peekImageResource(invalid, projectionOf(mismatch))).toBeUndefined();
     } finally {
       for (const resource of [lookup, bounded, invalid]) resource.dispose();
+    }
+  });
+
+  test('a picture checked for a commit is ready in the first layout after it', async () => {
+    const port = countingPort();
+    const checked = await validateEmbeddedImageForCommit(port, PNG_1X1, 'image/png');
+    expect(checked.ok).toBe(true);
+    const pkg = packageWith(PNG_1X1);
+    const lookup = createOwnedImageResourceLookup(pkg, { decodePort: port });
+    try {
+      expect(peekImageResource(lookup, projectionOf(pkg))).toMatchObject({
+        kind: 'ready',
+        pixelWidth: 1,
+        dpiX: 96,
+      });
+      expect(port.calls).toBe(1);
+    } finally {
+      lookup.dispose();
     }
   });
 

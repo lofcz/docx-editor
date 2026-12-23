@@ -13,7 +13,9 @@ import { resolveContentType } from './content-types.ts';
 import { VML, vmlShapeNumber } from './legacy-vml-values.ts';
 import { removeNode } from './ooxml-edit.ts';
 import { normalizePartName, partNameKey, resolveInternalTarget } from './opc-names.ts';
+import { rememberCheckedDecode } from './image-decode-memo.ts';
 import {
+  decodeRasterHeader,
   sniffImageMime,
   validateRasterHeader,
   type ImageDecodePort,
@@ -301,6 +303,9 @@ export async function validateEmbeddedImageForCommit(
     ) {
       return { ok: false, reason: 'invalid-image' };
     }
+    // The header decoder settles each picture in the first layout without a memory.
+    if (decodePort.decode !== decodeRasterHeader)
+      rememberCheckedDecode(decodePort, snapshotted, mime, header, decoded, limits);
   } catch {
     return { ok: false, reason: 'invalid-image' };
   }
@@ -509,6 +514,8 @@ export function withBinaryParts(
     readonly partName: string;
     readonly bytes: Uint8Array;
     readonly contentType: string;
+    /** Nobody writes these bytes again, so packages can share them without a copy. */
+    readonly owned?: boolean;
   }>
 ): OoxmlPackage {
   if (additions.length === 0) return pkg;
@@ -529,7 +536,7 @@ export function withBinaryParts(
       const normalized = normalizePartName(addition.partName);
       if (!normalized.ok) continue;
       const storedName = absoluteNames ? normalized.partName : normalized.partName.slice(1);
-      const copied = snapshotPartBytes(addition.bytes);
+      const copied = addition.owned ? addition.bytes : snapshotPartBytes(addition.bytes);
       partBytes.set(storedName, copied);
       const storedKey = canonicalPartKey(storedName);
       if (storedKey !== null) replacedKeys.add(storedKey);
