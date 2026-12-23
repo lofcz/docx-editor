@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { strFromU8, unzipSync } from 'fflate';
 import {
@@ -10,14 +10,6 @@ import {
 import { projectDrawingsInPart } from '../package/drawing-projection.ts';
 import { VML, OFFICE } from '../package/legacy-vml-values.ts';
 import { isLegacyPlaceholder } from './legacy-vml-refusal.ts';
-import { drawingRenderers, installDrawingRenderers } from '../package/drawing-renderers.ts';
-import { legacyTextArt } from '../package/legacy-vml-text-art.ts';
-
-// The VML text path fixture projects through an installed text art renderer; the engine's watermark
-// reader stands in for it.
-const installed = drawingRenderers().legacyTextArt;
-beforeAll(() => installDrawingRenderers({ legacyTextArt }));
-afterAll(() => installDrawingRenderers({ legacyTextArt: installed }));
 
 function template(file: string, part: string, type: number): string {
   const fixture = new URL(`../../../../../e2e/fixtures/${file}`, import.meta.url);
@@ -45,7 +37,7 @@ function count(source: string, shape: string): number {
   return result;
 }
 
-test('recognizes complete standard photo and straight text path templates without trusting the id alone', () => {
+test('a picture and text along a path show with any template', () => {
   const photo = template('watermark-picture.docx', 'word/header1.xml', 75);
   const art = template('watermark-confidential.docx', 'word/header1.xml', 136);
   const image =
@@ -54,16 +46,15 @@ test('recognizes complete standard photo and straight text path templates withou
     '<v:shape type="#_x0000_t136" style="width:120pt;height:30pt" stroked="f"><v:textpath on="t" fitshape="t" style="font-size:24pt" string="Label"/></v:shape>';
   expect(count(photo, image)).toBe(1);
   expect(count(art, textPathShape)).toBe(1);
-  // A picture shows with any template; text along a path needs the standard one.
   expect(count(photo.replace('prod @3 21600 pixelWidth', 'prod @3 10000 pixelWidth'), image)).toBe(
     1
   );
-  expect(count(art.replace('adj="10800"', 'adj="8000"'), textPathShape)).toBe(0);
-  expect(count('<v:shapetype id="_x0000_t136"/>', textPathShape)).toBe(0);
-  expect(count(art, textPathShape.replace('style="width', 'adj="8000" style="width'))).toBe(0);
+  expect(count(art.replace('adj="10800"', 'adj="8000"'), textPathShape)).toBe(1);
+  expect(count('<v:shapetype id="_x0000_t136"/>', textPathShape)).toBe(1);
+  expect(count(art, textPathShape.replace('style="width', 'adj="8000" style="width'))).toBe(1);
 });
 
-test('shows a picture with an outline or nearly cropped away, and refuses text art with two fills', () => {
+test('shows a picture with an outline or nearly cropped away, and text art with two fills', () => {
   const shape =
     '<v:shape type="#_x0000_t75" style="width:80pt;height:40pt"><v:imagedata r:id="rPhoto"/><v:stroke color="red"/></v:shape>';
   expect(count('', shape)).toBe(1);
@@ -75,7 +66,7 @@ test('shows a picture with an outline or nearly cropped away, and refuses text a
   ).toBe(1);
   const art =
     '<v:shape type="#_x0000_t136" style="width:120pt;height:30pt"><v:fill color="red"/><v:fill color="blue"/><v:textpath style="font-size:24pt" string="Label"/></v:shape>';
-  expect(count('', art)).toBe(0);
+  expect(count('', art)).toBe(1);
 });
 
 test('a picture shows with every form of the picture frame template', () => {

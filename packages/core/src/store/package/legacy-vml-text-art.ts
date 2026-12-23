@@ -3,10 +3,19 @@
 // the text itself, so layout can fit real glyph outlines into the box and every output paints
 // the same ink. The canonical XML is never rewritten here.
 //
-// The engine projects the text art of a watermark itself, because a watermark is a page
-// feature with its own dialog and API. Text art in any other drawing projects only through an
-// installed text art renderer (`drawing-renderers.ts`); without one it stays refused.
+// `legacyTextArt` is the exact reading, which the dialog of the watermark edits. `shapedTextArt`
+// reads any other text art: every text path type, several lines, gradients and shadows, with the
+// defaults for what it cannot read. An installed renderer (`drawing-renderers.ts`) comes before it.
+import type { AffineMatrix, GradientFillSpec } from './drawing-gradient.ts';
 import type { DrawingRenderers } from './drawing-renderers.ts';
+import type { ShapeShadow } from './drawing-shape-effects.ts';
+import { legacyInk } from './legacy-vml-ink.ts';
+import {
+  legacyAdjustments,
+  legacyOutline,
+  legacyShapeNumber,
+  legacyTemplateOf,
+} from './legacy-vml-outline.ts';
 import type { OoxmlElement } from './ooxml-tree.ts';
 import {
   attribute as a,
@@ -21,7 +30,9 @@ import {
   VML,
   WORD_VML,
   legacyRotationDegrees,
+  looseStyleOf,
 } from './legacy-vml-values.ts';
+import { isTextArtNumber, legacyTextArtGuides, type TextArtGuide } from './text-art-guides.ts';
 
 /** The `id` prefix of a text watermark shape; only such a shape is a watermark. */
 export const TEXT_WATERMARK_ID_PREFIX = 'PowerPlusWaterMarkObject';
@@ -32,6 +43,7 @@ export const TEXT_WATERMARK_ID_PREFIX = 'PowerPlusWaterMarkObject';
  * @internal
  */
 export interface LegacyTextArtProjection {
+  /** Its lines stand between line feeds. */
   readonly text: string;
   readonly fontFamily: string;
   readonly bold: boolean;
@@ -47,11 +59,28 @@ export interface LegacyTextArtProjection {
   readonly rotationDegrees: number;
   /** `trim`: the ink fills the whole box, with no text inset. */
   readonly trim?: true;
+  /** The lines that the text stands between or on (`text-art-guides.ts`). Absent for a plain box. */
+  readonly guides?: readonly TextArtGuide[];
+  /** Where a line stands that is shorter than the longest one. Absent in the middle. */
+  readonly align?: 'left' | 'right' | 'stretch';
+  /** The height of text that stands on a line. Absent where the shape stretches the text. */
+  readonly fontSizePt?: number;
+  /** Painted in place of `fillHex`. */
+  readonly gradient?: GradientFillSpec;
+  readonly shadow?: ShapeShadow;
+  readonly flip?: Readonly<{ x: boolean; y: boolean }>;
   /**
    * Data an installed text art layout (`DrawingRenderers.textArtLayout`) reads: plain JSON
    * values, so equal projections stay equal. The engine never reads it.
    */
   readonly renderData?: unknown;
+}
+
+/** Text art that is a member of a group. `matrix` maps its box onto the drawing, in EMU. */
+export interface GroupTextArtProjection {
+  readonly textArt: LegacyTextArtProjection;
+  readonly sizeEmu: Readonly<{ cx: number; cy: number }>;
+  readonly matrix: AffineMatrix;
 }
 
 /** The longest text this subset fits; a watermark is a short phrase. */
@@ -223,35 +252,104 @@ export function legacyTextArt(node: OoxmlElement): LegacyTextArtProjection | nul
   });
 }
 
-/**
- * The text art a drawing paints: the engine's for a text watermark, the installed text art
- * renderer's for any other text path, and null without one.
- */
+/** The longest text of a shape. A file can name more, which no box can show. */
+const MAX_SHAPED_LENGTH = 4096;
+const DEFAULT_FACE = 'Arial';
+const DEFAULT_SIZE_PT = 36;
+const EMU_PER_POINT = 12_700;
+const LINE_BREAK = /\r\n|[\r\n\v\f\u2028\u2029]/g;
+
+/** The `v:textpath` of a shape that shows it: its own, or the one of its template. */
+function textPathOf(host: OoxmlElement, node: OoxmlElement): OoxmlElement | undefined {
+  const template = legacyTemplateOf(host, node);
+  const path = [node, ...(template ? [template] : [])]
+    .flatMap((from) => children(from))
+    .find((one) => named(one, VML, 'textpath'));
+  return path && !off(a(path, 'on')) ? path : undefined;
+}
+
+/** Whether a shape is text art: its path only guides its text, and is never drawn itself. */
+export function isLegacyTextArt(host: OoxmlElement, node: OoxmlElement): boolean {
+  if (node.namespaceUri !== VML || node.localName !== 'shape') return false;
+  const template = legacyTemplateOf(host, node);
+  const isTyped =
+    isTextArtNumber(legacyShapeNumber(node)) ||
+    (template !== undefined && isTextArtNumber(legacyShapeNumber(template)));
+  const path = textPathOf(host, node);
+  return path !== undefined && (isTyped || a(path, 'on') !== undefined);
+}
+
+/** The lines of a shape with a path of its own, from that path. */
+function ownGuides(host: OoxmlElement, node: OoxmlElement): readonly TextArtGuide[] {
+  const size = 1_000_000;
+  return legacyOutline(host, node, size, size).paths.flatMap(({ subpaths }) =>
+    subpaths.map(({ points: own }) => own.map(({ x, y }) => [x / size, y / size] as const))
+  );
+}
+
+/** The text art of any text path, or null where there is no text. */
+export function shapedTextArt(
+  host: OoxmlElement,
+  node: OoxmlElement
+): LegacyTextArtProjection | null {
+  const path = isLegacyTextArt(host, node) ? textPathOf(host, node) : undefined;
+  const text = (path && a(path, 'string'))?.replace(LINE_BREAK, '\n').trimEnd() ?? '';
+  if (!path || !text.trim() || text.length > MAX_SHAPED_LENGTH) return null;
+  const template = legacyTemplateOf(host, node);
+  const style = looseStyleOf(path);
+  const box = looseStyleOf(node);
+  const number = legacyShapeNumber(node) ?? (template && legacyShapeNumber(template)) ?? 0;
+  const guides =
+    legacyTextArtGuides(number, legacyAdjustments(template, node)) ?? ownGuides(host, node);
+  const size = points(style.get('font-size'));
+  const align = style.get('v-text-align');
+  const flips = (box.get('flip') ?? '').split(/\s+/);
+  const flip = { x: flips.includes('x'), y: flips.includes('y') };
+  const rotation = legacyRotationDegrees(box.get('rotation'));
+  const { fillHex, fillAlpha, gradient, strokeHex, strokeWidthEmu, shadow } = legacyInk(host, node);
+  const trims = a(path, 'trim');
+  return Object.freeze({
+    text,
+    fontFamily: family(style.get('font-family')) ?? DEFAULT_FACE,
+    bold: /^(bold|bolder|[6-9]00)$/.test(style.get('font-weight') ?? ''),
+    italic: /^(italic|oblique)$/.test(style.get('font-style') ?? ''),
+    fillHex,
+    fillAlpha,
+    strokeHex,
+    strokeAlpha: 1,
+    strokeWidthPt: strokeHex === null ? 0 : strokeWidthEmu / EMU_PER_POINT,
+    rotationDegrees: Number.isFinite(rotation) ? rotation : 0,
+    guides,
+    ...(align === 'left' || align === 'right' ? { align } : {}),
+    ...(align?.includes('justify') ? { align: 'stretch' as const } : {}),
+    ...(guides.length % 2 === 1
+      ? { align: 'stretch' as const, fontSizePt: size > 0 && size <= 1638 ? size : DEFAULT_SIZE_PT }
+      : {}),
+    ...(gradient ? { gradient } : {}),
+    ...(shadow
+      ? {
+          shadow: {
+            dxEmu: shadow.offsetXEmu,
+            dyEmu: shadow.offsetYEmu,
+            blurEmu: 0,
+            hex: shadow.hex,
+            alpha: shadow.alpha,
+          },
+        }
+      : {}),
+    ...(flip.x || flip.y ? { flip } : {}),
+    ...(trims !== undefined && !off(trims) ? { trim: true as const } : {}),
+  });
+}
+
+/** The text art that a drawing paints, or null for a shape of another kind. */
 export function drawingTextArt(
+  host: OoxmlElement,
   node: OoxmlElement,
   renderer: DrawingRenderers['legacyTextArt'],
   template?: OoxmlElement
 ): LegacyTextArtProjection | null {
-  if ((a(node, 'id') ?? '').startsWith(TEXT_WATERMARK_ID_PREFIX)) return legacyTextArt(node);
-  return renderer ? renderer(node, template ? { template } : {}) : null;
-}
-
-/** The text path shape types: plain text (`136`) through the can shapes (`175`). */
-const TEXT_PATH_TYPE = /^#_x0000_t(\d{3})$/;
-
-/** Whether `type` names one of the text path shape types. */
-export function isTextPathType(type: string | undefined): boolean {
-  const match = TEXT_PATH_TYPE.exec(type ?? '');
-  const spt = match ? Number(match[1]) : NaN;
-  return spt >= 136 && spt <= 175;
-}
-
-/** A text path outside a watermark, which only an installed text art renderer projects. */
-export function isUnrenderedTextArt(node: OoxmlElement): boolean {
-  return (
-    node.namespaceUri === VML &&
-    node.localName === 'shape' &&
-    isTextPathType(a(node, 'type')) &&
-    !(a(node, 'id') ?? '').startsWith(TEXT_WATERMARK_ID_PREFIX)
-  );
+  const isWatermark = (a(node, 'id') ?? '').startsWith(TEXT_WATERMARK_ID_PREFIX);
+  const rendered = !isWatermark && renderer?.(node, template ? { template } : {});
+  return rendered || legacyTextArt(node) || shapedTextArt(host, node);
 }

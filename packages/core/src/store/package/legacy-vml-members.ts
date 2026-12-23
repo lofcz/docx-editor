@@ -16,20 +16,24 @@ import { transformPath, type VectorShapePoint } from './drawing-vector-point.ts'
 import { freezeVectorShapeComponent } from './drawing-vector-freeze.ts';
 import type { GroupTextboxProjection } from './group-textbox-projection.ts';
 import { legacyImageEffects } from './legacy-vml-image-effects.ts';
-import { legacyOutline, legacyShapeNumber, legacyTemplateOf } from './legacy-vml-outline.ts';
+import { legacyOutline, legacyShapeNumber } from './legacy-vml-outline.ts';
 import { legacyLineShape, type LegacyLineEnds } from './legacy-vml-shapes.ts';
+import {
+  isLegacyTextArt,
+  shapedTextArt,
+  type GroupTextArtProjection,
+} from './legacy-vml-text-art.ts';
 import { legacyTextbox, legacyTextboxStory } from './legacy-vml-textbox.ts';
-import { legacyDashPattern, legacyTextboxShadow } from './legacy-vml-textbox-stroke.ts';
+import { legacyInk, type LegacyInk } from './legacy-vml-ink.ts';
+import { gradientMeanColor, placeGradient, type AffineMatrix } from './drawing-gradient.ts';
 import {
   attribute as a,
   children,
-  color,
   coordOrigin,
   legacyRotationDegrees,
   looseStyleOf,
   named,
   numeric,
-  off,
   OFFICE,
   pair,
   points,
@@ -43,13 +47,13 @@ const EMU_PER_POINT = 12_700;
 // Safety nets against a file that never ends. Drawings stay far below them.
 const MAX_MEMBERS = 4096;
 const MAX_DEPTH = 32;
-const PICTURE_SHAPE = 75;
 const LINE_SHAPES: ReadonlySet<number> = new Set([20, 32]);
 
 export interface LegacyMembers {
   readonly vectorShape: VectorShapeProjection | null;
   readonly groupTextboxes: readonly GroupTextboxProjection[] | null;
   readonly groupPictures: readonly GroupPictureProjection[];
+  readonly groupTextArts: readonly GroupTextArtProjection[] | null;
 }
 
 interface Box {
@@ -72,6 +76,7 @@ interface Output {
   readonly components: VectorShapeComponent[];
   readonly texts: GroupTextboxProjection[];
   readonly pictures: GroupPictureProjection[];
+  readonly arts: GroupTextArtProjection[];
   members: number;
 }
 
@@ -118,47 +123,23 @@ function placedFrame(box: Box, place: Place) {
 
 const turnOf = ({ turn }: Place): number => ((turn % 360) + 360) % 360;
 
-/** The fill and the outline of a shape. What cannot be read keeps the default of VML. */
-function inkOf(host: OoxmlElement, node: OoxmlElement) {
-  const template = legacyTemplateOf(host, node);
-  const own = (name: string) => a(node, name) ?? (template && a(template, name));
-  const child = (name: string) => children(node).find((one) => named(one, VML, name));
-  const [fill, stroke, path] = [child('fill'), child('stroke'), child('path')];
-  const isOn = (flag: string, detail: OoxmlElement | undefined, allowed: string) =>
-    !off(own(flag)) && !off(detail && a(detail, 'on')) && !off(path && a(path, allowed));
-  const colourOf = (detail: OoxmlElement | undefined, name: string, fallback: string) =>
-    color((detail && a(detail, 'color')) ?? own(name), fallback) ?? fallback;
-  const opacity = vmlFraction(fill && a(fill, 'opacity')) ?? 1;
-  const weight = points((stroke && a(stroke, 'weight')) ?? own('strokeweight') ?? '0.75pt');
-  // A picture frame that no one gives a fill or an outline has neither.
-  const isFrame = legacyShapeNumber(node) === PICTURE_SHAPE && !template;
-  const hex = (value: string): string => value.slice(1).toUpperCase();
-  return {
-    fillHex:
-      isOn('filled', fill, 'fillok') && !(isFrame && own('fillcolor') === undefined)
-        ? hex(colourOf(fill, 'fillcolor', '#ffffff'))
-        : null,
-    fillAlpha: Number.isFinite(opacity) ? Math.min(1, Math.max(0, opacity)) : 1,
-    strokeHex:
-      isOn('stroked', stroke, 'strokeok') && !(isFrame && own('strokecolor') === undefined)
-        ? hex(colourOf(stroke, 'strokecolor', '#000000'))
-        : null,
-    strokeWidthEmu: emu(Number.isFinite(weight) && weight >= 0 ? Math.min(weight, 1000) : 0.75),
-    dash: legacyDashPattern(stroke),
-    shadow: legacyTextboxShadow(child('shadow')),
-  };
-}
-
-type Ink = ReturnType<typeof inkOf>;
-
-/** Whether the path of a shape only guides its text (`v:textpath`), so that it is never drawn. */
-function guidesText(host: OoxmlElement, node: OoxmlElement): boolean {
-  const template = legacyTemplateOf(host, node);
-  const path = [node, ...(template ? [template] : [])]
-    .flatMap((from) => children(from))
-    .find((one) => named(one, VML, 'textpath') && a(one, 'on') !== undefined);
-  const number = legacyShapeNumber(node) ?? 0;
-  return path ? !off(a(path, 'on')) : number >= 136 && number <= 175;
+/** How a member maps points of its own box onto the drawing, in EMU. */
+function matrixOf(place: (point: VectorShapePoint) => VectorShapePoint): AffineMatrix {
+  // A long base keeps the rounding of a turn out of the matrix.
+  const base = 1_000_000;
+  const [zero, across, down] = [
+    place({ x: 0, y: 0 }),
+    place({ x: base, y: 0 }),
+    place({ x: 0, y: base }),
+  ];
+  return [
+    (across.x - zero.x) / base,
+    (across.y - zero.y) / base,
+    (down.x - zero.x) / base,
+    (down.y - zero.y) / base,
+    zero.x,
+    zero.y,
+  ];
 }
 
 /** The parts of an outline as components, each with the fill and the outline that it asks for. */
@@ -166,10 +147,11 @@ export function legacyOutlineComponents(
   host: OoxmlElement,
   node: OoxmlElement,
   size: Readonly<{ cx: number; cy: number }>,
-  ink: Ink,
+  ink: LegacyInk,
   place: (point: VectorShapePoint) => VectorShapePoint
 ): VectorShapeComponent[] {
-  const { fillHex, fillAlpha, strokeHex, strokeWidthEmu, dash, shadow } = ink;
+  const { fillHex, fillAlpha, gradient, strokeHex, strokeWidthEmu, dash, shadow } = ink;
+  const shade = gradient && placeGradient(gradient, size.cx, size.cy, matrixOf(place));
   return legacyOutline(host, node, size.cx, size.cy).paths.flatMap((path, index) => {
     const fill = fillHex === null ? null : pathFillColor({ hex: fillHex, alpha: 1 }, path.fill);
     const stroke = path.stroke ? strokeHex : null;
@@ -182,8 +164,10 @@ export function legacyOutlineComponents(
         })
       ),
       subpathsClosed: path.subpaths.map(({ closed }) => closed),
-      fillHex: fill?.hex ?? null,
+      // Where nothing paints a gradient, the mean of its colours stands for it.
+      fillHex: (fill && gradient ? gradientMeanColor(gradient).hex : fill?.hex) ?? null,
       fillAlpha,
+      ...(fill && shade ? { fillGradient: shade } : {}),
       strokeHex: stroke,
       strokeAlpha: 1,
       strokeWidthEmu: stroke === null ? 0 : strokeWidthEmu,
@@ -277,7 +261,7 @@ function addLine(
   const at = (point: VectorShapePoint) =>
     place.point({ x: point.x + emu(box.x), y: point.y + emu(box.y) });
   const shape = legacyLineShape(node, box.width, box.height, ends);
-  const { strokeHex, strokeWidthEmu, dash } = inkOf(out.host, node);
+  const { strokeHex, strokeWidthEmu, dash } = legacyInk(out.host, node);
   const plain: VectorShapeComponent = {
     subpathsEmu: [ends.map(([x, y]) => ({ x: emu(x), y: emu(y) }))],
     subpathsClosed: [false],
@@ -332,7 +316,7 @@ function addPath(node: OoxmlElement, scale: Scale, place: Place, out: Output): v
     isClosed = path.length > 3 && first?.x === last?.x && first?.y === last?.y;
   }
   if (path.length < 2) return;
-  const { fillHex, fillAlpha, strokeHex, strokeWidthEmu, dash } = inkOf(out.host, node);
+  const { fillHex, fillAlpha, strokeHex, strokeWidthEmu, dash } = legacyInk(out.host, node);
   out.components.push(
     freezeVectorShapeComponent({
       subpathsEmu: [transformPath(path, place.point)],
@@ -418,11 +402,24 @@ function addShape(
     );
     return;
   }
-  if (guidesText(out.host, node)) return;
   const { x, y, cx, cy } = frameOf(box);
+  if (isLegacyTextArt(out.host, node)) {
+    const read = shapedTextArt(out.host, node);
+    if (!read) return;
+    // The place of the member holds its own turn and flip.
+    const { flip: _flip, ...own } = read;
+    out.arts.push(
+      Object.freeze({
+        textArt: Object.freeze({ ...own, rotationDegrees: 0 }),
+        sizeEmu: Object.freeze({ cx, cy }),
+        matrix: matrixOf((point) => place.point({ x: point.x + x, y: point.y + y })),
+      })
+    );
+    return;
+  }
   const picture = pictureOf(out.host, node, box, place);
   if (picture) out.pictures.push(picture);
-  const ink = inkOf(out.host, node);
+  const ink = legacyInk(out.host, node);
   out.components.push(
     ...legacyOutlineComponents(
       out.host,
@@ -559,7 +556,7 @@ export function legacyTextboxChrome(
     host,
     root,
     { cx, cy },
-    { ...inkOf(host, root), fillHex: story.fillHex, strokeHex: story.strokeHex },
+    { ...legacyInk(host, root), fillHex: story.fillHex, strokeHex: story.strokeHex },
     shapePointTransform({ cx, cy }, flip.x, flip.y, story.legacyFrame.rotationDegrees)
   );
   return components.length > 0 ? shapeOf(components, width, height) : null;
@@ -573,13 +570,14 @@ export function legacyMembers(
   width: number,
   height: number
 ): LegacyMembers {
-  const out: Output = { host, components: [], texts: [], pictures: [], members: 0 };
+  const out: Output = { host, components: [], texts: [], pictures: [], arts: [], members: 0 };
   addMembers(roots, scale, { point: (point) => point, turn: 0, isMirrored: false }, 0, out);
-  const { components, texts, pictures } = out;
+  const { components, texts, pictures, arts } = out;
   return {
     vectorShape: components.length ? shapeOf(components, width, height) : null,
     groupTextboxes: texts.length ? Object.freeze(texts) : null,
     groupPictures: Object.freeze(pictures),
+    groupTextArts: arts.length ? Object.freeze(arts) : null,
   };
 }
 

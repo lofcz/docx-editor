@@ -14,10 +14,10 @@ import { isLegacyPlaceholder } from './legacy-vml-refusal.ts';
 const NS =
   'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
   'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"';
-// Warped VML text path with depth: outside what the engine paints.
-const WARPED =
+// Text art without text: there is nothing that the engine could paint.
+const EMPTY =
   '<v:shape type="#_x0000_t138" style="width:385.5pt;height:54.75pt" fillcolor="#ffc">' +
-  '<o:extrusion v:ext="view" on="t"/><v:textpath style="font-family:Arial" string="Title"/></v:shape>';
+  '<o:extrusion v:ext="view" on="t"/><v:textpath style="font-family:Arial" string=" "/></v:shape>';
 
 const { legacyTextArt, textArtLayout } = drawingRenderers();
 beforeAll(() => installDrawingRenderers({ legacyTextArt: undefined, textArtLayout: undefined }));
@@ -37,7 +37,7 @@ function project(run: string) {
 }
 
 test('an unsupported drawing on the line keeps its box and paints nothing', () => {
-  const [placeholder] = project(`<w:pict>${WARPED}</w:pict>`);
+  const [placeholder] = project(`<w:pict>${EMPTY}</w:pict>`);
   expect(placeholder).toBeDefined();
   expect(isLegacyPlaceholder(placeholder!)).toBe(true);
   expect(placeholder!.kind).toBe('inline');
@@ -46,8 +46,8 @@ test('an unsupported drawing on the line keeps its box and paints nothing', () =
 
 test('a floating unsupported drawing, or one without a size, keeps no box', () => {
   expect(
-    project(`<w:pict>${WARPED.replace('style="', 'style="position:absolute;')}</w:pict>`)
+    project(`<w:pict>${EMPTY.replace('style="', 'style="position:absolute;')}</w:pict>`)
   ).toEqual([]);
-  expect(project(`<w:pict>${WARPED.replace('width:385.5pt;', '')}</w:pict>`)).toEqual([]);
-  expect(project(`<w:pict>${WARPED.replace('385.5pt', '20000pt')}</w:pict>`)).toEqual([]);
+  expect(project(`<w:pict>${EMPTY.replace('width:385.5pt;', '')}</w:pict>`)).toEqual([]);
+  expect(project(`<w:pict>${EMPTY.replace('385.5pt', '20000pt')}</w:pict>`)).toEqual([]);
 });

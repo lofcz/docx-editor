@@ -103,7 +103,8 @@ function stateOf(
     projection.textArt ||
     projection.legacyGraphic ||
     projection.horizontalRule ||
-    projection.groupTextboxes?.length
+    projection.groupTextboxes?.length ||
+    projection.groupTextArts?.length
   )
     return 'projected';
   return 'placeholder';

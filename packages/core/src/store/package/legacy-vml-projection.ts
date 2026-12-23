@@ -43,7 +43,7 @@ import {
 import type { VectorShapeProjection } from './drawing-shape-projection.ts';
 import { freezeVectorShapeComponent } from './drawing-vector-freeze.ts';
 import { legacyImageEffects } from './legacy-vml-image-effects.ts';
-import { drawingTextArt, isUnrenderedTextArt } from './legacy-vml-text-art.ts';
+import { drawingTextArt, isLegacyTextArt } from './legacy-vml-text-art.ts';
 import { drawingRenderers } from './drawing-renderers.ts';
 import {
   attribute as a,
@@ -422,11 +422,11 @@ function readProjection(
   if (!lenient && storyCandidate(root)) return null;
   // A text path projects its text for layout to fit, floating or on the line; every other
   // shape keeps the preview subset, which has no rotation. A text box story carries its own turn.
-  // Text art outside a watermark needs an installed text art renderer; without one the text
-  // path is refused, as a drawing outside the subset is, rather than drawn as its preview.
-  const textArtRenderer = drawingRenderers().legacyTextArt;
   const template = textbox ? undefined : legacyTemplateOf(node, root);
-  const textArt = !readOnly && !textbox ? drawingTextArt(root, textArtRenderer, template) : null;
+  const textArt =
+    !readOnly && !textbox && roots.length === 1
+      ? drawingTextArt(node, root, drawingRenderers().legacyTextArt, template)
+      : null;
   // Built-in templates are metadata, not a second drawing. Unknown custom
   // templates may redefine geometry and are outside this bounded subset. A text box reads the
   // template it names with its geometry, which refuses what it cannot trace, and so does a
@@ -445,7 +445,8 @@ function readProjection(
   if (!style) return null;
   const floating = style.get('position') === 'absolute';
   if (style.has('rotation') && !textArt && !lenient) return null;
-  if (!loose && !readOnly && !textArt && !textArtRenderer && isUnrenderedTextArt(root)) return null;
+  // Text art without text draws nothing, and the path that guides the text is no outline.
+  if (!loose && !textArt && isLegacyTextArt(node, root)) return null;
   // A line spans its `from` and `to` points.
   const line = lenient
     ? undefined
@@ -495,7 +496,13 @@ function readProjection(
     loose && drawn && !textboxStory && !textArt
       ? legacyMembers(roots, node, drawingScale(drawn.origin), width, height)
       : null;
-  if (members && !members.vectorShape && !members.groupTextboxes && !members.groupPictures.length)
+  if (
+    members &&
+    !members.vectorShape &&
+    !members.groupTextboxes &&
+    !members.groupTextArts &&
+    !members.groupPictures.length
+  )
     return null;
   let vectorGroup: LegacyVectorGroup | null = members && {
     ...members,
@@ -767,6 +774,7 @@ function readProjection(
     textboxStory: chrome && textboxStory ? { ...textboxStory, chromeByVector: true } : textboxStory,
     // The graphic covers the whole drawing, outline reach included.
     ...(textArt ? { textArt } : {}),
+    ...(members?.groupTextArts ? { groupTextArts: members.groupTextArts } : {}),
     ...(vectorGroup?.groupTextboxes ? { groupTextboxes: vectorGroup.groupTextboxes } : {}),
     ...(!photo && !textboxStory && !vectorShape && !textArt && !vectorGroup
       ? {

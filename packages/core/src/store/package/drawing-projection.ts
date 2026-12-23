@@ -260,8 +260,10 @@ export interface DrawingProjection {
   readonly chartFallbackPicture?: PictureProjection;
   /** Read-only preview of the supported native VML subset; the canonical XML is untouched. */
   readonly legacyGraphic?: LegacyGraphicProjection;
-  /** Floating VML text art (a text watermark), fitted to the box by layout. */
+  /** VML text art, such as a text watermark, fitted to the box by layout. */
   readonly textArt?: import('./legacy-vml-text-art.ts').LegacyTextArtProjection;
+  /** Text art inside a group; layout adds its glyphs to `vectorShape`. */
+  readonly groupTextArts?: readonly import('./legacy-vml-text-art.ts').GroupTextArtProjection[];
   /** A horizontal rule; layout widens it to its line and gives it its `vectorShape`. */
   readonly horizontalRule?: import('./legacy-vml-rule.ts').HorizontalRuleProjection;
   /** A fixed-width rule drawn by its embedded picture. */

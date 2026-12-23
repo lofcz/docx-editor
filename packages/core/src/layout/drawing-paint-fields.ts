@@ -12,6 +12,8 @@ import type {
   VectorShapeProjection,
 } from '../store/package/drawing-projection.ts';
 import type { PictureFrameEffects } from '../store/package/drawing-picture-frame.ts';
+import { withGroupTextArts } from './drawing-text-art.ts';
+import type { TextMeasurer } from './text-measurer.ts';
 import { graphicKindOfUri } from '../store/package/drawing-graphic-kind.ts';
 
 /**
@@ -62,7 +64,10 @@ const EMPTY_TRANSFORM: DrawingTransform = Object.freeze({
 
 const EMPTY_CROP: SourceCrop = Object.freeze({ left: 0, top: 0, right: 0, bottom: 0 });
 
-export function drawingPaintFields(projection: DrawingProjection): {
+export function drawingPaintFields(
+  projection: DrawingProjection,
+  measurer?: TextMeasurer
+): {
   readonly hyperlinkHref: string | null;
   readonly effects: DrawingImageEffects;
   readonly crop: SourceCrop;
@@ -96,7 +101,14 @@ export function drawingPaintFields(projection: DrawingProjection): {
     transform: picture?.transform ?? EMPTY_TRANSFORM,
     placeholderGraphicKind:
       picture || projection.legacyGraphic || projection.textArt ? null : placeholderGraphicKind,
-    vectorShape: projection.vectorShape,
+    vectorShape: projection.groupTextArts
+      ? withGroupTextArts(
+          projection.vectorShape,
+          projection.groupTextArts,
+          projection.extentEmu,
+          measurer
+        )
+      : projection.vectorShape,
     ...(picture?.frameEffects ? { frameEffects: picture.frameEffects } : {}),
     ...(projection.groupPicture
       ? {

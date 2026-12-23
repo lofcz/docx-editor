@@ -42,6 +42,7 @@ export function unsupportedMcChoiceGeometry(
       groupTextboxes: undefined,
       legacyGraphic: undefined,
       textArt: undefined,
+      groupTextArts: undefined,
       horizontalRule: undefined,
       pictureRuleAlign: undefined,
       diagnostics: chart

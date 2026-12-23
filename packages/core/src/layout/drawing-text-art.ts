@@ -7,9 +7,18 @@
 // turns it about its centre.
 import { DEFAULT_RUN_STYLE, type ResolvedRunStyle } from './run-style.ts';
 import { textArtOutline } from './text-art-outline.ts';
+import { shapeTextArt } from './text-art-shape.ts';
 import type { LayoutBox, TextMeasurer, TextOutline } from './semantic-records.ts';
-import type { LegacyTextArtProjection } from '../store/package/legacy-vml-text-art.ts';
-import type { VectorShapeComponent } from '../store/package/drawing-shape-projection.ts';
+import type {
+  GroupTextArtProjection,
+  LegacyTextArtProjection,
+} from '../store/package/legacy-vml-text-art.ts';
+import type {
+  VectorShapeComponent,
+  VectorShapeProjection,
+} from '../store/package/drawing-shape-projection.ts';
+import { compose } from '../store/package/drawing-gradient.ts';
+import { freezeVectorShapeComponent } from '../store/package/drawing-vector-freeze.ts';
 import { drawingRenderers } from '../store/package/drawing-renderers.ts';
 import type { TextArtOutline } from '../store/package/text-art-layout-hook.ts';
 import type { TextboxOutlineProjection } from '../store/package/legacy-vml-textbox-geometry.ts';
@@ -52,8 +61,9 @@ export interface DrawingTextArtRecord {
   /** Null when the measurer could not bound the string's ink: nothing paints. */
   readonly fit: TextArtFit | null;
   /**
-   * The geometry an installed text art layout drew, in EMU from the box's top-left corner,
-   * unrotated. When present, paint draws these in place of `path`.
+   * The glyphs of a shape that bends them, of several lines, or with more than a colour, and what
+   * an installed text art layout drew: in EMU from the box's top-left corner, unrotated. When
+   * present, paint draws these in place of `path`.
    */
   readonly components?: readonly VectorShapeComponent[];
   /** Box-local bounds of the components' ink in points, when it reaches past the box. */
@@ -145,6 +155,11 @@ function fitTextArt(
     rotationDegrees: textArt.rotationDegrees,
   };
   const style = textArtRunStyle(textArt);
+  // A box too small for the inset keeps its whole area for the ink, and trimmed text fills it.
+  const insetX = !textArt.trim && width > 4 * INSET_X_PT ? INSET_X_PT : 0;
+  const insetY = !textArt.trim && height > 4 * INSET_Y_PT ? INSET_Y_PT : 0;
+  const shaped = shapedLayout(textArt, width, height, measurer, [insetX, insetY]);
+  if (shaped) return Object.freeze({ ...base, path: null, fit: null, ...shaped });
   const outlineOf = (runStyle: ResolvedRunStyle) =>
     width > 0 && height > 0
       ? usableOutline(measurer && textArtOutline(textArt.text, runStyle, measurer))
@@ -157,9 +172,6 @@ function fitTextArt(
   const ink = outline?.ink;
   if (!outline || !ink) return Object.freeze({ ...base, path: null, fit: null });
   const laidOut = rendererLayout(textArt, width, height, measurer, own !== null);
-  // A box too small for the inset keeps its whole area for the ink, and trimmed text fills it.
-  const insetX = !textArt.trim && width > 4 * INSET_X_PT ? INSET_X_PT : 0;
-  const insetY = !textArt.trim && height > 4 * INSET_Y_PT ? INSET_Y_PT : 0;
   const scaleX = (width - 2 * insetX) / (ink.right - ink.left);
   const scaleY = (height - 2 * insetY) / (ink.bottom - ink.top);
   const fit: TextArtFit = Object.freeze({
@@ -179,6 +191,86 @@ function fitTextArt(
         }
       : {}),
   });
+}
+
+/** The shapes of text art that has the lines of its shape. A missing face gives way to the default. */
+function shapedLayout(
+  textArt: LegacyTextArtProjection,
+  width: number,
+  height: number,
+  measurer: TextMeasurer | undefined,
+  inset: readonly [number, number]
+) {
+  const { guides } = textArt;
+  if (!guides || !measurer?.textOutline || !(width > 0 && height > 0)) return null;
+  const own = textArtRunStyle(textArt);
+  for (const style of [own, { ...own, fontFamily: null }]) {
+    const { height: pitch } = measurer.lineMetrics(style);
+    const outline = (line: string): TextArtOutline | null => {
+      const found = usableOutline(textArtOutline(line, style, measurer));
+      return found && found.path !== null ? { path: found.path, ink: found.ink } : null;
+    };
+    const fit = { fontSizePt: TEXT_ART_FONT_SIZE_PT, pitch, inset };
+    const shaped = shapeTextArt({ ...textArt, guides }, width, height, outline, fit);
+    if (shaped) return shaped;
+  }
+  return null;
+}
+
+const grouped = new WeakMap<
+  object,
+  WeakMap<readonly GroupTextArtProjection[], VectorShapeProjection | null>
+>();
+
+/** The shapes of a group with the glyphs of its text art over them. */
+export function withGroupTextArts(
+  vectorShape: VectorShapeProjection | null,
+  arts: readonly GroupTextArtProjection[],
+  extentEmu: VectorShapeProjection['extentEmu'],
+  measurer: TextMeasurer | undefined
+): VectorShapeProjection | null {
+  const kept = grouped.get(measurer ?? NO_MEASURER) ?? new WeakMap();
+  grouped.set(measurer ?? NO_MEASURER, kept);
+  const known = kept.get(arts);
+  if (known !== undefined) return known;
+  const glyphs = arts.flatMap(({ textArt, sizeEmu: { cx, cy }, matrix }) => {
+    const [a, b, c, d, e, f] = matrix;
+    const { components = [] } = layoutTextArt(textArt, cx / 12_700, cy / 12_700, measurer);
+    return components.map((component) =>
+      freezeVectorShapeComponent({
+        ...component,
+        subpathsEmu: component.subpathsEmu.map((points) =>
+          points.map(({ x, y }) => ({
+            x: Math.round(a * x + c * y + e),
+            y: Math.round(b * x + d * y + f),
+          }))
+        ),
+        ...(component.fillGradient
+          ? {
+              fillGradient: {
+                ...component.fillGradient,
+                matrix: compose(matrix, component.fillGradient.matrix),
+              },
+            }
+          : {}),
+      })
+    );
+  });
+  const components = [...(vectorShape?.components ?? []), ...glyphs];
+  const only = components.length === 1 ? components[0] : undefined;
+  const shape: VectorShapeProjection | null =
+    glyphs.length === 0
+      ? vectorShape
+      : Object.freeze({
+          extentEmu,
+          subpathsEmu: Object.freeze(components.flatMap(({ subpathsEmu }) => subpathsEmu)),
+          fillHex: only?.fillHex ?? null,
+          strokeHex: only?.strokeHex ?? null,
+          strokeWidthEmu: only?.strokeWidthEmu ?? 0,
+          components: Object.freeze(components),
+        });
+  kept.set(arts, shape);
+  return shape;
 }
 
 /**

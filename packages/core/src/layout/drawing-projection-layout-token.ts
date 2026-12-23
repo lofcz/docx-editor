@@ -120,7 +120,7 @@ export function drawingProjectionLayoutToken(projection: DrawingProjection): str
       (projection.groupPictureLayers ?? []).map(groupPictureLayoutToken)
     ),
     legacyGraphic: projection.legacyGraphic ? JSON.stringify(projection.legacyGraphic) : '',
-    textArt: JSON.stringify(projection.textArt) ?? '',
+    textArt: JSON.stringify([projection.textArt, projection.groupTextArts]),
     horizontalRule: JSON.stringify(projection.horizontalRule) ?? '',
     pictureRuleAlign: projection.pictureRuleAlign ?? '',
     vectorShape: vector ? vectorShapeLayoutToken(vector) : '',

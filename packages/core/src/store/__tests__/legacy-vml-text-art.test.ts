@@ -90,33 +90,63 @@ describe('VML text art', () => {
     });
   });
 
-  test('markup outside the subset is refused rather than approximated', () => {
-    const refused = [
-      watermark({ children: '<v:fill type="gradient" color2="red"/>' }),
-      watermark({ children: '<v:shadow on="t"/>' }),
-      watermark({
-        path: '<v:textpath style="font-family:Calibri;v-rotate-letters:t" string="X"/>',
-      }),
-      watermark({ path: '<v:textpath style="font-family:Calibri" string="two&#10;lines"/>' }),
-      watermark({ path: '<v:textpath style="font-family:Calibri" string="   "/>' }),
-      watermark({ children: '<v:fill opacity="2"/>' }),
-      watermark({ style: STYLE.replace('rotation:315', 'rotation:x') }),
-    ];
-    for (const run of refused) expect(projected(run)).toEqual([]);
+  test('text art says all that the markup does, and takes the default for what is not readable', () => {
+    const read = (options: Parameters<typeof watermark>[0]) =>
+      projected(watermark(options))[0]?.textArt;
+    const path = (string: string, style = '') =>
+      `<v:textpath style="font-family:Calibri;${style}" string="${string}"/>`;
+    expect(read({ children: '<v:fill type="gradient" color2="red"/>' })?.gradient).toMatchObject({
+      stops: [
+        { offset: 0, hex: 'FF0000' },
+        { offset: 1, hex: 'C0C0C0' },
+      ],
+      shade: { kind: 'linear', angleDegrees: 90 },
+    });
+    expect(
+      read({ children: '<v:shadow on="t" color="blue" offset="1pt,3pt"/>' })?.shadow
+    ).toMatchObject({ dxEmu: 12_700, dyEmu: 38_100, hex: '0000FF' });
+    expect(read({ path: path('two&#10;lines&#10;') })?.text).toBe('two\nlines');
+    expect(read({ path: path('X', 'v-text-align:right') })?.align).toBe('right');
+    expect(read({ children: '<v:fill opacity="2"/>' })?.fillAlpha).toBe(1);
+    expect(read({ style: STYLE.replace('rotation:315', 'rotation:x') })?.rotationDegrees).toBe(0);
   });
 
-  test('without a text art renderer, a VML text path outside a watermark is refused', () => {
-    const shape = (style: string) =>
-      `<w:pict>${TEMPLATE}<v:shape id="title" type="#_x0000_t136" style="${style}" ` +
+  test('text art without text draws nothing', () => {
+    const path = '<v:textpath style="font-family:Calibri" string="   "/>';
+    expect(projected(watermark({ path }))).toEqual([]);
+  });
+
+  test('every text path shows its text, floating and on the line', () => {
+    const shape = (number: number, style: string) =>
+      `<w:pict><v:shape id="title" type="#_x0000_t${number}" style="${style}" ` +
       'fillcolor="black"><v:textpath style="font-family:Cambria;font-size:24pt" ' +
       'string="Title"/></v:shape></w:pict>';
-    // On the line it keeps the placeholder of a refused legacy drawing, which paints nothing.
-    const [inline] = projected(shape('width:238.8pt;height:27.6pt'));
-    expect(inline?.kind).toBe('inline');
-    expect(inline?.textArt).toBeUndefined();
-    expect(inline?.legacyGraphic).toBeUndefined();
-    // Floating, it takes the refusal path of any drawing outside the subset.
-    expect(projected(shape('position:absolute;width:238.8pt;height:27.6pt'))).toEqual([]);
+    for (let number = 136; number <= 175; number += 1)
+      for (const style of ['', 'position:absolute;']) {
+        const [art] = projected(shape(number, `${style}width:238.8pt;height:27.6pt`));
+        expect(art?.kind).toBe(style ? 'anchored' : 'inline');
+        expect(art?.textArt).toMatchObject({ text: 'Title', fontFamily: 'Cambria' });
+        const { guides, fontSizePt } = art!.textArt!;
+        // On a line of its own the text has its size. Between two it takes the room.
+        if (number >= 144 && number <= 147) expect(fontSizePt).toBe(24);
+        else if (number !== 136) expect(guides!.length % 2).toBe(0);
+      }
+  });
+
+  test('text art in a group stands where its member does', () => {
+    const [group] = projected(
+      '<w:pict><v:group style="width:200pt;height:100pt" coordsize="2000,1000">' +
+        '<v:rect style="position:absolute;left:0;top:0;width:500;height:500" fillcolor="red"/>' +
+        '<v:shape type="#_x0000_t138" style="position:absolute;left:1000;top:500;width:1000;height:500" fillcolor="blue">' +
+        '<v:textpath style="font-family:Cambria" string="In a group"/></v:shape></v:group></w:pict>'
+    );
+    expect(group?.vectorShape?.components).toHaveLength(1);
+    const [member] = group!.groupTextArts!;
+    expect(member!.textArt).toMatchObject({ text: 'In a group', fillHex: '0000FF' });
+    expect(member!.sizeEmu).toEqual({ cx: 1_270_000, cy: 635_000 });
+    expect(member!.matrix.map((value) => Math.round(value))).toEqual([
+      1, 0, 0, 1, 1_270_000, 635_000,
+    ]);
   });
 
   test('every other shape turns too', () => {

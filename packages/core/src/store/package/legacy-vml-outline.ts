@@ -81,10 +81,19 @@ export function legacyTemplateOf(host: OoxmlElement, node: OoxmlElement): OoxmlE
 
 /** Adjust values: the template's, with each one that the shape writes replacing it. */
 function adjustments(template: OoxmlElement | undefined, node: OoxmlElement): number[] {
+  return legacyAdjustments(template, node).map((value) => value ?? 0);
+}
+
+/** The same, undefined where neither writes one. */
+export function legacyAdjustments(
+  template: OoxmlElement | undefined,
+  node: OoxmlElement
+): (number | undefined)[] {
   const [base, own] = [template, node].map((from) => ((from && a(from, 'adj')) ?? '').split(','));
   return Array.from({ length: Math.min(16, Math.max(base!.length, own!.length)) }, (_, at) => {
-    const value = numeric((own![at] ?? '').trim() || (base![at] ?? '').trim() || '0');
-    return Number.isFinite(value) ? value : 0;
+    const raw = (own![at] ?? '').trim() || (base![at] ?? '').trim();
+    // An angle counts 65536 to a degree, so it is larger than other numbers of a file.
+    return /^-?\d{1,10}(\.\d{1,6})?$/.test(raw) ? Number(raw) : undefined;
   });
 }
 

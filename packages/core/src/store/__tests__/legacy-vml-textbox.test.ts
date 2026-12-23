@@ -306,7 +306,7 @@ describe('VML text boxes outside the exact reading', () => {
     expect(textOf(stories[0]!.root)).toBe('Modern');
   });
 
-  test('pictures keep their projection and word art needs its renderer', () => {
+  test('pictures and word art keep their projection', () => {
     const picture = only(
       parse(
         '<w:pict><v:shape style="width:72pt;height:36pt" type="#_x0000_t75"><v:imagedata r:id="rPhoto"/></v:shape></w:pict>'
@@ -314,14 +314,12 @@ describe('VML text boxes outside the exact reading', () => {
     );
     expect(picture.textboxStory).toBeNull();
     expect(picture.picture?.embeddedRelationshipId).toBe('rPhoto');
-    // A floating text path outside a watermark needs the text art renderer; without it the
-    // drawing is refused (the renderer's own tests cover its projection).
     const art = parse(
       '<w:pict><v:shape type="#_x0000_t136" style="position:absolute;width:300pt;height:60pt" ' +
         'fillcolor="silver" stroked="f"><v:textpath style="font-family:serif;font-size:1pt" ' +
         'string="Draft"/></v:shape></w:pict>'
     );
-    expect(projectDrawingsInPart(art)).toEqual([]);
+    expect(only(art)).toMatchObject({ textboxStory: null, textArt: { text: 'Draft' } });
   });
 });
 

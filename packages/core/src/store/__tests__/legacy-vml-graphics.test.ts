@@ -320,14 +320,18 @@ describe('bounded legacy VML projections', () => {
     }
   });
 
-  test('refuses remote source markup and text along a path outside the standard one', () => {
-    const samples = [
-      `<w:pict>${photo().replace('r:id="rPhoto"', 'src="https://example.invalid/image.png"')}</w:pict>`,
+  test('refuses remote source markup', () => {
+    const remote = photo().replace('r:id="rPhoto"', 'src="https://example.invalid/image.png"');
+    expectRefused(projectDrawingsInPart(parse(`<w:pict>${remote}</w:pict>`)));
+  });
+
+  test('shows text along any path, turned and long', () => {
+    for (const sample of [
       textPathShape().replace('#_x0000_t136', '#_x0000_t137'),
       textPathShape().replace('width:120pt', 'rotation:10;width:120pt'),
       textPathShape('x'.repeat(1025)),
-    ];
-    for (const sample of samples) expectRefused(projectDrawingsInPart(parse(sample)));
+    ])
+      expect(projectDrawingsInPart(parse(sample))[0]?.groupTextArts).toHaveLength(1);
   });
 
   test('shows a group with many members and one nested deep', () => {
@@ -680,7 +684,7 @@ describe('legacy VML picture borders', () => {
     }
   });
 
-  test('other shapes with border sides show without them, and text along a path stays refused', () => {
+  test('other shapes with border sides show without them', () => {
     const borders = SIDES.map((side) => `<w10:border${side} type="single" width="8"/>`).join('');
     const colors = SIDES.map((side) => ` o:border${side}color="black"`).join('');
     const member = photo('left:200;top:250;width:500;height:250')
@@ -695,7 +699,7 @@ describe('legacy VML picture borders', () => {
     const art = textPathShape()
       .replace('stroked="f">', `stroked="f" xmlns:w10="${W10}"${colors}>`)
       .replace('</v:shape>', `${borders}</v:shape>`);
-    expectRefused(projectDrawingsInPart(parse(art)));
+    expect(projectDrawingsInPart(parse(art))[0]?.groupTextArts).toHaveLength(1);
   });
 
   test('resolves the outlined picture through the validated raster path', async () => {
