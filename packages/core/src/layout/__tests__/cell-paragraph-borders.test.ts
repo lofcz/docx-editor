@@ -18,10 +18,15 @@ import {
 import { paintSemanticLayout } from '../../output/semantic-paint.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
 import { resolveStoryListItems } from '../list-resolve.ts';
-import { cellBorderGroupKey } from '../cell-border-groups.ts';
+import {
+  cellBorderContinuation,
+  cellGroupKeys,
+  type CellBorderGroupContext,
+} from '../cell-border-groups.ts';
 import {
   buildStyleCascadeTable,
   cascadeTableFormatting,
+  resolveParagraphLayoutInputs,
   tableCellStyleFormatting,
 } from '../style-cascade.ts';
 
@@ -103,6 +108,28 @@ function stroke(fragment: ParagraphFragmentRecord, side: ParagraphBorderSide) {
   if (!found) throw new Error(`no ${side} stroke on ${fragment.id}`);
   return found;
 }
+
+const groupKeysOf = (paragraph: OoxmlElement, context: CellBorderGroupContext) =>
+  cellGroupKeys(
+    resolveParagraphLayoutInputs(
+      paragraph,
+      1,
+      context.styleCascade,
+      context.listItems?.get(paragraph.id),
+      context.tableCellStyle,
+      true
+    )
+  );
+
+/** Whether `paragraph`, with the keys `own`, continues the box of the paragraph above it. */
+const joinsAbove = (
+  paragraph: OoxmlElement,
+  own: ReturnType<typeof cellGroupKeys>,
+  above: OoxmlElement,
+  context: CellBorderGroupContext
+) =>
+  cellBorderContinuation(paragraph, own, context, { previous: above, next: undefined })
+    .continuesAbove;
 
 describe('a boxed cell paragraph publishes the whole frame, not just the underline', () => {
   test('all four edges are placed around the cell text', () => {
@@ -339,20 +366,20 @@ describe('consecutive cell paragraphs with identical borders are ONE bordered bl
       return buildNumberingIndex(parsed.part.root);
     };
     const numbered = `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>${BOX}`;
-    const block = load(paragraph('item', numbered)).root.children[0]!.children[0]! as OoxmlElement;
+    const [block, below] = load(paragraph('item', numbered) + paragraph('next', numbered)).root
+      .children[0]!.children as OoxmlElement[];
     const contextFor = (left: number) => ({
       styleCascade: undefined,
       tableCellStyle: undefined,
-      listItems: resolveStoryListItems([block], numberingAt(left), undefined),
+      listItems: resolveStoryListItems([block!, below!], numberingAt(left), undefined),
     });
-    const wide = cellBorderGroupKey(block, contextFor(1440));
-    const narrow = cellBorderGroupKey(block, contextFor(720));
+    const wide = contextFor(1440);
+    const own = groupKeysOf(below!, wide);
+    expect(joinsAbove(below!, own, block!, wide)).toBe(true);
     // Same node, same styles, different level indent — so a different group.
-    expect(wide).not.toBe(narrow);
-    // Both are real keys, not two spellings of "no borders".
-    expect(wide).not.toBe('');
+    expect(joinsAbove(below!, own, block!, contextFor(720))).toBe(false);
     // And asking again with the first level gives the first answer back.
-    expect(cellBorderGroupKey(block, contextFor(1440))).toBe(wide);
+    expect(joinsAbove(below!, own, block!, wide)).toBe(true);
   });
 
   test('the neighbour-key memo invalidates when the style table or the cell style moves', () => {
@@ -371,38 +398,27 @@ describe('consecutive cell paragraphs with identical borders are ONE bordered bl
     };
     const RULE =
       '<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="4" w:color="C00000"/></w:pBdr>';
-    const block = load(paragraph('x', '<w:pStyle w:val="Boxed"/>')).root.children[0]!
-      .children[0]! as OoxmlElement;
+    const boxedStyle = '<w:pStyle w:val="Boxed"/>';
+    const [block, below] = load(paragraph('x', boxedStyle) + paragraph('y', boxedStyle)).root
+      .children[0]!.children as OoxmlElement[];
 
     // Arm 1: the style table. Same node, a style that gains a `w:pBdr`.
-    const bare = cellBorderGroupKey(block, {
-      styleCascade: styled(''),
-      tableCellStyle: undefined,
-      listItems: undefined,
-    });
-    const boxedTable = styled(RULE);
-    const boxed = cellBorderGroupKey(block, {
-      styleCascade: boxedTable,
-      tableCellStyle: undefined,
-      listItems: undefined,
-    });
-    expect(bare).toBe('');
-    expect(boxed).not.toBe('');
+    const bare = { styleCascade: styled(''), tableCellStyle: undefined, listItems: undefined };
+    const boxed = { ...bare, styleCascade: styled(RULE) };
+    const own = groupKeysOf(below!, boxed);
+    expect(own.border).not.toBe('');
+    expect(joinsAbove(below!, own, block!, bare)).toBe(false);
+    expect(joinsAbove(below!, own, block!, boxed)).toBe(true);
 
     // Arm 2: the cell style, with the style table held fixed.
-    const plainTable = styled('');
-    const withCellStyle = cellBorderGroupKey(block, {
-      styleCascade: plainTable,
-      tableCellStyle: tableCellStyleFormatting(cascadeTableFormatting(plainTable, 'Tbl'), []),
-      listItems: undefined,
-    });
-    expect(withCellStyle).toBe('');
-    const boxedCellStyle = cellBorderGroupKey(block, {
-      styleCascade: plainTable,
-      tableCellStyle: tableCellStyleFormatting(cascadeTableFormatting(styled(RULE), 'Tbl'), []),
-      listItems: undefined,
-    });
-    expect(boxedCellStyle).not.toBe('');
+    const cellStyle = (from: string) =>
+      tableCellStyleFormatting(cascadeTableFormatting(styled(from), 'Tbl'), []);
+    const plainCell = { ...bare, tableCellStyle: cellStyle('') };
+    const boxedCell = { ...bare, tableCellStyle: cellStyle(RULE) };
+    const inCell = groupKeysOf(below!, boxedCell);
+    expect(inCell.border).not.toBe('');
+    expect(joinsAbove(below!, inCell, block!, plainCell)).toBe(false);
+    expect(joinsAbove(below!, inCell, block!, boxedCell)).toBe(true);
   });
 
   test('a group split across a page still opens once and closes once', () => {

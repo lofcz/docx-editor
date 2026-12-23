@@ -4,7 +4,6 @@ import { createFixedMeasurer } from '../index.ts';
 import { createParagraphLayoutCache, paragraphLayoutKey } from '../layout-cache.ts';
 import { breakParagraph, type PendingLine } from '../paragraph-flow.ts';
 import {
-  bodyParagraphBreakKey,
   breakPreparedParagraph,
   breakPreparedParagraphLazily,
   positionedParagraphExclusionToken,
@@ -90,29 +89,10 @@ describe('shared paragraph break dependencies', () => {
     expect(keyFor(noDependencies)).toBe(baseline);
   });
 
-  test('placement adapters preserve column, Y precision, suffix offset and empty-zone behavior', () => {
-    const placement = {
-      exclusionToken: 'zone',
-      paragraphStartY: 1.23456,
-      columnIndex: 2,
-      startOffset: 7,
-    };
-    expect(positionedParagraphExclusionToken('zone', placement.paragraphStartY)).toBe('1.235|zone');
-    expect(bodyParagraphBreakKey('base', placement)).toBe('base\0excl:2|1.235|zone\0from:7');
-    expect(
-      bodyParagraphBreakKey('base', { ...placement, exclusionToken: '', startOffset: 0 })
-    ).toBe('base');
+  test('the exclusion token of a cell paragraph says where the paragraph starts', () => {
+    expect(positionedParagraphExclusionToken('zone', 1.23456)).toBe('1.235|zone');
+    expect(positionedParagraphExclusionToken('zone', 2)).not.toBe('1.235|zone');
     expect(positionedParagraphExclusionToken('', 99)).toBe('');
-    for (const changed of [
-      { ...placement, paragraphStartY: 2 },
-      { ...placement, columnIndex: 3 },
-      { ...placement, exclusionToken: 'other' },
-      { ...placement, startOffset: 8 },
-      { ...placement, anchorParagraphStartY: -2 },
-    ])
-      expect(bodyParagraphBreakKey('base', changed)).not.toBe(
-        bodyParagraphBreakKey('base', placement)
-      );
   });
 
   test('named request preserves positional geometry and cached line identity', () => {

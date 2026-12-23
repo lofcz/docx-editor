@@ -19,7 +19,6 @@ import { compatibilityProfileFromSettings } from '../compatibility/compatibility
 import { layoutHeaderFooterStory } from '../hf-layout.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
 import { layoutNoteStory } from '../note-layout.ts';
-import { keepNextGroupHeight } from '../pagination-keeps.ts';
 import {
   createFixedMeasurer,
   createLayoutSession,
@@ -280,22 +279,6 @@ describe('other stories', () => {
     };
     expect(pitch('')).toBeCloseTo(LINE + 12, 6);
     expect(pitch(FLAG)).toBeCloseTo(LINE + 24, 6);
-  });
-});
-
-describe('keep-with-next pricing', () => {
-  const keeps = (keepNext: boolean) => ({ keepNext, keepLines: false, widowControl: false });
-  const blocks = [
-    { kind: 'paragraph', spacing: { before: 12, after: 12 }, keeps: keeps(true) },
-    { kind: 'paragraph', spacing: { before: 12, after: 12 }, keeps: keeps(false) },
-  ];
-  const lines = () => [{ height: 14 }];
-
-  test('prices the summed gap between chain members', () => {
-    expect(keepNextGroupHeight(blocks, 0, 0, lines)).toBe(12 + 14 + 12 + 14);
-    expect(keepNextGroupHeight(blocks, 0, 0, lines, undefined, undefined, true)).toBe(
-      12 + 14 + 12 + 12 + 14
-    );
   });
 });
 

@@ -2,7 +2,6 @@ import { expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlElement } from '@docx-editor.dev/core/store';
 import { buildStyleCascadeTable } from '../style-cascade.ts';
 import { hiddenStyleSeparatorMark } from '../style-separator-flow.ts';
-import { keepNextFlowKeys } from '../pagination-keeps.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 function paragraph(mark = ''): OoxmlElement {
@@ -62,38 +61,4 @@ test('separator classification invalidates for styles and direct mark changes', 
   expect(hiddenStyleSeparatorMark(node)).toBe(false);
   expect(hiddenStyleSeparatorMark(paragraph('<w:vanish w:val="0"/>'), hidden)).toBe(false);
   expect(hiddenStyleSeparatorMark(paragraph('<w:vanish/><w:specVanish/>'))).toBe(true);
-});
-
-test('ordinary flow does not read key text to construct unused keep digests', () => {
-  const keys = Array.from({ length: 1000 }, () => 'x'.repeat(1024));
-  let reads = 0;
-  const observed = new Proxy(keys, {
-    get(target, key, receiver) {
-      if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1;
-      return Reflect.get(target, key, receiver);
-    },
-  });
-  expect(keepNextFlowKeys(observed, () => false)).toBe(observed);
-  expect(reads).toBe(0);
-});
-
-test('a short keep chain does not digest unrelated paragraph keys', () => {
-  const keys = Array.from({ length: 1000 }, (_, i) => `${i}:` + 'x'.repeat(1024));
-  let unrelatedReads = 0;
-  const observed = new Proxy(keys, {
-    get(target, key, receiver) {
-      if (key === '900') unrelatedReads += 1;
-      return Reflect.get(target, key, receiver);
-    },
-  });
-  const kept = (i: number) => i === 2;
-  const flow = keepNextFlowKeys(observed, kept);
-  // The returned array copies this key once. It needs no dependency digest.
-  expect(unrelatedReads).toBe(1);
-  expect(flow[2]).not.toBe(keys[2]);
-  const changed = [...keys];
-  changed[900] = 'unrelated change';
-  expect(keepNextFlowKeys(changed, kept)[2]).toBe(flow[2]);
-  changed[3] = 'kept successor change';
-  expect(keepNextFlowKeys(changed, kept)[2]).not.toBe(flow[2]);
 });

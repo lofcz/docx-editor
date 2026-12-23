@@ -21,7 +21,6 @@ import type { RefFieldContext } from './field-ref.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
 import { cascadeRunProperties } from './style-cascade.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
-import { extendedFlowKey } from './flow-key-intern.ts';
 
 type PreparedParagraph = Extract<PreparedBlock, { kind: 'paragraph' }>;
 
@@ -128,28 +127,5 @@ export function createLeadingBreakGroups(
       before?.kind === 'paragraph' &&
       before.borderGroupKey === block.borderGroupKey &&
       !leaves(before, block),
-    /**
-     * Whether placement may keep the leading break of `block`. A paragraph in a group takes
-     * the rule only when it left the group, so the paragraph above and this one agree.
-     */
-    admits: (before: PreparedBlock | undefined, block: PreparedParagraph): boolean =>
-      block.borderGroupKey === '' ||
-      before?.kind !== 'paragraph' ||
-      before.borderGroupKey !== block.borderGroupKey ||
-      leaves(before, block),
-    /**
-     * Flow keys that also say when the next paragraph leaves the group by opening with a page
-     * break. The border-group flow keys compare group identities only, and that change moves
-     * this paragraph's closing rule without touching its own key.
-     */
-    flowKeys: (keys: string[], prepared: readonly PreparedBlock[]): string[] => {
-      let flow = keys;
-      for (let index = 0; index + 1 < prepared.length; index += 1) {
-        if (!leaves(prepared[index], prepared[index + 1])) continue;
-        if (flow === keys) flow = [...keys];
-        flow[index] = extendedFlowKey(flow[index]!, '~lbg', '');
-      }
-      return flow;
-    },
   };
 }

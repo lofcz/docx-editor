@@ -29,7 +29,6 @@ import { sha256FontBytes } from '../../store/package/sha256.ts';
 import {
   createExportParagraphLayoutCache,
   layoutNodeTokenVisitTestRecorder,
-  PARAGRAPH_KEY_INPUT_ROLES,
   createSessionBreakCache,
   layoutNodeDigest,
 } from '../layout-cache.ts';
@@ -728,10 +727,9 @@ describe('key memoization over immutable nodes', () => {
   });
 
   test('every declared memo input misses the memo when it alone changes', () => {
-    // Table-driven over PARAGRAPH_KEY_INPUT_ROLES, the same map whose `satisfies` clause
-    // forces a new ParagraphKeyInputs field to be classified. The memo hit test is the
-    // trap this covers: an input folded into the joined key but missing from the memo
-    // comparison is silently inert, because the memo answers before the join runs.
+    // The type of `changed` asks for every input, so a new one needs a line here. The memo hit
+    // test is the trap this covers: an input folded into the joined key but missing from the
+    // memo comparison is silently inert, because the memo answers before the join runs.
     const part = load(paragraph('memoized paragraph content'));
     const node = firstParagraphOf(part);
     const base: Parameters<typeof paragraphLayoutKey>[0] = {
@@ -743,10 +741,7 @@ describe('key memoization over immutable nodes', () => {
       projectionToken: 'p0',
       exclusionToken: 'x0',
     };
-    const changed: Record<
-      Exclude<keyof typeof PARAGRAPH_KEY_INPUT_ROLES, 'paragraph'>,
-      Partial<typeof base>
-    > = {
+    const changed: Record<Exclude<keyof typeof base, 'paragraph'>, Partial<typeof base>> = {
       properties: { properties: [{ localName: 'jc', attributes: { 'w:val': 'center' } }] },
       width: { width: 200 },
       producer: { producer: 'q' },

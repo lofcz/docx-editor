@@ -61,7 +61,7 @@ const memos = new WeakMap<OoxmlElement, CellBorderGroupMemo>();
  * The insets and not `available`: `available` folds in the content width, and the same
  * authored paragraph in two columns of different width would then never group with itself.
  *
- * EVERY FIELD IN THIS KEY MUST BE WIDTH-INDEPENDENT. `cellBorderGroupKey` resolves a
+ * EVERY FIELD IN THIS KEY MUST BE WIDTH-INDEPENDENT. `cellBorderContinuation` resolves a
  * NEIGHBOUR at a content width of 1 while `placeCellParagraph` seeds the memo at the real
  * cell width, so a width-dependent field would make grouping asymmetric — A would group with
  * B while B did not group with A, and which of the two ran first would decide what was
@@ -197,14 +197,6 @@ function cellParagraphGroupKeys(
   );
   rememberCellBorderGroupKey(paragraph, context, keys);
   return keys;
-}
-
-/** The border group identity of a cell paragraph (`paragraphBorderGroupKey`). */
-export function cellBorderGroupKey(
-  paragraph: OoxmlElement,
-  context: CellBorderGroupContext
-): string {
-  return cellParagraphGroupKeys(paragraph, context).border;
 }
 
 /** The neighbour's keys, or empty keys when there is no paragraph on that side. */

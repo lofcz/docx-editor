@@ -18,13 +18,6 @@ import {
 } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import {
-  DEFAULT_PARAGRAPH_KEEPS,
-  keepNextGroupHeight,
-  keepNextGroupNeed,
-  keepNextPlan,
-  keepNextTailLines,
-} from '../pagination-keeps.ts';
 import type { PageGeometry, PageRecord } from '../semantic-records.ts';
 import { layoutContext, load as anchoredLoad } from './anchored-drawing-test-fixtures.ts';
 
@@ -209,102 +202,6 @@ describe('what the natural split leaves alone', () => {
     const pages = pageLines(lay(load(body)).pages);
     expect(pages[0]).toEqual(names('P', 1, 10));
     expect(pages[1]).toEqual(names('A', 1, 3));
-  });
-});
-
-describe('the priced group height', () => {
-  const block = (keepNext: boolean) => ({
-    kind: 'paragraph',
-    spacing: { before: 0, after: 0 },
-    keeps: { ...DEFAULT_PARAGRAPH_KEEPS, keepNext },
-  });
-  const heights = (count: number) => Array.from({ length: count }, () => ({ height: 14 }));
-  const blocks = [block(true), block(true), block(false)];
-  const lines = [heights(6), heights(4), heights(4)];
-  const price = (room?: number) =>
-    keepNextGroupHeight(blocks, 0, 0, (at) => lines[at]!, undefined, undefined, false, room);
-
-  test('without a room the whole chain and the last opening are priced', () => {
-    expect(price()).toBe(14 * (6 + 4 + 2));
-  });
-
-  test('a head that cannot fit whole prices its two-line opening', () => {
-    expect(price(14 * 4)).toBe(14 * 2);
-  });
-
-  test('a head that fits whole prices the opening of a member that does not', () => {
-    expect(price(14 * 7)).toBe(14 * (6 + 2));
-  });
-
-  const at = (compatibilityMode?: number) => ({
-    cursorY: 14 * 5,
-    contentHeight: 14 * 12,
-    lead: 0,
-    pricedLead: 0,
-    topExtent: 0,
-    compatibilityMode,
-  });
-
-  test('a group that must move is priced once, for the room left here', () => {
-    const rooms: number[] = [];
-    const look = {
-      blocks,
-      start: 0,
-      carry: 0,
-      linesFor: (index: number) => {
-        rooms.push(index);
-        return lines[index]!;
-      },
-    };
-    expect(keepNextGroupNeed(look, at())).toBe(14 * 8);
-    // A fits whole and B cannot open: the height of the group past B does not matter.
-    expect(rooms).toEqual([0, 1]);
-  });
-
-  test('in compatibility mode 15, a whole-fitting head stays and gives its last two lines', () => {
-    const look = { blocks, start: 0, carry: 0, linesFor: (index: number) => lines[index]! };
-    expect(keepNextGroupNeed(look, at(15))).toBeNull();
-    expect(keepNextGroupNeed(look, at(14))).toBe(14 * 8);
-    const placed = { ...look, headLead: 0 };
-    expect(keepNextTailLines(placed, 14 * 7, 14 * 12, 15)).toBe(2);
-    expect(keepNextTailLines(placed, 14 * 7, 14 * 12, 14)).toBe(0);
-    // With room for the successor opening, nothing splits early.
-    expect(keepNextTailLines(placed, 14 * 8, 14 * 12, 15)).toBe(0);
-  });
-
-  test('without widow control the compatibility mode 15 paragraph gives one line', () => {
-    const open = [{ ...blocks[0]!, keeps: { ...blocks[0]!.keeps, widowControl: false } }];
-    const look = {
-      blocks: [...open, blocks[1]!, blocks[2]!],
-      start: 0,
-      carry: 0,
-      headLead: 0,
-      linesFor: (index: number) => lines[index]!,
-    };
-    expect(keepNextTailLines(look, 14 * 7, 14 * 12, 15)).toBe(1);
-  });
-
-  test('the last priced line fits with its trailing spacing past the room', () => {
-    // A's last line carries 7pt below its glyph band, so A fits 84 - 7 = 77pt whole.
-    const trailing = heights(6).map((line, i) =>
-      i === 5 ? { ...line, trailingSpacing: 7 } : line
-    );
-    const look = {
-      blocks,
-      start: 0,
-      carry: 0,
-      linesFor: (i: number) => [trailing, ...lines.slice(1)][i]!,
-    };
-    expect(keepNextPlan(look, 77)).toEqual({ height: 14 * 6 + 28, lastWhole: 0, lastSplit: 0 });
-    // One point less and A no longer fits whole, so it splits at its two-line opening.
-    expect(keepNextPlan(look, 76)).toEqual({ height: 28, lastWhole: -1, lastSplit: -1 });
-  });
-
-  test('the last member that fits whole before an overflow is reported', () => {
-    const look = { blocks, start: 0, carry: 0, linesFor: (index: number) => lines[index]! };
-    // A (6) and B (4) fit 10 lines; C's opening needs 2 more.
-    expect(keepNextPlan(look, 14 * 11)).toEqual({ height: 14 * 12, lastWhole: 1, lastSplit: 1 });
-    expect(keepNextPlan(look, 14 * 12)).toEqual({ height: 14 * 12, lastWhole: 1, lastSplit: 1 });
   });
 });
 

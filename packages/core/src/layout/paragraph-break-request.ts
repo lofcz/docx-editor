@@ -122,61 +122,6 @@ export function positionedParagraphExclusionToken(
   return exclusionToken ? `${paragraphStartY.toFixed(3)}|${exclusionToken}` : '';
 }
 
-export function bodyParagraphBreakKey(
-  baseKey: string,
-  placement: {
-    readonly exclusionToken: string;
-    readonly paragraphStartY: number;
-    readonly anchorParagraphStartY?: number;
-    /** Spacing above the first line; a topAndBottom band inside it moves the line. */
-    readonly paragraphSpaceBefore?: number;
-    /** The paragraph anchors its own topAndBottom band, which the spacing moves. */
-    readonly anchorsTopAndBottom?: boolean;
-    /** That band sits at a fixed page position, so the paragraph's start Y moves its lines. */
-    readonly ownBandPageFramed?: boolean;
-    /**
-     * That band sits at a fixed horizontal page position, so the page's left margin and its
-     * parity (mirrored margins) move it within the content box.
-     */
-    readonly ownBandPageFramedHorizontally?: boolean;
-    /** The page's left margin, for a horizontally page-framed band. */
-    readonly frameMarginLeft?: number;
-    /** The one-based page number, whose parity mirrored margins and inside frames read. */
-    readonly pageNumber?: number;
-    /**
-     * The region bottom. An opening line that would clear its own band past it keeps to the
-     * passages beside the band, so a paragraph with its own band keys the room below it.
-     */
-    readonly regionBottomY?: number;
-    readonly columnIndex: number;
-    readonly startOffset: number;
-  }
-): string {
-  const positioned = positionedParagraphExclusionToken(
-    placement.exclusionToken,
-    placement.paragraphStartY
-  );
-  let key = baseKey;
-  if (positioned) key += `\0excl:${placement.columnIndex}|${positioned}`;
-  const spaceBefore = placement.paragraphSpaceBefore ?? 0;
-  if ((positioned || placement.anchorsTopAndBottom) && spaceBefore > 0)
-    key += `\0before:${spaceBefore.toFixed(3)}`;
-  // The paragraph's own band is synthesized during the break, so it is in no exclusion
-  // token: its position inputs join here instead.
-  if (placement.anchorsTopAndBottom && placement.regionBottomY !== undefined)
-    key += `\0region:${(placement.regionBottomY - placement.paragraphStartY).toFixed(3)}`;
-  if (placement.ownBandPageFramed) key += `\0at:${placement.paragraphStartY.toFixed(3)}`;
-  if (placement.ownBandPageFramedHorizontally)
-    key += `\0x:${(placement.frameMarginLeft ?? 0).toFixed(3)}|${(placement.pageNumber ?? 1) % 2}`;
-  if (
-    placement.anchorParagraphStartY !== undefined &&
-    placement.anchorParagraphStartY !== placement.paragraphStartY
-  )
-    key += `\0anchor:${placement.anchorParagraphStartY}`;
-  if (placement.startOffset > 0) key += `\0from:${placement.startOffset}`;
-  return key;
-}
-
 /** Named internal boundary; the exported positional breakParagraph API remains compatible. */
 export interface ParagraphBreakRequest {
   /** Body projection input independent of a link target. Omitted in cell flows. */

@@ -7,7 +7,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { OoxmlElement } from '../../store/package/ooxml-tree.ts';
 import { ownBandKeyInputs } from '../drawing-placement-exclusion.ts';
-import { bodyParagraphBreakKey } from '../paragraph-break-request.ts';
 import { layoutContext, load, squareAnchorAtLeft } from './anchored-drawing-test-fixtures.ts';
 
 function topAndBottomParagraph(edit: (xml: string) => string = (xml) => xml) {
@@ -63,29 +62,5 @@ describe('own band key inputs per layout context', () => {
     const noAnchor = { ...context, projectionForAtom: () => null, project: () => null };
     expect(ownBandKeyInputs(paragraph, noAnchor).anchorsTopAndBottom).toBe(false);
     expect(ownBandKeyInputs(paragraph, context).anchorsTopAndBottom).toBe(true);
-  });
-});
-
-describe('the break key of a horizontally page-framed band', () => {
-  const key = (framed: boolean, frameMarginLeft: number, pageNumber: number) =>
-    bodyParagraphBreakKey('k', {
-      exclusionToken: '',
-      paragraphStartY: 100,
-      anchorsTopAndBottom: true,
-      ownBandPageFramedHorizontally: framed,
-      frameMarginLeft,
-      pageNumber,
-      columnIndex: 0,
-      startOffset: 0,
-    });
-
-  test('mirrored margins: odd and even pages, and different margins, key apart', () => {
-    expect(key(true, 72, 1)).not.toBe(key(true, 72, 2));
-    expect(key(true, 72, 1)).not.toBe(key(true, 90, 1));
-    expect(key(true, 72, 1)).toBe(key(true, 72, 3));
-  });
-
-  test('a column-framed band keeps one key on every page', () => {
-    expect(key(false, 72, 1)).toBe(key(false, 90, 2));
   });
 });

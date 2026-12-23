@@ -140,19 +140,6 @@ export function flowNeighbourStyle(
   return adjacent?.kind === 'paragraph' ? adjacent.styleId : undefined;
 }
 
-/** {@link flowNeighbourStyle} of the paragraph `prepared[index]`. */
-export function flowNeighbourBeside(
-  prepared: readonly FlowNeighbour[],
-  index: number,
-  side: -1 | 1,
-  styles: StyleCascadeTable | undefined
-): string | null | undefined {
-  const paragraph = prepared[index]?.paragraph;
-  return paragraph
-    ? flowNeighbourStyle(paragraph, side, prepared[index + side], styles)
-    : undefined;
-}
-
 /**
  * A cell paragraph's neighbours for contextual spacing, with a paragraph a hidden mark
  * removed from the flow standing in on its side.
@@ -168,4 +155,3 @@ export function contextualCellNeighbours<
     next: hidden.after ?? neighbours?.next,
   } as T;
 }
-

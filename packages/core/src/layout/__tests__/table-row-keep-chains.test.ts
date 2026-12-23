@@ -19,7 +19,6 @@ import { describe, expect, test } from 'bun:test';
 import { TreeDocumentStore, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import { keepNextFlowKeys } from '../pagination-keeps.ts';
 import {
   ALL,
   lay,
@@ -652,64 +651,4 @@ describe('retained layout re-places rows whose page break a kept row drops', () 
       });
     }
   }
-});
-
-describe('keep-next flow keys around tables', () => {
-  const keys = Array.from({ length: 20 }, (_, i) => `b${i}`);
-  /** The raw keys folded into block `index`'s key, in order: each is `length:key`. */
-  const reads = (flow: readonly string[], index: number): string[] => {
-    const window = flow[index]!.slice(`b${index}~kn~`.length);
-    const read: string[] = [];
-    for (let at = 0; at < window.length;) {
-      const length = /^\d+/.exec(window.slice(at))?.[0];
-      if (length === undefined) {
-        at += 1;
-        continue;
-      }
-      const start = at + length.length + 1;
-      read.push(window.slice(start, start + Number(length)));
-      at = start + Number(length);
-    }
-    return read;
-  };
-
-  test('a table whose last row keeps reads the complete following chain', () => {
-    const tables = new Set([2]);
-    const flow = keepNextFlowKeys(
-      keys,
-      () => true,
-      undefined,
-      (at) => tables.has(at)
-    );
-    expect(reads(flow, 2)).toEqual(keys.slice(3));
-  });
-
-  test('a caption reads through a kept table to what the table reads', () => {
-    const tables = new Set([3]);
-    const flow = keepNextFlowKeys(
-      keys,
-      () => true,
-      undefined,
-      (at) => tables.has(at)
-    );
-    expect(reads(flow, 2)).toEqual(keys.slice(3));
-  });
-
-  test('a chain stops at a table that does not keep, and reads through every kept table', () => {
-    const tables = new Set([3, 6]);
-    const plain = keepNextFlowKeys(
-      keys,
-      (at) => at !== 3,
-      undefined,
-      (at) => tables.has(at)
-    );
-    expect(reads(plain, 2)).toEqual(['b3']);
-    const kept = keepNextFlowKeys(
-      keys,
-      () => true,
-      undefined,
-      (at) => tables.has(at)
-    );
-    expect(reads(kept, 2)).toEqual(keys.slice(3));
-  });
 });

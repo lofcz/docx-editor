@@ -153,11 +153,9 @@ function complexRunProperty(property: OoxmlProperty): boolean {
 
 /**
  * Where the paragraph sits. An eligible request has the plain prepass key (the
- * variant lookup matches `key` exactly), and `bodyParagraphBreakKey` adds a
- * placement suffix whenever one of these values can move a line: exclusions,
- * an own band, or a displaced anchor start. With no suffix, the break cache
- * already returns the same lines at any of these values, so the tag does not
- * hold them either. Each other scalar stays in the tag, so a new flow input
+ * variant lookup matches `key` exactly): a paragraph beside exclusions or with an
+ * own band breaks without the cache. The break cache then returns the same lines
+ * at any of these values, so the tag does not hold them either. Each other scalar stays in the tag, so a new flow input
  * stops reuse until it is reviewed, and never changes a kept line.
  */
 const PLACEMENT_SCALARS = new Set([

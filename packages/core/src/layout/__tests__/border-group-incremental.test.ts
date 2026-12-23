@@ -235,8 +235,7 @@ describe('the compounded error moves page boundaries, not only box heights', () 
 // BOTH CASES BELOW HOLD WITHOUT THE FOLD, and that is recorded rather than hidden: the tail's
 // guard compares fragment signatures, and `semantic-fragment-signature.ts` hashes every
 // `w:pBdr` stroke, so a recoloured group moves the signature of the paragraph that changed.
-// These are regression tests for the tail, not proofs of the fold — `borderGroupFlowKeys` in
-// `pagination-keeps.test.ts` is what pins the `above` bit itself.
+// These are regression tests for the tail, not proofs of the fold.
 describe('a group change ABOVE a block', () => {
   test('a height-neutral recolour that merges two groups agrees with the cold pass', () => {
     // `borderedBetween` authors `w:between` at the same size and spacing as `w:bottom`, so

@@ -5,7 +5,7 @@ import { readOoxmlPart, type OoxmlElement, type OoxmlPart } from '@docx-editor.d
 import type { OoxmlProperty } from '../../../store/store/tree-op-types.ts';
 import {
   contextualParagraphSpacing,
-  flowNeighbourBeside,
+  flowNeighbourStyle,
 } from '../../contextual-paragraph-spacing.ts';
 import { createFixedMeasurer, createLayoutSession, layoutSemanticDocument } from '../../index.ts';
 import { resolveListAutoSpacing } from '../../list-auto-spacing.ts';
@@ -31,7 +31,7 @@ function readPart(xml: string, name = '/word/document.xml'): OoxmlPart {
 }
 const root = (xml: string): OoxmlElement => readPart(xml, '/word/styles.xml').root;
 
-/** What the flow of today gives each paragraph. */
+/** What each paragraph takes when it reads the blocks beside it. */
 function flowSpaces(
   blocks: readonly PreparedBlock[],
   styles: StyleCascadeTable | undefined
@@ -43,8 +43,8 @@ function flowSpaces(
           block.spacing,
           block.contextualSpacing,
           block.styleId,
-          flowNeighbourBeside(blocks, at, -1, styles),
-          flowNeighbourBeside(blocks, at, 1, styles)
+          flowNeighbourStyle(block.paragraph, -1, blocks[at - 1], styles),
+          flowNeighbourStyle(block.paragraph, 1, blocks[at + 1], styles)
         )
   );
 }

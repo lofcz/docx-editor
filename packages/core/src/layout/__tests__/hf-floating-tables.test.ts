@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import { layoutHeaderFooterStory } from '../hf-layout.ts';
-import { bodyParagraphBreakKey } from '../paragraph-break-request.ts';
 import { createFixedMeasurer } from '../semantic-layout.ts';
 import type { ParagraphFragmentRecord, TableFragmentRecord } from '../semantic-records.ts';
 import { load, layoutContext, squareAnchorAtLeft } from './anchored-drawing-test-fixtures.ts';
@@ -357,25 +356,5 @@ describe('story blocks wrap around a floating table', () => {
       expect(title.lines[0]!.box.y).toBe(0);
       expect(story.flowHeight).toBeCloseTo(title.box.height, 3);
     }
-  });
-});
-
-describe('body break key and spacing before', () => {
-  const key = (spaceBefore: number, anchorsTopAndBottom: boolean) =>
-    bodyParagraphBreakKey('k', {
-      exclusionToken: '',
-      paragraphStartY: 100,
-      paragraphSpaceBefore: spaceBefore,
-      anchorsTopAndBottom,
-      columnIndex: 0,
-      startOffset: 0,
-    });
-
-  test('a paragraph with its own topAndBottom band keys its spacing before', () => {
-    expect(key(12, true)).not.toBe(key(0, true));
-  });
-
-  test('other paragraphs keep the base key', () => {
-    expect(key(12, false)).toBe('k');
   });
 });

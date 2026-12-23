@@ -2,11 +2,10 @@
  * The TOC id sets a section prepass folds into its memo token and per-paragraph verdicts.
  *
  * Three sets — chrome, placeholder and suppressed paragraph ids — come out of the body TOC
- * scan per `OoxmlPart`. The prepass memo compares them by CONTENT, not identity, and each
- * paragraph's raw membership feeds `tocFieldFlowKeys` in `pagination-keeps.ts`.
+ * scan per `OoxmlPart`. The prepass memo compares them by CONTENT, not identity.
  */
 
-/** The three TOC id sets {@link tocFieldFlowKeys} folds, as one argument. */
+/** The three TOC id sets as one argument. */
 export interface TocIdSets {
   readonly chrome: ReadonlySet<string> | undefined;
   readonly placeholder: ReadonlySet<string> | undefined;
@@ -60,4 +59,3 @@ export function tocIdsToken(ids: TocIdSets): string {
   if (chrome === '' && placeholder === '' && suppressed === '') return '';
   return `${chrome}|${placeholder}|${suppressed}`;
 }
-

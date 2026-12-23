@@ -10,7 +10,6 @@ import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, TreeDocumentStore, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import { keepNextFlowKeys } from '../pagination-keeps.ts';
 import type { PageGeometry, PageRecord } from '../semantic-records.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -138,75 +137,4 @@ describe('an edit far down a long keep-next chain re-places the chain head', () 
       editMember(600, 152, extra, 2);
     });
   }
-});
-
-describe('keepNextFlowKeys covers each complete keep chain', () => {
-  const allKept = () => true;
-
-  test('each kept block carries the raw keys of the members it prices', () => {
-    const keys = Array.from({ length: 14 }, (_, i) => `<${i}>`);
-    const flow = keepNextFlowKeys(keys, (index) => index < 12);
-    // Every member through the terminator contributes to the chain.
-    for (let index = 0; index < 12; index += 1) {
-      const window = flow[index]!;
-      for (let member = index + 1; member < keys.length; member += 1) {
-        expect(window.includes(`<${member}>`)).toBe(member <= 12);
-      }
-    }
-    // The tail keeps nothing and folds nothing.
-    expect(flow[12]).toBe('<12>');
-    expect(flow[13]).toBe('<13>');
-  });
-
-  test('an edit to any member of a long chain changes the head key', () => {
-    const keys = Array.from({ length: 20 }, (_, i) => `b${i}`);
-    const base = keepNextFlowKeys(keys, allKept);
-    for (let edited = 1; edited < keys.length; edited += 1) {
-      const changed = keys.map((key, index) => (index === edited ? `${key}x` : key));
-      const flow = keepNextFlowKeys(changed, allKept);
-      expect(flow[0]).not.toBe(base[0]);
-    }
-  });
-
-  test('the dependency ends after the first block that keeps nothing', () => {
-    const fold = (after: string) =>
-      keepNextFlowKeys(['head', 'member', 'end', after], (index) => index < 2);
-    expect(fold('x')[0]).toBe(fold('y')[0]);
-    expect(fold('x')[0]).toBe('head~kn~6:member3:end');
-  });
-
-  test('the key records when the chain reaches the end of the story', () => {
-    // The last block keeps with nothing, and a final section mark may drop its page break.
-    const ends = keepNextFlowKeys(['head', 'end'], (index) => index === 0);
-    const continues = keepNextFlowKeys(['head', 'end', 'more'], (index) => index === 0);
-    expect(ends[0]).toBe('head~kn~3:end.');
-    expect(continues[0]).toBe('head~kn~3:end');
-    // A kept last block has nothing to price.
-    expect(keepNextFlowKeys(['a', 'b'], allKept)).toEqual(['a~kn~1:b.', 'b']);
-  });
-
-  test('a long chain records whether another block follows', () => {
-    const kept = Array.from({ length: 32 }, (_, i) => `b${i}`);
-    const atEnd = keepNextFlowKeys(kept, allKept);
-    const more = keepNextFlowKeys([...kept, 'next'], allKept);
-    expect(atEnd[0]).not.toBe(more[0]);
-  });
-
-  test('a positioned frame contributes only its skip marker', () => {
-    const fold = (frame: string, keepsNextAt = (index: number) => index !== 3) =>
-      keepNextFlowKeys(['head', frame, 'member', 'end'], keepsNextAt, (index) => index === 1);
-    expect(fold('frame')[0]).toBe('head~kn~-6:member3:end.');
-    expect(fold('frame')[1]).toBe('frame');
-    // Frame text moves no flow; it is laid out apart from the chain.
-    expect(fold('edited')[0]).toBe(fold('frame')[0]);
-  });
-
-  test('a long kept run adds bounded dependency storage to every key', () => {
-    const count = 5000;
-    const keys = Array.from({ length: count }, (_, i) => `key-${i}`.padEnd(40, '.'));
-    const flow = keepNextFlowKeys(keys, allKept);
-    const bound = 40 + '~kn~'.length + 256;
-    for (const key of flow) expect(key.length).toBeLessThanOrEqual(bound);
-    expect(flow.reduce((sum, key) => sum + key.length, 0)).toBeLessThan(count * bound);
-  });
 });
