@@ -1,6 +1,6 @@
-// Whole documents of sections, headers, footnotes and endnotes: the pages of the old driver.
+// Whole documents of sections, headers, footnotes and endnotes, page by page.
 
-import { expect, test } from 'bun:test';
+import { test } from 'bun:test';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
 import {
   createFixedMeasurer,
@@ -30,7 +30,9 @@ import type { FlowBlock, FlowFacts } from '../page-filler.ts';
 import { emptySection } from '../plain-block.ts';
 import { storyPages } from './story-pages.ts';
 import { randomFrom } from './toy-story.ts';
+import { storedPages } from './stored-pages.ts';
 
+const stored = storedPages(import.meta.dir, 'sections-and-notes');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const measurer = createFixedMeasurer(6, 14);
 const width = 280;
@@ -142,34 +144,7 @@ const shownNotes = (area: NoteAreaRecord | null | undefined, sheetTop = 0) =>
       ])
     : [];
 
-function oldPages({ body, furniture, evenAndOddHeaders, input }: ReturnType<typeof document>) {
-  const { pages } = layoutSemanticDocument(body(true), 1, {
-    measurer,
-    compatibilityMode: 15,
-    sectionFurniture: furniture,
-    evenAndOddHeaders,
-    pageMarginSettings: { evenAndOddHeaders, mirrorMargins: false },
-    notes: input,
-    comparedDriver: true,
-  });
-  return pages.map(
-    ({ box, contentBox, header, footer, fragments, footnotes, endnotes, parityBlank }) => ({
-      blank: parityBlank === true,
-      room: parityBlank ? [] : [round(contentBox.y - box.y), round(contentBox.height)],
-      header: header?.part?.name,
-      footer: footer?.part?.name,
-      body: fragments.map((part) => [
-        part.kind === 'paragraph' ? part.paragraphId : part.id,
-        part.kind === 'paragraph' ? part.range.start : 0,
-        round(part.box.y),
-      ]),
-      footnotes: shownNotes(footnotes, box.y),
-      endnotes: shownNotes(endnotes, box.y),
-    })
-  );
-}
-
-function newPages(built: ReturnType<typeof document>) {
+function pagesOf(built: ReturnType<typeof document>) {
   const { body, furniture, evenAndOddHeaders, sectionOf, input } = built;
   const part = body(true);
   const session = createLayoutSession();
@@ -182,8 +157,7 @@ function newPages(built: ReturnType<typeof document>) {
     measurer,
     session,
     compatibilityMode: 15,
-    noteMarks: marks,
-    comparedDriver: true,
+    notes: input,
   });
   const stories = new NoteStories(input, marks);
   const listedRuns = endNoteRuns(hits, input, new Map(furniture.map((_, at) => [at, `s${at}`])));
@@ -300,11 +274,11 @@ function newPages(built: ReturnType<typeof document>) {
 }
 
 /**
- * Documents whose pages differ on purpose.
- * - 'opens': the old driver left a line on a page without any part of its footnote.
+ * Documents whose pages are not those of the engine before.
+ * - 'opens': it left a line on a page without any part of its footnote.
  * - 'after notes': the first paragraph of a section stands below the endnotes of the one before,
  *   and not below its text, so only the space after the notes joins with its space before.
- * - 'number': a sheet of endnotes makes the next page an even one, and the old driver kept the
+ * - 'number': a sheet of endnotes makes the next page an even one, and that engine kept the
  *   header and the room that it had as an odd one.
  * - 'own sheet': the rest of a section's endnotes stood on the sheet of the empty section after it.
  */
@@ -335,11 +309,9 @@ const KINDS: readonly (readonly [
 ];
 
 for (const [name, how, differs] of KINDS)
-  test(`${name} have the pages of the old driver`, () => {
+  test(`${name} have their pages`, () => {
     for (let seed = 1; seed <= 60; seed += 1) {
-      const built = document(seed, how);
-      const [pages, old] = [newPages(built), oldPages(built)];
-      if (seed in differs) expect({ seed, pages }).not.toEqual({ seed, pages: old });
-      else expect({ seed, pages }).toEqual({ seed, pages: old });
+      const pages = pagesOf(document(seed, how));
+      stored.expect(`${name} ${seed}`, pages, differs[seed]);
     }
   }, 120_000);

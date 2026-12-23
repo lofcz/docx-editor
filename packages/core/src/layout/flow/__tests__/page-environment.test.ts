@@ -1,5 +1,4 @@
-// A page's place alone gives the sheet, the room and the header and footer that the old driver
-// gave the page.
+// A page's place alone gives the sheet, the room and the header and footer that the page shows.
 
 import { expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
@@ -14,7 +13,9 @@ import type { PageFurniture } from '../../semantic-layout.ts';
 import type { PageRecord } from '../../semantic-records.ts';
 import { randomFrom } from './toy-story.ts';
 import { environmentOf, sectionStart, sheetOf, type PageSection } from '../page-environment.ts';
+import { storedPages } from './stored-pages.ts';
 
+const stored = storedPages(import.meta.dir, 'page-environment');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const measurer = createFixedMeasurer(6, 14);
 
@@ -102,6 +103,24 @@ const sheetOfRecord = ({ box, contentBox, pageBorders, header, footer }: PageRec
     footer: up(footer),
   };
 };
+/** A sheet as a reader sees it: its room, its borders, and its header and footer with their text. */
+const shown = ({ box, contentBox, pageBorders, header, footer }: ReturnType<typeof sheetOf>) => [
+  box.height,
+  contentBox,
+  pageBorders ?? null,
+  ...[header, footer].map(
+    (story) =>
+      story && [
+        story.part?.name,
+        story.box,
+        story.fragments.map((part) =>
+          part.kind === 'paragraph'
+            ? part.lines.map(({ spans }) => spans.map(({ text }) => text).join(''))
+            : part.id
+        ),
+      ]
+  ),
+];
 /** Plain data, without the drift of adding the place on the stack and taking it away. */
 const plain = (value: unknown): unknown =>
   JSON.parse(
@@ -110,7 +129,7 @@ const plain = (value: unknown): unknown =>
     )
   );
 
-test('a place gives the sheet of the old driver, for random sections and headers', () => {
+test('a place gives the sheet of its page, for random sections and headers', () => {
   let blanks = 0;
   for (let seed = 1; seed <= 40; seed += 1) {
     const { part, furniture, evenAndOddHeaders } = document(seed);
@@ -121,6 +140,7 @@ test('a place gives the sheet of the old driver, for random sections and headers
       evenAndOddHeaders,
       pageMarginSettings: marginSettings,
     });
+    const sheets: unknown[] = [];
     const sections: PageSection[] = enumerateDocumentSections(part).map((section, at) => ({
       id: `s${at}`,
       properties: section.properties,
@@ -139,10 +159,10 @@ test('a place gives the sheet of the old driver, for random sections and headers
       const firstOfSection = own !== at;
       if (firstOfSection) {
         const before = layout.pages[index - 1]?.parityBlank === true;
-        const sheets = index - (before ? 1 : 0);
+        const above = index - (before ? 1 : 0);
         const needs = sectionStart(
           sections[own]!,
-          { number, sequence, index: sheets },
+          { number, sequence, index: above },
           facing
         ).needsBlank;
         expect({ seed, index, blank: page.parityBlank ? true : before }).toEqual({
@@ -151,6 +171,7 @@ test('a place gives the sheet of the old driver, for random sections and headers
           blank: needs,
         });
         if (page.parityBlank) {
+          sheets.push('blank');
           blanks += 1;
           continue;
         }
@@ -166,6 +187,7 @@ test('a place gives the sheet of the old driver, for random sections and headers
         sectionPageCount: source?.sectionPageCount ?? layout.pages.length,
         sheetNumber: index + 1,
       });
+      sheets.push(shown(sheet));
       expect({ seed, index, ...(plain(sheet) as object) }).toEqual({
         seed,
         index,
@@ -179,6 +201,7 @@ test('a place gives the sheet of the old driver, for random sections and headers
       number += 1;
       sequence += 1;
     }
+    stored.expect(seed, sheets);
   }
   expect(blanks).toBeGreaterThan(3);
 }, 60_000);

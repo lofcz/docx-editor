@@ -16,6 +16,8 @@ import { blocksWithNoteMarks, type NoteMarks } from '../../note-mark-projection.
 import { buildPageRefHits, provisionalNoteMarks } from '../../note-marks.ts';
 import { paragraphSectionIndexOf } from '../../note-paragraph-section-index.ts';
 import { collectBodyNoteReferences } from '../../note-reference-visibility.ts';
+import { noteReferenceSections } from '../../note-ref-hit.ts';
+import type { BlockFragmentRecord } from '../../semantic-records.ts';
 import { PageNoteMarks } from '../page-note-marks.ts';
 import { randomFrom } from './toy-story.ts';
 
@@ -83,24 +85,45 @@ function pagesOf(seed: number) {
     measurer,
     compatibilityMode: 15,
     notes: input,
-    comparedDriver: true,
   });
   const sections = paragraphSectionIndexOf(document, enumerateDocumentSections(document));
   const hits = buildPageRefHits(collectBodyNoteReferences(document, 'all-markup'), sections);
   return { pages, hits, input };
 }
 
-test('numbers restart on the pages where the old driver restarts them', () => {
+/** The notes that the text of a page refers to with a number, in order, without repeated rows. */
+const citedIn = (blocks: readonly BlockFragmentRecord[]): readonly string[] =>
+  blocks.flatMap((block): readonly string[] =>
+    block.kind === 'table'
+      ? block.rows
+          .filter(({ isHeaderRepeat }) => !isHeaderRepeat)
+          .flatMap(({ cells }) => cells.flatMap((cell) => citedIn(cell.blocks)))
+      : block.lines.flatMap(({ spans }) => spans.flatMap(({ noteNav }) => noteNav?.scopeId ?? []))
+  );
+const ROMAN = 'i ii iii iv v vi vii viii ix x xi xii xiii xiv xv'.split(' ');
+
+test('numbers restart on every page, in the text and in front of each note', () => {
   let cited = 0;
   for (let seed = 1; seed <= 12; seed += 1) {
     const { pages, hits, input } = pagesOf(seed);
     const before = provisionalNoteMarks(hits, input).marks;
     const marks = PageNoteMarks.of(hits, input)!;
+    const sections = noteReferenceSections(hits);
     let onPage: NoteMarks = new Map();
     for (const { fragments, footnotes } of pages) {
       const unread = blocksWithNoteMarks(fragments, before);
+      const repeated = onPage;
       onPage = marks.on(unread, onPage);
-      cited += onPage.size;
+      // The first section counts from 9 on every page. The second one, in even stories, from i.
+      for (const [at, note] of citedIn(fragments).entries()) {
+        const inFirst = sections.get(note) === 0;
+        if (inFirst || seed % 2 === 0)
+          expect(onPage.get(note)).toBe(inFirst ? String(9 + at) : ROMAN[at]!);
+        else expect(onPage.has(note)).toBe(false);
+        cited += 1;
+      }
+      for (const [note, mark] of onPage)
+        if (!citedIn(fragments).includes(note)) expect(repeated.get(note)).toBe(mark);
       expect(blocksWithNoteMarks(unread, onPage)).toEqual(fragments);
       for (const { fragments: own, scopeId, mark, continuation } of footnotes?.notes ?? []) {
         if (continuation || !onPage.has(scopeId)) continue;

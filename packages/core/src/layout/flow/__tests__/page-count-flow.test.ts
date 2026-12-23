@@ -1,4 +1,4 @@
-// Footers sized by the number of pages: the rooms and pages of the old driver, also after edits.
+// Footers sized by the number of pages: the room of every page, fresh and after edits.
 
 import { expect, test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
@@ -16,7 +16,9 @@ import { pageFiller } from '../fill/fill-page.ts';
 import { PageCountFlow, type CountedStory } from '../page-count-flow.ts';
 import { PageEnvironments } from '../page-environment.ts';
 import type { FlowBlock, FlowFacts } from '../page-filler.ts';
+import { storedPages } from './stored-pages.ts';
 
+const stored = storedPages(import.meta.dir, 'page-count-flow');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const measurer = createFixedMeasurer(6, 14);
 const rules = { compatibilityMode: 15, spacesAddUp: false, markFollowsPageBreak: false };
@@ -52,12 +54,11 @@ const document = (paragraphs: number) =>
 function versionOf(paragraphs: number, furniture: PageFurniture) {
   const part = document(paragraphs);
   const session = createLayoutSession();
-  const layout = layoutSemanticDocument(part, 1, {
+  layoutSemanticDocument(part, 1, {
     measurer,
     session,
     compatibilityMode: 15,
     sectionFurniture: [furniture],
-    comparedDriver: true,
   });
   const { properties } = enumerateDocumentSections(part)[0]!;
   const environments = new PageEnvironments(
@@ -76,14 +77,7 @@ function versionOf(paragraphs: number, furniture: PageFurniture) {
     new Map(),
     false
   );
-  return {
-    blocks: flowBlocks(session, rules),
-    environments,
-    old: layout.pages.map(({ fragments, contentBox }) => [
-      fragments.length,
-      Math.round(contentBox.height * 1000) / 1000,
-    ]),
-  };
+  return { blocks: flowBlocks(session, rules), environments };
 }
 
 function storyOf(blocks: readonly FlowBlock[], environments: PageEnvironments): CountedStory {
@@ -127,11 +121,11 @@ const FOOTERS = {
 };
 
 for (const [name, furniture] of Object.entries(FOOTERS))
-  test(`a footer with the ${name} has the room of the old driver`, () => {
+  test(`a footer with the ${name} has its room on every page`, () => {
     let flow: PageCountFlow | undefined;
     // One document that grows over ten pages and goes back.
     for (const paragraphs of [20, 80, 84, 88, 90, 92, 96, 100, 110, 120, 92, 88, 84, 20]) {
-      const { blocks, environments, old } = versionOf(paragraphs, furniture);
+      const { blocks, environments } = versionOf(paragraphs, furniture);
       expect(environments.sizedByCount).toBe(true);
       const story = storyOf(blocks, environments);
       const fresh = new PageCountFlow(story, pageFiller(rules));
@@ -140,10 +134,7 @@ for (const [name, furniture] of Object.entries(FOOTERS))
       for (const one of [fresh, flow]) {
         while (one.step() >= 0);
         expect(one.settled).toBe(true);
-        expect({ paragraphs, pages: shownBy(one, environments) }).toEqual({
-          paragraphs,
-          pages: old,
-        });
+        stored.expect(`${name}/${paragraphs}`, shownBy(one, environments));
       }
     }
   }, 60_000);

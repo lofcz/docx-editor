@@ -1,17 +1,14 @@
-// Endnotes as blocks of the flow against the pages that the old driver adds after the text.
+// Endnotes as blocks of the flow, on pages of their own rules.
 
-import { expect, test } from 'bun:test';
+import { test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer, createLayoutSession, layoutSemanticDocument } from '../../index.ts';
 import {
   resolveEndnoteProperties,
   resolveFootnoteProperties,
 } from '../../../store/package/note-properties.ts';
-import {
-  buildPageRefHits,
-  provisionalNoteMarks,
-  type NotesLayoutInput,
-} from '../../note-pagination.ts';
+import type { NotesLayoutInput } from '../../note-layout-input.ts';
+import { buildPageRefHits, provisionalNoteMarks } from '../../note-marks.ts';
 import { collectBodyNoteReferences } from '../../note-reference-visibility.ts';
 import type { NoteAreaRecord } from '../../semantic-records.ts';
 import { EndNotes, endNoteRunId, endNoteSection, type EndNoteRun } from '../end-notes.ts';
@@ -21,7 +18,9 @@ import { endsFlow, type FlowToken } from '../flow-token.ts';
 import { NoteStories } from '../note-stories.ts';
 import type { FlowFacts, PageEnvironment, SectionFlow } from '../page-filler.ts';
 import { randomFrom } from './toy-story.ts';
+import { storedPages } from './stored-pages.ts';
 
+const stored = storedPages(import.meta.dir, 'end-notes');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const geometry = { width: 260, height: 300, margin: { top: 10, right: 10, bottom: 10, left: 10 } };
 const [width, height] = [240, 280];
@@ -79,7 +78,7 @@ const shown = (area: NoteAreaRecord | null | undefined) =>
     ]),
   };
 
-function bothWays(seed: number, compatibilityMode: number) {
+function notesOf(seed: number, compatibilityMode: number) {
   const { body, notes } = story(seed);
   const document = load(
     `<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`,
@@ -102,13 +101,12 @@ function bothWays(seed: number, compatibilityMode: number) {
     producer: 'notes',
   };
   const session = createLayoutSession();
-  const layout = layoutSemanticDocument(document, 1, {
+  layoutSemanticDocument(document, 1, {
     measurer,
     geometry,
     session,
     compatibilityMode,
     notes: input,
-    comparedDriver: true,
   });
   const rules = { compatibilityMode, spacesAddUp: false, markFollowsPageBreak: false };
   const hits = buildPageRefHits(collectBodyNoteReferences(document, 'all-markup'), new Map());
@@ -171,39 +169,17 @@ function bothWays(seed: number, compatibilityMode: number) {
     if (pages.length > 100) throw new Error('The filler makes no progress');
     start = end;
   }
-  const old = layout.pages.map(
-    ({ endnotes: area, box }) =>
-      shown(
-        area && {
-          ...area,
-          box: { ...area.box, y: area.box.y - box.y },
-          ...(area.separator
-            ? {
-                separator: {
-                  ...area.separator,
-                  box: { ...area.separator.box, y: area.separator.box.y - box.y },
-                },
-              }
-            : {}),
-          notes: area.notes.map((note) => ({
-            ...note,
-            box: { ...note.box, y: note.box.y - box.y },
-          })),
-        }
-      ) ?? null
-  );
-  return { old, pages };
+  return pages;
 }
 
-const KEEPS_WIDOWS = new Set([12, 57]);
+/**
+ * A paragraph of a note keeps two lines together on every page. In these stories the engine before
+ * left one line alone at the end of a page that held only notes.
+ */
+const WIDOWS = new Set([12, 57]);
 
-test('endnotes stand on the pages of the old driver, for random stories', () => {
+test('endnotes stand below the text and go on over the pages, for random stories', () => {
   for (let seed = 1; seed <= 60; seed += 1)
-    for (const mode of [15, 12]) {
-      const { old, pages } = bothWays(seed, mode);
-      // A paragraph of a note keeps two lines together on every page. The old driver left one
-      // line alone at the end of a page that held only notes.
-      if (KEEPS_WIDOWS.has(seed)) expect(pages).not.toEqual(old);
-      else expect({ seed, mode, pages }).toEqual({ seed, mode, pages: old });
-    }
+    for (const mode of [15, 12])
+      stored.expect(`${seed}/${mode}`, notesOf(seed, mode), WIDOWS.has(seed) ? 'widow' : undefined);
 }, 120_000);

@@ -1,4 +1,4 @@
-// Headers with text of their page: the same text, room and pages as the old driver.
+// Headers with text of their page: the text, the room and the pages.
 
 import { expect, test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
@@ -21,7 +21,9 @@ import { RunningHeaders, type RunningStory } from '../running-headers.ts';
 import { StoryFlow, type StoryPage } from '../story-flow.ts';
 import { storyPages } from './story-pages.ts';
 import { randomFrom } from './toy-story.ts';
+import { storedPages } from './stored-pages.ts';
 
+const stored = storedPages(import.meta.dir, 'running-headers');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const measurer = createFixedMeasurer(6, 14);
 const width = 280;
@@ -96,15 +98,14 @@ function versionOf(paragraphs: readonly string[], codes: readonly string[]) {
     footers: new Map(),
   };
   const session = createLayoutSession();
-  const layout = layoutSemanticDocument(part, 1, {
+  layoutSemanticDocument(part, 1, {
     measurer,
     session,
     compatibilityMode: 15,
     styleCascade: styles,
     sectionFurniture: [furniture],
-    comparedDriver: true,
   });
-  return { part, furniture, layout, blocks: flowBlocks(session, rules) };
+  return { part, furniture, blocks: flowBlocks(session, rules) };
 }
 
 function flowOf({ part, furniture }: ReturnType<typeof versionOf>, blocks: readonly FlowBlock[]) {
@@ -135,61 +136,44 @@ function flowOf({ part, furniture }: ReturnType<typeof versionOf>, blocks: reado
   return { blocks, facts, environments };
 }
 
-function bothWays(seed: number) {
+function pagesOf(seed: number) {
   const version = versionOf(story(seed), CODES.slice(0, 1 + (seed % 3)));
-  const { layout } = version;
   const { blocks, facts, environments } = flowOf(version, version.blocks);
   const pages = storyPages(blocks, facts, rules, (section, counts, opens) =>
     environments.of(section, counts, opens)
   );
-  return {
-    old: layout.pages.map((page) => ({
-      header: linesOf(page.header),
-      top: round(page.contentBox.y - page.box.y),
-      body: page.fragments.map((own) => [
-        own.kind === 'paragraph' ? own.paragraphId : '',
-        round(own.box.y),
-      ]),
-    })),
-    pages: pages.map(({ fill, section, counts, opens }, index) => {
-      const sheet = environments.sheet(
-        section,
-        counts,
-        opens,
-        {
-          pageNumber: counts.number,
-          pageCount: pages.length,
-          sectionPageCount: pages.length,
-          sheetNumber: index + 1,
-        },
-        fill.content
-      );
-      return {
-        header: linesOf(sheet.header),
-        top: round(sheet.contentBox.y),
-        body: fill.content.placed.map((own) => [own.block, round(own.y)]),
-      };
-    }),
-  };
+  return pages.map(({ fill, section, counts, opens }, index) => {
+    const sheet = environments.sheet(
+      section,
+      counts,
+      opens,
+      {
+        pageNumber: counts.number,
+        pageCount: pages.length,
+        sectionPageCount: pages.length,
+        sheetNumber: index + 1,
+      },
+      fill.content
+    );
+    return {
+      header: linesOf(sheet.header),
+      top: round(sheet.contentBox.y),
+      body: fill.content.placed.map((own) => [own.block, round(own.y)]),
+    };
+  });
 }
 
+/**
+ * A page has the room of the header that it shows. In these stories the engine before kept room
+ * for a higher header that the page had in an earlier pass.
+ */
+const OWN_ROOM = new Set([
+  3, 5, 11, 17, 22, 23, 26, 29, 31, 34, 35, 38, 42, 44, 48, 50, 52, 56, 58,
+]);
+
 test('headers show the text of their page, and their height decides the page', () => {
-  let same = 0;
-  for (let seed = 1; seed <= 60; seed += 1) {
-    const { old, pages } = bothWays(seed);
-    const at = pages.findIndex(
-      (page, index) => JSON.stringify(page) !== JSON.stringify(old[index])
-    );
-    if (at < 0) same += 1;
-    // The old driver kept the room of a higher header that the page had in an earlier pass.
-    else
-      expect({ seed, page: at, less: pages[at]!.top < old[at]!.top }).toEqual({
-        seed,
-        page: at,
-        less: true,
-      });
-  }
-  expect(same).toBeGreaterThan(40);
+  for (let seed = 1; seed <= 60; seed += 1)
+    stored.expect(seed, pagesOf(seed), OWN_ROOM.has(seed) ? 'room' : undefined);
 }, 120_000);
 
 test('after an edit, the pages are those of a fresh flow, and few are filled', () => {

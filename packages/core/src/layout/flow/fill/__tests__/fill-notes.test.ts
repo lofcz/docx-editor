@@ -1,4 +1,4 @@
-// Footnotes in the page filler against the reserve search of the old driver, page by page.
+// Footnotes in the page filler, page by page.
 
 import { expect, test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
@@ -11,13 +11,10 @@ import {
   resolveEndnoteProperties,
   resolveFootnoteProperties,
 } from '../../../../store/package/note-properties.ts';
-import {
-  buildPageRefHits,
-  provisionalNoteMarks,
-  type NotesLayoutInput,
-} from '../../../note-pagination.ts';
+import type { NotesLayoutInput } from '../../../note-layout-input.ts';
+import { buildPageRefHits, provisionalNoteMarks } from '../../../note-marks.ts';
 import { collectBodyNoteReferences } from '../../../note-reference-visibility.ts';
-import type { SemanticLayout, TableFragmentRecord } from '../../../semantic-records.ts';
+import type { TableFragmentRecord } from '../../../semantic-records.ts';
 import { randomFrom } from '../../__tests__/toy-story.ts';
 import { endsFlow, type FlowToken } from '../../flow-token.ts';
 import { Footnotes } from '../../footnotes.ts';
@@ -29,7 +26,9 @@ import { fillBesideNotes } from '../note-room.ts';
 import { noteReferencesOfRow } from '../table-notes.ts';
 import { tableRules } from '../table-rows.ts';
 import { cursorAt, flowBlocks } from './box-source.ts';
+import { storedPages } from '../../__tests__/stored-pages.ts';
 
+const stored = storedPages(import.meta.dir, 'fill-notes');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const geometry = {
   width: 260,
@@ -118,24 +117,7 @@ const shownRows = ({ tableId, rows, box }: TableFragmentRecord): Placed => [
   round(box.y),
 ];
 
-const oldPages = (layout: SemanticLayout): Shown[] =>
-  layout.pages.map(({ fragments, footnotes, box, contentBox }) => ({
-    body: fragments.map((part) => {
-      if (part.kind !== 'paragraph') return shownRows(part);
-      return [part.paragraphId, part.range.start, part.range.end, round(part.box.y)];
-    }),
-    notes: (footnotes?.notes ?? []).map((note) => [
-      note.scopeId,
-      note.fragments.length,
-      note.fragments.reduce(
-        (lines, part) => lines + (part.kind === 'paragraph' ? part.lines.length : 1),
-        0
-      ),
-      round(note.box.y - contentBox.y + 0 * box.y),
-    ]),
-  }));
-
-export function bothWays({ body, notes }: NoteStory, compatibilityMode: number) {
+export function fillStory({ body, notes }: NoteStory, compatibilityMode: number) {
   const document = load(
     `<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`,
     '/word/document.xml'
@@ -163,9 +145,8 @@ export function bothWays({ body, notes }: NoteStory, compatibilityMode: number) 
     session,
     compatibilityMode,
     notes: input,
-    comparedDriver: true,
   };
-  const layout = layoutSemanticDocument(document, 1, options);
+  layoutSemanticDocument(document, 1, options);
   const rules = { compatibilityMode, spacesAddUp: false, markFollowsPageBreak: false };
   const blocks = flowBlocks(session, rules);
   const hits = buildPageRefHits(collectBodyNoteReferences(document, 'all-markup'), new Map());
@@ -241,14 +222,14 @@ export function bothWays({ body, notes }: NoteStory, compatibilityMode: number) 
     if (filled.length > 200) throw new Error('The filler makes no progress');
     start = { ...text.end, notes: rest };
   }
-  return { old: oldPages(layout), filled, contents, blocks, layout };
+  return { filled, contents, blocks };
 }
 
 /**
- * Stories whose pages differ on purpose, by the rule that the new filler keeps.
- * - 'opens': a line stands on a page only with the first part of its note. The old driver left
+ * Stories whose pages are not those of the engine before, by the rule that the filler keeps.
+ * - 'opens': a line stands on a page only with the first part of its note. The engine before left
  *   the line and put the whole note on the next page.
- * - 'fills': the old search ended with room that the text and its notes could use.
+ * - 'fills': its search ended with room that the text and its notes could use.
  * - 'chain': a chain of kept paragraphs above notes moves as it does on a page without notes.
  */
 const DIFFERS: Readonly<Record<string, 'opens' | 'fills' | 'chain'>> = {
@@ -276,19 +257,17 @@ const DIFFERS: Readonly<Record<string, 'opens' | 'fills' | 'chain'>> = {
   '100/15': 'fills',
 };
 
-test('random stories with footnotes have the pages of the old driver', () => {
+test('random stories with footnotes have their pages', () => {
   for (let seed = 1; seed <= 100; seed += 1)
     for (const mode of [15, 12]) {
-      const { old, filled } = bothWays(story(seed), mode);
       const name = `${seed}/${mode}`;
-      if (name in DIFFERS) expect({ name, pages: filled }).not.toEqual({ name, pages: old });
-      else expect({ name, pages: filled }).toEqual({ name, pages: old });
+      stored.expect(name, fillStory(story(seed), mode).filled, DIFFERS[name]);
     }
 }, 120_000);
 
 test('the first part of a note is on the page of its line, and no note is lost', () => {
   for (let seed = 101; seed <= 200; seed += 1) {
-    const { contents, blocks } = bothWays(story(seed), seed % 2 ? 15 : 12);
+    const { contents, blocks } = fillStory(story(seed), seed % 2 ? 15 : 12);
     const opened: string[] = [];
     for (const { placed, notes } of contents) {
       const cited = placed.flatMap(({ block, from, to }) => {
@@ -325,11 +304,12 @@ const citedByRows = ({ rows }: TableFragmentRecord, compatibilityMode: number): 
     }).flatMap(({ references }) => references.map(({ note }) => note))
   );
 
-test('no note of a table row is lost, and more of them stand on the page of their row', () => {
-  const apart = { filled: 0, old: 0 };
+test('no note of a table row is lost, and few stand apart from their row', () => {
+  let apart = 0;
   for (let seed = 1; seed <= 16; seed += 1)
     for (const mode of [15, 12]) {
-      const { contents, blocks, layout } = bothWays(story(seed, 35), mode);
+      const { contents, blocks, filled } = fillStory(story(seed, 35), mode);
+      stored.expect(`rows ${seed}/${mode}`, filled);
       const [cited, opened]: string[][] = [[], []];
       for (const { placed, notes } of contents) {
         const here = notes?.pieces ?? [];
@@ -345,19 +325,12 @@ test('no note of a table row is lost, and more of them stand on the page of thei
                   .map(({ note }) => note);
           cited!.push(...names);
           if (rows)
-            apart.filled += names.filter(
-              (name) => !here.some(({ scope }) => scope === name)
-            ).length;
+            apart += names.filter((name) => !here.some(({ scope }) => scope === name)).length;
         }
       }
       expect({ seed, mode, notes: opened!.sort() }).toEqual({ seed, mode, notes: cited!.sort() });
-      for (const { fragments, footnotes } of layout.pages)
-        for (const part of fragments)
-          if (part.kind === 'table')
-            apart.old += citedByRows(part, mode).filter(
-              (name) => !footnotes?.notes.some(({ scopeId }) => scopeId === name)
-            ).length;
     }
-  // What is left are rows that cannot move on: header rows, and rows that open their page.
-  expect(apart.filled).toBeLessThan(apart.old);
+  // What is left are rows that cannot move on: header rows, and rows that open their page. The
+  // engine before had 62 notes apart from their row in these stories.
+  expect(apart).toBeLessThanOrEqual(36);
 }, 120_000);
