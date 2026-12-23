@@ -143,6 +143,8 @@ export function createSurfaceTableSelectHandle(
   let hideTimer: number | null = null;
   let shownTableId: string | null = null;
   let shownPage: number | null = null;
+  /** The table that the host was asked about last. */
+  let askedTableId: string | null = null;
   let followed: readonly unknown[] = [];
   // Positioned tables move by their anchor properties, which the editor does not edit yet.
   let shownFloating = false;
@@ -279,6 +281,8 @@ export function createSurfaceTableSelectHandle(
       shownPage === null ? null : host.pageOffsetX(shownPage),
       // A row can go on over a page, and then the caret decides which part has the handles.
       shownPage === null ? null : caretAt(layout, head)?.pageIndex,
+      // The host can take the controls of a table, or give them back, without an edit.
+      askedTableId === null ? null : (host.controlRefusal?.(askedTableId) ?? null),
     ];
   }
 
@@ -322,6 +326,7 @@ export function createSurfaceTableSelectHandle(
         : outermostTableOnPage(layout, target.tableId, target.pageIndex);
     if (menu.isOpen() && found?.table.tableId !== shownTableId) menu.close(false);
     shownPage = target?.pageIndex ?? null;
+    askedTableId = found?.table.tableId ?? null;
     if (!target || !found || host.controlRefusal?.(found.table.tableId) != null) {
       shownTableId = null;
       shownCorner = null;
