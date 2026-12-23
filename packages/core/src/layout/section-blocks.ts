@@ -5,7 +5,7 @@
 // between two paragraphs of one style, is read where two blocks meet.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
-import { changedRun, withRun, type BlockRun } from './block-run.ts';
+import { changedRun, withRun } from './block-run.ts';
 import type { LayoutSteps } from './layout-steps.ts';
 import { resolveListAutoSpacing } from './list-auto-spacing.ts';
 import { numberedParagraphsOfBlock } from './list-block-paragraphs.ts';
