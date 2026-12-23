@@ -228,7 +228,12 @@ class DrawingRoom implements FloatRoom {
   /** The lines of paragraphs ahead, where the keep rules asked for them last. */
   private readonly ahead = new Map<
     string,
-    { readonly y: number; readonly zones: readonly ExclusionZone[]; readonly lines: LineProfile }
+    {
+      readonly y: number;
+      readonly width: number;
+      readonly zones: readonly ExclusionZone[];
+      readonly lines: LineProfile;
+    }
   >();
   /** The region whose floats are being settled, over what is known for the page. */
   private settling: { readonly page: Known; readonly mark: RoomState; moves: boolean } | null =
@@ -609,20 +614,22 @@ class DrawingRoom implements FloatRoom {
 
   linesAhead(block: FlowBlock, y: number, region: ColumnRegion): LineProfile | null {
     const { layout, ahead } = this;
-    const { profile } = block.box;
+    const { profile, input } = block.box;
     if (profile.kind !== 'paragraph') return null;
     const zones = this.zones();
-    if (zones.length === 0 && profile.anchors.length === 0) return null;
     const known = ahead.get(block.id);
-    if (known?.y === y && known.zones === zones) return known.lines;
+    if (known?.y === y && known.zones === zones && known.width === region.width) return known.lines;
     const index = layout.positionOf(block.id);
     const entry = layout.paragraphAt(index, region.width);
     if (!entry || entry.frame) return null;
+    // The box has the lines of the first column. Another one can be narrower (`w:col`, 17.6.3).
+    const isClear = zones.length === 0 && profile.anchors.length === 0;
+    if (isClear && entry.available === input.widthPt) return null;
     const top = y + groupOpeningExtentPt(false, entry.borders);
     const place = { opens: true, offset: 0, top, spaceBefore: 0 };
     const broken = this.breaker(entry, index, place, region, zones)();
     const lines = this.withNeeds(entry, index, broken, this.profileOf(block, entry, broken).lines);
-    ahead.set(block.id, { y, zones, lines });
+    ahead.set(block.id, { y, width: region.width, zones, lines });
     return lines;
   }
 
@@ -1026,7 +1033,11 @@ class DrawingRoom implements FloatRoom {
     { tables, texts }: Pick<RoomState, 'tables' | 'texts'> = { tables: Infinity, texts: Infinity }
   ): boolean {
     const { y: from, height: tall } = zone.verticalBand;
-    if (this.tables.slice(0, tables).some(({ top, bottom }) => from < bottom - TOUCH && from + tall > top + TOUCH))
+    if (
+      this.tables
+        .slice(0, tables)
+        .some(({ top, bottom }) => from < bottom - TOUCH && from + tall > top + TOUCH)
+    )
       return true;
     return this.texts.slice(0, texts).some(({ entry, section, index, column, top, bottom }) =>
       this.wrapIn(section)
