@@ -231,15 +231,15 @@ export function createShapedMeasurer(
     /** Null when no face resolves for the style; such a style has no shaped widths. */
     readonly font: ResolvedFont | null;
     /** Its text map in the width cache: undefined until the first `measure`. */
-    byText?: Map<string, number>;
+    byText: Map<string, number> | undefined;
     /**
      * The advances of the Latin characters, by code unit: NaN for one that was not asked about,
      * and less than 0 for one that has no advance of its own (`TextShaper.ownAdvance`). Null for a
      * style whose width asks for more than the sum of the advances.
      */
-    own?: Float64Array | null;
+    own: Float64Array | null | undefined;
     /** The drawn size of the style over the size it is shaped at (`layoutRunSizeFactorOf`). */
-    sizeFactor?: number;
+    sizeFactor: number | undefined;
   }
   const entriesByStyle = new WeakMap<ResolvedRunStyle, StyleEntry>();
   // Sampled once: a shaper's runs keep their environment's face for its whole life.
@@ -280,7 +280,13 @@ export function createShapedMeasurer(
     if (style === latestStyle) return latestEntry;
     let entry = entriesByStyle.get(style);
     if (!entry) {
-      entry = { font: resolveFont(style) };
+      // All fields at once: every entry has one shape, which the reads below rely on for speed.
+      entry = {
+        font: resolveFont(style),
+        byText: undefined,
+        own: undefined,
+        sizeFactor: undefined,
+      };
       entriesByStyle.set(style, entry);
     }
     latestStyle = style;
@@ -360,15 +366,18 @@ export function createShapedMeasurer(
    * The advances of a style by character, or null: small capitals, a synthesized bold, a symbol
    * face and a run with a script item have rules for a whole text.
    */
-  const ownAdvancesOf = (entry: StyleEntry, style: ResolvedRunStyle): Float64Array | null =>
-    (entry.own ??=
-      !entry.font ||
-      style.shaping ||
-      style.smallCaps ||
-      isSyntheticBold(style, entry.font) ||
-      isSymbolEncodedFamily(style.fontFamily)
-        ? null
-        : new Float64Array(LATIN_END).fill(NaN));
+  const ownAdvancesOf = (entry: StyleEntry, style: ResolvedRunStyle): Float64Array | null => {
+    if (entry.own === undefined) {
+      const hasRulesOfItsOwn =
+        !entry.font ||
+        style.shaping ||
+        style.smallCaps ||
+        isSyntheticBold(style, entry.font) ||
+        isSymbolEncodedFamily(style.fontFamily);
+      entry.own = hasRulesOfItsOwn ? null : new Float64Array(LATIN_END).fill(NaN);
+    }
+    return entry.own;
+  };
   const askOwnAdvance = (font: ResolvedFont, style: ResolvedRunStyle, character: string) => {
     try {
       return layoutStyleOwnAdvance(shaper, baseEnvironment, font, style, character) ?? -1;

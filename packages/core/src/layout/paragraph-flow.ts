@@ -10,7 +10,7 @@ import {
   syncPendingDrawingBaselines,
 } from './pending-line-drawings.ts';
 import { numericWidthTrace } from './numeric-width-proof.ts';
-import { placePlainWords, plainWordsEnd, PlainWordWidths } from './plain-line-words.ts';
+import { plainPieceOf, turnsPlainly, type PlainWordStart } from './plain-line-words.ts';
 import { storePendingLines } from './paragraph-break-cache-store.ts';
 import {
   paragraphFinalAt,
@@ -739,6 +739,14 @@ export function breakParagraph(
   let wordStartEnd = 0;
   /** Line metrics before the word, restored when the word moves. */
   let wordStartMetrics = { height: 0, baseline: 0 };
+  const startWord = ({ span, width, end, height, baseline }: PlainWordStart): void => {
+    wordStartSpan = span;
+    wordStartWidth = width;
+    wordStartEnd = end;
+    wordStartMetrics = { height, baseline };
+  };
+  const startWordAtPen = (span: number, width: number): void =>
+    startWord({ span, width, end: line.end, height: line.height, baseline: line.baseline });
   /** The last character emitted, which decides whether the NEXT span may open a line. */
   let lastEmitted = '';
 
@@ -916,6 +924,8 @@ export function breakParagraph(
     sameParagraphAnchorStarts.length === 0 &&
     !flow?.pageExclusionZones?.length &&
     seamNaturalWidths.size === 0;
+  const turns = turnsPlainly(flow, typography);
+  const plainRules = { paragraphId, measurer, typography, joins: joinsWords, turns };
   const stopsAfter = flow?.stopsAfter;
   let asked = 0; // The closed lines that `stopsAfter` has seen.
   for (let pieceIndex = 0; pieceIndex < pieces.length; pieceIndex += 1) {
@@ -1127,41 +1137,24 @@ export function breakParagraph(
     const textBreaks = layoutOwned ? null : cjkBreaks;
     let consumed = 0;
     const boundaries = cjkBreaks?.boundaries(piece) ?? wordBoundaries(piece.text, !layoutOwned);
-    const plainEnd = plainFlow && boundaries.length > 3 ? plainWordsEnd(piece) : 0;
-    const plainWidths =
-      plainEnd > 0
-        ? new PlainWordWidths(measurer, faceStyle, piece.text, boundaries, plainEnd)
-        : undefined;
+    const plain = plainFlow ? plainPieceOf(plainRules, piece, faceStyle, boundaries) : undefined;
     for (let boundaryIndex = 0; boundaryIndex < boundaries.length; boundaryIndex += 1) {
       if (stopsAfter && lines.length > asked) {
         asked = lines.length;
         if (stopsAfter(lines[asked - 1]!)) return lines;
       }
-      if (plainWidths && consumed > 0 && consumed < plainEnd && segmentRight === 0) {
-        const words = placePlainWords(
-          {
-            line,
-            piece,
-            paragraphId,
-            face: faceStyle,
-            widths: plainWidths,
-            origin: lineOrigin(),
-            room: lineAvailable(),
-            measurer,
-            typography,
-            joins: joinsWords,
-          },
-          boundaries,
-          boundaryIndex,
-          plainEnd
-        );
+      if (plain && consumed > 0 && consumed < plain.end && segmentRight === 0) {
+        const words = plain.place(line, lineOrigin(), lineAvailable(), boundaryIndex);
         if (words) {
-          const { span, width, end, height, baseline } = words.start;
-          [wordStartSpan, wordStartWidth, wordStartEnd] = [span, width, end];
-          wordStartMetrics = { height, baseline };
+          startWord(words.start);
           boundaryIndex += words.count;
           consumed = boundaries[boundaryIndex - 1]!;
           lastEmitted = piece.text.slice(boundaries[boundaryIndex - 2] ?? 0, consumed);
+          if (words.endLine) {
+            closeLine();
+            boundaryIndex -= 1;
+            continue;
+          }
         }
       }
       const boundary = boundaries[boundaryIndex]!;
@@ -1305,10 +1298,7 @@ export function breakParagraph(
           : fittedLineOpenDecision(piece, consumed, lastEmitted, candidate, cjkBreaks);
       const opensWord = openDecision === 'opens';
       if (opensWord) {
-        wordStartSpan = line.spans.length;
-        wordStartWidth = line.width;
-        wordStartEnd = line.end;
-        wordStartMetrics = { height: line.height, baseline: line.baseline };
+        startWordAtPen(line.spans.length, line.width);
       }
       advancePastAnchorExclusionForPlacement(piece.start + consumed);
       applyNarrowWrapSkipIfNeeded(candidate, faceStyle);
@@ -1516,25 +1506,26 @@ export function breakParagraph(
             closeLine();
             if (!ensurePlacementWidth(placeWidth())) continue;
             if (opensWord && !layoutOwned && hyphenates()) continue;
-            wordStartSpan = 0;
-            wordStartWidth = 0;
-            wordStartEnd = line.end;
-            wordStartMetrics = { height: line.height, baseline: line.baseline };
+            startWordAtPen(0, 0);
           }
         } else {
           // Mid-word overflow: a run boundary is not a break opportunity, so the whole word
           // moves to where the same text in one run would go, unless an optional hyphen fits.
-          const start = carryWordAtOptionalHyphens(
-            wordCarry,
-            { span: wordStartSpan, width: wordStartWidth, end: wordStartEnd, ...wordStartMetrics },
-            placeWidth(),
-            overflows,
-            OVERFLOW_TOLERANCE_PT
+          const start = {
+            span: wordStartSpan,
+            width: wordStartWidth,
+            end: wordStartEnd,
+            ...wordStartMetrics,
+          };
+          startWord(
+            carryWordAtOptionalHyphens(
+              wordCarry,
+              start,
+              placeWidth(),
+              overflows,
+              OVERFLOW_TOLERANCE_PT
+            )
           );
-          wordStartSpan = start.span;
-          wordStartWidth = start.width;
-          wordStartEnd = start.end;
-          wordStartMetrics = { height: start.height, baseline: start.baseline };
         }
         if (inkWidth !== undefined) {
           clippedWordEnd = clipWordEndAtPen();
@@ -1646,10 +1637,7 @@ export function breakParagraph(
         remainingWidth = chopped.width;
         remainingStyle = opening ?? piece.style;
         if (chopped.brokeLine) {
-          wordStartSpan = 0;
-          wordStartWidth = 0;
-          wordStartEnd = line.end;
-          wordStartMetrics = { height: line.height, baseline: line.baseline };
+          startWordAtPen(0, 0);
         }
       }
       // The chop leaves its final protected group pending, including oversized groups

@@ -1,5 +1,6 @@
-// Words in the middle of a line of plain text take a short path (`plain-line-words.ts`). A float
-// far below the paragraph turns that path off and moves nothing, so both must give one result.
+// The words of a line of plain text take a short path (`plain-line-words.ts`), also over the end of
+// the line. A float far below the paragraph turns that path off and moves nothing, so both must
+// give one result.
 
 import { expect, test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
@@ -8,6 +9,7 @@ import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { breakParagraph } from '../paragraph-flow.ts';
 import { plainWordsEnd } from '../plain-line-words.ts';
 import { DEFAULT_RUN_STYLE } from '../run-style.ts';
+import { JUSTIFIED_SPACE_SHRINK } from '../space-shrink-rule.ts';
 import type { TextMeasurer } from '../semantic-records.ts';
 import { randomFrom } from '../flow/__tests__/toy-story.ts';
 
@@ -76,41 +78,87 @@ function paragraph(seed: number) {
   return read.part.root;
 }
 
-test('the short path places every word where the full rules place it', () => {
-  for (let seed = 1; seed <= 200; seed += 1) {
-    const root = paragraph(seed);
-    const lines = (zones: readonly ExclusionZone[]) =>
-      breakParagraph(
-        root,
-        'p',
-        0,
-        180 + (seed % 9) * 23,
-        measurer,
-        undefined,
-        null,
-        [],
-        undefined,
-        undefined,
-        undefined,
-        {
-          pageExclusionZones: zones,
-          firstLineOffset: (seed % 3) * 9,
-        }
-      ).map(({ start, end, width, height, baseline, spans }) => ({
-        line: [start, end, ...[width, height, baseline].map((value) => value.toFixed(6))],
-        spans: spans.map(({ text, range, box, lineEndWhitespace }) =>
-          [
-            text,
-            range.start,
-            range.end,
-            box.x.toFixed(6),
-            box.width.toFixed(6),
-            lineEndWhitespace,
-          ].join('|')
-        ),
-      }));
-    expect({ seed, lines: lines([]) }).toEqual({ seed, lines: lines([farFloat]) });
+const FLOWS = {
+  'with spaces of one width': { justified: false },
+  'with spaces that can stretch': {},
+  'with spaces that shrink': { justified: true, spaceShrink: JUSTIFIED_SPACE_SHRINK },
+};
+
+test.each(Object.entries(FLOWS))(
+  'a line %s has every word where the full rules place it',
+  (_, flow) => {
+    for (let seed = 1; seed <= 200; seed += 1) {
+      const root = paragraph(seed);
+      const lines = (zones: readonly ExclusionZone[]) =>
+        breakParagraph(
+          root,
+          'p',
+          0,
+          (seed % 4 === 0 ? 40 : 180) + (seed % 9) * 23,
+          measurer,
+          undefined,
+          null,
+          [],
+          undefined,
+          undefined,
+          undefined,
+          {
+            ...flow,
+            pageExclusionZones: zones,
+            firstLineOffset: (seed % 3) * 9,
+          }
+        ).map(({ start, end, width, height, baseline, spans }) => ({
+          line: [start, end, ...[width, height, baseline].map((value) => value.toFixed(6))],
+          spans: spans.map(({ text, range, box, lineEndWhitespace }) =>
+            [
+              text,
+              range.start,
+              range.end,
+              box.x.toFixed(6),
+              box.width.toFixed(6),
+              lineEndWhitespace,
+            ].join('|')
+          ),
+        }));
+      expect({ seed, lines: lines([]) }).toEqual({ seed, lines: lines([farFloat]) });
+    }
   }
+);
+
+test('a line of plain words has one span, made once', () => {
+  const words = Array.from({ length: 60 }, (_, at) => `slovo${at} `).join('');
+  const read = readOoxmlPart(
+    `<w:p xmlns:w="${W}"><w:r><w:t xml:space="preserve">${words}konec</w:t></w:r></w:p>`,
+    { name: '/word/document.xml', contentType: 'app/xml' }
+  );
+  if (!read.ok) throw new Error(read.reason);
+  const { root } = read.part;
+  const flow = { justified: false };
+  let asked = 0;
+  const counting: TextMeasurer = {
+    ...measurer,
+    measure: (text, style) => ((asked += 1), measurer.measure(text, style)),
+    measureParts: (text, start, ends, style) =>
+      ends.map((end, at) => measurer.measure(text.slice(ends[at - 1] ?? start, end), style)),
+  };
+  const lines = breakParagraph(
+    root,
+    'p',
+    0,
+    200,
+    counting,
+    undefined,
+    null,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    flow
+  );
+  expect(lines.length).toBeGreaterThan(10);
+  for (const { spans } of lines.slice(0, -1)) expect(spans).toHaveLength(1);
+  // The word that crosses each line's end is measured once more, without its space.
+  expect(asked).toBeLessThan(lines.length * 2 + 10);
 });
 
 test('only plain text of the document takes the short path', () => {

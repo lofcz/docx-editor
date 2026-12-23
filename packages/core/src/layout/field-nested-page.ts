@@ -160,67 +160,63 @@ export interface NestedPageTracker {
   noteResult(visible: boolean, text?: string): void;
 }
 
-export function createNestedPageTracker(): NestedPageTracker {
-  let field: AllowlistedPageFieldMatch | null = null;
-  let deferred = false;
-  let lastDeferred: PageFieldMarker | null = null;
-  let level = 0;
-  let seen = false;
-  let visible = false;
-  let savedResult = '';
-  const reset = (): void => {
-    field = null;
-    deferred = false;
-    level = 0;
-    seen = false;
-    visible = false;
-    savedResult = '';
-  };
-  return {
-    get active(): boolean {
-      return field !== null;
-    },
-    onSeparate(next: NestedPageArming | null, atLevel: number): void {
-      if (field !== null) return;
-      if (next === null) return;
-      field = next.match;
-      deferred = next.deferred;
-      level = atLevel;
-      seen = false;
-      visible = false;
-      savedResult = '';
-    },
-    onEnd(atLevel: number, pageContext: FieldPageContext | undefined): string | null {
-      if (field === null || atLevel > level) return null;
-      const closesTracked = atLevel === level;
-      const suppressed = seen && !visible;
-      lastDeferred = null;
-      if (deferred && closesTracked && !suppressed) {
-        // The saved result measures the width; finalize paints each page's value over it.
-        const width = savedResult.length > 0 ? savedResult : PAGE_FIELD_PLACEHOLDER;
-        lastDeferred = pageFieldMarker(field.kind, field, savedResult);
-        reset();
-        return width;
-      }
-      const value =
-        closesTracked && pageContext && !suppressed
-          ? (pageFieldText(field, pageContext) ?? savedResult)
-          : '';
-      reset();
-      return closesTracked ? value : null;
-    },
-    takeDeferred(): PageFieldMarker | null {
-      const marker = lastDeferred;
-      lastDeferred = null;
-      return marker;
-    },
-    reset,
-    noteResult(wasVisible: boolean, text = ''): void {
-      seen = true;
-      if (!wasVisible) return;
-      visible = true;
-      // Unbounded like the outer field's saved text, which the paragraph scan budget bounds.
-      savedResult += text;
-    },
-  };
+export const createNestedPageTracker = (): NestedPageTracker => new PageTracker();
+
+class PageTracker implements NestedPageTracker {
+  private field: AllowlistedPageFieldMatch | null = null;
+  private deferred = false;
+  private lastDeferred: PageFieldMarker | null = null;
+  private level = 0;
+  private seen = false;
+  private visible = false;
+  private savedResult = '';
+
+  get active(): boolean {
+    return this.field !== null;
+  }
+
+  onSeparate(next: NestedPageArming | null, atLevel: number): void {
+    if (this.field !== null || next === null) return;
+    this.reset();
+    this.field = next.match;
+    this.deferred = next.deferred;
+    this.level = atLevel;
+  }
+
+  onEnd(atLevel: number, pageContext: FieldPageContext | undefined): string | null {
+    const { field, savedResult } = this;
+    if (field === null || atLevel > this.level) return null;
+    const closesTracked = atLevel === this.level;
+    const suppressed = this.seen && !this.visible;
+    const isDeferred = this.deferred && closesTracked && !suppressed;
+    // The saved result measures the width; finalize paints each page's value over it.
+    this.lastDeferred = isDeferred ? pageFieldMarker(field.kind, field, savedResult) : null;
+    this.reset();
+    if (isDeferred) return savedResult.length > 0 ? savedResult : PAGE_FIELD_PLACEHOLDER;
+    if (!closesTracked) return null;
+    return pageContext && !suppressed ? (pageFieldText(field, pageContext) ?? savedResult) : '';
+  }
+
+  takeDeferred(): PageFieldMarker | null {
+    const marker = this.lastDeferred;
+    this.lastDeferred = null;
+    return marker;
+  }
+
+  reset(): void {
+    this.field = null;
+    this.deferred = false;
+    this.level = 0;
+    this.seen = false;
+    this.visible = false;
+    this.savedResult = '';
+  }
+
+  noteResult(wasVisible: boolean, text = ''): void {
+    this.seen = true;
+    if (!wasVisible) return;
+    this.visible = true;
+    // Unbounded like the outer field's saved text, which the paragraph scan budget bounds.
+    this.savedResult += text;
+  }
 }
