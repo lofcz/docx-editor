@@ -142,9 +142,64 @@ function samePage(old: MadePage, content: PageContent, right: PageRecord): boole
   return rest(left) === rest(right);
 }
 
+/** The blocks of `run` that the later version does not hold. */
+function blocksGone(
+  before: readonly FlowBlock[],
+  after: readonly FlowBlock[],
+  { from, before: end, after: last }: BlockRun
+): ReadonlySet<string> {
+  const gone = new Set<string>();
+  for (let at = from; at < end; at += 1) gone.add(before[at]!.id);
+  for (let at = from; at < last; at += 1) gone.delete(after[at]!.id);
+  return gone;
+}
+
+/**
+ * The last part made of each block, by its start: a page that is filled again takes the parts of
+ * the pages that stood there. A part is found by its block, so nobody reads the other pages.
+ */
+class KnownParts {
+  private readonly byBlock = new Map<string, MadePart[]>();
+  /** The blocks with a new part since the last whole version. */
+  private readonly renewed = new Set<string>();
+
+  /** The part that starts where `placed` does. */
+  find(placed: PlacedBox): MadePart | undefined {
+    return this.byBlock.get(placed.block)?.find(({ part }) => sameStart(part.placed, placed));
+  }
+
+  add(made: MadePart): void {
+    const { placed } = made.part;
+    this.renewed.add(placed.block);
+    const own = this.byBlock.get(placed.block);
+    if (!own) {
+      this.byBlock.set(placed.block, [made]);
+      return;
+    }
+    const at = own.findIndex(({ part }) => sameStart(part.placed, placed));
+    if (at < 0) own.push(made);
+    else own[at] = made;
+  }
+
+  /** All `pages` stand: forget the parts that none of them holds, and the blocks that went. */
+  settle(pages: readonly MadePage[], went: Iterable<string>): void {
+    for (const block of went) this.byBlock.delete(block);
+    for (const block of this.renewed) {
+      const own = this.byBlock.get(block);
+      if (!own) continue;
+      // A page keeps its index as long as it keeps its parts.
+      const held = own.filter((made) => pages[made.part.page]?.parts.includes(made));
+      if (held.length === 0) this.byBlock.delete(block);
+      else if (held.length < own.length) this.byBlock.set(block, held);
+    }
+    this.renewed.clear();
+  }
+}
+
 export class PageRecords {
   /** Up to the count of the last update by their index, then those that can still stand. */
   private pages: readonly MadePage[] = [];
+  private readonly parts = new KnownParts();
   private spans: Spans = { first: [], last: [] };
   private records: readonly PageRecord[] = [];
   /** The blocks of the last whole version. */
@@ -232,10 +287,14 @@ export class PageRecords {
         }
       }
       const parts: MadePart[] = [];
+      const add = (own: MadePart): void => {
+        parts.push(own);
+        this.parts.add(own);
+      };
       for (const [at, placed] of places.entries()) {
         const position = nextPosition(flow, placed.block, parts[at - 1]?.part.position);
         const block = flow.blockAt(position)!;
-        const same = old?.parts[at] ?? others.replaced(placed);
+        const same = old?.parts[at] ?? this.parts.find(placed);
         const isBesideRun = position >= run.from - 1 && position <= run.after;
         const part: PlacedPart = {
           block,
@@ -257,7 +316,7 @@ export class PageRecords {
         };
         const isMoved = same !== undefined && sameButHeight(same.part, part);
         if (isMoved && same.part.placed.y === placed.y) {
-          parts.push({ part, fragment: same.fragment });
+          add({ part, fragment: same.fragment });
           continue;
         }
         this.made += 1;
@@ -266,7 +325,7 @@ export class PageRecords {
           rememberMoved(same.fragment, fragment);
         if (same?.fragment?.kind === 'table' && fragment?.kind === 'table')
           carryTableFragmentFacts(same.fragment, fragment);
-        parts.push({ part, fragment });
+        add({ part, fragment });
       }
       const fragments = parts.flatMap(({ fragment }) => fragment ?? []);
       const filled = source.page(index, fragments, content);
@@ -287,13 +346,18 @@ export class PageRecords {
         spans.first.push(firsts[at]!);
         spans.last.push(lasts[at]!);
       };
-      // At their index where they can be. Replaced pages last: a newer one has the better parts.
-      for (let at = end; at < before.length; at += 1) keep(at);
-      for (let at = 0; at < Math.min(end, before.length); at += 1)
-        if (before[at]!.content !== pages[at]!.content) keep(at);
+      // At their index where they can be, then those that stand at another one.
+      for (let at = end; at < Math.min(before.length, pages.length); at += 1) keep(at);
+      const isShifted = (at: number): boolean => before[at]!.content !== pages[at]?.content;
+      const still = new Set<PageContent>();
+      for (let at = end; at < pages.length; at += 1)
+        if (at >= before.length || isShifted(at)) still.add(pages[at]!.content);
+      for (let at = 0; still.size > 0 && at < before.length; at += 1)
+        if ((at < end || at >= pages.length) && still.has(before[at]!.content)) keep(at);
     }
     this.pages = made;
     this.spans = spans;
+    if (isWhole) this.parts.settle(made, blocksGone(earlier, flow.blocks, run));
     let isSame = records.length === this.records.length;
     for (let at = 0; isSame && at < records.length; at += 1)
       isSame = records[at] === this.records[at];
@@ -355,7 +419,6 @@ export class PageRecords {
 /** The earlier pages that do not stand at their index, read when one of them is asked for. */
 class OtherPages {
   private indexes: Map<PageContent, number> | null = null;
-  private parts: Map<string, MadePart[]> | null = null;
 
   constructor(
     private readonly before: readonly MadePage[],
@@ -371,31 +434,5 @@ class OtherPages {
       }
     }
     return this.indexes.get(content);
-  }
-
-  /** The part of a page that no longer stands which starts where `placed` does. */
-  replaced(placed: PlacedBox): MadePart | undefined {
-    this.parts ??= this.replacedParts();
-    return this.parts.get(placed.block)?.find(({ part }) => sameStart(part.placed, placed));
-  }
-
-  /** By block. Of two parts with one start, that of the newer page stands first. */
-  private replacedParts(): Map<string, MadePart[]> {
-    const found = new Map<string, MadePart[]>();
-    const stays = new Set<PageContent>();
-    for (let at = 0; at < this.now.length; at += 1) {
-      const { content } = this.now[at]!;
-      if (content !== this.before[at]?.content) stays.add(content);
-    }
-    for (let at = 0; at < this.before.length; at += 1) {
-      const { content, parts } = this.before[at]!;
-      if (content === this.now[at]?.content || stays.has(content)) continue;
-      for (const made of parts) {
-        const own = found.get(made.part.placed.block);
-        if (own) own.push(made);
-        else found.set(made.part.placed.block, [made]);
-      }
-    }
-    return found;
   }
 }
