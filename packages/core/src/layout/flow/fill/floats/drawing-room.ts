@@ -150,6 +150,8 @@ interface PlacedText {
   readonly column: number;
   readonly top: number;
   readonly bottom: number;
+  /** The space below its last line that a positioned table must not reach (`tableBandSpaceAfter`). */
+  readonly spaceAfter: number;
   readonly part: PlacedBox;
   readonly region: ColumnRegion;
   /** Null where the lines of its box hold. */
@@ -827,8 +829,11 @@ class DrawingRoom implements FloatRoom {
     region: ColumnRegion
   ): number {
     const { id } = entry.paragraph;
-    // Its own floats move with the text, so they never move where it lands.
-    const zones = this.zones().filter(({ anchorParagraphId }) => anchorParagraphId !== id);
+    // Its own floats move with the text, so they never move where it lands. The next table of a
+    // paragraph measures from where the flow stands, whatever another table does to the text.
+    const zones = this.zones().filter(
+      ({ anchorParagraphId, sourceKind }) => anchorParagraphId !== id && sourceKind !== 'table'
+    );
     const [line] = zones.length > 0 ? this.breaker(entry, index, place, region, zones)() : [];
     const band = line
       ? topAndBottomSkipBeforeLine(place.top, line.height, zones, place.spaceBefore)
@@ -837,7 +842,7 @@ class DrawingRoom implements FloatRoom {
   }
 
   /**
-   * How far the floats of other paragraphs move the first line of one down. Its positioned tables
+   * How far the pictures of other paragraphs move the first line of one down. Its positioned tables
    * measure from there (`w:tblpY`), so text and table keep the distance that the author gave them.
    */
   private landing(paragraph: string): number {
@@ -869,8 +874,10 @@ class DrawingRoom implements FloatRoom {
     }
     this.askFor(zones);
     const { section, column } = region;
+    const { compatibilityMode } = this.layout.context.options;
+    const spaceAfter = part.to ? 0 : tableBandSpaceAfter(compatibilityMode, block.space.after);
     this.texts.push({
-      ...{ entry, section, index, column, top: part.y, bottom },
+      ...{ entry, section, index, column, top: part.y, bottom, spaceAfter },
       ...{ part, region, open: own },
     });
     return this.asksAgain ? 'refill' : 'stays';
@@ -1127,11 +1134,15 @@ class DrawingRoom implements FloatRoom {
         .some(({ top, bottom }) => from < bottom - TOUCH && from + tall > top + TOUCH)
     )
       return true;
-    return this.texts.slice(0, texts).some(({ entry, section, index, column, top, bottom }) =>
-      this.wrapIn(section)
-        .select(entry, index, column, [zone])
-        .some(({ verticalBand: { y, height } }) => y < bottom - TOUCH && y + height > top + TOUCH)
-    );
+    const coversSpace = zone.sourceKind === 'table' && zone.input.mode === 'topAndBottom';
+    return this.texts
+      .slice(0, texts)
+      .some(({ entry, section, index, column, top, bottom, spaceAfter }) => {
+        const end = bottom + (coversSpace ? spaceAfter : 0);
+        return this.wrapIn(section)
+          .select(entry, index, column, [zone])
+          .some(({ verticalBand: { y, height } }) => y < end - TOUCH && y + height > top + TOUCH);
+      });
   }
 
   /** Puts the floats on the page that a part anchors: waiting frames, and drawings of its lines. */
