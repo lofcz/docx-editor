@@ -24,15 +24,14 @@ test('explicit ignored effects are reported even when a shape projects', () => {
   ]);
   expect(partial.entries[0]!.issues[0]!.nodeId).not.toBe(partial.entries[0]!.nodeId);
 });
-test('floating opaque VML and malformed drawings remain in the source inventory', () => {
+test('a floating VML shape is projected, and a malformed drawing remains in the inventory', () => {
   const report = inspect(
     '<w:pict><v:arc style="position:absolute;width:100pt;height:50pt"/></w:pict><w:drawing/>'
   );
-  expect(report.entries).toHaveLength(2);
-  for (const entry of report.entries) {
-    expect(entry.state).toBe('unplaced');
-    expect(entry.issues).toContainEqual(expect.objectContaining({ code: 'unplaced-drawing' }));
-  }
+  expect(report.entries.map(({ state }) => state)).toEqual(['projected', 'unplaced']);
+  expect(report.entries[1]!.issues).toContainEqual(
+    expect.objectContaining({ code: 'unplaced-drawing' })
+  );
 });
 test('a saved fallback retains both branches without reporting effects from the unused choice', () => {
   const report = inspect(
@@ -146,8 +145,5 @@ test('support gives one verdict: native, partial with issues, or unrendered', as
     inspect(previewShape('<a:scene3d><a:camera prst="orthographicFront"/></a:scene3d>')).entries[0]!
       .support
   ).toBe('partial');
-  const unplaced = inspect(
-    '<w:pict><v:arc style="position:absolute;width:100pt;height:50pt"/></w:pict>'
-  );
-  expect(unplaced.entries[0]!.support).toBe('unrendered');
+  expect(inspect('<w:drawing/>').entries[0]!.support).toBe('unrendered');
 });

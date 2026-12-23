@@ -36,6 +36,19 @@ function collectBlockDrawings(blocks: readonly BlockFragmentRecord[], out: Drawi
   }
 }
 
+/**
+ * A text box, also one with a picture in it: a legacy box of that kind is laid out as a group of
+ * the picture and one text of the size of the box.
+ */
+function isTextbox({ textboxStory, groupTextboxStories, width, height }: Drawing): boolean {
+  return (
+    textboxStory !== undefined ||
+    !!groupTextboxStories?.some(
+      ({ box }) => Math.abs(box.width - width) < 1 && Math.abs(box.height - height) < 1
+    )
+  );
+}
+
 function pageNonTextboxDrawings(page: PageRecord): readonly Drawing[] {
   const cached = pageDrawingsCache.get(page);
   if (cached !== undefined) return cached;
@@ -142,7 +155,7 @@ export function markdownWarnings(
       const drawing = drawings[d]!;
       // A hidden record (an MC wrap footprint) has no content to omit.
       if (drawing.accessibility.hidden || media?.represented.has(drawingKey(drawing))) continue;
-      const textbox = drawing.textboxStory !== undefined;
+      const textbox = isTextbox(drawing);
       const code = textbox ? 'omitted-textbox' : 'omitted-drawing';
       // Each omitted chart gets its own warning that says why, up to a cap per page.
       const chart = textbox ? undefined : drawing.chart;

@@ -13,8 +13,8 @@ test('plain text with bundled fonts has no warnings', async () => {
   expect(Object.isFrozen(result.warnings)).toBe(true);
 });
 
-test('reports legacy text boxes even when layout omits their records', async () => {
-  // A picture fill is outside the laid-out subset, so these boxes produce no records.
+test('reports a legacy text box with a picture in it like any other text box', async () => {
+  // The box is laid out as a picture with its text on top (`groupTextboxStories`).
   const textbox =
     '<w:p><w:r><w:pict><v:shape id="box" type="#_x0000_t202" xmlns:v="urn:schemas-microsoft-com:vml" ' +
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
@@ -32,8 +32,8 @@ test('reports legacy text boxes even when layout omits their records', async () 
   expect(result.warnings).toEqual([
     {
       code: 'omitted-textbox',
-      message: 'Legacy text box content in /word/document.xml may be omitted from Markdown.',
-      partName: '/word/document.xml',
+      message: 'Text box content is omitted from Markdown.',
+      pageNumber: 1,
     },
   ]);
 });
@@ -65,7 +65,7 @@ test('reports failed origins and the substitute of a missing font in best-effort
   expect(result.warnings.some((warning) => warning.code === 'incomplete-font')).toBe(false);
 });
 
-test('reports unsupported legacy shapes that never produce drawing records', async () => {
+test('reports a legacy shape like any other shape', async () => {
   const result = await exportMarkdown(
     docx(
       '<w:p><w:r><w:t>Body</w:t></w:r></w:p>' +
@@ -78,9 +78,8 @@ test('reports unsupported legacy shapes that never produce drawing records', asy
   expect(result.warnings).toEqual([
     {
       code: 'omitted-drawing',
-      partName: '/word/document.xml',
-      message:
-        'Legacy images or shapes in /word/document.xml are omitted from Markdown and may affect page breaks.',
+      message: 'Images and shapes are omitted from Markdown.',
+      pageNumber: 1,
     },
   ]);
 });
@@ -283,7 +282,7 @@ test('reports a laid-out legacy text box like any other text box', async () => {
   ]);
 });
 
-test('reports unsupported content nested in a laid-out legacy text box', async () => {
+test('one warning stands for a legacy text box and the shape in its text', async () => {
   const inner =
     '<w:p><w:r><w:pict><v:arc xmlns:v="urn:schemas-microsoft-com:vml" ' +
     'style="position:absolute;width:20pt;height:20pt"/></w:pict></w:r></w:p>';
@@ -295,10 +294,11 @@ test('reports unsupported content nested in a laid-out legacy text box', async (
         '</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>'
     )
   );
-  expect(result.warnings).toContainEqual({
-    code: 'omitted-drawing',
-    partName: '/word/document.xml',
-    message:
-      'Legacy images or shapes in /word/document.xml are omitted from Markdown and may affect page breaks.',
-  });
+  expect(result.warnings).toEqual([
+    {
+      code: 'omitted-textbox',
+      message: 'Text box content is omitted from Markdown.',
+      pageNumber: 1,
+    },
+  ]);
 });
