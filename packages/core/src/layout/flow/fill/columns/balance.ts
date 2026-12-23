@@ -78,11 +78,15 @@ function lowestColumnBreak(placed: readonly PlacedBox[], reader: BlockReader, to
   return lowest;
 }
 
-function breakIn(lines: LineProfile, { y, spaceBefore, ruleRoom, from, to }: PlacedBox): number {
-  const end = to ? lineAt(lines, to) : lineCount(lines);
+function breakIn(
+  lines: LineProfile,
+  { y, spaceBefore, ruleRoom, from, to, beside }: PlacedBox
+): number {
+  const first = beside ? from : null;
+  const end = to ? lineAt(lines, to, first) : lineCount(lines);
   let bottom = y + spaceBefore + ruleRoom;
   let lowest = 0;
-  for (let line = lineAt(lines, from); line < end; line += 1) {
+  for (let line = lineAt(lines, from, first); line < end; line += 1) {
     bottom += lines.heights[line]!;
     if (lines.flags[line]! & LINE_FLAGS.columnBreakAfter) lowest = bottom;
   }

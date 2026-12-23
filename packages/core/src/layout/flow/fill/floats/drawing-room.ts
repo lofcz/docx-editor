@@ -69,7 +69,7 @@ import type {
   NoteRoom,
   ParagraphBeside,
 } from '../page-parts.ts';
-import { lineFrom } from '../line-runs.ts';
+import { endAmong, lineFrom, withoutShown } from '../line-runs.ts';
 import type { FloatLayout } from './float-layout.ts';
 import { PageFrames, type FramePictures } from './page-frames.ts';
 import { PageTables, tableZoneName, type CellsOfTable } from './page-tables.ts';
@@ -419,7 +419,7 @@ class DrawingRoom implements FloatRoom {
         )
       : others;
     const isClear = zones.length === 0 && profile.anchors.length === 0 && !isRefused && !this.waits;
-    const hasLine = lineFrom(profile.lines, place.offset).exact;
+    const hasLine = lineFrom(profile.lines, place).exact;
     if (isClear && hasLine && entry.available === input.widthPt) return null;
     return (this.open = this.opened(block, entry, index, place, region, zones));
   }
@@ -431,9 +431,10 @@ class DrawingRoom implements FloatRoom {
     {
       opens,
       offset,
+      skipped,
       top,
       spaceBefore,
-    }: Pick<BesidePlace, 'opens' | 'offset' | 'top' | 'spaceBefore'>,
+    }: Pick<BesidePlace, 'opens' | 'offset' | 'skipped' | 'top' | 'spaceBefore'>,
     region: ColumnRegion,
     zones: readonly ExclusionZone[]
   ): (omitted?: string) => readonly PendingLine[] {
@@ -470,7 +471,8 @@ class DrawingRoom implements FloatRoom {
         },
         layout.columnsOf(region.section).count > 1 ? region.width : undefined
       );
-      return breakPreparedParagraph({ ...request, cache: undefined, cacheKey: null });
+      const lines = breakPreparedParagraph({ ...request, cache: undefined, cacheKey: null });
+      return withoutShown(lines, { offset, ...(skipped ? { skipped } : {}) });
     };
   }
 
@@ -898,7 +900,7 @@ class DrawingRoom implements FloatRoom {
   /** Puts the floats on the page that a part anchors: waiting frames, and drawings of its lines. */
   private publish(
     { entry, broken, opens, skips, top, opening }: OpenParagraph,
-    part: Pick<PlacedBox, 'y' | 'to' | 'spaceBefore' | 'ruleRoom'>,
+    part: Pick<PlacedBox, 'y' | 'from' | 'to' | 'spaceBefore' | 'ruleRoom'>,
     bottom: number,
     region: ColumnRegion
   ): void {
@@ -907,7 +909,7 @@ class DrawingRoom implements FloatRoom {
     const { options, measurer } = context;
     const { paragraph, indent, available, props, alignment } = entry;
     const { to } = part;
-    const end = to ? broken.findIndex(({ start }) => start === to.offset) : broken.length;
+    const end = endAmong(broken, part.from, to);
     const range = {
       start: opens ? 0 : broken[0]!.start,
       end: to ? broken[end - 1]!.end : Infinity,
@@ -1006,13 +1008,15 @@ class DrawingRoom implements FloatRoom {
       const { entry, part, region, open, top, bottom } = text;
       const broken =
         open?.broken ??
-        breakPreparedParagraph({
-          ...paragraphLinesRequest(this.layout.context, entry, part.from.offset),
-          cache: undefined,
-          cacheKey: null,
-        });
-      const { to } = part;
-      const end = to ? broken.findIndex(({ start }) => start === to.offset) : broken.length;
+        withoutShown(
+          breakPreparedParagraph({
+            ...paragraphLinesRequest(this.layout.context, entry, part.from.offset),
+            cache: undefined,
+            cacheKey: null,
+          }),
+          part.from
+        );
+      const end = endAmong(broken, part.from, part.to);
       const skips = open ? { skips: open.skips } : {};
       const isEnd = end === broken.length;
       const lines = this.linesOf(entry, broken.slice(0, end), isEnd, { part, region, ...skips });

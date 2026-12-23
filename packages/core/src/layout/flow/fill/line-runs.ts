@@ -1,6 +1,7 @@
 // What the page rules ask of the lines of one paragraph profile.
 
 import { LINE_FLAGS, type LineProfile, type ParagraphProfile } from '../../boxes/block-box.ts';
+import type { PendingLine } from '../../pending-line.ts';
 import type { FlowPlace } from '../flow-token.ts';
 import type { FlowRules } from './flow-rules.ts';
 
@@ -42,8 +43,52 @@ export function holdsOnlyBreaks(lines: LineProfile, from: number, to: number): b
   return true;
 }
 
-/** The line that a place names. Places are written from the same offsets. */
-export function lineAt(lines: LineProfile, place: FlowPlace): number {
+/** The place where a line starts. Below lines with the same offset it says how many there are. */
+export function placeOf(
+  { offsets }: LineProfile,
+  block: string,
+  line: number,
+  /** Where the lines go on, when they are those of a later page alone. */
+  first: Shown | null = null
+): FlowPlace {
+  const offset = offsets[line]!;
+  let above = line;
+  while (above > 0 && offsets[above - 1] === offset) above -= 1;
+  const skipped = line - above + shownBefore(first, offset);
+  return { block, offset, ...(skipped > 0 ? { skipped } : {}) };
+}
+
+/** An offset, and the lines at it that stand on earlier pages (`FlowPlace.skipped`). */
+type Shown = Pick<FlowPlace, 'offset' | 'skipped'>;
+const shownBefore = (first: Shown | null, offset: number): number =>
+  first?.offset === offset ? (first.skipped ?? 0) : 0;
+
+/**
+ * The lines of a paragraph from `from` on, out of lines that were broken from its offset on. A
+ * field's result has one offset, so its lines are broken again from the first one.
+ */
+export function withoutShown(
+  broken: readonly PendingLine[],
+  { offset, skipped = 0 }: Shown
+): readonly PendingLine[] {
+  let same = 0;
+  while (same < skipped && same < broken.length - 1 && broken[same]!.start === offset) same += 1;
+  return same > 0 ? broken.slice(same) : broken;
+}
+
+/** The place of `to` among lines that go on at `from`, or their end. */
+export function endAmong(
+  broken: readonly PendingLine[],
+  from: Shown,
+  to: FlowPlace | null
+): number {
+  if (!to) return broken.length;
+  const first = broken.findIndex(({ start }) => start === to.offset);
+  return first + (to.skipped ?? 0) - shownBefore(from, to.offset);
+}
+
+/** The line that a place names. `first` as in `placeOf`, for lines that start there. */
+export function lineAt(lines: LineProfile, place: FlowPlace, first: Shown | null = null): number {
   let [low, high] = [0, lineCount(lines)];
   while (low < high) {
     const middle = (low + high) >> 1;
@@ -52,7 +97,7 @@ export function lineAt(lines: LineProfile, place: FlowPlace): number {
   }
   if (lines.offsets[low] !== place.offset)
     throw new Error(`No line of ${place.block} starts at ${place.offset}`);
-  return low;
+  return low + (place.skipped ?? 0) - shownBefore(first, place.offset);
 }
 
 /**
@@ -61,11 +106,14 @@ export function lineAt(lines: LineProfile, place: FlowPlace): number {
  */
 export function lineFrom(
   lines: LineProfile,
-  offset: number
+  { offset, skipped = 0 }: Shown
 ): { readonly line: number; readonly exact: boolean } {
+  const last = lineCount(lines) - 1;
   let line = 0;
-  while (line < lineCount(lines) - 1 && lines.offsets[line + 1]! <= offset) line += 1;
-  return { line, exact: lines.offsets[line] === offset };
+  while (line < last && lines.offsets[line]! < offset && lines.offsets[line + 1]! <= offset)
+    line += 1;
+  const exact = lines.offsets[line] === offset;
+  return { line: exact ? Math.min(last, line + skipped) : line, exact };
 }
 
 /**

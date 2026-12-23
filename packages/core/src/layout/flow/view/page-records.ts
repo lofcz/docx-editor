@@ -86,7 +86,7 @@ function sameShape(left: PlacedBox, right: PlacedBox): boolean {
 
 /** The name of a part by its block and the place where it starts. */
 const startOf = ({ block, from }: PlacedBox): string =>
-  `${block} ${from.offset}${from.row ? ` ${from.row.row}` : ''}`;
+  `${block} ${from.offset} ${from.skipped ?? 0}${from.row ? ` ${from.row.row}` : ''}`;
 
 /** The place of a block. Most blocks of a page stand right after the one before them. */
 function nextPosition(flow: StoryFlow, block: string, before: number | undefined): number {

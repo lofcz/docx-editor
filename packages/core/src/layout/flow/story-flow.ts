@@ -77,7 +77,11 @@ class StorySource implements FlowSource<PageContent> {
     if (!left.at || !right.at) return Number(!left.at) - Number(!right.at);
     const [a, b] = [this.positionOf(left.at.block), this.positionOf(right.at.block)];
     if (a !== b) return a - b;
-    return left.at.offset - right.at.offset || this.compareRows(a, left.at.row, right.at.row);
+    return (
+      left.at.offset - right.at.offset ||
+      (left.at.skipped ?? 0) - (right.at.skipped ?? 0) ||
+      this.compareRows(a, left.at.row, right.at.row)
+    );
   }
 
   tokenAt(position: number): FlowToken {
@@ -149,7 +153,7 @@ class StorySource implements FlowSource<PageContent> {
 }
 
 const isStart = (place: FlowPlace, block: FlowBlock): boolean =>
-  !place.row && place.offset === startOf(block).offset;
+  !place.row && !place.skipped && place.offset === startOf(block).offset;
 
 class StoryCursor implements BlockCursor {
   readonly before: FlowBlock | undefined;

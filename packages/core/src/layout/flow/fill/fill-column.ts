@@ -28,6 +28,7 @@ import {
   linesHeight,
   openingEnd,
   opensWithBreak,
+  placeOf,
   sharesBorders,
 } from './line-runs.ts';
 import type { ColumnFill, ColumnRegion, PageRoom } from './page-parts.ts';
@@ -169,7 +170,7 @@ class ColumnRun {
         return { end: token(startOf(block)), why: 'full' };
       }
       this.reader.next();
-      const starts = !from || (!from.row && from.offset === startOf(block).offset);
+      const starts = !from || (!from.row && !from.skipped && from.offset === startOf(block).offset);
       const taken = starts && floats?.takes(block, this.y, this.region, this.bottomWith);
       if (taken) {
         if (taken === 'cut') [this.after, this.opensSection] = [0, false];
@@ -433,10 +434,10 @@ class ColumnRun {
     const start = !place
       ? 0
       : this.room.floats
-        ? lineFrom(clear, place.offset).line
+        ? lineFrom(clear, place).line
         : lineAt(clear, place);
     const offset = place?.offset ?? clear.offsets[0] ?? 0;
-    const opens = offset === (clear.offsets[0] ?? 0);
+    const opens = offset === (clear.offsets[0] ?? 0) && !place?.skipped;
     const origin = this.y;
     /** Its positioned tables can stay when the paragraph goes. */
     const before = this.room.notes?.mark();
@@ -476,6 +477,7 @@ class ColumnRun {
         block,
         {
           offset,
+          ...(place?.skipped ? { skipped: place.skipped } : {}),
           opens,
           top: this.y + opening.spaceBefore + opening.ruleRoom,
           spaceBefore: opening.spaceBefore,
@@ -489,10 +491,8 @@ class ColumnRun {
     const priced = (rules.keepNext && beside?.priced()) || lines;
     const from = beside ? 0 : start;
     const count = lineCount(lines);
-    const placeAt = (line: number): FlowPlace => ({
-      block: block.id,
-      offset: lines.offsets[line]!,
-    });
+    const placeAt = (line: number): FlowPlace =>
+      placeOf(lines, block.id, line, beside ? place : null);
 
     // A mark that takes no room shows no rules, so the box above it closes on its own.
     const next = this.reader.peekIn(this.region.section, 1);

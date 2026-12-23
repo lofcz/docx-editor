@@ -117,8 +117,9 @@ export interface NoteRoom {
 
 /** Where a paragraph, or the rest of it, starts beside the floats of its page. */
 export interface BesidePlace {
-  /** The model offset of the first line, and whether that line opens the paragraph. */
+  /** The place of the first line (`FlowPlace`), and whether that line opens the paragraph. */
   readonly offset: number;
+  readonly skipped?: number;
   readonly opens: boolean;
   /** The top of the first line, below the space and the rule above it. */
   readonly top: number;
