@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlPart } from '../../store/package/ooxml-tree.ts';
+import { applyTreeOp } from '../../store/store/tree-ops.ts';
+import { createLayoutSession } from '../layout-session.ts';
 import { hitTestFragments, hitTestPage } from '../semantic-hit-test.ts';
 import {
   caretAt,
@@ -31,6 +33,45 @@ function firstTable(result: SemanticLayout): TableFragmentRecord {
   if (table?.kind !== 'table') throw new Error('expected table');
   return table;
 }
+
+test('turned text of a merge runs along the rows that its page shows, also after an edit', () => {
+  const turned = '<w:textDirection w:val="btLr"/>';
+  const cell = (props: string, content: string): string =>
+    `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${props}</w:tcPr>${content}</w:tc>`;
+  const row = (merge: string, text: string): string =>
+    `<w:tr><w:trPr><w:trHeight w:val="600"/></w:trPr>${cell(merge + turned, text)}${cell('', paragraph('x'))}</w:tr>`;
+  const table =
+    '<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>' +
+    row('<w:vMerge w:val="restart"/>', paragraph('abcdefghijklmnopqrst')) +
+    row('<w:vMerge/>', '<w:p/>').repeat(3) +
+    '</w:tbl>';
+  for (let above = 40; above <= 47; above += 1) {
+    let part = loadPart(paragraph('P').repeat(above) + table + paragraph('After'));
+    const options = { measurer: createFixedMeasurer() };
+    const session = createLayoutSession();
+    for (let revision = 0; revision < 4; revision += 1) {
+      const result = layoutSemanticDocument(part, revision, { ...options, session });
+      const heads = result.pages.flatMap(({ fragments }) =>
+        fragments.flatMap((block) => (block.kind === 'table' ? [block.rows[0]!.cells[0]!] : []))
+      );
+      const head = heads.find(({ blocks }) => blocks.length > 0)!;
+      const block = head.blocks[0]!;
+      if (block.kind !== 'paragraph') throw new Error('expected paragraph');
+      const [line, next] = block.lines;
+      // The first line is full: it leaves no room for another letter of the fixed measurer.
+      if (next) expect(line!.box.width + 6).toBeGreaterThan(head.box.height - 12);
+      expect(line!.box.width).toBeLessThanOrEqual(head.box.height);
+      expect({ above, revision, pages: result.pages }).toEqual({
+        ...{ above, revision },
+        pages: layoutSemanticDocument(part, revision, options).pages,
+      });
+      const paragraphId = revision % 2 ? block.paragraphId : '/word/document.xml#0.0.1';
+      const applied = applyTreeOp(part, { op: 'insertText', paragraphId, offset: 0, text: 'a' });
+      if (!applied.ok) throw new Error('the text did not go in');
+      part = applied.part;
+    }
+  }
+});
 
 describe('bottom-to-top table cell text', () => {
   test('reads the Strict value lr as btLr', () => {

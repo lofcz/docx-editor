@@ -64,6 +64,16 @@ export function holdsText(row: SemanticTableRow): boolean {
 }
 const textRows = new WeakMap<SemanticTableRow, boolean>();
 
+/**
+ * Whether a merge with turned text starts in the row. Its lines are as long as the rows below it
+ * on the page are high together, so the row alone does not tell how it looks.
+ */
+const turnsWithRowsBelow = ({ cells }: SemanticTableRow): boolean =>
+  cells.some(
+    ({ textDirection, headsVerticalMerge, restartsVerticalMerge }) =>
+      textDirection !== 'horizontal' && (headsVerticalMerge || restartsVerticalMerge)
+  );
+
 /** Equal plain data, with maps by their entries. */
 function same(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
@@ -164,7 +174,7 @@ export class TableRowBoxes {
     base: TableFlowDeps,
     asRepeat = false
   ): RowBox | null {
-    if (deps.pageExclusionZones?.().length || !holdsText(row)) return null;
+    if (deps.pageExclusionZones?.().length || !holdsText(row) || turnsWithRowsBelow(row)) return null;
     const own = ownInputs(row, deps, base, grid.cellSpacingPt === 0);
     const ways = this.boxes.get(row.id) ?? [];
     const known = ways.find(
