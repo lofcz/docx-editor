@@ -46,6 +46,11 @@ export interface LayoutProgress {
    * pass ends, so it need not place every later row first.
    */
   readonly inTable?: boolean;
+  /**
+   * The pages on the screen stand (`SemanticLayoutOptions.pageAfterView`) and later ones are
+   * still open. A pass that goes on after a pause fills none of the pages again.
+   */
+  readonly coversView?: boolean;
 }
 
 /** Steps that end with a `T`, reporting progress at some pause points. */

@@ -283,6 +283,12 @@ export interface SemanticLayoutOptions {
    * responsive; the final pass has no limit. @internal
    */
   readonly bodyBlockLimit?: number;
+  /**
+   * The last page that the host shows, asked once while pages are laid out. As soon as it
+   * stands, the pass reports the pages so far, and the host can show them before the rest.
+   * @internal
+   */
+  readonly pageAfterView?: () => number | undefined;
   /** Lay out with today's driver alone, to compare the page flow with it. @internal */
   readonly comparedDriver?: true;
 }

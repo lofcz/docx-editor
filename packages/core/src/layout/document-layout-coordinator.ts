@@ -93,6 +93,7 @@ export const SEMANTIC_LAYOUT_OPTION_ROLES = Object.freeze({
   emptyTocPlaceholderParagraphIds: 'layout-internal',
   emptyTocSuppressedResultParagraphIds: 'layout-internal',
   bodyBlockLimit: 'document-coordinator',
+  pageAfterView: 'document-coordinator',
   comparedDriver: 'layout-internal',
 } satisfies Readonly<Record<keyof SemanticLayoutOptions, SemanticLayoutOptionRole>>);
 
@@ -138,6 +139,8 @@ export interface LayoutDocumentViewOptions {
   readonly revisionAuthorFilter?: RevisionAuthorFilter;
   /** Lay out only this many body blocks; see `SemanticLayoutOptions.bodyBlockLimit`. */
   readonly bodyBlockLimit?: number;
+  /** The last page on the screen; see `SemanticLayoutOptions.pageAfterView`. */
+  readonly pageAfterView?: () => number | undefined;
   /** Live-view widget reservations; see `SemanticLayoutOptions.blockReservations`. */
   readonly blockReservations?: BlockReservations;
   readonly contentControlCollapse?: SemanticLayoutOptions['contentControlCollapse'];
@@ -173,6 +176,7 @@ const _LAYOUT_DOCUMENT_VIEW_OPTION_SINKS = {
   displayMode: 'both',
   revisionAuthorFilter: 'both',
   bodyBlockLimit: 'semantic-layout',
+  pageAfterView: 'semantic-layout',
   blockReservations: 'semantic-layout',
   contentControlCollapse: 'semantic-layout',
 } as const satisfies Readonly<Record<keyof LayoutDocumentViewOptions, LayoutDocumentViewSink>>;
@@ -253,6 +257,7 @@ function* layoutDocumentViewInModeSteps(
     displayMode: options.displayMode,
     revisionAuthorFilter: options.revisionAuthorFilter,
     bodyBlockLimit: options.bodyBlockLimit,
+    pageAfterView: options.pageAfterView,
     blockReservations: options.blockReservations,
     contentControlCollapse: options.contentControlCollapse,
   } satisfies Record<CoordinatorInputsFor<'semantic-layout'>, unknown>;
@@ -288,6 +293,7 @@ function* layoutDocumentViewInModeSteps(
     displayMode: semanticInputs.displayMode,
     revisionAuthorFilter: semanticInputs.revisionAuthorFilter,
     bodyBlockLimit: semanticInputs.bodyBlockLimit,
+    pageAfterView: semanticInputs.pageAfterView,
     blockReservations: semanticInputs.blockReservations,
     contentControlCollapse: semanticInputs.contentControlCollapse,
   } satisfies SemanticLayoutOptions & Record<DocumentCoordinatedSemanticOption, unknown>;

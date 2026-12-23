@@ -434,6 +434,11 @@ export class DocumentFlow {
     return true;
   }
 
+  /** Every page stands. */
+  get settled(): boolean {
+    return this.flow!.settled;
+  }
+
   /** Pages from the first on that stand already, while later ones are still to be filled. */
   get ready(): number {
     // The headers of the pages can still get the room of another page count.
