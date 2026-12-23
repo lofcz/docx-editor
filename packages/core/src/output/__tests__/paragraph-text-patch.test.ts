@@ -129,3 +129,58 @@ test('a host keeps the blocks of a page when a paragraph is split after a key', 
   paintSemanticLayout(fresh, steps[2]!, { scale: 1 });
   expect(host.innerHTML).toBe(fresh.innerHTML);
 });
+
+/** The caret of `node` after "replace data" (DOM Standard, steps 8 to 11), which happy-dom leaves out. */
+function movesCaretAsBrowsersDo(native: Selection): () => void {
+  const { insertData, deleteData, replaceData } = Text.prototype;
+  const replace = (node: Text, offset: number, count: number, data: string) => {
+    const [at, inside] = [native.anchorOffset, native.anchorNode === node];
+    replaceData.call(node, offset, count, data);
+    if (!inside) return;
+    const moved = at <= offset ? at : at <= offset + count ? offset : at + data.length - count;
+    native.collapse(node, moved);
+  };
+  Text.prototype.replaceData = function (this: Text, offset, count, data) {
+    replace(this, offset, count, data);
+  };
+  Text.prototype.insertData = function (this: Text, offset, data) {
+    replace(this, offset, 0, data);
+  };
+  Text.prototype.deleteData = function (this: Text, offset, count) {
+    replace(this, offset, count, '');
+  };
+  return () => void Object.assign(Text.prototype, { insertData, deleteData, replaceData });
+}
+
+test('the caret of the browser follows typed text without a selection write', () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const mounted = mountPaginatedSurface(container, docx(body), { scale: 1 });
+  if (!mounted.ok) throw new Error(mounted.reason);
+  const { surface } = mounted;
+  const native = document.getSelection()!;
+  const write = native.setBaseAndExtent.bind(native);
+  const restoreText = movesCaretAsBrowsersDo(native);
+  let writes = 0;
+  native.setBaseAndExtent = (...ends) => {
+    writes += 1;
+    write(...ends);
+  };
+  try {
+    const at = { paragraphId: surface.session.paragraphIds()[1]!, offset: 12 };
+    surface.setSelection({ anchor: at, head: at });
+    writes = 0;
+    for (const letter of ['q', 'x', 'q']) {
+      const before = (native.anchorNode as Text).data.slice(0, native.anchorOffset);
+      surface.type(letter);
+      surface.flushPendingInput();
+      expect((native.anchorNode as Text).data.slice(0, native.anchorOffset)).toBe(before + letter);
+    }
+    expect(writes).toBe(0);
+  } finally {
+    native.setBaseAndExtent = write;
+    restoreText();
+    surface.destroy();
+    container.remove();
+  }
+});

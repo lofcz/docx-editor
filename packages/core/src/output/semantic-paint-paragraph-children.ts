@@ -212,7 +212,18 @@ function setRunText(node: Text, value: string): void {
   while (start < common && before[start] === value[start]) start++;
   while (end < common - start && before[before.length - end - 1] === value[value.length - end - 1])
     end++;
-  node.replaceData(start, before.length - start - end, value.slice(start, value.length - end));
+  const removed = before.length - start - end;
+  const added = value.slice(start, value.length - end);
+  if (removed > 0 || start === 0) {
+    node.replaceData(start, removed, added);
+    return;
+  }
+  // A caret at the offset of an insertion stays before the new text (DOM Standard, "replace data",
+  // steps 8 to 11), and the editor would have to write the selection after every typed letter.
+  // Put in before the letter that precedes it, the text takes that caret along; the letter then
+  // stands twice, and its old copy goes.
+  node.insertData(start - 1, before[start - 1]! + added);
+  node.deleteData(start + added.length, 1);
 }
 
 function plainRun(node: HTMLElement | undefined): node is HTMLElement {
