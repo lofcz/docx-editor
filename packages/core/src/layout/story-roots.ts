@@ -645,24 +645,29 @@ const styleReachesNeighbours = (node: OoxmlNode, styles: StyleCascadeTable | und
 /** Changed children past this many lay the story's blocks out again. */
 const MAX_CARRIED_CHANGES = 8;
 
+/** One change of a block list: `[at, at + count)` became `now`. */
+interface BlockSplice {
+  readonly at: number;
+  readonly count: number;
+  readonly now: readonly OoxmlElement[];
+}
+
 /**
- * The previous block list with one run of children replaced by another: an Enter, a join, a
+ * Where a run of children that replaced another stands in the block list: an Enter, a join, a
  * deleted or a pasted run of w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) and w:tbl. The new blocks and
  * the paragraphs beside them must stand alone, before the edit and after it, including
  * w:vanish and w:specVanish (CT_OnOff, §§17.3.2.41, 17.3.2.36) on their marks. A hidden or
  * merged mark can change either neighbour. Then no other block can have changed.
  */
-function splicedBlocks(
+function blockSplice(
   previous: readonly OoxmlNode[],
   children: readonly OoxmlNode[],
   { from, to, nextFrom, nextTo }: ChildSplice,
-  blocks: OoxmlElement[],
+  blocks: readonly OoxmlElement[],
   flow: (children: readonly OoxmlNode[]) => OoxmlElement[],
   reachesFields: (before: OoxmlElement, after: OoxmlElement) => boolean,
   styles?: StyleCascadeTable
-): OoxmlElement[] | undefined {
-  // A separate numbering flow also needs the removed paragraphs in order.
-  if (numberingFlowBlocks(blocks) !== blocks) return;
+): BlockSplice | undefined {
   const isBlock = (node: OoxmlNode | undefined): node is OoxmlElement =>
     node?.kind === 'paragraph' || node?.kind === 'table';
   const old = previous.slice(from, to);
@@ -701,12 +706,37 @@ function splicedBlocks(
     const check = flow(run as OoxmlElement[]);
     if (check.length !== run.length || !check.every((block, i) => block === run[i])) return;
   }
+  return { at, count: old.length, now };
+}
+
+/** The list with every run of changed children put in, or undefined when one reaches further. */
+function splicedBlocks(
+  previous: readonly OoxmlNode[],
+  children: readonly OoxmlNode[],
+  splices: ChildSplices,
+  blocks: OoxmlElement[],
+  spliceOf: (splice: ChildSplice) => BlockSplice | undefined
+): OoxmlElement[] | undefined {
+  // A separate numbering flow also needs the removed paragraphs in order.
+  if (numberingFlowBlocks(blocks) !== blocks) return;
+  if (splices.length > MAX_CARRIED_CHANGES) return;
+  const found: BlockSplice[] = [];
+  for (const splice of splices) {
+    const own = spliceOf(splice);
+    if (!own) return;
+    found.push(own);
+  }
   const next = blocks.slice();
-  next.splice(at, old.length, ...now);
-  rememberChange(blocks, next, [
-    { from: at, to: at + old.length, nextFrom: at, nextTo: at + now.length },
-  ]);
-  // The change is outside every field. Keep the evidence for later edits.
+  // From the end, so the places of the earlier ones stay.
+  for (const { at, count, now } of [...found].reverse()) next.splice(at, count, ...now);
+  let moved = 0;
+  const changes = found.map(({ at, count, now }) => {
+    const nextFrom = at + moved;
+    moved += now.length - count;
+    return { from: at, to: at + count, nextFrom, nextTo: nextFrom + now.length };
+  });
+  rememberChange(blocks, next, changes);
+  // The changes are outside every field. Keep the evidence for later edits.
   carryNumberingFlow(blocks, next, new Map());
   return next;
 }
@@ -775,22 +805,29 @@ function carriedBlocks(
   if (!last || !previousStory || !lastList) return undefined;
   if (last.unlisted !== unlisted) return undefined;
   const [previous, children] = innermostChange(previousStory, storyChildren);
-  if (previous.length !== children.length) {
-    if (!allowSplices) return;
-    const splices = childSplices(previous, children);
-    if (splices.length !== 1) return;
-    const spliced = splicedBlocks(
-      previous,
-      children,
-      splices[0]!,
-      lastList,
-      flow,
-      reachesFields,
-      styles
-    );
-    if (spliced) rememberBlocks(key, storyChildren, spliced, unlisted);
-    return spliced;
-  }
+  const replaced = replacedBlocks(previous, children, lastList, flow, reachesFields, styles);
+  // An Enter after an undone Enter has as many children as the list before it, but others.
+  const blocks =
+    replaced ??
+    (allowSplices
+      ? splicedBlocks(previous, children, childSplices(previous, children), lastList, (splice) =>
+          blockSplice(previous, children, splice, lastList, flow, reachesFields, styles)
+        )
+      : undefined);
+  if (blocks) rememberBlocks(key, storyChildren, blocks, unlisted);
+  return blocks;
+}
+
+/** The list with each edited block put in the place of the one it was. */
+function replacedBlocks(
+  previous: readonly OoxmlNode[],
+  children: readonly OoxmlNode[],
+  lastList: OoxmlElement[],
+  flow: (children: readonly OoxmlNode[]) => OoxmlElement[],
+  reachesFields: (before: OoxmlElement, after: OoxmlElement) => boolean,
+  styles: StyleCascadeTable | undefined
+): OoxmlElement[] | undefined {
+  if (previous.length !== children.length) return undefined;
   const changed = changedChildren(previous, children, MAX_CARRIED_CHANGES);
   if (!changed) return undefined;
   if (changed.length === 0) return lastList;
@@ -828,7 +865,6 @@ function carriedBlocks(
     .map((at) => ({ from: at, to: at + 1, nextFrom: at, nextTo: at + 1 }));
   rememberChange(lastList, blocks, splices);
   carryNumberingFlow(lastList, blocks, replaced);
-  rememberBlocks(key, storyChildren, blocks, unlisted);
   return blocks;
 }
 
@@ -857,8 +893,14 @@ export function storyBlocks(
   const key = `${displayMode}|${authorFilter?.cacheKey ?? ''}|${styles?.cacheToken ?? ''}|${numberingIdentity(numberingIndex)}`;
   const perMode = storyBlocksCache.get(part);
   const cached = perMode?.get(key);
-  if (cached) return cached;
   const root = storyRootOf(part);
+  if (cached) {
+    // An undo shows an earlier list again, and the next edit goes on from that one.
+    const lastKey = `${part.name}\u0000${key}`;
+    if (root && lastBlocks.get(lastKey)?.children.deref() !== root.children)
+      rememberBlocks(lastKey, root.children, cached, authorFilter?.unlisted);
+    return cached;
+  }
   let blocks: OoxmlElement[] = [];
   if (root) {
     const flow = (children: readonly OoxmlNode[]) =>

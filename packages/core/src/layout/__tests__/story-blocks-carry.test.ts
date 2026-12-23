@@ -155,6 +155,39 @@ describe('story blocks after a keystroke', () => {
     }
   });
 
+  test('an Enter after an undone Enter reads no other paragraph, nor do two changes', () => {
+    const watched = watchFirstBlock(
+      part(Array.from({ length: 90 }, (_, at) => plain(`text ${at}`)).join(''))
+    );
+    const source = watched.part;
+    const before = storyBlocks(source);
+    const apply = (of: OoxmlPart, op: Parameters<typeof applyTreeOp>[1]): OoxmlPart => {
+      const result = applyTreeOp(of, op);
+      if (!result.ok) throw Error(result.reason);
+      return result.part;
+    };
+    const split = (of: OoxmlPart, at: number) =>
+      apply(of, { op: 'splitParagraph', paragraphId: before[at]!.id, offset: 3 });
+    const typed = (of: OoxmlPart, at: number) =>
+      apply(of, { op: 'insertText', paragraphId: before[at]!.id, offset: 0, text: 'x' });
+    const versions: OoxmlPart[] = [];
+    const read = (version: OoxmlPart, length: number): void => {
+      detectBodyTocs(version);
+      const reads = watched.reads();
+      expect(storyBlocks(version)).toHaveLength(length);
+      expect(watched.reads()).toBe(reads);
+      versions.push(version);
+    };
+    read(split(source, 40), 91);
+    read(source, 90);
+    read(split(source, 40), 91);
+    // Without the undone version in between, the next one has as many children, and others.
+    read(split(source, 20), 91);
+    read(typed(split(split(source, 60), 30), 70), 92);
+    for (const version of versions)
+      expect(storyBlocks(version)).toEqual(storyBlocks(cold(version)));
+  });
+
   test('keep the paragraphs a hidden mark took out of the flow in the numbering list', () => {
     const before = part(
       numbered('one') + hiddenNumbered + numbered('two') + plain('typed here') + plain('end')
@@ -351,7 +384,13 @@ describe('story blocks after a run of blocks is replaced', () => {
       let source = part(Array.from({ length: 2 + next(8) }, () => block(0)).join(''));
       storyBlocks(source);
       const versions: OoxmlPart[] = [];
-      for (let step = 0; step < 12; step += 1) {
+      let read = storyBlocks(source);
+      for (let step = 0; step < 14; step += 1) {
+        // An undo goes on from any earlier version.
+        if (next(5) === 0 && versions.length > 0) {
+          source = versions[next(versions.length)]!;
+          read = storyBlocks(source);
+        }
         const containers: OoxmlElement[] = [bodyOf(source)];
         for (const container of containers)
           for (const child of container.children)
@@ -368,10 +407,12 @@ describe('story blocks after a run of blocks is replaced', () => {
         ];
         const edited = replaceChildren(source, container.id, children, { deferValidation: true });
         if (!edited.ok) throw new Error('refused');
-        const before = storyBlocks(source);
         source = edited.part;
-        const change = storyBlockChange(storyBlocks(source));
-        if (change?.previous.deref() === before) carriedLists += 1;
+        // One transaction can change two places before anybody reads the list.
+        if (next(3) === 0) continue;
+        const blocks = storyBlocks(source);
+        if (storyBlockChange(blocks)?.previous.deref() === read) carriedLists += 1;
+        read = blocks;
         enumerateDocumentSectionsBounded(source);
         versions.push(source);
       }
