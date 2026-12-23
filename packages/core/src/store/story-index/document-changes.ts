@@ -4,6 +4,7 @@
 import type { OoxmlPackage } from '../package/ooxml-package.ts';
 import type { OoxmlElement, OoxmlPart } from '../package/ooxml-tree.ts';
 import { ORIGIN_IDS } from '../registry/frozen-ids.ts';
+import { characterChanges, type CharacterChange } from './character-changes.ts';
 import type { DocumentChange } from './story-change.ts';
 import { relateStories, storyChanges } from './story-changes.ts';
 import { PLAIN_ROLE, type ParagraphRoles } from './story-facts.ts';
@@ -73,6 +74,15 @@ export class DocumentChanges {
   /** By the id of the story root; only stories that a reader asked for. */
   private readonly indexes = new Map<string, StoryIndex>();
   private readonly numbers = new Map<string, StoryNumbers>();
+  private structure = 0;
+
+  /**
+   * The revision of the last commit that changed more than characters. An answer that does not
+   * depend on the text of runs holds while this number stands.
+   */
+  get structureRevision(): number {
+    return this.structure;
+  }
 
   constructor(
     private pkg: OoxmlPackage,
@@ -199,21 +209,45 @@ export class DocumentChanges {
       this.numbers.get(change.story)?.renumbering.follow(next, restarts);
     }
     if (commit.undoTo) relateToUndo(commit.undoTo, pkg);
+    const characters = sameShell(before, pkg) ? charactersOf(changed) : null;
+    if (!characters) this.structure = commit.toRevision;
     return {
       fromRevision: commit.fromRevision,
       toRevision: commit.toRevision,
       origin: commit.composing ? 'composition' : (ORIGINS[commit.origin] ?? 'edit'),
       stories: stories.map(({ change }) => change),
       resources,
+      characters,
     };
   }
 }
 
+interface ChangedPart {
+  readonly old: OoxmlPart | undefined;
+  readonly now: OoxmlPart | undefined;
+}
+
+/** Whether two packages have the same relationships, content types and bytes around their parts. */
+function sameShell(before: OoxmlPackage, after: OoxmlPackage): boolean {
+  for (const name in after) {
+    const key = name as keyof OoxmlPackage;
+    if (key !== 'parts' && before[key] !== after[key]) return false;
+  }
+  return true;
+}
+
+function charactersOf(changed: readonly ChangedPart[]): readonly CharacterChange[] | null {
+  const all: CharacterChange[] = [];
+  for (const { old, now } of changed) {
+    const inPart = old && now ? characterChanges(old.root, now.root) : null;
+    if (!inPart) return null;
+    all.push(...inPart);
+  }
+  return all.length > 0 ? all : null;
+}
+
 /** The parts that are not the same object in both packages. */
-function changedParts(
-  before: OoxmlPackage,
-  after: OoxmlPackage
-): { readonly old: OoxmlPart | undefined; readonly now: OoxmlPart | undefined }[] {
+function changedParts(before: OoxmlPackage, after: OoxmlPackage): ChangedPart[] {
   if (before.parts === after.parts) return [];
   const changed = [];
   for (const [name, now] of after.parts) {

@@ -175,6 +175,12 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
   revisionFor(scope: StoryScope): number | null;
   /** Package-wide revision — bumps on any story commit (body or HF). */
   packageRevision(): number;
+  /**
+   * The revision of the last commit that changed more than the characters of standing runs.
+   * What does not depend on characters (sections, controls and locks, tracked changes, comments,
+   * tables) is the same as long as this number is.
+   */
+  structureRevision(): number;
   canUndo(): boolean;
   canRedo(): boolean;
   /**

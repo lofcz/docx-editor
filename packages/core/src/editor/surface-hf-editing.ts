@@ -43,6 +43,7 @@ export function sectionForPage(
   layout: LayoutSession,
   pageIndex: number
 ): { sectionIndex: number; sectionStart: number } {
+  if (layout.story) return layout.story.flow.sectionOfPage(pageIndex);
   const spans = layout.multi?.spans;
   let sectionIndex = 0;
   let sectionStart = 0;

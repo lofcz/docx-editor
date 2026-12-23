@@ -36,6 +36,7 @@ import { showsBodyTextInHeaders } from './character-header-layout.ts';
 import { attachContentControlBoundaries } from './content-control-boundary-layout.ts';
 import { pagesOf } from './flow/view/pages-of-layout.ts';
 import { cellFragments, pagesWithCellText, tableAround } from './kept-cells.ts';
+import { keepLayoutFrame } from './layout-frame.ts';
 import { carryLayoutReadCaches } from './layout-read-caches.ts';
 import type { LayoutSession } from './layout-session.ts';
 import type { PendingLine } from './pending-line.ts';
@@ -250,7 +251,7 @@ export class KeptPages {
     const made =
       block.kind === 'table'
         ? this.inCell(session, shown, block.table, paragraphId, before, after, pages, found)
-        : this.inFlow(shown, block, was, now, pages, section);
+        : this.inFlow(session, shown, block, was, now, pages, section);
     if (typeof made === 'string') return made;
     // The page array is copied until the page tree carries the pages.
     const replaced = shown.pages.slice();
@@ -262,12 +263,14 @@ export class KeptPages {
         ? attachContentControlBoundaries(withText, after)
         : withText;
     carryLayoutReadCaches(shown, layout);
+    if (!made.boundsMoved) keepLayoutFrame(shown, layout);
     this.contents.set(blockId!, { paragraphId, node: made.node });
     return { layout, paragraphId, pages: [...made.pages.keys()] };
   }
 
   /** The changed pages of a paragraph of the body. */
   private inFlow(
+    session: LayoutSession,
     shown: SemanticLayout,
     entry: PreparedParagraph,
     was: OoxmlElement,
@@ -288,6 +291,7 @@ export class KeptPages {
 
     const lines = boxes.linesOf(box, entry);
     const rtl = paragraphIsRtl(entry.props);
+    let { columnX } = section;
     const place = (pendingLine: PendingLine, lineIndex: number, y: number): LineRecord =>
       placeBodyLine({
         pendingLine,
@@ -295,7 +299,7 @@ export class KeptPages {
         lineIndex,
         isLastLine: lineIndex === lines.length - 1,
         y,
-        columnX: section.columnX,
+        columnX,
         indentLeft: entry.indent.left,
         available: entry.available,
         rtl,
@@ -310,6 +314,8 @@ export class KeptPages {
     let boundsMoved = false;
     for (const index of pages) {
       const page = shown.pages[index]!;
+      // On a page that another section opened, the column stands off its margin.
+      columnX = session.story?.flow.columnLeft(index, paragraphId) ?? section.columnX;
       const fragments = page.fragments.slice();
       for (const [at, was] of fragments.entries()) {
         if (was.kind !== 'paragraph' || was.paragraphId !== paragraphId) continue;
@@ -380,7 +386,7 @@ export class KeptPages {
 
   /** The section and the place of a body block. */
   private find(session: LayoutSession, blockId: string): FoundBlock | null {
-    const sections = session.multi?.sections ?? [session];
+    const sections = session.story?.sections ?? session.multi?.sections ?? [session];
     const near = this.nearSection;
     const ordered = near && sections.includes(near) ? [near, ...sections] : sections;
     for (const section of ordered) {

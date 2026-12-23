@@ -221,6 +221,11 @@ export function createSurfaceStructure(deps: SurfaceStructureDeps): StructureMet
   // A repeated list command on the first pages must merge properties
   // from that preview. The full command reads the committed part.
   let preparing: ReturnType<TreeDocxSessionView['part']> | undefined;
+  /** The section last asked for, with everything it came from: the rulers ask on every key. */
+  let lastSection: {
+    readonly from: readonly unknown[];
+    readonly properties: ReturnType<StructureMethods['sectionPropertiesAt']>;
+  } | null = null;
   const storyPart = () => preparing ?? session.partFor(deps.storyScope()) ?? session.part();
   function stage(plan: RangeFormat) {
     return (
@@ -865,20 +870,31 @@ export function createSurfaceStructure(deps: SurfaceStructureDeps): StructureMet
     sectionProperties: () => readSectionProperties(session.part()),
 
     sectionPropertiesAt(paragraphId) {
-      const sections = enumerateDocumentSections(
-        session.part(),
-        deps.revisionDisplayMode(),
-        deps.revisionAuthorFilter()
-      );
+      const scope = deps.storyScope();
+      const openSection = deps.headerFooterSectionIndex?.();
+      const displayMode = deps.revisionDisplayMode();
+      const authorFilter = deps.revisionAuthorFilter();
+      const from = [
+        session.structureRevision(),
+        paragraphId,
+        scope.kind === 'body' ? 'body' : scope,
+        openSection,
+        displayMode,
+        authorFilter,
+      ];
+      if (lastSection?.from.every((value, at) => value === from[at])) return lastSection.properties;
+      const sections = enumerateDocumentSections(session.part(), displayMode, authorFilter);
       const index = sectionIndexForCaret(
         session,
         paragraphId,
-        deps.storyScope(),
-        deps.headerFooterSectionIndex?.(),
-        deps.revisionDisplayMode(),
-        deps.revisionAuthorFilter()
+        scope,
+        openSection,
+        displayMode,
+        authorFilter
       );
-      return (sections[index] ?? sections[sections.length - 1]!).properties;
+      const { properties } = sections[index] ?? sections[sections.length - 1]!;
+      lastSection = { from, properties };
+      return properties;
     },
 
     sectionAnchorParagraphAt(paragraphId) {

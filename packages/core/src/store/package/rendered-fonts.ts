@@ -277,6 +277,26 @@ function isHAnsiCodePoint(codePoint: number): boolean {
   );
 }
 
+/** Whether two texts of one run draw with the same faces of it. Neither may be empty. */
+export function drawsInSameFaces(before: string, after: string): boolean {
+  const old = textSlots(before);
+  const now = textSlots(after);
+  return old.eastAsian === now.eastAsian && old.hAnsi === now.hAnsi;
+}
+
+function textSlots(text: string): { eastAsian: boolean; hAnsi: boolean } {
+  let eastAsian = false;
+  let hAnsi = false;
+  for (const character of text) {
+    const codePoint = character.codePointAt(0)!;
+    if (codePoint < 0x80) continue;
+    eastAsian ||= isEastAsianCodePoint(codePoint);
+    hAnsi ||= isHAnsiCodePoint(codePoint);
+    if (eastAsian && hAnsi) break;
+  }
+  return { eastAsian, hAnsi };
+}
+
 /** Which independently resolved slots the run's literal text reaches. */
 function runTextSlots(run: OoxmlElement): { eastAsian: boolean; hAnsi: boolean } {
   let eastAsian = false;
@@ -286,13 +306,10 @@ function runTextSlots(run: OoxmlElement): { eastAsian: boolean; hAnsi: boolean }
     if (child.localName !== 't' && child.localName !== 'delText') continue;
     for (const grand of child.children as readonly OoxmlNode[]) {
       if (isElement(grand)) continue;
-      for (const character of grand.value) {
-        const codePoint = character.codePointAt(0)!;
-        if (codePoint < 0x80) continue;
-        eastAsian ||= isEastAsianCodePoint(codePoint);
-        hAnsi ||= isHAnsiCodePoint(codePoint);
-        if (eastAsian && hAnsi) return { eastAsian, hAnsi };
-      }
+      const slots = textSlots(grand.value);
+      eastAsian ||= slots.eastAsian;
+      hAnsi ||= slots.hAnsi;
+      if (eastAsian && hAnsi) return { eastAsian, hAnsi };
     }
   }
   return { eastAsian, hAnsi };

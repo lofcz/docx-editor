@@ -10,7 +10,10 @@ import { contentControlRecordsInPart } from '../layout/content-control-boundary-
 // ends are probed a hair inside the selection instead, so a selected prompt keeps its control
 // active. Its own module because the surface sits at its line cap.
 
+import type { TreeDocxSessionView } from '../binding/tree-session-contract.ts';
+import { layoutFrame } from '../layout/layout-frame.ts';
 import type { SemanticLayout, ContentControlBoundaryRecord } from '../layout/semantic-records.ts';
+import { typingPlace } from './typing-place.ts';
 import type { SemanticSelection, SemanticPosition } from '../layout/semantic-interaction.ts';
 import { caretAt, contentControlAtSemantic } from '../layout/semantic-interaction.ts';
 import type { TextMeasurer } from '../layout/semantic-records.ts';
@@ -74,20 +77,36 @@ function endingAt(
   return best;
 }
 
-/** Cache body chrome reads by the layout and selection identities that determine them. */
+/**
+ * Cache body chrome reads by the layout and selection identities that determine them. While a
+ * caret types in plain runs and every line keeps its place, the control around it stays.
+ */
 export function memoizedContentControlSelection(
   layoutOf: () => SemanticLayout,
   selectionOf: () => SemanticSelection,
-  resolve: () => ContentControlBoundaryRecord | null
+  resolve: () => ContentControlBoundaryRecord | null,
+  session: Pick<TreeDocxSessionView, 'part' | 'structureRevision'>
 ): () => ContentControlBoundaryRecord | null {
   let previousLayout: SemanticLayout | undefined;
   let previousSelection: SemanticSelection | undefined;
+  let typing: { place: string | null; structure: number; frame: object } | undefined;
   let result: ContentControlBoundaryRecord | null = null;
   return () => {
     const layout = layoutOf(),
       selection = selectionOf();
     if (layout !== previousLayout || selection !== previousSelection) {
-      result = resolve();
+      const next = {
+        place: typingPlace(session.part(), selection),
+        structure: session.structureRevision(),
+        frame: layoutFrame(layout),
+      };
+      const stands =
+        next.place !== null &&
+        next.place === typing?.place &&
+        next.structure === typing.structure &&
+        next.frame === typing.frame;
+      if (!stands) result = resolve();
+      typing = next;
       previousLayout = layout;
       previousSelection = selection;
     }

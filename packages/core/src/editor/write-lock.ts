@@ -18,6 +18,7 @@ import {
 import { tocCommandRefusal } from './toc-command-refusal.ts';
 import { contentLockFormatRefusal } from './content-lock-format-refusal.ts';
 import { partOfNodeId } from './surface-scope.ts';
+import { typingPlace } from './typing-place.ts';
 import { isBoundAt } from '../store/store/tree-op-nodes.ts';
 import { contentControlsIn } from '../store/package/content-control-nodes.ts';
 import { paragraphOffsetIndex } from '../store/store/tree-op-segments.ts';
@@ -58,6 +59,43 @@ export function editableNow(inputs: WriteLockInputs): boolean {
 
 function lock(code: EditorWriteLockCode, reason: string): EditorWriteLock {
   return { code, reason };
+}
+
+/** What a surface answered last, and everything that answer came from. */
+interface LockAnswer {
+  readonly from: readonly unknown[];
+  readonly lock: EditorWriteLock | null;
+}
+
+/** One answer per surface: the snapshot and the announcer ask about the same state. */
+const answers = new WeakMap<PaginatedSurface, LockAnswer>();
+
+/** {@link deriveWriteLock}, answered once while a caret types in plain text. */
+function writeLockAtSelection(inputs: WriteLockInputs): EditorWriteLock | null {
+  const { surface } = inputs;
+  // A state of the whole document answers before the caret is asked.
+  if (!surface || !editableNow(inputs)) return deriveWriteLock(inputs);
+  const { selection, cellSelection } = surface.state();
+  const { session } = surface;
+  const place = cellSelection
+    ? null
+    : typingPlace(partOfNodeId(session, selection.head.paragraphId), selection);
+  if (place === null) return deriveWriteLock(inputs);
+  const from = [
+    place,
+    session.structureRevision(),
+    session.editable,
+    inputs.hostMode,
+    inputs.editingMode,
+    surface.editingMode(),
+    surface.author(),
+    contentLockPolicyFor(surface),
+  ];
+  const known = answers.get(surface);
+  if (known?.from.every((value, at) => value === from[at])) return known.lock;
+  const lock = deriveWriteLock(inputs);
+  answers.set(surface, { from, lock });
+  return lock;
 }
 
 /** The first state that refuses an edit at the selection, or null. No document is no lock. */
@@ -118,7 +156,7 @@ function boundAtCaret(part: OoxmlPart, paragraphId: string, offset: number): boo
 export function createWriteLockRead(): (inputs: WriteLockInputs) => EditorWriteLock | null {
   let last: EditorWriteLock | null = null;
   return (inputs) => {
-    const next = deriveWriteLock(inputs);
+    const next = writeLockAtSelection(inputs);
     if (next && last && next.code === last.code && next.reason === last.reason) return last;
     last = next;
     return next;

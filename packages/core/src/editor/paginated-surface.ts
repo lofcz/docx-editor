@@ -295,6 +295,7 @@ import {
   type ReviewAuthorInfo,
 } from '../output/revision-presentation.ts';
 import { createSurfaceReviewAuthors } from './surface-review-authors.ts';
+import { keptByStructure } from './kept-by-structure.ts';
 import { createPresenceColors } from './surface-presence-color.ts';
 import {
   DEFAULT_DRAWING_PAINT_STRINGS,
@@ -1304,6 +1305,7 @@ export function mountPaginatedSurface(
   const reviewAuthors = createSurfaceReviewAuthors({
     layout: editingLayout,
     items: () => session.reviewItems(),
+    structure: () => session.structureRevision(),
     styles: () => revisionStyles,
     slots: stableAuthorSlots,
   });
@@ -2398,9 +2400,16 @@ export function mountPaginatedSurface(
     setHoveredTocControlId(null);
   }
 
+  const bodyTocs = keptByStructure(session, () => detectBodyTocs(session.part()));
+  const emptyTocIdsOfBody = keptByStructure(session, () =>
+    emptyTocPlaceholderParagraphIds(session.part())
+  );
+  const protectedTocIdsOfBody = keptByStructure(session, () =>
+    fullyProtectedTocParagraphs(session.part())
+  );
   function contentControlChromeOptions(): PaintOptions['contentControlChrome'] {
     const active = contentControlAtCaret();
-    const tocs = detectBodyTocs(session.part());
+    const tocs = bodyTocs();
     const tocBoundaries = tocs
       .map((toc) => tocBoundaryForLayout(toc, currentLayout, session.part(), measurer))
       .filter((entry) => entry !== null);
@@ -2469,7 +2478,8 @@ export function mountPaginatedSurface(
   const bodyControlAtCaret = memoizedContentControlSelection(
     () => currentLayout,
     () => selection,
-    () => resolveBodyContentControlAtCaret()
+    () => resolveBodyContentControlAtCaret(),
+    session
   );
   function contentControlAtCaret(): ContentControlBoundaryRecord | null {
     const outside = promptBoundary();
@@ -3171,7 +3181,7 @@ export function mountPaginatedSurface(
     hfScope?.reconcileOccurrence();
     const activeHf = hfScope?.getActive() ?? null;
     const contentControlChrome = contentControlChromeOptions();
-    const emptyTocIds = emptyTocPlaceholderParagraphIds(session.part());
+    const emptyTocIds = emptyTocIdsOfBody();
     // Code that the painter calls can publish a newer layout. This paint shows this one.
     const layout = currentLayout;
     const part = session.part();
@@ -3184,7 +3194,7 @@ export function mountPaginatedSurface(
       {
         scale,
         minimumFontPx: paintedMinimumFontPx,
-        readOnlyParagraphIds: fullyProtectedTocParagraphs(session.part()),
+        readOnlyParagraphIds: protectedTocIdsOfBody(),
         ...(emptyTocIds.size > 0 ? { emptyTocPlaceholderIds: emptyTocIds } : {}),
         ...(options.fontAlias ? { fontAlias: options.fontAlias } : {}),
         serifHangulFace,
@@ -4022,6 +4032,8 @@ export function mountPaginatedSurface(
   }
 
   function commentRects(): readonly (OverlayRect & { key: string })[] {
+    const items = visibleReviewItems();
+    if (items.length === 0) return [];
     const revision = session.revision();
     // When the scroller is unknown — before mount, in a hidden container, in a host that is
     // not the packaged viewport — `materializedSet` is undefined, and "measure every band on
@@ -4035,7 +4047,7 @@ export function mountPaginatedSurface(
     ) {
       return commentRectCache.rects;
     }
-    const byKey = readBandRects(currentLayout, visibleReviewItems(), pages, measurer);
+    const byKey = readBandRects(currentLayout, items, pages, measurer);
     const rects: (OverlayRect & { key: string })[] = [];
     for (const [key, found] of byKey) for (const rect of found) rects.push({ ...rect, key });
     commentRectCache = { layout: currentLayout, revision, pages, rects };

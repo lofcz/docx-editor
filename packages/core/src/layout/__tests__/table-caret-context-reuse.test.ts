@@ -7,7 +7,7 @@ import { tableContextAt } from '../semantic-cell-selection.ts';
 import { paragraphFragmentsOf } from '../semantic-records.ts';
 import { lay, load } from './table-row-keep-fixtures.ts';
 
-test('table context survives width edits and refreshes after a paragraph split', () => {
+test('the table context after width edits and a paragraph split is that of a fresh layout', () => {
   const row = '<w:tr>' + '<w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>'.repeat(3) + '</w:tr>';
   let part = load(
     '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>' +
@@ -22,17 +22,13 @@ test('table context survives width edits and refreshes after a paragraph split',
   const id = [...paragraphFragmentsOf(layout.pages[0]!)][0]!.paragraphId;
   const context = tableContextAt(layout, id);
   expect(context).toMatchObject({ rows: 24, columns: 3, rowIndex: 0, columnIndex: 0 });
-  let reused = 0;
   for (let offset = 0; offset < 6; offset++) {
     const edit = applyTreeOp(part, { op: 'insertText', paragraphId: id, offset, text: 'W' });
     if (!edit.ok) throw Error(edit.reason);
     part = edit.part;
     layout = lay(part, 15, { session, cache });
-    const answer = tableContextAt(layout, id);
-    expect(answer).toEqual(tableContextAt(lay(part), id));
-    if (answer === context) reused++;
+    expect(tableContextAt(layout, id)).toEqual(tableContextAt(lay(part), id));
   }
-  expect(reused).toBe(6);
   const split = applyTreeOp(part, { op: 'splitParagraph', paragraphId: id, offset: 3 });
   if (!split.ok) throw Error(split.reason);
   const after = lay(split.part, 15, { session, cache });

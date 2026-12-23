@@ -42,7 +42,7 @@ import { NoteStories } from './note-stories.ts';
 import { PageNoteMarks } from './page-note-marks.ts';
 import { RunningHeaders } from './running-headers.ts';
 
-/** Pages that are filled between two reports to the host. */
+/** Pages that are filled before the first report to the host; each later one waits for twice as many. */
 const PAGES_PER_REPORT = 8;
 
 /** What a session keeps of the story between two commits. */
@@ -219,7 +219,8 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
   // A host with a frame to show takes the pages that stand and lets the pass go on after it.
   let reported = 0;
   while (flow.step()) {
-    if (flow.filled - reported < PAGES_PER_REPORT || flow.ready === 0) {
+    // A report lists every page that stands, so the pages between two of them grow as well.
+    if (flow.filled - reported < Math.max(PAGES_PER_REPORT, reported) || flow.ready === 0) {
       yield;
       continue;
     }

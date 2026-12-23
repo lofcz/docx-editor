@@ -3,7 +3,7 @@ import { documentOrder, documentOrderIndex } from '../layout/document-order.ts';
 import { pagesHoldingRange } from '../layout/selection-rects.ts';
 import type { SemanticSelection } from '../layout/semantic-interaction.ts';
 import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
-import { pageMayNameParagraph } from '../layout/story-fragments.ts';
+import { hasSingleOwner, pageMayNameParagraph } from '../layout/story-fragments.ts';
 import { tableFormattingMembers } from '../layout/table-fragment-facts.ts';
 import type {
   BlockFragmentRecord,
@@ -175,6 +175,7 @@ function completeEntries(index: PageIndex): ReadonlyMap<string, Entry> {
  */
 function draws(fragment: ParagraphFragmentRecord, id: string): boolean {
   if (fragment.paragraphId === id) return true;
+  if (hasSingleOwner(fragment)) return false;
   for (const line of fragment.lines ?? []) {
     if (
       line.range.paragraphId === id ||

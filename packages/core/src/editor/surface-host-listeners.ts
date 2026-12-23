@@ -137,9 +137,12 @@ export function createSurfaceHostListeners(node: () => Node): SurfaceHostListene
     },
     stale() {
       if (suspended) return false;
-      for (const registration of registrations) {
-        if (registration.bound !== targetOf(registration.target)) return true;
-      }
+      const now = {
+        document: targetOf('document'),
+        window: targetOf('window'),
+        fonts: targetOf('fonts'),
+      };
+      for (const { bound, target } of registrations) if (bound !== now[target]) return true;
       return false;
     },
   };

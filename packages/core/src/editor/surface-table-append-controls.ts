@@ -1,5 +1,6 @@
 // Table append controls share native table plans and layout geometry with resize furniture.
 import type { EditorCommand } from '../contracts/editor.ts';
+import { layoutFrame } from '../layout/layout-frame.ts';
 import { directParagraphsInCells, tableContextAt } from '../layout/semantic-cell-selection.ts';
 import type { BlockFragmentRecord, TableFragmentRecord } from '../layout/semantic-records.ts';
 import { readEditableTableTopology } from '../store/store/tree-op-table-topology.ts';
@@ -136,7 +137,7 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
   let target: Target | null = null;
   let lastPageIndex = -1;
   let sourceRevision = -1;
-  let painted: { layout: SurfaceTableInteractionInput['layout']; key: string } | null = null;
+  let painted: { frame: object; key: string } | null = null;
   const buttons = new Map<AppendKind, HTMLButtonElement>();
   let hoveredButton: AppendKind | null = null;
   let permissionVersion = 0;
@@ -326,8 +327,12 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
       clear();
       return;
     }
-    const key = `${tableId}:${hoveredPage ?? ''}:${input.storeRevision}:${input.editingMode}:${input.suggestingAuthor ?? ''}:${host.scale()}`;
-    if (painted?.layout === input.layout && painted.key === key) {
+    // Typing in a cell moves no edge of the table and changes no command on its rows and columns.
+    const frame = layoutFrame(input.layout);
+    const structure = host.session().structureRevision();
+    const key = `${tableId}:${hoveredPage ?? ''}:${structure}:${input.editingMode}:${input.suggestingAuthor ?? ''}:${host.scale()}`;
+    if (painted?.frame === frame && painted.key === key) {
+      sourceRevision = input.storeRevision;
       if (hoveredPoint !== undefined) {
         const edge =
           hoveredButton ??
@@ -338,7 +343,7 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
       }
       return;
     }
-    painted = { layout: input.layout, key };
+    painted = { frame, key };
     const last = targetOf(input, tableId);
     if (!last) {
       clear();

@@ -1,3 +1,4 @@
+import { layoutFrame } from '../layout/layout-frame.ts';
 import { reviewRangeIndex } from '../store/store/review-items.ts';
 import type { ReviewItem, SemanticLayout } from '../layout/index.ts';
 import {
@@ -10,6 +11,9 @@ import {
 
 interface ReviewAuthorRoster {
   layout: SemanticLayout | null;
+  /** The document and the frame of the layout that the authors were read from. */
+  structure: number;
+  frame: object;
   items: readonly ReviewItem[] | null;
   styles: RevisionStyles | undefined;
   value: ReadonlyMap<string, number>;
@@ -42,6 +46,8 @@ function queueAuthors(items: readonly ReviewItem[]): ReadonlySet<string> {
 export function createSurfaceReviewAuthors(input: {
   readonly layout: () => SemanticLayout;
   readonly items: () => readonly ReviewItem[];
+  /** The session's `structureRevision`: typing adds no author. */
+  readonly structure: () => number;
   readonly styles: () => RevisionStyles | undefined;
   readonly slots: StableReviewAuthorSlots;
 }): { get(): ReviewAuthorRoster; releaseLayout(): void } {
@@ -49,9 +55,13 @@ export function createSurfaceReviewAuthors(input: {
   return {
     get() {
       const layout = input.layout();
-      const items = input.items();
       const styles = input.styles();
       const prior = roster;
+      const structure = input.structure();
+      const frame = layoutFrame(layout);
+      if (prior?.frame === frame && prior.structure === structure && prior.styles === styles)
+        return prior;
+      const items = input.items();
       if (prior?.layout === layout && prior.items === items && prior.styles === styles)
         return prior;
       const next = input.slots.resolve(authorSlotsOf(layout), queueAuthors(items));
@@ -65,7 +75,7 @@ export function createSurfaceReviewAuthors(input: {
         prior !== null && unchanged && prior.styles === styles
           ? prior.resolved
           : new Map(reviewAuthorsOf(value, styles).map((item) => [item.author, item]));
-      roster = { layout, items, styles, value, resolved };
+      roster = { layout, structure, frame, items, styles, value, resolved };
       return roster;
     },
     releaseLayout() {

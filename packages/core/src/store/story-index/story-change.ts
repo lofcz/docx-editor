@@ -9,6 +9,7 @@
 // identity, and counts that.
 
 import type { ChildSplice } from '../package/child-edits.ts';
+import type { CharacterChange } from './character-changes.ts';
 import type { StoryFacts } from './story-facts.ts';
 
 /**
@@ -60,4 +61,6 @@ export interface DocumentChange {
   readonly resources: ReadonlySet<
     'styles' | 'numbering' | 'settings' | 'theme' | 'fonts' | 'media'
   >;
+  /** The texts that changed, when nothing else did; null for every other commit. */
+  readonly characters: readonly CharacterChange[] | null;
 }

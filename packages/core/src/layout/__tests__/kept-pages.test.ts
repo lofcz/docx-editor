@@ -183,6 +183,22 @@ describe('the box of changed text', () => {
     expect(boxed).toBeGreaterThan(160);
   });
 
+  test('takes text in every section of a document', () => {
+    const mark = (at: number) =>
+      `<w:sectPr><w:type w:val="${at % 2 ? 'continuous' : 'nextPage'}"/><w:pgSz w:w="6000" w:h="3200"/><w:pgMar w:top="200" w:right="200" w:bottom="200" w:left="${200 + 100 * at}"/></w:sectPr>`;
+    const editor = new Editor(
+      [0, 1, 2]
+        .map((at) => paragraph(run(`Section ${at} ${words(5)}`)) + paragraph(run('End'), mark(at)))
+        .join('') + paragraph(run(words(4)))
+    );
+    for (const id of editor.paragraphs()) {
+      expect(editor.edit(id, 2, 'i')).toBe(true);
+      editor.check();
+      editor.pass();
+      editor.check();
+    }
+  });
+
   test('takes text in the cells of a table over several pages', () => {
     let seed = 5;
     const pick = (limit: number) => (seed = (seed * 48271) % 2147483647) % limit;

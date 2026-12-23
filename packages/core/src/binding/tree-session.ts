@@ -85,6 +85,7 @@ import {
   type DocumentOutlineEntry,
 } from './document-outline.ts';
 import { collectRenderedFontFamilies } from './document-rendered-fonts.ts';
+import { drawsInSameFaces } from '../store/package/rendered-fonts.ts';
 import { createSessionTextSearch } from './session-text-search.ts';
 import {
   collectDocumentThemeColors,
@@ -232,6 +233,17 @@ export function openSession<Extension extends object>(
     // and the text-local header/footer promotion is no longer sound.
     lastChangePackage = packageStore.currentPackage();
   });
+
+  /** Whether the only commit since `revision` changed characters, and no face that draws them. */
+  const typedInSameFaces = (revision: number): boolean => {
+    const document = lastChange?.document;
+    return (
+      document?.fromRevision === revision &&
+      document.toRevision === packageStore.packageRevision &&
+      document.characters !== null &&
+      document.characters.every(({ old, now }) => drawsInSameFaces(old, now))
+    );
+  };
 
   const bodyStore = () => packageStore.bodyStore();
   const currentPackage = (): OoxmlPackage => packageStore.currentPackage();
@@ -472,7 +484,7 @@ export function openSession<Extension extends object>(
 
   let fontsCache: { readonly revision: number; readonly fonts: readonly string[] } | null = null;
   let renderedFontsCache: {
-    readonly revision: number;
+    revision: number;
     readonly styles: OoxmlElement | null;
     readonly families: readonly string[];
   } | null = null;
@@ -761,6 +773,7 @@ export function openSession<Extension extends object>(
       revision: () => bodyStore().revision,
       revisionFor: (scope) => packageStore.revisionFor(scope),
       packageRevision: () => packageStore.packageRevision,
+      structureRevision: () => packageStore.structureRevision,
       canUndo: () => packageStore.canUndo,
       canRedo: () => packageStore.canRedo,
       undo: () => {
@@ -801,11 +814,11 @@ export function openSession<Extension extends object>(
 
       documentFonts() {
         // Body and furniture edits can change font declarations.
-        if (fontsCache && fontsCache.revision === packageStore.packageRevision) {
+        if (fontsCache && fontsCache.revision === packageStore.structureRevision) {
           return fontsCache.fonts;
         }
         fontsCache = {
-          revision: packageStore.packageRevision,
+          revision: packageStore.structureRevision,
           fonts: collectDocumentFonts(
             catalogRoots(),
             collectDocumentThemeFonts(resolveThemeRoot(), resolveSettingsRoot())
@@ -816,11 +829,11 @@ export function openSession<Extension extends object>(
 
       symbolFontFamilies() {
         // Same revision key as `documentFonts`: a `w:sym` can be pasted in or deleted.
-        if (symbolFontsCache && symbolFontsCache.revision === packageStore.packageRevision) {
+        if (symbolFontsCache && symbolFontsCache.revision === packageStore.structureRevision) {
           return symbolFontsCache.fonts;
         }
         symbolFontsCache = {
-          revision: packageStore.packageRevision,
+          revision: packageStore.structureRevision,
           fonts: collectSymbolFontFamilies(catalogRoots()),
         };
         return symbolFontsCache.fonts;
@@ -831,9 +844,11 @@ export function openSession<Extension extends object>(
         const styles = resolveStylesRoot();
         if (
           renderedFontsCache &&
-          renderedFontsCache.revision === packageStore.packageRevision &&
-          renderedFontsCache.styles === styles
+          renderedFontsCache.styles === styles &&
+          (renderedFontsCache.revision === packageStore.packageRevision ||
+            typedInSameFaces(renderedFontsCache.revision))
         ) {
+          renderedFontsCache.revision = packageStore.packageRevision;
           return renderedFontsCache.families;
         }
         renderedFontsCache = {
@@ -1025,6 +1040,20 @@ export function openSession<Extension extends object>(
         }
 
         const pkg = currentPackage();
+        // Typing makes no review item, and an empty queue has none that it could move.
+        if (
+          reviewCache?.items.length === 0 &&
+          reviewCache.packageRevision >= packageStore.structureRevision
+        ) {
+          reviewCache = {
+            ...reviewCache,
+            revisionKey,
+            bodyRevision: store.revision,
+            packageRevision: packageStore.packageRevision,
+            pkg,
+          };
+          return reviewCache.items;
+        }
         const commentsPart = pkg.parts.get(commentPartNameOf(pkg, store.part.name));
         const commentsExtendedPart = pkg.parts.get(
           commentsExtendedPartNameOf(pkg, store.part.name)
@@ -1142,8 +1171,8 @@ export function openSession<Extension extends object>(
         // for a file whose tracked changes live in a header or a footnote — while
         // `reviewItems` right beside it listed them correctly, so two derivations of one
         // question disagreed. And keying on the body revision meant an accept inside a header
-        // moved only `packageRevision`, leaving a stale answer cached behind it.
-        const revision = packageStore.packageRevision;
+        // left a stale answer cached behind it. Typing adds no comment and no tracked change.
+        const revision = packageStore.structureRevision;
         if (!reviewContentCache || reviewContentCache.revision !== revision) {
           const styles = stylesPartOf(currentPackage());
           const stories = [

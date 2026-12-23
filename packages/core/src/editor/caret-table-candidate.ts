@@ -14,8 +14,22 @@ import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
  */
 export function paragraphMaybeInTableCell(part: OoxmlPart, paragraphId: string): boolean {
   if (!paragraphId.startsWith(`${part.name}#`)) return true;
+  const known = lastAnswer.get(part.root);
+  if (known?.paragraphId === paragraphId) return known.inCell;
   // Never build the index here: that is a walk over the whole part.
   if (!cachedUniqueNode(part.root, paragraphId)) return true;
+  const inCell = hasCellAbove(part, paragraphId);
+  lastAnswer.set(part.root, { paragraphId, inCell });
+  return inCell;
+}
+
+/** Every handle and button of a table asks about the same caret after an edit. */
+const lastAnswer = new WeakMap<
+  OoxmlPart['root'],
+  { readonly paragraphId: string; readonly inCell: boolean }
+>();
+
+function hasCellAbove(part: OoxmlPart, paragraphId: string): boolean {
   let current = parentNodeOf(part, paragraphId);
   let hops = 0;
   while (current) {

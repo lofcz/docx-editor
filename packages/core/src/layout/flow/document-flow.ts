@@ -449,6 +449,33 @@ export class DocumentFlow {
     return this.publish(pages, source);
   }
 
+  /** The section that a page starts in, and the first page that holds a part of it. */
+  sectionOfPage(index: number): { readonly sectionIndex: number; readonly sectionStart: number } {
+    const version = this.version!;
+    const entries = this.shown.pages();
+    const at = Math.max(0, Math.min(index, entries.length - 1));
+    const source = new Source(version, this.shown, this.environments);
+    const sectionIndex = version.numberOf(source.startOf(at).section);
+    let sectionStart = at;
+    for (let page = at; page >= 0; page -= 1) {
+      const { regions } = entries[page]!.content;
+      if (regions.some(({ section }) => version.numberOf(section) === sectionIndex))
+        sectionStart = page;
+      else if (regions.length > 0 && sectionStart < at) break;
+    }
+    return { sectionIndex, sectionStart };
+  }
+
+  /** Where the first column of a block's section stands on a page; undefined when it is not there. */
+  columnLeft(page: number, block: string): number | undefined {
+    const { blocks, places } = this.version!;
+    const section = blocks[places.positionOf(block)]?.section;
+    const entry = this.shown.pages()[page];
+    for (const region of entry?.content.regions ?? [])
+      if (region.section === section) return region.columns[0]?.x;
+    return undefined;
+  }
+
   private get environments(): PageEnvironments {
     const { environments } = this.version!;
     const count = this.flow instanceof PageCountFlow ? this.flow.pageCount : undefined;
