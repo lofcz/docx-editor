@@ -52,7 +52,7 @@ function priced(
   for (let at = first; ; at += 1) {
     const block = reader.peekIn(section, at);
     if (!block) return null;
-    const { space, box } = block;
+    const { space, box, room: host } = block;
     if (box.profile.kind === 'table') {
       // A table has no space before; the member above keeps its space after.
       const table = at > first ? source.tables?.openingOf(box.profile, source.page) : null;
@@ -72,22 +72,27 @@ function priced(
     if (at === first) total += lead;
     else if (rules.spacesAddUp) total += space.before;
     else total += Math.max(space.before, after) - after;
+    // A widget of the host counts below the paragraph that it stands in for.
+    const below = host ? host.bottom + host.after : 0;
+    if (host && at !== first) total += host.top;
     const from = at === first ? line : 0;
     const end = openingEnd(lines, from);
     const count = lineCount(lines) - from;
     const breaks = end > from && breaksAfter(lines, end - 1);
     const opening = shortestOpeningLines(count, end - from, own);
-    const shortest = total + linesFit(lines, from, from + opening);
+    const closing = breaks ? 0 : below;
+    const shortest =
+      total + linesFit(lines, from, from + opening) + (opening === count ? closing : 0);
     // The last block of a story keeps with nothing.
     if (!own.keepNext || !reader.peekIn(section, at + 1)) return { height: shortest, splits };
-    const whole = total + linesFit(lines, from, end);
+    const whole = total + linesFit(lines, from, end) + closing;
     // A member that may split carries its last line to the page of the next one.
     if (!breaks && opening < count && whole > room) return { height: shortest, splits };
     // An authored break holds the opening before it, and ends the chain.
     if (breaks) return { height: whole, splits };
     if (whole > room) fits = false;
     else if (fits && opening < count) splits = at;
-    total += linesHeight(lines, from, end) + space.after;
+    total += linesHeight(lines, from, end) + space.after + below;
     after = space.after;
     if (total - after > tallest) return { height: Infinity, splits };
   }
@@ -106,7 +111,8 @@ export function openingAfter(
   const block = source.reader.peekIn(source.section, at);
   if (!block) return undefined;
   if (paragraphOf(block)?.rules.breakBefore) return 0;
-  return priced(source, at, 0, block.space.before, room, Infinity, tablesRead)?.height ?? null;
+  const lead = block.space.before + (block.room?.top ?? 0);
+  return priced(source, at, 0, lead, room, Infinity, tablesRead)?.height ?? null;
 }
 
 /** Where the current block stands. */
@@ -115,7 +121,7 @@ export interface ChainStart {
   readonly line: number;
   /** Where the block above ends. */
   readonly y: number;
-  /** The space before the block beside the one above, and the room of its opening rule. */
+  /** The space and the host's room above the block, and the room of its opening rule. */
   readonly lead: number;
   readonly rule: number;
   readonly bottom: number;

@@ -8,6 +8,11 @@ import {
   layoutSemanticDocument,
 } from '../../../index.ts';
 import { buildStyleCascadeTable } from '../../../style-cascade.ts';
+import {
+  createBlockReservationState,
+  type BlockInset,
+  type BlockReservations,
+} from '../../../block-reservations.ts';
 import { randomFrom } from '../../__tests__/toy-story.ts';
 import { fillStory, filledParts, flowBlocks, laidParts } from './box-source.ts';
 
@@ -60,7 +65,43 @@ function story(seed: number): string {
   }).join('');
 }
 
-function bothWays(body: string, compatibilityMode: number) {
+/** Whether no keep rule can take back the first line of the paragraph after it was placed. */
+const staysWhereItStarts = (paragraph: string): boolean =>
+  !paragraph.includes('<w:keepLines/>') && paragraph.includes('<w:widowControl w:val="0"/>');
+
+/**
+ * Widgets of a host at some paragraphs: their own height, padding, and groups they cover. The old
+ * driver loses the padding above a paragraph that a keep rule moves after its first line stood on
+ * the page, so those have none here.
+ */
+function widgets(seed: number, body: string): BlockReservations | undefined {
+  const paragraphs = body.split('</w:p>').slice(0, -1);
+  const count = paragraphs.length;
+  const random = randomFrom(seed + 5000);
+  const heights = new Map<string, number>();
+  const insets = new Map<string, BlockInset>();
+  const groups: string[][] = [];
+  const at = (place: number): string => `/word/document.xml#0.0.${place}`;
+  const grouped = new Set<number>();
+  for (let place = 0; place + 1 < count; place += 1)
+    if (random(100) < 8) {
+      groups.push([at(place), at(place + 1)]);
+      grouped.add(place).add((place += 1));
+    }
+  for (let place = 0; place < count; place += 1) {
+    if (random(100) < 15) heights.set(at(place), 10 + random(random(5) === 0 ? 300 : 90));
+    if (random(100) < 25) {
+      const top = staysWhereItStarts(paragraphs[place]!) && !grouped.has(place) ? random(3) * 8 : 0;
+      insets.set(at(place), { left: 0, right: 0, top, bottom: random(3) * 9 });
+    }
+  }
+  const state = createBlockReservationState();
+  state.set(heights, groups);
+  state.setInsets(insets);
+  return state.option();
+}
+
+function bothWays(body: string, compatibilityMode: number, blockReservations?: BlockReservations) {
   const part = load(
     `<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`,
     '/word/document.xml'
@@ -72,9 +113,11 @@ function bothWays(body: string, compatibilityMode: number) {
     session,
     compatibilityMode,
     styleCascade: styles,
+    comparedDriver: true,
+    ...(blockReservations ? { blockReservations } : {}),
   });
   const rules = { compatibilityMode, spacesAddUp: false, markFollowsPageBreak: false };
-  const blocks = flowBlocks(session, rules);
+  const blocks = flowBlocks(session, rules, blockReservations);
   return {
     old: laidParts(layout),
     filled: filledParts(fillStory(blocks, rules, geometry), blocks),
@@ -88,3 +131,24 @@ test('random stories of paragraphs break where the old driver breaks them', () =
       expect({ seed, mode, pages: filled }).toEqual({ seed, mode, pages: old });
     }
 }, 120_000);
+
+test('a widget of the host moves with its paragraph as in the old driver', () => {
+  for (let seed = 1; seed <= 60; seed += 1)
+    for (const mode of [15, 12]) {
+      // After a break in the text the old driver does not ask which lines a kept paragraph gives.
+      const body = story(seed).replaceAll('<w:r><w:br w:type="page"/></w:r>', '');
+      const { old, filled } = bothWays(body, mode, widgets(seed, body));
+      expect({ seed, mode, pages: filled }).toEqual({ seed, mode, pages: old });
+    }
+}, 120_000);
+
+test('a paragraph that a keep rule moves to the next page takes the room above it along', () => {
+  const text = (count: number, properties = '') =>
+    `<w:p><w:pPr>${properties}</w:pPr><w:r><w:t>${'words of text '.repeat(count)}</w:t></w:r></w:p>`;
+  const state = createBlockReservationState();
+  state.setInsets(new Map([['/word/document.xml#0.0.1', { left: 0, right: 0, top: 16 }]]));
+  const { filled } = bothWays(text(27) + text(12, '<w:keepLines/>'), 15, state.option());
+  expect(
+    filled.map((page) => page.map(([id, , , y, before]) => [id.slice(-1), y, before]))
+  ).toEqual([[['0', 0, 0]], [['1', 0, 16]]]);
+});

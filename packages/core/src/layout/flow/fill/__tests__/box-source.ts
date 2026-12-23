@@ -1,6 +1,7 @@
 // The page filler over the boxes of today's section pass: the same lines and rules that the old
 // driver placed, so the two can be compared page by page.
 
+import type { BlockReservations } from '../../../block-reservations.ts';
 import type { SectionPrepass } from '../../../section-prepass-types.ts';
 import type { LayoutSession } from '../../../layout-session.ts';
 import type { PageGeometry } from '../../../page-geometry.ts';
@@ -13,8 +14,18 @@ import type { BlockCursor, FlowBlock, FlowFacts, PageContent } from '../../page-
 import { pageFiller } from '../fill-page.ts';
 import type { FlowRules } from '../flow-rules.ts';
 
+const roomOf = (reservations: BlockReservations, id: string): NonNullable<FlowBlock['room']> => ({
+  top: reservations.insetOf?.(id)?.top ?? 0,
+  after: reservations.extraAfter(id),
+  bottom: reservations.insetOf?.(id)?.bottom ?? 0,
+});
+
 /** The body blocks of a session that laid out one section of paragraphs. */
-export function flowBlocks(session: LayoutSession, rules: FlowRules): readonly FlowBlock[] {
+export function flowBlocks(
+  session: LayoutSession,
+  rules: FlowRules,
+  reservations?: BlockReservations
+): readonly FlowBlock[] {
   const { prepared } = session.prepass as SectionPrepass;
   const { paragraphs } = session.boxes!;
   const boxes: ParagraphBox[] = prepared.map((entry) => {
@@ -24,6 +35,7 @@ export function flowBlocks(session: LayoutSession, rules: FlowRules): readonly F
   return boxes.map((box, at) => ({
     id: box.input.block,
     box,
+    ...(reservations ? { room: roomOf(reservations, box.input.block) } : {}),
     space: spaceBeside(
       boxes[at - 1]?.profile.rules,
       box.profile.rules,

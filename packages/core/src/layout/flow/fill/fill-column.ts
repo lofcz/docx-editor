@@ -20,6 +20,7 @@ import {
   lineAt,
   lineCount,
   lineFit,
+  linesHeight,
   opensWithBreak,
   sharesBorders,
 } from './line-runs.ts';
@@ -51,6 +52,9 @@ const startOf = ({ id, box: { profile } }: FlowBlock): FlowPlace => ({
 /** The room above the first line of a paragraph, and what opens it. */
 type Opening = Pick<PlacedBox, 'spaceBefore' | 'opensWith' | 'ruleRoom'>;
 const NO_OPENING: Opening = { spaceBefore: 0, opensWith: null, ruleRoom: 0 };
+
+type HostRoom = NonNullable<FlowBlock['room']>;
+const NO_ROOM: HostRoom = { top: 0, after: 0, bottom: 0 };
 
 /** Two heights that differ by less are the same height. */
 const SAME_HEIGHT = 0.01;
@@ -183,7 +187,10 @@ class ColumnRun {
     const below = paragraphOf(this.reader.peekIn(this.region.section, 1));
     const closes = !sharesBorders(profile, below, this.rules);
     const closing = closes ? rules.borders.bottom : 0;
-    const fit = (line: number): number => lineFit(lines, line) + (line === count - 1 ? closing : 0);
+    const host = block.room ?? NO_ROOM;
+    const padding = this.closingPadding(host, lines.heights[count - 1]!);
+    const fit = (line: number): number =>
+      lineFit(lines, line) + (line === count - 1 ? closing + padding : 0);
     const keepsFirstLine =
       from === 0 &&
       (opensWithBreak(profile, this.rules) || this.loneBreakFits(profile, bottom - this.y));
@@ -192,8 +199,9 @@ class ColumnRun {
     if (from === 0) {
       const joins = sharesBorders(paragraphOf(this.above), profile, this.rules);
       const rule = joins ? rules.borders.between : rules.borders.top;
-      const lead = Math.max(block.space.before, this.after) - this.after;
-      const own = lead + rule + fit(0);
+      const lead = host.top + Math.max(block.space.before, this.after) - this.after;
+      const first = lead + rule + lineFit(lines, 0) + (count === 1 ? closing : 0);
+      const own = this.withWidget(first, host, lead + rule, lines);
       const need =
         rules.keepNext && !keepsWithNext(this.above)
           ? Math.max(own, chainNeed(this.chains, { line: 0, y: this.y, lead, rule, bottom }))
@@ -202,7 +210,7 @@ class ColumnRun {
         if (this.y + own <= bottom) this.retreats.push('keep');
         return { end: token(placeAt(0)), why: 'full' };
       }
-      if (!keepsFirstLine) opening = this.openingOf(block, profile, joins, lead, rule);
+      if (!keepsFirstLine) opening = this.openingOf(block, profile, joins, rule);
     } else if (holdsOnlyBreaks(lines, 0, from) && !holdsOnlyBreaks(lines, from, from + 1)) {
       opening = this.openingAfterBreak(block, profile);
     }
@@ -271,7 +279,8 @@ class ColumnRun {
     }
     place(count);
     this.y += closing;
-    this.y += block.space.after;
+    this.y += block.space.after + host.bottom;
+    this.y += host.after;
     this.after = this.rules.spacesAddUp || breaksInText(lines) ? 0 : block.space.after;
     return undefined;
   }
@@ -281,17 +290,18 @@ class ColumnRun {
     block: FlowBlock,
     { rules }: ParagraphProfile,
     joins: boolean,
-    lead: number,
     rule: number
   ): Opening {
     const atTop = this.atPageTop;
+    const joined = Math.max(block.space.before, this.after) - this.after;
     // A paragraph keeps its space before at a page top when it opens its section. With a page
     // break of its own it keeps it as the section's first block, or in older modes.
     const keeps =
       this.opensSection ||
       (rules.breakBefore && (block.opensSection || this.obeys('pageBreakBeforeKeepsSpace')));
     return {
-      spaceBefore: atTop && !keeps ? 0 : lead,
+      // The host's room stays where the document's own space drops.
+      spaceBefore: (block.room?.top ?? 0) + (atTop && !keeps ? 0 : joined),
       opensWith: rule > 0 ? (joins ? 'between' : 'top') : null,
       ruleRoom: atTop && joins ? rule - rules.borders.betweenGap : rule,
     };
@@ -306,6 +316,31 @@ class ColumnRun {
       opensWith: top > 0 ? 'top' : null,
       ruleRoom: top,
     };
+  }
+
+  /**
+   * The padding of the host that the last line keeps on its page. Padding that no page can hold
+   * is cut off, and a widget moves its paragraph as a whole instead.
+   */
+  private closingPadding({ bottom, after }: HostRoom, lastLine: number): number {
+    if (bottom <= 0 || after > 0) return 0;
+    return lastLine + bottom <= this.chains.page ? bottom : 0;
+  }
+
+  /**
+   * What a paragraph needs so that the host's widget stays with it. When both fit an empty page
+   * but not the rest of this one, both move on, as the line of an inline picture does.
+   */
+  private withWidget(
+    own: number,
+    { bottom, after }: HostRoom,
+    opening: number,
+    lines: LineProfile
+  ): number {
+    const reserved = after + bottom;
+    if (reserved <= 0 || (after <= 0 && lineCount(lines) > 1)) return own;
+    const whole = opening + linesHeight(lines, 0, lineCount(lines)) + reserved;
+    return whole <= this.chains.page ? Math.max(own, whole) : own;
   }
 
   private obeys(rule: Parameters<typeof hasCompatibilityRule>[1]): boolean {
