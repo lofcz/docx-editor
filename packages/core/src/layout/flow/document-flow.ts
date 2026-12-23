@@ -25,7 +25,7 @@ import type { BlockFragmentRecord, LayoutBox, PageRecord } from '../semantic-rec
 import type { PreparedParagraph } from '../boxes/paragraph-lines.ts';
 import { sectionFlow } from './fill/columns/section-flow.ts';
 import { pageFiller } from './fill/fill-page.ts';
-import { collapses } from './fill/section-mark.ts';
+import { collapses, sectionMarkOf } from './fill/section-mark.ts';
 import { floatLayouts, type PositionedTables } from './fill/floats/float-layout.ts';
 import { anchorFlow } from '../table-float-exclusion.ts';
 import type { FlowRules } from './fill/flow-rules.ts';
@@ -303,7 +303,10 @@ class Version {
   collapses(position: number): boolean {
     const [above, block] = [this.blocks[position - 1], this.blocks[position]];
     if (!block?.closesSection) return false;
-    return collapses(block, above, this.sectionFacts(block.section), this.document.rules);
+    const facts = this.sectionFacts(block.section);
+    // The mark that stays below a page break shows nothing either.
+    if (facts.markJoinsBreak && sectionMarkOf(block)) return true;
+    return collapses(block, above, facts, this.document.rules);
   }
 
   notesPage(id: string): NotesPage {

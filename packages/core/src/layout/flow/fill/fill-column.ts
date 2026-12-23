@@ -224,8 +224,8 @@ class ColumnRun {
     );
   }
 
-  /** The column ends below the current block. */
-  private afterBlock(why: ColumnFill['why']): Ended {
+  /** The column ends below the current block, which has `room` below its last line. */
+  private afterBlock(why: ColumnFill['why'], room = 0): Ended {
     const block = this.reader.peek(1);
     // The empty mark of the section stays on the sheet that a page break before it ends.
     if (
@@ -236,6 +236,7 @@ class ColumnRun {
     ) {
       this.reader.next();
       this.after = 0;
+      this.y += room;
       this.collapsedMark(block);
       const next = this.reader.peek(1);
       const end = token(next ? startOf(next) : null, this.after, next !== undefined);
@@ -606,7 +607,7 @@ class ColumnRun {
         const column = (lines.flags[line]! & LINE_FLAGS.columnBreakAfter) !== 0;
         const why = column ? 'column-break' : 'page-break';
         if (put(line + 1)) return refill;
-        if (line + 1 === count) return this.afterBlock(why);
+        if (line + 1 === count) return this.afterBlock(why, closing + block.space.after);
         // The space before waits for the text that the break starts.
         const waits = opens && holdsOnlyBreaks(lines, 0, line + 1) ? carried : 0;
         return { end: token(placeAt(line + 1), waits), why };
