@@ -29,6 +29,9 @@ export interface PublishedReader {
   paint(position: number): string | null;
 }
 
+/** Marks a sheet away from the view that stays in the page, and that the browser does not paint. */
+export const LEFT_OUT = 'data-docx-rests';
+
 /** The markup of `element` with its attributes and style declarations in one fixed order. */
 function markupOf(element: Element): string {
   const attributes = Array.from(element.attributes, ({ name, value }) =>
@@ -67,7 +70,8 @@ export function publishedReader(
     caret: (position) => caretAt(layout, position),
     paint(position) {
       const sheet = container.querySelector(`.docx-page[data-page-index="${position}"]`);
-      return sheet?.querySelector('.docx-page-content') ? markupOf(sheet) : null;
+      if (!sheet || sheet.hasAttribute(LEFT_OUT)) return null;
+      return sheet.querySelector('.docx-page-content') ? markupOf(sheet) : null;
     },
   };
 }

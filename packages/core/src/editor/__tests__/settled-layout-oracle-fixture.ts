@@ -21,7 +21,7 @@ import { paragraphTextOf } from '../../store/store/paragraph-model-text.ts';
 import { mountPaginatedSurface, type PaginatedSurface } from '../paginated-surface.ts';
 import type { PaginatedSurfaceRuntimeOptions } from '../surface-runtime-options.ts';
 import { completeProgressiveOpen } from '../surface-progressive-open.ts';
-import { publishedReader, type PublishedReader } from './published-layout-reader.ts';
+import { LEFT_OUT, publishedReader, type PublishedReader } from './published-layout-reader.ts';
 
 /** Deterministic numbers in [0, 1): the same seed gives the same session. */
 export function randomNumbers(seed: number): () => number {
@@ -264,6 +264,22 @@ function paintDifference(live: PublishedReader, fresh: PublishedReader): string 
   return null;
 }
 
+const leftOut = ({ container }: Mounted): HTMLElement[] => [
+  ...container.querySelectorAll<HTMLElement>(`.docx-page[${LEFT_OUT}]`),
+];
+
+/** A sheet in view that the browser leaves out, which the reader would see empty, or null. */
+function leftOutInView(surface: Mounted): string | null {
+  const top = topOf(surface);
+  for (const sheet of leftOut(surface)) {
+    const start = Number.parseFloat(sheet.style.top);
+    const end = start + Number.parseFloat(sheet.style.height);
+    if (start < top + VIEW_HEIGHT && end > top)
+      return `page ${sheet.dataset.pageIndex} is in view, and the browser leaves it out`;
+  }
+  return null;
+}
+
 export interface OracleReport {
   /** Actions that changed the document. */
   readonly edits: number;
@@ -311,9 +327,15 @@ export async function settled(
 }
 
 /** The reader moves the view by a pixel. What is painted then has to be right on every sheet. */
-function scroll({ container }: Mounted): void {
+function scroll(surface: Mounted): void {
+  goTo(surface, topOf(surface) + 1);
+}
+
+const topOf = ({ container }: Mounted): number => container.parentElement!.scrollTop;
+
+function goTo({ container }: Mounted, top: number): void {
   const scroller = container.parentElement!;
-  scroller.scrollTop += 1;
+  scroller.scrollTop = top;
   scroller.dispatchEvent(new Event('scroll'));
 }
 
@@ -385,7 +407,22 @@ export async function runLayoutOracle(
             return { paragraphId, offset: Math.floor(random() * (length + 1)) };
           }),
         ];
-        failure = layoutDifference(saved, reference, carets) ?? paintDifference(saved, reference);
+        failure =
+          layoutDifference(saved, reference, carets) ??
+          paintDifference(saved, reference) ??
+          leftOutInView(live);
+        // A sheet that was left out can show an older page. It has to be right when the reader comes.
+        const farthest = leftOut(live).at(-1);
+        if (!failure && farthest) {
+          const back = topOf(live);
+          for (const surface of [live, fresh]) {
+            goTo(surface, Number.parseFloat(farthest.style.top));
+            await settle(surface);
+          }
+          failure = paintDifference(read(live), read(fresh)) ?? leftOutInView(live);
+          goTo(live, back);
+          await settle(live);
+        }
         for (let page = 0; page < saved.pageCount; page += 1)
           if (saved.paint(page) !== null && reference.paint(page) !== null) painted += 1;
         if (failure)
