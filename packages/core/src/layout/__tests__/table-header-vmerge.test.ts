@@ -272,7 +272,7 @@ describe('a merged header head under a wrap band', () => {
     height: 400,
     margin: { top: 10, right: 10, bottom: 10, left: 10 },
   };
-  const HEAD_TEXT = 'h0 h1 h2 h3 h4 h5 h6 h7 h8 h9';
+  const HEAD_TEXT = Array.from({ length: 16 }, (_, index) => `h${index % 10}`).join(' ');
   const body = (): string => {
     const header = '<w:trPr><w:tblHeader/></w:trPr>';
     return (
@@ -302,7 +302,8 @@ describe('a merged header head under a wrap band', () => {
           top,
           height,
           left: 0,
-          width: 100,
+          // Text passes beside a text frame only where the frame leaves it an inch.
+          width: 60,
           contentWidth: 280,
         }),
         sourceKind: 'frame' as const,
