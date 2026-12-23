@@ -1,3 +1,6 @@
+import { GlobalRegistrator } from '@happy-dom/global-registrator';
+if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
+
 import { expect, test } from 'bun:test';
 import { readOoxmlPart, serializeOoxmlPart } from '../../store/index.ts';
 import { buildStyleCascadeTable } from '../style-cascade.ts';

@@ -1,4 +1,4 @@
-import { squareWrapZone } from './float-over-table-harness.ts';
+import { squareWrapZone, underFloats } from './float-over-table-harness.ts';
 // `w:lineRule="auto"` on a line carrying an inline drawing (17.3.1.33).
 //
 // The multiple scales the TEXT band, never the image's own extent. A picture line keeps the
@@ -264,26 +264,17 @@ for (const width of [468, 540]) {
     const paragraph = part.root.children
       .flatMap((node) => node.children)
       .find((node) => node.kind === 'paragraph')!;
-    const layout = layoutSemanticDocument(part, 0, {
-      measurer,
-      inlineDrawingLayout: layoutContext(part),
-      drawingExclusionPass: 0,
-      drawingExclusionZonesByPage: new Map([
-        [
-          0,
-          [
-            squareWrapZone({
-              anchorParagraphId: paragraph.id,
-              top: 60,
-              height: 80,
-              left: 0,
-              width: 468,
-              contentWidth: 468,
-            }),
-          ],
-        ],
-      ]),
-    });
+    const { part: source, inlineDrawingLayout } = underFloats(part, [
+      squareWrapZone({
+        anchorParagraphId: paragraph.id,
+        top: 60,
+        height: 80,
+        left: 0,
+        width: 468,
+        contentWidth: 468,
+      }),
+    ]);
+    const layout = layoutSemanticDocument(source, 0, { measurer, inlineDrawingLayout });
     const line = paragraphFragmentsOf(layout.pages[0]!)[0]!.lines[0]!;
     expect(line.box.y).toBe(140);
     expect(line.drawings![0]!.width).toBe(width);
@@ -301,26 +292,17 @@ test('a tall inline picture clears its entire shared line, including preceding t
   const paragraph = part.root.children
     .flatMap((node) => node.children)
     .find((node) => node.kind === 'paragraph')!;
-  const layout = layoutSemanticDocument(part, 0, {
-    measurer,
-    inlineDrawingLayout: layoutContext(part),
-    drawingExclusionPass: 0,
-    drawingExclusionZonesByPage: new Map([
-      [
-        0,
-        [
-          squareWrapZone({
-            anchorParagraphId: paragraph.id,
-            top: 60,
-            height: 80,
-            left: 0,
-            width: 468,
-            contentWidth: 468,
-          }),
-        ],
-      ],
-    ]),
-  });
+  const { part: source, inlineDrawingLayout } = underFloats(part, [
+    squareWrapZone({
+      anchorParagraphId: paragraph.id,
+      top: 60,
+      height: 80,
+      left: 0,
+      width: 468,
+      contentWidth: 468,
+    }),
+  ]);
+  const layout = layoutSemanticDocument(source, 0, { measurer, inlineDrawingLayout });
   const lines = paragraphFragmentsOf(layout.pages[0]!)[0]!.lines;
   expect(lines).toHaveLength(1);
   expect(lines[0]!.box.y).toBe(140);

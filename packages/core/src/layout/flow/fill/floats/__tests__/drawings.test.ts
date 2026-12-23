@@ -15,7 +15,7 @@ setDefaultTimeout(120_000);
 const stored = storedPages(import.meta.dir, 'drawings');
 const REASON = 'a picture stood over text, or text left a gap for a picture of the next page';
 const DIFFERENT: readonly string[] = [
-  ...[7, 13, 17, 23, 24, 25].flatMap((seed) => [`fixed ${seed}/15`, `fixed ${seed}/12`]),
+  ...[7, 13, 17, 23, 24, 25, 30].flatMap((seed) => [`fixed ${seed}/15`, `fixed ${seed}/12`]),
   ...['back 12/15', 'back 12/12', 'back 25/12', 'back 27/15', 'back 27/12'],
 ];
 

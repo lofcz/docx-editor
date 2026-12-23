@@ -21,7 +21,11 @@
 
 import type { ExclusionZone } from '../drawing-exclusion.ts';
 import { serializeOoxmlPart } from '../../store/index.ts';
-import { readOoxmlPart, type OoxmlElement, type OoxmlPart } from '../../store/package/ooxml-tree.ts';
+import {
+  readOoxmlPart,
+  type OoxmlElement,
+  type OoxmlPart,
+} from '../../store/package/ooxml-tree.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import type { PageGeometry, SemanticLayout } from '../semantic-records.ts';
 import type { SemanticLayoutOptions } from '../semantic-layout-options.ts';
@@ -105,7 +109,10 @@ const element = (node: OoxmlElement['children'][number] | undefined): OoxmlEleme
 const loadBodyParagraph = () => element(loadBody('<w:p/>').root.children[0]).children[0];
 
 /** The run of a picture that covers the band, at its place in the page content box. */
-function pictureOver({ verticalBand: { x, y, width, height }, input }: ExclusionZone): OoxmlElement {
+function pictureOver({
+  verticalBand: { x, y, width, height },
+  input,
+}: ExclusionZone): OoxmlElement {
   const emu = (points: number) => Math.round(points * 12_700);
   const at = (axis: string, from: string, offset: number) => [
     `${axis} relativeFrom="${from}"><wp:posOffset>0<`,
@@ -190,19 +197,28 @@ function withFloats(part: OoxmlPart, zones: readonly ExclusionZone[]): OoxmlPart
   return load(serializeOoxmlPart({ ...part, root } as OoxmlPart));
 }
 
+/** `part` with a float over each band, and the drawings that a layout of it needs. */
+export function underFloats(
+  part: OoxmlPart,
+  zones: readonly ExclusionZone[]
+): { readonly part: OoxmlPart } & Required<Pick<SemanticLayoutOptions, 'inlineDrawingLayout'>> {
+  const source = withFloats(part, zones);
+  return { part: source, inlineDrawingLayout: layoutContext(source) };
+}
+
 /** Lay `part` out on {@link TINY_PAGE} with `zonesByPage` covering the given page (0-based). */
 export function layoutUnderFloat(
   part: OoxmlPart,
   zonesByPage: ReadonlyMap<number, readonly ExclusionZone[]>,
   geometry: PageGeometry = TINY_PAGE,
-  options: Pick<SemanticLayoutOptions, 'styleCascade'> = {}
+  options: Omit<Partial<SemanticLayoutOptions>, 'geometry' | 'inlineDrawingLayout'> = {}
 ): SemanticLayout {
-  const source = withFloats(part, [...zonesByPage.values()].flat());
+  const { part: source, inlineDrawingLayout } = underFloats(part, [...zonesByPage.values()].flat());
   return layoutSemanticDocument(source, 0, {
-    ...options,
     measurer: createFixedMeasurer(),
+    ...options,
     geometry,
-    inlineDrawingLayout: layoutContext(source),
+    inlineDrawingLayout,
   });
 }
 

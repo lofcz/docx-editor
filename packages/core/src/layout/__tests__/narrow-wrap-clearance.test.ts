@@ -236,7 +236,9 @@ test('paragraph placement clears a narrow table beside an off-column curved draw
     },
   };
   for (const zones of [[table], [table, curved], [curved, table]]) {
-    const lines = linesOf(layoutUnderFloat(source, new Map([[0, zones]])));
+    const lines = linesOf(layoutUnderFloat(source, new Map([[0, zones]]))).filter(
+      ({ range }) => range.paragraphId === paragraph.id
+    );
     expect(lines).toHaveLength(1);
     expect(lines[0]!.box.y).toBe(40);
     expect(lines[0]!.spans.map((span) => span.text).join('')).toBe('ABCD EFGH');
@@ -404,7 +406,9 @@ test('paragraph placement does not publish glyphs inside a combined table and cu
     { x: 30, y: 0 },
     { x: 0, y: 60 },
   ]).map((zone) => ({ ...zone, anchorParagraphId: paragraph.id }));
-  const lines = linesOf(layoutUnderFloat(source, new Map([[0, zones]])));
+  const lines = linesOf(layoutUnderFloat(source, new Map([[0, zones]]))).filter(
+    ({ range }) => range.paragraphId === paragraph.id
+  );
   expect(lines).toHaveLength(1);
   expect(lines[0]!.box.y).toBe(40);
   expect(lines[0]!.spans[0]!.box.x).toBeCloseTo(10, 2);

@@ -4,7 +4,13 @@
 // text before the float onto the picture.
 
 import { describe, expect, test } from 'bun:test';
-import { loadBody, layoutUnderFloat, squareWrapZone, W } from './float-over-table-harness.ts';
+import {
+  loadBody,
+  layoutUnderFloat,
+  squareWrapZone,
+  TINY_PAGE,
+  W,
+} from './float-over-table-harness.ts';
 import { linesOf, type LineRecord, type StyleSpanRecord } from '../semantic-records.ts';
 import { layoutContext, load } from './anchored-drawing-test-fixtures.ts';
 import { FIXED_MEASURER_CHAR_WIDTH } from '../fixed-measurer.ts';
@@ -35,7 +41,9 @@ function linesBeside(
     }),
     sourceKind: 'table' as const,
   }));
-  return linesOf(layoutUnderFloat(source, new Map([[0, zones]]))).filter(
+  // The paragraph that anchors the table stands below the text, on the same page.
+  const geometry = { ...TINY_PAGE, height: TINY_PAGE.height + 20 };
+  return linesOf(layoutUnderFloat(source, new Map([[0, zones]]), geometry)).filter(
     (line) => line.range.paragraphId === target.id
   );
 }

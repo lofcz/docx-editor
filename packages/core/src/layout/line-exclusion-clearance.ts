@@ -62,11 +62,14 @@ export function exclusionZoneAppliesToLine(
 
 /**
  * Whether a band of the line's own paragraph opens the passages beside it to a line that ends
- * at `lineEnd`: from the anchor on, or on every line for a band at its offset below the
- * paragraph top, which the earlier lines do not move (see {@link exclusionZoneAppliesToLine}).
+ * at `lineEnd`: from the anchor on, or on every line for a band that the earlier lines do not
+ * move, at its place on the page or at its offset below the paragraph top (see
+ * {@link exclusionZoneAppliesToLine}).
  */
 export function zoneOpensBefore(zone: ExclusionZone, lineEnd: number): boolean {
-  return zone.paragraphTop !== undefined || lineEnd > zone.anchorModelStart;
+  return (
+    !!zone.pageFramedBand || zone.paragraphTop !== undefined || lineEnd > zone.anchorModelStart
+  );
 }
 
 /** A taller run must not pull already placed text into a newly intersected rectangle. */

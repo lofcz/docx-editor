@@ -1,9 +1,8 @@
 import { anyShrunk, shrunkBy, spacingOf } from './shrunk-space.ts';
 import { expect, test } from 'bun:test';
-import { loadBody, squareWrapZone } from './float-over-table-harness.ts';
+import { loadBody, squareWrapZone, underFloats } from './float-over-table-harness.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { linesOf, type LineRecord, type TextMeasurer } from '../semantic-records.ts';
-import type { InlineDrawingLayoutContext } from '../drawing-layout.ts';
 
 const measurer: TextMeasurer = {
   measure(text, style) {
@@ -13,13 +12,6 @@ const measurer: TextMeasurer = {
     );
   },
   lineMetrics: () => ({ height: 14, baseline: 11 }),
-};
-const drawings: InlineDrawingLayoutContext = {
-  ownerPartName: '/word/document.xml',
-  project: () => null,
-  resourceOf: () => {
-    throw new Error('This fixture uses a synthetic square wrap zone');
-  },
 };
 
 function layout(options: {
@@ -58,17 +50,18 @@ function layout(options: {
             `<w:r>${index === options.boldIndex ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`
         )
         .join('') +
-      '</w:p>'
+      // The float stands on the page, at a paragraph below the text.
+      '</w:p><w:p/>'
   );
-  const paragraph = part.root.children
+  const [paragraph, anchor] = part.root.children
     .flatMap((child) => ('children' in child ? child.children : []))
-    .find((child) => child.kind === 'paragraph')!;
+    .filter((child) => child.kind === 'paragraph');
   const zones = (
     options.floats ?? [{ left: options.floatLeft ?? 22, width: options.floatWidth ?? 92 }]
   ).map((float, index) => {
     const top = options.floatTop ?? 0;
     const zone = squareWrapZone({
-      anchorParagraphId: paragraph.id,
+      anchorParagraphId: anchor!.id,
       top,
       height: 70,
       left: float.left,
@@ -86,8 +79,12 @@ function layout(options: {
     ];
     return { ...zone, input: { ...zone.input, mode: 'tight' as const, polygon } };
   });
+  const { part: source, inlineDrawingLayout } = underFloats(
+    part,
+    options.float === false ? [] : zones
+  );
   return linesOf(
-    layoutSemanticDocument(part, 1, {
+    layoutSemanticDocument(source, 1, {
       measurer,
       compatibilityMode: options.compatibilityMode,
       geometry: {
@@ -95,11 +92,9 @@ function layout(options: {
         height: 180,
         margin: { top: 10, right: 10, bottom: 10, left: 10 },
       },
-      inlineDrawingLayout: drawings,
-      drawingExclusionZonesByPage: new Map([[0, options.float === false ? [] : zones]]),
-      drawingExclusionPass: 0,
+      inlineDrawingLayout,
     })
-  );
+  ).filter(({ range }) => range.paragraphId === paragraph!.id);
 }
 
 function text(line: LineRecord, from = 0, to = Infinity): string {

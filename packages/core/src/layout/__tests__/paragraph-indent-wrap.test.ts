@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test';
-import { loadBody, layoutUnderFloat, squareWrapZone } from './float-over-table-harness.ts';
+import {
+  loadBody,
+  layoutUnderFloat,
+  squareWrapZone,
+  underFloats,
+} from './float-over-table-harness.ts';
 import { linesOf } from '../semantic-records.ts';
 import {
   createFixedMeasurer,
@@ -13,19 +18,23 @@ const text = 'ABCD EFGH';
 const paragraph = (properties: string) =>
   `<w:p><w:pPr>${properties}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
 
-function render(properties: string, prefix = '', columns = false, top = 0, height = 40) {
+function render(
+  properties: string,
+  prefix = '',
+  { columns = false, top = 0, height = 40, inPrefix = false } = {}
+) {
   const source = loadBody(
     prefix +
       paragraph(properties) +
       (columns ? '<w:sectPr><w:cols w:num="2" w:space="200"/></w:sectPr>' : '')
   );
-  const target = source.root.children
+  const paragraphs = source.root.children
     .flatMap((child) => ('children' in child ? child.children : []))
-    .filter((child) => child.kind === 'paragraph')
-    .at(-1)!;
+    .filter((child) => child.kind === 'paragraph');
+  const target = paragraphs.at(-1)!;
   const zone = {
     ...squareWrapZone({
-      anchorParagraphId: target.id,
+      anchorParagraphId: inPrefix ? paragraphs[0]!.id : target.id,
       top,
       height,
       left: columns ? 103 : 8,
@@ -36,7 +45,8 @@ function render(properties: string, prefix = '', columns = false, top = 0, heigh
     columnIndex: columns ? 1 : 0,
   };
   const result = layoutUnderFloat(source, new Map([[0, [zone]]]));
-  return { result, lines: linesOf(result).filter((line) => line.range.paragraphId === target.id) };
+  const own = linesOf(result).filter(({ spans }) => spans.map((s) => s.text).join('') === text);
+  return { result, lines: own };
 }
 
 test.each([
@@ -59,7 +69,7 @@ test('right-indent clearance uses page coordinates in the second column', () => 
   const { lines } = render(
     '<w:ind w:right="400"/>',
     '<w:p><w:r><w:t>Lead</w:t><w:br w:type="column"/></w:r></w:p>',
-    true
+    { columns: true }
   );
   expect(lines).toHaveLength(1);
   expect(lines[0]!.box.y).toBe(40);
@@ -74,10 +84,9 @@ test('right-indent clearance uses page coordinates in the second column', () => 
 test('indent clearance defers the paragraph when the remaining page band cannot fit it', () => {
   const { result, lines } = render(
     '<w:ind w:right="800"/>',
-    '<w:p><w:pPr><w:spacing w:line="1200" w:lineRule="exact"/></w:pPr><w:r><w:t>Lead</w:t></w:r></w:p>',
-    false,
-    60,
-    15
+    // The table stands at a paragraph of one line after this one.
+    '<w:p><w:pPr><w:spacing w:line="940" w:lineRule="exact"/></w:pPr><w:r><w:t>Lead</w:t></w:r></w:p>',
+    { top: 60, height: 15, inPrefix: true }
   );
   expect(result.pages).toHaveLength(2);
   expect(lines).toHaveLength(1);
@@ -137,22 +146,15 @@ test('column-origin changes invalidate local wrapping without changing paragraph
   const options = {
     measurer: createFixedMeasurer(),
     geometry: { width: 220, height: 200, margin: { top: 10, right: 10, bottom: 10, left: 10 } },
-    inlineDrawingLayout: {
-      ownerPartName: '/word/document.xml',
-      project: () => null,
-      resourceOf: () => {
-        throw Error('no drawing resources');
-      },
-    },
-    drawingExclusionPass: 0,
-    drawingExclusionZonesByPage: new Map([[0, [table]]]),
   };
   const session = createLayoutSession();
   const cache = createParagraphLayoutCache<readonly PendingLine[]>();
   const starts: number[] = [];
-  for (const [revision, source] of [initial, changed, initial].entries()) {
-    const warm = layoutSemanticDocument(source, revision, { ...options, session, cache });
-    const cold = layoutSemanticDocument(source, revision, options);
+  for (const [revision, plain] of [initial, changed, initial].entries()) {
+    const { part: source, inlineDrawingLayout } = underFloats(plain, [table]);
+    const settings = { ...options, inlineDrawingLayout };
+    const warm = layoutSemanticDocument(source, revision, { ...settings, session, cache });
+    const cold = layoutSemanticDocument(source, revision, settings);
     expect(warm.pages).toEqual(cold.pages);
     const targetLines = linesOf(warm).filter((line) => line.range.paragraphId === target.id);
     expect(targetLines.map((line) => line.spans.map((span) => span.text).join('')).join('')).toBe(

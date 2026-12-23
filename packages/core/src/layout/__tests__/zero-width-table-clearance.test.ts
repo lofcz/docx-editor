@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { loadBody, squareWrapZone } from './float-over-table-harness.ts';
+import { loadBody, squareWrapZone, underFloats } from './float-over-table-harness.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { linesOf, type TextMeasurer } from '../semantic-records.ts';
 import { narrowRectangularWrapSkip } from '../narrow-wrap-clearance.ts';
@@ -52,10 +52,10 @@ function layoutPrefix(
     zoneHeight = 40,
   } = {}
 ) {
-  const source = loadBody(
+  const body = loadBody(
     `<w:p><w:r><w:t>${control}${split ? '</w:t></w:r><w:r><w:t>' : ''}${text}</w:t></w:r></w:p>`
   );
-  const paragraph = source.root.children
+  const paragraph = body.root.children
     .flatMap((child) => ('children' in child ? child.children : []))
     .find((child) => child.kind === 'paragraph')!;
   const zone: ExclusionZone = {
@@ -69,6 +69,7 @@ function layoutPrefix(
     }),
     ...(table ? { sourceKind: 'table' } : {}),
   };
+  const { part: source, inlineDrawingLayout } = underFloats(body, [zone]);
   return linesOf(
     layoutSemanticDocument(source, 0, {
       measurer: {
@@ -77,17 +78,9 @@ function layoutPrefix(
         measure: (text, style) => (measurer.measure(text, style) * glyphWidth) / 6,
       },
       geometry: { width: 200, height: 400, margin: { top: 10, left: 10, right: 10, bottom: 10 } },
-      inlineDrawingLayout: {
-        ownerPartName: '/word/document.xml',
-        project: () => null,
-        resourceOf: () => {
-          throw new Error('This fixture has no drawing resources');
-        },
-      },
-      drawingExclusionZonesByPage: new Map([[0, [zone]]]),
-      drawingExclusionPass: 0,
+      inlineDrawingLayout,
     })
-  );
+  ).filter(({ range }) => range.paragraphId === paragraph.id);
 }
 
 for (const control of ['\u200f', '\u200e', '\u200b', '\u0301']) {
@@ -159,10 +152,10 @@ test('invalid glyph widths cannot trigger table clearance', () => {
 });
 
 test('a taller zero-width prefix clears an excluded table passage across its full line band', () => {
-  const source = loadBody(
+  const body = loadBody(
     '<w:p><w:r><w:rPr><w:sz w:val="100"/></w:rPr><w:t>\u200f</w:t></w:r><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>AB</w:t></w:r></w:p>'
   );
-  const paragraph = source.root.children
+  const paragraph = body.root.children
     .flatMap((child) => ('children' in child ? child.children : []))
     .find((child) => child.kind === 'paragraph')!;
   const zone: ExclusionZone = {
@@ -176,6 +169,7 @@ test('a taller zero-width prefix clears an excluded table passage across its ful
     }),
     sourceKind: 'table',
   };
+  const { part: source, inlineDrawingLayout } = underFloats(body, [zone]);
   const lines = linesOf(
     layoutSemanticDocument(source, 0, {
       measurer: {
@@ -183,17 +177,9 @@ test('a taller zero-width prefix clears an excluded table passage across its ful
         lineMetrics: (style) => ({ height: style.fontSizePt, baseline: style.fontSizePt * 0.8 }),
       },
       geometry: { width: 200, height: 200, margin: { top: 10, left: 10, right: 10, bottom: 10 } },
-      inlineDrawingLayout: {
-        ownerPartName: '/word/document.xml',
-        project: () => null,
-        resourceOf: () => {
-          throw new Error('No drawings');
-        },
-      },
-      drawingExclusionZonesByPage: new Map([[0, [zone]]]),
-      drawingExclusionPass: 0,
+      inlineDrawingLayout,
     })
-  );
+  ).filter(({ range }) => range.paragraphId === paragraph.id);
   expect(lines).toHaveLength(1);
   expect(lines[0]!.box.y).toBe(80);
   expect(lines[0]!.spans.map((span) => span.text).join('')).toBe('\u200fAB');

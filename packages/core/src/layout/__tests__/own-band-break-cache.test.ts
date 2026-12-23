@@ -61,10 +61,6 @@ function lineShape(
   const layout = layoutSemanticDocument(part, revision, {
     measurer,
     inlineDrawingLayout: layoutContext(part),
-    // One pass with no published page zones: the paragraph synthesizes its own band during
-    // the break, so no exclusion token carries the band into the key.
-    drawingExclusionPass: 0,
-    drawingExclusionZonesByPage: new Map(),
     ...(cache ? { cache } : {}),
   });
   return linesOf(layout).map((line) => ({

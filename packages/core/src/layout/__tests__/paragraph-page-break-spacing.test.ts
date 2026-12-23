@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { loadBody, squareWrapZone } from './float-over-table-harness.ts';
+import { loadBody, squareWrapZone, underFloats } from './float-over-table-harness.ts';
 import {
   createFixedMeasurer,
   createLayoutSession,
@@ -14,20 +14,17 @@ const p = (text: string, properties = '') =>
 for (const explicit of [false, true]) {
   test(`${explicit ? 'explicit' : 'natural'} page starts use the correct before-spacing and wrap origin`, () => {
     const text = 'abcdefghij abcdefghij abcdefgh';
-    const source = loadBody(p('Lead') + p(text, explicit ? '<w:pageBreakBefore/>' : ''));
-    const lead = source.root.children[0]!.children[0]!;
+    const body = loadBody(p('Lead') + p(text, explicit ? '<w:pageBreakBefore/>' : ''));
+    const anchorParagraphId = body.root.children[0]!.children[1]!.id;
+    const { part: source, inlineDrawingLayout } = underFloats(body, [
+      squareWrapZone({ anchorParagraphId, top: 0, height: 20, left: 0, width: 90 }),
+    ]);
     const options = {
       measurer: createFixedMeasurer(6, 12),
       geometry: { width: 180, height: 60, margin: { top: 0, right: 0, bottom: 0, left: 0 } },
       session: createLayoutSession(),
       cache: createParagraphLayoutCache<readonly PendingLine[]>(),
-      drawingExclusionPass: 0,
-      drawingExclusionZonesByPage: new Map([
-        [
-          1,
-          [squareWrapZone({ anchorParagraphId: lead.id, top: 0, height: 20, left: 0, width: 90 })],
-        ],
-      ]),
+      inlineDrawingLayout,
     };
     const layout = layoutSemanticDocument(source, 0, options);
     expect(layoutSemanticDocument(source, 0, options).pages).toEqual(layout.pages);

@@ -10,6 +10,8 @@ import {
   layoutWithoutFloat,
   loadBody,
   squareWrapZone,
+  TINY_PAGE,
+  underFloats,
 } from './float-over-table-harness.ts';
 import { layoutContext, load } from './anchored-drawing-test-fixtures.ts';
 import { FIXED_MEASURER_CHAR_WIDTH } from '../fixed-measurer.ts';
@@ -89,31 +91,15 @@ function linesBeside(paragraphXml: string, options: FloatOptions = {}): LineReco
       }),
     })),
   ];
-  if (options.compatibilityMode === undefined)
-    return linesOf(layoutUnderFloat(source, new Map([[0, zones]])));
+  const { compatibilityMode } = options;
   return linesOf(
-    layoutSemanticDocument(source, 0, {
-      ...harnessOptions(new Map([[0, zones]])),
-      compatibilityMode: options.compatibilityMode,
-    })
+    layoutUnderFloat(
+      source,
+      new Map([[0, zones]]),
+      TINY_PAGE,
+      compatibilityMode === undefined ? {} : { compatibilityMode }
+    )
   );
-}
-
-/** The options `layoutUnderFloat` lays out with, on its 200 by 100pt page. */
-function harnessOptions(zones: ReadonlyMap<number, readonly ExclusionZone[]>) {
-  return {
-    measurer: createFixedMeasurer(),
-    geometry: { width: 200, height: 100, margin: { top: 10, right: 10, bottom: 10, left: 10 } },
-    inlineDrawingLayout: {
-      ownerPartName: '/word/document.xml',
-      project: () => null,
-      resourceOf: () => {
-        throw new Error('no drawings');
-      },
-    },
-    drawingExclusionZonesByPage: zones,
-    drawingExclusionPass: 0,
-  };
 }
 
 /** The line's parts, in model order: a new part starts at each float's jump. */
@@ -457,23 +443,15 @@ describe('a right-to-left line beside a float', () => {
   });
 
   test('returns the previous pages by identity on a no-change pass', () => {
-    const source = loadBody(rtlParagraph('center', rtlRun(HEBREW)));
-    const target = source.root.children
+    const body = loadBody(rtlParagraph('center', rtlRun(HEBREW)));
+    const target = body.root.children
       .flatMap((child) => ('children' in child ? child.children : []))
       .find((child) => child.kind === 'paragraph')!;
-    const zones = new Map([[0, [zoneFor(target.id)]]]);
+    const { part: source, inlineDrawingLayout } = underFloats(body, [zoneFor(target.id)]);
     const options = {
       measurer: createFixedMeasurer(),
-      geometry: { width: 200, height: 100, margin: { top: 10, right: 10, bottom: 10, left: 10 } },
-      inlineDrawingLayout: {
-        ownerPartName: '/word/document.xml',
-        project: () => null,
-        resourceOf: () => {
-          throw new Error('no drawings');
-        },
-      },
-      drawingExclusionZonesByPage: zones,
-      drawingExclusionPass: 0,
+      geometry: TINY_PAGE,
+      inlineDrawingLayout,
       session: createLayoutSession(),
       cache: createParagraphLayoutCache(),
     };

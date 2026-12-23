@@ -134,7 +134,7 @@ export function anchorsAnyDrawing(
   return value;
 }
 
-/** Placeholder lines preceding a floating atom do not inherit its placement skip. */
+/** Lines without text that precede a floating atom do not inherit its placement skip. */
 function anchorLineSkipsExclusion(
   paragraph: OoxmlElement,
   context: InlineDrawingLayoutContext | undefined,
@@ -145,6 +145,7 @@ function anchorLineSkipsExclusion(
   // break gave it below the rectangles that leave it no passage.
   if (
     !context ||
+    lineHoldsContent(line, false) ||
     line.breakClearance ||
     line.ownBandClearance ||
     line.anchorClearanceBefore !== undefined

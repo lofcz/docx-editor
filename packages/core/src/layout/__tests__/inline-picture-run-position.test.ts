@@ -18,7 +18,7 @@ import type { InlineDrawingLayoutContext } from '../drawing-layout.ts';
 import { caretBoxOnLine } from '../semantic-hit-test.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { buildStyleCascadeTable } from '../style-cascade.ts';
-import { squareWrapZone } from './float-over-table-harness.ts';
+import { squareWrapZone, underFloats } from './float-over-table-harness.ts';
 import { paragraphFragmentsOf } from '../semantic-records.ts';
 
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
@@ -246,26 +246,17 @@ describe('a positioned picture beside a float', () => {
     const paragraph = part.root.children
       .flatMap((node) => node.children)
       .find((node) => node.kind === 'paragraph')!;
-    const layout = layoutSemanticDocument(part, 0, {
-      measurer,
-      inlineDrawingLayout: layoutContext(part),
-      drawingExclusionPass: 0,
-      drawingExclusionZonesByPage: new Map([
-        [
-          0,
-          [
-            squareWrapZone({
-              anchorParagraphId: paragraph.id,
-              top: 34,
-              height: 40,
-              left: 0,
-              width: 468,
-              contentWidth: 468,
-            }),
-          ],
-        ],
-      ]),
-    });
+    const { part: source, inlineDrawingLayout } = underFloats(part, [
+      squareWrapZone({
+        anchorParagraphId: paragraph.id,
+        top: 34,
+        height: 40,
+        left: 0,
+        width: 468,
+        contentWidth: 468,
+      }),
+    ]);
+    const layout = layoutSemanticDocument(source, 0, { measurer, inlineDrawingLayout });
     return paragraphFragmentsOf(layout.pages[0]!)[0]!.lines[0]!;
   }
 

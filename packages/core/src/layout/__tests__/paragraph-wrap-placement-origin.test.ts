@@ -1,11 +1,13 @@
 import { expect, test } from 'bun:test';
-import { loadBody, squareWrapZone } from './float-over-table-harness.ts';
+import { loadBody, squareWrapZone, underFloats } from './float-over-table-harness.ts';
 import {
   createFixedMeasurer,
   createLayoutSession,
   layoutSemanticDocument,
 } from '../semantic-layout.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
+import { serializeOoxmlPart, type OoxmlElement, type OoxmlPart } from '../../store/index.ts';
+import { layoutContext, load } from './anchored-drawing-test-fixtures.ts';
 import type { PendingLine } from '../paragraph-flow.ts';
 import type { ParagraphFragmentRecord } from '../semantic-records.ts';
 
@@ -16,16 +18,15 @@ const spacing = (before: number, after = 0) =>
   `<w:spacing w:before="${before * 20}" w:after="${after * 20}" w:line="240" w:lineRule="exact"/>`;
 
 function render(bodyXml: string, top: number, height = 25, pageHeight = 200) {
-  const source = loadBody(bodyXml);
-  const body = source.root.children.find((n) => n.kind !== 'textValue' && n.localName === 'body')!;
-  const anchorParagraphId = body.children[0]!.id;
+  const body = loadBody(bodyXml);
+  const anchorParagraphId = body.root.children[0]!.children[0]!.id;
+  const { part: source, inlineDrawingLayout } = underFloats(body, [
+    squareWrapZone({ anchorParagraphId, top, height, left: 0, width: 90 }),
+  ]);
   const options = {
     measurer: createFixedMeasurer(6, 12),
     geometry: { width: 180, height: pageHeight, margin: { top: 0, bottom: 0, left: 0, right: 0 } },
-    drawingExclusionZonesByPage: new Map([
-      [0, [squareWrapZone({ anchorParagraphId, top, height, left: 0, width: 90 })]],
-    ]),
-    drawingExclusionPass: 0,
+    inlineDrawingLayout,
   };
   const session = createLayoutSession();
   const cache = createParagraphLayoutCache<readonly PendingLine[]>();
@@ -96,29 +97,18 @@ test('continuation pages do not reapply paragraph before-spacing or the opening 
 
 test('a kept paragraph moved whole measures its opening border only once', () => {
   const border = '<w:pBdr><w:top w:val="single" w:sz="16" w:space="4"/></w:pBdr>';
-  const source = loadBody(
+  const body = loadBody(
     p('Lead', '<w:spacing w:after="0" w:line="800" w:lineRule="exact"/>') +
       p(text.repeat(3), border + '<w:keepLines/>')
   );
-  const body = source.root.children.find((n) => n.kind !== 'textValue' && n.localName === 'body')!;
+  const anchorParagraphId = body.root.children[0]!.children[1]!.id;
+  const { part: source, inlineDrawingLayout } = underFloats(body, [
+    squareWrapZone({ anchorParagraphId, top: 6, height: 4, left: 0, width: 180 }),
+  ]);
   const options = {
     measurer: createFixedMeasurer(6, 12),
     geometry: { width: 180, height: 70, margin: { top: 0, bottom: 0, left: 0, right: 0 } },
-    drawingExclusionPass: 0,
-    drawingExclusionZonesByPage: new Map([
-      [
-        1,
-        [
-          squareWrapZone({
-            anchorParagraphId: body.children[0]!.id,
-            top: 6,
-            height: 4,
-            left: 0,
-            width: 180,
-          }),
-        ],
-      ],
-    ]),
+    inlineDrawingLayout,
   };
   const layout = layoutSemanticDocument(source, 0, options);
   const moved = layout.pages[1]!.fragments.find(
@@ -127,44 +117,57 @@ test('a kept paragraph moved whole measures its opening border only once', () =>
   expect(moved.lines[0]!.box.y).toBe(10);
 });
 
-test('one-shot pagination releases superseded wrap breaks before measuring the next suffix', () => {
-  const source = loadBody(p('body text '.repeat(400), '<w:widowControl w:val="0"/>'));
-  const body = source.root.children.find((n) => n.kind !== 'textValue' && n.localName === 'body')!;
-  const zone = squareWrapZone({
-    anchorParagraphId: body.children[0]!.id,
-    top: 60,
-    height: 24,
-    left: 0,
-    width: 180,
-  });
+test('one-shot pagination stores no lines that broke beside a float', () => {
+  // A picture in every tenth run, all at one place of the sheet: each page has at least one.
+  const runs = Array.from({ length: 40 }, () => `<w:r><w:t>${'body text '.repeat(10)}</w:t></w:r>`);
+  const body = loadBody(p('').replace('<w:r><w:t></w:t></w:r>', runs.join('')));
+  const anchorParagraphId = body.root.children[0]!.children[0]!.id;
+  const { part } = underFloats(
+    body,
+    runs.map((_, index) =>
+      squareWrapZone({
+        anchorParagraphId,
+        top: 60,
+        height: 24,
+        left: 0,
+        width: 180,
+        drawingNodeId: `float-${index}`,
+      })
+    )
+  );
+  const [document] = part.root.children as readonly OoxmlElement[];
+  const [paragraph] = document!.children as readonly OoxmlElement[];
+  const [properties, ...content] = paragraph!.children;
+  const children = [
+    properties!,
+    ...runs.flatMap((_, index) => [content[index]!, content[runs.length + index]!]),
+  ];
+  const mixed = { ...document!, children: [{ ...paragraph!, children }] };
+  const source = load(
+    serializeOoxmlPart({ ...part, root: { ...part.root, children: [mixed] } } as OoxmlPart)
+  );
   const base = createParagraphLayoutCache<readonly PendingLine[]>({ retainAcrossPasses: false });
-  const resident = new Map<string, readonly PendingLine[]>();
-  let peakLines = 0,
-    largestBreak = 0;
+  const stored: number[] = [];
   const cache = {
     ...base,
     set(key: string, value: readonly PendingLine[]) {
       base.set(key, value);
-      resident.set(key, value);
-      largestBreak = Math.max(largestBreak, value.length);
-      peakLines = Math.max(
-        peakLines,
-        [...resident.values()].reduce((n, lines) => n + lines.length, 0)
-      );
-    },
-    release(key: string) {
-      base.release!(key);
-      resident.delete(key);
+      stored.push(value.length);
     },
   };
   const layout = layoutSemanticDocument(source, 0, {
     measurer: createFixedMeasurer(6, 12),
     cache,
     geometry: { width: 180, height: 84, margin: { top: 0, bottom: 0, left: 0, right: 0 } },
-    drawingExclusionPass: 0,
-    drawingExclusionZonesByPage: new Map(Array.from({ length: 100 }, (_, i) => [i, [zone]])),
+    inlineDrawingLayout: layoutContext(source),
   });
   expect(layout.pages.length).toBeGreaterThan(10);
-  expect(peakLines).toBeLessThanOrEqual(largestBreak * 2);
-  expect(resident.size).toBe(0);
+  // Every page of the text leaves the band free.
+  for (const { fragments, anchoredDrawings = [] } of layout.pages.slice(0, -1)) {
+    expect(anchoredDrawings.length).toBeGreaterThan(0);
+    const [text] = fragments as readonly ParagraphFragmentRecord[];
+    expect(Math.max(...text!.lines.map(({ box }) => box.y + box.height))).toBeLessThanOrEqual(60);
+  }
+  // The lines of the paragraph alone, once. Those of each page stay with the page.
+  expect(stored.length).toBeLessThanOrEqual(1);
 });
