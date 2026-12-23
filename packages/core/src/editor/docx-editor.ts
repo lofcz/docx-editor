@@ -244,7 +244,7 @@ import {
   localFontsModeRefusal,
   type LocalFontsMode,
 } from './local-fonts.ts';
-import { renderedAndUnmappedSymbolFaces } from './unmapped-symbol-faces.ts';
+import { renderedAndUnmappedSymbolFaces, unmappedSymbolFaces } from './unmapped-symbol-faces.ts';
 import * as fontSetup from './font-setup-warning.ts';
 import { tryCreateBrowserCanvasContext } from './browser-canvas-context.ts';
 import * as paintFonts from './embedded-font-faces.ts';
@@ -590,10 +590,19 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
   let documentSubstitutedFamilies: ReadonlySet<string> = new Set();
   const fontFamilyCovered = (family: string): boolean =>
     coveredFontFamilies.has(family.toLowerCase()) || embeddedFaces?.alias(family) !== undefined;
+  /** Every face that layout measured has a file, so the text need not be read to look for one. */
+  const showsOwnFonts = (session: PaginatedSurface['session']): boolean =>
+    documentSubstitutedFamilies.size === 0 &&
+    textInOwnFonts() &&
+    unmappedSymbolFaces(session).length === 0;
   // Empty while font work is in flight or a large open scans later pages, so arriving faces
   // never flash a notice. Rendered glyph families (projected marks too), with document aliases.
   const substitutedFamilies = (resolves: (family: string) => boolean): readonly string[] =>
-    !surface || fontsResolving || lateFonts.pending() || openingFonts.limit() !== undefined
+    !surface ||
+    fontsResolving ||
+    lateFonts.pending() ||
+    openingFonts.limit() !== undefined ||
+    showsOwnFonts(surface.session)
       ? EMPTY_FONT_SUBSTITUTIONS
       : detectFontSubstitutions(
           renderedAndUnmappedSymbolFaces(surface.session),
