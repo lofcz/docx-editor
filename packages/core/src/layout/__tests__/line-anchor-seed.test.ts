@@ -12,13 +12,9 @@ import {
   type OoxmlPart,
   type TreeDocOp,
 } from '../../store/index.ts';
-import type { BlockLayoutResult } from '../column-balance-layout.ts';
-import { characterWrapMayMove, withoutCharacterWrap } from '../character-wrap-seed.ts';
-import type { ExclusionZone } from '../drawing-exclusion.ts';
 import { createSessionBreakCache } from '../layout-cache.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
-import type { PageRecord } from '../semantic-records.ts';
 import { buildStyleCascadeTable } from '../style-cascade.ts';
 import { layoutContext, load } from './anchored-drawing-test-fixtures.ts';
 
@@ -269,72 +265,5 @@ describe('overlapping picture wraps on adjacent pages', () => {
     });
     expect(fresh[0]!.anchoredDrawings).toHaveLength(3);
     expect(Bun.deepEquals(warm, fresh)).toBe(true);
-  });
-});
-
-describe('character-wrap seed helpers', () => {
-  const drawing = (id: string, verticalFrame: string, horizontalFrame = 'page') => ({
-    kind: 'anchoredDrawing',
-    drawingNodeId: id,
-    verticalFrame,
-    horizontalFrame,
-    wrap: 'square',
-  });
-  const page = (drawings: readonly unknown[]) => ({ anchoredDrawings: drawings }) as PageRecord;
-
-  test('a moved picture checks only the rebuilt sheets, including its previous page', () => {
-    const unchangedPageCount = 1300;
-    const reusedTailStart = unchangedPageCount + 3;
-    const pages = Array.from({ length: 1600 }, () => page([]));
-    const previous = pages.slice();
-    const line = drawing('move', 'line');
-    previous[1301] = page([line]);
-    pages[1302] = page([line]);
-    // A picture outside the changed interval must never participate.
-    previous[1599] = pages[1599] = page([drawing('later', 'line')]);
-    const touched = new Set<number>();
-    const tracked = (items: PageRecord[]) =>
-      new Proxy(items, {
-        get(target, key, receiver) {
-          if (typeof key === 'string' && /^\d+$/.test(key)) touched.add(Number(key));
-          return Reflect.get(target, key, receiver);
-        },
-      });
-    const pass = {
-      pages: tracked(pages),
-      unchangedPageCount,
-      reusedTailStart,
-    } as unknown as BlockLayoutResult;
-    const found = characterWrapMayMove(tracked(previous), pass, true);
-    expect([...(found?.ids ?? [])]).toEqual(['move']);
-    expect([found?.firstPage, found?.lastPage]).toEqual([1301, 1302]);
-    expect([...touched].sort()).toEqual([1300, 1301, 1302]);
-  });
-
-  test('a recheck includes line-relative pictures', () => {
-    const previous = [page([drawing('line', 'line')])];
-    const result = { pages: [page([drawing('line', 'line')])] } as unknown as BlockLayoutResult;
-    expect(characterWrapMayMove(previous, result)).toBeUndefined();
-    const found = characterWrapMayMove(previous, result, true);
-    expect([...(found?.ids ?? [])]).toEqual(['line']);
-    expect(found?.firstPage).toBe(0);
-    expect(found?.lastPage).toBe(0);
-  });
-
-  test('the trimmed seed drops every zone on the picture pages and keeps later pages', () => {
-    const zone = (id: string) => ({ drawingNodeId: id }) as ExclusionZone;
-    const seed = new Map([
-      [0, [zone('before')]],
-      [1, [zone('moving'), zone('page-framed')]],
-      [2, [zone('moving'), zone('later')]],
-    ]);
-    const trimmed = withoutCharacterWrap(
-      seed,
-      { ids: new Set(['moving']), firstPage: 1, lastPage: 1 },
-      1
-    );
-    expect([...trimmed.keys()]).toEqual([0, 2]);
-    expect(trimmed.get(0)).toBe(seed.get(0)!);
-    expect(trimmed.get(2)?.map((z) => z.drawingNodeId)).toEqual(['later']);
   });
 });

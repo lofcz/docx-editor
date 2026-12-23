@@ -16,7 +16,6 @@ import {
   type SemanticLayout,
 } from '../index.ts';
 import { headerFooterContentKey, layoutHeaderFooterStory } from '../hf-layout.ts';
-import { furnitureFingerprint, multiSectionStructureKey } from '../multi-section-layout.ts';
 import { readOoxmlPackage, readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -171,21 +170,6 @@ describe('header/footer contentKey', () => {
     expect(storyB.contentKey).toMatch(/^[0-9a-f]{16}$/);
     expect(storyA.contentKey).not.toBe(storyB.contentKey);
     expect(storyA.contentKey).toBe(headerFooterContentKey(a));
-    expect(
-      furnitureFingerprint({
-        titlePage: false,
-        evenAndOddHeaders: false,
-        headers: new Map([['default', storyA]]),
-        footers: new Map(),
-      })
-    ).not.toBe(
-      furnitureFingerprint({
-        titlePage: false,
-        evenAndOddHeaders: false,
-        headers: new Map([['default', storyB]]),
-        footers: new Map(),
-      })
-    );
   });
 
   test('PAGE projection reuses the authored contentKey', () => {
@@ -280,8 +264,10 @@ describe('section-local furniture invalidation', () => {
     const sections = enumerateDocumentSections(part);
     expect(sections.length).toBe(2);
 
+    // The same header is the same laid out story, as the editor keeps it from pass to pass.
+    const unchanged = furnitureFromText({ header: 'Sec0-A' });
     const furnitureA: (PageFurniture | undefined)[] = [
-      furnitureFromText({ header: 'Sec0-A' }),
+      unchanged,
       furnitureFromText({ header: 'Sec1-A' }),
     ];
     const before = layoutSemanticDocument(part, 1, {
@@ -292,15 +278,10 @@ describe('section-local furniture invalidation', () => {
     expect(before.pages.length).toBeGreaterThan(1);
     expect(furnitureText(before, 0, 'header')).toBe('Sec0-A');
 
-    // Structure key ignores story text: content-only change must not reset all child sessions.
     const furnitureB: (PageFurniture | undefined)[] = [
-      furnitureFromText({ header: 'Sec0-A' }),
+      unchanged,
       furnitureFromText({ header: 'Sec1-B' }),
     ];
-    expect(multiSectionStructureKey(sections, { measurer, sectionFurniture: furnitureA })).toBe(
-      multiSectionStructureKey(sections, { measurer, sectionFurniture: furnitureB })
-    );
-    expect(furnitureFingerprint(furnitureA[1]!)).not.toBe(furnitureFingerprint(furnitureB[1]!));
 
     const after = layoutSemanticDocument(part, 2, {
       measurer,

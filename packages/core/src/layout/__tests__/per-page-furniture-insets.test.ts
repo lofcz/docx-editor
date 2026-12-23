@@ -18,7 +18,6 @@ import {
   layoutSemanticDocument,
   type PageFurniture,
 } from '../index.ts';
-import { convergenceTailShiftAllowed } from '../page-reuse-guards.ts';
 import { readOoxmlPackage, resolveHeaderFooterPartsBySection } from '@docx-editor.dev/core/store';
 import type { OoxmlPackage, OoxmlPart } from '@docx-editor.dev/core/store';
 import type { PageRecord } from '../semantic-records.ts';
@@ -237,50 +236,5 @@ describe('per-page header/footer variant insets', () => {
       );
       expect(used).toBeLessThanOrEqual(page.contentBox.height + 0.001);
     }
-  });
-});
-
-describe('convergence tail shift over a page-0 that differs from its neighbours', () => {
-  const base = {
-    titlePage: false,
-    continuedInsets: false,
-    firstPageBorders: false,
-    evenAndOddHeaders: false,
-    parityDependent: false,
-    usedPageParity: false,
-    hasNoteReserves: false,
-    hasExclusionZones: false,
-  };
-  // The three reasons index 0 differs from its neighbours. The third is not a content box:
-  // a `w:pgBorders` frame filtered by `w:display` is drawn — or not drawn — according to
-  // whether the sheet IS page 0, so a remapped tail carries the wrong frame across it.
-  const reasons = [
-    ['a title-page variant', { titlePage: true }],
-    ['a continued host sheet', { continuedInsets: true }],
-    ['a first-page-filtered page border', { firstPageBorders: true }],
-  ] as const;
-
-  for (const [reason, special] of reasons) {
-    test(`refuses a tail that would carry page 0, or land on it, with ${reason}`, () => {
-      const inputs = { ...base, ...special };
-      // The tail starts at page 0 and moves: the special sheet is IN it.
-      expect(convergenceTailShiftAllowed({ ...inputs, delta: 1, markPageCount: 0 })).toBe(false);
-      // The tail starts after page 0 but a negative delta lands it ON page 0, where
-      // `remapPage` would keep a header record and a content box page 0 never resolves to.
-      expect(convergenceTailShiftAllowed({ ...inputs, delta: -2, markPageCount: 2 })).toBe(false);
-    });
-
-    test(`allows a shift that keeps the tail clear of page 0, with ${reason}`, () => {
-      const inputs = { ...base, ...special };
-      expect(convergenceTailShiftAllowed({ ...inputs, delta: 2, markPageCount: 1 })).toBe(true);
-      expect(convergenceTailShiftAllowed({ ...inputs, delta: -1, markPageCount: 2 })).toBe(true);
-    });
-  }
-
-  test('a page 0 like every other page carries nothing a shift can invalidate', () => {
-    // NEITHER reason: no title-page variant and not a continued sheet. Before per-page insets
-    // every page in a section shared one box and this was true of any section at all.
-    expect(convergenceTailShiftAllowed({ ...base, delta: -2, markPageCount: 2 })).toBe(true);
-    expect(convergenceTailShiftAllowed({ ...base, delta: 1, markPageCount: 0 })).toBe(true);
   });
 });

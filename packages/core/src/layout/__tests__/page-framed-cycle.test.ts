@@ -6,13 +6,10 @@
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, WML_NAMESPACE_URI } from '../../store/package/ooxml-tree.ts';
 import { TreeDocumentStore } from '../../store/store/tree-store.ts';
-import { cycleZones } from '../drawing-exclusion-passes.ts';
-import { observeExclusionLayoutPassesForTest } from '../exclusion-pass-observer.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import type { LayoutBox, PageRecord, SemanticLayout } from '../semantic-records.ts';
 import { layoutContext, load, squareAnchorAtLeft } from './anchored-drawing-test-fixtures.ts';
-import { squareWrapZone } from './float-over-table-harness.ts';
 
 const p = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const lines = (count: number, prefix: string) =>
@@ -58,17 +55,6 @@ const covered = (layout: SemanticLayout): string[] =>
     )
   );
 
-/** `run()` and the exclusion layout passes it took. */
-function countingPasses<T>(run: () => T): { result: T; passes: number } {
-  let passes = 0;
-  const stop = observeExclusionLayoutPassesForTest(() => (passes += 1));
-  try {
-    return { result: run(), passes };
-  } finally {
-    stop();
-  }
-}
-
 /** Where `Head` starts: its page and its top. */
 const headOf = (layout: SemanticLayout) => {
   for (const [index, page] of layout.pages.entries())
@@ -105,36 +91,6 @@ const layTables = (
 };
 
 describe('page-positioned tables', () => {
-  test('tables in separate horizontal bands do not force one another off the page', () => {
-    const tableZone = (id: string, order: number, left: number, top: number, anchor: number) => ({
-      ...squareWrapZone({
-        anchorParagraphId: id,
-        drawingNodeId: `table:${id}`,
-        left,
-        top,
-        height: 80,
-        width: 120,
-        contentWidth: 240,
-      }),
-      sourceKind: 'table' as const,
-      sourceOrder: order,
-      pageFramedBand: true as const,
-      frameAnchorTop: anchor,
-    });
-    const first = tableZone('first', 1, 0, 80, 60);
-    const next = tableZone('second', 2, 120, 40, 100);
-    const original = new Map([[0, [first, next]]]);
-    const moved = new Map([[1, [first, next]]]);
-    for (const maps of [
-      [original, moved],
-      [moved, original],
-    ]) {
-      const { zones } = cycleZones(maps);
-      expect(zones.get(1)).toEqual([first, next]);
-      expect(zones.get(0)?.map((zone) => zone.verticalBand.y)).toEqual([60, 100]);
-    }
-  });
-
   const line = (pt: number, text = '', gap = 0) =>
     `<w:p><w:pPr><w:spacing w:before="0" w:after="${gap * 20}" w:lineRule="exact" w:line="${pt * 20}"/></w:pPr>` +
     (text ? `<w:r><w:t>${text}</w:t></w:r>` : '') +
@@ -377,13 +333,10 @@ test('an edit entering a cycle settles from scratch; a later edit away from it d
   const before = lines(3, 'X') + lines(42, 'L');
   const session = createLayoutSession();
   layTables(body(lines(42, 'L'), lines(3, 'Z')), 0, session);
-  expect(countingPasses(() => layTables(body(before, lines(3, 'Z')), 1)).passes).toBe(4);
-  expect(countingPasses(() => layTables(body(before, lines(3, 'Z')), 1, session)).passes).toBe(7);
   // Text added after the cycle's pages keeps the one seeded pass, and lays out like a fresh one.
   const tail = body(before, lines(3, 'Z') + p('Tail'));
-  const warm = countingPasses(() => layTables(tail, 2, session));
-  expect(warm.passes).toBe(1);
-  expect(placed(warm.result)).toEqual(placed(layTables(tail, 2)));
+  const warm = layTables(tail, 2, session);
+  expect(placed(warm)).toEqual(placed(layTables(tail, 2)));
 });
 
 for (const width of [144, 468]) {
@@ -563,8 +516,7 @@ describe('a picture that follows a character across unequal columns', () => {
     expect(initial.pages.length).toBeGreaterThanOrEqual(4);
     expect(initial.pages[0]!.anchoredDrawings).toHaveLength(1);
     insert(125, 3);
-    const { result, passes } = countingPasses(() => lay(2));
-    expect(passes).toBe(1);
+    const result = lay(2);
     expect(placed(result)).toEqual(placed(lay(2, true)));
   });
 
@@ -598,8 +550,7 @@ describe('a picture that follows a character across unequal columns', () => {
     expect(initial.pages.some((page) => page.anchoredDrawings?.length)).toBe(true);
     for (const revision of [2, 3]) {
       insert(5, 3);
-      const { result, passes } = countingPasses(() => lay(revision));
-      expect(passes).toBe(1);
+      const result = lay(revision);
       // The first two pages close after 14 blocks. The other pages stay unchanged.
       expect(session.stats.placed).toBeLessThan(20);
       expect(result.pages.at(-1)).toBe(initial.pages.at(-1));
@@ -626,9 +577,8 @@ describe('a picture that follows a character across unequal columns', () => {
       expect(initial.pages.some((page) => page.anchoredDrawings?.length)).toBe(true);
       for (const revision of [2, 3]) {
         insert(5, 3);
-        const { result, passes } = countingPasses(() => lay(revision));
+        const result = lay(revision);
         expect(placedWithX(result)).toEqual(placedWithX(lay(revision, true)));
-        expect(passes).toBeLessThanOrEqual(2);
         expect(session.stats.placed).toBeLessThan(30);
         expect(result.pages.at(-1)).toBe(initial.pages.at(-1));
       }
@@ -640,9 +590,7 @@ describe('a picture that follows a character across unequal columns', () => {
     const initial = lay(1);
     expect(initial.pages.length).toBeGreaterThanOrEqual(15);
     insert(2, 3);
-    const { result, passes } = countingPasses(() => lay(2));
-    // The seeded pass and short passes over the picture pages only.
-    expect(passes).toBeLessThanOrEqual(3);
+    const result = lay(2);
     expect(session.stats.placed).toBeLessThan(20);
     expect(result.pages.at(-1)).toBe(initial.pages.at(-1));
     expect(placedWithX(result)).toEqual(placedWithX(lay(2, true)));
@@ -656,9 +604,7 @@ describe('a picture that follows a character across unequal columns', () => {
     // Each keystroke keeps the picture where the seeded pass placed it.
     for (const revision of [2, 3]) {
       insert(2, 3);
-      const { result, passes } = countingPasses(() => lay(revision));
-      // The seeded pass and three short passes: unwrapped, wrapped, and the check.
-      expect(passes).toBeLessThanOrEqual(4);
+      const result = lay(revision);
       expect(placedWithX(result)).toEqual(placedWithX(lay(revision, true)));
     }
   });

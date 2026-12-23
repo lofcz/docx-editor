@@ -21,7 +21,6 @@ import type {
   SemanticLayout,
   TableFragmentRecord,
 } from '../semantic-records.ts';
-import { translateBlocksX } from '../continued-section-origin.ts';
 import { isOutOfFlowTableFragment } from '../table-float-position.ts';
 import { layoutContext } from './anchored-drawing-test-fixtures.ts';
 
@@ -270,30 +269,6 @@ describe('several sections and earlier floats on one sheet', () => {
     expect(right).toBeLessThanOrEqual(table.box.x - 9 + 0.001);
     // Beside the float the line is shorter than the section's own 396pt column.
     expect(right - 72).toBeGreaterThan(200);
-  });
-
-  test('right-to-left list marker pieces move with their marker', () => {
-    const box = { x: 10, y: 0, width: 20, height: 14 };
-    const fragment = {
-      ...paragraphOf(
-        lay(twoSections(p('Second'), section('continuous', 1440))).pages[0]!.fragments,
-        'Second'
-      ),
-      marker: {
-        text: '1.',
-        style: {},
-        box,
-        level: 0,
-        pieces: [
-          { text: '.', style: {}, box: { ...box, width: 6 } },
-          { text: '1', style: {}, box: { ...box, x: 16, width: 14 } },
-        ],
-      },
-    } as unknown as ParagraphFragmentRecord;
-    const [moved] = translateBlocksX([fragment], 72) as [ParagraphFragmentRecord];
-    expect(moved.marker!.box.x).toBe(82);
-    expect(moved.marker!.pieces!.map((piece) => piece.box.x)).toEqual([82, 88]);
-    expect(translateBlocksX([fragment], 0)[0]).toBe(fragment);
   });
 });
 

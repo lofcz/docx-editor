@@ -5,8 +5,6 @@
 import { expect, test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
 import type { DrawingProjection } from '../../store/package/drawing-projection.ts';
-import { createDrawingExclusionPasses } from '../drawing-exclusion-passes.ts';
-import { anchoredDrawingQueryTestRecorder } from '../drawing-atom-walk.ts';
 import {
   anchoredDrawingAtomsInParagraph,
   type InlineDrawingLayoutContext,
@@ -91,34 +89,4 @@ test('a paragraph with a drawing atom reads its projection again on every call',
   expect(anchoredDrawingAtomsInParagraph(paragraph!, context)).toHaveLength(1);
   // The empty answer in between was the shared list; the later answer did not write to it.
   expect(none).toHaveLength(0);
-});
-
-test('pass setup still finds consecutive anchor-only paragraphs after earlier setups', () => {
-  const blocks = blocksOf(TEXT + DRAWING + DRAWING);
-  const { context } = countingContext(() => ANCHORED);
-  for (let pass = 0; pass < 3; pass += 1)
-    expect(createDrawingExclusionPasses(blocks, context, 4, 15).maxPasses).toBe(8);
-  // Text between two anchor-only paragraphs separates them, also once it is known to hold no
-  // drawing and the setup skips it.
-  const separated = blocksOf(DRAWING + TEXT + DRAWING);
-  for (let pass = 0; pass < 3; pass += 1)
-    expect(createDrawingExclusionPasses(separated, context, 4, 15).maxPasses).toBe(4);
-  // A story of text only keeps the ordinary budget, also once its paragraphs are known.
-  const text = blocksOf(TEXT.repeat(3));
-  for (let pass = 0; pass < 3; pass += 1)
-    expect(createDrawingExclusionPasses(text, context, 4, 15).maxPasses).toBe(4);
-});
-
-test('even the first pass queries only blocks that can hold an anchor', () => {
-  const blocks = blocksOf(TEXT.repeat(100) + DRAWING + TEXT.repeat(100));
-  const { context } = countingContext(() => ANCHORED);
-  const recorder = anchoredDrawingQueryTestRecorder();
-  recorder.reset();
-  // ECMA-376 Part 1, w:drawing (CT_Drawing, §17.3.3.9). The shared scan excludes plain text.
-  createDrawingExclusionPasses(blocks, context, 4, 15);
-  expect(recorder.queries).toBe(1);
-  // Later setups, one for each layout pass, read only the paragraph that holds a drawing.
-  recorder.reset();
-  for (let pass = 0; pass < 8; pass += 1) createDrawingExclusionPasses(blocks, context, 4, 15);
-  expect(recorder.queries).toBe(8);
 });

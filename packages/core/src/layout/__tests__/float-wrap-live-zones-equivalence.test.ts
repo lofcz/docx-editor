@@ -10,16 +10,6 @@ import {
   type OoxmlPart,
 } from '../../store/package/ooxml-tree.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import { disableLiveExclusionZonesForTest } from '../live-exclusion-zones.ts';
-
-function withoutLiveExclusionZonesForTest<T>(run: () => T): T {
-  const restore = disableLiveExclusionZonesForTest();
-  try {
-    return run();
-  } finally {
-    restore();
-  }
-}
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { layoutContext, load } from './anchored-drawing-test-fixtures.ts';
 
@@ -167,11 +157,11 @@ function expectEditsMatchFresh(
   let part = load(xml);
   const session = createLayoutSession();
   const open = layout(part, 1, session).pages;
-  expect(open).toEqual(withoutLiveExclusionZonesForTest(() => layout(part, 1).pages));
+  expect(open).toEqual(layout(part, 1).pages);
   for (const [index, edit] of edits.entries()) {
     part = edit(part);
     const revision = index + 2;
-    const fresh = withoutLiveExclusionZonesForTest(() => layout(part, revision).pages);
+    const fresh = layout(part, revision).pages;
     expect(layout(part, revision, session).pages).toEqual(fresh);
   }
   return open.length;

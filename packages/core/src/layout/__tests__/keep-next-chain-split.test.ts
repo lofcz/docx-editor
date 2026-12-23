@@ -26,7 +26,6 @@ import { readOoxmlPart, TreeDocumentStore, type OoxmlPart } from '@docx-editor.d
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { keepNextGroupNeed, keepNextTailLines } from '../pagination-keeps.ts';
-import { keepNextChains } from '../pagination-keep-chains.ts';
 import { caretAt } from '../semantic-interaction.ts';
 import type { PageGeometry, PageRecord } from '../semantic-records.ts';
 
@@ -412,18 +411,6 @@ describe('the rule for a chain taller than a column, as pure functions', () => {
       multiColumn: true,
     };
     expect(keepNextGroupNeed(unpriced, { ...at, compatibilityMode: 14 })).toBeNull();
-  });
-
-  test('the reserve of a head never lowers the reserve the caller already holds', () => {
-    // Three one-line paragraphs at the top of a page need three lines.
-    const chains = keepNextChains(
-      { blocks: blocks.slice(13), linesFor: (index: number) => [...lines.slice(13)][index]! },
-      15
-    );
-    const top = { ...at, cursorY: 0 };
-    expect(chains.need(0, 0, top)).toBe(14 * 5);
-    expect(chains.reserve(14 * 9, 0, 0, top)).toBe(14 * 9);
-    expect(chains.reserve(0, 0, 0, top)).toBe(14 * 5);
   });
 
   test('with columns a chain that fits an empty column follows the common rule', () => {

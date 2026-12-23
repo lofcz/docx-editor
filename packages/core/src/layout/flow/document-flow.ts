@@ -653,9 +653,14 @@ class Source implements RecordSource {
     const { geometry } = this.version.sectionOf(section).page;
     if (content.regions.length === 0 && this.entries[index]!.end.blankBefore)
       return paritySheetAt(index, 0, geometry, undefined);
-    const separators = content.regions.flatMap(({ section: own, separator, top, bottom }) =>
-      separator ? columnSeparatorBoxes(this.columnsOf(own), top, bottom) : []
-    );
+    const separators = content.regions.flatMap(({ section: own, separator, columns, top, bottom }) => {
+      if (!separator) return [];
+      const placed = this.columnsOf(own);
+      // On a page that another section opened, the columns stand off its margin.
+      const shift = columns[0]!.x - placed.lefts[0]!;
+      const boxes = columnSeparatorBoxes(placed, top, bottom);
+      return shift === 0 ? boxes : boxes.map((box) => ({ ...box, x: box.x + shift }));
+    });
     const { start } = this.entries[index]!;
     const stream: PageRecord['noteStream'] =
       start.at === null
