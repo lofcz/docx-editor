@@ -2045,6 +2045,7 @@ export function mountPaginatedSurface(
       }
       finishOpeningPass('replace');
       deferredLayout.abandon();
+      blockView.beforePass(paintObservers.beforeLayout);
       bodySelection.beforeLayout(scope.revision);
       const initial = formatBatch.interim(scope);
       const first =

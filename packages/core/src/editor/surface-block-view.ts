@@ -72,6 +72,10 @@ export function createSurfaceBlockView(
     deps.invalidate('content-control-collapse');
     deps.flush();
   };
+  let passFollows = false;
+  const roomChanged = () => {
+    if (!passFollows) deps.invalidate('block-reservations');
+  };
   const commands: SurfaceContentControlCollapse & SurfaceBlockReservations = {
     collapsedContentControls: state.current,
     setCollapsedContentControls(next) {
@@ -86,17 +90,25 @@ export function createSurfaceBlockView(
       return { ok: true };
     },
     setBlockReservations(next, groups) {
-      if (!deps.destroyed() && reservations.set(next, groups))
-        deps.invalidate('block-reservations');
+      if (!deps.destroyed() && reservations.set(next, groups)) roomChanged();
     },
     setBlockInsets(next) {
-      if (!deps.destroyed() && reservations.setInsets(next)) deps.invalidate('block-reservations');
+      if (!deps.destroyed() && reservations.setInsets(next)) roomChanged();
     },
   };
   return {
     commands,
     collapseOption: state.option,
     reservations: reservations.option,
+    /** Lets the host set its room for the pass that follows, which reads it anyway. */
+    beforePass(askHosts: () => void) {
+      passFollows = true;
+      try {
+        askHosts();
+      } finally {
+        passFollows = false;
+      }
+    },
     reconcile: () => state.reconcile(part(), deps.resolveNodeId),
     reveal,
     // Use before edits and after their selection moves: Enter can create a hidden body paragraph.

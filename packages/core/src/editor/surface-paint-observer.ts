@@ -32,6 +32,12 @@ export interface SurfacePaintObserver {
   ): void;
   afterPaint(frame: SurfacePaintFrame): void;
   /**
+   * The pages are about to be laid out again, after more than a key in a line. A host whose insets
+   * or reservations follow the document sets them here: this pass then lays out with them. Set
+   * after the paint, they need a second pass and a second paint.
+   */
+  beforeLayout?(): void;
+  /**
    * The frame differs from the last one only in the text of paragraphs that kept their lines in
    * place. Every painted element is the same node, also a borrowed one, so `beforePaint` was not
    * called and there is nothing to attach. Without this method the host gets a whole paint.
@@ -75,6 +81,9 @@ export function createPaintObservers(repaint: () => void, parked: () => boolean)
       return () => {
         if (observers.delete(observer)) observer.beforePaint?.();
       };
+    },
+    beforeLayout(): void {
+      for (const observer of [...observers]) observer.beforeLayout?.();
     },
     preparePaint(): BeforePaint | undefined {
       lastFrame = null;

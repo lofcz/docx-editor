@@ -397,3 +397,42 @@ test('changed tables, new paragraphs and invalid painted roots use normal paint'
     container.remove();
   }
 });
+
+test('a host that gives a new paragraph its room before the layout needs one paint', () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const editor = createDocxEditor({ container, document: docx(p('Alpha') + p('Beta')) });
+  const surface = editor.surface!;
+  const inset = () =>
+    surface.setBlockInsets(
+      new Map(surface.session.paragraphIds().map((id) => [id, { left: 30, right: 0 }]))
+    );
+  inset();
+  surface.flushPendingInput();
+  let paints = 0;
+  const stop = surface.observePaint({ beforeLayout: inset, afterPaint: () => void (paints += 1) });
+  const lefts = () =>
+    surface.layout().pages[0]!.fragments.map((block) => block.kind === 'paragraph' && block.box.x);
+  try {
+    const position = { paragraphId: surface.session.paragraphIds()[0]!, offset: 2 };
+    surface.setSelection({ anchor: position, head: position });
+    paints = 0;
+    surface.splitParagraph();
+    surface.flushPendingInput();
+    expect(lefts()).toEqual([30, 30, 30]);
+    expect(paints).toBe(1);
+    surface.deleteBackward();
+    surface.flushPendingInput();
+    expect(lefts()).toEqual([30, 30]);
+    expect(paints).toBe(2);
+    // Outside a pass, new room still asks for one.
+    stop();
+    surface.setBlockInsets(new Map());
+    surface.flushPendingInput();
+    expect(lefts()).toEqual([0, 0]);
+  } finally {
+    stop();
+    editor.destroy();
+    container.remove();
+  }
+});
