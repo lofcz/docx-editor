@@ -4,7 +4,7 @@
 import type { OoxmlPackage } from '../package/ooxml-package.ts';
 import type { OoxmlElement, OoxmlPart } from '../package/ooxml-tree.ts';
 import { ORIGIN_IDS } from '../registry/frozen-ids.ts';
-import { characterChanges, type CharacterChange } from './character-changes.ts';
+import { changesOnlyText, characterChanges, type CharacterChange } from './character-changes.ts';
 import type { DocumentChange } from './story-change.ts';
 import { relateStories, storyChanges } from './story-changes.ts';
 import { PLAIN_ROLE, type ParagraphRoles } from './story-facts.ts';
@@ -75,13 +75,20 @@ export class DocumentChanges {
   private readonly indexes = new Map<string, StoryIndex>();
   private readonly numbers = new Map<string, StoryNumbers>();
   private structure = 0;
+  private runs = 0;
 
   /**
-   * The revision of the last commit that changed more than characters. An answer that does not
-   * depend on the text of runs holds while this number stands.
+   * The revision of the last commit that changed more than text: its characters, and the runs that
+   * come with the first of them and go with the last. An answer that depends on no text and on no
+   * font holds while this number stands.
    */
   get structureRevision(): number {
     return this.structure;
+  }
+
+  /** The revision of the last commit that changed more than the characters of standing runs. */
+  get runRevision(): number {
+    return this.runs;
   }
 
   constructor(
@@ -211,8 +218,16 @@ export class DocumentChanges {
       this.numbers.get(change.story)?.renumbering.follow(next, restarts);
     }
     if (commit.undoTo) relateToUndo(commit.undoTo, pkg);
-    const characters = sameShell(before, pkg) ? charactersOf(changed) : null;
-    if (!characters) this.structure = commit.toRevision;
+    const isInParts = sameShell(before, pkg);
+    const characters = isInParts ? charactersOf(changed) : null;
+    if (!characters) {
+      this.runs = commit.toRevision;
+      const isText =
+        isInParts &&
+        changed.length > 0 &&
+        changed.every(({ old, now }) => old && now && changesOnlyText(old.root, now.root));
+      if (!isText) this.structure = commit.toRevision;
+    }
     let stories: DocumentChange['stories'] | null = null;
     return {
       fromRevision: commit.fromRevision,

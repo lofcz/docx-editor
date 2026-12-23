@@ -176,11 +176,16 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
   /** Package-wide revision — bumps on any story commit (body or HF). */
   packageRevision(): number;
   /**
-   * The revision of the last commit that changed more than the characters of standing runs.
-   * What does not depend on characters (sections, controls and locks, tracked changes, comments,
-   * tables) is the same as long as this number is.
+   * The revision of the last commit that changed more than text: characters, and the runs that come
+   * with the first of them and go with the last. Sections, controls and locks, tracked changes,
+   * comments and tables are the same as long as this number is.
    */
   structureRevision(): number;
+  /**
+   * The revision of the last commit that changed more than the characters of standing runs. Which
+   * fonts are named and which paragraphs are empty is the same as long as this number is.
+   */
+  runRevision(): number;
   canUndo(): boolean;
   canRedo(): boolean;
   /**

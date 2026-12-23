@@ -300,7 +300,7 @@ import {
   type ReviewAuthorInfo,
 } from '../output/revision-presentation.ts';
 import { createSurfaceReviewAuthors } from './surface-review-authors.ts';
-import { keptByStructure } from './kept-by-structure.ts';
+import { keptByRuns, keptByStructure } from './kept-by-structure.ts';
 import { createPresenceColors } from './surface-presence-color.ts';
 import {
   DEFAULT_DRAWING_PAINT_STRINGS,
@@ -2410,7 +2410,7 @@ export function mountPaginatedSurface(
   }
 
   const bodyTocs = keptByStructure(session, () => detectBodyTocs(session.part()));
-  const emptyTocIdsOfBody = keptByStructure(session, () =>
+  const emptyTocIdsOfBody = keptByRuns(session, () =>
     emptyTocPlaceholderParagraphIds(session.part())
   );
   const protectedTocIdsOfBody = keptByStructure(session, () =>

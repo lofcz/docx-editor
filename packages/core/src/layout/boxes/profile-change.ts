@@ -3,30 +3,50 @@
 // A key inside a line moves the model offsets of all later lines of its paragraph, and nothing
 // else that pagination reads. Counting that as a changed profile would fill a page on every key.
 
-import type {
-  BlockProfile,
-  BlockRules,
-  ParagraphProfile,
-  ProfileChange,
-  SpacingFacts,
+import {
+  LINE_FLAGS,
+  type BlockProfile,
+  type BlockRules,
+  type ParagraphProfile,
+  type ProfileChange,
+  type SpacingFacts,
 } from './block-box.ts';
 
-export function profileChange(before: BlockProfile, after: BlockProfile): ProfileChange {
+/**
+ * `mayCross`: the paragraph ends a section or stands before a page break of the file, where an
+ * empty one may cross the bottom of its page. Elsewhere a page places the first letter of an empty
+ * paragraph where its mark stood.
+ */
+export function profileChange(
+  before: BlockProfile,
+  after: BlockProfile,
+  mayCross = true
+): ProfileChange {
   if (before === after) return 'same';
   if (before.kind === 'paragraph')
-    return after.kind === 'paragraph' ? paragraphChange(before, after) : 'different';
+    return after.kind === 'paragraph' ? paragraphChange(before, after, mayCross) : 'different';
   // Where a page cuts a row depends on every line of its cells, which no profile holds.
   return 'different';
 }
 
-function paragraphChange(before: ParagraphProfile, after: ParagraphProfile): ProfileChange {
+/** The flags of lines without a break: nothing, or that the line is empty. */
+const breaksNowhere = (flags: Uint8Array): boolean =>
+  flags.every((flag) => flag === 0 || flag === LINE_FLAGS.empty);
+
+function paragraphChange(
+  before: ParagraphProfile,
+  after: ParagraphProfile,
+  mayCross: boolean
+): ProfileChange {
   const [a, b] = [before.lines, after.lines];
+  const isTextOnly = !mayCross && breaksNowhere(a.flags) && breaksNowhere(b.flags);
   if (
     !sameValues(a.heights, b.heights) ||
     !sameValues(a.hangs, b.hangs) ||
     !sameValues(a.topTrims, b.topTrims) ||
-    !sameValues(a.flags, b.flags) ||
+    (!isTextOnly && !sameValues(a.flags, b.flags)) ||
     !sameRules(before.rules, after.rules) ||
+    (!isTextOnly && !sameEmptyMark(before.rules, after.rules)) ||
     !sameValues(before.anchors, after.anchors) ||
     before.notes.length !== after.notes.length ||
     before.notes.some(({ note, line }, at) => {
@@ -48,8 +68,6 @@ function sameRules(before: BlockRules, after: BlockRules): boolean {
     before.widowControl === after.widowControl &&
     before.breakBefore === after.breakBefore &&
     before.closesSection === after.closesSection &&
-    before.emptyMark?.paints === after.emptyMark?.paints &&
-    before.emptyMark?.hidden === after.emptyMark?.hidden &&
     before.frame?.token === after.frame?.token &&
     before.frame?.isDropCap === after.frame?.isDropCap &&
     before.groupKey === after.groupKey &&
@@ -60,6 +78,10 @@ function sameRules(before: BlockRules, after: BlockRules): boolean {
     before.borders.bottom === after.borders.bottom
   );
 }
+
+const sameEmptyMark = (before: BlockRules, after: BlockRules): boolean =>
+  before.emptyMark?.paints === after.emptyMark?.paints &&
+  before.emptyMark?.hidden === after.emptyMark?.hidden;
 
 function sameSpacing(before: SpacingFacts, after: SpacingFacts): boolean {
   return (

@@ -251,9 +251,14 @@ export class TreePackageStore {
     return this.packageRev;
   }
 
-  /** The revision of the last commit that changed more than characters; see `DocumentChanges`. */
+  /** The revision of the last commit that changed more than text; see `DocumentChanges`. */
   get structureRevision(): number {
     return this.changes.structureRevision;
+  }
+
+  /** The revision of the last commit that changed more than the characters of standing runs. */
+  get runRevision(): number {
+    return this.changes.runRevision;
   }
 
   get canUndo(): boolean {

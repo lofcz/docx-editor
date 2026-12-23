@@ -221,7 +221,8 @@ function asksTheSame(before: FlowBlock, after: FlowBlock): boolean {
   return (
     old.kind === 'paragraph' &&
     own.kind === 'paragraph' &&
-    profileChange(old, own) !== 'different' &&
+    profileChange(old, own, after.closesSection || after.beforeRecordedBreak === true) !==
+      'different' &&
     old.lines.offsets[0] === own.lines.offsets[0] &&
     own.notes.length === 0 &&
     own.anchors.length === 0 &&

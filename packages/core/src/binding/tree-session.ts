@@ -770,6 +770,7 @@ export function openSession<Extension extends object>(
       revisionFor: (scope) => packageStore.revisionFor(scope),
       packageRevision: () => packageStore.packageRevision,
       structureRevision: () => packageStore.structureRevision,
+      runRevision: () => packageStore.runRevision,
       canUndo: () => packageStore.canUndo,
       canRedo: () => packageStore.canRedo,
       undo: () => {
@@ -810,11 +811,11 @@ export function openSession<Extension extends object>(
 
       documentFonts() {
         // Body and furniture edits can change font declarations.
-        if (fontsCache && fontsCache.revision === packageStore.structureRevision) {
+        if (fontsCache && fontsCache.revision === packageStore.runRevision) {
           return fontsCache.fonts;
         }
         fontsCache = {
-          revision: packageStore.structureRevision,
+          revision: packageStore.runRevision,
           fonts: collectDocumentFonts(
             catalogRoots(),
             collectDocumentThemeFonts(resolveThemeRoot(), resolveSettingsRoot())

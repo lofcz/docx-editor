@@ -84,3 +84,53 @@ for (const [name, wanted] of KINDS)
     expect(still).toBeGreaterThan(0);
     expect(framed).toBeGreaterThan(keys / 2);
   });
+
+const bodyOf = (part: OoxmlPart) => (part.root.children[0] as OoxmlElement).children;
+
+for (const [name, wanted] of KINDS)
+  test(`${name}: the first letter after an Enter, and its deletion, stand as on fresh pages`, () => {
+    let [keys, still] = [0, 0];
+    for (let seed = 1; seed <= 12; seed += 1) {
+      const { part: first, options } = document(seed, wanted);
+      const random = randomFrom(seed + 900);
+      const session = createLayoutSession();
+      let part = first;
+      let revision = 1;
+      const show = (): void => {
+        const layout = layoutSemanticDocument(part, revision, { ...options, session });
+        const fresh = layoutSemanticDocument(part, revision, options);
+        expect({ seed, revision, pages: shown(layout) }).toEqual({
+          seed,
+          revision,
+          pages: shown(fresh),
+        });
+        revision += 1;
+      };
+      const apply = (op: Parameters<typeof applyTreeOp>[1]): void => {
+        const result = applyTreeOp(part, op);
+        if (!result.ok) throw new Error(`${op.op} was refused`);
+        part = result.part;
+        show();
+      };
+      show();
+      for (let round = 0; round < 3; round += 1) {
+        const texts = bodyOf(part).filter(
+          (child): child is OoxmlElement => child.kind === 'paragraph' && lengthOf(child) > 3
+        );
+        const above = texts[random(texts.length)]!;
+        const known = new Set(bodyOf(part).map((child) => child.kind !== 'textValue' && child.id));
+        apply({ op: 'splitParagraph', paragraphId: above.id, offset: lengthOf(above) });
+        const added = bodyOf(part).find(
+          (child) => child.kind !== 'textValue' && !known.has(child.id)
+        ) as OoxmlElement;
+        const { id: paragraphId } = lengthOf(added) === 0 ? added : above;
+        apply({ op: 'insertText', paragraphId, offset: 0, text: 'i' });
+        still += session.story!.flow.filled === 0 ? 1 : 0;
+        apply({ op: 'deleteText', paragraphId, start: 0, end: 1 });
+        still += session.story!.flow.filled === 0 ? 1 : 0;
+        keys += 2;
+      }
+    }
+    if (process.env['LOG_KEYS']) console.log(name, still, 'fill no page of', keys);
+    expect(still).toBeGreaterThan(keys / 2);
+  });

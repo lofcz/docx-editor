@@ -6,7 +6,7 @@
 
 import { childSplices } from '../package/child-edits.ts';
 import { WML_NAMESPACE_URI } from '../package/ooxml-shared.ts';
-import type { OoxmlElement } from '../package/ooxml-tree.ts';
+import type { OoxmlElement, OoxmlNode } from '../package/ooxml-tree.ts';
 
 /** The text of one `w:t` in both versions. Neither is empty. */
 export interface CharacterChange {
@@ -25,6 +25,57 @@ export function characterChanges(
 ): readonly CharacterChange[] | null {
   const changes: CharacterChange[] = [];
   return collect(before, after, changes) ? changes : null;
+}
+
+/** What a run that only shows characters is made of. */
+const PLAIN_RUN: ReadonlySet<string> = new Set(['rPr', 't']);
+const isWml = (node: OoxmlNode, names: ReadonlySet<string>): node is OoxmlElement =>
+  node.kind !== 'textValue' &&
+  node.namespaceUri === WML_NAMESPACE_URI &&
+  names.has(node.localName);
+const RUN: ReadonlySet<string> = new Set(['r']);
+/** Marks of a tracked change in the format of a run (`CT_RPr`, ECMA-376 Part 1, 17.13.5). */
+const REVISION_MARKS: ReadonlySet<string> = new Set([
+  'ins',
+  'del',
+  'moveFrom',
+  'moveTo',
+  'rPrChange',
+]);
+
+const isPlainRun = (node: OoxmlNode): boolean =>
+  isWml(node, RUN) &&
+  node.children.every(
+    (child) =>
+      isWml(child, PLAIN_RUN) &&
+      (child.localName === 't' || !child.children.some((own) => isWml(own, REVISION_MARKS)))
+  );
+
+/**
+ * Whether two versions of a part differ in characters, and in runs that came for characters or went
+ * with them: the first letter of an empty paragraph makes a run. Such a run can name a font, and a
+ * paragraph that was empty now shows something. Nothing else about a document follows from it.
+ */
+export function changesOnlyText(before: OoxmlElement, after: OoxmlElement): boolean {
+  if (before.id !== after.id || before.kind !== after.kind || before.localName !== after.localName)
+    return false;
+  if (after.localName === 't' && after.namespaceUri === WML_NAMESPACE_URI) return true;
+  if (!sameAttributes(before, after)) return false;
+  for (const { from, to, nextFrom, nextTo } of childSplices(before.children, after.children)) {
+    if (to - from === nextTo - nextFrom) {
+      for (let at = from; at < to; at += 1) {
+        const [old, now] = [before.children[at]!, after.children[nextFrom + at - from]!];
+        if (old === now) continue;
+        if (old.kind === 'textValue' || now.kind === 'textValue') return false;
+        if (!changesOnlyText(old, now)) return false;
+      }
+      continue;
+    }
+    if (after.kind !== 'paragraph' || (from !== to && nextFrom !== nextTo)) return false;
+    const moved = [...before.children.slice(from, to), ...after.children.slice(nextFrom, nextTo)];
+    if (!moved.every(isPlainRun)) return false;
+  }
+  return true;
 }
 
 function collect(before: OoxmlElement, after: OoxmlElement, changes: CharacterChange[]): boolean {

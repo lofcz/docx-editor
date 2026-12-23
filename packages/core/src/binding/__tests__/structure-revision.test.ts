@@ -48,12 +48,18 @@ const reads = (session: TreeDocxSession) => ({
 });
 
 describe('the structure revision', () => {
-  const edits: readonly (readonly [string, (id: string, length: number) => TreeDocOp, 'stands' | 'moves'])[] = [
+  /** With the edit: whether the structure stands, and whether the runs do. */
+  const edits: readonly (readonly [
+    string,
+    (id: string, length: number) => TreeDocOp,
+    'stands' | 'moves',
+    ('stands' | 'moves')?,
+  ])[] = [
     ['a letter', (paragraphId) => ({ op: 'insertText', paragraphId, offset: 3, text: 'x' }), 'stands'],
     ['a letter with an accent', (paragraphId) => ({ op: 'insertText', paragraphId, offset: 3, text: 'č' }), 'stands'],
     ['an eastern letter', (paragraphId) => ({ op: 'insertText', paragraphId, offset: 3, text: '漢' }), 'stands'],
     ['a deleted letter', (paragraphId) => ({ op: 'deleteText', paragraphId, start: 1, end: 2 }), 'stands'],
-    ['the whole text deleted', (paragraphId, end) => ({ op: 'deleteText', paragraphId, start: 0, end }), 'moves'],
+    ['the whole text deleted', (paragraphId, end) => ({ op: 'deleteText', paragraphId, start: 0, end }), 'stands', 'moves'],
     ['a new paragraph', (paragraphId) => ({ op: 'splitParagraph', paragraphId, offset: 4 }), 'moves'],
     [
       'bold letters',
@@ -67,16 +73,18 @@ describe('the structure revision', () => {
       'moves',
     ],
   ];
-  for (const [name, edit, expected] of edits)
+  for (const [name, edit, expected, runs = expected] of edits)
     test(`${name}: ${expected}`, () => {
       for (const place of [0, 1, 2, 3]) {
         const session = open(docx(BODY));
         reads(session);
         const before = session.structureRevision();
+        const beforeRuns = session.runRevision();
         const length = session.bodyText().split('\n')[place]!.length;
         const { committed } = session.applyTreeOps([edit(session.paragraphIds()[place]!, length)]);
         expect(committed).toBe(true);
         expect(session.structureRevision() === before ? 'stands' : 'moves').toBe(expected);
+        expect(session.runRevision() === beforeRuns ? 'stands' : 'moves').toBe(runs);
         expect(reads(session)).toEqual(reads(open(session.save())));
         const kept = session.structureRevision();
         session.undo();
@@ -84,6 +92,32 @@ describe('the structure revision', () => {
         expect(reads(session)).toEqual(reads(open(session.save())));
       }
     });
+});
+
+describe('the first letter of an empty paragraph', () => {
+  const typed = (mark: string, op: Partial<TreeDocOp> = {}) => {
+    const session = open(docx(BODY + paragraph(mark)));
+    reads(session);
+    const before = [session.structureRevision(), session.runRevision()];
+    const paragraphId = session.paragraphIds().at(-1)!;
+    const edit = { op: 'insertText', paragraphId, offset: 0, text: 'x', ...op } as TreeDocOp;
+    expect(session.applyTreeOps([edit]).committed).toBe(true);
+    expect(reads(session)).toEqual(reads(open(session.save())));
+    return [session.structureRevision() === before[0], session.runRevision() === before[1]];
+  };
+  test('makes a run and leaves the structure', () => {
+    expect(typed('')).toEqual([true, false]);
+  });
+  test('is read with the font of its mark', () => {
+    expect(typed(`<w:pPr><w:rPr>${FACES.replaceAll('Face', 'Other')}</w:rPr></w:pPr>`)).toEqual([
+      true,
+      false,
+    ]);
+  });
+  test('changes the structure as a tracked change', () => {
+    const suggestion = { author: 'A', date: '2026-01-01T00:00:00Z' };
+    expect(typed('', { revision: suggestion } as Partial<TreeDocOp>)).toEqual([false, false]);
+  });
 });
 
 describe('the headers of the sections', () => {
