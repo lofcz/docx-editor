@@ -89,7 +89,7 @@ export function fillRegions(
     // Only a section with nothing above it on the sheet opens the way it does on a new one.
     from = { ...end, opensSection: bottom === 0 };
     section = next;
-    top = bottom;
+    top = Math.max(bottom, room.floats?.capsBottom ?? 0);
   }
 }
 

@@ -4,10 +4,12 @@
 // The chain is read until it is taller than the room and than a whole page. Past that point no
 // block can change the answer, so a chain through a whole document costs one page of reads.
 
+import type { LineProfile } from '../../boxes/block-box.ts';
 import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
 import { shortestOpeningLines } from '../../pagination-keeps.ts';
 import { paragraphOf, type BlockReader } from './block-reader.ts';
 import { breaksBefore, sectionMarkOf } from './section-mark.ts';
+import type { FlowBlock } from '../page-filler.ts';
 import type { FlowRules } from './flow-rules.ts';
 import type { TableRules } from './table-parts.ts';
 import { breaksAfter, lineCount, linesFit, linesHeight, openingEnd } from './line-runs.ts';
@@ -33,6 +35,14 @@ export interface ChainSource {
   readonly fitsColumn: boolean;
 }
 
+/** A text frame is out of the text run, so a chain passes over it. */
+const isInFrame = (block: FlowBlock | undefined): boolean => !!paragraphOf(block)?.rules.frame;
+
+function pastFrames({ reader, section }: ChainSource, at: number): number {
+  while (isInFrame(reader.peekIn(section, at))) at += 1;
+  return at;
+}
+
 interface Price {
   /** Up to the shortest opening of the paragraph that the chain is kept with. */
   readonly height: number;
@@ -49,7 +59,7 @@ function priced(
   lead: number,
   room: number,
   tallest: number,
-  tablesRead = 0
+  { tablesRead = 0, linesHere }: { tablesRead?: number; linesHere?: LineProfile } = {}
 ): Price | null {
   const { reader, section, rules } = source;
   let total = 0;
@@ -59,6 +69,7 @@ function priced(
   for (let at = first; ; at += 1) {
     const block = reader.peekIn(section, at);
     if (!block) return null;
+    if (at > first && isInFrame(block)) continue;
     const { space, box, room: host } = block;
     if (box.profile.kind === 'table') {
       // A table has no space before; the member above keeps its space after.
@@ -77,7 +88,9 @@ function priced(
         endsAtTable: true,
       };
     }
-    const { rules: own, lines } = box.profile;
+    const { rules: own } = box.profile;
+    // Where the members after it will stand beside floats is not known yet.
+    const lines = (at === first && linesHere) || box.profile.lines;
     // A forced new page drops the space after the paragraph above it.
     if (at > first && breaksBefore(block)) return { height: total - after, splits };
     if (at === first) total += lead;
@@ -95,7 +108,7 @@ function priced(
     const shortest =
       total + linesFit(lines, from, from + opening) + (opening === count ? closing : 0);
     // The last block of a section keeps with nothing, and with no empty mark below it.
-    const next = reader.peekIn(section, at + 1);
+    const next = reader.peekIn(section, pastFrames(source, at + 1));
     if (!own.keepNext || !next || sectionMarkOf(next)) return { height: shortest, splits };
     const whole = total + linesFit(lines, from, end) + closing;
     // A member that may split carries its last line to the page of the next one.
@@ -120,17 +133,20 @@ export function openingAfter(
   room: number,
   tablesRead = MAX_TABLES
 ): number | null | undefined {
+  at = pastFrames(source, at);
   const block = source.reader.peekIn(source.section, at);
   if (!block || sectionMarkOf(block)) return undefined;
   if (breaksBefore(block)) return 0;
   const lead = block.space.before + (block.room?.top ?? 0);
-  return priced(source, at, 0, lead, room, Infinity, tablesRead)?.height ?? null;
+  return priced(source, at, 0, lead, room, Infinity, { tablesRead })?.height ?? null;
 }
 
 /** Where the current block stands. */
 export interface ChainStart {
   /** The first line that earlier pages do not hold. */
   readonly line: number;
+  /** The block's lines beside floats of the page, where they are not those of its box. */
+  readonly lines?: LineProfile;
   /** Where the block above ends. */
   readonly y: number;
   /** The space and the host's room above the block, and the room of its opening rule. */
@@ -147,14 +163,15 @@ export interface ChainStart {
  */
 export function chainNeed(source: ChainSource, start: ChainStart): number {
   const { y, lead, rule, bottom, line } = start;
+  const own = { linesHere: start.lines };
   const room = bottom - y - rule;
   const column = source.page - rule + lead;
-  const chain = priced(source, 0, line, lead, room, Math.max(room, column));
+  const chain = priced(source, 0, line, lead, room, Math.max(room, column), own);
   if (!chain) return 0;
   const need = chain.height + rule;
   if (y + need <= bottom) return need;
   if (source.fitsColumn) {
-    const alone = priced(source, 0, line, lead, column, Math.max(room, column));
+    const alone = priced(source, 0, line, lead, column, Math.max(room, column), own);
     if (!alone) return 0;
     if (alone.height > column) return alone.endsAtTable ? need : 0;
   }
@@ -169,16 +186,17 @@ export function chainNeed(source: ChainSource, start: ChainStart): number {
  */
 export function chainTailLines(
   source: ChainSource,
-  { line, y, bottom }: Pick<ChainStart, 'line' | 'y' | 'bottom'>
+  { line, lines, y, bottom }: Pick<ChainStart, 'line' | 'lines' | 'y' | 'bottom'>
 ): number {
   if (!hasCompatibilityRule(source.rules.compatibilityMode, 'keepNextGivesTailLines')) return 0;
   const { keepNext, widowControl } = paragraphOf(source.reader.peek(0))!.rules;
   if (!keepNext) return 0;
   const room = bottom - y;
-  const chain = priced(source, 0, line, 0, room, Math.max(room, source.page));
+  const own = { linesHere: lines };
+  const chain = priced(source, 0, line, 0, room, Math.max(room, source.page), own);
   if (!chain || chain.height <= room || chain.splits !== 0) return 0;
   if (source.fitsColumn) {
-    const alone = priced(source, 0, line, 0, source.page, Math.max(room, source.page));
+    const alone = priced(source, 0, line, 0, source.page, Math.max(room, source.page), own);
     if (!alone || alone.height > source.page) return 0;
   }
   return widowControl ? WIDOW_LINES : 1;

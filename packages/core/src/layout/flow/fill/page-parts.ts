@@ -143,6 +143,15 @@ export interface ParagraphBeside extends Omit<LinesBeside, 'skips'> {
 
 /** Floats on the page being filled. It starts with the floats that the token carries. */
 export interface FloatRoom {
+  /** Text frames wait for the next block of the run, which anchors them. */
+  readonly waits: boolean;
+  /** Below all drop caps of the page. The next section on the sheet starts there or lower. */
+  readonly capsBottom: number;
+  /**
+   * The frames that wait stand at `y`: at a table, or with '' at the end of their section, where
+   * nothing anchors them. The answer as for `anchor`.
+   */
+  settle(anchor: string, y: number, region: ColumnRegion): 'stays' | 'refill';
   /** The lines beside the floats of the page, or null where the box's own lines hold. */
   beside(block: FlowBlock, place: BesidePlace, region: ColumnRegion): ParagraphBeside | null;
   /** The paragraph left this page with its float once, so it does not come back. */

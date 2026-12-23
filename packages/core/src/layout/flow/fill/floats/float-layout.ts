@@ -6,10 +6,12 @@ import type { ParagraphLinesContext, PreparedParagraph } from '../../../boxes/pa
 import { bodyAnchorFrameBase, type BodyAnchorFrameBase } from '../../../body-flow-helpers.ts';
 import type { ExclusionZone } from '../../../drawing-exclusion.ts';
 import { paragraphDocumentOrderOf } from '../../../paragraph-document-order.ts';
+import { frameOrigins, type ParagraphFrameOrigins } from '../../../paragraph-frame.ts';
 import type { ResolvedSectionColumns } from '../../../section-columns.ts';
+import type { LayoutBox } from '../../../semantic-records.ts';
 import type { PreparedBlock } from '../../../section-prepass-types.ts';
 import type { PageFill } from '../../page-entry.ts';
-import type { FlowFacts, PageEnvironment } from '../../page-filler.ts';
+import type { FlowBlock, FlowFacts, PageEnvironment } from '../../page-filler.ts';
 
 export interface FloatLayout {
   readonly context: ParagraphLinesContext;
@@ -27,10 +29,18 @@ export interface FloatLayout {
   readonly contentWidth: number;
   /** The sheet of the page, with the text area ending at `bottom`. */
   frame(bottom: number): BodyAnchorFrameBase;
+  /** What frames measure from, for an anchor whose text starts at `text`. */
+  frameOrigins(text: LayoutBox, top?: number): ParagraphFrameOrigins;
+  /** The paragraph of a frame that stays in the text, prepared for a column. */
+  unframedAt(position: number, width: number): PreparedParagraph | undefined;
+  /** The space of a block between its neighbours. */
+  spaceAt(position: number): FlowBlock['space'];
   /** What stands on the sheet before its text: objects of the header. */
   readonly standing: readonly ExclusionZone[];
   /** What a float has read of the place of the page, so far. */
   readonly read: Pick<PageFill<unknown>, 'sheetParity'>;
+  /** A float depends on whether the sheet is odd or even. */
+  readParity(): void;
 }
 
 /** The story as its floats see it. */
@@ -41,6 +51,9 @@ export interface FloatStory {
   preparedAt(position: number): PreparedBlock | undefined;
   /** The same paragraph for a column of another width. */
   prepare(position: number, width: number): PreparedParagraph | undefined;
+  /** The paragraph of a frame as if it had none. */
+  prepareUnframed(position: number, width: number): PreparedParagraph | undefined;
+  spaceAt(position: number): FlowBlock['space'];
   sectionAt(position: number): string;
   readonly facts: Pick<FlowFacts, 'section'>;
   /** The block of the story that holds a paragraph of a table cell. */
@@ -92,6 +105,11 @@ export function floatLayouts(story: FloatStory): NonNullable<FlowFacts['floats']
     const { left: hostLeft } = facts.section(environment.section);
     const columns = new Map<string, ResolvedSectionColumns>();
     const read: { sheetParity?: 0 | 1 } = {};
+    const readParity = (): void => {
+      read.sheetParity = sheet;
+    };
+    // Only whether the sheet is odd or even counts, and only for a float that asks.
+    const pageNumber = sheet === 0 ? 1 : 2;
     return {
       context,
       positionOf: story.positionOf,
@@ -126,11 +144,8 @@ export function floatLayouts(story: FloatStory): NonNullable<FlowFacts['floats']
       contentWidth,
       frame: (bottom) =>
         bodyAnchorFrameBase({
-          // Only whether the sheet is odd or even counts, and only for a float that asks.
-          pageNumber: sheet === 0 ? 1 : 2,
-          onPageParityRead: () => {
-            read.sheetParity = sheet;
-          },
+          pageNumber,
+          onPageParityRead: readParity,
           geometry,
           insets: { top: margin.top + headerBottom, bottom: margin.bottom + footerTop, height },
           contentWidth,
@@ -138,8 +153,13 @@ export function floatLayouts(story: FloatStory): NonNullable<FlowFacts['floats']
           ownerPartName: options.inlineDrawingLayout?.ownerPartName ?? WML_MAIN_DOCUMENT_PART,
           compatibilityMode: options.compatibilityMode,
         }),
+      frameOrigins: (text, top) =>
+        frameOrigins(pageNumber, geometry, margin.top + headerBottom, text, top),
+      unframedAt: story.prepareUnframed,
+      spaceAt: story.spaceAt,
       standing: story.standingOn?.(environment) ?? NONE,
       read,
+      readParity,
     };
   };
 }

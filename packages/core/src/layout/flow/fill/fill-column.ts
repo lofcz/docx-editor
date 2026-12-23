@@ -144,20 +144,28 @@ class ColumnRun {
     let from: FlowPlace | null = first;
     for (;;) {
       const block = this.reader.peek(1);
-      if (!block) return { end: token(null, this.after), why: 'story' };
-      if (block.section !== this.region.section)
-        return { end: token(startOf(block), this.after, true), why: 'section' };
       const { floats } = this.room;
+      if (block?.section !== this.region.section) {
+        const refills = floats?.settle('', this.y, this.region) === 'refill';
+        if (!block) return { end: token(null, this.after), why: refills ? 'refill' : 'story' };
+        const end = token(startOf(block), this.after, true);
+        return { end, why: refills ? 'refill' : 'section' };
+      }
       // On the first line of a page nothing can have moved it.
       if (!from && floats?.bars(block) && !this.pageIsEmpty) {
         this.retreats.push('anchor');
         return { end: token(startOf(block)), why: 'full' };
       }
       this.reader.next();
-      if (!from && floats?.takes(block, this.y, this.region)) continue;
       const starts = !from || (!from.row && from.offset === startOf(block).offset);
+      if (starts && floats?.takes(block, this.y, this.region)) {
+        from = null;
+        this.above = block;
+        continue;
+      }
       if (starts && collapses(block, this.above, this.flow, this.rules)) {
         this.collapsedMark(block);
+        from = null;
         this.above = block;
         continue;
       }
@@ -235,6 +243,8 @@ class ColumnRun {
     from: FlowPlace | null
   ): Ended | undefined {
     if (!this.tables) throw new Error('The filler was made without table rules');
+    if (this.room.floats?.settle(block.id, this.y, this.region) === 'refill')
+      return { end: token(startOf(block)), why: 'refill' };
     const table = this.tables.fill(block, profile, from?.row ? from : null, {
       y: this.y,
       bottom: this.bottom,
@@ -301,6 +311,7 @@ class ColumnRun {
     for (let ahead = 1; ; ahead += 1) {
       const block = this.reader.peekIn(this.region.section, ahead);
       const next = paragraphOf(block);
+      if (next?.rules.frame) continue;
       if (!block || !next || next.rules.breakBefore) break;
       const { before } = block.space;
       total += this.rules.spacesAddUp ? after + before : Math.max(after, before);
@@ -414,6 +425,7 @@ class ColumnRun {
     };
     const keepsFirstLine =
       opens &&
+      !this.room.floats?.waits &&
       (opensWithBreak(profile, this.rules) || this.loneBreakFits(profile, bottom - this.y));
 
     let crosses = opens && this.crossesBottom(block, lines.heights[0]!);
@@ -435,7 +447,7 @@ class ColumnRun {
       );
       const need =
         rules.keepNext && !keepsWithNext(this.above)
-          ? Math.max(own, chainNeed(this.chains, { line: 0, y: this.y, lead, rule, bottom }))
+          ? Math.max(own, chainNeed(this.chains, { line: 0, lines, y: this.y, lead, rule, bottom }))
           : own;
       const mayMove = this.y > 0 && !(this.region.arrivesMoved && this.placed.length === 0);
       const leaves = beside?.leaves(0, top, skip) ?? false;
@@ -455,7 +467,7 @@ class ColumnRun {
     this.opensSection = false;
     this.after = 0;
 
-    const tail = count - chainTailLines(this.chains, { line: start, y: this.y, bottom });
+    const tail = count - chainTailLines(this.chains, { line: from, lines, y: this.y, bottom });
     const alone = this.atPageTop;
     /** A line that is too tall for any page stands on an empty one. */
     const forced = this.pageIsEmpty;
@@ -477,7 +489,7 @@ class ColumnRun {
         y: top,
         ...(keptBelow === undefined ? {} : { keptBelow }),
         ...(crosses ? { outOfFlow: true as const } : {}),
-        ...(beside ? { beside: { lines, skips, broken: beside.broken } } : {}),
+        ...(beside ? { beside: { lines, skips, broken: beside.broken, entry: beside.entry } } : {}),
       });
       const { floats } = this.room;
       const answer = floats?.anchor(block, this.placed.at(-1)!, this.lowest, this.region);

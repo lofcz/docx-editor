@@ -125,6 +125,7 @@ function profileOf(content: TableContent): TableProfile {
       breakBefore: false,
       closesSection: null,
       emptyMark: null,
+      frame: null,
       groupKey: '',
       fillKey: '',
       borders: { top: 0, between: 0, betweenGap: 0, bottom: 0 },

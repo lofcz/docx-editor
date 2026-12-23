@@ -47,6 +47,8 @@ export interface FragmentPlace {
   readonly opensPage: boolean;
   /** Room of the host below the text (`block-reservations.ts`). */
   readonly roomBelow: number;
+  /** The paragraph stands in a text frame. */
+  readonly inFrame?: true;
   clipDrawing(drawing: InlineDrawingRecord): InlineDrawingRecord;
   pageClip(): LayoutBox;
 }
@@ -57,7 +59,10 @@ export interface ParagraphPart {
   readonly lines: readonly PendingLine[];
   readonly from: number;
   readonly to: number;
-  readonly placed: Pick<PlacedBox, 'y' | 'spaceBefore' | 'ruleRoom' | 'opensWith' | 'keptBelow' | 'outOfFlow'>;
+  readonly placed: Pick<
+    PlacedBox,
+    'y' | 'spaceBefore' | 'ruleRoom' | 'opensWith' | 'keptBelow' | 'outOfFlow'
+  >;
   /** An empty section mark that takes no room. It has no rules and no fill. */
   readonly isFlat?: boolean;
   /** Empty height above each line, where no text fits beside a float. */
@@ -130,8 +135,8 @@ export function paragraphFragment(
     continuesBelow: place.continuesBelow,
     fillContinuesAbove: place.fillContinuesAbove,
     fillContinuesBelow: place.fillContinuesBelow,
-    flowBottomLimit: place.bottom,
-    inFrame: false,
+    ...(place.inFrame ? {} : { flowBottomLimit: place.bottom }),
+    inFrame: place.inFrame === true,
     isLast,
     fragmentIndex: place.index,
     topExtent: placed.ruleRoom,
@@ -200,7 +205,9 @@ export function paragraphFragment(
     ...(bottomBorder && !isFlat ? { bottomBorder } : {}),
     ...(strokes.length > 0 && !isFlat ? { borders: strokes } : {}),
     ...(kept || placed.outOfFlow ? { outOfFlow: true as const } : {}),
-    ...(shading === undefined || isFlat ? {} : { shading, shadingBox: atKeptBreakY(fillBox, kept) }),
+    ...(shading === undefined || isFlat
+      ? {}
+      : { shading, shadingBox: atKeptBreakY(fillBox, kept) }),
     tabStops: entry.tabStops,
     ...(marker ? { marker } : {}),
     ...(isLast ? { paragraphEnd: true as const } : {}),

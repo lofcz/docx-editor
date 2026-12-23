@@ -6,6 +6,9 @@
 // carries its anchor off the page, the anchor stays off, with its drawing. Each drawing does each
 // of the two at most once, so the filling ends.
 //
+// Text frames are in `page-frames.ts`. They go on the page with their anchor and follow the same
+// way from there on.
+//
 // How text wraps, where an anchor measures from and what overlapping drawings do are the rules of
 // the modules imported here. This file only says which drawings a page knows.
 
@@ -41,7 +44,7 @@ import {
   travellingTopAndBottomSkip,
 } from '../../../top-and-bottom-clearance.ts';
 import type { CarriedFloat } from '../../flow-token.ts';
-import type { FlowBlock, PlacedBox } from '../../page-filler.ts';
+import type { FlowBlock, PageContent, PlacedBox } from '../../page-filler.ts';
 import type {
   BesidePlace,
   ColumnFill,
@@ -52,6 +55,7 @@ import type {
 } from '../page-parts.ts';
 import { lineFrom } from '../line-runs.ts';
 import type { FloatLayout } from './float-layout.ts';
+import { PageFrames, type FramePictures } from './page-frames.ts';
 
 /** Two edges that differ by less only touch. */
 const TOUCH = 0.01;
@@ -60,20 +64,24 @@ const MAX_BREAKS = 8;
 /** The page being filled is the only one that a room knows. */
 const PAGE = 0;
 
-export interface PlacedDrawing {
-  readonly id: string;
-  readonly x: number;
-  readonly y: number;
-  readonly record: AnchoredDrawingRecord;
-}
-
 /** What one filling of a page tells the next one about its drawings. */
 interface Known {
   /** Drawings that reach above their anchor, where the filling before placed them. */
   readonly zones: Map<string, ExclusionZone>;
-  /** Paragraphs whose drawing moved them off the page. */
+  /** Floats that left the page with their anchor. Each does so once at most. */
+  readonly gone: Set<string>;
+  /** Paragraphs whose float moved them off the page. */
   readonly barred: Set<string>;
+  /** Paragraphs of frames that would leave their anchor no room. They stay in the text. */
+  readonly refused: Set<string>;
 }
+
+const nothingKnown = (): Known => ({
+  zones: new Map(),
+  gone: new Set(),
+  barred: new Set(),
+  refused: new Set(),
+});
 
 interface PlacedText {
   readonly entry: PreparedParagraph;
@@ -89,6 +97,7 @@ interface RoomState {
   readonly deferred: readonly AnchoredDrawingRecord[];
   readonly deferCounts: ReadonlyMap<string, number>;
   readonly texts: number;
+  readonly frames: ReturnType<PageFrames['mark']>;
 }
 
 /** The lines that a paragraph got for this page, with what its drawings are placed by. */
@@ -97,6 +106,9 @@ interface OpenParagraph extends ParagraphBeside {
   readonly entry: PreparedParagraph;
   readonly index: number;
   readonly opens: boolean;
+  /** Its first line before floats push that down, and the room above it. */
+  readonly top: number;
+  readonly opening: number;
   /** The skip of each line that was asked for. */
   readonly skips: ReadonlyMap<number, number>;
 }
@@ -113,6 +125,7 @@ class DrawingRoom implements FloatRoom {
   private readonly wraps = new Map<string, ReturnType<typeof createParagraphDrawingWrap>>();
   /** The paragraph and the section of each drawing that was placed or moved on. */
   private readonly homes = new Map<string, { anchor: OoxmlElement; section: string }>();
+  private readonly frames: PageFrames;
   /** Where the drawings of a paragraph stood when it was broken last, and how often it was. */
   private readonly own = new Map<string, { zones: readonly ExclusionZone[]; rounds: number }>();
   /** The page has to be filled again, because of a drawing. */
@@ -125,7 +138,18 @@ class DrawingRoom implements FloatRoom {
     /** The height of the text area. */
     private readonly height: number
   ) {
-    for (const float of carried) if (float.kind === 'drawing') this.arrive(float);
+    this.frames = new PageFrames(layout, height);
+    for (const float of carried)
+      if (float.kind === 'drawing') this.arrive(float);
+      else if (float.kind === 'frame') this.frameAt(layout.positionOf(float.id));
+  }
+
+  get waits(): boolean {
+    return this.frames.waits;
+  }
+
+  get capsBottom(): number {
+    return this.frames.capsBottom;
   }
 
   /** The wrap rules for the columns of one section. */
@@ -159,12 +183,29 @@ class DrawingRoom implements FloatRoom {
     return this.known.barred.has(block.id);
   }
 
-  takes(): boolean {
-    return false;
+  takes(block: FlowBlock): boolean {
+    return !this.known.refused.has(block.id) && this.frameAt(this.layout.positionOf(block.id));
+  }
+
+  /** Holds the frame of a paragraph for its anchor. False for text that is in no frame. */
+  private frameAt(index: number): boolean {
+    const entry = this.layout.blockAt(index);
+    if (entry?.kind !== 'paragraph' || !entry.frame) return false;
+    this.frames.take(entry, index, this.layout.spaceAt(index), entry.listItem);
+    return true;
+  }
+
+  settle(anchor: string, y: number, region: ColumnRegion): 'stays' | 'refill' {
+    if (!this.waits) return 'stays';
+    const before = this.standing();
+    this.frames.publish({ id: anchor, y, lines: [], region }, this.framePictures(region));
+    this.askFor(this.arrivals(before));
+    return this.asksAgain ? 'refill' : 'stays';
   }
 
   holds(drawing: string): boolean {
     return (
+      this.frames.holds(drawing) ||
       this.pending.some(({ drawingNodeId }) => drawingNodeId === drawing) ||
       this.deferred.some(({ drawingNodeId }) => drawingNodeId === drawing)
     );
@@ -188,10 +229,14 @@ class DrawingRoom implements FloatRoom {
           )
         : []
     );
-    const expected = [...this.known.zones].filter(([id]) => !this.holds(id));
-    const pictures = [...placed, ...expected.map(([, zone]) => zone)];
+    const expected = [...this.known.zones].flatMap(([id, zone]) => (this.holds(id) ? [] : zone));
+    const isFrame = ({ sourceKind }: ExclusionZone): boolean => sourceKind === 'frame';
+    const pictures = [...placed, ...expected.filter((zone) => !isFrame(zone))];
     pictures.sort((left, right) => left.sourceOrder - right.sourceOrder);
-    return (this.seen = [...pictures, ...layout.standing]);
+    const others = [...pictures, ...layout.standing, ...expected.filter(isFrame)];
+    return (this.seen = this.frames.withZones(others, pending, (section) =>
+      exclusionColumnLayoutOf(layout.columnsOf(section), layout.contentWidth)
+    ));
   }
 
   private readonly sourceOrder = (drawing: string): number | undefined => {
@@ -209,11 +254,18 @@ class DrawingRoom implements FloatRoom {
     this.region = region;
     if (profile.kind !== 'paragraph') return null;
     const index = layout.positionOf(block.id);
-    const entry = layout.paragraphAt(index, region.width);
+    const prepared = layout.paragraphAt(index, region.width);
+    // The text run holds a paragraph of a frame only where the frame was refused.
+    const isRefused = prepared?.frame !== undefined;
+    const entry = isRefused ? layout.unframedAt(index, region.width) : prepared;
     if (!entry) return null;
     const own = this.own.get(block.id)?.zones ?? [];
-    const zones = own.length > 0 ? [...own, ...this.zones()] : this.zones();
-    const isClear = zones.length === 0 && profile.anchors.length === 0;
+    const others = own.length > 0 ? [...own, ...this.zones()] : this.zones();
+    const top = place.top - place.spaceBefore - place.ruleRoom;
+    const zones = place.opens
+      ? this.frames.zonesAt({ id: block.id, y: place.top, top, region }, others)
+      : others;
+    const isClear = zones.length === 0 && profile.anchors.length === 0 && !isRefused && !this.waits;
     const hasLine = lineFrom(profile.lines, place.offset).exact;
     if (isClear && hasLine && entry.available === input.widthPt) return null;
     return (this.open = this.opened(block, entry, index, place, region, zones));
@@ -321,6 +373,8 @@ class DrawingRoom implements FloatRoom {
       entry,
       index,
       opens,
+      top: place.top,
+      opening,
       skips,
       lines: profileLines,
       notes,
@@ -346,7 +400,8 @@ class DrawingRoom implements FloatRoom {
       },
       openingExtent: (y, tail) => {
         const above = placement.placementZonesForLine(entry, index, lines, 0, 0, y, new Map());
-        return pendingLineFlowExtentAtPlacement(y, lines[0]!, above, tail);
+        const extent = pendingLineFlowExtentAtPlacement(y, lines[0]!, above, tail);
+        return opens ? Math.max(extent, this.frames.bandBeside(lines)) : extent;
       },
       fitSkip: (line, skip) => lines[line]!.anchorClearanceBefore ?? skip,
       leaves: (line, y, skip) => {
@@ -390,31 +445,54 @@ class DrawingRoom implements FloatRoom {
   ): 'stays' | 'again' | 'refill' {
     const state = this.mark();
     const index = this.layout.positionOf(block.id);
-    const entry = this.layout.paragraphAt(index, region.width);
+    const own = this.open?.block === block.id ? this.open : null;
+    const entry = own?.entry ?? this.layout.paragraphAt(index, region.width);
     if (!entry) return 'stays';
-    const { open } = this;
-    const before = new Set(this.pending.map(({ drawingNodeId }) => drawingNodeId));
-    if (open?.block === block.id) this.publish(open, part, bottom, region);
-    const arrived = new Set(
-      this.pending.map(({ drawingNodeId }) => drawingNodeId).filter((id) => !before.has(id))
-    );
-    if (arrived.size > 0) {
-      this.seen = null;
-      const zones = this.zones().filter(({ drawingNodeId: id }) => arrived.has(id));
-      if (this.breaksAnew(block.id, zones)) {
-        this.reset(state);
-        return 'again';
-      }
-      for (const zone of zones) {
-        const { drawingNodeId: id } = zone;
-        if (this.known.zones.has(id) || !this.reachesBack(zone)) continue;
-        this.known.zones.set(id, zone);
-        this.asksAgain = true;
-      }
+    const before = this.standing();
+    if (own) this.publish(own, part, bottom, region);
+    const zones = this.arrivals(before);
+    if (!this.asksAgain && zones.length > 0 && this.breaksAnew(block.id, zones)) {
+      this.reset(state);
+      return 'again';
     }
+    this.askFor(zones);
     const { section, column } = region;
     this.texts.push({ entry, section, index, column, top: part.y, bottom });
     return this.asksAgain ? 'refill' : 'stays';
+  }
+
+  /** The floats on the page, by the name of their zone. */
+  private standing(): ReadonlySet<string> {
+    return new Set([
+      ...this.pending.map(({ drawingNodeId }) => drawingNodeId),
+      ...this.frames.fragments.map(({ positionedFrame }) => `frame:${positionedFrame!.groupId}`),
+    ]);
+  }
+
+  /** The zones of the floats that came since `before`. A refused frame asks for the page again. */
+  private arrivals(before: ReadonlySet<string>): readonly ExclusionZone[] {
+    const arrived = new Set([...this.standing()].filter((id) => !before.has(id)));
+    if (arrived.size === 0) return [];
+    this.seen = null;
+    const { refused } = this.known;
+    for (const paragraph of this.frames.refused)
+      if (!refused.has(paragraph)) {
+        refused.add(paragraph);
+        this.asksAgain = true;
+      }
+    return this.zones().filter(({ drawingNodeId: id }) => arrived.has(id));
+  }
+
+  /** Asks for the page again when one of the floats moves text above its anchor. */
+  private askFor(zones: readonly ExclusionZone[]): void {
+    const { known } = this;
+    if (this.asksAgain) return;
+    for (const zone of zones) {
+      const { drawingNodeId: id } = zone;
+      if (known.zones.has(id) || known.gone.has(id) || !this.reachesBack(zone)) continue;
+      known.zones.set(id, zone);
+      this.asksAgain = true;
+    }
   }
 
   /**
@@ -423,7 +501,10 @@ class DrawingRoom implements FloatRoom {
    */
   private breaksAnew(block: string, zones: readonly ExclusionZone[]): boolean {
     const { zones: before = [], rounds = 0 } = this.own.get(block) ?? {};
-    const wrapping = zones.filter(({ input }) => input.mode !== 'topAndBottom');
+    // Line placement clears the paragraph's own bands, but knows only those of drawings.
+    const wrapping = zones.filter(
+      ({ input, sourceKind }) => input.mode !== 'topAndBottom' || sourceKind === 'frame'
+    );
     const same =
       before.length === wrapping.length &&
       exclusionLayoutToken(before) === exclusionLayoutToken(wrapping);
@@ -441,16 +522,16 @@ class DrawingRoom implements FloatRoom {
     );
   }
 
-  /** Puts the drawings on the page that the lines of a part anchor. */
+  /** Puts the floats on the page that a part anchors: waiting frames, and drawings of its lines. */
   private publish(
-    { entry, broken, opens, skips }: OpenParagraph,
+    { entry, broken, opens, skips, top, opening }: OpenParagraph,
     part: Pick<PlacedBox, 'y' | 'to' | 'spaceBefore' | 'ruleRoom'>,
     bottom: number,
     region: ColumnRegion
   ): void {
     const { context } = this.layout;
     const columns = this.layout.columnsOf(region.section);
-    const { options, displayMode, authorFilter, hostedStory, measurer } = context;
+    const { options, measurer } = context;
     const { paragraph, indent, available, props, alignment } = entry;
     const { to } = part;
     const end = to ? broken.findIndex(({ start }) => start === to.offset) : broken.length;
@@ -458,7 +539,9 @@ class DrawingRoom implements FloatRoom {
       start: opens ? 0 : broken[0]!.start,
       end: to ? broken[end - 1]!.end : Infinity,
     };
-    if (end <= 0 || !holdsDrawingIn(paragraph, range)) return;
+    const holdsDrawings = holdsDrawingIn(paragraph, range);
+    const anchorsFrames = opens && this.waits;
+    if (end <= 0 || (!holdsDrawings && !anchorsFrames)) return;
     let y = part.y + part.spaceBefore + part.ruleRoom;
     const pending: LineRecord[] = [];
     for (let line = 0; line < end; line += 1) {
@@ -482,6 +565,12 @@ class DrawingRoom implements FloatRoom {
       pending.push(record);
       y += broken[line]!.height;
     }
+    if (anchorsFrames) {
+      const anchor = { id: paragraph.id, y: top, top: top - opening, lines: pending, region };
+      this.frames.publish(anchor, this.framePictures(region));
+      this.seen = null;
+    }
+    if (!holdsDrawings) return;
     const { compatibilityMode } = options;
     const anchors = fragmentAnchorFrame({
       pending,
@@ -495,7 +584,22 @@ class DrawingRoom implements FloatRoom {
       lineBeforeBandPush: hasCompatibilityRule(compatibilityMode, 'lineAnchorsBeforeBandPush'),
     });
     const { paragraphBox, lines } = anchors;
-    const { publishPictures } = paragraphAnchorPublishers(
+    const column = {
+      x: region.x,
+      y: paragraphBox.y,
+      width: columns.widths[region.column] ?? region.width,
+      height: paragraphBox.height,
+    };
+    const besideSquare = hasCompatibilityRule(compatibilityMode, 'columnOffsetsBesideSquare');
+    const zones = besideSquare ? this.zones() : undefined;
+    const publish = this.picturesOf(paragraph, region);
+    publish(paragraph, { box: paragraphBox, lines }, column, range, zones);
+  }
+
+  /** Places the drawings of a paragraph that stands in a column. */
+  private picturesOf(paragraph: OoxmlElement, { section }: ColumnRegion) {
+    const { options, displayMode, authorFilter, hostedStory, measurer } = this.layout.context;
+    return paragraphAnchorPublishers(
       [],
       {
         drawingLayout: options.inlineDrawingLayout,
@@ -509,19 +613,19 @@ class DrawingRoom implements FloatRoom {
       this.sourceOrder,
       (records) => {
         for (const { drawingNodeId: id } of records)
-          this.homes.set(id, { anchor: paragraph, section: region.section });
+          this.homes.set(id, { anchor: paragraph, section });
         this.collect(records);
       }
-    );
-    const column = {
-      x: region.x,
-      y: paragraphBox.y,
-      width: columns.widths[region.column] ?? region.width,
-      height: paragraphBox.height,
+    ).publishPictures;
+  }
+
+  /** Drawings of a paragraph in a frame of a fixed height measure from the frame. */
+  private framePictures(region: ColumnRegion): FramePictures {
+    return (index, fragment, box) => {
+      const entry = this.layout.blockAt(index);
+      if (entry?.kind !== 'paragraph') return;
+      this.picturesOf(entry.paragraph, region)(entry.paragraph, fragment, box);
     };
-    const besideSquare = hasCompatibilityRule(compatibilityMode, 'columnOffsetsBesideSquare');
-    const zones = besideSquare ? this.zones() : undefined;
-    publishPictures(paragraph, { box: paragraphBox, lines }, column, range, zones);
   }
 
   private collect(records: readonly AnchoredDrawingRecord[]): void {
@@ -551,8 +655,9 @@ class DrawingRoom implements FloatRoom {
     const { context } = layout;
     const request = paragraphLinesRequest(context, entry);
     const broken = breakPreparedParagraph({ ...request, cache: undefined, cacheKey: null });
-    const alone = new DrawingRoom(layout, { zones: new Map(), barred: new Set() }, [], this.height);
-    const paragraph = { entry, broken, opens: true, skips: new Map() } as unknown as OpenParagraph;
+    const alone = new DrawingRoom(layout, nothingKnown(), [], this.height);
+    const place = { opens: true, skips: new Map(), top: 0, opening: 0 };
+    const paragraph = { entry, broken, ...place } as unknown as OpenParagraph;
     const bottom = broken.reduce((sum, line) => sum + line.height, 0);
     const region = { section, column: 0, x, width, top: 0, bottom: this.height, edge: this.height };
     alone.publish(paragraph, { y: 0, to: null, spaceBefore: 0, ruleRoom: 0 }, bottom, {
@@ -574,6 +679,7 @@ class DrawingRoom implements FloatRoom {
       deferred: [...deferred],
       deferCounts: new Map(deferCounts),
       texts: texts.length,
+      frames: this.frames.mark(),
     };
   }
 
@@ -583,24 +689,30 @@ class DrawingRoom implements FloatRoom {
     this.deferred = [...state.deferred];
     this.deferCounts = new Map(state.deferCounts);
     this.texts.length = state.texts;
+    this.frames.reset(state.frames);
     this.seen = null;
     this.open = null;
   }
 
-  close(): { readonly placed: readonly PlacedDrawing[]; readonly rest: readonly CarriedFloat[] } {
+  close(): { readonly placed: PageContent['floats']; readonly rest: readonly CarriedFloat[] } {
+    const drawings = this.deferred.map(({ drawingNodeId: id }) => ({
+      id,
+      kind: 'drawing' as const,
+      moves: this.deferCounts.get(id) ?? 1,
+      anchor: this.homes.get(id)!.anchor,
+    }));
     return {
-      placed: this.pending.map((record) => ({
-        id: record.drawingNodeId,
-        x: record.x,
-        y: record.y,
-        record,
-      })),
-      rest: this.deferred.map(({ drawingNodeId: id }) => ({
-        id,
-        kind: 'drawing',
-        moves: this.deferCounts.get(id) ?? 1,
-        anchor: this.homes.get(id)!.anchor,
-      })),
+      placed: [
+        ...this.pending.map((record) => {
+          const { drawingNodeId: id, x, y } = record;
+          return { id, x, y, record };
+        }),
+        ...this.frames.fragments.map((fragment) => {
+          const { x, y } = fragment.box;
+          return { id: fragment.paragraphId, x, y, fragment };
+        }),
+      ],
+      rest: [...drawings, ...this.frames.rest],
     };
   }
 }
@@ -622,7 +734,7 @@ export function fillBesideDrawings<Text extends { readonly why: ColumnFill['why'
   notes: NoteRoom | null,
   fill: (room: FloatRoom) => Text
 ): PageWithFloats<Text> {
-  const known: Known = { zones: new Map(), barred: new Set() };
+  const known = nothingKnown();
   const mark = notes?.mark();
   for (;;) {
     const room = new DrawingRoom(layout, known, carried, height);
@@ -633,6 +745,7 @@ export function fillBesideDrawings<Text extends { readonly why: ColumnFill['why'
     const gone = room.asksAgain ? [] : [...known.zones].filter(([id]) => !room.holds(id));
     for (const [id, zone] of gone) {
       known.zones.delete(id);
+      known.gone.add(id);
       known.barred.add(zone.anchorParagraphId);
     }
     if (!room.asksAgain && gone.length === 0) return result();

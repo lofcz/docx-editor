@@ -56,6 +56,7 @@ import {
   type PlacedPart,
   type RecordSource,
 } from './view/page-records.ts';
+import { withFrames } from './view/frame-parts.ts';
 import { partLines } from './view/part-lines.ts';
 
 export interface DocumentSection extends PreparedSection {
@@ -208,6 +209,13 @@ class Version {
                 if (entry?.kind !== 'paragraph') return undefined;
                 return this.within(position).section.prepare(entry, width) as PreparedParagraph;
               },
+              prepareUnframed: (position, width) => {
+                const entry = this.preparedAt(position);
+                if (entry?.kind !== 'paragraph') return undefined;
+                const { section: own } = this.within(position);
+                return own.prepare(entry, width, true) as PreparedParagraph;
+              },
+              spaceAt: (position) => blocks[position]!.space,
               sectionAt: (position) => blocks[position]!.section,
               facts: { section },
             }),
@@ -558,7 +566,8 @@ class Source implements RecordSource {
   }
 
   /** The page with its own text, with the corner of its sheet at the origin. */
-  page(index: number, fragments: readonly BlockFragmentRecord[], content: PageContent): PageRecord {
+  page(index: number, text: readonly BlockFragmentRecord[], content: PageContent): PageRecord {
+    const fragments = withFrames(text, content.floats, (block) => this.flow.positionOf(block));
     const { section, opens } = this.startOf(index);
     const { geometry } = this.version.sectionOf(section).page;
     if (content.regions.length === 0 && this.entries[index]!.end.blankBefore)
@@ -667,9 +676,10 @@ class Source implements RecordSource {
     ]!;
     const first = section.prepared[own] as PreparedParagraph;
     const entry =
-      column.width === section.column.width
+      placed.beside?.entry ??
+      (column.width === section.column.width
         ? first
-        : (section.prepare(first, column.width) as PreparedParagraph);
+        : (section.prepare(first, column.width) as PreparedParagraph));
     const bottom = this.heightOn(page);
     return paragraphFragment(
       {

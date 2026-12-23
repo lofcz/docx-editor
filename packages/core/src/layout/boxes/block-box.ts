@@ -115,6 +115,8 @@ export interface BlockRules {
    * and whether the mark is hidden, so that it joins the next paragraph.
    */
   readonly emptyMark: { readonly paints: boolean; readonly hidden: boolean } | null;
+  /** The paragraph stands in a text frame (`w:framePr`, 17.3.1.11), named by its properties. */
+  readonly frame: { readonly token: string; readonly isDropCap: boolean } | null;
   /** Borders join the neighbours with the same key, up to a page line. */
   readonly groupKey: string;
   /** The fill runs through the space to a neighbour with the same key. Paint only. */

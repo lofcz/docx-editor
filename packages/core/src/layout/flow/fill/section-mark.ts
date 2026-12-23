@@ -46,7 +46,7 @@ function closesTable(
 
 /**
  * Whether the block is an empty section mark that takes no room, before a continuous section. A
- * mark that is all its section holds keeps its line.
+ * mark that is all its section holds keeps its line, and so does one that anchors text frames.
  */
 export function collapses(
   block: FlowBlock | undefined,
@@ -55,6 +55,8 @@ export function collapses(
   rules: FlowRules
 ): boolean {
   if (!block || !flow.markCollapses || block.opensSection || !sectionMarkOf(block)) return false;
+  const frame = paragraphOf(above)?.rules.frame;
+  if (frame && !frame.isDropCap) return false;
   return !breaksBefore(block) && !closesTable(block, above, flow, rules);
 }
 

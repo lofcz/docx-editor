@@ -59,7 +59,6 @@ export interface StoryInput {
 /** The first thing in the section that the page flow does not place yet, or null. */
 function legacyFeatureOf({ features, wrapsFurniture }: PassedSection) {
   if (features.floatingTables > 0) return 'positioned-tables';
-  if (features.frames > 0) return 'frames';
   if (wrapsFurniture) return 'anchored-drawings';
   return null;
 }

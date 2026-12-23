@@ -16,13 +16,14 @@ import type {
   BlockCursor,
   FlowBlock,
   FlowFacts,
+  PageContent,
   PageEnvironment,
   PlacedBox,
 } from '../../../page-filler.ts';
 import { BlockReader } from '../../block-reader.ts';
 import { fillRegions } from '../../columns/regions.ts';
 import { columnFiller } from '../../fill-column.ts';
-import { fillBesideDrawings, type PlacedDrawing } from '../drawing-room.ts';
+import { fillBesideDrawings } from '../drawing-room.ts';
 import { floatLayouts } from '../float-layout.ts';
 import { pageFiller } from '../../fill-page.ts';
 
@@ -148,6 +149,8 @@ export function bothWays(body: string, compatibilityMode: number) {
     positionOf: (block) => positions.get(block) ?? -1,
     preparedAt: (position) => entries[position],
     prepare: unread,
+    prepareUnframed: unread,
+    spaceAt: (position) => blocks[position]!.space,
     sectionAt: () => 'section',
     facts,
   });
@@ -164,7 +167,7 @@ export function bothWays(body: string, compatibilityMode: number) {
   const run = columnFiller(rules);
   const pages: {
     placed: readonly PlacedBox[];
-    floats: readonly PlacedDrawing[];
+    floats: PageContent['floats'];
     barred: readonly string[];
   }[] = [];
   /** The page filler gives each page as the loop of its drawings does. */
@@ -264,7 +267,10 @@ export function bothWays(body: string, compatibilityMode: number) {
       return spans;
     });
     return lieOver(
-      floats.map(({ id, x, y, record: { width, height } }) => ({ id, x, y, width, height })),
+      floats.map(({ id, x, y, record }) => {
+        const { width, height } = record!;
+        return { id, x, y, width, height };
+      }),
       text
     );
   };

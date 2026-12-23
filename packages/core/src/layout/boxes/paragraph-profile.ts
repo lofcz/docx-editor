@@ -120,6 +120,9 @@ function rulesOf(lines: readonly PendingLine[], format: ParagraphFormat): BlockR
     breakBefore: paragraphBreaksBefore(entry.props),
     closesSection: sectionClosing(entry.paragraph),
     emptyMark: emptyMarkOf(lines, format),
+    frame: entry.frame
+      ? { token: entry.frame.token, isDropCap: entry.frame.dropCapLines !== undefined }
+      : null,
     groupKey: entry.borderGroupKey,
     fillKey: entry.fillGroupKey,
     borders: {

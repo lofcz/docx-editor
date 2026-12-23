@@ -15,7 +15,9 @@
 
 import type { StoryFacts } from '../../store/story-index/story-facts.ts';
 import type { BlockBox, BoxPart, LineProfile } from '../boxes/block-box.ts';
+import type { PreparedParagraph } from '../boxes/paragraph-lines.ts';
 import type { PageGeometry } from '../page-geometry.ts';
+import type { ParagraphFragmentRecord } from '../semantic-records.ts';
 import type { AnchoredDrawingRecord } from '../drawing-layout.ts';
 import type { PendingLine } from '../pending-line.ts';
 import type { FloatLayout } from './fill/floats/float-layout.ts';
@@ -151,6 +153,8 @@ export interface LinesBeside {
   readonly skips: ArrayLike<number> | null;
   /** The lines themselves, from the start of the part to the end of the paragraph. */
   readonly broken: readonly PendingLine[];
+  /** The paragraph as it was prepared for them: for this column, or out of a refused frame. */
+  readonly entry: PreparedParagraph;
 }
 
 export interface PlacedBox extends BoxPart {
@@ -223,6 +227,8 @@ export interface PageContent {
     readonly y: number;
     /** A picture as paint takes it. */
     readonly record?: AnchoredDrawingRecord;
+    /** A paragraph of a text frame. In the order of the page it comes before its anchor. */
+    readonly fragment?: ParagraphFragmentRecord;
   }[];
   /** Why the search moved the page's end back, for tests and for the routes report. */
   readonly retreats: readonly ('notes' | 'wrap' | 'keep' | 'widow' | 'anchor' | 'balance')[];
