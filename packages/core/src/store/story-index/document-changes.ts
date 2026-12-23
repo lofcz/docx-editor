@@ -194,10 +194,12 @@ export class DocumentChanges {
     const previousIndexer = this.indexer;
     if (resources.has('styles') || resources.has('numbering') || resources.has('settings'))
       this.moveRoles(pkg);
-    const stories = changed.flatMap(({ old, now }) =>
-      storyChanges(old, now, this.indexer, previousIndexer)
-    );
-    for (const { change, root, restarts } of stories) {
+    const { indexer } = this;
+    const readStories = () =>
+      changed.flatMap(({ old, now }) => storyChanges(old, now, indexer, previousIndexer));
+    // Without an index to move on, the stories are compared when somebody asks for them.
+    const followed = this.indexes.size > 0 ? readStories() : null;
+    for (const { change, root, restarts } of followed ?? []) {
       const index = this.indexes.get(change.story);
       if (!index || !root) {
         this.indexes.delete(change.story);
@@ -211,11 +213,14 @@ export class DocumentChanges {
     if (commit.undoTo) relateToUndo(commit.undoTo, pkg);
     const characters = sameShell(before, pkg) ? charactersOf(changed) : null;
     if (!characters) this.structure = commit.toRevision;
+    let stories: DocumentChange['stories'] | null = null;
     return {
       fromRevision: commit.fromRevision,
       toRevision: commit.toRevision,
       origin: commit.composing ? 'composition' : (ORIGINS[commit.origin] ?? 'edit'),
-      stories: stories.map(({ change }) => change),
+      get stories() {
+        return (stories ??= (followed ?? readStories()).map(({ change }) => change));
+      },
       resources,
       characters,
     };
