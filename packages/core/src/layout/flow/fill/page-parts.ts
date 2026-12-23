@@ -126,7 +126,7 @@ export interface BesidePlace {
 }
 
 /** The lines of one paragraph for one page. Lines are counted from the start of the run. */
-export interface ParagraphBeside extends LinesBeside {
+export interface ParagraphBeside extends Omit<LinesBeside, 'skips'> {
   readonly broken: readonly PendingLine[];
   readonly notes: readonly NoteReference[];
   /** The empty height above a line whose top would be `y`, in the order that lines are placed. */
