@@ -5,7 +5,6 @@ import type {
 } from '../contracts/inline-widget-metrics.ts';
 import { framedTokenJoin } from './framed-token.ts';
 import { inlineWidgetProducer } from './inline-widget-layout.ts';
-import { anyFurniturePart } from './section-furniture-list.ts';
 import type { SemanticLayoutOptions } from './semantic-layout-options.ts';
 import { styleSeparatorSourceBlocks } from './style-separator-group.ts';
 
@@ -67,6 +66,16 @@ function tokensForBlocks(
   };
 }
 
+function hasFurnitureWidgets(furniture: SemanticLayoutOptions['furniture']) {
+  if (!furniture) return false;
+  for (const variants of [furniture.headers, furniture.footers]) {
+    for (const story of variants.values()) {
+      if (!story.part || contentControlsIn(story.part.root).length) return true;
+    }
+  }
+  return false;
+}
+
 /** Changes without a direct body owner invalidate every block. Other boxes retain their paragraph keys. */
 export function indexedWidgetProjection(
   options: SemanticLayoutOptions,
@@ -77,7 +86,8 @@ export function indexedWidgetProjection(
   if (
     !boxes ||
     options.notes ||
-    anyFurniturePart(options, (part) => contentControlsIn(part.root).length > 0)
+    hasFurnitureWidgets(options.furniture) ||
+    options.sectionFurniture?.some(hasFurnitureWidgets)
   )
     return undefined;
   let cached = projections.get(boxes);
