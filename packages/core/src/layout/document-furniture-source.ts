@@ -34,7 +34,6 @@ import {
 import { storyBlocks } from './story-roots.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 import type { TextMeasurer } from './semantic-records.ts';
-import { createBackgroundFurnitureProjection, hasPageBackground } from './background-furniture.ts';
 import { createFurnitureListSeeds } from './furniture-list-seeds.ts';
 import type { ListCounterSnapshot } from './list-counters.ts';
 
@@ -149,7 +148,6 @@ export function createDocumentFurnitureSource(
     projectFieldLink,
     showFieldCodes,
   } = options;
-  const background = createBackgroundFurnitureProjection(() => view.stylesRoot());
 
   interface StoryMemoEntry {
     width: number;
@@ -230,7 +228,6 @@ export function createDocumentFurnitureSource(
   interface StoryInputs {
     readonly styles: StyleCascadeTable | undefined;
     readonly numbering: NumberingIndex | undefined;
-    readonly reserveBackground: boolean;
   }
 
   const storyOf = (
@@ -249,8 +246,7 @@ export function createDocumentFurnitureSource(
     const revisionAuthorFilterKey = revisionAuthorFilter?.cacheKey ?? '';
     const currentDefaultTabStopPt = defaultTabStopPt?.();
     const currentCompatibilityMode = compatibilityMode?.();
-    const authoredPart = !background.isImplicitPart(part);
-    const drawingLayoutToken = authoredPart ? (drawingLayoutTokenForPart?.(part.name) ?? '') : '';
+    const drawingLayoutToken = drawingLayoutTokenForPart?.(part.name) ?? '';
     // The story's margin frames sit at the text extents, which a signed margin gives by size.
     const margins = verticalMarginInsets(geometry);
     const entries = memo.get(part);
@@ -290,8 +286,8 @@ export function createDocumentFurnitureSource(
       undefined,
       currentDefaultTabStopPt,
       displayMode,
-      authoredPart ? inlineDrawingLayoutForPart?.(part.name) : undefined,
-      authoredPart && drawingTokenForParagraphForPart
+      inlineDrawingLayoutForPart?.(part.name),
+      drawingTokenForParagraphForPart
         ? (paragraph) => drawingTokenForParagraphForPart(part.name, paragraph)
         : undefined,
       undefined,
@@ -365,9 +361,7 @@ export function createDocumentFurnitureSource(
       variant: HeaderFooterVariantName
     ) => ListCounterSnapshot | undefined
   ): PageFurniture | undefined => {
-    const { reserveBackground } = inputs;
-    if (!parts || (!reserveBackground && parts.headers.size === 0 && parts.footers.size === 0))
-      return undefined;
+    if (!parts || (parts.headers.size === 0 && parts.footers.size === 0)) return undefined;
     const width = geometry.width - geometry.margin.left - geometry.margin.right;
     const map = (
       source: ReadonlyMap<HeaderFooterVariantName, OoxmlPart>,
@@ -378,23 +372,15 @@ export function createDocumentFurnitureSource(
         HeaderFooterVariantName,
         ReturnType<typeof layoutHeaderFooterStory>
       >();
-      const variants: readonly HeaderFooterVariantName[] = reserveBackground
-        ? ['default', 'first', 'even']
-        : [...source.keys()];
-      for (const variant of variants) {
-        const authored = source.get(variant);
-        const part = reserveBackground
-          ? background.variantPart(authored, kind, variant)
-          : authored!;
+      for (const [variant, part] of source) {
         const slot = slots?.get(variant);
         // Relationship ids identify an occurrence, not a part. Several section/variant slots may
         // legally target one shared part through distinct rIds, so keep the expensive baseline
         // part-memoized and stamp only this cheap occurrence wrapper with its exact slot identity.
         const rId =
           slot?.partName === part.name ? slot.rId : rIdOf(packageOwner, occurrenceOwner, part.name);
-        // An implicit background part holds no list, so it never takes a seed.
-        const seed = part === authored ? seedFor(kind, variant) : undefined;
-        const baseline = background.authoredStory(storyOf(inputs, part, width, geometry, seed));
+        const seed = seedFor(kind, variant);
+        const baseline = storyOf(inputs, part, width, geometry, seed);
         stories.set(variant, rId ? stampStoryRId(occurrenceOwner, baseline, rId) : baseline);
       }
       return stories;
@@ -419,7 +405,6 @@ export function createDocumentFurnitureSource(
     const inputs = {
       numbering: numberingIndex?.(),
       styles: styleCascade?.(),
-      reserveBackground: hasPageBackground(part),
     };
     // A view that leaves nothing out has the sections of the file, in the list that the pass reads.
     const showsAll =

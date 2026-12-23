@@ -371,7 +371,6 @@
     "src/layout/autofit-unwrapped-text.ts": 0.39,
     "src/layout/autofit-value-token.ts": 0.67,
     "src/layout/autofit-verified-scope.ts": 0.08,
-    "src/layout/background-furniture.ts": 0.18,
     "src/layout/balanced-float-anchors.ts": 0.06,
     "src/layout/balanced-line-start.ts": 0.14,
     "src/layout/balanced-space-stretch.ts": 0.2,
