@@ -1,4 +1,4 @@
-// Random stories with tables, laid out by the old driver and by the page filler.
+// Random stories with tables, laid out by the page filler.
 
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
 import {
@@ -6,6 +6,7 @@ import {
   createLayoutSession,
   layoutSemanticDocument,
 } from '../../../index.ts';
+import type { BlockFragmentRecord, TableFragmentRecord } from '../../../semantic-records.ts';
 import { randomFrom } from '../../__tests__/toy-story.ts';
 import type { FlowBlock } from '../../page-filler.ts';
 import { fillStory, flowBlocks } from './box-source.ts';
@@ -113,44 +114,49 @@ export function difference(left: unknown, right: unknown, path = 'pages'): strin
   return null;
 }
 
-export function bothWays(body: string, compatibilityMode: number) {
+const linesOf = (blocks: readonly BlockFragmentRecord[]): readonly unknown[] =>
+  blocks.map((block) =>
+    block.kind === 'table'
+      ? shownTable(block)
+      : [block.paragraphId.split('#')[1], block.range.start, block.range.end, block.box.y]
+  );
+
+/** The rows of a table on a page: which, how they go on, how high, and what their cells hold. */
+const shownTable = ({ rows, box }: TableFragmentRecord): unknown => ({
+  y: box.y,
+  rows: rows.map((row) => [
+    `${row.isHeaderRepeat ? 'repeat ' : ''}${row.isContinuation ? '>' : ''}${row.rowIndex}${row.hasContinuation ? '>' : ''}`,
+    row.box.height,
+    ...row.cells.map((cell) => [cell.box.height, linesOf(cell.blocks)]),
+  ]),
+});
+
+export function laidOut(body: string, compatibilityMode: number) {
   const read = readOoxmlPart(`<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`, {
     name: '/word/document.xml',
     contentType: 'app/xml',
   });
   if (!read.ok) throw new Error(read.reason);
   const session = createLayoutSession();
-  const layout = layoutSemanticDocument(read.part, 1, {
+  layoutSemanticDocument(read.part, 1, {
     measurer,
     geometry,
     session,
     compatibilityMode,
-    // Without this the driver hands the section to the page flow, and the flow is compared with itself.
-    comparedDriver: true,
   });
   const rules = { compatibilityMode, spacesAddUp: false, markFollowsPageBreak: false };
   const blocks = flowBlocks(session, rules);
-  const byId = new Map(blocks.map((block) => [block.id, block]));
   const pages = fillStory(blocks, rules, geometry);
   const alone = (): readonly FlowBlock[] => flowBlocks(session, rules);
   return {
     pages: plain(pages),
-    /** The same pages, each filled as the only one. */
-    alone: () => plain(fillStory(blocks, rules, geometry, alone)),
-    old: layout.pages.map(({ fragments }) =>
-      fragments.map((fragment) =>
-        fragment.kind === 'table'
-          ? plain(fragment)
-          : [fragment.paragraphId, fragment.range.start, plain(fragment.box.y)]
+    /** What stands on each page and where, small enough to store. */
+    shown: pages.map(({ content }) =>
+      content.placed.map(({ block, from, to, y, rows }) =>
+        rows ? shownTable(rows) : [block.split('#')[1], from.offset, to?.offset ?? 'end', y]
       )
     ),
-    filled: pages.map(({ content }) => {
-      return content.placed.map((part, at) => {
-        const { profile } = byId.get(part.block)!.box;
-        return profile.kind === 'table'
-          ? plain(part.rows)
-          : [part.block, part.from.offset, plain(part.y)];
-      });
-    }),
+    /** The same pages, each filled as the only one. */
+    alone: () => plain(fillStory(blocks, rules, geometry, alone)),
   };
 }

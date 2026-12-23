@@ -1,9 +1,11 @@
-// The filler gives the pages of the old driver, for random stories with tables: the same rows,
-// lines, borders and tops, record by record.
+// Random stories with tables: the rows of each page, their heights and the lines in their cells.
+// The stored pages were those of the layout engine before this one, record by record.
 
 import { expect, test } from 'bun:test';
-import { bothWays, difference, story, type Mix } from './table-stories.ts';
+import { storedPages } from '../../__tests__/stored-pages.ts';
+import { laidOut, difference, story, type Mix } from './table-stories.ts';
 
+const stored = storedPages(import.meta.dir, 'fill-tables');
 const MIXES: Readonly<Record<string, Mix>> = {
   plain: {},
   keeps: { keeps: true, heights: true, breaks: true, nested: true },
@@ -12,15 +14,12 @@ const MIXES: Readonly<Record<string, Mix>> = {
 };
 
 for (const [name, mix] of Object.entries(MIXES))
-  test(`random tables break where the old driver breaks them: ${name}`, () => {
-    const wrong: string[] = [];
+  test(`random tables stand where they stood: ${name}`, () => {
     for (let seed = 1; seed <= 12; seed += 1)
       for (const mode of [15, 12]) {
-        const { old, filled } = bothWays(story(seed, mix), mode);
-        const found = difference(old, filled);
-        if (found) wrong.push(`story ${seed}, mode ${mode}, ${found}`);
+        const { shown } = laidOut(story(seed, mix), mode);
+        stored.expect(`${name} ${seed} ${mode}`, shown);
       }
-    expect(wrong).toEqual([]);
   }, 120_000);
 
 test('a page of a table follows from its token alone', () => {
@@ -28,7 +27,7 @@ test('a page of a table follows from its token alone', () => {
   for (const [name, mix] of Object.entries(MIXES))
     for (let seed = 1; seed <= 5; seed += 1)
       for (const mode of [15, 12]) {
-        const { pages, alone } = bothWays(story(seed, mix), mode);
+        const { pages, alone } = laidOut(story(seed, mix), mode);
         const found = difference(pages, alone());
         if (found) wrong.push(`${name}, story ${seed}, mode ${mode}, ${found}`);
       }
