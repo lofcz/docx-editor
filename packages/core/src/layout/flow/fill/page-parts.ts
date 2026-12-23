@@ -173,6 +173,20 @@ export interface ParagraphBeside extends Omit<LinesBeside, 'skips'> {
 export interface FloatRoom {
   /** Text frames wait for the next block of the run, which anchors them. */
   readonly waits: boolean;
+  /**
+   * Where an anchor would stand that has the raised tables of the page (`w:tblpY` below 0,
+   * CT_TblPPr, 17.4.57) at their places. Columns that balance leave them there before mode 15.
+   */
+  readonly keptPlaces: ReadonlyMap<string, number> | undefined;
+  /**
+   * Fills a region until its floats stand. They are found out for this region alone, as columns
+   * that balance are filled at one height after the other. The tables of `kept` stay where they
+   * are said to be. 'refill' is left for notes.
+   */
+  settled<Text extends Pick<ColumnFill, 'why'>>(
+    fill: () => Text,
+    kept?: ReadonlyMap<string, number>
+  ): Text;
   /** Below all drop caps of the page. The next section on the sheet starts there or lower. */
   readonly capsBottom: number;
   /**

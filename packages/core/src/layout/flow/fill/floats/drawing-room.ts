@@ -72,6 +72,7 @@ import type {
 import { endAmong, lineFrom, withoutShown } from '../line-runs.ts';
 import type { FloatLayout } from './float-layout.ts';
 import { ownMarkReferences } from '../../../boxes/own-mark-references.ts';
+import { raisedFloatAnchors } from '../../../balanced-float-anchors.ts';
 import { keptTableSkip } from '../../../table-float-exclusion.ts';
 import { PageFrames, type FramePictures } from './page-frames.ts';
 import { withSharedFrames } from './shared-frames.ts';
@@ -119,7 +120,17 @@ interface Known {
   readonly running: Map<string, string>;
   /** The place of paragraphs in cells among the blocks of the story, for the tables of the page. */
   readonly cells: Map<string, number>;
+  /** Raised tables that keep a place, and where an anchor there would stand. */
+  readonly kept?: ReadonlyMap<string, number>;
 }
+
+/** What one run of balanced columns finds out counts for that run alone. */
+const alsoKnown = (page: Known, kept: Known['kept']): Known => ({
+  ...page,
+  ...{ zones: new Map(page.zones), gone: new Set(page.gone), barred: new Set(page.barred) },
+  ...{ refused: new Set(page.refused), tops: new Map(page.tops), running: new Map(page.running) },
+  kept,
+});
 
 const nothingKnown = (): Known => ({
   zones: new Map(),
@@ -215,12 +226,15 @@ class DrawingRoom implements FloatRoom {
     string,
     { readonly y: number; readonly zones: readonly ExclusionZone[]; readonly lines: LineProfile }
   >();
+  /** The region whose floats are being settled, over what is known for the page. */
+  private settling: { readonly page: Known; readonly mark: RoomState; moves: boolean } | null =
+    null;
   /** The page has to be filled again, because of a drawing. */
   asksAgain = false;
 
   constructor(
     private readonly layout: FloatLayout,
-    private readonly known: Known,
+    private known: Known,
     carried: readonly CarriedFloat[],
     /** The height of the text area. */
     private readonly height: number
@@ -229,7 +243,8 @@ class DrawingRoom implements FloatRoom {
     this.positioned = new PageTables(layout, {
       zones: () => this.zones(),
       earlier: () => this.earlier(),
-      anchorTop: (table) => known.tops.get(table),
+      anchorTop: (table) => this.known.tops.get(table),
+      keptTop: (table) => this.known.kept?.get(table),
       cellsOf: (table, region) => this.cellsOf(table, region),
     });
     for (const float of carried)
@@ -305,6 +320,50 @@ class DrawingRoom implements FloatRoom {
   private hasLeft(anchor: string): boolean {
     const { gone } = this.known;
     return this.positioned.waitingAt(anchor).some((table) => gone.has(tableZoneName(table)));
+  }
+
+  get keptPlaces(): ReadonlyMap<string, number> | undefined {
+    const { compatibilityMode } = this.layout.context.options;
+    return hasCompatibilityRule(compatibilityMode, 'raisedFloatKeepsUnbalancedPlace')
+      ? raisedFloatAnchors(this.positioned)
+      : undefined;
+  }
+
+  settled<Text extends Pick<ColumnFill, 'why'>>(
+    fill: () => Text,
+    kept?: ReadonlyMap<string, number>
+  ): Text {
+    const page = this.known;
+    const [mark, own] = [this.mark(), new Map(this.own)];
+    const settling = (this.settling = { page, mark, moves: false });
+    this.known = alsoKnown(page, kept);
+    for (;;) {
+      const text = fill();
+      const stands = !this.asksAgain && !this.release(page.zones);
+      // Notes, and a float that moves text above the region, ask for the whole page again.
+      if (stands || settling.moves || (text.why === 'refill' && !this.asksAgain)) {
+        this.known = page;
+        this.settling = null;
+        return text;
+      }
+      this.asksAgain = false;
+      this.reset(mark);
+      this.own.clear();
+      for (const [block, broken] of own) this.own.set(block, broken);
+    }
+  }
+
+  /** Forgets the floats that left with their anchor, but for `others`. Whether there were any. */
+  release(others: ReadonlyMap<string, ExclusionZone> = new Map()): boolean {
+    const { known, layout } = this;
+    const gone = [...known.zones].filter(([id]) => !others.has(id) && !this.holds(id));
+    for (const [id, zone] of gone) {
+      known.zones.delete(id);
+      known.gone.add(id);
+      known.barred.add(known.running.get(id) ?? zone.anchorParagraphId);
+      known.barred.add(chainHead(layout, zone.anchorParagraphId));
+    }
+    return gone.length > 0;
   }
 
   coversTop(block: FlowBlock, y: number, region: ColumnRegion): boolean {
@@ -920,11 +979,15 @@ class DrawingRoom implements FloatRoom {
     for (const zone of zones) {
       const { drawingNodeId: id } = zone;
       if (known.zones.has(id) || known.gone.has(id) || !this.reachesBack(zone)) continue;
-      known.zones.set(id, zone);
       const table = this.positioned.standing.find(({ tableId }) => tableZoneName(tableId) === id);
       const top = table && this.positioned.topOf(table.tableId);
-      if (table && top !== undefined) known.tops.set(table.tableId, top);
-      else if (table) known.running.set(id, table.tableId);
+      const isAbove = this.settling !== null && this.reachesBack(zone, this.settling.mark);
+      if (isAbove) this.settling!.moves = true;
+      for (const one of isAbove ? [known, this.settling!.page] : [known]) {
+        one.zones.set(id, zone);
+        if (table && top !== undefined) one.tops.set(table.tableId, top);
+        else if (table) one.running.set(id, table.tableId);
+      }
       this.asksAgain = true;
       if (table) return;
     }
@@ -952,11 +1015,14 @@ class DrawingRoom implements FloatRoom {
   }
 
   /** Whether text above the anchor would have wrapped around the drawing, or a table cleared it. */
-  private reachesBack(zone: ExclusionZone): boolean {
+  private reachesBack(
+    zone: ExclusionZone,
+    { tables, texts }: Pick<RoomState, 'tables' | 'texts'> = { tables: Infinity, texts: Infinity }
+  ): boolean {
     const { y: from, height: tall } = zone.verticalBand;
-    if (this.tables.some(({ top, bottom }) => from < bottom - TOUCH && from + tall > top + TOUCH))
+    if (this.tables.slice(0, tables).some(({ top, bottom }) => from < bottom - TOUCH && from + tall > top + TOUCH))
       return true;
-    return this.texts.some(({ entry, section, index, column, top, bottom }) =>
+    return this.texts.slice(0, texts).some(({ entry, section, index, column, top, bottom }) =>
       this.wrapIn(section)
         .select(entry, index, column, [zone])
         .some(({ verticalBand: { y, height } }) => y < bottom - TOUCH && y + height > top + TOUCH)
@@ -1229,14 +1295,7 @@ export function fillBesideDrawings<Text extends { readonly why: ColumnFill['why'
     // Notes ask for the page again as well. That is not for this loop.
     const result = () => ({ text, ...room.close() });
     if (text.why === 'refill' && !room.asksAgain) return result();
-    const gone = room.asksAgain ? [] : [...known.zones].filter(([id]) => !room.holds(id));
-    for (const [id, zone] of gone) {
-      known.zones.delete(id);
-      known.gone.add(id);
-      known.barred.add(known.running.get(id) ?? zone.anchorParagraphId);
-      known.barred.add(chainHead(layout, zone.anchorParagraphId));
-    }
-    if (!room.asksAgain && gone.length === 0) return result();
+    if (!room.asksAgain && !room.release()) return result();
     notes?.reset(mark);
   }
 }

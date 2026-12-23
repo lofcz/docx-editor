@@ -33,14 +33,20 @@ export function balancedColumns(
 ): ColumnsFill {
   const mark = room.notes?.mark();
   const floats = room.floats?.mark();
+  /** Tables that stay where they stand in the columns before they balance. */
+  let kept: ReadonlyMap<string, number> | undefined;
   const again = (limit: number): ColumnsFill => {
-    room.notes?.reset(mark);
+    const fill = (): ColumnsFill => {
+      room.notes?.reset(mark);
+      return run(Math.min(limit, bottom));
+    };
     room.floats?.reset(floats);
-    return run(Math.min(limit, bottom));
+    return room.floats ? room.floats.settled(fill, kept) : fill();
   };
-  const natural = run(bottom);
+  const natural = again(bottom);
   // A section that goes on on another page fills this one to its end.
   if (natural.why !== 'section') return natural;
+  kept = room.floats?.keptPlaces;
   const total = natural.bottoms.reduce((sum, end) => sum + Math.max(0, end - top), 0);
   if (total <= 0) return natural;
   let low = Math.max(top + total / columns, lowestColumnBreak(natural.placed, reader, top));
@@ -48,7 +54,7 @@ export function balancedColumns(
   for (let step = 0; step < MAX_STEPS && high - low > TOLERANCE_PT; step += 1) {
     const middle = (low + high) / 2;
     const trial = again(middle);
-    // Notes or a float ask for the whole page again.
+    // Notes ask for the whole page again.
     if (trial.why === 'refill') return trial;
     if (trial.why === 'section') high = middle;
     else low = middle;

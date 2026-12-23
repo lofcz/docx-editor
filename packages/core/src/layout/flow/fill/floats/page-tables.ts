@@ -49,6 +49,8 @@ export interface PageAroundTables {
    * The table keeps that place, and its anchor moves down with the text.
    */
   anchorTop(table: string): number | undefined;
+  /** The same for a table that keeps its place in columns that balance, wherever its anchor goes. */
+  keptTop(table: string): number | undefined;
   /** What the cells of a table need that anchor drawings; null for other tables. */
   cellsOf(table: string, region: ColumnRegion): CellsOfTable | null;
 }
@@ -395,7 +397,7 @@ export class PageTables {
       const { anchors } = layout.positionedTables(own.sourceIndex);
       const earlier = page.earlier();
       const others = [...earlier, ...this.parts, ...this.placed, ...stand];
-      const top = y - this.pushOf(item, y);
+      const top = page.keptTop(own.table.id) ?? y - this.pushOf(item, y);
       const { frames } = layout.tableFrames(region, y);
       const deps = this.depsAt(own.sourceIndex);
       const start = positionedTableStart(
