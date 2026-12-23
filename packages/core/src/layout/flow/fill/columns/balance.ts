@@ -32,8 +32,10 @@ export function balancedColumns(
   }
 ): ColumnsFill {
   const mark = room.notes?.mark();
+  const floats = room.floats?.mark();
   const again = (limit: number): ColumnsFill => {
     room.notes?.reset(mark);
+    room.floats?.reset(floats);
     return run(Math.min(limit, bottom));
   };
   const natural = run(bottom);
@@ -46,7 +48,7 @@ export function balancedColumns(
   for (let step = 0; step < MAX_STEPS && high - low > TOLERANCE_PT; step += 1) {
     const middle = (low + high) / 2;
     const trial = again(middle);
-    // The notes ask for the whole page again, with less room for its text.
+    // Notes or a float ask for the whole page again.
     if (trial.why === 'refill') return trial;
     if (trial.why === 'section') high = middle;
     else low = middle;

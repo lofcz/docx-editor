@@ -56,6 +56,19 @@ export function lineAt(lines: LineProfile, place: FlowPlace): number {
 }
 
 /**
+ * The first line at or after an offset, and whether it starts there. Lines that a float narrowed
+ * end elsewhere than those of the box, so a later page can start between two lines of the box.
+ */
+export function lineFrom(
+  lines: LineProfile,
+  offset: number
+): { readonly line: number; readonly exact: boolean } {
+  let line = 0;
+  while (line < lineCount(lines) - 1 && lines.offsets[line + 1]! <= offset) line += 1;
+  return { line, exact: lines.offsets[line] === offset };
+}
+
+/**
  * Whether the first line holds nothing but a break, with text or another break after it. The
  * break then starts the rest on the next page. The line stays where it is, even on a full page,
  * and the space before and the rules of the paragraph go with the rest.

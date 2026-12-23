@@ -14,6 +14,7 @@ import type {
   PlacedBox,
 } from '../page-filler.ts';
 import type { NoteReference } from '../../boxes/block-box.ts';
+import type { PendingLine } from '../../pending-line.ts';
 
 /** Where text runs, relative to the page's content box. */
 export interface ColumnRegion {
@@ -69,6 +70,11 @@ export interface ReferencePlace {
   /** The second line of a paragraph that keeps two lines together and opens here. */
   readonly isPair: boolean;
   readonly isRow?: true;
+  /**
+   * The row is taller than a page and stays whole (compatibility modes below 15): the first line
+   * of its first note stands over it at the foot of the page, and the rest goes on.
+   */
+  readonly overflows?: true;
 }
 
 /** Notes at the foot of the page being filled. It starts with the notes that the token carries. */
@@ -104,24 +110,61 @@ export interface NoteRoom {
   close(): { readonly placed: PageContent['notes']; readonly rest: readonly CarriedNote[] };
 }
 
+/** Where a paragraph, or the rest of it, starts beside the floats of its page. */
+export interface BesidePlace {
+  /** The model offset of the first line, and whether that line opens the paragraph. */
+  readonly offset: number;
+  readonly opens: boolean;
+  /** The top of the first line, below the space and the rule above it. */
+  readonly top: number;
+  readonly spaceBefore: number;
+  readonly ruleRoom: number;
+  /** The space before with what the block above takes away, also where a page top drops it. */
+  readonly joined: number;
+}
+
+/** The lines of one paragraph for one page. Lines are counted from the start of the run. */
+export interface ParagraphBeside extends LinesBeside {
+  readonly broken: readonly PendingLine[];
+  readonly notes: readonly NoteReference[];
+  /** The empty height above a line whose top would be `y`, in the order that lines are placed. */
+  skipBefore(line: number, y: number): number;
+  /** What the first line needs from `y` on, with the floats that it has to clear. */
+  openingExtent(y: number, tail: number): number;
+  /** What of that skip counts when the line has to fit. */
+  fitSkip(line: number, skip: number): number;
+  /** A wrapping object of the line cannot end on this page, so the line goes on with it. */
+  leaves(line: number, y: number, skip: number): boolean;
+  /** The line moves on only because of a float that stays on this page. */
+  clearsElsewhere(line: number, y: number, skip: number): boolean;
+}
+
 /** Floats on the page being filled. It starts with the floats that the token carries. */
 export interface FloatRoom {
-  /** The lines from `from` on with their top at `y`. The box's own lines where no float reaches. */
-  linesOf(block: FlowBlock, from: FlowPlace, y: number, region: ColumnRegion): LinesBeside;
+  /** The lines beside the floats of the page, or null where the box's own lines hold. */
+  beside(block: FlowBlock, place: BesidePlace, region: ColumnRegion): ParagraphBeside | null;
+  /** The paragraph left this page with its float once, so it does not come back. */
+  bars(block: FlowBlock): boolean;
   /**
    * The block is a frame or a positioned table, so it leaves the text run. The run goes on with
    * the next block, with its place and its space after unchanged.
    */
   takes(block: FlowBlock, y: number, region: ColumnRegion): boolean;
   /**
-   * The paragraph starts at `y` and its floats go on the page.
-   * - 'stays': nothing above it changes.
+   * A part of a paragraph stands on the page, and the floats that its lines anchor go with it.
+   * - 'again': the part has to break around its own floats, so the paragraph is placed again.
    * - 'refill': one of them moves lines above. The page is filled again with it known from the
    *   start, once for each float at most.
-   * - 'moves': the paragraph goes to the next column or page with its object.
    */
-  anchor(block: FlowBlock, y: number, region: ColumnRegion): 'stays' | 'refill' | 'moves';
-  close(): { readonly placed: PageContent['floats']; readonly rest: readonly CarriedFloat[] };
+  anchor(
+    block: FlowBlock,
+    part: PlacedBox,
+    bottom: number,
+    region: ColumnRegion
+  ): 'stays' | 'again' | 'refill';
+  /** A state to go back to, when a region is filled again. */
+  mark(): unknown;
+  reset(mark: unknown): void;
 }
 
 export interface PageRoom {
