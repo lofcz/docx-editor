@@ -1,9 +1,8 @@
 // The pages of one layout as a tree, and how one version follows another.
 //
 // Readers ask this for a page by index, height or name. Each answer costs the depth of the tree.
-// While the old driver still makes the pages, `followPages` compares its list with the list
-// before, once for each layout; no reader does that for itself. The page filler will write the
-// tree directly.
+// `followPages` compares the list of pages of a layout with the list before, once for each layout;
+// no reader does that for itself. A maker that knows its changed pages names them instead.
 
 import {
   PersistentSequence,

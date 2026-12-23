@@ -1,7 +1,7 @@
 // What one sheet shows, apart from its place in the document.
 //
-// The old driver writes index, top and number into every page record, so a sheet that only moved
-// comes back as another object. Here two such records are recognised as the same sheet.
+// A page record holds index, top and number, so a sheet that only moved comes back as another
+// object. Here two such records are recognised as the same sheet.
 
 import type {
   HeaderFooterStoryRecord,
