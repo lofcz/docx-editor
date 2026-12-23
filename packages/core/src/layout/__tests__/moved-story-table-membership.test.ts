@@ -9,6 +9,7 @@ import { paragraphFragmentsOfBlocks } from '../semantic-record-queries.ts';
 import { remapPage } from '../hf-layout.ts';
 import type { AnchoredDrawingRecord, InlineDrawingRecord } from '../drawing-layout.ts';
 import { carryPageTableContributions } from '../table-caret-context.ts';
+import { carryPageParagraphNames } from '../story-fragments.ts';
 import { sameTextboxStories } from '../textbox-story-origins.ts';
 import { lay, load, para, row, table } from './table-row-keep-fixtures.ts';
 
@@ -184,6 +185,8 @@ test('a carry copies each story only when the other stories keep their inputs', 
 
   // Only the body blocks are new: the body result moves to them.
   const same = { ...from, fragments: copy('same', from.fragments) };
+  // Each caller hands over the names on the page too; they are read apart from the tables.
+  carryPageParagraphNames(from, same);
   carryPageTableContributions(from, same);
   reset();
   read(same);
@@ -194,6 +197,7 @@ test('a carry copies each story only when the other stories keep their inputs', 
   const header = { ...from.header!, anchoredDrawings: from.anchoredDrawings };
   const moved = { ...from, fragments: copy('moved', from.fragments), header, anchoredDrawings: [] };
   expect(sameTextboxStories(from, moved)).toBe(true);
+  carryPageParagraphNames(from, moved);
   carryPageTableContributions(from, moved);
   reset();
   read(moved);
@@ -212,7 +216,9 @@ test('a carry copies each story only when the other stories keep their inputs', 
   });
   const kept = { ...from, footnotes: area(1) };
   const renumbered = { ...from, footnotes: area(2) };
+  carryPageParagraphNames(from, kept);
   carryPageTableContributions(from, kept);
+  carryPageParagraphNames(from, renumbered);
   carryPageTableContributions(from, renumbered);
   reset();
   read(kept);
