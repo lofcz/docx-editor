@@ -1,5 +1,5 @@
 import type { CellSelection } from '../layout/semantic-cell-selection.ts';
-import type { SemanticSelection } from '../layout/semantic-interaction.ts';
+import type { SemanticPosition, SemanticSelection } from '../layout/semantic-interaction.ts';
 import { findNode, paraIdOf } from '../store/index.ts';
 import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
 import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
@@ -28,6 +28,12 @@ interface SavedSelection {
    * made with the caret elsewhere. A shared undo then restores it, not the room's caret.
    */
   readonly standsForEdit: boolean;
+}
+/** Where an edit shows: in the document before it, and after it. Null keeps the author's selection. */
+export interface EditPlace {
+  readonly partName: string;
+  readonly before: SemanticPosition | null;
+  readonly after: SemanticPosition | null;
 }
 interface Entry {
   readonly before: SavedSelection;
@@ -59,22 +65,23 @@ export class DocumentSelectionHistory {
     this.position = owner ? undoHistoryPosition(owner) : undefined;
   }
 
+  private savedPosition(part: OoxmlPart, value: SemanticPosition): SavedPosition {
+    const node = findNode(part, value.paragraphId);
+    return {
+      nodeId: value.paragraphId,
+      stableId: node && node.kind !== 'textValue' ? paraIdOf(node) : null,
+      offset: value.offset,
+    };
+  }
+
   private save(): SavedSelection {
     const part = this.part();
-    const position = (value: SemanticSelection['head']): SavedPosition => {
-      const node = findNode(part, value.paragraphId);
-      return {
-        nodeId: value.paragraphId,
-        stableId: node && node.kind !== 'textValue' ? paraIdOf(node) : null,
-        offset: value.offset,
-      };
-    };
     const selection = this.selection();
     return {
       partName: part.name,
       root: weakRefOf(part.root),
-      anchor: position(selection.anchor),
-      head: position(selection.head),
+      anchor: this.savedPosition(part, selection.anchor),
+      head: this.savedPosition(part, selection.head),
       drawing: this.drawing(),
       cells: this.cells(),
       outsidePromptId: this.outsidePrompt(),
@@ -120,6 +127,38 @@ export class DocumentSelectionHistory {
     if (this.revision() !== closed.revision) return;
     const entry = this.entries.get(closed.key);
     if (entry) this.entries.set(closed.key, { ...entry, after: this.save() });
+  }
+
+  /**
+   * An edit that a host made away from the author's caret, such as an assistant's, stands for
+   * itself: undo and redo show its place, not the caret. Call it in the turn of the edit. An
+   * edit in another story than the caret's keeps the author's selection.
+   */
+  noteEditPlace(place: EditPlace): void {
+    const closed = this.lastClosed;
+    if (!closed || this.position?.current() !== closed.key) return;
+    if (this.revision() !== closed.revision) return;
+    const entry = this.entries.get(closed.key);
+    const part = this.part();
+    if (!entry || part.name !== place.partName || entry.before.partName !== part.name) return;
+    const at = (saved: SavedSelection, value: SemanticPosition | null): SavedSelection => {
+      if (!value) return saved;
+      const position = this.savedPosition(part, value);
+      return {
+        ...saved,
+        anchor: position,
+        head: position,
+        drawing: null,
+        cells: null,
+        outsidePromptId: undefined,
+        standsForEdit: true,
+      };
+    };
+    this.entries.set(closed.key, {
+      ...entry,
+      before: at(entry.before, place.before),
+      after: at(entry.after, place.after),
+    });
   }
 
   step(direction: 'undo' | 'redo', run: () => boolean) {

@@ -138,6 +138,37 @@ test('undo of a table deletion keeps the view where the table starts', () => {
   expect(scroller.scrollTop).toBe(viewTop);
 });
 
+test('undo and redo of an edit that a host made elsewhere show the edit, not the caret', () => {
+  const { editor, scroller } = mount();
+  const surface = editor.surface!;
+  caretAt(editor, 'paragraph 0');
+  const id = paragraph(editor, 'paragraph 150');
+  const write = () =>
+    surface.applyAutomationOps(
+      () => [{ op: 'insertText', paragraphId: id, offset: 0, text: 'new ' }],
+      { kind: 'body' },
+      undefined,
+      false,
+      (selection) => selection
+    );
+  expect(write().committed).toBe(true);
+  const place = { paragraphId: id, offset: 0 };
+  surface.noteEditPlace({ partName: surface.session.part().name, before: place, after: place });
+  const band = bodyBlockBands(surface.layout(), id)[0]!.top * scaleOf(editor);
+  const shown = () => scroller.scrollTop < band && band < scroller.scrollTop + 600;
+  scroller.scrollTop = 0;
+  expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+  expect(shown()).toBe(true);
+  scroller.scrollTop = 0;
+  expect(editor.exec({ type: 'redo' }).ok).toBe(true);
+  expect(shown()).toBe(true);
+  // In view already: the page does not move.
+  const top = scroller.scrollTop - 40;
+  scroller.scrollTop = top;
+  expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+  expect(scroller.scrollTop).toBe(top);
+});
+
 test('undo still brings an edit on another page into view', () => {
   const { editor, scroller } = mount();
   caretAt(editor, 'paragraph 0');

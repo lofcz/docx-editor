@@ -45,6 +45,7 @@ import type { ReviewWriteIntent } from './review-write-intent.ts';
 import type { SurfaceOverlayPainter } from './surface-overlay-sheet.ts';
 import type { SurfacePaintObserver } from './surface-paint-observer.ts';
 import type { SurfaceHostOverlay } from './surface-host-overlays.ts';
+import type { EditPlace } from './document-selection-history.ts';
 import type {
   ContentControlOps,
   ContentControlSurfaceState,
@@ -639,6 +640,11 @@ export interface PaginatedSurface
     /** Keep this selected drawing when its exact identity survives the transaction. */
     preserveDrawingNodeId?: string
   ): TreeApplyResult;
+  /**
+   * Undo and redo of the edit that just committed show this place, not the author's caret. For
+   * an edit that a host made elsewhere, in the turn of its commit.
+   */
+  noteEditPlace(place: EditPlace): void;
   /**
    * Which revision halves this surface is SHOWING.
    *

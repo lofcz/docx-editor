@@ -5536,6 +5536,7 @@ export function mountPaginatedSurface(
     ...blockView.commands,
     observePaint: paintObservers.subscribe,
     addOverlay: hostOverlays.add,
+    noteEditPlace: (place) => documentSelectionHistory.noteEditPlace(place),
     remotePresenceColor,
     setShowParagraphMarks: paragraphMarks.set,
     setRevisionMarkup: markupSettings.set,
