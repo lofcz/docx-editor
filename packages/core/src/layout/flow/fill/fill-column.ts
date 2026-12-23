@@ -670,12 +670,16 @@ class ColumnRun {
       return { end: token(placeAt(at)), why: 'full' };
     };
     for (let line = from; line < count; line += 1) {
-      const skip = beside?.skipBefore(line, this.y) ?? 0;
+      let skip = beside?.skipBefore(line, this.y) ?? 0;
       const over = this.y + (beside?.fitSkip(line, skip) ?? 0) + fit(line) > this.bottom;
       const stays = over && line === 0 && keepsFirstLine;
       if (line === tail) return breakAt(line, 'keep');
       const mayEnd = line > from || !forced || beside?.clearsElsewhere(line, this.y, skip) === true;
-      if (over && !stays && !crosses && mayEnd) return breakAt(line, undefined);
+      if (over && !stays && !crosses) {
+        if (mayEnd) return breakAt(line, undefined);
+        // No page has room for the line below its float. Over it, it can be seen.
+        skip = 0;
+      }
       const leaves = beside?.leaves(line, this.y, skip) ?? false;
       if (leaves && (line > from || !alone)) return breakAt(line, 'anchor');
       if (skips) skips[line] = skip;
