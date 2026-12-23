@@ -49,6 +49,7 @@ import {
   FORMAT_DEFAULT_LATIN_FAMILY,
 } from './default-font-faces.ts';
 import { weakRefOf, type WeakRefOf } from './weak-ref.ts';
+import { PersistentSequence, type Measure } from '../story-index/persistent-sequence.ts';
 
 /** `basedOn` walk cap, matching `run-defaults`. */
 const CHAIN_CAP = 16;
@@ -471,12 +472,30 @@ function summaryOf(
   return summary;
 }
 
-/** One wide container's composition, kept for its next revision; see {@link composedSummary}. */
+const NO_PROFILES: RenderedFontsSummary = createSummary();
+/** The union, in reading order: the first text of a document decides the order of its families. */
+function unionOf(left: RenderedFontsSummary, right: RenderedFontsSummary): RenderedFontsSummary {
+  let joined: MutableSummary | undefined;
+  for (const [key, profile] of right.profiles) {
+    if (left.profiles.has(key)) continue;
+    joined ??= { profiles: new Map(left.profiles) };
+    joined.profiles.set(key, profile);
+  }
+  return joined ?? left;
+}
+type ChildSummaries = PersistentSequence<RenderedFontsSummary, RenderedFontsSummary>;
+const UNION: Measure<RenderedFontsSummary, RenderedFontsSummary> = {
+  empty: NO_PROFILES,
+  measure: (summary) => summary,
+  combine: unionOf,
+};
+
+/** One wide container's children, kept for its next revision; see {@link composedSummary}. */
 interface Composition {
   /** Weakly: a kept composition must not keep a closed document's tree alive. */
   readonly children: WeakRefOf<readonly OoxmlNode[]>;
-  readonly parts: readonly (RenderedFontsSummary | null)[];
-  readonly summary: MutableSummary;
+  /** One summary per child, with their union over each run of children. */
+  readonly parts: ChildSummaries;
   readonly themeFonts: DocumentThemeFonts;
 }
 /** The last composition per container id: an edit makes a new container that keeps its id. */
@@ -494,30 +513,20 @@ function sameThemeFonts(a: DocumentThemeFonts, b: DocumentThemeFonts): boolean {
   );
 }
 
-/** Whether two runs of summaries hold the same profiles: their keys name every profile field. */
-function sameProfiles(
-  a: readonly (RenderedFontsSummary | null)[],
-  b: readonly (RenderedFontsSummary | null)[]
-): boolean {
-  if (a.length === b.length && a.every((summary, at) => summary === b[at])) return true;
-  const keysOf = (summaries: typeof a) =>
-    new Set(summaries.flatMap((summary) => (summary ? [...summary.profiles.keys()] : [])));
-  const previous = keysOf(b);
-  const now = keysOf(a);
-  if (now.size !== previous.size) return false;
-  // In order: the first text of a document decides the order of its families.
-  const keys = previous.values();
-  for (const key of now) if (keys.next().value !== key) return false;
+/** Whether two summaries hold the same profiles in one order: a key names every profile field. */
+function sameProfiles(a: RenderedFontsSummary, b: RenderedFontsSummary): boolean {
+  if (a === b) return true;
+  if (a.profiles.size !== b.profiles.size) return false;
+  const keys = b.profiles.keys();
+  for (const key of a.profiles.keys()) if (keys.next().value !== key) return false;
   return true;
 }
 
 /**
- * A wide container's summary from its children's. An edit rebuilds the path to what it
- * changed, so a body of thousands of blocks is new after every keystroke while all but one of
- * its children are the objects it had. Those keep their summaries without a memo lookup. When
- * the changed ones hold the profiles they replace, also as another number of blocks, the
- * previous composition stands. Only a container that adds nothing of its own (not a run,
- * paragraph or table) reuses it.
+ * A wide container's summary from its children's. An edit rebuilds the path to what it changed, so
+ * a body of thousands of blocks is new after every keystroke while all but one of its children are
+ * the objects it had. Those keep their place in the sequence, and only the unions above a changed
+ * child are made again. A child with the profiles of the one it replaces changes none.
  */
 function composedSummary(
   subtree: OoxmlElement,
@@ -525,44 +534,35 @@ function composedSummary(
   depth: number
 ): MutableSummary {
   const children = subtree.children as readonly OoxmlNode[];
-  const neutral =
-    subtree.namespaceUri !== WML_NAMESPACE_URI ||
-    (subtree.localName !== 'r' && !isStyledBlock(subtree));
-  const previous = neutral ? compositions.get(subtree.id) : undefined;
-  const previousChildren = previous?.children.deref();
-  const reusable =
-    previous !== undefined &&
-    previousChildren !== undefined &&
-    sameThemeFonts(previous.themeFonts, themeFonts);
   const partOf = (child: OoxmlNode) =>
-    isElement(child) ? summaryOf(child, themeFonts, depth + 1) : null;
-  let parts: (RenderedFontsSummary | null)[];
-  let unchanged = reusable;
-  if (reusable) {
-    parts = [];
-    let at = 0;
-    for (const { from, to, nextFrom, nextTo } of childSplices(previousChildren, children)) {
+    isElement(child) ? summaryOf(child, themeFonts, depth + 1) : NO_PROFILES;
+  // The children of a paragraph or a run are few and their summaries are kept.
+  const isKept = subtree.kind !== 'paragraph' && subtree.localName !== 'r';
+  const previous = isKept ? compositions.get(subtree.id) : undefined;
+  const before =
+    previous && sameThemeFonts(previous.themeFonts, themeFonts)
+      ? previous.children.deref()
+      : undefined;
+  let parts: ChildSummaries;
+  if (previous && before) {
+    ({ parts } = previous);
+    // The last change first, so that the places of the others stay.
+    for (const { from, to, nextFrom, nextTo } of [...childSplices(before, children)].reverse()) {
       const now = children.slice(nextFrom, nextTo).map(partOf);
-      if (!sameProfiles(now, previous.parts.slice(from, to))) unchanged = false;
-      for (; at < from; at += 1) parts.push(previous.parts[at]!);
-      for (const part of now) parts.push(part);
-      at = to;
+      const isSame =
+        now.length === to - from &&
+        now.every((part, at) => sameProfiles(part, parts.get(from + at)!));
+      if (!isSame) parts = parts.splice(from, to, now);
     }
-    for (; at < previous.parts.length; at += 1) parts.push(previous.parts[at]!);
-  } else parts = children.map(partOf);
-  let summary: MutableSummary;
-  if (unchanged) summary = previous!.summary;
-  else {
-    summary = createSummary();
-    for (const part of parts) if (part) mergeSummary(summary, part);
-    applyNode(subtree, summary, themeFonts);
-  }
-  if (neutral) {
+  } else parts = PersistentSequence.from(UNION, children.map(partOf));
+  if (isKept) {
     compositions.delete(subtree.id);
-    compositions.set(subtree.id, { children: weakRefOf(children), parts, summary, themeFonts });
+    compositions.set(subtree.id, { children: weakRefOf(children), parts, themeFonts });
     if (compositions.size > MAX_COMPOSITIONS)
       compositions.delete(compositions.keys().next().value!);
   }
+  const summary: MutableSummary = { profiles: new Map(parts.summary.profiles) };
+  applyNode(subtree, summary, themeFonts);
   return summary;
 }
 
