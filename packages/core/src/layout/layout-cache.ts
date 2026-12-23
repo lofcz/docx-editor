@@ -698,6 +698,13 @@ export function retainPassBreakKeys<T>(
 const RETENTION_PASS_STRIDE = 8;
 
 /**
+ * The share of the live entries that has to be new before a sweep on the stride. A sweep reads
+ * every live key, and one key press adds an entry or two: in a long document the sweep waits until
+ * there is something to trim, so its cost follows what the edits added.
+ */
+const RETENTION_NEW_SHARE = 1 / 16;
+
+/**
  * How many retain generations an entry survives without being listed or touched.
  *
  * `retain` receives the keys a pass can NAME cheaply — the top-level block keys plus the
@@ -707,6 +714,9 @@ const RETENTION_PASS_STRIDE = 8;
  * published layout pass, so the window is "recent passes", not wall time.
  */
 const RETAIN_GENERATION_TTL = 8;
+
+/** The same window in passes, for a cache whose sweeps lie further apart than the stride. */
+const RETAIN_PASS_TTL = RETAIN_GENERATION_TTL * RETENTION_PASS_STRIDE;
 
 /** @internal Retention budgets of one paragraph cache, in estimated retained bytes. */
 export interface ParagraphLayoutCacheBudget {
@@ -809,6 +819,8 @@ export function createBudgetedParagraphLayoutCache<T>(
   let keyMemoScope = createLayoutKeyMemoScope(retainAcrossPasses, byReference, standalone);
   let generation = 0;
   let retentionTick = 0;
+  /** The pass at which each of the last generations began. */
+  const began = new Map<number, number>();
   // Bytes written since the last retain, and the live bytes that retain named. A pass that
   // re-keys a large part of the document (fonts arriving, zoom) asks for a sweep early.
   let admittedBytes = 0;
@@ -883,7 +895,8 @@ export function createBudgetedParagraphLayoutCache<T>(
 
     retentionPassDue() {
       retentionTick += 1;
-      if (retentionTick % RETENTION_PASS_STRIDE === 0) return true;
+      if (retentionTick % RETENTION_PASS_STRIDE === 0)
+        return !retainAcrossPasses || admittedBytes >= namedBytes * RETENTION_NEW_SHARE;
       // A re-keying pass (fonts, zoom, a wholesale property change) left about a document's
       // worth of entries the next pass will never ask for. Sweep now rather than strides
       // later, so they do not hold memory or crowd out the new working set meanwhile.
@@ -893,6 +906,12 @@ export function createBudgetedParagraphLayoutCache<T>(
     retain(keys) {
       const previous = generation;
       generation += 1;
+      began.set(generation, retentionTick);
+      began.delete(generation - RETAIN_GENERATION_TTL - 1);
+      // Nobody asked for an entry since the generation after its last use began.
+      const unused = (last: number): boolean =>
+        generation - last > RETAIN_GENERATION_TTL ||
+        retentionTick - (began.get(last + 1) ?? retentionTick) > RETAIN_PASS_TTL;
       let named = 0;
       for (const key of keys) {
         const entry = entries.entry(key);
@@ -903,7 +922,7 @@ export function createBudgetedParagraphLayoutCache<T>(
       namedBytes = named;
       admittedBytes = 0;
       for (const entry of entries.fromOldest()) {
-        if (generation - Math.max(entry.touched, entry.named) > RETAIN_GENERATION_TTL) {
+        if (unused(Math.max(entry.touched, entry.named))) {
           remove(entry.key);
           staleEvictions += 1;
         } else if (

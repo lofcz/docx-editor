@@ -268,20 +268,22 @@ describe('re-keyed documents', () => {
     expect(keysFor('shaped', 600).every((key) => cache.get(key) !== undefined)).toBe(true);
   });
 
-  test('ordinary typing passes do not trigger early sweeps', () => {
+  test('typing sweeps when enough entries are new, and no more pile up', () => {
     const cache = createBudgetedParagraphLayoutCache<unknown>({}, budget);
     const keys = keysFor('shaped', 600);
     pass(cache, keys, () => cell());
     let sweeps = 0;
-    for (let step = 1; step <= 16; step += 1) {
+    for (let step = 1; step <= 200; step += 1) {
       cache.set(`typing:${step}`, cell());
       if (cache.retentionPassDue!()) {
         sweeps += 1;
         cache.retain(new Set([...keys.slice(1), `typing:${step}`]));
       }
+      // What a key replaced goes 64 passes after it was last used, at the sweep that follows.
+      expect(cache.stats.size).toBeLessThanOrEqual(600 + 3 * 40);
     }
-    // Only the stride: one sweep per eight passes.
-    expect(sweeps).toBe(2);
+    // On the stride of eight passes, every 40 keys: 600 / 16 is 37.5.
+    expect(sweeps).toBe(5);
   });
 
   test('a small document keeps superseded entries within its soft budget', () => {
