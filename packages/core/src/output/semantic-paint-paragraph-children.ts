@@ -190,6 +190,11 @@ export type RepaintParagraph = (
 ) => HTMLElement;
 
 const NOTHING_EDITED: ReadonlySet<string> = new Set();
+/** The look of the line in an empty paragraph goes with the first letter. It stays inside as well. */
+const REPAINTED_FRAGMENT: ReadonlySet<string> = new Set([
+  ...EDITED_FRAGMENT,
+  'emptyParagraphStyle',
+]);
 
 /** Whether all that the lines show stands inside the paragraph, and none of it on the sheet. */
 function linesStandAlone(fragment: ParagraphFragmentRecord): boolean {
@@ -231,7 +236,7 @@ export function planParagraphPatch(
   if (text) return text;
   if (
     from.lines.length !== to.lines.length ||
-    !sameRecordExcept(from, to, EDITED_FRAGMENT) ||
+    !sameRecordExcept(from, to, REPAINTED_FRAGMENT) ||
     sameRecordExcept(from, to, NOTHING_EDITED) ||
     !linesStandAlone(from) ||
     !linesStandAlone(to)

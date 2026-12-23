@@ -87,6 +87,35 @@ for (const [name, paragraph] of [
     expect(host.innerHTML).toBe(text);
   });
 
+test('the first letter of an empty paragraph, and its removal, repaint only the paragraph', () => {
+  const [empty, letter] = layouts(5, 0);
+  const paint = (host: HTMLElement, layout: SemanticLayout, asked = () => {}) =>
+    paintSemanticLayoutWithAuthorSlots(
+      host,
+      layout,
+      { scale: 1 },
+      undefined,
+      'attribute',
+      Object.assign(asked, { keepsText: true })
+    );
+  const fresh = (layout: SemanticLayout) => {
+    const host = document.createElement('div');
+    paint(host, layout);
+    return host.innerHTML;
+  };
+  const host = document.createElement('div');
+  let calls = 0;
+  const count = () => void (calls += 1);
+  paint(host, empty, count);
+  const line = lines(host).at(-1)!;
+  for (const layout of [letter, empty, letter]) {
+    expect(paint(host, layout, count)?.size).toBe(1);
+    expect(host.innerHTML).toBe(fresh(layout));
+    expect(lines(host).at(-1)).toBe(line);
+  }
+  expect(calls).toBe(1);
+});
+
 test('a host keeps the blocks of a page when a paragraph is split after a key', () => {
   const mounted = mountPaginatedSurface(document.createElement('div'), docx(body), { scale: 1 });
   if (!mounted.ok) throw new Error(mounted.reason);
