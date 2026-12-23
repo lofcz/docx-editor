@@ -116,5 +116,7 @@ function definitionElements(definitions: readonly string[]): readonly OoxmlEleme
     `<w:styles xmlns:w="${WML_NAMESPACE_URI}">${definitions.join('')}</w:styles>`,
     { name: '/word/styles.xml', contentType: 'application/xml' }
   );
-  return read.ok ? read.part.root.children.filter(isElementNode) : [];
+  return read.ok
+    ? read.part.root.children.flatMap((child) => (isElementNode(child) ? [child] : []))
+    : [];
 }
