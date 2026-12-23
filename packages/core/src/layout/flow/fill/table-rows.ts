@@ -7,7 +7,6 @@
 // same rows without opening the table again, so pages that are filled in order go on with it. A
 // page from the same place in the same room is kept (`boxes/table-memory.ts`).
 
-import { NOTE, paragraphContentFlags } from '../../../store/package/paragraph-content-flags.ts';
 import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
 import { tableContentOf, type TableContent } from '../../boxes/table-boxes.ts';
 import { keepRun, keptRun } from '../../boxes/table-memory.ts';
@@ -20,9 +19,9 @@ import {
   type TableRunRoom,
   type TableRunStart,
 } from '../../boxes/table-run.ts';
+import { isOutOfFlowFragment } from '../../fragment-flow.ts';
 import type { TableFragmentRecord } from '../../semantic-records.ts';
 import { readTableStructure, type SemanticTableRow } from '../../semantic-table.ts';
-import { walkStoryParagraphs } from '../../story-paragraph-walk.ts';
 import { shiftBlocks } from '../../table-fragment-finalize.ts';
 import type { TablePageOpening } from '../../table-flow-cursor.ts';
 import { leadingHeaderRows, type HeaderGroupStart } from '../../table-header-group-start.ts';
@@ -33,7 +32,7 @@ import { contentBeside } from './floats/table-beside.ts';
 import { contentInRun, type PositionedRun } from './floats/table-positioned.ts';
 import type { FlowRules } from './flow-rules.ts';
 import type { TablePlaced, TableRoom, TableRules } from './table-parts.ts';
-import { noteReferencesOfRow } from './table-notes.ts';
+import { citesNotes, noteReferencesOfRow } from './table-notes.ts';
 import { rowCursors, rowPlaces, type NestedRows } from './table-places.ts';
 
 /** Two heights that differ by less are the same height. */
@@ -148,7 +147,7 @@ function filled(
     }
   }
   const { next } = run;
-  const end =
+  const end: FlowPlace | null =
     next === null
       ? null
       : next === 'table'
@@ -189,19 +188,6 @@ interface RowLimit {
   readonly bottom: number;
   /** The row whose note finds no room here. */
   readonly endsBefore?: string;
-}
-
-const citing = new WeakMap<object, boolean>();
-/** Whether a cell refers to a footnote or an endnote (CT_FtnEdnRef, ECMA-376 Part 1, 17.11.14). */
-function citesNotes(table: TableContent['table']): boolean {
-  let known = citing.get(table);
-  if (known === undefined) {
-    known = false;
-    for (const paragraph of walkStoryParagraphs([table]))
-      if ((known = (paragraphContentFlags(paragraph) & NOTE) !== 0)) break;
-    citing.set(table, known);
-  }
-  return known;
 }
 
 /**
@@ -374,7 +360,7 @@ function placedOf(
   end: FlowPlace | null,
   positioned: PositionedRun | null = null
 ): TablePlaced {
-  const showsWrap = positioned !== null && (wraps || fragment?.outOfFlow === true);
+  const showsWrap = positioned !== null && (wraps || (fragment && isOutOfFlowFragment(fragment)));
   return {
     part: fragment && {
       from: from ?? { block, offset: 0 },

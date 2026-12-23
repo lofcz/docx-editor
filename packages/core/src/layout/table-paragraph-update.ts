@@ -222,7 +222,9 @@ export function updateCellParagraph(
   if (observer) observer.updates += 1;
 
   const cells = oldRow.cells.slice();
-  cells[changed.cell] = { ...oldCell, blocks: oldCell.blocks.with(at, next) };
+  const blocks = oldCell.blocks.slice();
+  blocks[at] = next;
+  cells[changed.cell] = { ...oldCell, blocks };
   const tableRows = fragment.rows.slice();
   tableRows[index] = { ...oldRow, cells };
   const replacement = withBudgetProof({ ...fragment, rows: tableRows }, true);

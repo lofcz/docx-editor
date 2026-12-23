@@ -6,6 +6,8 @@
 // placed again above that bottom, with the notes of its other lines gone (`mark`, `reset`).
 // Which part of a row stays is decided by today's rules (`note-table-reference-band.ts`).
 
+import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import { NOTE, paragraphContentFlags } from '../../../store/package/paragraph-content-flags.ts';
 import type { NoteReference } from '../../boxes/block-box.ts';
 import { referenceLineBottom, rowKeepsWithNext } from '../../note-table-reference-band.ts';
 import { referenceRowCut } from '../../note-table-row-cut.ts';
@@ -14,6 +16,7 @@ import type {
   TableCellFragmentRecord,
   TableRowFragmentRecord,
 } from '../../semantic-records.ts';
+import { walkStoryParagraphs } from '../../story-paragraph-walk.ts';
 import type { ReferencePlace } from './page-parts.ts';
 
 export interface RowReference {
@@ -56,6 +59,19 @@ function citedIn(blocks: readonly BlockFragmentRecord[]): readonly Cited[] {
       )
     );
   });
+}
+
+const citing = new WeakMap<object, boolean>();
+/** Whether a cell refers to a footnote or an endnote (CT_FtnEdnRef, ECMA-376 Part 1, 17.11.14). */
+export function citesNotes(table: OoxmlElement): boolean {
+  let known = citing.get(table);
+  if (known === undefined) {
+    known = false;
+    for (const paragraph of walkStoryParagraphs([table]))
+      if ((known = (paragraphContentFlags(paragraph) & NOTE) !== 0)) break;
+    citing.set(table, known);
+  }
+  return known;
 }
 
 export function noteReferencesOfRow(
