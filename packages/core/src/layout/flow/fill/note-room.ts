@@ -10,7 +10,6 @@ import type { NoteBox, NotePiece } from '../../boxes/note-boxes.ts';
 import { MIN_FOOTNOTE_BODY_BAND_PT, noteColumnBudgetPt } from '../../note-body-band.ts';
 import type { CarriedNote } from '../flow-token.ts';
 import type { PlacedNote, PlacedNotes } from '../page-filler.ts';
-import { PageFaultError } from './page-fault.ts';
 import type { ColumnFill, NoteRoom, ReferencePlace } from './page-parts.ts';
 
 /** Least lines of a note below a table row, so that the row stays with its reference. */
@@ -486,11 +485,7 @@ export function fillBesideNotes<Text extends { readonly why: ColumnFill['why'] }
     if (text.why === 'refill') {
       // A float can ask for it too: the page then starts with that float in its place.
       if (room.refill === null) continue;
-      if (room.refill >= limit)
-        throw new PageFaultError(
-          'notes-ask-again',
-          'Notes ask for a page again only with less text.'
-        );
+      if (room.refill >= limit) throw new Error('Notes ask for a page again only with less text.');
       limit = room.refill;
       continue;
     }
