@@ -87,6 +87,7 @@ function sameShape(left: PlacedBox, right: PlacedBox): boolean {
     left.opensWith === right.opensWith &&
     left.ruleRoom === right.ruleRoom &&
     left.closesWithRule === right.closesWithRule &&
+    left.outOfFlow === right.outOfFlow &&
     left.from.offset === right.from.offset &&
     left.from.skipped === right.from.skipped &&
     left.to?.offset === right.to?.offset &&
