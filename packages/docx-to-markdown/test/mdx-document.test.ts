@@ -699,6 +699,9 @@ test('scrolling mounts visible fragments, retains the pinned page, and releases 
     editor.exec({ type: 'setPageSetup', pageHeight: 2000, marginTop: 140, marginBottom: 140 }).ok
   ).toBe(true);
   surface.flushPendingInput();
+  // The pages after the view follow in the background.
+  while (scroller.querySelector('[data-docx-layout-pending]'))
+    await new Promise((resolve) => setTimeout(resolve, 5));
   const pages = surface.layout().pages;
   expect(pages.length).toBeGreaterThan(4);
   const last = pages.at(-1)!;
@@ -766,6 +769,12 @@ test('scrolling mounts visible fragments, retains the pinned page, and releases 
     )
   ).toEqual([0, lastIndex]);
   expect(mounted.get(0)).toBe(pinned);
+  // The view leaves the last sheet, which rests in the page with its view.
+  await scroll(0, () => mounted.has(1));
+  expect(mounted.get(lastIndex)).toBe(far);
+  // Only the sheets that were seen last rest, so it goes when the reader has seen the others.
+  for (const { box, index } of pages.slice(1, -1).reverse())
+    await scroll((box.y * 96) / 72, () => mounted.has(index));
   await scroll(0, () => !mounted.has(lastIndex));
   expect(far.isConnected).toBe(false);
   expect(mounted.get(0)).toBe(pinned);

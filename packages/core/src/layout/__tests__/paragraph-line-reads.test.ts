@@ -75,6 +75,7 @@ describe('bulk paragraph reads', () => {
     const original = lay(part);
     const ids = paragraphIds(part);
     const last = original.pages.at(-1)!;
+    const [first, second] = paragraphFragmentsOf(last).map(({ paragraphId }) => paragraphId);
     let reads = 0;
     const counted = {
       get() {
@@ -104,11 +105,15 @@ describe('bulk paragraph reads', () => {
     // layout must not make the next caret read build its line geometry.
     expect(paragraphLinesFor({ ...layout, revision: 2 }, ids[42]!)).toHaveLength(1);
     expect(reads).toBe(0);
-    expect(paragraphLinesFor(layout, ids.at(-1)!)).toHaveLength(1);
-    // The page's own list of paragraphs answers that. An index of all lines reads the page.
-    expect(reads).toBe(0);
+    // The first question about its own text reads the page once. Then its list of paragraphs
+    // answers, and only an index of all lines reads the page again.
+    expect(paragraphLinesFor(layout, first!)).toHaveLength(1);
+    expect(reads).toBe(1);
+    expect(paragraphLinesFor(layout, second!)).toHaveLength(1);
+    expect(paragraphLinesFor({ ...layout, revision: 3 }, first!)).toHaveLength(1);
+    expect(reads).toBe(1);
     paragraphLinesIndex(layout);
-    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeGreaterThan(1);
   });
 
   test('reading every paragraph visits O(pages) pages, not paragraphs × pages', () => {
