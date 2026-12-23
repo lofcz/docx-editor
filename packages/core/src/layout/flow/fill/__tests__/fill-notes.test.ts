@@ -17,7 +17,7 @@ import {
   type NotesLayoutInput,
 } from '../../../note-pagination.ts';
 import { collectBodyNoteReferences } from '../../../note-reference-visibility.ts';
-import type { SemanticLayout } from '../../../semantic-records.ts';
+import type { SemanticLayout, TableFragmentRecord } from '../../../semantic-records.ts';
 import { randomFrom } from '../../__tests__/toy-story.ts';
 import { endsFlow, type FlowToken } from '../../flow-token.ts';
 import { Footnotes } from '../../footnotes.ts';
@@ -26,6 +26,8 @@ import type { FlowFacts, PlacedBox, PlacedNotes } from '../../page-filler.ts';
 import { BlockReader } from '../block-reader.ts';
 import { columnFiller } from '../fill-column.ts';
 import { fillBesideNotes } from '../note-room.ts';
+import { noteReferencesOfRow } from '../table-notes.ts';
+import { tableRules } from '../table-rows.ts';
 import { cursorAt, flowBlocks } from './box-source.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -51,7 +53,7 @@ export interface NoteStory {
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const words = (count: number) => 'words of text '.repeat(count);
 
-export function story(seed: number): NoteStory {
+export function story(seed: number, tables = 0): NoteStory {
   const random = randomFrom(seed);
   const share = (percent: number): boolean => random(100) < percent;
   const properties = (extra = ''): string =>
@@ -69,7 +71,20 @@ export function story(seed: number): NoteStory {
     );
     return `<w:r><w:footnoteReference w:id="${notes.length}"/></w:r>`;
   };
+  const table = (): string => {
+    const columns = 1 + random(3);
+    const cell = (): string =>
+      `<w:tc><w:tcPr><w:tcW w:w="${Math.floor(4600 / columns)}" w:type="dxa"/></w:tcPr>${Array.from(
+        { length: 1 + random(2) },
+        () =>
+          `<w:p>${properties()}${run(words(1 + random(share(20) ? 16 : 5)))}${share(4) ? reference() : ''}</w:p>`
+      ).join('')}</w:tc>`;
+    const row = (at: number): string =>
+      `<w:tr><w:trPr>${at === 0 ? '<w:tblHeader/>' : ''}${share(12) ? '<w:cantSplit/>' : ''}</w:trPr>${Array.from({ length: columns }, cell).join('')}</w:tr>`;
+    return `<w:tbl><w:tblPr><w:tblW w:w="4600" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${`<w:gridCol w:w="${Math.floor(4600 / columns)}"/>`.repeat(columns)}</w:tblGrid>${Array.from({ length: 2 + random(8) }, (_, at) => row(at)).join('')}</w:tbl>`;
+  };
   const body = Array.from({ length: 6 + random(24) }, () => {
+    if (tables && share(tables)) return table();
     const count = 1 + random(3);
     const runs = Array.from(
       { length: count },
@@ -90,10 +105,23 @@ interface Shown {
 }
 const round = (value: number): number => Math.round(value * 1000) / 1000;
 
+/** The rows of a table on a page: which, how they go on, and how high they are. */
+const shownRows = ({ tableId, rows, box }: TableFragmentRecord): Placed => [
+  `${tableId} ${rows
+    .map(
+      (row) =>
+        `${row.isHeaderRepeat ? 'repeat ' : ''}${row.isContinuation ? '>' : ''}${row.rowIndex}${row.hasContinuation ? '>' : ''}:${round(row.box.height)}`
+    )
+    .join(' ')}`,
+  rows.length,
+  0,
+  round(box.y),
+];
+
 const oldPages = (layout: SemanticLayout): Shown[] =>
   layout.pages.map(({ fragments, footnotes, box, contentBox }) => ({
     body: fragments.map((part) => {
-      if (part.kind !== 'paragraph') throw new Error('Paragraphs only');
+      if (part.kind !== 'paragraph') return shownRows(part);
       return [part.paragraphId, part.range.start, part.range.end, round(part.box.y)];
     }),
     notes: (footnotes?.notes ?? []).map((note) => [
@@ -152,7 +180,7 @@ export function bothWays({ body, notes }: NoteStory, compatibilityMode: number) 
       balances: false,
     }),
   } as Partial<FlowFacts> as FlowFacts;
-  const fill = columnFiller(rules);
+  const fill = columnFiller(rules, tableRules(rules));
   const at = new Map(blocks.map(({ id }, place) => [id, place]));
   const end = (id: string): number => {
     const { profile } = blocks[at.get(id)!]!.box;
@@ -189,12 +217,13 @@ export function bothWays({ body, notes }: NoteStory, compatibilityMode: number) 
     );
     contents.push({ placed: text.placed, notes: placed });
     filled.push({
-      body: text.placed.map((part) => [
-        part.block,
-        part.from.offset,
-        part.to?.offset ?? end(part.block),
-        round(part.y),
-      ]),
+      body: text.placed.map((part) => {
+        const { profile } = blocks[at.get(part.block)!]!.box;
+        if (profile.kind === 'table') {
+          return shownRows(part.rows!);
+        }
+        return [part.block, part.from.offset, part.to?.offset ?? end(part.block), round(part.y)];
+      }),
       notes: (placed?.pieces ?? []).map((piece) => {
         const { notes: records } = source.record(placed!, page, { x: 10, y: 10, width, height });
         const { fragments } = records[placed!.pieces.indexOf(piece)]!;
@@ -212,7 +241,7 @@ export function bothWays({ body, notes }: NoteStory, compatibilityMode: number) 
     if (filled.length > 200) throw new Error('The filler makes no progress');
     start = { ...text.end, notes: rest };
   }
-  return { old: oldPages(layout), filled, contents, blocks };
+  return { old: oldPages(layout), filled, contents, blocks, layout };
 }
 
 /**
@@ -283,4 +312,52 @@ test('the first part of a note is on the page of its line, and no note is lost',
       blocks.flatMap(({ box: { profile } }) => profile.notes?.map(({ note }) => note) ?? [])
     );
   }
+}, 120_000);
+
+/** The notes that the rows of a page refer to, in order. */
+const citedByRows = ({ rows }: TableFragmentRecord, compatibilityMode: number): string[] =>
+  rows.flatMap((row) =>
+    noteReferencesOfRow(row, {
+      blockTop: 0,
+      movable: false,
+      pageHeight: height,
+      compatibilityMode,
+    }).flatMap(({ references }) => references.map(({ note }) => note))
+  );
+
+test('no note of a table row is lost, and more of them stand on the page of their row', () => {
+  const apart = { filled: 0, old: 0 };
+  for (let seed = 1; seed <= 16; seed += 1)
+    for (const mode of [15, 12]) {
+      const { contents, blocks, layout } = bothWays(story(seed, 35), mode);
+      const [cited, opened]: string[][] = [[], []];
+      for (const { placed, notes } of contents) {
+        const here = notes?.pieces ?? [];
+        opened!.push(...here.filter(({ opened }) => !opened).map(({ scope }) => scope));
+        for (const { block, from, to, rows } of placed) {
+          const { profile } = blocks.find(({ id }) => id === block)!.box;
+          const names =
+            profile.kind === 'table'
+              ? citedByRows(rows!, mode)
+              : profile.notes
+                  .filter(({ offset }) => offset >= from.offset)
+                  .filter(({ offset }) => offset < (to?.offset ?? Infinity))
+                  .map(({ note }) => note);
+          cited!.push(...names);
+          if (rows)
+            apart.filled += names.filter(
+              (name) => !here.some(({ scope }) => scope === name)
+            ).length;
+        }
+      }
+      expect({ seed, mode, notes: opened!.sort() }).toEqual({ seed, mode, notes: cited!.sort() });
+      for (const { fragments, footnotes } of layout.pages)
+        for (const part of fragments)
+          if (part.kind === 'table')
+            apart.old += citedByRows(part, mode).filter(
+              (name) => !footnotes?.notes.some(({ scopeId }) => scopeId === name)
+            ).length;
+    }
+  // What is left are rows that cannot move on: header rows, and rows that open their page.
+  expect(apart.filled).toBeLessThan(apart.old);
 }, 120_000);
