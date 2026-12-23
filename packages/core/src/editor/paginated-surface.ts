@@ -51,6 +51,7 @@ import { createCaretComplexScriptResolver } from './surface-complex-script.ts';
 import { applySurfaceStrings, createEditablePages } from './surface-accessibility.ts';
 import { refreshWriteBlocked, registerRefreshComposition } from './refresh-write-guard.ts';
 import { queuedFlush } from './surface-queued-flush.ts';
+import { createWaitingSheets, type SheetSplit } from './surface-waiting-sheets.ts';
 import { refreshMeasuredFaces } from '../layout/measured-face-refresh-port.ts';
 import { backspaceBoundary } from '../layout/grapheme.ts';
 import { UNEXPLAINED_WRITE_REFUSAL, writeBlockReason } from './refresh-write-guard.ts';
@@ -2226,14 +2227,16 @@ export function mountPaginatedSurface(
   function visiblePages(
     pinSelection = true,
     anchoredTop?: number,
-    caretPage?: number
+    caretPage?: number,
+    beside?: number
   ): ReadonlySet<number> | undefined {
     const set = visiblePageSet(
       container,
       currentLayout,
       pinSelection ? paintedSelection() : null,
       scale,
-      anchoredTop
+      anchoredTop,
+      beside
     );
     const selectionPage = pinSelection
       ? (caretPage ?? selectionSync.selectionPageIndex())
@@ -3054,6 +3057,34 @@ export function mountPaginatedSurface(
   let viewportSet: ReadonlySet<number> | undefined;
   /** Sizing the last paint used, so scroll can re-centre when the visible width band moves. */
   let materializedExtent: SurfaceExtent | undefined;
+  const waitingSheets = createWaitingSheets({
+    timers,
+    inputPending: () => hasPendingBrowserInput(false),
+    paint: fieldScope.wrap(() => {
+      if (!destroyed) rematerialize();
+    }),
+  });
+  /** The sheets that a paint after a key leaves for later, or null when it paints all of them. */
+  function sheetsForLater(anchoredTop?: number, caretPage?: number): SheetSplit | null {
+    if (
+      !viewportSet ||
+      !materializedSet ||
+      !paintedLayout ||
+      paintedScale !== scale ||
+      openingBlockLimit !== null ||
+      hfScope?.getActive() ||
+      fontMinimumChanged() ||
+      !paintObservers.sheetsCanWait()
+    )
+      return null;
+    return waitingSheets.split({
+      before: pagesOf(paintedLayout),
+      built: materializedSet,
+      now: pagesOf(currentLayout),
+      near: viewportSet,
+      inView: () => visiblePages(true, anchoredTop, caretPage, 0),
+    });
+  }
   /** An edit may move the caret within the same page without going through `setSelection`. */
   let caretFollowPending = false;
   /**
@@ -3194,10 +3225,12 @@ export function mountPaginatedSurface(
         ? caretView.follow(true, 'caret', materializedSet)
         : undefined;
     viewportSet = visiblePages(true, disclosureScroll?.top, caretPage);
+    const later = viewportOnly ? null : sheetsForLater(disclosureScroll?.top, caretPage);
+    if (!later) waitingSheets.done();
     materializedSet =
       viewportOnly && currentLayout === paintedLayout
         ? retainAdjacentPages(currentLayout, viewportSet, materializedSet)
-        : viewportSet;
+        : (later?.painted ?? viewportSet);
     // Shared furniture: keep the visual occurrence on a built page before paint marks
     // `data-docx-hf-active`, so scroll cannot leave the caret host on a dematerialized sheet.
     hfScope?.reconcileOccurrence();
@@ -3222,6 +3255,7 @@ export function mountPaginatedSurface(
         serifHangulFace,
         ...(options.defaultFontFamily ? { defaultFontFamily: options.defaultFontFamily } : {}),
         materialize: materializedSet,
+        ...(later?.waiting.size ? { waiting: later.waiting } : {}),
         ariaHidden: false,
         drawingStrings,
         ...unsupportedElementPaintOptions(unsupportedProjection, session),
@@ -3277,7 +3311,8 @@ export function mountPaginatedSurface(
     // book the paint's own cost to the selection phase.
     lastPaintMs = now() - paintBegan;
     options.onTiming?.('paint', lastPaintMs);
-    paintObservers.afterPaint({ pagesLayer, layout, part, scale }, written);
+    const waitingPages = later?.waiting.size ? later.waiting : undefined;
+    paintObservers.afterPaint({ pagesLayer, layout, part, scale, waitingPages }, written);
     renderOverlay();
     renderRemoteSelections();
     renderCommentHighlights(true);
@@ -3329,12 +3364,18 @@ export function mountPaginatedSurface(
     if (
       currentLayout === paintedLayout &&
       materializedExtent &&
+      !waitingSheets.any() &&
       !fontMinimumChanged() &&
       canScrollWithoutMeasuringPages(currentLayout, materializedSet)
     )
       return;
     const nextSet = visiblePages();
-    if (currentLayout === paintedLayout && materializedExtent && !fontMinimumChanged()) {
+    if (
+      currentLayout === paintedLayout &&
+      materializedExtent &&
+      !waitingSheets.any() &&
+      !fontMinimumChanged()
+    ) {
       if (equalPageSets(nextSet, viewportSet)) return;
       const built = retainAdjacentPages(currentLayout, nextSet, materializedSet);
       if (
@@ -5926,6 +5967,7 @@ export function mountPaginatedSurface(
         // Drop pending layout work and stop listening BEFORE the DOM goes, or a commit from
         // another editor sharing this store would paint into a detached container.
         scheduler.cancel();
+        waitingSheets.destroy();
         deferredPublishRender?.();
         deferredPublishRender = null;
         if (cancelDerivationPrewarm) cancelDerivationPrewarm();

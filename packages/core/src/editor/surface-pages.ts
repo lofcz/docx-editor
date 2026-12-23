@@ -252,7 +252,9 @@ export function visiblePageSet(
   /** Null for the viewport alone, without the pages the selection's ends pin. */
   selection: SemanticSelection | null,
   scale: number,
-  anchoredTop?: number
+  anchoredTop?: number,
+  /** Sheets beside the ones on the screen. */
+  beside = overscanPages
 ): ReadonlySet<number> | undefined {
   const scroller = surfaceScroller(container);
   if (!scroller) return undefined;
@@ -280,7 +282,7 @@ export function visiblePageSet(
     const caret = caretAt(layout, position);
     if (caret) pinned.push(caret.pageIndex);
   }
-  return pagesToMaterialize({ layout, viewport, overscanPages, pinnedPages: pinned });
+  return pagesToMaterialize({ layout, viewport, overscanPages: beside, pinnedPages: pinned });
 }
 
 /**

@@ -12,6 +12,11 @@ export interface SurfacePaintFrame {
   readonly layout: SemanticLayout;
   readonly part: OoxmlPart;
   readonly scale: number;
+  /**
+   * Sheets out of view that still show an earlier layout. A later paint brings them up to date:
+   * when the keys pause, or when they come near the view. Leave what you placed there.
+   */
+  readonly waitingPages?: ReadonlySet<number>;
 }
 
 /**
@@ -43,6 +48,12 @@ export interface SurfacePaintObserver {
    * called and there is nothing to attach. Without this method the host gets a whole paint.
    */
   textPainted?(frame: SurfacePaintFrame, paragraphIds: ReadonlySet<string>): void;
+  /**
+   * This host leaves the `waitingPages` of a frame as they are. Then a key paints only the sheets
+   * in view, and `beforePaint` counts the waiting ones as retained. Without it, a host that has
+   * `beforePaint` gets every sheet up to date with every paint.
+   */
+  readonly leavesWaitingPages?: boolean;
   /** Release host resources when this surface is destroyed or its document is replaced. */
   destroyed?(): void;
 }
@@ -82,6 +93,9 @@ export function createPaintObservers(repaint: () => void, parked: () => boolean)
         if (observers.delete(observer)) observer.beforePaint?.();
       };
     },
+    /** Whether every host that borrows elements leaves sheets out of view alone. */
+    sheetsCanWait: (): boolean =>
+      [...observers].every((observer) => !observer.beforePaint || observer.leavesWaitingPages),
     beforeLayout(): void {
       for (const observer of [...observers]) observer.beforeLayout?.();
     },

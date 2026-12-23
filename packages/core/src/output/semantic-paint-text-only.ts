@@ -5,6 +5,7 @@
 // changed paragraphs are written, and a host keeps every element it borrowed.
 
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
+import { sheetPage } from '../layout/flow/view/page-place.ts';
 import type { BlockFragmentRecord, PageRecord } from '../layout/semantic-records.ts';
 import { planParagraphPatch, type RepaintParagraph } from './semantic-paint-paragraph-children.ts';
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
@@ -88,17 +89,17 @@ export function paintTextOnly(
   const changed = new Set<string>();
   const replaced = new Map<RetainedPage, RetainedPage>();
   for (let at = 0; at < drawn.length; at += 1) {
-    const { view, materialized } = drawn[at]!;
+    const { view, materialized, waits } = drawn[at]!;
     const prior = retained.pages[at]!;
     if (prior.view.id !== view.id || prior.materialized !== materialized) return null;
-    if (prior.view === view) continue;
+    if (prior.view === view || (waits && materialized)) continue;
     if (prior.view.index !== view.index || prior.view.top !== view.top) return null;
     if (!materialized || prior.view.record === view.record) {
       replaced.set(prior, retainPageTargets(prior, retainedPage(view, prior)));
       continue;
     }
-    const before = retained.layoutPages.sheets.get(prior.view.index)!.content;
-    const after = layout.sheets.get(view.index)!.content;
+    // What the sheet shows can be older than the last paint: it may have waited.
+    const [before, after] = [prior.record, sheetPage(view)];
     if (prior.view.number.value !== view.number.value) return null;
     const blocks = planPage(prior, before, after, scale, writes, changed, repaintOn(view));
     if (!blocks) return null;

@@ -119,7 +119,7 @@ import {
 import { paintPageChangeBars, type ChangeBarsMode } from './semantic-paint-change-bars.ts';
 import { applyHeaderFooterPaintChrome } from './semantic-paint-hf-chrome.ts';
 import { sheetPage } from '../layout/flow/view/page-place.ts';
-import { sheetContext, sheetsToDraw } from './semantic-paint-sheets.ts';
+import { sheetContext, sheetsToDraw, type DrawnSheet } from './semantic-paint-sheets.ts';
 import { paragraphSetKey } from './paragraph-set-key.ts';
 import { paintTextOnly } from './semantic-paint-text-only.ts';
 import { characterFillLayer } from './semantic-paint-character-fill.ts';
@@ -295,6 +295,11 @@ export interface PaintOptions {
    * instead of reflowing everything underneath.
    */
   readonly materialize?: ReadonlySet<number>;
+  /**
+   * Sheets that were built before and can keep what they showed, for a later paint. They are
+   * painted with the others when something else than the text of the pages changed.
+   */
+  readonly waiting?: ReadonlySet<number>;
   /**
    * Family-alias lookup for fonts the host registered on behalf of THIS document (see
    * {@link PaintContext.fontAlias}). Painted runs emit the alias ahead of the declared
@@ -2014,9 +2019,14 @@ export function paintSemanticLayoutWithAuthorSlots(
   const chromeChanged = previous?.chromeKey !== chromeKey;
   // Without word from the surface, a layout follows the one that this container shows.
   const layoutPages = previous ? pagesAfter(previous.layoutPages, layout) : pagesOf(layout);
-  const drawn = sheetsToDraw(layoutPages, options.materialize);
+  const drawn = sheetsToDraw(layoutPages, options.materialize, options.waiting);
   /** The sheet in the DOM that shows a page, wherever it stood. */
   const priorOf = (id: string): RetainedPage | undefined => previous?.byId.get(id);
+  /** The sheet that stays as it is, for a page that waits. */
+  const leftOf = ({ view, waits }: DrawnSheet): RetainedPage | undefined => {
+    const prior = waits && parametersUnchanged && !chromeChanged ? priorOf(view.id) : undefined;
+    return prior?.materialized ? prior : undefined;
+  };
   const sameFurniture =
     parametersUnchanged &&
     previous.activeHeaderFooterRId === resolved.activeHeaderFooterRId &&
@@ -2038,8 +2048,16 @@ export function paintSemanticLayoutWithAuthorSlots(
     notifyUnsupportedElementsPaint(container);
     return written;
   }
-  const filled = drawn.flatMap(({ view, materialized }) => (materialized ? sheetPage(view) : []));
-  const sources = parametersUnchanged ? (previous!.visible ?? previous!.pages) : [];
+  const left = new Map(
+    drawn.flatMap((sheet) => (leftOf(sheet) ? [[leftOf(sheet)!, sheet.view.index]] : []))
+  );
+  const filled = drawn.flatMap((sheet) =>
+    sheet.materialized && !leftOf(sheet) ? sheetPage(sheet.view) : []
+  );
+  // A sheet that waits gives no block away: it is compared with what it shows later.
+  const sources = parametersUnchanged
+    ? (previous!.visible ?? previous!.pages).filter((page) => !left.has(page))
+    : [];
   const movedRows = createMovedTableRows(sources, filled);
   // A host can keep the roots it borrowed on pages it accepts. It returns every other loan
   // here, so the passes below own all the other elements.
@@ -2054,7 +2072,9 @@ export function paintSemanticLayoutWithAuthorSlots(
       },
       !chromeChanged,
       resolved.scale,
-      beforePaint,
+      left.size === 0
+        ? beforePaint
+        : (kept, preserve) => beforePaint(new Set([...kept, ...left.values()]), preserve),
       (page, fragment, previousTable) =>
         fragment.kind === 'paragraph'
           ? paintFragment(document, fragment, sheetContext(resolved, page))
@@ -2063,7 +2083,10 @@ export function paintSemanticLayoutWithAuthorSlots(
   // Text that moved over a page break moves with its elements.
   const { incoming, remaining } = movedPageBodies(reservedRoots?.pages.size ? [] : sources, filled);
   const countChanged = previous?.layoutPages.count !== layoutPages.count;
-  const pages: RetainedPage[] = drawn.map(({ view, materialized }) => {
+  const pages: RetainedPage[] = drawn.map((sheet) => {
+    const waiting = leftOf(sheet);
+    if (waiting) return waiting;
+    const { view, materialized } = sheet;
     const prior = priorOf(view.id);
     const reusable = prior?.materialized === materialized;
     if (prior && reusable && (parametersUnchanged || !materialized))
