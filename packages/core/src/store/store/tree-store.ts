@@ -5,6 +5,7 @@ import { commitInvariantRefusal } from './transaction-commit-invariants.ts';
 import { isTrackedTableOp } from './table-transaction-state.ts';
 import { createFormsTextReplacementContext } from './forms-text-replacement.ts';
 import { restoreHistoryPackage } from './history-package-index.ts';
+import { paragraphsOfHistoryStep } from './history-step-reach.ts';
 import { unchangedPackage } from './ooxml-node-equality.ts';
 import { reportHistoryGroup, type HistoryGroup } from './history-group.ts';
 import { withFieldResultsMode } from '../package/field-result-mode.ts';
@@ -881,9 +882,7 @@ export class TreeDocumentStore {
       selectionBefore: entry.selectionBefore,
       selectionAfter: entry.selectionAfter,
     });
-    this.current = restoreHistoryPackage(this.current, entry.pkg);
-    this.rev += 1;
-    return this.publish(ORIGIN_IDS.mutationUndo, beforeRevision, null, this.storyRef ?? undefined);
+    return this.install(entry.pkg, ORIGIN_IDS.mutationUndo, beforeRevision);
   }
 
   redo(): TreeModelChange | null {
@@ -897,9 +896,29 @@ export class TreeDocumentStore {
       selectionBefore: entry.selectionBefore,
       selectionAfter: entry.selectionAfter,
     });
-    this.current = restoreHistoryPackage(this.current, entry.pkg);
+    return this.install(entry.pkg, ORIGIN_IDS.mutationRedo, beforeRevision);
+  }
+
+  /** Go to another package of the history, and say how far the step reaches. */
+  private install(pkg: OoxmlPackage, origin: string, fromRevision: number): TreeModelChange {
+    const before = this.current;
+    this.current = restoreHistoryPackage(before, pkg);
     this.rev += 1;
-    return this.publish(ORIGIN_IDS.mutationRedo, beforeRevision, null, this.storyRef ?? undefined);
+    const { storyRef } = this;
+    // An edit of a header or of the notes reaches every page that shows them, and so does its undo.
+    const inBody = !storyRef || storyRef.kind === 'body';
+    const paragraphs = inBody && paragraphsOfHistoryStep(before, this.current, this.storyPartName);
+    const effects = !paragraphs
+      ? null
+      : {
+          dirty: new Set(paragraphs),
+          created: new Set<string>(),
+          deleted: new Set<string>(),
+          dependencyKeys: new Set<string>(),
+          splitJoin: [],
+          impact: 'text-local' as const,
+        };
+    return this.publish(origin, fromRevision, effects, storyRef ?? undefined);
   }
 
   /**
@@ -968,9 +987,9 @@ export class TreeDocumentStore {
       deleted: effects ? [...effects.deleted] : [],
       splitJoin: effects ? effects.splitJoin : [],
       dependencyKeys: effects ? [...effects.dependencyKeys] : [],
-      // Undo and redo restore a whole previous tree, so their reach is not knowable from
-      // one op's effect — treat them as structural and let layout re-derive. Header/footer
-      // story undos stay `global` so shared furniture cannot go stale.
+      // An undo or redo that changed more than the runs of some paragraphs says nothing of its
+      // reach here: treat it as structural and let layout re-derive. Header/footer story undos
+      // stay `global` so shared furniture cannot go stale.
       impact: effects
         ? effects.impact
         : story?.kind === 'headerFooter'
