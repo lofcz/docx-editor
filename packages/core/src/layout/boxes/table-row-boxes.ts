@@ -38,7 +38,7 @@ interface RowBox extends RowGrid {
 const WAYS = 5;
 
 /** Whether a whole row holds text alone: a table in a cell looks at the page. */
-function holdsText(row: SemanticTableRow): boolean {
+export function holdsText(row: SemanticTableRow): boolean {
   let known = textRows.get(row);
   if (known === undefined) {
     const text = ({ kind }: OoxmlElement): boolean => kind === 'paragraph';
@@ -164,7 +164,11 @@ function ownInputs(
   return [['insets', insets], ...changed];
 }
 
-function movedTo(row: PlacedRow, top: number): PlacedRow {
+/** A row that was laid out at 0, with its top at `top`. */
+export function movedTo<Row extends Pick<PlacedRow, 'record' | 'bottom'>>(
+  row: Row,
+  top: number
+): Row {
   const { record } = row;
   const moved: TableRowFragmentRecord = {
     ...record,

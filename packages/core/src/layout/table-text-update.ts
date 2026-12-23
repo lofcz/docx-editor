@@ -18,6 +18,7 @@ import {
   type TableFlowDeps,
   type CellPlaceCursor,
 } from './semantic-table-layout.ts';
+import { holdsText, movedTo } from './boxes/table-row-boxes.ts';
 import { finalizeTableRows } from './table-fragment-finalize.ts';
 import { isOutOfFlowFragment } from './fragment-flow.ts';
 import { sameCellBlocks } from './semantic-fragment-signature.ts';
@@ -221,7 +222,9 @@ export function updateTableText(
         onCellBreakKey: undefined,
       }
     : undefined;
-  const repeats = header ? createRepeatedHeaderPlacements() : undefined;
+  const repeats = header
+    ? { moved: createRepeatedHeaderPlacements(), direct: createRepeatedHeaderPlacements() }
+    : undefined;
   let lineDelta = 0;
   for (let occurrenceIndex = 0; occurrenceIndex < occurrences.length; occurrenceIndex++) {
     const { page, fragment, index } = occurrences[occurrenceIndex]!;
@@ -259,7 +262,8 @@ export function updateTableText(
       row: typeof source,
       keys: Set<string>,
       placementDeps: TableFlowDeps,
-      cursors: readonly CellPlaceCursor[]
+      cursors: readonly CellPlaceCursor[],
+      way: 'moved' | 'direct'
     ) => {
       // Every repeated copy uses the same unbounded placement and first-row
       // insets. Its occurrence changes only the line IDs. Replay the break
@@ -275,15 +279,16 @@ export function updateTableText(
               occurrence,
             }
           : undefined;
-      const reused = repeat && repeats?.take(repeat);
+      const reused = repeat && repeats?.[way].take(repeat);
       if (reused) return { finalized: reused, remainder: null };
       const reported: string[] | undefined = repeat ? [] : undefined;
-      const placed = layoutRowFragmentBounded(
+      const top = way === 'moved' ? 0 : oldRow.box.y;
+      const laidOut = layoutRowFragmentBounded(
         row,
         structure.columnWidthsPt,
         fragment.box.x,
-        oldRow.box.y,
-        header ? Number.POSITIVE_INFINITY : oldRow.box.y + oldRow.box.height,
+        top,
+        header || way === 'moved' ? Number.POSITIVE_INFINITY : top + oldRow.box.height,
         oldRow.isHeaderRepeat,
         continuation,
         0,
@@ -300,6 +305,7 @@ export function updateTableText(
         header ? initialCellCursors(row) : cursors,
         structure.cellSpacingPt
       );
+      const placed = way === 'moved' ? movedTo(laidOut, oldRow.box.y) : laidOut;
       if (
         !!placed.remainder !== continues ||
         !placed.fitted ||
@@ -331,15 +337,23 @@ export function updateTableText(
         )
       )
         return null;
-      if (repeat && reported) repeats?.remember(repeat, finalized, reported);
+      if (repeat && reported) repeats?.[way].remember(repeat, finalized, reported);
       return { finalized, remainder: placed.remainder };
     };
     // The old row tells which placement the paginator used only when one candidate gives it.
     // When several do, the new row must place the same under each, or the choice is unknown.
     let matched: { remainder: readonly CellPlaceCursor[] | null } | undefined;
     let result: ReturnType<typeof place> | undefined;
-    for (const candidate of candidates) {
-      const old = place(oldSource, oldKeys, candidate, oldCursors);
+    let matchedWay: 'moved' | 'direct' | undefined;
+    // The page flow lays a whole row of text out at 0 and moves it (`table-row-boxes.ts`), and
+    // other rows where they stand. The two sums differ in the last digit, so the old row tells.
+    const whole = !continues && !continuation && holdsText(oldSource) && holdsText(source);
+    const ways = whole ? (['moved', 'direct'] as const) : (['direct'] as const);
+    for (const [candidate, way] of ways.flatMap((way) =>
+      candidates.map((candidate) => [candidate, way] as const)
+    )) {
+      if (matchedWay !== undefined && way !== matchedWay) break;
+      const old = place(oldSource, oldKeys, candidate, oldCursors, way);
       if (
         !old?.finalized.cells.every(
           (cell, i) => continued.has(i) || sameCellBlocks(cell.blocks, oldRow.cells[i]!.blocks)
@@ -347,9 +361,10 @@ export function updateTableText(
       )
         continue;
       // Only the placement kept registers its cell break keys.
-      const placed = place(source, result ? new Set() : newKeys, candidate, newCursors);
+      const placed = place(source, result ? new Set() : newKeys, candidate, newCursors, way);
       if (!placed) return null;
       if (result && !samePlacedBlocks(result.finalized, placed.finalized, continued)) return null;
+      matchedWay = way;
       matched ??= { remainder: old.remainder };
       result ??= placed;
     }
