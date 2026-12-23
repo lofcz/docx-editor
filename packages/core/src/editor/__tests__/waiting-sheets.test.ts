@@ -4,7 +4,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { createDocxEditor } from '../docx-editor.ts';
 import { paintSemanticLayout } from '../../output/semantic-paint.ts';
 import { setDeferredLayoutForTest } from '../surface-deferred-layout.ts';
@@ -92,6 +92,16 @@ function mount(observer?: SurfacePaintObserver, paragraphs = 200, runs = 1) {
 
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+/** Keys that follow each other: no rest comes between them, however long the machine takes. */
+async function writing(keys: () => Promise<void>) {
+  const time = performance.now();
+  const clock = spyOn(performance, 'now').mockImplementation(() => time);
+  try {
+    await keys();
+  } finally {
+    clock.mockRestore();
+  }
+}
 
 test('an Enter leaves the sheet out of view until the reader scrolls or the writer rests', async () => {
   const { surface, scroller, sheet, text, fresh, built } = mount();
@@ -99,20 +109,22 @@ test('an Enter leaves the sheet out of view until the reader scrolls or the writ
   const before = text(2);
   const element = sheet(2);
   expect(before).toBe(fresh(2));
-  surface.splitParagraph();
-  expect(text(1)).toBe(fresh(1));
-  expect(fresh(2)).not.toBe(before);
-  expect(text(2)).toBe(before);
-  // Keys that follow keep it waiting, and the sheet in view is right after each of them.
-  surface.type('a');
-  surface.splitParagraph();
-  expect(text(1)).toBe(fresh(1));
-  expect(text(2)).toBe(before);
-  for (const letter of 'letters') {
-    await pause(10);
-    surface.type(letter);
+  await writing(async () => {
+    surface.splitParagraph();
+    expect(text(1)).toBe(fresh(1));
+    expect(fresh(2)).not.toBe(before);
     expect(text(2)).toBe(before);
-  }
+    // Keys that follow keep it waiting, and the sheet in view is right after each of them.
+    surface.type('a');
+    surface.splitParagraph();
+    expect(text(1)).toBe(fresh(1));
+    expect(text(2)).toBe(before);
+    for (const letter of 'letters') {
+      await pause(10);
+      surface.type(letter);
+      expect(text(2)).toBe(before);
+    }
+  });
   // The first bit of a scroll paints it, before the sheet comes into view.
   scroller.scrollTop += 1;
   await built(2);
@@ -175,12 +187,14 @@ test('a key ends the building until the next rest, and what an edit changed is b
   const begun = () => sheet(4)?.hasAttribute('data-docx-unfinished') || !!text(4);
   for (let step = 0; step < 1000 && !begun(); step += 1) await pause(1);
   // Between keys that follow each other nothing is painted.
-  for (const letter of 'letters') {
-    surface.type(letter);
-    const typed = paints;
-    await pause(20);
-    expect(paints).toBe(typed);
-  }
+  await writing(async () => {
+    for (const letter of 'letters') {
+      surface.type(letter);
+      const typed = paints;
+      await pause(20);
+      expect(paints).toBe(typed);
+    }
+  });
   await complete(sheet, 7);
   // An Enter moves a line over every page break below it, also when those pages are laid out later.
   const body = sheet(5);
@@ -321,14 +335,16 @@ test('a view that follows the caret wakes no waiting sheet, and a reader who scr
   const at = { paragraphId: last.paragraphId, offset: last.range.end };
   surface.setSelection({ anchor: at, head: at });
   const old = text(2);
-  for (let key = 0; key < 3; key += 1) {
-    const top = scroller.scrollTop;
-    surface.splitParagraph();
-    expect(scroller.scrollTop).toBeGreaterThan(top);
-    await pause(60);
-    expect(text(1)).toBe(fresh(1));
-    expect(text(2)).toBe(old);
-  }
+  await writing(async () => {
+    for (let key = 0; key < 3; key += 1) {
+      const top = scroller.scrollTop;
+      surface.splitParagraph();
+      expect(scroller.scrollTop).toBeGreaterThan(top);
+      await pause(60);
+      expect(text(1)).toBe(fresh(1));
+      expect(text(2)).toBe(old);
+    }
+  });
   expect(fresh(2)).not.toBe(old);
   scroller.scrollTop += 5;
   for (let step = 0; step < 100 && text(2) === old; step += 1) await pause(5);
