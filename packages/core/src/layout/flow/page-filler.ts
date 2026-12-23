@@ -1,0 +1,95 @@
+// What the page filler may read, and what it promises.
+//
+// `fillPage` is the only code that decides where a page ends. Its promises:
+//
+// 1. Pure. The result follows from the token, the blocks and the environment. It never reads
+//    the page's own earlier result, nor how often or in which order pages were filled.
+// 2. Progress. Each page places a line, a row, or a part of a note or float. A rule that would
+//    leave the page empty is dropped for that page.
+// 3. One page. Every search (notes, wrap areas, keeps) stays inside the page or inside one
+//    balanced region, and each reason may move the end back once.
+// 4. One way. During a search notes are only added, room only shrinks, a wrap area only moves
+//    down, and an anchor leaves the page at most once. So the search ends.
+// 5. Honest reads. Every block it looked at, before the start or ahead of the end, is inside
+//    `reads`. Every fact is in the token, the environment or the box.
+
+import type { StoryFacts } from '../../store/story-index/story-facts.ts';
+import type { BlockBox } from '../boxes/block-box.ts';
+import type { PageGeometry } from '../page-geometry.ts';
+import type { FlowPlace, FlowToken } from './flow-token.ts';
+import type { PageFill } from './page-entry.ts';
+
+/** One block as the filler sees it. */
+export interface FlowBlock {
+  readonly id: string;
+  readonly box: BlockBox;
+  readonly section: string;
+  /** First and last block of its section: rules for section marks and closing tables ask. */
+  readonly opensSection: boolean;
+  readonly closesSection: boolean;
+}
+
+/** Reads blocks forward from a place. Every block it hands out counts as read. */
+export interface BlockCursor {
+  /** The block before the start: spacing, borders and list spacing join with it. */
+  readonly before: FlowBlock | undefined;
+  /** The block `ahead` places after the current one; undefined after the story's end. */
+  peek(ahead: number): FlowBlock | undefined;
+  next(): FlowBlock | undefined;
+  /** Answers that need more than a bounded look-ahead come from the story index, as reads. */
+  readonly facts: FlowFacts;
+}
+
+export interface FlowFacts {
+  /** The sums before a block: list numbers, note numbers, sections. */
+  before(block: string): StoryFacts;
+  /** The paragraph that a table positioned on the page or margin is anchored to. */
+  anchorOfPositionedTable(table: string): string | undefined;
+  /** A float is anchored somewhere in the keep chain that this block opens. */
+  keepChainHoldsAnchor(block: string): boolean;
+  /** Tables of the next continuous section that this section's last page lays out. */
+  hostedTables(section: string): readonly string[];
+  /** The run of empty section marks at this block that share one sheet. */
+  sectionMarkRun(block: string): number;
+}
+
+/** All that a page takes from its place among the pages, and nothing about earlier results. */
+export interface PageEnvironment {
+  readonly key: string;
+  readonly section: string;
+  readonly geometry: PageGeometry;
+  readonly columns: readonly { readonly x: number; readonly width: number }[];
+  readonly variant: 'first' | 'even' | 'odd' | 'default';
+  /** Room that header and footer take beyond the margins, and what they wrap. */
+  readonly headerBottom: number;
+  readonly footerTop: number;
+  readonly notesRestart: 'continuous' | 'section' | 'page';
+}
+
+export interface PlacedBox {
+  readonly block: string;
+  readonly from: FlowPlace;
+  /** Null when the block ends on this page. */
+  readonly to: FlowPlace | null;
+  readonly column: number;
+  /** Relative to the page's content box. */
+  readonly y: number;
+}
+
+export interface PageContent {
+  readonly placed: readonly PlacedBox[];
+  readonly notes: readonly {
+    readonly scope: string;
+    readonly from: FlowPlace;
+    readonly y: number;
+  }[];
+  readonly floats: readonly { readonly id: string; readonly x: number; readonly y: number }[];
+  /** Why the search moved the page's end back, for tests and for the routes report. */
+  readonly retreats: readonly ('notes' | 'wrap' | 'keep' | 'widow' | 'anchor' | 'balance')[];
+}
+
+export type FillPage = (
+  start: FlowToken,
+  cursor: BlockCursor,
+  environment: PageEnvironment
+) => PageFill<PageContent>;

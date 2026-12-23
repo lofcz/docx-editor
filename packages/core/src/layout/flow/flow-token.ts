@@ -1,0 +1,103 @@
+// Where a page starts, and everything the flow carries over the page line.
+//
+// A page is a pure result of its start token, the blocks it reads and its environment. So the
+// token must hold every input that comes from earlier pages. A value that a page needs and
+// that is neither here, nor in a block box, nor in the environment is a defect of the filler:
+// the page would then depend on how it was reached.
+
+/** A place in a table: the row to go on with, and how far each of its cells has been placed. */
+export interface TableRowPlace {
+  readonly row: string;
+  /** Empty when the row starts on this page. */
+  readonly cells: readonly { readonly cell: string; readonly at: FlowPlace | null }[];
+}
+
+/**
+ * A place in the flow of one story: a block, and how much of it earlier pages hold. A paragraph
+ * goes on at a model offset, never at a line number: the lines of the rest can break anew.
+ */
+export interface FlowPlace {
+  readonly block: string;
+  readonly offset: number;
+  readonly row?: TableRowPlace;
+}
+
+/** The rest of a note that the page before could not hold (`note-carry.ts`). */
+export interface CarriedNote {
+  readonly scope: string;
+  readonly at: FlowPlace | null;
+  /** The text that opens the note is on an earlier page. */
+  readonly opened: boolean;
+}
+
+/** A float, a frame or a page-positioned table that an earlier page owes to this one. */
+export interface CarriedFloat {
+  readonly id: string;
+  readonly kind: 'drawing' | 'table' | 'frame';
+  /** How often it was moved on. A float moves on a bounded number of times, then it stays. */
+  readonly moves: number;
+  readonly row?: TableRowPlace;
+}
+
+export interface FlowToken {
+  /** Null when the story's blocks are placed and only carried content is left. */
+  readonly at: FlowPlace | null;
+  /** Space after the last paragraph that still joins the space before the next one. */
+  readonly spaceAfter: number;
+  /** The next paragraph opens its section, so it keeps its space before at the page top. */
+  readonly opensSection: boolean;
+  readonly notes: readonly CarriedNote[];
+  readonly floats: readonly CarriedFloat[];
+}
+
+/** The story is placed and nothing is owed: no page follows. */
+export function endsFlow(token: FlowToken): boolean {
+  return token.at === null && token.notes.length === 0 && token.floats.length === 0;
+}
+
+function sameRow(left: TableRowPlace | undefined, right: TableRowPlace | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.row !== right.row) return false;
+  return (
+    left.cells.length === right.cells.length &&
+    left.cells.every((cell, at) => {
+      const other = right.cells[at]!;
+      return cell.cell === other.cell && sameFlowPlace(cell.at, other.at);
+    })
+  );
+}
+
+export function sameFlowPlace(left: FlowPlace | null, right: FlowPlace | null): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.block === right.block && left.offset === right.offset && sameRow(left.row, right.row);
+}
+
+/** Two pages with the same token, blocks and environment are the same page. */
+export function sameFlowToken(left: FlowToken, right: FlowToken): boolean {
+  return (
+    left === right ||
+    (sameFlowPlace(left.at, right.at) &&
+      left.spaceAfter === right.spaceAfter &&
+      left.opensSection === right.opensSection &&
+      left.notes.length === right.notes.length &&
+      left.notes.every((note, at) => {
+        const other = right.notes[at]!;
+        return (
+          note.scope === other.scope &&
+          note.opened === other.opened &&
+          sameFlowPlace(note.at, other.at)
+        );
+      }) &&
+      left.floats.length === right.floats.length &&
+      left.floats.every((float, at) => {
+        const other = right.floats[at]!;
+        return (
+          float.id === other.id &&
+          float.kind === other.kind &&
+          float.moves === other.moves &&
+          sameRow(float.row, other.row)
+        );
+      }))
+  );
+}
