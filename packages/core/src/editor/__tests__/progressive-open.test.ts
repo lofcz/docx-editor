@@ -74,7 +74,7 @@ function body(): string {
 }
 
 /** Past the open-yield threshold through a filler part, so the open is deferred. */
-function docx(): Uint8Array {
+function docx(content = body()): Uint8Array {
   const lines: string[] = [];
   for (let line = 1, total = 0; total < 700 * 1024; line += 1) {
     const text = `<l>filler line ${line} carrying a little ordinary sentence text.</l>`;
@@ -96,7 +96,7 @@ function docx(): Uint8Array {
     ),
     'word/numbering.xml': strToU8(NUMBERING),
     'word/document.xml': strToU8(
-      `<w:document xmlns:w="${W}"><w:body>${body()}</w:body></w:document>`
+      `<w:document xmlns:w="${W}"><w:body>${content}</w:body></w:document>`
     ),
     'customXml/item1.xml': strToU8(`<filler>${lines.join('')}</filler>`),
   });
@@ -245,16 +245,44 @@ describe('a large open laid out in slices', () => {
     editor.destroy();
   }, 60_000);
 
-  test('a save during the slices finishes the layout at once', async () => {
+  test('a save during the slices leaves the rest of the layout to them', async () => {
     const bytes = docx();
     const editor = createDocxEditor({ document: bytes });
     editor.attach(document.createElement('div'));
+    await until(() => editor.surface !== null && progressiveOpenPending(editor.surface));
+    const steps = progressiveOpenStepCount();
+    editor.surface!.prepareSave();
+    expect(progressiveOpenStepCount()).toBe(steps);
+    expect(progressiveOpenPending(editor.surface!)).toBe(true);
+    await until(() => !progressiveOpenPending(editor.surface!));
+    expect(signature(editor.surface!.layout())).toEqual(unslicedSignature(bytes));
+    editor.destroy();
+  }, 60_000);
+
+  test('a save during the slices finishes the layout for a page reference', async () => {
+    // Only the whole pagination gives the number of the page that holds the bookmark.
+    const field =
+      '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGEREF end</w:instrText></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+    const target =
+      '<w:p><w:bookmarkStart w:id="1" w:name="end"/><w:r><w:t>End</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>';
+    const editor = createDocxEditor({
+      document: docx(field + body().replace(/<w:sectPr\/>$/, `${target}<w:sectPr/>`)),
+    });
+    editor.attach(document.createElement('div'));
+    await until(() => editor.surface !== null && progressiveOpenPending(editor.surface));
+    editor.surface!.prepareSave();
+    expect(progressiveOpenPending(editor.surface!)).toBe(false);
+    editor.destroy();
+  }, 60_000);
+
+  test('a save while the document still opens holds the whole document', async () => {
+    const editor = createDocxEditor({ document: docx() });
+    editor.attach(document.createElement('div'));
     await until(() => editor.snapshot().isOpening);
     const saved = await editor.save();
-    expect(saved.byteLength).toBeGreaterThan(0);
     expect(editor.snapshot().isOpening).toBe(false);
-    expect(editor.surface).not.toBeNull();
-    expect(signature(editor.surface!.layout())).toEqual(unslicedSignature(bytes));
+    expect(unslicedSignature(new Uint8Array(saved))).toEqual(unslicedSignature(docx()));
     editor.destroy();
   }, 60_000);
 

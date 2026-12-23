@@ -4434,13 +4434,15 @@ export function mountPaginatedSurface(
    * says so rather than claiming freshness.
    */
   function refreshRefFieldResults(): boolean {
-    completeProgressiveOpen(surface); // PAGEREF results read the whole pagination.
     return refreshSurfaceRefFieldResults({
       session,
       editingMode,
       collaboration: collaborationSession,
       reviewerFilterActive: revisionAuthorVisibility.filterForSession(session) !== undefined,
-      layout: surface.layout(),
+      layout: () => {
+        completeProgressiveOpen(surface); // PAGEREF results read the whole pagination.
+        return surface.layout();
+      },
       canonicalUnfilteredLayout: canonicalUnfilteredLayoutForSave,
       styleCascade: styleCascade(),
       numberingIndex: numberingIndex(),

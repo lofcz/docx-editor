@@ -36,7 +36,8 @@ export function refreshSurfaceRefFieldResults(input: {
   /** The collaboration session, when the editor is in one. */
   readonly collaboration: RefFieldRefreshCollaboration | undefined;
   readonly reviewerFilterActive: boolean;
-  readonly layout: SemanticLayout;
+  /** The painted pages, all of them. Read only for a page number, so a save lays out no others. */
+  readonly layout: () => SemanticLayout;
   readonly canonicalUnfilteredLayout: () => SemanticLayout;
   readonly styleCascade: StyleCascadeTable | undefined;
   readonly numberingIndex: NumberingIndex;
@@ -48,16 +49,16 @@ export function refreshSurfaceRefFieldResults(input: {
   // The canonical layout is expensive and most documents contain no PAGEREF. Defer it until
   // the planner asks for its first target; ordinary REF-only saves never build it.
   const pageRefPageNumberOf = lazyPageRefNumbers(() =>
-    input.reviewerFilterActive ? input.canonicalUnfilteredLayout() : input.layout
+    input.reviewerFilterActive ? input.canonicalUnfilteredLayout() : input.layout()
   );
   // The verdict each PAGEREF painted, read off the same pages the number comes from.
-  let filteredPaintedLive: PageRefPaintedLive | undefined;
-  const pageRefPaintedLive: PageRefPaintedLive = input.reviewerFilterActive
-    ? (pageRef) => {
-        filteredPaintedLive ??= pageRefPaintedLiveFromLayout(input.canonicalUnfilteredLayout());
-        return filteredPaintedLive(pageRef);
-      }
-    : pageRefPaintedLiveFromLayout(input.layout);
+  let paintedLive: PageRefPaintedLive | undefined;
+  const pageRefPaintedLive: PageRefPaintedLive = (pageRef) => {
+    paintedLive ??= pageRefPaintedLiveFromLayout(
+      input.reviewerFilterActive ? input.canonicalUnfilteredLayout() : input.layout()
+    );
+    return paintedLive(pageRef);
+  };
   const refreshOptions = {
     package: session.currentPackage(),
     styleCascade: input.styleCascade,
