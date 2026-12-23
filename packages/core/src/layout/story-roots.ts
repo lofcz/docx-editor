@@ -841,10 +841,18 @@ function carriedBlocks(
 export function storyBlocks(
   part: OoxmlPart,
   displayMode: RevisionDisplayMode = 'all-markup',
-  authorFilter?: RevisionAuthorFilter,
+  revisionFilter?: RevisionAuthorFilter,
   styles?: StyleCascadeTable,
   numberingIndex?: NumberingIndex
 ): OoxmlElement[] {
+  // The editor's filter also carries colours. One that leaves nothing out gives the list that a
+  // reader without a filter gets, such as the sections, so they share it.
+  const authorFilter =
+    displayMode === 'all-markup' &&
+    !revisionFilterSelects(revisionFilter) &&
+    !revisionFilter?.unlisted
+      ? undefined
+      : revisionFilter;
   const key = `${displayMode}|${authorFilter?.cacheKey ?? ''}|${styles?.cacheToken ?? ''}|${numberingIdentity(numberingIndex)}`;
   const perMode = storyBlocksCache.get(part);
   const cached = perMode?.get(key);
