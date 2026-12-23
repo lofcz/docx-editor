@@ -181,7 +181,8 @@ export class TreePackageStore {
   private readonly maxEditableStoryParts: number;
   private readonly cascadeNoteReferences: NoteCascadeFn;
   private lastChange: TreeModelChange | null = null;
-  private readonly changes: DocumentChanges;
+  /** @internal */
+  readonly changes: DocumentChanges;
   /**
    * Hyperlink externals minted via {@link replacePackageShell} (outside package history).
    * Re-applied on snapshot install so lifecycle undo cannot drop shell `r:id`s; not used for

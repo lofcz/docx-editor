@@ -20,7 +20,9 @@ import { restartedNums, writtenListSlots } from '../../store/story-index/list-st
 import { StoryLocator } from '../../store/story-index/story-places.ts';
 import { createListCounterState, saveListCounters } from '../list-counters.ts';
 import { paragraphListPrelude } from '../list-paragraph-prelude.ts';
-import { withNumberingStyleLinks } from '../list-resolve.ts';
+import { resolveStoryListItems, withNumberingStyleLinks } from '../list-resolve.ts';
+import { StoryListItems } from '../story-list-items.ts';
+import { storyBlocks } from '../story-roots.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
 import { createParagraphRoles } from '../paragraph-roles.ts';
 import { buildStyleCascadeTable } from '../style-cascade.ts';
@@ -295,6 +297,35 @@ test('later items are told until the list is again what it was', () => {
   // One more on level 0 moves every later item of level 0 and nothing between them stops it.
   const more = insert(1, item(1, 0), longer);
   expect(told().length).toBe(bodyOf(more).children.length - 2);
+});
+
+test('an item read alone is the item of the walk', () => {
+  const items = new StoryListItems({
+    storyIndex: (root) => changes.story(root),
+    listCounters: (root, place) => changes.listCounters(root, place),
+    renumbered: (root) => changes.renumbered(root),
+  });
+  const next = random(17);
+  const pkg = open(Array.from({ length: 200 }, () => block(next)).join(''), randomNumbering(next));
+  const changes = new DocumentChanges(pkg, createParagraphRoles());
+  const root = bodyOf(pkg);
+  const part = pkg.parts.get(DOCUMENT)!;
+  const styles = buildStyleCascadeTable(null);
+  const look = {
+    numbering: buildNumberingIndex(pkg.parts.get(NUMBERING)!.root),
+    styles,
+    isFontAvailable: undefined,
+  };
+  const all = resolveStoryListItems(storyBlocks(part), look.numbering, styles);
+  expect(all.size).toBeGreaterThan(80);
+  const read = new Map(
+    storyParagraphs(root).flatMap(({ id }) => {
+      const item = items.get(part, root, id, look);
+      return item ? [[id, item] as const] : [];
+    })
+  );
+  expect(read).toEqual(new Map(all));
+  for (const [id, item] of read) expect(items.get(part, root, id, look)).toBe(item);
 });
 
 test('a later item changes when the item that spent a restart goes', () => {

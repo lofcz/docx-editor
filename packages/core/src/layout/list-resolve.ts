@@ -17,6 +17,7 @@ import { framedTokenJoin } from './layout-cache.ts';
 import {
   createListCounterState,
   expandCountersOf,
+  type ListCounterAdvance,
   loadListCounters,
   numberLevelsOf,
   saveListCounters,
@@ -352,139 +353,150 @@ export function* resolveListSequenceSteps(
     if (usesListNum || continuation) listNum.visit(paragraph, advanced, prelude.outlineLevel);
     if (!advanced) continue;
 
-    let levelDerived = prelude.perLevel.get(advanced.level);
-    if (!levelDerived) {
-      // Split, not flattened: the merge needs the tiers below and above the level apart.
-      const indent = mergeListIndent(advanced.level.indent, prelude.belowLevel, prelude.aboveLevel);
-      // ECMA-376 Part 1, 17.9.17 w:numFmt (CT_NumFmt) makes a bullet
-      // literal w:lvlText (CT_LevelText, 17.9.11). In measured bullet lists,
-      // w:b and w:i (CT_OnOff, 17.3.2.1 and 17.3.2.16) come from the level's
-      // w:rPr (CT_RPr, 17.9.24). Ignore those two properties on the paragraph
-      // mark (w:rPr, CT_ParaRPr, 17.3.1.29). Keep its size and complex-script properties.
-      const bullet = advanced.level.numFmt === 'bullet';
-      const inherited = bullet
-        ? prelude.inheritedMarkProps.filter((p) => p.localName !== 'b' && p.localName !== 'i')
-        : prelude.inheritedMarkProps;
-      const markerProps = cascadeRunProperties(
-        inherited,
-        advanced.level.runProperties,
-        styleCascade
-      );
-      // A marker never draws in small capitals; `w:caps` still applies.
-      const resolved = {
-        ...listMarkerRunStyle(markerProps, prelude.paragraphProperties, styleCascade?.themeFonts),
-        smallCaps: false,
-      };
-      levelDerived = {
-        indent,
-        markerStyle: bullet ? bulletMarkerStyle(resolved, advanced.markerText) : resolved,
-      };
-      prelude.perLevel.set(advanced.level, levelDerived);
-    }
-    const { indent, markerStyle: authoredMarkerStyle } = levelDerived;
-    // Files store a Symbol/Wingdings bullet as font-byte + 0xF000 (`` = U+F0B7 in
-    // Symbol), which is a private-use codepoint no other font can draw. Mapping it here —
-    // where the marker's FAMILY is finally known — keeps measurement and paint on the same
-    // string; doing it in the painter would size the marker box for a glyph nobody draws.
-    const mapMarker = advanced.level.numFmt === 'bullet' ? mapSymbolBulletText : mapSymbolPuaText;
-    const number = {
-      levels: numberLevelsOf(linked, advanced.numId),
-      ilvl: advanced.ilvl,
-      expandCounters: expandCountersOf(advanced),
-    };
-    const markerText = mapMarker(
-      ordinalMarkerText(number, authoredMarkerStyle.languageLatin) ?? advanced.markerText,
-      authoredMarkerStyle.fontFamily,
-      isFontAvailable
+    map.set(
+      paragraph.id,
+      resolvedListItem(paragraph, prelude, advanced, linked, styleCascade, isFontAvailable)
     );
-    // The marker keeps its authored face even when its glyph was translated to Unicode. An
-    // unavailable symbol face still sizes the line and the marker by its own metrics
-    // (`symbol-face-metrics.ts`), and paint draws the Unicode twin in a face that has it.
-    // Never mutate the cached level style.
-    const markerStyle = authoredMarkerStyle;
-    // A right-to-left paragraph draws the marker's right-to-left characters in its
-    // complex-script face (`list-marker-complex-face.ts`).
-    const complexMarkerStyle = markerComplexStyleFor(
-      advanced.level.numFmt,
-      markerStyle,
-      prelude.paragraphProperties
-    );
-    // `w:lvlPicBulletId` names a `w:numPicBullet` of the SAME part. A level naming one the
-    // part never declared, or one whose VML this projection could not read, keeps its
-    // `w:lvlText` — a missing image must never cost the reader the marker entirely.
-    const authoredPicBullet =
-      advanced.level.picBulletId === undefined
-        ? undefined
-        : linked.pictureBullets?.get(advanced.level.picBulletId);
-    const picBullet = authoredPicBullet
-      ? (resolvePictureBullet(authoredPicBullet, markerStyle.fontSizePt) ?? undefined)
-      : undefined;
-    // Length-framed: `numFmt`, `lvlText`, and the marker are verbatim file text that can
-    // carry any printable separator, so a separator join lets two different level
-    // geometries serialize to one token and share a break-cache entry.
-    const tokenParts = [
-      advanced.numId,
-      advanced.ilvl,
-      advanced.level.numFmt,
-      advanced.level.lvlText,
-      indent.left,
-      indent.right,
-      indent.hanging,
-      indent.firstLine,
-      advanced.level.lvlJc,
-      advanced.level.suff,
-      advanced.level.vanish ? 1 : 0,
-      numberingParagraphToken(advanced.level),
-      // The MARKER ITSELF, not its length. The first line starts where the marker ends
-      // whenever the marker overflows its hanging slot, so `9.` and `10.` break differently —
-      // and so do `ii.` and `vi.`, which the length cannot tell apart. A warm cache then
-      // served the previous marker's width to the new one, and the line wrapped a word late.
-      markerText,
-      // The FACE, not just the glyphs. `listFirstLineOffset` measures with `markerStyle`,
-      // so a level `w:sz` or font change moves the wrap while the text and indent stay put.
-      markerMeasureToken(markerStyle),
-      // The picture marker's identity and DRAWN extent. It replaces the marker glyph, so
-      // it decides both the first line's start and the first line's height.
-      picBullet ? `${picBullet.relationshipId}:${picBullet.width}:${picBullet.height}` : '',
-      advanced.abstractNumId,
-      // The face of the marker's right-to-left characters, which sizes and places them too.
-      complexMarkerStyle ? markerMeasureToken(complexMarkerStyle) : '',
-    ].map(String);
-    const cacheToken = framedTokenJoin(tokenParts);
-
-    const item: ResolvedListItem = {
-      numId: advanced.numId,
-      ilvl: advanced.ilvl,
-      abstractNumId: advanced.abstractNumId,
-      numFmt: advanced.level.numFmt,
-      markerText,
-      ...(advanced.level.numFmt === 'bullet'
-        ? {}
-        : { ordinal: advanced.counters[advanced.ilvl] ?? 1 }),
-      markerAlign: advanced.level.lvlJc,
-      suffix: advanced.level.suff,
-      indent,
-      markerStyle,
-      ...(picBullet ? { picBullet } : {}),
-      cacheToken,
-    };
-    withNumberingParagraphProperties(item, numberingParagraphProperties(advanced.level));
-    rememberMarkerComplexStyle(item, complexMarkerStyle);
-    // Everything but the marker text (part 12), for keys that read its geometry instead.
-    rememberListItemShape(
-      item,
-      framedTokenJoin([...tokenParts.slice(0, 12), ...tokenParts.slice(13)])
-    );
-    withListMarkerSource(item, {
-      level: advanced.level.runProperties,
-      markerText: advanced.markerText,
-      number,
-    });
-    rememberMarkRevisions(item, paragraph);
-    map.set(paragraph.id, item);
   }
   listNum.finish(map);
   return { items: map, states, usesListNum, readsNumberedSectionMarks };
+}
+
+/** One counted paragraph with its marker, as layout and paint read it. `linked` has its style links followed. */
+export function resolvedListItem(
+  paragraph: OoxmlElement,
+  prelude: ReturnType<typeof paragraphListPrelude>,
+  advanced: ListCounterAdvance,
+  linked: NumberingIndex,
+  styleCascade: StyleCascadeTable | undefined,
+  isFontAvailable: ((family: string) => boolean) | undefined
+): ResolvedListItem {
+  let levelDerived = prelude.perLevel.get(advanced.level);
+  if (!levelDerived) {
+    // Split, not flattened: the merge needs the tiers below and above the level apart.
+    const indent = mergeListIndent(advanced.level.indent, prelude.belowLevel, prelude.aboveLevel);
+    // ECMA-376 Part 1, 17.9.17 w:numFmt (CT_NumFmt) makes a bullet
+    // literal w:lvlText (CT_LevelText, 17.9.11). In measured bullet lists,
+    // w:b and w:i (CT_OnOff, 17.3.2.1 and 17.3.2.16) come from the level's
+    // w:rPr (CT_RPr, 17.9.24). Ignore those two properties on the paragraph
+    // mark (w:rPr, CT_ParaRPr, 17.3.1.29). Keep its size and complex-script properties.
+    const bullet = advanced.level.numFmt === 'bullet';
+    const inherited = bullet
+      ? prelude.inheritedMarkProps.filter((p) => p.localName !== 'b' && p.localName !== 'i')
+      : prelude.inheritedMarkProps;
+    const markerProps = cascadeRunProperties(inherited, advanced.level.runProperties, styleCascade);
+    // A marker never draws in small capitals; `w:caps` still applies.
+    const resolved = {
+      ...listMarkerRunStyle(markerProps, prelude.paragraphProperties, styleCascade?.themeFonts),
+      smallCaps: false,
+    };
+    levelDerived = {
+      indent,
+      markerStyle: bullet ? bulletMarkerStyle(resolved, advanced.markerText) : resolved,
+    };
+    prelude.perLevel.set(advanced.level, levelDerived);
+  }
+  const { indent, markerStyle: authoredMarkerStyle } = levelDerived;
+  // Files store a Symbol/Wingdings bullet as font-byte + 0xF000 (`` = U+F0B7 in
+  // Symbol), which is a private-use codepoint no other font can draw. Mapping it here —
+  // where the marker's FAMILY is finally known — keeps measurement and paint on the same
+  // string; doing it in the painter would size the marker box for a glyph nobody draws.
+  const mapMarker = advanced.level.numFmt === 'bullet' ? mapSymbolBulletText : mapSymbolPuaText;
+  const number = {
+    levels: numberLevelsOf(linked, advanced.numId),
+    ilvl: advanced.ilvl,
+    expandCounters: expandCountersOf(advanced),
+  };
+  const markerText = mapMarker(
+    ordinalMarkerText(number, authoredMarkerStyle.languageLatin) ?? advanced.markerText,
+    authoredMarkerStyle.fontFamily,
+    isFontAvailable
+  );
+  // The marker keeps its authored face even when its glyph was translated to Unicode. An
+  // unavailable symbol face still sizes the line and the marker by its own metrics
+  // (`symbol-face-metrics.ts`), and paint draws the Unicode twin in a face that has it.
+  // Never mutate the cached level style.
+  const markerStyle = authoredMarkerStyle;
+  // A right-to-left paragraph draws the marker's right-to-left characters in its
+  // complex-script face (`list-marker-complex-face.ts`).
+  const complexMarkerStyle = markerComplexStyleFor(
+    advanced.level.numFmt,
+    markerStyle,
+    prelude.paragraphProperties
+  );
+  // `w:lvlPicBulletId` names a `w:numPicBullet` of the SAME part. A level naming one the
+  // part never declared, or one whose VML this projection could not read, keeps its
+  // `w:lvlText` — a missing image must never cost the reader the marker entirely.
+  const authoredPicBullet =
+    advanced.level.picBulletId === undefined
+      ? undefined
+      : linked.pictureBullets?.get(advanced.level.picBulletId);
+  const picBullet = authoredPicBullet
+    ? (resolvePictureBullet(authoredPicBullet, markerStyle.fontSizePt) ?? undefined)
+    : undefined;
+  // Length-framed: `numFmt`, `lvlText`, and the marker are verbatim file text that can
+  // carry any printable separator, so a separator join lets two different level
+  // geometries serialize to one token and share a break-cache entry.
+  const tokenParts = [
+    advanced.numId,
+    advanced.ilvl,
+    advanced.level.numFmt,
+    advanced.level.lvlText,
+    indent.left,
+    indent.right,
+    indent.hanging,
+    indent.firstLine,
+    advanced.level.lvlJc,
+    advanced.level.suff,
+    advanced.level.vanish ? 1 : 0,
+    numberingParagraphToken(advanced.level),
+    // The MARKER ITSELF, not its length. The first line starts where the marker ends
+    // whenever the marker overflows its hanging slot, so `9.` and `10.` break differently —
+    // and so do `ii.` and `vi.`, which the length cannot tell apart. A warm cache then
+    // served the previous marker's width to the new one, and the line wrapped a word late.
+    markerText,
+    // The FACE, not just the glyphs. `listFirstLineOffset` measures with `markerStyle`,
+    // so a level `w:sz` or font change moves the wrap while the text and indent stay put.
+    markerMeasureToken(markerStyle),
+    // The picture marker's identity and DRAWN extent. It replaces the marker glyph, so
+    // it decides both the first line's start and the first line's height.
+    picBullet ? `${picBullet.relationshipId}:${picBullet.width}:${picBullet.height}` : '',
+    advanced.abstractNumId,
+    // The face of the marker's right-to-left characters, which sizes and places them too.
+    complexMarkerStyle ? markerMeasureToken(complexMarkerStyle) : '',
+  ].map(String);
+  const cacheToken = framedTokenJoin(tokenParts);
+
+  const item: ResolvedListItem = {
+    numId: advanced.numId,
+    ilvl: advanced.ilvl,
+    abstractNumId: advanced.abstractNumId,
+    numFmt: advanced.level.numFmt,
+    markerText,
+    ...(advanced.level.numFmt === 'bullet'
+      ? {}
+      : { ordinal: advanced.counters[advanced.ilvl] ?? 1 }),
+    markerAlign: advanced.level.lvlJc,
+    suffix: advanced.level.suff,
+    indent,
+    markerStyle,
+    ...(picBullet ? { picBullet } : {}),
+    cacheToken,
+  };
+  withNumberingParagraphProperties(item, numberingParagraphProperties(advanced.level));
+  rememberMarkerComplexStyle(item, complexMarkerStyle);
+  // Everything but the marker text (part 12), for keys that read its geometry instead.
+  rememberListItemShape(
+    item,
+    framedTokenJoin([...tokenParts.slice(0, 12), ...tokenParts.slice(13)])
+  );
+  withListMarkerSource(item, {
+    level: advanced.level.runProperties,
+    markerText: advanced.markerText,
+    number,
+  });
+  rememberMarkRevisions(item, paragraph);
+  return item;
 }
 
 interface ResolvedListItemsMemoEntry {

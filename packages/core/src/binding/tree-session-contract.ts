@@ -41,8 +41,10 @@ import type { RunPropertyLike, StyleRunDefaults } from './document-run-defaults.
 import type { DocumentTrackingSettings } from '../store/package/tracking-settings.ts';
 import type { DocumentProperties } from '../store/package/document-properties.ts';
 import type { PreparedSave } from '../store/package/prepared-save.ts';
-import type { ParagraphRolesOf } from '../store/story-index/document-changes.ts';
+import type { CountedItem, ParagraphRolesOf } from '../store/story-index/document-changes.ts';
+import type { ListRenumbering } from '../store/story-index/list-renumbering.ts';
 import type { StoryIndex } from '../store/story-index/story-index.ts';
+import type { StoryPlace } from '../store/story-index/story-places.ts';
 import type { HistoryGroup } from '../store/store/history-group.ts';
 
 /**
@@ -200,6 +202,10 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
    * @internal
    */
   storyIndex(root: OoxmlElement): StoryIndex;
+  /** The list item at a place of a story, with its counters (`story-list-items.ts`). @internal */
+  listCounters(root: OoxmlElement, place: StoryPlace): CountedItem | null;
+  /** The list items whose numbers the last edits can have moved, one at a time. @internal */
+  renumbered(root: OoxmlElement): ListRenumbering;
   /** Narrow provider-neutral attachment over this session's canonical package store. */
   collaborationPort(documentId: string): CollaborationDocumentPort;
   /** Serialize the whole package back to DOCX bytes, with what the pages add to it. */

@@ -781,6 +781,8 @@ export function openSession<Extension extends object>(
       },
       readParagraphRoles: (rolesOf) => packageStore.readParagraphRoles(rolesOf),
       storyIndex: (root) => packageStore.storyIndex(root),
+      listCounters: (root, place) => packageStore.changes.listCounters(root, place),
+      renumbered: (root) => packageStore.changes.renumbered(root),
 
       save(prepared) {
         return writePackage(preparedPackage(currentPackage(), prepared ?? null));

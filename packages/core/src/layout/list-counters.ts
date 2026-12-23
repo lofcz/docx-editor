@@ -184,6 +184,58 @@ export function loadListCounters(state: ListCounterState, snapshot: ListCounterS
 const copyArrays = <T>(source: ReadonlyMap<string, readonly T[]>): Map<string, T[]> =>
   new Map([...source].map(([id, values]) => [id, values.slice()]));
 
+/** What a reader sees of a counted item. `counting` says which levels have started. */
+function shownNumber(
+  counted: Omit<ListCounterAdvance, 'markerText'>,
+  counting: readonly boolean[],
+  starts: readonly number[],
+  formats: readonly LevelNumberFormat[]
+): ListCounterAdvance {
+  const { level, counters } = counted;
+  // For expansion, unused deeper levels should still substitute as their start (they
+  // show when lvlText references them).
+  const expandCounters = counters.map((value, idx) => (counting[idx] ? value : (starts[idx] ?? 1)));
+  const markerText = level.vanish
+    ? ''
+    : level.numFmt === 'bullet' && !/%[1-9]/.test(level.lvlText)
+      ? level.lvlText
+      : expandLvlText(level.lvlText, expandCounters, legalEffectiveFormats(formats, level.isLgl));
+  const advance: ListCounterAdvance = { ...counted, markerText };
+  // Side channel rather than a member: `ListCounterAdvance` is public API, and the
+  // substitution-ready vector (uninitialized levels already at their starts) cannot be
+  // rebuilt from `counters` alone — a level whose authored start IS its current value
+  // looks exactly like one that never emitted.
+  expandCountersByAdvance.set(advance, expandCounters);
+  return advance;
+}
+
+/**
+ * A list paragraph as {@link ListCounterState.advance} counts it, from counters that are known:
+ * the nine values after the paragraph, null for a level that has not started.
+ */
+export function countedListItem(
+  index: NumberingIndex,
+  numId: string,
+  ilvl: number,
+  counters: readonly (number | null)[]
+): ListCounterAdvance | null {
+  const resolved = resolveNumberingLevel(index, numId, ilvl);
+  if (!resolved) return null;
+  const starts = effectiveStartsForNum(index, numId);
+  return shownNumber(
+    {
+      abstractNumId: resolved.abstractNumId,
+      numId,
+      ilvl,
+      level: resolved.level,
+      counters: counters.map((value) => value ?? 0),
+    },
+    counters.map((value) => value !== null),
+    starts,
+    levelFormats(index, numId, starts).formats
+  );
+}
+
 /**
  * Create a fresh counter bag for one story (body, or one header/footer part).
  *
@@ -273,39 +325,12 @@ export function createListCounterState(index: NumberingIndex): ListCounterState 
         counters[ilvl] += 1;
       }
 
-      const snapshot = counters.slice() as number[];
-      const initializedSnapshot = initialized.slice();
-      // For expansion, unused deeper levels should still substitute as their start (they
-      // show when lvlText references them).
-      const expandCounters = snapshot.map((value, idx) => {
-        if (!initializedSnapshot[idx]) {
-          return starts[idx] ?? 1;
-        }
-        return value;
-      });
-
-      const effectiveFormats = legalEffectiveFormats(formats, level.isLgl);
-
-      const markerText = level.vanish
-        ? ''
-        : level.numFmt === 'bullet' && !/%[1-9]/.test(level.lvlText)
-          ? level.lvlText
-          : expandLvlText(level.lvlText, expandCounters, effectiveFormats);
-
-      const advance: ListCounterAdvance = {
-        abstractNumId,
-        numId,
-        ilvl,
-        level,
-        counters: snapshot,
-        markerText,
-      };
-      // Side channel rather than a member: `ListCounterAdvance` is public API, and the
-      // substitution-ready vector (uninitialized levels already at their starts) cannot be
-      // rebuilt from `counters` alone — a level whose authored start IS its current value
-      // looks exactly like one that never emitted.
-      expandCountersByAdvance.set(advance, expandCounters);
-      return advance;
+      return shownNumber(
+        { abstractNumId, numId, ilvl, level, counters: counters.slice() },
+        initialized,
+        starts,
+        formats
+      );
     },
   };
   fieldAdvancers.set(state, (counterKey, ilvl, levelOf, setValue) => {
