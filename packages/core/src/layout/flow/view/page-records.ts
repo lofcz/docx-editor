@@ -178,7 +178,9 @@ export class PageRecords {
     const ofOneVersion = this.wasWhole;
     this.wasWhole = isWhole;
     // What stood in the last whole update can still stand behind a part of the pages.
+    const earlier = this.blocks;
     if (isWhole) this.blocks = flow.blocks;
+    let near: ReadonlySet<string> | null = null;
     const end = Math.min(count, pages.length);
     const others = new OtherPages(before, pages);
     /** The earlier pages after `end`, or with another content, that stand among the first ones. */
@@ -212,7 +214,9 @@ export class PageRecords {
           from === UNKNOWN || to === UNKNOWN
             ? this.reaches(flow, run, content)
             : from <= run.before && to >= run.from - 1;
-        if (!reached || this.stands(flow, source, old)) {
+        // Pages made since the last whole version can hold blocks that this run does not name.
+        if (ofOneVersion) near ??= this.blocksNear(flow, run, earlier);
+        if (!reached || this.stands(flow, source, old, near)) {
           this.kept += 1;
           made[index] = old;
           records[index] = old.record;
@@ -312,15 +316,38 @@ export class PageRecords {
     );
   }
 
-  /** The page shows the same blocks, with the same neighbours. */
-  private stands(flow: StoryFlow, source: RecordSource, { parts }: MadePage): boolean {
-    return parts.every(({ part }) => {
+  /** The blocks that changed, went or came, and those beside them. */
+  private blocksNear(
+    flow: StoryFlow,
+    run: BlockRun,
+    earlier: readonly FlowBlock[]
+  ): ReadonlySet<string> {
+    const ids = new Set<string>();
+    for (let at = Math.max(0, run.from - 1); at <= run.after; at += 1) {
+      const block = flow.blockAt(at);
+      if (block) ids.add(block.id);
+    }
+    for (let at = run.from; at < run.before; at += 1) ids.add(earlier[at]!.id);
+    return ids;
+  }
+
+  /** The page shows the same blocks, with the same neighbours. Only blocks `near` can differ, when given. */
+  private stands(
+    flow: StoryFlow,
+    source: RecordSource,
+    { parts }: MadePage,
+    near: ReadonlySet<string> | null
+  ): boolean {
+    for (const { part } of parts) {
+      if (near && !near.has(part.placed.block)) continue;
       const position = flow.positionOf(part.placed.block);
-      return (
-        flow.blockAt(position) === part.block &&
-        sameNeighbours(source.neighboursOf(position), part.neighbours)
-      );
-    });
+      if (
+        flow.blockAt(position) !== part.block ||
+        !sameNeighbours(source.neighboursOf(position), part.neighbours)
+      )
+        return false;
+    }
+    return true;
   }
 }
 
