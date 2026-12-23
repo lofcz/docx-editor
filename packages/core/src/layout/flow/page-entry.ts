@@ -209,6 +209,18 @@ export function countsAfter({ pages, number, sequence }: PageSums): PageCounts {
   };
 }
 
+/** The place after one page that stands at `place`. */
+export function countsAfterPage(
+  { restart, continuesAt }: Pick<PageFill<unknown>, 'restart' | 'continuesAt'>,
+  { number, sequence, index }: PageCounts
+): PageCounts {
+  return {
+    number: continuesAt ?? (restart ?? number) + 1,
+    sequence: (restart ?? sequence) + 1,
+    index: index + 1,
+  };
+}
+
 /** The displayed number of the page that follows a run which starts the story. */
 export const numberAfter = (sums: PageSums): number => countsAfter(sums).number;
 

@@ -3,11 +3,13 @@
 // A commit gives a new `FlowStory`. Blocks that did not change are the same objects, so the
 // changed run is found by comparing from both ends, and only the pages that read it are filled.
 
+import { BlockPlaces } from './block-places.ts';
 import type { BlockCursor, FillPage, FlowBlock, FlowFacts, PageContent } from './page-filler.ts';
 import type { PageEnvironment } from './page-filler.ts';
 import type { FlowPlace, FlowToken, TableRowPlace } from './flow-token.ts';
 import {
   countsAfter,
+  countsAfterPage,
   joinPageSums,
   NO_PAGES,
   sumsOfEntry,
@@ -19,6 +21,8 @@ import { PageFlow, type FlowChange, type FlowSource } from './page-flow.ts';
 
 export interface FlowStory {
   readonly blocks: readonly FlowBlock[];
+  /** Where its blocks stand, when the maker of the story knows it. */
+  readonly places?: BlockPlaces;
   readonly facts: FlowFacts;
   /** What a page has from its place: its section, its number, and whether it opens the section. */
   environmentOf(section: string, counts: PageCounts, opensSection: boolean): PageEnvironment;
@@ -36,7 +40,7 @@ export type PageHolds = (
   content: PageContent
 ) => boolean;
 
-const FIRST_PAGE: PageCounts = { number: 1, sequence: 1, index: 0 };
+const FIRST_PAGE = countsAfter(NO_PAGES);
 
 const NO_CARRY = { notes: [], floats: [] } as const;
 
@@ -50,18 +54,19 @@ const BLOCKS_PER_PAGE = 25;
 
 class StorySource implements FlowSource<PageContent> {
   readonly start: FlowToken;
-  private readonly places: ReadonlyMap<string, number>;
+  readonly places: BlockPlaces;
 
   constructor(
     readonly story: FlowStory,
-    private readonly fillPage: FillPage
+    private readonly fillPage: FillPage,
+    before?: StorySource
   ) {
-    this.places = new Map(story.blocks.map(({ id }, at) => [id, at]));
+    this.places = story.places ?? BlockPlaces.of(story.blocks, before?.places);
     this.start = this.tokenAt(0);
   }
 
   positionOf(block: string): number {
-    return this.places.get(block) ?? -1;
+    return this.places.positionOf(block);
   }
 
   compare(left: FlowToken, right: FlowToken): number {
@@ -179,11 +184,19 @@ export function changedBlocks(
   return { from, to: before.length - end };
 }
 
+interface ListedPages {
+  readonly pages: readonly StoryPage[];
+  readonly counts: readonly PageCounts[];
+  readonly tops: readonly number[];
+}
+
 export class StoryFlow {
   private source: StorySource;
   private readonly flow: PageFlow<PageContent>;
   /** The pages were asked for their environment since the last one was filled. */
   private checked: boolean;
+  /** The pages and the place of each, until the next change. */
+  private listed: ListedPages | null = null;
 
   constructor(
     story: FlowStory,
@@ -201,7 +214,8 @@ export class StoryFlow {
    */
   follow(story: FlowStory, otherRoom = false, holds?: PageHolds): void {
     const change = changedBlocks(this.source.story.blocks, story.blocks);
-    this.source = new StorySource(story, this.fillPage);
+    this.source = new StorySource(story, this.fillPage, this.source);
+    this.listed = null;
     this.flow.follow(this.source, change ? [change] : []);
     if (otherRoom) this.recheck();
     if (holds)
@@ -222,6 +236,7 @@ export class StoryFlow {
    * page that is asked to change has its final number, so this ends.
    */
   step(): number {
+    this.listed = null;
     const at = this.flow.step();
     if (at >= 0 || this.checked) return at;
     this.checked = !this.recheck();
@@ -249,22 +264,39 @@ export class StoryFlow {
 
   /** The pages in order, up to the first gap. */
   pages(): readonly StoryPage[] {
-    const pages: StoryPage[] = [];
-    for (const entry of this.flow.entries.iterate()) {
-      if (entry.kind === 'gap') break;
-      pages.push(entry);
-    }
-    return pages;
+    return this.list().pages;
   }
 
   /** What the pages before a page say about its place. */
   countsAt(index: number): PageCounts {
-    return countsAfter(this.flow.entries.before(index));
+    return this.list().counts[index]!;
   }
 
-  /** The sheets above a page: their number, and their heights added up. */
-  stackBefore(index: number): { readonly count: number; readonly height: number } {
-    return { count: index, height: this.flow.entries.before(index).height };
+  /** The heights of the sheets above a page, added up. */
+  heightBefore(index: number): number {
+    return this.list().tops[index]!;
+  }
+
+  private list(): ListedPages {
+    if (this.listed) return this.listed;
+    const pages: StoryPage[] = [];
+    const counts: PageCounts[] = [];
+    const tops: number[] = [];
+    let [place, top] = [FIRST_PAGE, 0];
+    for (const entry of this.flow.entries.iterate()) {
+      if (entry.kind === 'gap') break;
+      pages.push(entry);
+      counts.push(place);
+      tops.push(top);
+      place = countsAfterPage(entry, place);
+      top += entry.height;
+    }
+    this.listed = { pages, counts, tops };
+    return this.listed;
+  }
+
+  get blocks(): readonly FlowBlock[] {
+    return this.source.story.blocks;
   }
 
   /** Whether a page that starts there is the first one of its section. */

@@ -3,6 +3,7 @@
 // A page that was not filled again keeps its record, and a part that stands where it stood keeps
 // its fragment, so paint and caret see only what changed.
 
+import { changedRun } from '../../block-run.ts';
 import type { BlockFragmentRecord, PageRecord } from '../../semantic-records.ts';
 import type { FlowBlock, PageContent, PlacedBox } from '../page-filler.ts';
 import type { StoryFlow, StoryPage } from '../story-flow.ts';
@@ -84,6 +85,8 @@ const samePart = (left: PlacedPart, right: PlacedPart): boolean =>
 
 export class PageRecords {
   private pages: readonly MadePage[] = [];
+  /** The blocks of the last update. */
+  private blocks: readonly FlowBlock[] = [];
 
   /** Of the last update: pages with the record they had, and fragments that were made. */
   kept = 0;
@@ -93,6 +96,13 @@ export class PageRecords {
   update(flow: StoryFlow, source: RecordSource, sameShell: boolean): readonly PageRecord[] {
     const pages = flow.pages();
     const before = new Map(this.pages.map((page) => [page.content, page]));
+    // A block outside the changed run is the same, and so are its neighbours beside that run.
+    const run = changedRun(this.blocks, flow.blocks);
+    this.blocks = flow.blocks;
+    const reached = ({ placed }: PageContent): boolean =>
+      placed.length > 0 &&
+      flow.positionOf(placed[0]!.block) <= run.after &&
+      flow.positionOf(placed[placed.length - 1]!.block) >= run.from - 1;
     const known = this.partsOfReplaced(pages);
     const made: MadePage[] = [];
     this.kept = 0;
@@ -105,13 +115,14 @@ export class PageRecords {
         old !== undefined &&
         old.record.index === index &&
         (old.parts[0]?.part.index ?? 0) === first &&
-        old.parts.every(({ part }) => {
-          const position = flow.positionOf(part.placed.block);
-          return (
-            flow.blockAt(position) === part.block &&
-            sameNeighbours(source.neighboursOf(position), part.neighbours)
-          );
-        });
+        (!reached(content) ||
+          old.parts.every(({ part }) => {
+            const position = flow.positionOf(part.placed.block);
+            return (
+              flow.blockAt(position) === part.block &&
+              sameNeighbours(source.neighboursOf(position), part.neighbours)
+            );
+          }));
       if (stands) {
         this.kept += 1;
         made.push(old);
