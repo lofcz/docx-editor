@@ -29,6 +29,14 @@ import {
 import { drainLayoutSteps } from '../layout/layout-steps.ts';
 import { collectFlowBlocks } from '../store/package/content-control-walk.ts';
 
+/** The order of the inputs does not matter: each stands for the faces of its own markers. */
+const sameInputs = (left: readonly string[], right: readonly string[]): boolean => {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  const known = new Set(left);
+  return right.every((input) => known.has(input));
+};
+
 interface NumberingFonts {
   numberingInputs: readonly string[];
   numberingFamilies: readonly string[];
@@ -613,8 +621,7 @@ export function resolverGlyphFontFamilies(
     entry.stylesRoot === stylesRoot &&
     entry.numberingRoot === numberingRoot &&
     entry.theme === theme &&
-    entry.numberingInputs.length === numberingInputs.length &&
-    entry.numberingInputs.every((input, index) => input === numberingInputs[index]);
+    sameInputs(entry.numberingInputs, numberingInputs);
   const prepared = preparedNumbering.get(session);
   const numbering = (matches(current)
     ? current

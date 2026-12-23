@@ -392,6 +392,148 @@ export class ChildText {
   }
 }
 
+interface NameHolders {
+  readonly count: number;
+  /** The place of the first child that gives the name, or of the last one when read backwards. */
+  readonly first: number;
+}
+
+interface KnownNames {
+  readonly names: readonly string[];
+  readonly holders: ReadonlyMap<string, NameHolders>;
+}
+
+const NO_NAMES: readonly string[] = [];
+
+const sameNames = (left: readonly string[], right: readonly string[]): boolean =>
+  left === right || (left.length === right.length && left.every((name, at) => name === right[at]));
+
+/**
+ * The names that the children give, each once, in the order they first appear. How many children
+ * give a name is counted, so an edit reads only the children it changed, and a name goes with the
+ * last child that gave it. The test must always give one answer for one node.
+ */
+export class ChildNames {
+  private readonly known = new WeakMap<Children, KnownNames>();
+
+  constructor(
+    private readonly namesOf: (child: OoxmlNode) => readonly string[],
+    /** Read the children from the last one to the first. */
+    private readonly backwards = false
+  ) {}
+
+  of(children: Children): readonly string[] {
+    let known = this.known.get(children);
+    if (!known) {
+      const long = children.length >= MIN_RECORDED_CHILDREN;
+      known = (long ? this.carried(children) : undefined) ?? this.counted(children);
+      if (!long) return known.names;
+      this.known.set(children, known);
+      versionOf(children).list ??= weakRefOf(children);
+    }
+    return known.names;
+  }
+
+  private isBefore(left: number, right: number): boolean {
+    return this.backwards ? left > right : left < right;
+  }
+
+  private counted(children: Children): KnownNames {
+    const holders = new Map<string, NameHolders>();
+    for (let at = 0; at < children.length; at += 1) this.add(holders, children[at]!, at);
+    return { names: this.inOrder(children, holders), holders };
+  }
+
+  private add(holders: Map<string, NameHolders>, child: OoxmlNode, at: number): void {
+    for (const name of this.namesOf(child)) {
+      const held = holders.get(name);
+      const first = held && !this.isBefore(at, held.first) ? held.first : at;
+      holders.set(name, { count: (held?.count ?? 0) + 1, first });
+    }
+  }
+
+  private inOrder(
+    children: Children,
+    holders: ReadonlyMap<string, NameHolders>
+  ): readonly string[] {
+    if (holders.size === 0) return NO_NAMES;
+    const places = new Set<number>();
+    for (const { first } of holders.values()) places.add(first);
+    const names = new Set<string>();
+    for (const at of [...places].sort((a, b) => (this.backwards ? b - a : a - b)))
+      for (const name of this.namesOf(children[at]!)) names.add(name);
+    return [...names];
+  }
+
+  private carried(children: Children): KnownNames | undefined {
+    for (const previous of earlierLists(children)) {
+      const known = this.known.get(previous);
+      if (!known) continue;
+      const splices = childSplices(previous, children);
+      return this.standsAfter(previous, children, splices)
+        ? known
+        : this.after(known, previous, children, splices);
+    }
+    return undefined;
+  }
+
+  /** Every changed child gives the names of the child it replaces. */
+  private standsAfter(previous: Children, children: Children, splices: ChildSplices): boolean {
+    return splices.every(({ from, to, nextFrom, nextTo }) => {
+      if (to - from !== nextTo - nextFrom) return false;
+      for (let at = from; at < to; at += 1)
+        if (!sameNames(this.namesOf(previous[at]!), this.namesOf(children[nextFrom + at - from]!)))
+          return false;
+      return true;
+    });
+  }
+
+  private after(
+    known: KnownNames,
+    previous: Children,
+    children: Children,
+    splices: ChildSplices
+  ): KnownNames {
+    const nowhere = this.backwards ? -1 : Infinity;
+    const holders = new Map<string, NameHolders>();
+    /** Names whose first child is gone, and the splice that took it. */
+    const lost = new Map<string, ChildSplice>();
+    for (const [name, { count, first }] of known.holders) {
+      let place = first;
+      for (const splice of splices) {
+        if (first < splice.from) break;
+        if (first < splice.to) {
+          lost.set(name, splice);
+          place = nowhere;
+          break;
+        }
+        place = first + splice.nextTo - splice.to;
+      }
+      holders.set(name, { count, first: place });
+    }
+    for (const { from, to } of splices)
+      for (let at = from; at < to; at += 1)
+        for (const name of this.namesOf(previous[at]!)) {
+          const { count, first } = holders.get(name)!;
+          holders.set(name, { count: count - 1, first });
+        }
+    for (const { nextFrom, nextTo } of splices)
+      for (let at = nextFrom; at < nextTo; at += 1) this.add(holders, children[at]!, at);
+    for (const [name, { count }] of holders) if (count === 0) holders.delete(name);
+    for (const [name, splice] of lost) {
+      const held = holders.get(name);
+      if (!held) continue;
+      const step = this.backwards ? -1 : 1;
+      let at = this.backwards ? splice.nextTo - 1 : splice.nextFrom;
+      while (this.isBefore(at, held.first) && !this.namesOf(children[at]!).includes(name))
+        at += step;
+      if (this.isBefore(at, held.first)) holders.set(name, { count: held.count, first: at });
+    }
+    const names = this.inOrder(children, holders);
+    return { names: sameNames(names, known.names) ? known.names : names, holders };
+  }
+}
+
 /** Earlier versions of a list that still exist, the nearest first. */
 function* earlierLists(children: Children): Generator<Children, void> {
   const start = versions.get(children);

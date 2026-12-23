@@ -7,7 +7,7 @@
 // authored file content, and downstream sinks (CSS font-family, dropdown labels) must
 // only ever receive names this module has already bounded.
 
-import { ChildFinder } from '../store/package/child-edits.ts';
+import { ChildFinder, ChildNames } from '../store/package/child-edits.ts';
 import { isFontFamilyName } from '../store/package/font-family-name.ts';
 import { composeFontSubtrees, elementTreeKey } from '../store/package/subtree-memo-policy.ts';
 import type { OoxmlElement, OoxmlNode } from '../store/package/ooxml-tree.ts';
@@ -17,7 +17,6 @@ import { paragraphContentFlags, SYMBOL } from '../store/package/paragraph-conten
 import { themeFontFamilyOf, type ThemeSchemeFaces } from '../store/package/theme-font-scheme.ts';
 import { symbolFontFamily } from '../store/package/run-defaults.ts';
 import { symbolGlyphOf } from '../store/package/symbol-glyph.ts';
-import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 
 /** `w:rFonts` attributes that name a font family (theme* attributes name theme SLOTS). */
 const RFONTS_FAMILY_ATTRS = ['ascii', 'hAnsi', 'cs', 'eastAsia'] as const;
@@ -86,18 +85,6 @@ interface SubtreeFontsMemo {
 }
 const subtreeFontsMemos = new WeakMap<object, SubtreeFontsMemo>();
 
-/** One wide container's composition, kept for its next revision; see {@link composedFonts}. */
-interface FontComposition {
-  /** Weakly: a kept composition must not keep a closed document's tree alive. */
-  readonly children: WeakRefOf<readonly OoxmlNode[]>;
-  readonly parts: readonly (ReadonlyMap<string, string> | null)[];
-  readonly byFold: ReadonlyMap<string, string>;
-  readonly themeFonts: ThemeSchemeFaces | undefined;
-}
-/** The last composition per container id: an edit makes a new container that keeps its id. */
-const fontCompositions = new Map<string, FontComposition>();
-const MAX_FONT_COMPOSITIONS = 64;
-
 /** Theme faces by value: the theme decides what a slot reference contributes. */
 function sameThemeFaces(a: ThemeSchemeFaces | undefined, b: ThemeSchemeFaces | undefined): boolean {
   return (
@@ -110,54 +97,43 @@ function sameThemeFaces(a: ThemeSchemeFaces | undefined, b: ThemeSchemeFaces | u
   );
 }
 
-function sameFonts(
-  a: ReadonlyMap<string, string> | null,
-  b: ReadonlyMap<string, string> | null
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.size !== b.size) return false;
-  for (const [fold, family] of a) if (b.get(fold) !== family) return false;
-  return true;
+interface ThemedChildFonts {
+  readonly themeFonts: ThemeSchemeFaces | undefined;
+  /** By the depth that the children are read at. */
+  readonly byDepth: Map<number, ChildNames>;
+}
+/** The families of the children of wide containers, for the last themes they were read with. */
+const childFonts: ThemedChildFonts[] = [];
+const MAX_CHILD_FONT_THEMES = 8;
+
+function childFontsAt(depth: number, themeFonts: ThemeSchemeFaces | undefined): ChildNames {
+  let themed = childFonts.find((entry) => sameThemeFaces(entry.themeFonts, themeFonts));
+  if (!themed) {
+    themed = { themeFonts, byDepth: new Map() };
+    childFonts.push(themed);
+    if (childFonts.length > MAX_CHILD_FONT_THEMES) childFonts.shift();
+  }
+  let names = themed.byDepth.get(depth);
+  if (!names) {
+    names = new ChildNames((child) =>
+      isElement(child) ? [...subtreeFontsOf(child, themeFonts, depth).values()] : []
+    );
+    themed.byDepth.set(depth, names);
+  }
+  return names;
 }
 
-/**
- * A wide container's fonts from its children's, in order. An edit rebuilds the path to what
- * it changed, so a body of thousands of blocks is new after every keystroke while all but one
- * of its children are the objects it had. Those keep their fonts without a memo lookup, and
- * when the changed ones name the fonts they replace, the previous composition stands.
- */
+/** A wide container's fonts from its children's, in order. An edit asks the children it changed. */
 function composedFonts(
   subtree: OoxmlElement,
   themeFonts: ThemeSchemeFaces | undefined,
   depth: number
 ): ReadonlyMap<string, string> {
-  const children = subtree.children;
-  const previous = fontCompositions.get(subtree.id);
-  const previousChildren = previous?.children.deref();
-  const reusable =
-    previous !== undefined &&
-    previousChildren !== undefined &&
-    previousChildren.length === children.length &&
-    sameThemeFaces(previous.themeFonts, themeFonts);
-  let unchanged = reusable;
-  const parts = children.map((child, index) => {
-    if (reusable && child === previousChildren[index]) return previous.parts[index]!;
-    const part = isElement(child) ? subtreeFontsOf(child, themeFonts, depth + 1) : null;
-    if (unchanged && !sameFonts(part, previous!.parts[index]!)) unchanged = false;
-    return part;
-  });
-  let byFold: ReadonlyMap<string, string>;
-  if (unchanged) byFold = previous!.byFold;
-  else {
-    const merged = new Map<string, string>();
-    for (const part of parts)
-      if (part) for (const [fold, family] of part) if (!merged.has(fold)) merged.set(fold, family);
-    byFold = merged;
+  const byFold = new Map<string, string>();
+  for (const family of childFontsAt(depth + 1, themeFonts).of(subtree.children)) {
+    const fold = family.toLowerCase();
+    if (!byFold.has(fold)) byFold.set(fold, family);
   }
-  fontCompositions.delete(subtree.id);
-  fontCompositions.set(subtree.id, { children: weakRefOf(children), parts, byFold, themeFonts });
-  if (fontCompositions.size > MAX_FONT_COMPOSITIONS)
-    fontCompositions.delete(fontCompositions.keys().next().value!);
   return byFold;
 }
 

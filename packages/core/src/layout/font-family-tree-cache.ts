@@ -1,3 +1,4 @@
+import { ChildNames } from '../store/package/child-edits.ts';
 import type { OoxmlElement } from '../store/package/ooxml-tree.ts';
 import { keepsSubtreeMemo } from '../store/package/subtree-memo-policy.ts';
 
@@ -10,6 +11,10 @@ interface Entry {
 }
 // Avoid retaining large unions at every ancestor of a font-diverse document.
 const MAX_CACHED_FAMILIES = 256;
+/** An edit makes a node anew whose other children stand. This many are not asked again. */
+const WIDE = 64;
+/** Contexts that the children of wide nodes were read in. More than a few come with new styles. */
+const MAX_WIDE_CONTEXTS = 32;
 /** Most subtrees name no family; their entries share this answer. */
 const NO_FAMILIES: readonly string[] = Object.freeze([]);
 
@@ -37,7 +42,21 @@ export function createFontFamilyTreeCache<C extends Scope>(
     next: number;
     found?: Set<string>;
   };
-  return (roots, context) => {
+  const wide = new Map<string, ChildNames>();
+  /** The families of the children of a wide node, carried over an edit. */
+  const wideChildren = (context: C): ChildNames => {
+    let names = wide.get(context.key);
+    if (!names) {
+      if (wide.size >= MAX_WIDE_CONTEXTS) wide.clear();
+      names = new ChildNames(
+        (child) => (child.kind === 'textValue' ? NO_FAMILIES : scan([child], context)),
+        reverse
+      );
+      wide.set(context.key, names);
+    }
+    return names;
+  };
+  const scan = (roots: readonly OoxmlElement[], context: C): readonly string[] => {
     const stack: Frame[] = [];
     const families = new Set<string>();
     const add = (values: readonly string[]): void => {
@@ -56,6 +75,15 @@ export function createFontFamilyTreeCache<C extends Scope>(
       if (!(discovery?.children ?? node.children).length) {
         const found = discovery?.families ?? NO_FAMILIES;
         if (discovery?.children && found.length <= MAX_CACHED_FAMILIES && keepsSubtreeMemo(node))
+          cache.set(node, { key: context.key, families: found });
+        add(found);
+        return;
+      }
+      if (!discovery?.children && node.children.length >= WIDE) {
+        const children = wideChildren(discovery?.childContext ?? context).of(node.children);
+        const own = discovery?.families;
+        const found = own?.length ? [...new Set([...own, ...children])] : children;
+        if (found.length <= MAX_CACHED_FAMILIES)
           cache.set(node, { key: context.key, families: found });
         add(found);
         return;
@@ -91,4 +119,5 @@ export function createFontFamilyTreeCache<C extends Scope>(
     }
     return [...families];
   };
+  return scan;
 }
