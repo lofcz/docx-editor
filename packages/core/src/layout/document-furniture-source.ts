@@ -30,6 +30,7 @@ import type { StyleCascadeTable } from './style-cascade.ts';
 import type { TextMeasurer } from './semantic-records.ts';
 import { createBackgroundFurnitureProjection, hasPageBackground } from './background-furniture.ts';
 import { createFurnitureListSeeds } from './furniture-list-seeds.ts';
+import { sectionFurnitureList } from './section-furniture-list.ts';
 import type { ListCounterSnapshot } from './list-counters.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
 
@@ -50,11 +51,9 @@ const finalSections = new WeakMap<
 
 export function readDocumentFurniture(source: DocumentFurnitureSource) {
   const sectionFurniture = source.sectionFurniture();
-  const furniture =
-    finalSections.get(source.furniture) === source.sectionFurniture
-      ? sectionFurniture.at(-1)
-      : source.furniture();
-  return { sectionFurniture, furniture };
+  // A pass reads the last section in the list as well, when it comes there.
+  const isInList = finalSections.get(source.furniture) === source.sectionFurniture;
+  return { sectionFurniture, furniture: isInList ? undefined : source.furniture() };
 }
 
 /** Inputs that remain valid for the lifetime of one furniture source. @public */
@@ -425,7 +424,7 @@ export function createDocumentFurnitureSource(
       displayMode: displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
       ...(revisionAuthorFilter ? { revisionAuthorFilter } : {}),
     });
-    return sections.map((section, index) => {
+    const furnitureOf = (index: number): PageFurniture | undefined => {
       const sourceIndex = sourceIndexes[index] ?? index;
       return furnitureFromParts(
         inputs,
@@ -434,12 +433,22 @@ export function createDocumentFurnitureSource(
         bySection[sourceIndex],
         resolutionBySection[sourceIndex],
         geometryOfSection(
-          section.properties,
+          sections[index]!.properties,
           sectionMarginSettings(marginSettings, bySection[sourceIndex]?.evenAndOddHeaders)
         ),
         (kind, variant) => seeds.seedFor(sourceIndex, kind, variant)
       );
-    });
+    };
+    const parts = new Set<OoxmlPart>();
+    for (const own of bySection)
+      for (const slots of [own.headers, own.footers])
+        for (const one of slots.values()) parts.add(one);
+    // A page background makes stories without a part of the document.
+    return sectionFurnitureList(
+      sections.length,
+      furnitureOf,
+      inputs.reserveBackground ? undefined : [...parts]
+    );
   };
 
   const furniture = () => sectionFurniture().at(-1);

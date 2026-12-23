@@ -25,14 +25,12 @@
 import type { OoxmlPart } from '@docx-editor.dev/core/store';
 import { contentControlContextToken } from './content-control-context-token.ts';
 import type { LayoutSession } from './layout-session.ts';
-import type { PageFurniture } from './page-furniture-insets.ts';
+import { anyFurniturePart, type FurnitureInputs } from './section-furniture-list.ts';
 import type { SemanticLayout } from './semantic-records.ts';
 
 /** The layout inputs the proof reads: the session and the furniture it lays out from. */
-interface ControlPassInputs {
+interface ControlPassInputs extends FurnitureInputs {
   readonly session?: LayoutSession;
-  readonly furniture?: PageFurniture;
-  readonly sectionFurniture?: readonly (PageFurniture | undefined)[];
 }
 
 export interface PassControls {
@@ -49,16 +47,6 @@ export function controlsForPass(part: OoxmlPart, inputs: ControlPassInputs): Pas
   return { token, empty: provesNoContentControls(inputs, token) };
 }
 
-function furnitureHasNoControl(furniture: PageFurniture | undefined): boolean {
-  if (!furniture) return true;
-  for (const stories of [furniture.headers, furniture.footers]) {
-    for (const story of stories.values()) {
-      if (story.part && contentControlContextToken(story.part) !== '') return false;
-    }
-  }
-  return true;
-}
-
 /**
  * Whether this pass publishes no content control, proved without reading a page.
  *
@@ -67,15 +55,8 @@ function furnitureHasNoControl(furniture: PageFurniture | undefined): boolean {
  */
 export function provesNoContentControls(inputs: ControlPassInputs, bodyToken: string): boolean {
   if (bodyToken !== '' || inputs.session?.previous?.controlContextToken !== '') return false;
-  if (!furnitureHasNoControl(inputs.furniture)) return false;
-  // Linked sections can use the same header and footer set. Check it once in
-  // this pass. A later pass may supply a different set for any section.
-  const sections = inputs.sectionFurniture;
-  if (!sections?.length) return true;
-  for (const furniture of sections.length === 1 ? sections : new Set(sections)) {
-    if (furniture !== inputs.furniture && !furnitureHasNoControl(furniture)) return false;
-  }
-  return true;
+  // A later pass may supply a different set for any section.
+  return !anyFurniturePart(inputs, (part) => contentControlContextToken(part) !== '');
 }
 
 /**

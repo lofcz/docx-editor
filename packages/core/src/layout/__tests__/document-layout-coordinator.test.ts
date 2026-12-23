@@ -308,7 +308,9 @@ describe('shared document-layout coordinator invalidation', () => {
     });
     const snapshot = readDocumentFurniture(source);
     const furniture = snapshot.sectionFurniture;
-    expect(snapshot.furniture).toBe(furniture.at(-1));
+    // The furniture of the last section is the last of the list, and is not laid out beside it.
+    expect(snapshot.furniture).toBeUndefined();
+    expect(source.furniture()).toEqual(furniture.at(-1));
     expect(
       readDocumentFurniture({ ...source, furniture: () => undefined }).furniture
     ).toBeUndefined();
