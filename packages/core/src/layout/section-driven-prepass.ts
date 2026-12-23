@@ -21,6 +21,8 @@ export interface DrivenSection {
   readonly prepass: SectionPrepass;
   /** The last pass of the driver had the same inputs; the blocks may differ. */
   readonly inputsEqual: boolean;
+  /** The same, but for the list items. */
+  readonly nonListInputsEqual: boolean;
   /** The same, but for the list items and the numbering. */
   readonly rowInputsEqual: boolean;
 }
@@ -49,7 +51,8 @@ export function* drivenSection(
   const nonListInputsEqual = sectionPrepassInputsMatch(previous, blocks);
   const rowInputsEqual = autofitPrepassInputsMatch(previous, blocks, nonListInputsEqual);
   const inputsEqual = nonListInputsEqual && previous.listItems === listItems;
-  if (blocks.driven) return { prepass: blocks.driven, inputsEqual, rowInputsEqual };
+  if (blocks.driven)
+    return { prepass: blocks.driven, inputsEqual, nonListInputsEqual, rowInputsEqual };
 
   const { revisionAuthorFilter: authorFilter, compatibilityMode } = options;
   const prepared = resolveListAutoSpacing(
@@ -107,5 +110,5 @@ export function* drivenSection(
   };
   blocks.driven = prepass;
   if (bodies.length >= 512) yield;
-  return { prepass, inputsEqual, rowInputsEqual };
+  return { prepass, inputsEqual, nonListInputsEqual, rowInputsEqual };
 }

@@ -10,7 +10,7 @@ import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { DRAWING, NOTE, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
 import { changedRun } from './block-run.ts';
 import { anchoredDrawingAtomsInParagraph } from './drawing-atom-walk.ts';
-import type { InlineDrawingLayoutContext } from './inline-drawing-source.ts';
+import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
 import type { LayoutSession } from './layout-session.ts';
 import type { LayoutSteps } from './layout-steps.ts';
 import { hasStyleFrames, isFramedBlock } from './paragraph-frame-exclusion.ts';

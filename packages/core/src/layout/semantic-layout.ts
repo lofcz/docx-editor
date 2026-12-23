@@ -1013,6 +1013,7 @@ function* layoutBlocksPass(
   const {
     prepass,
     inputsEqual: prepassInputsValid,
+    nonListInputsEqual: prepassNonListInputsValid,
     rowInputsEqual: autofitInputsEqual,
   } = yield* drivenSection(blocks, prepassMemo, {
     options,
@@ -1864,6 +1865,7 @@ function* layoutBlocksPass(
           entry.kind === 'table' &&
           tablePagesKept &&
           previous === session.previous &&
+          prepassMemo &&
           prepassInputsValid &&
           !liveZones.sawLiveZones
             ? tableOpeningPage(prepassMemo, prepass, index, session, at)

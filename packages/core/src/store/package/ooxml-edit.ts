@@ -342,7 +342,8 @@ export function findNodeInEarlier(
     if (at.kind === 'textValue') return null;
     const parent = path[depth - 1] as OoxmlElement;
     const { id } = path[depth]!;
-    const beside: OoxmlNode | undefined = at.children[parent.children.indexOf(path[depth]!)];
+    const siblings: readonly OoxmlNode[] = parent.children;
+    const beside: OoxmlNode | undefined = at.children[siblings.indexOf(path[depth]!)];
     const child: OoxmlNode | undefined =
       beside?.id === id ? beside : at.children.find((node) => node.id === id);
     if (!child) return null;
