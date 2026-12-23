@@ -38,7 +38,7 @@ function cellParagraphTokens(cell: SemanticTableCell, context: TableAutofitConte
   for (const block of cell.blocks) {
     token += tokenOf
       ? `${tokenOf(block)}\0`
-      : `${tableListItemToken(context.listItems?.get(block.id))}\0`;
+      : `${tableListItemToken(block.id, context.listItems)}\0`;
   }
   return token;
 }

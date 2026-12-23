@@ -53,53 +53,68 @@ export function carryListItemShape(from: ResolvedListItem, to: ResolvedListItem)
   if (shape !== undefined) shapeTokens.set(to, shape);
 }
 
-const geometryTokens = new WeakMap<
-  ResolvedListItem,
-  { readonly measurer: TextMeasurer; readonly faces: number; readonly token: string }
->();
+/** The items of a story: what their paragraphs' keys read them from. */
+type ListItems = ReadonlyMap<string, ResolvedListItem>;
+
+/** What the markers of a story are measured with. */
+interface GeometryInputs {
+  readonly measurer: TextMeasurer;
+  readonly faces: number;
+}
+const storyGeometry = new WeakMap<ListItems, GeometryInputs>();
+
+const geometryTokens = new WeakMap<ResolvedListItem, GeometryInputs & { readonly token: string }>();
 
 /**
- * Key every item of `listItems` on its marker geometry under `measurer`.
+ * Key the items of `listItems` on their marker geometry under `measurer`.
  *
  * Called once per layout pass, before anything reads {@link listLayoutToken}, so a token
- * always describes the measurer of the pass that reads it. A picture marker keeps its text
- * token: its slot comes from the image, and nothing here relabels one.
+ * always describes the measurer of the pass that reads it. The map is registered and no item is
+ * measured here: a pass over the first pages of a long document, and a key in it, measure the
+ * markers that they lay out. A picture marker keeps its text token: its slot comes from the
+ * image, and nothing here relabels one.
  */
 export function registerListGeometry(
-  listItems: ReadonlyMap<string, ResolvedListItem> | undefined,
+  listItems: ListItems | undefined,
   measurer: TextMeasurer | undefined
 ): void {
   if (!listItems || !measurer) return;
   const faces = measuredFacesRevision();
-  for (const item of listItems.values()) {
-    if (item.picBullet) continue;
-    const known = geometryTokens.get(item);
-    if (known?.measurer === measurer && known.faces === faces) continue;
-    const shape = shapeTokens.get(item);
-    if (shape === undefined) continue;
-    const { ascent, descent } = listMarkerExtents(item, measurer);
-    const width = listMarkerWidth(item, measurer);
-    geometryTokens.set(item, {
-      measurer,
-      faces,
-      token: framedTokenJoin(['geometry', shape, String(width), String(ascent), String(descent)]),
-    });
-  }
+  const known = storyGeometry.get(listItems);
+  if (known?.measurer !== measurer || known.faces !== faces)
+    storyGeometry.set(listItems, { measurer, faces });
 }
 
-/** The token layout keys read for `item`: its geometry when registered, else `cacheToken`. */
-export function listLayoutToken(item: ResolvedListItem): string {
-  return geometryTokens.get(item)?.token ?? item.cacheToken;
+function geometryToken(item: ResolvedListItem, inputs: GeometryInputs): string | undefined {
+  if (item.picBullet) return undefined;
+  const { measurer, faces } = inputs;
+  const known = geometryTokens.get(item);
+  if (known?.measurer === measurer && known.faces === faces) return known.token;
+  const shape = shapeTokens.get(item);
+  if (shape === undefined) return undefined;
+  const { ascent, descent } = listMarkerExtents(item, measurer);
+  const width = listMarkerWidth(item, measurer);
+  const parts = ['geometry', shape, String(width), String(ascent), String(descent)];
+  const token = framedTokenJoin(parts);
+  geometryTokens.set(item, { measurer, faces, token });
+  return token;
 }
 
-/** The marker part of a block's flow key: its {@link listLayoutToken}, or none. */
-export function markerFlowToken(item: ResolvedListItem | undefined): string | undefined {
-  return item && listLayoutToken(item);
+/**
+ * The token layout keys read for `item` of `listItems`: its geometry when the story is
+ * registered, else `cacheToken`.
+ */
+export function listLayoutToken(item: ResolvedListItem, listItems: ListItems | undefined): string {
+  const inputs = listItems && storyGeometry.get(listItems);
+  return (inputs && geometryToken(item, inputs)) ?? item.cacheToken;
 }
 
-/** {@link listLayoutToken}, or `''` for a paragraph with no list item. */
-export function listItemToken(item: ResolvedListItem | undefined): string {
-  return item ? listLayoutToken(item) : '';
+/** {@link listLayoutToken} of a paragraph's item, or `''` for a paragraph with none. */
+export function listItemToken(
+  item: ResolvedListItem | undefined,
+  listItems: ListItems | undefined
+): string {
+  return item ? listLayoutToken(item, listItems) : '';
 }
 
 // Table styles (§17.7.6) can set w:lang (CT_Language, ECMA-376 Part 1 §17.3.2.20).
@@ -110,8 +125,9 @@ function hasOrdinalLevel(item: ResolvedListItem): boolean {
 }
 
 /** Keep the full label in table keys when the story width cannot predict the cell width. */
-export function tableListItemToken(item: ResolvedListItem | undefined): string {
-  return item && hasOrdinalLevel(item) ? item.cacheToken : listItemToken(item);
+export function tableListItemToken(paragraphId: string, listItems: ListItems | undefined): string {
+  const item = listItems?.get(paragraphId);
+  return item && hasOrdinalLevel(item) ? item.cacheToken : listItemToken(item, listItems);
 }
 
 function relabeledMarker(

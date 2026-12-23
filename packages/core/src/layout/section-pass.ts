@@ -35,7 +35,7 @@ import { DEFAULT_SECTION_PROPERTIES } from './section-properties.ts';
 import { resolveSectionColumns, type ResolvedSectionColumns } from './section-columns.ts';
 import * as blockSpace from './block-reservations.ts';
 import { passProducerOf } from './pass-producer.ts';
-import { listItemToken, markerFlowToken } from './list-marker-reuse.ts';
+import { listItemToken, listLayoutToken } from './list-marker-reuse.ts';
 import { createListFirstLineMetrics } from './list-marker.ts';
 import { hostedStoryFlowDeps, layoutTextboxStory } from './textbox-story-layout.ts';
 import { preparedBlocks, preparedKeyScope } from './prepared-block-memo.ts';
@@ -205,7 +205,7 @@ export function* sectionPass(
     const ownListToken =
       block.kind === 'table'
         ? listTokenForTableBlock(block, listItems, styleCascade)
-        : listItemToken(listItems?.get(block.id));
+        : listItemToken(listItems?.get(block.id), listItems);
     const listToken =
       ownListToken === '' && hostedListToken === ''
         ? ''
@@ -304,7 +304,7 @@ export function* sectionPass(
       const { tabStops, properties: breakProperties } = prepareParagraphBreakInputs(
         preparedParagraph,
         defaultTabStopPt,
-        { listToken: markerFlowToken(listItem), hostedListToken, refToken }
+        { listToken: listItem && listLayoutToken(listItem, listItems), hostedListToken, refToken }
       );
       entry = {
         kind: 'paragraph',

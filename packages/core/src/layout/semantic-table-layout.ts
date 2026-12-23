@@ -319,7 +319,7 @@ function placeCellParagraph(
     layoutInputs,
     deps.defaultTabStopPt,
     {
-      listToken: listItem && listLayoutToken(listItem),
+      listToken: listItem && listLayoutToken(listItem, deps.listItems),
       hostedListToken: deps.hostedStory?.hostedListTokenForParagraph?.(paragraph) ?? '',
       refToken: deps.refFields?.tokenForParagraph(paragraphId) ?? '',
     }

@@ -82,7 +82,7 @@ export function autofitContextOf(deps: AutofitFlowDeps): TableAutofitContext {
         deps.projectionTokenForParagraph?.(paragraph) ?? '',
         deps.drawingTokenForParagraph?.(paragraph) ?? '',
         deps.refFields?.tokenForParagraph(paragraph.id) ?? '',
-        tableListItemToken(deps.listItems?.get(paragraph.id)),
+        tableListItemToken(paragraph.id, deps.listItems),
       ].join('\0');
       paragraphTokens.set(paragraph, token);
       return token;

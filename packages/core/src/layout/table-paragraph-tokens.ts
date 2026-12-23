@@ -266,7 +266,7 @@ export function listTokenForTableBlock(
   if (cached !== undefined) return cached;
   const token = aggregateParagraphTokensForTableBlock(
     table,
-    (paragraph) => tableListItemToken(listItems.get(paragraph.id)),
+    (paragraph) => tableListItemToken(paragraph.id, listItems),
     { rows: rowListTokens, scope: listItems, epoch: '' }
   );
   if (token.length <= MAX_MEMOIZED_TOKEN_LENGTH) {

@@ -207,6 +207,6 @@ const sameMarker = (left: BoxRead, right: BoxRead): boolean =>
 const markerReads = (table: OoxmlElement, deps: TableFlowDeps): readonly BoxRead[] =>
   numberedParagraphsOfBlock(table, deps.styleCascade).map(({ id }) => ({
     kind: 'list-marker',
-    shape: tableListItemToken(deps.listItems?.get(id)),
+    shape: tableListItemToken(id, deps.listItems),
     roomPt: 0,
   }));

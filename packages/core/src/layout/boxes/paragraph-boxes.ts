@@ -225,6 +225,12 @@ export class ParagraphBoxes {
   ): readonly BoxRead[] {
     if (!item) return NO_READS;
     const { firstLineOffset } = this.inputs.context.firstLineSlotOf(entry);
-    return [{ kind: 'list-marker', shape: listLayoutToken(item), roomPt: firstLineOffset }];
+    return [
+      {
+        kind: 'list-marker',
+        shape: listLayoutToken(item, this.inputs.listItems),
+        roomPt: firstLineOffset,
+      },
+    ];
   }
 }
