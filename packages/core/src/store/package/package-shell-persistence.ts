@@ -17,7 +17,8 @@
 // when their relationship ids do not collide with internals the snapshot already declares.
 
 import { strFromU8, strToU8 } from 'fflate';
-import { createNodeIdAllocator, insertChildren } from './ooxml-edit.ts';
+import { createNodeIdAllocator, insertChildren, type EditOptions } from './ooxml-edit.ts';
+import { validateOoxmlPartDelta } from './ooxml-validate.ts';
 import { readOoxmlPart, type OoxmlNode, type OoxmlPart } from './ooxml-tree.ts';
 import { withPart, type OoxmlExternalTarget, type OoxmlPackage } from './ooxml-package.ts';
 import { partNameKey, resolveInternalTarget } from './opc-names.ts';
@@ -199,6 +200,18 @@ function mergeNumberingShell(
 }
 
 function mergeMissingNumberingDefinitions(snapshot: OoxmlPart, live: OoxmlPart): OoxmlPart {
+  // The part is checked once with all definitions: a paste can bring dozens of lists.
+  const merged = insertMissingDefinitions(snapshot, live, { deferValidation: true });
+  if (merged === snapshot || validateOoxmlPartDelta(snapshot, merged).ok) return merged;
+  // One of them does not fit the part. The others stay.
+  return insertMissingDefinitions(snapshot, live);
+}
+
+function insertMissingDefinitions(
+  snapshot: OoxmlPart,
+  live: OoxmlPart,
+  options?: EditOptions
+): OoxmlPart {
   const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   const key = (node: OoxmlNode): string | null => {
     if (node.kind === 'textValue' || node.namespaceUri !== ns) return null;
@@ -231,7 +244,8 @@ function mergeMissingNumberingDefinitions(snapshot: OoxmlPart, live: OoxmlPart):
       result,
       result.root.id,
       at < 0 ? result.root.children.length : at,
-      [withFreshIds(node, nextId)]
+      [withFreshIds(node, nextId)],
+      options
     );
     if (changed.ok) {
       result = changed.part;
