@@ -38,12 +38,14 @@ function planPage(
     before.fragments.length !== after.fragments.length
   )
     return null;
-  let blocks: Map<BlockFragmentRecord, HTMLElement> | undefined;
+  // In the order of the page: a later paint finds the place of a block by its neighbours.
+  const blocks = new Map<BlockFragmentRecord, HTMLElement>();
   for (let index = 0; index < after.fragments.length; index += 1) {
     const [old, next] = [before.fragments[index]!, after.fragments[index]!];
-    if (old === next) continue;
     const root = prior.blocks.get(old);
     if (!root || old.id !== next.id) return null;
+    blocks.set(next, root);
+    if (old === next) continue;
     const write =
       old.kind === 'paragraph' && next.kind === 'paragraph'
         ? planPlainParagraphTextPatch(root, old, next, scale)
@@ -56,11 +58,8 @@ function planPage(
       writes.push(write);
       if (next.kind === 'paragraph') changed.add(next.paragraphId);
     }
-    blocks ??= new Map(prior.blocks);
-    blocks.delete(old);
-    blocks.set(next, root);
   }
-  return blocks ?? prior.blocks;
+  return blocks;
 }
 
 /**

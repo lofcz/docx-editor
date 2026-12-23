@@ -7,6 +7,7 @@ import { expect, test } from 'bun:test';
 import { mountPaginatedSurface } from '../../editor/paginated-surface.ts';
 import type { SemanticLayout } from '../../layout/semantic-records.ts';
 import { docx } from '../../editor/__tests__/paginated-surface-fixtures.ts';
+import type { PreserveParagraphRoots } from '../semantic-paint-paragraph-roots.ts';
 import { paintSemanticLayout, paintSemanticLayoutWithAuthorSlots } from '../semantic-paint.ts';
 
 const run = (text: string, bold = false) =>
@@ -85,3 +86,46 @@ for (const [name, paragraph] of [
     expect(paint(after, false)).toBe(null);
     expect(host.innerHTML).toBe(text);
   });
+
+test('a host keeps the blocks of a page when a paragraph is split after a key', () => {
+  const mounted = mountPaginatedSurface(document.createElement('div'), docx(body), { scale: 1 });
+  if (!mounted.ok) throw new Error(mounted.reason);
+  const { surface } = mounted;
+  const at = { paragraphId: surface.session.paragraphIds()[1]!, offset: 12 };
+  surface.setSelection({ anchor: at, head: at });
+  const steps = [surface.layout()];
+  surface.type('i');
+  steps.push(surface.layout());
+  surface.splitParagraph();
+  steps.push(surface.layout());
+  surface.destroy();
+  const host = document.createElement('div');
+  const kept: boolean[] = [];
+  const beforePaint = Object.assign(
+    (_: ReadonlySet<number>, preserve: PreserveParagraphRoots) =>
+      void kept.push(
+        preserve(
+          0,
+          () => true,
+          (root) => root
+        )
+      ),
+    { keepsText: true }
+  );
+  const written = steps.map((layout) =>
+    paintSemanticLayoutWithAuthorSlots(
+      host,
+      layout,
+      { scale: 1 },
+      undefined,
+      'attribute',
+      beforePaint
+    )
+  );
+  expect(written.map((paragraphs) => paragraphs?.size)).toEqual([undefined, 1, undefined]);
+  // The first paint has nothing to keep, and the key calls no host.
+  expect(kept).toEqual([false, true]);
+  const fresh = document.createElement('div');
+  paintSemanticLayout(fresh, steps[2]!, { scale: 1 });
+  expect(host.innerHTML).toBe(fresh.innerHTML);
+});

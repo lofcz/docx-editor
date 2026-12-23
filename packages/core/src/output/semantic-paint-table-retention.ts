@@ -319,13 +319,15 @@ export function planTableTextPatch(
   )
     return null;
   const writes: (() => void)[] = [];
-  const rows = new Map(painted.rows);
+  const rows = new Map<TableRowFragmentRecord, HTMLElement>();
   for (let at = 0; at < after.rows.length; at += 1) {
     const [old, next] = [before.rows[at]!, after.rows[at]!];
-    if (old === next) continue;
     const row = painted.rows.get(old);
+    if (!row) return null;
+    rows.set(next, row);
+    if (old === next) continue;
     if (
-      row?.children.length !== next.cells.length ||
+      row.children.length !== next.cells.length ||
       old.cells.length !== next.cells.length ||
       !sameRecordExcept(old, next, NO_CELLS)
     )
@@ -337,8 +339,6 @@ export function planTableTextPatch(
       if (!write) return null;
       writes.push(write);
     }
-    rows.delete(old);
-    rows.set(next, row);
   }
   return () => {
     for (const write of writes) write();
