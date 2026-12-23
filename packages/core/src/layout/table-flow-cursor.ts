@@ -117,6 +117,4 @@ export interface TableFlowCursor {
 export interface TableFlowPlacementResult {
   /** True when the table paints on the anchor sheet without advancing the body cursor. */
   readonly outOfFlow: boolean;
-  /** The restart did not apply and nothing was placed: the caller paginates the whole table. */
-  readonly restartRefused?: true;
 }

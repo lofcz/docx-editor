@@ -119,10 +119,8 @@ export function* paginateTableInFlowSteps(
   const read = yield* readFlowTable(table, flow);
   if (!read) return { outOfFlow: false };
   const { structure, pinnedBreak, outOfFlow, textFlow, cellDeps } = read;
-  // A restart opens an in-flow table at a page top (`table-page-restart.ts`).
+  // A restart opens a table at the top of a page (`table-page-restart.ts`).
   const resume = flow.resume;
-  if (resume && structure.float && !flow.leavesPage)
-    return { outOfFlow: false, restartRefused: true };
   if (pinnedBreak) flow.cursorY = pinnedBreak.top;
   // Only a table without `w:tblpPr` honors `w:pageBreakBefore` rows (`table-row-page-break.ts`).
   const breaksPages = structure.float === undefined;
@@ -172,10 +170,9 @@ export function* paginateTableInFlowSteps(
   // gives them and push the rows that touch them; see `table-out-of-cell-floats.ts`. Only
   // an in-flow table's first fragment is pushed: after a break the rows are on another sheet.
   const floats =
-    outOfFlow || structure.float
+    outOfFlow || structure.float || resume
       ? null
       : planOutOfCellFloats(structure, table.id, tableLeft, flow.cursorY, cellDeps);
-  if (resume && floats) return { outOfFlow: false, restartRefused: true };
   const tableDeps = terminal.tableTerminalDeps(structure, floats?.deps ?? cellDeps);
   // After `tableDeps`: some minifiers bind a default that names a later `const` to another one.
   /** One row's natural height at the current table origin, without the terminal rule. */

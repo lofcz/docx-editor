@@ -142,6 +142,32 @@ describe('out-of-cell floats push the table rows (mode 14)', () => {
     expect(drawings[0]!.y).toBeGreaterThanOrEqual(0);
   });
 
+  test('a table with such a float keeps every row wherever a page ends in it', () => {
+    const row = (text: string) =>
+      '<w:tr><w:tc><w:tcPr><w:tcW w:w="8800" w:type="dxa"/></w:tcPr>' +
+      `<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc></w:tr>`;
+    const line = '<w:p><w:r><w:t>line</w:t></w:r></w:p>';
+    const names = ['above', ...Array.from({ length: 8 }, (_, at) => `below ${at}`)];
+    for (let lines = 34; lines <= 52; lines += 1) {
+      const { pages } = withRows(
+        { text: 'word', layoutInCell: '0', wrap: 'topAndBottom' },
+        (xml, anchorRow) =>
+          xml
+            .replace('<w:body>', `<w:body>${line.repeat(lines)}`)
+            .replace(anchorRow, row('above') + anchorRow + names.slice(1).map(row).join(''))
+      );
+      const shown = pages.flatMap((page) =>
+        page.fragments.flatMap((fragment) =>
+          fragment.kind === 'table' ? fragment.rows.map((placed) => JSON.stringify(placed)) : []
+        )
+      );
+      expect(shown).toHaveLength(names.length + 1);
+      for (const name of names)
+        expect(shown.filter((placed) => placed.includes(`"${name}"`))).toHaveLength(1);
+      expect(pages.flatMap((page) => page.anchoredDrawings ?? [])).toHaveLength(1);
+    }
+  });
+
   test('a vertically aligned cell keeps the cell-flow handling', () => {
     const page = withRows(
       { text: TEXT, layoutInCell: '0', wrap: 'topAndBottom', centred: true },
