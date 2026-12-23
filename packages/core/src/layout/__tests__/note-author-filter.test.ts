@@ -16,7 +16,6 @@ import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { layoutSemanticDocument, type SemanticLayoutOptions } from '../semantic-layout.ts';
 import type { NotesLayoutInput } from '../note-pagination.ts';
-import { layoutSemanticDocumentWithNotes } from './notes-layout-drain.ts';
 import { paragraphSectionIndexOf } from '../note-paragraph-section-index.ts';
 import { noteReferenceVisible } from '../note-reference-visibility.ts';
 import { revisionAuthorFilter } from '../revision-projection.ts';
@@ -114,9 +113,7 @@ function fixture() {
       displayMode: 'all-markup',
       ...(filter ? { revisionAuthorFilter: filter } : {}),
     };
-    return layoutSemanticDocumentWithNotes(part, sections, options, notes, (next) =>
-      layoutSemanticDocument(part, 1, next)
-    );
+    return layoutSemanticDocument(part, 1, { ...options, notes });
   };
   return { layout };
 }

@@ -261,4 +261,5 @@ export const endNoteSection = (width: number, left: number): SectionFlow => ({
   left,
   sharesSheet: true,
   balances: false,
+  waitsForNotes: true,
 });

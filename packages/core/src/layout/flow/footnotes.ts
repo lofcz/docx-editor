@@ -67,6 +67,11 @@ export class Footnotes {
     const { x, y, width } = contentBox;
     const last = pieces[pieces.length - 1]!;
     const laid = stories.separator(separator, 'footnote', page);
+    const end = last.y + last.height;
+    // A page without room for the notice of a note that goes on leaves it out, and says so.
+    const own = notice ? stories.notice(page) : undefined;
+    const isShown = own !== undefined && end + own.flowHeight <= top + height + 0.001;
+    const isRefused = notice && !isShown && (own !== undefined || stories.noticeIsTooTall(page));
     return {
       kind: 'footnotes',
       placement: this.positionIn(page.section) === 'beneathText' ? 'beneathText' : 'pageBottom',
@@ -84,12 +89,8 @@ export class Footnotes {
           marks
         ),
       })),
-      ...placeContinuationNotice(
-        notice ? stories.notice(page) : undefined,
-        x,
-        y + last.y + last.height,
-        width
-      ),
+      ...placeContinuationNotice(isShown ? own : undefined, x, y + end, width),
+      ...(isRefused ? { fallbackReason: 'note-continuation-notice-height-cap' } : {}),
     };
   }
 

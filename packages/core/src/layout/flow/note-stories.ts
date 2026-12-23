@@ -80,6 +80,20 @@ export class NoteStories {
     return footnoteContinuationNotice(this.input, width, height, options, this.stories);
   }
 
+  /** The document has a continuation notice that no page of this size can show. */
+  noticeIsTooTall({ width, height, section }: NotesPage): boolean {
+    const reasons: string[] = [];
+    footnoteContinuationNotice(
+      this.input,
+      width,
+      height,
+      this.options(section),
+      this.stories,
+      reasons
+    );
+    return reasons.length > 0;
+  }
+
   separator(
     kind: SeparatorKind,
     noteKind: NoteKind,

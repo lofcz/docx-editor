@@ -672,7 +672,7 @@ class Source implements RecordSource {
     });
     const { start } = this.entries[index]!;
     const stream: PageRecord['noteStream'] =
-      start.at === null
+      start.at === null || (content.placed.length === 0 && content.notes)
         ? 'footnote-drain'
         : fragments.length === 0 && isEndNoteRun(section)
           ? 'endnote-overflow'

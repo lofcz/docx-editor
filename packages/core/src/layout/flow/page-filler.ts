@@ -77,6 +77,8 @@ export interface SectionFlow {
   readonly left: number;
   /** It goes on below the section before it, on the same sheet. */
   readonly sharesSheet: boolean;
+  /** Endnotes open below the footnotes that go on, and not beside them on each of their sheets. */
+  readonly waitsForNotes?: boolean;
   /** Its columns end at one height, because the next section shares the sheet. */
   readonly balances: boolean;
   /** The empty mark that ends it takes no room, because the next section is continuous. */

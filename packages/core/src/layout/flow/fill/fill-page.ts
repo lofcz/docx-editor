@@ -19,7 +19,7 @@ import { fillRegions } from './columns/regions.ts';
 import { columnFiller } from './fill-column.ts';
 import { fillBesideDrawings } from './floats/drawing-room.ts';
 import type { FlowRules } from './flow-rules.ts';
-import { fillBesideNotes } from './note-room.ts';
+import { fillBesideNotes, notesFillPage } from './note-room.ts';
 import type { FloatRoom, NoteRoom } from './page-parts.ts';
 import { tableRules } from './table-rows.ts';
 
@@ -117,6 +117,21 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
       return page.text;
     };
     const measured = reader.facts.footnotes?.(environment, height);
+    if (
+      measured &&
+      start.at &&
+      reader.facts.section(section).waitsForNotes &&
+      notesFillPage(measured, start.notes)
+    ) {
+      const page = fillAround({ ...start, at: null }, reader, environment);
+      const { notes, floats } = page.end;
+      return {
+        ...page,
+        start,
+        end: { ...start, notes, floats },
+        reads: { ...page.reads, to: start.at.block },
+      };
+    }
     const {
       text,
       placed: notes,

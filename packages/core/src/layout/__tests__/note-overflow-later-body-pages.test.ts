@@ -244,9 +244,9 @@ describe('body pages after a sectEnd note sheet', () => {
     }
   });
 
-  test('a page that keeps its variant still takes the gutter side of its new number', () => {
+  test('a page takes the variant and the gutter side of its new number', () => {
     // Facing pages: the gutter (36pt) is left on an odd page and right on an even page.
-    // The taller even footer makes the moved pages keep the header and footer they had.
+    // The taller even footer gives the moved pages another room for their text.
     const layout = oddOverflowLayout({
       evenFooterLines: 3,
       gutterTwips: 720,
@@ -257,17 +257,14 @@ describe('body pages after a sectEnd note sheet', () => {
         .flatMap((fragment) => (fragment.kind === 'paragraph' ? fragment.lines : []))
         .flatMap((line) => line.spans.map((span) => span.text))
         .join('');
-    let keptVariant = 0;
     layout.pages.forEach((page, index) => {
       expect(page.contentBox.x - page.box.x).toBe(index % 2 === 0 ? 72 : 36);
       expect(page.header?.box.x).toBe(page.contentBox.x);
       expect(page.footer?.box.x).toBe(page.contentBox.x);
       expect(headerText(page).endsWith(String(index + 1))).toBe(true);
-      if (page.noteStream === undefined && page.header?.variant !== variantFor(index + 1))
-        keptVariant += 1;
+      expect(page.header?.variant).toBe(variantFor(index + 1));
+      expect(page.footer?.variant).toBe(variantFor(index + 1));
     });
-    // The case is real only when some page kept the variant of its earlier number.
-    expect(keptVariant).toBeGreaterThan(0);
   });
 
   test('a blank cover page keeps showing no header or footer', () => {

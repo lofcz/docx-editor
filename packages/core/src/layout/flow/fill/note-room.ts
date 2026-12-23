@@ -91,12 +91,18 @@ export class FootnoteRoom implements NoteRoom {
     return this.state.bottom;
   }
 
+  /** The notes from earlier pages do not end on this one. */
+  get goesOn(): boolean {
+    return this.first.rest.length > 0;
+  }
+
   get cites(): boolean {
     return this.state.cites;
   }
 
   admit(references: readonly NoteReference[], place: ReferencePlace): 'stay' | 'move' {
     let next = this.state;
+    const boxes: NoteBox[] = [];
     for (const reference of references) {
       const before = next.pieces.length + next.rest.length - this.start.length;
       const box = this.notes.footnote(reference, before);
@@ -105,9 +111,35 @@ export class FootnoteRoom implements NoteRoom {
       const added = this.add(next, box, place);
       if (!added) return 'move';
       next = { ...added, cites: true };
+      boxes.push(box);
     }
-    this.state = next;
+    if (boxes.length > 1 && this.isBetterNext(next, boxes, place)) return 'move';
+    // Notes of a later column leave the whole box of this line free, and not only its ink.
+    this.state =
+      boxes.length > 0 && !this.notes.oneColumn && !place.overflows
+        ? { ...next, fit: Math.max(next.fit, Math.min(place.bottom, this.notes.height)) }
+        : next;
     return 'stay';
+  }
+
+  /** A note of the line has no part on this page, and the next one holds all of them whole. */
+  private isBetterNext(
+    state: NoteState,
+    boxes: readonly NoteBox[],
+    place: ReferencePlace
+  ): boolean {
+    const { separators, notice, keepsNoticeRoom } = this.notes;
+    const waits = state.rest.some(
+      ({ scope, at, opened }) => !at && !opened && boxes.some((box) => box.scope === scope)
+    );
+    const taken = separators[state.separator] + (keepsNoticeRoom ? notice : 0);
+    const height = boxes.reduce((sum, box) => sum + box.height, 0);
+    return waits && this.canMove(place) && this.fitsNextPage(height, place, taken);
+  }
+
+  /** A line that is not held by the lines above it, with text of the page before it. */
+  private canMove({ movable, isPair, top }: ReferencePlace): boolean {
+    return movable && !isPair && top >= MIN_FOOTNOTE_BODY_BAND_PT;
   }
 
   mark(): unknown {
@@ -243,15 +275,17 @@ export class FootnoteRoom implements NoteRoom {
     const split = waits ? null : this.split(box, place, floor, state.fit, below);
     // A note that goes on from this line or one above it has ended the text of the page.
     const isLeast = state.rest.length > this.first.rest.length;
-    if (!isLeast && place.movable && !place.isPair && place.top >= MIN_FOOTNOTE_BODY_BAND_PT) {
+    if (!isLeast && this.canMove(place)) {
       // The next page offers the first line of the note, if it holds the whole note or not.
       if (!split) return null;
       const enough = place.isRow
         ? split.piece.lines >= ROW_NOTE_LINES
-        : split.piece.ends
-          ? box.height <= below(place.fit, split.notice) + SAME_HEIGHT
-          : oneColumn && box.opensByLine;
-      if (!enough && this.fitsNextPage(box, place, separator + kept)) return null;
+        : split.notice < kept
+          ? false
+          : split.piece.ends
+            ? box.height <= below(place.fit, split.notice) + SAME_HEIGHT
+            : oneColumn && box.opensByLine;
+      if (!enough && this.fitsNextPage(box.height, place, separator + kept)) return null;
     }
     const next = { scope: box.scope, node: box.node };
     if (!split) return { ...state, rest: [...state.rest, { ...next, at: null, opened: false }] };
@@ -303,12 +337,20 @@ export class FootnoteRoom implements NoteRoom {
     return null;
   }
 
-  /** Whether the next page can hold a note whole, with the part of the block above its line. */
-  private fitsNextPage(box: NoteBox, { bottom, blockTop }: ReferencePlace, taken: number): boolean {
+  /** Whether the next page can hold notes whole, with the part of the block above their line. */
+  private fitsNextPage(
+    notes: number,
+    { bottom, blockTop }: ReferencePlace,
+    taken: number
+  ): boolean {
     const room = noteColumnBudgetPt(this.notes.height, taken) - (bottom - blockTop);
-    return box.height <= room + SAME_HEIGHT;
+    return notes <= room + SAME_HEIGHT;
   }
 }
+
+/** Notes from earlier pages leave no room beside them, except the band that a page keeps for text. */
+export const notesFillPage = (notes: PageNotes, start: readonly CarriedNote[]): boolean =>
+  start.length > 0 && new FootnoteRoom(notes, start, notes.height).goesOn;
 
 /** Text of a page and its notes. */
 export interface PageWithNotes<Text> {

@@ -318,7 +318,7 @@ describe('note overflow sheets under even/odd headers', () => {
    * reference page itself hosts (its reserve keeps the referencing line), so retune here
    * when reserve sizing changes.
    */
-  function parityDoc(footnoteLines = 20): Uint8Array {
+  function parityDoc(footnoteLines = 16): Uint8Array {
     const footnoteParas = Array.from(
       { length: footnoteLines },
       (_, i) => `<w:p><w:r><w:t>Footnote ${i} ${'x'.repeat(60)}</w:t></w:r></w:p>`
