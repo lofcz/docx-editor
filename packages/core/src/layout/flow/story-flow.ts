@@ -11,10 +11,8 @@ import type { FlowPlace, FlowToken, TableRowPlace } from './flow-token.ts';
 import {
   countsAfter,
   countsAfterPage,
-  joinPageSums,
   NO_PAGES,
   readsWrongParity,
-  sumsOfEntry,
   type PageCounts,
   type PageEntry,
   type PageFill,
@@ -260,13 +258,19 @@ export class StoryFlow {
   /** Whether every page keeps its room when the story is `story`, with the same blocks. */
   holdsIn(story: FlowStory): boolean {
     const source = new StorySource(story, this.fillPage);
-    let before = NO_PAGES;
-    for (const page of this.pages()) {
-      if (source.environmentAt(page.start, countsAfter(before)).key !== page.environment)
-        return false;
-      before = joinPageSums(before, sumsOfEntry(page));
-    }
-    return true;
+    const { pages, counts } = this.list();
+    // Pages of a section differ by the side of their number and of their sheet, and by the number
+    // itself only where it sizes a header. One of each kind answers for the others.
+    const keys = new Map<string, string>();
+    return pages.every(({ start, environment }, at) => {
+      const { section, opensSection } = source.placeOf(start);
+      const { index, number } = counts[at]!;
+      const kind = `${opensSection} ${index % 2} ${story.sizedByNumber ? number : number % 2} ${section}`;
+      let key = keys.get(kind);
+      if (key === undefined)
+        keys.set(kind, (key = story.environmentOf(section, counts[at]!, opensSection).key));
+      return key === environment;
+    });
   }
 
   private recheck(): boolean {
