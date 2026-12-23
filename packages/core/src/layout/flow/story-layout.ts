@@ -16,7 +16,6 @@ import type { NoteMarkContext } from '../note-projection.ts';
 import type { PageRefHit } from '../note-ref-hit.ts';
 import { collectBodyNoteReferences } from '../note-reference-visibility.ts';
 import { documentHasFacingPages, geometryForLayout } from '../page-margin-settings.ts';
-import { markBodyOnlyPages } from '../previous-body-pages.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from '../revision-projection.ts';
 import { samePageSize } from '../continuous-section-sheet.ts';
 import { endnotesFollowTable, sectionEndnoteContext } from '../section-endnotes.ts';
@@ -274,7 +273,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
     { revision, pages, ...(options.displayMode ? { displayMode: options.displayMode } : {}) },
     { provisional: options.bodyBlockLimit !== undefined }
   );
-  markBodyOnlyPages(layout.pages);
   if (session) {
     Object.assign(session, {
       story: state,

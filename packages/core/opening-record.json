@@ -874,7 +874,6 @@
     "src/layout/planned-font-faces.ts": 0.86,
     "src/layout/positioned-run-spacing.ts": 0.89,
     "src/layout/prepared-block-memo.ts": 0.67,
-    "src/layout/previous-body-pages.ts": 0.56,
     "src/layout/readonly-map-view.ts": 0.37,
     "src/layout/reparsed-block-matcher.ts": 0.01,
     "src/layout/repeated-header-border-metrics.ts": 0.91,

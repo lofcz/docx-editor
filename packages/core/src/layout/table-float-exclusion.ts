@@ -68,8 +68,6 @@ function floatTableStructure(table: OoxmlElement, width: number, deps: TableFlow
   return base?.float ? read(autofitContextOf(deps)) : base;
 }
 
-export { hasFloatingTables, hasFloatingTablesSteps } from './table-float-discovery.ts';
-
 export function addFloatingTableExclusions(
   pages: readonly Pick<PageRecord, 'fragments'>[],
   drawingZones: ReadonlyMap<number, readonly ExclusionZone[]>,

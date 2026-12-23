@@ -1,10 +1,5 @@
-// A resumed body pass does not read the earlier pages to find note-only sheets.
-//
-// A body pass marks the page list it builds, because it never mints a note sheet. Publication
-// carries the mark through wrappers that keep each sheet in place. `previousBodyLayout` then
-// returns a marked layout without reading a page. A list without the mark, such as one a notes
-// pass published, is still read and loses its note sheets. After each generated edit, Undo,
-// and Redo, the retained session must publish exactly the pages that a fresh pass publishes.
+// A notes pass adds note-only sheets after the body. After each edit, Undo and Redo the retained
+// session publishes exactly the pages that a fresh pass publishes, with those sheets and without.
 import { describe, expect, test } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
 import { readOoxmlPackage } from '../../store/package/ooxml-package.ts';
@@ -14,14 +9,12 @@ import {
   resolveFootnoteProperties,
 } from '../../store/package/note-properties.ts';
 import { TreePackageStore } from '../../store/store/tree-package-store.ts';
-import { carryLayoutReadCaches } from '../layout-read-caches.ts';
 import { TreeDocumentStore } from '../../store/index.ts';
 import type { OoxmlElement, OoxmlPart, TreeDocOp } from '../../store/index.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
-import { previousBodyLayout } from '../previous-body-pages.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
-import type { PageRecord, SemanticLayout } from '../semantic-records.ts';
+import type { SemanticLayout } from '../semantic-records.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -34,11 +27,7 @@ const perPage = 8;
 // 17.4.37) follows paragraph 2 and paragraph count - 6. With `notes`, the last paragraph cites
 // a w:footnote (CT_FtnEdn, 17.11.10) through w:footnoteReference (CT_FtnEdnRef, 17.11.14)
 // that is longer than a page, so the notes pass adds note-only sheets after the body.
-function documentBytes(
-  count: number,
-  notes: boolean,
-  sections: 'normal' | 'center' | 'several' = 'normal'
-): Uint8Array {
+function documentBytes(count: number, notes: boolean): Uint8Array {
   const table = (label: string) =>
     '<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr>' +
     '<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' +
@@ -57,13 +46,7 @@ function documentBytes(
     '</w:tbl>';
   const body: string[] = [];
   for (let i = 0; i < count; i += 1) {
-    // w:sectPr (CT_SectPr, ECMA-376 Part 1 §17.6.18) ends a non-final section.
-    const brk =
-      sections === 'several' && i === count / 2 - 1
-        ? '<w:pPr><w:sectPr/></w:pPr>'
-        : i && i % perPage === 0
-          ? '<w:pPr><w:pageBreakBefore/></w:pPr>'
-          : '';
+    const brk = i && i % perPage === 0 ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : '';
     const cite = notes && i === count - 1 ? '<w:r><w:footnoteReference w:id="1"/></w:r>' : '';
     body.push(`<w:p>${brk}<w:r><w:t>paragraph ${i}</w:t></w:r>${cite}</w:p>`);
     if (i === 2) body.push(table('early'));
@@ -71,9 +54,7 @@ function documentBytes(
   }
   const page =
     '<w:pgSz w:w="4000" w:h="6000"/>' +
-    '<w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0"/>' +
-    // w:vAlign (CT_VerticalJc, §17.6.23) in the final w:sectPr (CT_SectPr, §17.6.17).
-    (sections === 'center' ? '<w:vAlign w:val="center"/>' : '');
+    '<w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0"/>';
   const separator = (type: string, id: number) =>
     `<w:footnote w:type="${type}" w:id="${id}"><w:p><w:r><w:${type}/></w:r></w:p></w:footnote>`;
   const note = Array.from({ length: 80 }, (_, i) => `<w:p><w:r><w:t>note ${i}</w:t></w:r></w:p>`);
@@ -133,12 +114,12 @@ function lay(
             documentFootnoteProps: footnoteProps,
             documentEndnoteProps: endnoteProps,
             measurer,
-            producer: 'previous-body-pages-mark',
+            producer: 'note-only-sheets',
           },
         }
       : {}),
     ...(session ? { session } : {}),
-    producer: 'previous-body-pages-mark',
+    producer: 'note-only-sheets',
   });
 }
 
@@ -163,29 +144,6 @@ function firstCellParagraph(table: OoxmlElement): OoxmlElement {
     return undefined;
   };
   return find(table)!;
-}
-
-/** Counts the reads of each slot of `pages` that `previous-body-pages.ts` makes. */
-function watchPageReads(pages: readonly PageRecord[]): {
-  reads: () => number;
-  restore: () => void;
-} {
-  const slots = pages.map((_, i) => Object.getOwnPropertyDescriptor(pages, i)!);
-  let reads = 0;
-  slots.forEach((slot, i) =>
-    Object.defineProperty(pages, i, {
-      configurable: true,
-      enumerable: slot.enumerable,
-      get() {
-        if (new Error().stack?.includes('previous-body-pages.ts')) reads += 1;
-        return slot.value;
-      },
-    })
-  );
-  return {
-    reads: () => reads,
-    restore: () => slots.forEach((slot, i) => Object.defineProperty(pages, i, slot)),
-  };
 }
 
 type Step = { label: string; ops?: (part: OoxmlPart) => TreeDocOp[]; history?: 'undo' | 'redo' };
@@ -268,7 +226,13 @@ const steps: readonly Step[] = [
   { label: 'undo first paragraph text', history: 'undo' },
 ];
 
-describe('a resumed body pass and note-only sheets', () => {
+/** The pages in full. A row that moved has its place from an addition, so the last bits do not count. */
+const written = ({ pages }: SemanticLayout) =>
+  JSON.stringify(pages, (_, value) =>
+    typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value
+  );
+
+describe('note-only sheets after edits', () => {
   for (const notes of [false, true]) {
     test(`edits, Undo, and Redo ${notes ? 'with' : 'without'} note-only sheets`, () => {
       const loaded = readOoxmlPackage(documentBytes(256, notes));
@@ -293,20 +257,10 @@ describe('a resumed body pass and note-only sheets', () => {
           expect(result.ok, step.label).toBe(true);
         }
         revision += 1;
-        const previous = session.previous!;
-        const watch = watchPageReads(previous.pages);
-        let warm: SemanticLayout;
-        try {
-          warm = lay(store.part, footnotesPart, revision, session);
-        } finally {
-          watch.restore();
-        }
-        // A published body list carries the mark. A list with note sheets has to be read.
-        if (notes) expect(watch.reads(), step.label).toBeGreaterThan(0);
-        else expect(watch.reads(), step.label).toBe(0);
+        const warm = lay(store.part, footnotesPart, revision, session);
         const fresh = lay(store.part, footnotesPart, revision);
         expect(sheets(warm) > 0, step.label).toBe(notes);
-        if (JSON.stringify(warm.pages) !== JSON.stringify(fresh.pages)) mismatches.push(step.label);
+        if (written(warm) !== written(fresh)) mismatches.push(step.label);
       }
       expect(mismatches).toEqual([]);
     }, 120000);
@@ -326,9 +280,6 @@ describe('a resumed body pass and note-only sheets', () => {
       const warm = lay(part, notes, ++revision, session);
       expect(warm.pages.some((p) => p.noteStream !== undefined)).toBe(withSheets);
       expect(warm.pages).toEqual(lay(part, notes, revision).pages);
-      expect(
-        previousBodyLayout(session.previous)!.pages.every((p) => p.noteStream === undefined)
-      ).toBe(true);
     };
     check(true);
     expect(store.applyLifecycleOp({ op: 'deleteNote', noteKind: 'footnote', noteId: 1 }).ok).toBe(
@@ -339,59 +290,5 @@ describe('a resumed body pass and note-only sheets', () => {
     check(true);
     store.redo();
     check(false);
-  });
-
-  for (const kind of ['center', 'several'] as const) {
-    test(`the retained and published lists keep the body mark with section layout ${kind}`, () => {
-      const loaded = readOoxmlPackage(documentBytes(64, false, kind));
-      if (!loaded.ok) throw new Error(loaded.reason);
-      const part = loaded.package.parts.get(loaded.package.mainDocumentPart)!;
-      const session = createLayoutSession();
-      const shown = lay(part, null, 1, session);
-      const retained = session.previous!;
-      if (kind === 'center') expect(shown.pages).not.toBe(retained.pages);
-      // A relabeled list can also have distinct pages before alignment.
-      const copy = { ...retained, pages: [...retained.pages] };
-      carryLayoutReadCaches(retained, shown, copy);
-      for (const layout of [retained, shown, copy]) {
-        const watch = watchPageReads(layout.pages);
-        try {
-          expect(previousBodyLayout(layout)).toBe(layout);
-          expect(watch.reads()).toBe(0);
-        } finally {
-          watch.restore();
-        }
-      }
-    });
-  }
-
-  test('a list without the mark is read once, and loses its note sheets', () => {
-    for (const notes of [false, true]) {
-      const loaded = readOoxmlPackage(documentBytes(64, notes));
-      if (!loaded.ok) throw new Error(loaded.reason);
-      const part = loaded.package.parts.get(loaded.package.mainDocumentPart)!;
-      const footnotesPart = notes ? resolveNotesPart(loaded.package, 'footnote') : null;
-      const published = lay(part, footnotesPart, 1);
-      // A copy that no pass built: the cold path reads it.
-      const copy: SemanticLayout = { ...published, pages: [...published.pages] };
-      const first = watchPageReads(copy.pages);
-      const body = previousBodyLayout(copy)!;
-      first.restore();
-      expect(first.reads()).toBeGreaterThan(0);
-      const expected = copy.pages.filter((page) => page.noteStream === undefined).length;
-      expect(body.pages.length).toBe(expected);
-      expect(body.pages.every((page, index) => page.index === index)).toBe(true);
-      expect(body === copy).toBe(!notes);
-      // The answer is kept: a second request reads no page.
-      const second = watchPageReads(copy.pages);
-      expect(previousBodyLayout(copy)).toBe(body);
-      second.restore();
-      expect(second.reads()).toBe(0);
-      // The stripped list is a body list.
-      const third = watchPageReads(body.pages);
-      expect(previousBodyLayout(body)).toBe(body);
-      third.restore();
-      expect(third.reads()).toBe(0);
-    }
   });
 });

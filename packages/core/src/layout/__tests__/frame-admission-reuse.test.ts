@@ -2,9 +2,8 @@
 //
 // A paragraph is part of a text frame when its `w:pPr` holds `w:framePr` (CT_FramePr, ECMA-376
 // Part 1 §17.3.1.11). A table floats when its `w:tblPr` holds `w:tblpPr` (CT_TblPPr, §17.4.57).
-// The admission check reads only the blocks that a recent block list does not share, and the
-// anchor walk skips the paragraphs of a body without a positioned table. Each layout here must
-// equal a complete layout of the same tree.
+// The anchor walk skips the paragraphs of a body without a positioned table. Each edited layout
+// here must equal a complete layout of the same tree.
 
 import { describe, expect, test } from 'bun:test';
 import {
@@ -14,10 +13,6 @@ import {
   type OoxmlPart,
 } from '@docx-editor.dev/core/store';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
-import {
-  hasParagraphFrames,
-  withoutRecentBlockListsForTest,
-} from '../paragraph-frame-exclusion.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import type { PageRecord } from '../semantic-records.ts';
 import { buildStyleCascadeTable, type StyleCascadeTable } from '../style-cascade.ts';
@@ -89,116 +84,6 @@ const framedByScan = (blocks: readonly OoxmlElement[]) =>
       )
   );
 
-describe('frame admission reads only the blocks a recent list does not share', () => {
-  const pool = blocksOf(
-    load(
-      Array.from({ length: 24 }, (_, index) => paragraph(`p${index}`)).join('') +
-        paragraph('framed a', FRAME) +
-        paragraph('framed b', FRAME) +
-        table()
-    )
-  );
-  const plain = pool.slice(0, 24);
-  const framed = pool.slice(24, 26);
-  const other = pool[26]!;
-
-  test('appending, changing and removing one paragraph do not recheck its neighbors', () => {
-    let reads = 0;
-    const counted = (block: OoxmlElement) =>
-      new Proxy(block, {
-        get(target, key) {
-          if (key === 'children') reads++;
-          return Reflect.get(target, key);
-        },
-      });
-    const blocks = plain.map(counted);
-    expect(hasParagraphFrames(blocks, undefined)).toBe(false);
-    expect(reads).toBe(blocks.length);
-    reads = 0;
-    const longer = [...blocks, counted(plain[0]!)];
-    expect(hasParagraphFrames(longer, undefined)).toBe(false);
-    expect(reads).toBe(1);
-    const changed = [...longer];
-    changed[12] = counted(plain[0]!);
-    expect(hasParagraphFrames(changed, undefined)).toBe(false);
-    expect(reads).toBe(2);
-    expect(
-      hasParagraphFrames(
-        changed.filter((_, i) => i !== 12),
-        undefined
-      )
-    ).toBe(false);
-    expect(reads).toBe(2);
-    const withFrame = [...changed];
-    withFrame[12] = counted(framed[0]!);
-    expect(hasParagraphFrames(withFrame, undefined)).toBe(true);
-    expect(reads).toBe(3);
-  });
-
-  test('growing prefixes, edits and other stories give the plain answer', () => {
-    let seed = 7;
-    const random = (bound: number) => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return seed % bound;
-    };
-    const pick = () => {
-      const roll = random(10);
-      if (roll === 0) return framed[random(framed.length)]!;
-      if (roll === 1) return other;
-      return plain[random(plain.length)]!;
-    };
-    let list: OoxmlElement[] = Array.from({ length: 30 }, () => plain[random(plain.length)]!);
-    const headerStory = [plain[0]!, framed[0]!];
-    let checked = 0;
-    for (let step = 0; step < 2_000; step += 1) {
-      const action = random(7);
-      const next = [...list];
-      if (action === 0) next[random(next.length)] = pick();
-      else if (action === 1) next.splice(random(next.length + 1), 0, pick());
-      else if (action === 2 && next.length > 1) next.splice(random(next.length), 1);
-      else if (action === 3) next.length = Math.max(1, random(next.length + 1));
-      else if (action === 4) next.push(...Array.from({ length: random(6) }, pick));
-      else if (action === 5) {
-        // A header story between two body passes.
-        expect(hasParagraphFrames([...headerStory], undefined)).toBe(true);
-        expect(hasParagraphFrames([plain[1]!], undefined)).toBe(false);
-      } else {
-        // Remove every frame, as an edit that clears `w:framePr`.
-        for (const [index, block] of next.entries())
-          if (framed.includes(block)) next[index] = plain[index % plain.length]!;
-      }
-      list = next;
-      // A sliced open reads growing prefixes of one list.
-      const prefix = list.slice(0, Math.ceil(list.length / 2));
-      expect(hasParagraphFrames(prefix, undefined)).toBe(framedByScan(prefix));
-      expect(hasParagraphFrames(list, undefined)).toBe(framedByScan(list));
-      checked += 1;
-    }
-    expect(checked).toBe(2_000);
-  });
-
-  test('a frame in a shared head or tail, or only in the changed blocks', () => {
-    const base = [...plain.slice(0, 10)];
-    expect(hasParagraphFrames(base, undefined)).toBe(false);
-    const middle = [...base];
-    middle[5] = framed[0]!;
-    expect(hasParagraphFrames(middle, undefined)).toBe(true);
-    const tail = [...middle];
-    tail[0] = plain[20]!;
-    expect(hasParagraphFrames(tail, undefined)).toBe(true);
-    const cleared = [...tail];
-    cleared[5] = plain[5]!;
-    expect(hasParagraphFrames(cleared, undefined)).toBe(false);
-    expect(hasParagraphFrames([...cleared, framed[1]!], undefined)).toBe(true);
-    expect(hasParagraphFrames([], undefined)).toBe(false);
-  });
-
-  test('a style that sets `w:framePr` admits every list', () => {
-    expect(hasParagraphFrames([plain[0]!], STYLES)).toBe(true);
-    expect(hasParagraphFrames([plain[0]!], PLAIN_STYLES)).toBe(false);
-  });
-});
-
 describe('positioned table anchors', () => {
   const prepared = (part: OoxmlPart) =>
     blocksOf(part).map((block) =>
@@ -240,9 +125,9 @@ interface LayoutCase {
   readonly framedAtEnd: boolean;
 }
 
-/** A complete layout, with frame admission reading every block. */
+/** A complete layout of a tree that no pass has seen. */
 function completeLayout(part: OoxmlPart, styles: StyleCascadeTable, revision: number) {
-  return withoutRecentBlockListsForTest(() => layout(structuredClone(part), styles, revision));
+  return layout(structuredClone(part), styles, revision);
 }
 
 function layout(

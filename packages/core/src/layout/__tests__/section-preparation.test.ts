@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import {
   readOoxmlPart,
   TreeDocumentStore,
@@ -13,70 +13,6 @@ import {
   layoutSemanticDocument,
 } from '../index.ts';
 import type { SectionPrepass, SemanticLayoutOptions } from '../semantic-layout.ts';
-import { prepareSectionBlocks } from '../section-preparation.ts';
-import { sectionBlockSlice } from '../section-prepass-inputs.ts';
-
-describe('section preparation reuses immutable inputs', () => {
-  test('only an unchanged section keeps its frame checks after an earlier insertion', () => {
-    const doc = store();
-    const session = createLayoutSession();
-    layoutSemanticDocument(doc.part, 1, { session, measurer: createFixedMeasurer(6, 14) });
-    const { bodies } = session.prepass as SectionPrepass;
-    const first = bodies[0]!;
-    const last = bodies.at(-1)!;
-    const shifted = [last, ...bodies, first];
-    const end = shifted.length - 1;
-    expect(sectionBlockSlice(session, shifted, 1, end)).toBe(bodies);
-    expect(sectionBlockSlice(session, shifted, 0, end)).toEqual([last, ...bodies]);
-    const changed = { ...first };
-    shifted[1] = changed;
-    expect(sectionBlockSlice(session, shifted, 1, end)[0]).toBe(changed);
-    shifted[1] = last;
-    shifted[end - 1] = first;
-    expect(sectionBlockSlice(session, shifted, 1, end)).toEqual(shifted.slice(1, end));
-  });
-
-  test('one replacement prepares one block, even in a large section', () => {
-    const bodies = Array.from({ length: 10_000 }, (_, id) => ({ id }));
-    const prepared = bodies.map((body) => ({ body }));
-    const edited = [...bodies];
-    edited[5000] = { id: 5000 };
-    let calls = 0;
-    const result = prepareSectionBlocks(edited, { bodies, prepared }, (body) => {
-      calls += 1;
-      return { body };
-    });
-    expect(calls).toBe(1);
-    expect(result[4999]).toBe(prepared[4999]);
-    expect(result[5000]).not.toBe(prepared[5000]);
-    expect(result[5001]).toBe(prepared[5001]);
-  });
-
-  test('insertion reuses the shifted tail and removal never retains deleted entries', () => {
-    const bodies = [{ id: 1 }, { id: 2 }, { id: 3 }];
-    const prepared = bodies.map((body) => ({ body }));
-    const inserted = { id: 4 };
-    let calls = 0;
-    const next = [bodies[0]!, inserted, ...bodies.slice(1)];
-    const result = prepareSectionBlocks(next, { bodies, prepared }, (body) => {
-      calls += 1;
-      return { body };
-    });
-    expect(calls).toBe(1);
-    expect(result[2]).toBe(prepared[1]);
-    const removed = prepareSectionBlocks(bodies, { bodies: next, prepared: result }, () => {
-      throw new Error('all surviving nodes were prepared');
-    });
-    expect(removed).toEqual(prepared);
-  });
-
-  test('changed context prepares every block', () => {
-    const bodies = [{}, {}];
-    let calls = 0;
-    prepareSectionBlocks(bodies, null, () => ++calls);
-    expect(calls).toBe(2);
-  });
-});
 
 function store() {
   const loaded = readOoxmlPart(

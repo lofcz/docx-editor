@@ -1,4 +1,3 @@
-import { hasFloatingTables } from '../table-float-exclusion.ts';
 import { paragraphDocumentOrderOf } from '../paragraph-document-order.ts';
 import { positionedTableAnchors } from '../table-float-position.ts';
 import { describe, expect, test } from 'bun:test';
@@ -442,7 +441,6 @@ test('document-order and float-anchor probes retain the same table memo in expli
     const { table } = open();
     const blocks = [{ kind: 'table' as const, table, key: 'table' }];
     const first = readTableStructure(table, 200, 0, undefined, 'all-markup', undefined, mode);
-    hasFloatingTables([table], 200, undefined, 'all-markup', undefined, mode);
     paragraphDocumentOrderOf(blocks, 200, undefined, 'all-markup', undefined, mode);
     positionedTableAnchors(blocks, 200, undefined, 'all-markup', undefined, mode);
     expect(readTableStructure(table, 200, 0, undefined, 'all-markup', undefined, mode)).toBe(first);

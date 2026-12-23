@@ -60,21 +60,6 @@ export function textWrappingBreakClearOf(
   return undefined;
 }
 
-/** Whether a paragraph holds a line break that clears floating objects. */
-export function holdsClearingBreak(paragraph: OoxmlNode): boolean {
-  const stack: OoxmlNode[] = [paragraph];
-  // Bounded by the tree's own node count; every node is visited once.
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    if (node.kind === 'hardBreak') {
-      if (textWrappingBreakClearOf(node)) return true;
-      continue;
-    }
-    if ('children' in node) for (const child of node.children) stack.push(child);
-  }
-  return false;
-}
-
 /** Break fields a layout piece carries for a typed `w:br` / `w:cr`. */
 export function hardBreakPieceFields(node: OoxmlHardBreakNode): {
   readonly breakKind: HardBreakKind;

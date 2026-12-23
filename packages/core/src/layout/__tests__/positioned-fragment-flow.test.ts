@@ -4,7 +4,6 @@ import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.
 import type { ParagraphFragmentRecord } from '../semantic-records.ts';
 import { summarizeFlushedPage } from '../field-page-furniture.ts';
 import { hitTestFragments } from '../semantic-hit-test.ts';
-import { hasFlowFragments } from '../table-float-position.ts';
 import { fragmentFlowBottom, shiftParagraphFragment } from '../note-fragment-geometry.ts';
 
 function fixture() {
@@ -28,8 +27,6 @@ test('positioned paragraph ink does not consume column or ordinary story flow', 
   const bottom = body.box.y + body.box.height;
   expect(fragmentFlowBottom(page.fragments)).toBe(bottom);
   expect(summarizeFlushedPage(page.fragments, 0).usedBottom).toBe(bottom);
-  expect(hasFlowFragments([frame], 0)).toBe(false);
-  expect(hasFlowFragments(page.fragments, 0)).toBe(true);
   expect(fragmentFlowBottom([frame])).toBe(0);
 });
 

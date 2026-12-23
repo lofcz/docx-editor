@@ -87,14 +87,6 @@ export const reads = {
     pageCounters: ['displayIds'],
     test: 'editor/__tests__/document-order-reuse.test.ts',
   },
-  'layout.bodyPages': {
-    question: 'Which pages can the next body layout reuse without note-only sheets?',
-    owner: 'layout/previous-body-pages.ts#previousBodyLayout',
-    inputs: 'Page list and note-only sheets inserted after body layout',
-    lifetime: 'Per immutable page list. A body pass marks its list before the notes pass.',
-    work: 'Page entries inspected before a body pass resumes',
-    test: 'layout/__tests__/previous-body-pages-mark.test.ts',
-  },
   'layout.position': {
     question: 'Where is this paragraph in an immutable order?',
     owner: 'layout/document-order.ts#paragraphIndexIn',
@@ -156,14 +148,6 @@ export const reads = {
     lifetime: 'Per page and layout. Each new layout combines page lists.',
     work: 'Page lists built and IDs combined',
     test: 'editor/__tests__/text-highlights.test.ts',
-  },
-  'layout.characterWrap': {
-    question: 'Can an earlier wrap change the position of its own anchor character?',
-    owner: 'layout/character-wrap-seed.ts#characterWrapMayMove',
-    inputs: 'Previous wrap pages, current pages and the first changed flow input',
-    lifetime: 'One layout pass. Pages completed before the edit keep their wrap.',
-    work: 'Short passes over the picture pages. Full passes only when the picture moves',
-    test: 'layout/__tests__/page-framed-cycle.test.ts',
   },
   'layout.autofitSpacing': {
     question: 'Does this text need automatic gaps when the table fits its columns?',
@@ -277,14 +261,6 @@ export const reads = {
     lifetime: 'One paint pass. Capture the old rows before repainting the first body table.',
     work: 'Retained block maps read and moved row elements reused',
     test: 'output/__tests__/paint-input-reads.test.ts',
-  },
-  'output.movedSheets': {
-    question: 'Which painted sheets can move after a page count change?',
-    owner: 'output/semantic-paint-moved-sheets.ts#pageMoves',
-    inputs: 'Previous painted pages, new layout pages, visible page indexes, and facing pages',
-    lifetime: 'One paint pass with unchanged parameters. Each retained page can move once.',
-    work: 'Visible sheet comparisons in a viewport. One shared block search in a full paint.',
-    test: 'output/__tests__/semantic-paint-moved-sheets.test.ts',
   },
   'output.drawingKeys': {
     question: 'Which image URLs and elements must survive repainting?',

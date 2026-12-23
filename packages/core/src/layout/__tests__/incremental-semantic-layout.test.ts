@@ -19,7 +19,7 @@ import {
   type SemanticLayout,
 } from '../index.ts';
 import { sharingNodes } from './shared-nodes.ts';
-import { fragmentSignature, sameFragments } from '../semantic-fragment-signature.ts';
+import { fragmentSignature } from '../semantic-fragment-signature.ts';
 import type {
   BlockFragmentRecord,
   LineRecord,
@@ -389,8 +389,8 @@ describe('the cache and the session compose (tasks 9.2, 9.3)', () => {
       contentId: 'content-1',
     });
 
-    expect(sameFragments([pending], [samePending])).toBe(true);
-    expect(sameFragments([pending], [ready])).toBe(false);
+    expect(fragmentSignature(samePending)).toBe(fragmentSignature(pending));
+    expect(fragmentSignature(ready)).not.toBe(fragmentSignature(pending));
   });
 });
 
@@ -455,7 +455,6 @@ describe('every published field of a fragment participates in its signature', ()
       const base = openPageFragment();
       const moved = vary(base);
       expect(fragmentSignature(moved)).not.toBe(fragmentSignature(base));
-      expect(sameFragments([base], [moved])).toBe(false);
     });
   }
 
@@ -466,7 +465,6 @@ describe('every published field of a fragment participates in its signature', ()
       lines: base.lines.map((line) => ({ ...line })),
     };
     expect(fragmentSignature(rebuilt)).toBe(fragmentSignature(base));
-    expect(sameFragments([base], [rebuilt])).toBe(true);
   });
 });
 

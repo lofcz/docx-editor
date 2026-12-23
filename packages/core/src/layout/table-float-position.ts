@@ -1,8 +1,5 @@
 // Vertical placement for top-level `w:tblpPr` tables.
 
-import { sha256FontBytes } from '../store/package/sha256.ts';
-import { framedTokenJoin } from './layout-cache.ts';
-import { isOutOfFlowFragment } from './fragment-flow.ts';
 import { marginInset } from './page-body-margins.ts';
 
 import type { OoxmlElement, OoxmlProperty } from '@docx-editor.dev/core/store';
@@ -12,7 +9,6 @@ import { readTableStructure, type TableFloatPosition } from './semantic-table.ts
 import type { StyleCascadeTable } from './style-cascade.ts';
 import { noteFloatStack } from './table-float-frame.ts';
 import { sameTablePosition } from './table-float-stack.ts';
-import type { ExclusionZone } from './drawing-exclusion.ts';
 
 type PositionedTableFragment = TableFragmentRecord & { readonly outOfFlow: true };
 
@@ -76,7 +72,6 @@ export function positionedTablesByAnchor(
   return mutable;
 }
 
-/** Resolve each sheet-positioned table to the next regular paragraph in document order. */
 /**
  * The paragraph before `before`. A page-positioned table after a section's mark has no next
  * paragraph in its section (`continuous-section-sheet.ts`); it anchors on the mark instead.
@@ -96,6 +91,7 @@ function previousParagraphId(
   return undefined;
 }
 
+/** Resolve each sheet-positioned table to the next regular paragraph in document order. */
 export function positionedTableAnchors(
   blocks: readonly PositionableBlock[],
   contentWidth: number,
@@ -180,171 +176,6 @@ export function positionedTableAnchors(
   });
 }
 
-function sameAnchorSignals(
-  left: readonly PositionedTableAnchorSignal[] | undefined,
-  right: readonly PositionedTableAnchorSignal[]
-): boolean {
-  const values = left ?? [];
-  return (
-    values.length === right.length &&
-    values.every(
-      (value, index) =>
-        value.anchorId === right[index]!.anchorId &&
-        value.column === right[index]!.column &&
-        value.fragmentIndex === right[index]!.fragmentIndex &&
-        value.anchorY === right[index]!.anchorY
-    )
-  );
-}
-
-export interface PendingPositionedTableTokens {
-  readonly token: string;
-  readonly previous: PendingPositionedTableTokens | undefined;
-  readonly length: number;
-  readonly signature: string;
-}
-
-interface PositionedTableCheckpointState {
-  readonly pendingPositionedTableTokens?: PendingPositionedTableTokens;
-  readonly positionedTableAnchorSignals?: readonly PositionedTableAnchorSignal[];
-}
-
-export function samePositionedTableCheckpoints(
-  left: PositionedTableCheckpointState,
-  right: PositionedTableCheckpointState
-): boolean {
-  const pending = right.pendingPositionedTableTokens;
-  const priorTokens = left.pendingPositionedTableTokens;
-  return (
-    (pending === priorTokens ||
-      (pending?.length === priorTokens?.length && pending?.signature === priorTokens?.signature)) &&
-    sameAnchorSignals(left.positionedTableAnchorSignals, right.positionedTableAnchorSignals ?? [])
-  );
-}
-
-/** Capture, restore, and compare the deferred-table portion of a flow checkpoint. */
-export function positionedTableFlow(
-  positionedTables: readonly PositionedTableAnchor[],
-  flowKeys: readonly string[]
-) {
-  const tokenById = new Map<string, string>();
-  const idByToken = new Map<string, string>();
-  const anchorIds = new Set<string>();
-  for (const positioned of positionedTables) {
-    const token = JSON.stringify([positioned.table.id, flowKeys[positioned.sourceIndex]]);
-    tokenById.set(positioned.table.id, token);
-    idByToken.set(token, positioned.table.id);
-    anchorIds.add(positioned.anchorId);
-  }
-  let pending: PendingPositionedTableTokens | undefined;
-  const append = (token: string): void => {
-    pending = {
-      token,
-      previous: pending,
-      length: (pending?.length ?? 0) + 1,
-      signature: sha256FontBytes(
-        new TextEncoder().encode(framedTokenJoin([pending?.signature ?? '', token]))
-      ),
-    };
-  };
-  // Publication only removes IDs. Rebuild once after a removal, never at each addition.
-  const sync = (ids: ReadonlySet<string>): void => {
-    if ((pending?.length ?? 0) === ids.size) return;
-    pending = undefined;
-    for (const id of ids) {
-      const token = tokenById.get(id);
-      if (token) append(token);
-    }
-  };
-  return {
-    add(ids: Set<string>, id: string): void {
-      sync(ids);
-      if (ids.has(id)) return;
-      const token = tokenById.get(id);
-      if (!token) return;
-      ids.add(id);
-      append(token);
-    },
-    /**
-     * Note an in-flow table as the anchor of the floating tables before it, and return where
-     * the table itself starts: below those floats, or below a page-positioned float spanning
-     * the column, when their bands cross its top. An `ordinary` table, without `w:tblpPr`,
-     * leaves the floats it anchors to its own clearance, which can place it beside them.
-     */
-    noteTable(
-      signals: PositionedTableAnchorSignal[],
-      tableId: string,
-      column: number,
-      fragmentIndex: number,
-      top: number,
-      zones: readonly ExclusionZone[],
-      ordinary = false
-    ): number {
-      if (anchorIds.has(tableId))
-        signals.push({ anchorId: tableId, column, fragmentIndex, anchorY: top });
-      let start = top;
-      for (const zone of zones) {
-        const band = zone.verticalBand;
-        if (zone.sourceKind !== 'table') continue;
-        // A page-positioned w:tblpPr (CT_TblPPr, ECMA-376 Part 1 §17.4.57)
-        // can enter immediate placement beside another object. Its own square
-        // wrap zone from the previous pass constrains the following lines,
-        // not the cursor that places their table.
-        if (zone.input.mode === 'square' && zone.drawingNodeId === `table:${tableId}`) continue;
-        if (zone.pageFramedBand !== true && (zone.anchorParagraphId !== tableId || ordinary))
-          continue;
-        if (band.y <= start + 0.001 && band.y + band.height > start) start = band.y + band.height;
-      }
-      return start;
-    },
-    note(
-      signals: PositionedTableAnchorSignal[],
-      anchorId: string,
-      column: number,
-      fragmentIndex: number,
-      anchorY: number
-    ): void {
-      if (anchorIds.has(anchorId)) signals.push({ anchorId, column, fragmentIndex, anchorY });
-    },
-    checkpoint(pendingIds: ReadonlySet<string>, signals: readonly PositionedTableAnchorSignal[]) {
-      sync(pendingIds);
-      return {
-        pendingPositionedTableTokens: pending,
-        positionedTableAnchorSignals: [...signals],
-      };
-    },
-    restore(
-      checkpoint: PositionedTableCheckpointState,
-      pendingIds: Set<string>,
-      signals: PositionedTableAnchorSignal[]
-    ): void {
-      pendingIds.clear();
-      const tokens: string[] = [];
-      for (let node = checkpoint.pendingPositionedTableTokens; node; node = node.previous)
-        tokens.push(node.token);
-      for (let index = tokens.length - 1; index >= 0; index--) {
-        const id = idByToken.get(tokens[index]!);
-        if (id) pendingIds.add(id);
-      }
-      pending = checkpoint.pendingPositionedTableTokens;
-      sync(pendingIds);
-      signals.splice(0, signals.length, ...(checkpoint.positionedTableAnchorSignals ?? []));
-    },
-    same(
-      priorTokens: PendingPositionedTableTokens | undefined,
-      priorSignals: readonly PositionedTableAnchorSignal[] | undefined,
-      pendingIds: ReadonlySet<string>,
-      signals: readonly PositionedTableAnchorSignal[]
-    ): boolean {
-      sync(pendingIds);
-      return samePositionedTableCheckpoints(
-        { pendingPositionedTableTokens: priorTokens, positionedTableAnchorSignals: priorSignals },
-        { pendingPositionedTableTokens: pending, positionedTableAnchorSignals: signals }
-      );
-    },
-  };
-}
-
 /** True when a table paints on its anchor sheet without consuming body flow. */
 export function isOutOfFlowTableFragment(
   fragment: BlockFragmentRecord
@@ -388,22 +219,6 @@ export function bodyTableVerticalAnchorFrames(
     },
     page: { top: -input.contentInsetTop, height: input.pageHeight },
   };
-}
-
-/**
- * True when the current region holds body-flow content. A floating table is not flow content,
- * nor is the last fragment of a broken text-anchored table that text wraps beside.
- */
-export function hasFlowFragments(
-  fragments: readonly BlockFragmentRecord[],
-  start: number
-): boolean {
-  for (let index = start; index < fragments.length; index += 1) {
-    const fragment = fragments[index]!;
-    if (!isOutOfFlowFragment(fragment) && !(fragment.kind === 'table' && fragment.floatingWrap))
-      return true;
-  }
-  return false;
 }
 
 /**
