@@ -5110,7 +5110,7 @@ export function mountPaginatedSurface(
       revealTravelledTo,
       selection: () => selection,
       completeOpening: () => completeProgressiveOpen(surface),
-      measureOpeningCaret: () => openThroughCaret(surface, collapsedCaretPosition(), layoutSession),
+      measureOpeningCaret: () => openThroughCaret(surface, collapsedCaretPosition()),
       shown: hiddenMarks.shown,
       active: () => hfScope?.getActive() ?? null,
       notes: () => noteOps,
@@ -6615,10 +6615,6 @@ export function mountPaginatedSurface(
         setLimit: (limit) => (openingBlockLimit = limit),
         bodyBlockCount: () => bodyBlockCountOf(layoutSession),
         openingCaret: () => {
-          // A notes pass records its reserves even when this prefix contains no reference.
-          // Keep the normal cuts for w:footnoteReference (CT_FtnEdnRef, ECMA-376 Part 1
-          // §17.11.14) and w:endnoteReference (CT_FtnEdnRef, §17.11.7).
-          if (layoutSession.notePageBottomReserves !== null || layoutSession.notes !== null) return;
           if (storyScope().kind === 'body' && !textboxEditing?.active())
             return collapsedCaretPosition()?.paragraphId;
         },

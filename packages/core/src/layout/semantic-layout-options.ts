@@ -60,13 +60,8 @@ export interface SemanticLayoutOptions {
    */
   readonly producer?: string;
   /**
-   * Incremental placement across revisions (task 9.3).
-   *
-   * Holds the previous complete layout and a flow checkpoint per paragraph, so a pass can
-   * resume just before the first affected paragraph instead of re-placing the document from
-   * the top, and can stop early when the flow reconverges with the previous run.
-   *
-   * Multi-section documents keep per-section child sessions on {@link LayoutSession.multi}.
+   * What the layout before this one left. With it only the blocks that changed are laid out, and
+   * only the pages that read them are filled.
    */
   readonly session?: LayoutSession;
   /** Header/footer stories to attach per page; absent means no furniture. */

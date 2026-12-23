@@ -288,7 +288,6 @@ describe('multi-section page identity and invalidation', () => {
     );
     const incremental = lay(part, 2, session);
     expect(shapeOf(incremental)).toBe(shapeOf(lay(part, 2)));
-    expect(session.multi).toBeNull();
   });
 });
 

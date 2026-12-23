@@ -1,12 +1,12 @@
-// Incremental layout session state (single- and multi-section).
+// What a layout of a document leaves for the next one.
 //
-// Separate from the paragraph break cache: the cache stores how a paragraph BREAKS; this
-// stores where the flow WAS. One survives reflow, the other is invalidated by it.
+// Separate from the paragraph break cache: the cache stores how a paragraph BREAKS, this stores the
+// pages and the blocks on them.
 
 import { adoptSessionBreakCache } from './session-layout-options.ts';
 import type { PendingParagraphFrames } from './paragraph-frame-flow.ts';
 import type { AnchoredDrawingRecord } from './drawing-layout.ts';
-import type { PageRecord, SemanticLayout } from './semantic-records.ts';
+import type { SemanticLayout } from './semantic-records.ts';
 import type { PositionedTableAnchorSignal } from './table-float-position.ts';
 
 /** The flow state as it stood immediately before one block was placed. */
@@ -61,139 +61,23 @@ export interface LayoutSessionStats {
   readonly fullPasses: number;
 }
 
-/** One section's place on the previous document sheet stack. */
-export interface SectionStackSpan {
-  readonly startIndex: number;
-  readonly pageCount: number;
-  readonly sheetY: number;
-  /** Remapped pages (projectors intact) from the last pass for this section. */
-  readonly remappedPages: readonly PageRecord[];
-  /**
-   * The section-local pages this span's pass returned — identity evidence for reuse. (On a
-   * continuous section the host tail merges instead of remapping, so `remappedPages` covers
-   * only the overflow sheets while this list still holds every returned page.)
-   *
-   * A section can lay out more than once inside one document pass (a reserve re-run, a
-   * balancing probe), and the last run then reports "nothing placed" against its OWN session
-   * even though an earlier run this pass rebuilt the pages. Counts and stats cannot tell
-   * those apart; only these object identities can say the span still describes the pages the
-   * section just returned.
-   */
-  readonly sourcePages: readonly PageRecord[];
-  /** The blank parity sheet published in front of the section, kept for identity reuse. */
-  readonly paritySheet?: PageRecord;
-}
-
-/** Orchestrator state for multi-section incremental layout. */
-export interface MultiSectionLayoutState {
-  structureKey: string;
-  /** Each section's part of {@link structureKey}, so an added section keeps the others. */
-  sectionKeys: readonly string[];
-  sections: LayoutSession[];
-  spans: SectionStackSpan[];
-  previousRemapped: readonly PageRecord[];
-  previousFinalized: SemanticLayout | null;
-  previousPageCount: number;
-  /**
-   * The PAGEREF assignment token of the pages behind `previousFinalized`. A target can move
-   * sheets while the TOC page's own remapped record stays identity-unchanged, so the finalized
-   * restore must compare this before handing back a previously substituted sheet.
-   */
-  previousPageRefToken: string;
-}
-
 /**
- * Carried-over state that makes layout incremental.
+ * What one layout of a document leaves for the next one.
  *
- * A caller creates one and hands the SAME object back each pass. It holds the previous pages, the
- * per-block cache keys and the flow checkpoints a pass resumes from, so an edit low in a document
- * re-lays only what follows it. A no-change pass returns the previous pages by identity.
+ * A caller creates one and hands the SAME object back each pass. With it a pass lays out the blocks
+ * that an edit changed and the pages that read them. A pass that changes nothing gives back the
+ * pages it had. A section of a document with several has one of its own (`StoryState.sections`).
  */
 export interface LayoutSession {
   /** @internal Mutable across passes; a caller only creates one and passes it back. */
   previous: SemanticLayout | null;
-  checkpoints: FlowCheckpoint[];
-  keys: string[];
-  /** Geometry and flow context of the previous pass; a change forces a full pass. */
-  context: string;
-  /**
-   * Compare the producer separately from {@link context} to avoid copying it
-   * into the context of every section on every pass.
-   *
-   * Optional so a session literal built before this field existed still type-checks; an
-   * absent producer never matches and forces a conservative full pass.
-   */
-  producer?: string;
-  /**
-   * Whether the previous pass read page PARITY: even/odd header variants, or an anchored
-   * drawing positioned against an inside/outside frame or alignment.
-   *
-   * The document page index is not part of {@link context} — page numbers re-project at
-   * finalize and page shells renumber at remap — so parity is the only page-position input
-   * that can invalidate a section's layout. Tracked separately so the common document pays
-   * nothing for a start-index shift.
-   */
-  parityDependent: boolean;
-  /** Parity (0/1) of the document page index this session's layout started on. */
-  startPageParity: number;
-  /**
-   * The section's memoized prepass (prepared blocks, cache keys, flow keys, document
-   * order), reused verbatim while its inputs are unchanged. Opaque here: the shape is
-   * owned by `semantic-layout.ts`, which is the only reader and writer.
-   */
+  /** The prepared blocks of the section (`section-blocks.ts`), read and written by its pass. */
   prepass: unknown;
   /** The boxes of this section's paragraphs, and where they stand (`kept-pages.ts`). @internal */
   boxes?: import('./boxes/section-boxes.ts').SectionBoxes | null;
   /** The pages of the whole body in the page flow (`flow/story-layout.ts`). @internal */
   story?: import('./flow/story-layout.ts').StoryState | null;
-  /**
-   * The notes pass's memoized state (reference hits, mark contexts, per-page attach
-   * results), reused while its inputs are unchanged. Opaque here: the shape is owned by
-   * `note-pagination.ts`, which is the only reader and writer.
-   */
-  notes: unknown;
-  /** Line counter at the start of the previous pass, for translating reused section counts. */
-  startLineCounter: number;
-  /**
-   * Line counter after the last block of the previous pass.
-   *
-   * Multi-section orchestration threads a global line counter across sections; early-exit
-   * paths (unchanged / converged) must report this rather than the resume cursor.
-   */
-  endLineCounter: number;
-  /**
-   * Flow state after the last block of the previous pass, for a section that CONTINUES
-   * onto this one's last sheet (`w:type="continuous"`).
-   *
-   * `endCursorY` is the used height of that sheet's content column; `endSpaceAfter` is the
-   * trailing paragraph spacing still eligible for adjacent-spacing collapse. Reported by
-   * the early-exit paths (unchanged / converged) for the same reason as
-   * {@link endLineCounter}: the resume cursor is not the end of the flow.
-   */
-  endCursorY: number;
-  endSpaceAfter: number;
-  /** Whether the last page of that pass was still open (no trailing page break). */
-  endsOpenPage: boolean;
   stats: LayoutSessionStats;
-  /**
-   * Column-height limit chosen by the last balanced multi-column pass, or null when the
-   * last pass did not balance.
-   *
-   * Lets the next pass try the remembered limit FIRST: an unchanged balanced section
-   * early-exits on that single attempt instead of re-running the natural pass and the
-   * whole balance search every time.
-   */
-  balanceLimit: number | null;
-  /** Present when the last pass was multi-section; child sessions live here. */
-  multi: MultiSectionLayoutState | null;
-  /**
-   * Page-bottom footnote reserves from the last published notes layout.
-   *
-   * Seeded into the next {@link layoutSemanticDocumentWithNotesSteps} call so the first body
-   * pass already matches the reserved context key — without this, every notes document
-   * starts empty, mismatches, and throws away the session on reflow.
-   */
-  notePageBottomReserves: ReadonlyMap<number, number> | null;
 }
 
 /**
@@ -202,25 +86,10 @@ export interface LayoutSession {
 export function createLayoutSession(): LayoutSession {
   return {
     previous: null,
-    checkpoints: [],
-    keys: [],
-    context: '',
-    producer: '',
-    parityDependent: false,
-    startPageParity: 0,
     prepass: null,
     boxes: null,
     story: null,
-    startLineCounter: 0,
-    endLineCounter: 0,
-    endCursorY: 0,
-    endSpaceAfter: 0,
-    endsOpenPage: true,
     stats: { placed: 0, total: 0, reusedPages: 0, fullPasses: 0 },
-    balanceLimit: null,
-    multi: null,
-    notePageBottomReserves: null,
-    notes: null,
   };
 }
 
@@ -228,25 +97,10 @@ export function createLayoutSession(): LayoutSession {
 export function replaceLayoutSession(target: LayoutSession, source: LayoutSession): void {
   const replacement = {
     previous: source.previous,
-    checkpoints: source.checkpoints,
-    keys: source.keys,
-    context: source.context,
-    producer: source.producer,
-    parityDependent: source.parityDependent,
-    startPageParity: source.startPageParity,
     prepass: source.prepass,
     boxes: source.boxes,
     story: source.story,
-    notes: source.notes,
-    startLineCounter: source.startLineCounter,
-    endLineCounter: source.endLineCounter,
-    endCursorY: source.endCursorY,
-    endSpaceAfter: source.endSpaceAfter,
-    endsOpenPage: source.endsOpenPage,
     stats: source.stats,
-    balanceLimit: source.balanceLimit,
-    multi: source.multi,
-    notePageBottomReserves: source.notePageBottomReserves,
   } satisfies LayoutSession & Record<keyof LayoutSession, unknown>;
   Object.assign(target, replacement);
   adoptSessionBreakCache(target, source);

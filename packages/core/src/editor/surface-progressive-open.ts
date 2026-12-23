@@ -621,15 +621,8 @@ export function completeProgressiveOpen(surface: object): boolean {
 }
 
 /** Publish a complete prefix for an arrow key. An already started pass can go farther. */
-export function openThroughCaret(
-  surface: object,
-  caret: SemanticPosition | null,
-  session: LayoutSession
-): void {
-  // A note beyond these pages can change the space for the body. Keep
-  // the full layout for w:footnoteReference (§17.11.14) and
-  // w:endnoteReference (§17.11.7), both CT_FtnEdnRef.
-  if (!caret || session.notes !== null || session.notePageBottomReserves !== null) return;
+export function openThroughCaret(surface: object, caret: SemanticPosition | null): void {
+  if (!caret) return;
   drainOpening(surface, { paragraphId: caret.paragraphId, published: false });
 }
 

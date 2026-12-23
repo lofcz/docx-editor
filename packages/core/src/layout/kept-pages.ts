@@ -375,7 +375,6 @@ export class KeptPages {
     if (was?.kind !== 'table' || now?.kind !== 'table' || !section.tables) return 'not-in-flow';
     if (was !== (this.contents.get(prepared.id)?.node ?? prepared)) return 'projected';
     // Room for notes is decided from the lines of all cells.
-    if (session.notePageBottomReserves?.size) return 'content';
     const span = { from: pages[0]!, to: pages[pages.length - 1]! };
     const { deps } = section.tables;
     const changed = pagesWithCellText(was, now, shown.pages, span, blocks, deps);
@@ -390,7 +389,7 @@ export class KeptPages {
 
   /** The section and the place of a body block. */
   private find(session: LayoutSession, blockId: string): FoundBlock | null {
-    const sections = session.story?.sections ?? session.multi?.sections ?? [session];
+    const sections = session.story?.sections ?? [session];
     const near = this.nearSection;
     const ordered = near && sections.includes(near) ? [near, ...sections] : sections;
     for (const section of ordered) {

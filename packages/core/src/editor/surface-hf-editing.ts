@@ -35,27 +35,13 @@ import {
  * header may be referenced by several, and their page geometry can differ. Without this the
  * entry defaulted to section 0, so double-clicking the header on a landscape page answered
  * with the first section's portrait width — which is the ruler's clamp and the grid width
- * `insertTableOp` divides.
- *
- * A single-section document has no spans and every page belongs to section 0.
+ * `insertTableOp` divides. Before the first layout every page belongs to section 0.
  */
 export function sectionForPage(
   layout: LayoutSession,
   pageIndex: number
 ): { sectionIndex: number; sectionStart: number } {
-  if (layout.story) return layout.story.flow.sectionOfPage(pageIndex);
-  const spans = layout.multi?.spans;
-  let sectionIndex = 0;
-  let sectionStart = 0;
-  if (spans && spans.length > 0) {
-    for (let index = 0; index < spans.length; index += 1) {
-      const span = spans[index]!;
-      sectionIndex = index;
-      sectionStart = span.startIndex;
-      if (pageIndex < span.startIndex + span.pageCount) break;
-    }
-  }
-  return { sectionIndex, sectionStart };
+  return layout.story?.flow.sectionOfPage(pageIndex) ?? { sectionIndex: 0, sectionStart: 0 };
 }
 
 export type HeaderFooterStateSnapshot = {

@@ -246,12 +246,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
     Object.assign(session, {
       story: state,
       previous: layout,
-      multi: null,
-      notes: null,
-      notePageBottomReserves: null,
-      checkpoints: [],
-      keys: [],
-      context: '',
       stats: {
         placed: flow.made,
         total: flow.blocks,
