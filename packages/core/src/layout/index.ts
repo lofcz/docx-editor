@@ -6,8 +6,8 @@ export type { InlineDrawingFormatting } from './inline-drawing-formatting.ts';
  * `TextShaper`, so the same code paginates in a browser and on a server. Points everywhere;
  * twips convert at property-read boundaries.
  *
- * Incremental by construction: per-block cache keys and flow checkpoints mean a pass that
- * changes nothing returns the previous pages by identity.
+ * Incremental by construction: a session keeps the boxes of the blocks and the pages, so a pass
+ * that changes nothing returns the previous pages by identity.
  *
  * @packageDocumentation
  * @public

@@ -402,8 +402,8 @@ export function createBodySelection(host: BodySelectionHost) {
     return copy;
   }
 
-  // One long selection can rewrite most of the body. Preserve the same
-  // pagination checkpoints for a format command as for a replacement.
+  // One long selection can rewrite most of the body. Keep the same
+  // pages for a format command as for a replacement.
   function beforeFormat(ops: readonly TreeDocOp[]) {
     if (ops.length < 2048 || host.shared || !host.directBody()) return;
     if (
@@ -540,7 +540,7 @@ export function createBodySelection(host: BodySelectionHost) {
     return saved.cut;
   }
 
-  // Keep one set of pagination checkpoints for this exact undo/redo pair.
+  // Keep one set of pages for this exact undo/redo pair.
   // Normal layout still checks keys, fonts and page geometry before reuse.
   function beforeLayout(revision: number) {
     prepared = undefined;

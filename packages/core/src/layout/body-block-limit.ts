@@ -1,8 +1,8 @@
 // The growing prefix a large open lays out in separate tasks (`bodyBlockLimit`).
 //
-// Each pass lays out the first N body blocks and resumes from the last pass through the
-// session's checkpoints, so later passes only place the blocks the limit added. The count
-// recorded here tells the caller when a limit no longer cuts anything.
+// Each pass lays out the first N body blocks. The session keeps the pages of the last pass, so
+// later passes only place the blocks the limit added. The count recorded here tells the caller
+// when a limit no longer cuts anything.
 
 import type { LayoutSession } from './layout-session.ts';
 

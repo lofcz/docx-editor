@@ -54,7 +54,7 @@ import type { SemanticLayoutOptions } from './semantic-layout-options.ts';
  * SDTs, paginates tables with header-row repeats and vertical merges, and resolves every
  * paragraph through the style cascade.
  *
- * Incremental when given a {@link LayoutSession}: per-block cache keys plus flow checkpoints mean
+ * Incremental when given a {@link LayoutSession}: it keeps the boxes of the blocks and the pages, so
  * a pass that changes nothing returns the previous pages by identity.
  */
 export function layoutSemanticDocument(

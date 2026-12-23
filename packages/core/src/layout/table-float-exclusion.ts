@@ -202,7 +202,7 @@ export interface PositionedTableFlowPolicy {
   readonly positionedTablePolicy: ReadonlyMap<string, boolean>;
 }
 
-/** Anchor admission is a forward dependency of the earlier table's flow checkpoint. */
+/** Anchor admission is a forward dependency of the earlier table's flow. */
 export function anchorFlow(
   prepared: readonly PreparedBlock[],
   width: number,

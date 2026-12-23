@@ -24,7 +24,7 @@ export function baseBodyProjectionEpoch(options: SemanticLayoutOptions): string 
     : (options.projectionEpoch ?? '');
 }
 
-/** Visibility invalidates placement checkpoints without invalidating paragraph measurements. */
+/** Visibility changes where blocks stand, and leaves the measurements of paragraphs valid. */
 export function bodyFlowProjectionEpoch(options: SemanticLayoutOptions): string | null {
   const base = baseBodyProjectionEpoch(options);
   return base === null
