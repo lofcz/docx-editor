@@ -16,6 +16,7 @@ import {
   type PageFurniture,
 } from '../semantic-layout.ts';
 import type { PageRecord, SemanticLayout } from '../semantic-records.ts';
+import { sharingNodes } from './shared-nodes.ts';
 
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -276,8 +277,8 @@ describe('section vertical alignment', () => {
   });
 
   test('pages shown before a pass ends are aligned as the finished pass aligns them', () => {
-    const body = Array.from({ length: 30 }, (_, index) => p(`line ${index}`)).join('');
-    // A live pass (one with a session) reports each page it completes.
+    // A live pass (one with a session) reports its pages in groups, so this takes many of them.
+    const body = Array.from({ length: 300 }, (_, index) => p(`line ${index}`)).join('');
     const steps = layoutSemanticDocumentSteps(part(body + sectPr('center')), 1, {
       measurer,
       geometry,
@@ -335,10 +336,12 @@ describe('section vertical alignment', () => {
     const lines = (count: number) =>
       Array.from({ length: count }, (_, index) => p(`line ${index}`)).join('');
     const options = { measurer, geometry, session };
-    const first = layoutSemanticDocument(part(lines(33) + sectPr('center')), 1, options);
+    const before = part(lines(33) + sectPr('center'));
+    const first = layoutSemanticDocument(before, 1, options);
     expect(first.pages).toHaveLength(3);
     // One more line starts a fourth page; the first page's body is unchanged.
-    const second = layoutSemanticDocument(part(lines(34) + sectPr('center')), 2, options);
+    const after = sharingNodes(before, part(lines(34) + sectPr('center')));
+    const second = layoutSemanticDocument(after, 2, options);
     expect(second.pages).toHaveLength(4);
     expect(tops(second, 0)).toEqual(tops(first, 0));
     expect(second.pages[0]!.fragments).toBe(first.pages[0]!.fragments);
