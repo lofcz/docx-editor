@@ -120,7 +120,7 @@ describe('a full-page top-and-bottom picture in its own paragraph', () => {
     });
   }
 
-  test('keeps the text after the picture on its line and the next paragraph after it', () => {
+  test('keeps the text after the picture on its page', () => {
     const pages = summary(
       layoutBody(
         `${LEAD}<w:p>${pagePicture('0', 1)}<w:r><w:t>after</w:t></w:r></w:p>${text('tail')}`
@@ -128,8 +128,9 @@ describe('a full-page top-and-bottom picture in its own paragraph', () => {
     );
     expect(pages.map((page) => page.lines.map((line) => [line[3], line[4]]))).toEqual([
       [['Lead paragraph before the picture.', 0]],
-      // The band is where the page puts the picture: it ends 720 pt into the content box.
-      [['after', 720]],
+      // The picture ends 720 pt into the content box, below its end. No page has room for the
+      // text there, so it stands over the picture, where it can be seen.
+      [['after', 0]],
       [['tail', 0]],
     ]);
     expect(pages.map((page) => page.drawings)).toEqual([[], [FULL_PAGE_PICTURE], []]);
