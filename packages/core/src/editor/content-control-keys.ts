@@ -67,13 +67,28 @@ export function typingInDropdown(layout: SemanticLayout, selection: SemanticSele
   if (anchor.paragraphId !== head.paragraphId) return false;
   const from = Math.min(anchor.offset, head.offset);
   const to = Math.max(anchor.offset, head.offset);
-  return (layout.contentControls ?? []).some(({ controlType, level, range }) => {
-    if (controlType !== 'dropdown' || level !== 'inline') return false;
+  return inlineDropdownsOf(layout).some(({ range }) => {
     if (range?.paragraphId !== head.paragraphId) return false;
     return from === to
       ? range.start < from && from < range.end
       : range.start <= from && to <= range.end;
   });
+}
+
+type Controls = NonNullable<SemanticLayout['contentControls']>;
+const inlineDropdowns = new WeakMap<Controls, Controls>();
+
+/** Layouts share the list until a control in it changes, so most keys read it no more. */
+function inlineDropdownsOf({ contentControls }: SemanticLayout): Controls {
+  if (!contentControls) return [];
+  let found = inlineDropdowns.get(contentControls);
+  if (!found) {
+    found = contentControls.filter(
+      ({ controlType, level }) => controlType === 'dropdown' && level === 'inline'
+    );
+    inlineDropdowns.set(contentControls, found);
+  }
+  return found;
 }
 
 // Enter splits a w:p (CT_P, ECMA-376 Part 1 §17.3.1.22), except where a
