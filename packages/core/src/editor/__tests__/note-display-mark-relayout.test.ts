@@ -121,11 +121,11 @@ test('a font change moves the caret page without changing the total or opening a
   const at = { paragraphId: surface.session.paragraphIds()[5]!, offset: 1 };
   surface.setSelection({ anchor: at, head: at });
   await Promise.resolve();
-  expect(editor.snapshot().page).toEqual({ current: 1, total: 2 });
+  expect(editor.snapshot().page).toEqual({ current: 1, total: 2, complete: true });
   const pages: number[] = [];
   editor.on('selectionChange', () => pages.push(editor.snapshot().page.current));
   measureWith(editor, 6);
   await Promise.resolve();
-  expect(editor.snapshot().page).toEqual({ current: 2, total: 2 });
+  expect(editor.snapshot().page).toEqual({ current: 2, total: 2, complete: true });
   expect(pages).toEqual([2]);
 });

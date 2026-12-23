@@ -192,7 +192,7 @@ describe('createDocxEditor', () => {
     expect(snapshot.selection!.to).toEqual(snapshot.selection!.from);
     expect(snapshot.table).toBeNull();
     expect(snapshot.image).toBeNull();
-    expect(snapshot.page).toEqual({ current: 1, total: 1 });
+    expect(snapshot.page).toEqual({ current: 1, total: 1, complete: true });
     expect(editor.getCurrentPage()).toBe(1);
   });
 

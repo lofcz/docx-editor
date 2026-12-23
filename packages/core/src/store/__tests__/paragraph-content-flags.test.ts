@@ -20,6 +20,7 @@ import {
   LINK,
   NESTED_PARAGRAPH,
   paragraphContentFlags,
+  RUBY,
   SYMBOL,
 } from '../package/paragraph-content-flags.ts';
 import { isPotentialRevisionElement } from '../store/revision-site-candidates.ts';
@@ -43,7 +44,8 @@ const ALL_SCANS =
   COMMENT |
   REVISION |
   NAMESPACE |
-  RETIRED;
+  RETIRED |
+  RUBY;
 
 function paragraph(inner: string): OoxmlElement {
   const result = readOoxmlPart(
