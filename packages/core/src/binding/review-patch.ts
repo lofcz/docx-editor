@@ -512,7 +512,9 @@ export function onlyBodyChanged(
 function formattingPredecessor(part: OoxmlPart, paragraphId: string): OoxmlNode | undefined {
   const owner = parentNodeOf(part, paragraphId);
   if (!owner) return undefined;
-  const index = owner.children.findIndex((child) => child.id === paragraphId);
+  const index = owner.children.indexOf(
+    findNode(part, paragraphId) as (typeof owner.children)[number]
+  );
   if (owner.kind !== 'tableCell' || owner.children.slice(0, index).some(isBlockChild)) {
     const previous = previousContent(owner.children, index);
     return previous?.kind === 'paragraph' ? previous : undefined;

@@ -2,6 +2,7 @@ import { drainLayoutSteps, type LayoutSteps } from './layout-steps.ts';
 import { numberedParagraphsOfBlock } from './list-block-paragraphs.ts';
 export { blockHasNumberedParagraphs } from './list-block-paragraphs.ts';
 import { registerListGeometry, rememberListItemShape } from './list-marker-reuse.ts';
+import { keepsBlockPlaces, numberedAfterEdit } from './numbered-blocks-carry.ts';
 import { walkStoryParagraphs } from './story-paragraph-walk.ts';
 import { mergeListIndent } from './list-indent-merge.ts';
 import { markerMeasureToken } from './list-marker-measure-key.ts';
@@ -878,6 +879,10 @@ function* resolveStoryListItemsStable(
     : ((first ? lastStoryResolvesByAnchor.get(first) : undefined) ??
       (lastBlock ? lastStoryResolvesByAnchor.get(lastBlock) : undefined));
   const evidence = memoOwner ? consumeListResolveChangeEvidence(memoOwner) : undefined;
+  const sameInputs =
+    last?.rawIndex === rawIndex &&
+    last?.styleCascade === styleCascade &&
+    last?.isFontAvailable === isFontAvailable;
   if (
     evidence?.preservesNumberedSequence &&
     last &&
@@ -885,13 +890,25 @@ function* resolveStoryListItemsStable(
     // content or take it away; compare the walked paragraphs.
     !last.walk?.resolve.usesListNum &&
     !last.walk?.resolve.readsNumberedSectionMarks &&
-    last.rawIndex === rawIndex &&
-    last.styleCascade === styleCascade &&
-    last.isFontAvailable === isFontAvailable
+    sameInputs
   ) {
-    // Its blocks are an earlier list's, which a seeded session compares block by block.
-    lastStoryResolvesByBlocks.set(blocks, last);
+    // Follow the text, so the next Enter finds the blocks it changed.
+    if (memoOwner && keepsBlockPlaces(blocks, last.blocks))
+      rememberSessionResolve(memoOwner, blocks, { ...last, blocks });
+    // Else its blocks are an earlier list's, which a seeded session compares block by block.
+    else lastStoryResolvesByBlocks.set(blocks, last);
     return last.listItems;
+  }
+  if (memoOwner && last && sameInputs) {
+    const numberedOf = (block: OoxmlElement) => {
+      listResolveBlockScans += 1;
+      return numberedParagraphsOfBlock(block, styleCascade);
+    };
+    const numberedByBlock = numberedAfterEdit(blocks, last, numberedOf, sameNumberingSequence);
+    if (numberedByBlock) {
+      rememberSessionResolve(memoOwner, blocks, { ...last, blocks, numberedByBlock });
+      return last.listItems;
+    }
   }
 
   const numberedByBlock = new Array<readonly OoxmlElement[]>(blocks.length);

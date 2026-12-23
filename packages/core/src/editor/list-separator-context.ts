@@ -22,7 +22,7 @@ export function previousListParagraphs(
   let parent = parentNodeOf(part, from.id);
   // The parent of a table cell or a story root is not in the flow, so the walk ends there.
   for (let depth = 0; parent && depth <= 64; depth += 1) {
-    for (const block of flowBlocksBefore(parent.children, from.id))
+    for (const block of flowBlocksBefore(parent.children, from))
       if (previous.unshift(block) === 2) return previous;
     const transparent =
       (parent.namespaceUri === WML_NAMESPACE_URI && parent.localName === 'customXml') ||
@@ -35,13 +35,13 @@ export function previousListParagraphs(
   return [];
 }
 
-/** The blocks of a flow before the child `id`, the nearest first. Reads no further than asked. */
+/** The blocks of a flow before a child, the nearest first. Reads no further than asked. */
 function* flowBlocksBefore(
   children: readonly OoxmlNode[],
-  id: string
+  node: OoxmlNode
 ): Generator<OoxmlElement, void> {
   const hidden = hiddenRetiredParagraphs(children);
-  for (let at = children.findIndex((child) => child.id === id) - 1; at >= 0; at -= 1) {
+  for (let at = children.indexOf(node) - 1; at >= 0; at -= 1) {
     const child = children[at]!;
     if (!hidden.has(child.id)) yield* collectFlowBlocks([child]).reverse();
   }

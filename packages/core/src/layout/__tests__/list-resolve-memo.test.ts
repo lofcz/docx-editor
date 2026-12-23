@@ -278,6 +278,45 @@ describe('withResolvedListItems memo', () => {
     expect(resolve(blocks)?.get(blocks[2]!.id)?.markerText).toBe('2.');
   });
 
+  test('typing and Enter in plain text among many items read the changed blocks only', () => {
+    const numberingIndex = loadNumbering(DECIMAL);
+    const item =
+      '<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>';
+    const text = '<w:p><w:r><w:t>text</w:t></w:r></w:p>';
+    const read = readOoxmlPart(
+      `<w:document xmlns:w="${W}"><w:body>${(item + text).repeat(200)}</w:body></w:document>`,
+      { name: '/word/document.xml', contentType: 'app/xml' }
+    );
+    if (!read.ok) throw new Error(read.reason);
+    const session = createLayoutSession();
+    const resolve = (body: ReturnType<typeof storyBlocks>, owner = session) =>
+      withResolvedListItemsForSession({ numberingIndex }, body, owner).listItems;
+    let part = read.part;
+    const initial = resolve(storyBlocks(part));
+    const recorder = listResolveBlockVisitTestRecorder();
+    const paragraphId = storyBlocks(part)[201]!.id;
+    for (const op of [
+      { op: 'insertText', paragraphId, offset: 0, text: 'a' },
+      { op: 'splitParagraph', paragraphId, offset: 2 },
+      { op: 'insertText', paragraphId, offset: 0, text: 'b' },
+    ] as const) {
+      const edited = applyTreeOp(part, op);
+      if (!edited.ok) throw new Error(edited.reason);
+      part = edited.part;
+      recorder.reset();
+      expect(resolve(storyBlocks(part))).toBe(initial);
+      expect(recorder.blockVisits).toBe(0);
+      expect(recorder.blockScans).toBeLessThanOrEqual(2);
+    }
+    const numbered = storyBlocks(part)[202 + 1]!.id;
+    const joined = applyTreeOp(part, { op: 'splitParagraph', paragraphId: numbered, offset: 1 });
+    if (!joined.ok) throw new Error(joined.reason);
+    const blocks = storyBlocks(joined.part);
+    expect([...resolve(blocks)!.values()].map(({ markerText }) => markerText)).toEqual(
+      [...resolve(blocks, createLayoutSession())!.values()].map(({ markerText }) => markerText)
+    );
+  });
+
   test('repeated passes over an unchanged story compare no numbered paragraph', () => {
     const numberingIndex = loadNumbering(DECIMAL);
     const item = (text: string) =>
