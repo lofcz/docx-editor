@@ -475,7 +475,7 @@ export class DocumentFlow {
   /** The last page that stands ends between the rows of a table that is long to lay out. */
   get endsInLongTable(): boolean {
     const flow = this.shown;
-    const place = flow.pages()[this.ready - 1]?.end.at;
+    const place = flow.pageAt(this.ready - 1)?.end.at;
     const profile = place?.row && flow.blockAt(flow.positionOf(place.block))?.box.profile;
     return !!profile && profile.kind === 'table' && profile.rows.size >= LARGE_TABLE_CHILDREN;
   }

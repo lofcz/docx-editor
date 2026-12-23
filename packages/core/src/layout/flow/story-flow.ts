@@ -12,7 +12,6 @@ import {
   countsAfter,
   countsAfterPage,
   NO_PAGES,
-  readsWrongParity,
   type PageCounts,
   type PageEntry,
   type PageFill,
@@ -204,8 +203,6 @@ export function changedBlocks(
 
 interface ListedPages {
   readonly pages: readonly StoryPage[];
-  /** Pages before the first one that has to be filled again. */
-  readonly ready: number;
   readonly counts: readonly PageCounts[];
   readonly tops: readonly number[];
 }
@@ -316,9 +313,9 @@ export class StoryFlow {
    * they do: long paragraphs take more pages than its first estimate says.
    */
   get open(): number {
-    const { pages, ready } = this.list();
+    const { ready } = this;
     const known = this.size - ready;
-    const end = pages[ready - 1]?.end.at;
+    const end = this.pageAt(ready - 1)?.end.at;
     const placed = end ? this.positionOf(end.block) : 0;
     if (placed <= 0) return known;
     return Math.max(known, Math.round(((this.blocks.length - placed) * ready) / placed));
@@ -326,17 +323,24 @@ export class StoryFlow {
 
   /** How many of the first pages stand, while others are still to be filled. */
   get ready(): number {
-    return this.list().ready;
+    const open = this.flow.frontier();
+    return open < 0 ? this.flow.entries.size : open;
+  }
+
+  /** One page, without the list of all of them. */
+  pageAt(index: number): StoryPage | undefined {
+    const entry = this.flow.entries.get(index);
+    return entry?.kind === 'page' ? entry : undefined;
   }
 
   /** What the pages before a page say about its place. */
   countsAt(index: number): PageCounts {
-    return this.list().counts[index]!;
+    return this.listed?.counts[index] ?? countsAfter(this.flow.entries.before(index));
   }
 
   /** The heights of the sheets above a page, added up. */
   heightBefore(index: number): number {
-    return this.list().tops[index]!;
+    return this.listed?.tops[index] ?? this.flow.entries.before(index).height;
   }
 
   private list(): ListedPages {
@@ -345,18 +349,15 @@ export class StoryFlow {
     const counts: PageCounts[] = [];
     const tops: number[] = [];
     let [place, top] = [FIRST_PAGE, 0];
-    let ready: number | null = null;
     for (const entry of this.flow.entries.iterate()) {
       if (entry.kind === 'gap') break;
-      // A page can also wait for another place among odd and even pages.
-      if (entry.dirty || readsWrongParity(entry, place)) ready ??= pages.length;
       pages.push(entry);
       counts.push(place);
       tops.push(top);
       place = countsAfterPage(entry, place);
       top += entry.height;
     }
-    this.listed = { pages, ready: ready ?? pages.length, counts, tops };
+    this.listed = { pages, counts, tops };
     return this.listed;
   }
 
