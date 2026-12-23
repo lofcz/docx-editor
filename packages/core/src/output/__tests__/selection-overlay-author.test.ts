@@ -16,9 +16,17 @@ import {
 import { REVIEW_AUTHOR_SLOTS } from '../revision-presentation.ts';
 import type { SemanticLayout } from '../../layout/semantic-records.ts';
 
-/** One page, big enough to hold a rectangle. Only `contentBox` is read. */
+/** One page, big enough to hold a rectangle. Only its boxes are read. */
 const LAYOUT = {
-  pages: [{ contentBox: { x: 72, y: 72, width: 468, height: 648 } }],
+  pages: [
+    {
+      id: 'page-0',
+      index: 0,
+      box: { x: 0, y: 0, width: 612, height: 792 },
+      contentBox: { x: 72, y: 72, width: 468, height: 648 },
+      fragments: [],
+    },
+  ],
 } as unknown as SemanticLayout;
 
 function paint(rects: readonly OverlayRect[]): HTMLElement {

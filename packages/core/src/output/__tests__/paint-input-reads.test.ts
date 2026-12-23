@@ -6,6 +6,7 @@ import { applyTreeOp } from '../../store/store/tree-ops.ts';
 import { mockReadyImageResource } from '../../store/__tests__/drawing-ready-fixture.ts';
 import { createLayoutSession } from '../../layout/layout-session.ts';
 import { createParagraphLayoutCache } from '../../layout/layout-cache.ts';
+import { pagesAfter } from '../../layout/flow/view/pages-of-layout.ts';
 import { load, lay, row, table } from '../../layout/__tests__/table-row-keep-fixtures.ts';
 import { paintSemanticLayout } from '../semantic-paint.ts';
 import { drawingUrlRegistryFor, type PaintImageUrlPort } from '../semantic-paint-drawings.ts';
@@ -35,23 +36,28 @@ for (const withTable of [false, true]) {
     const next = lay(edit.part, 15, { session, cache });
     const container = document.createElement('div');
     paintSemanticLayout(container, first, { scale: 1 });
-    const retained = retainedPaints.get(container)!.pages;
-    const untouched = retained.filter(({ record }) => record === next.pages[record.index]);
+    const painted = retainedPaints.get(container)!;
+    const after = pagesAfter(painted.layoutPages, next);
+    const untouched = painted.pages.filter(
+      ({ view }) => view.record === after.page(view.index)?.record
+    );
     expect(untouched.length).toBeGreaterThan(5);
     expect(
       untouched.some(({ record }) => record.fragments.some((block) => block.kind === 'table'))
     ).toBe(withTable);
 
+    // A sheet hands its map of blocks on as it is. Nobody looks up or walks what is in it.
     let reads = 0;
-    for (const page of untouched) {
-      const blocks = page.blocks;
-      Object.defineProperty(page, 'blocks', {
-        configurable: true,
-        get() {
-          reads++;
-          return blocks;
-        },
-      });
+    for (const { blocks } of untouched) {
+      for (const name of ['get', 'has', 'keys', 'values', 'entries', 'forEach', Symbol.iterator]) {
+        const read = Reflect.get(blocks!, name) as (...args: unknown[]) => unknown;
+        Object.defineProperty(blocks, name, {
+          value: (...args: unknown[]) => {
+            reads++;
+            return read.apply(blocks, args);
+          },
+        });
+      }
     }
     paintSemanticLayout(container, next, { scale: 1 });
     const cold = document.createElement('div');
@@ -74,8 +80,9 @@ test('paint checks the image keys only while the registry has entries', () => {
   const layout = lay(load(paragraph));
   const page = layout.pages[0]!;
   // A fresh page bypasses the key cache. A paint without a port gives the
-  // reference count of fragment reads for the text and all other layers.
-  function paint(imageUrlPort?: PaintImageUrlPort) {
+  // reference count of fragment reads for the text and all other layers. It follows another
+  // paint, as the ones it is compared with do: the pages are then compared with those before.
+  function paint(imageUrlPort?: PaintImageUrlPort, scale = 1) {
     let reads = 0;
     const measured = {
       ...page,
@@ -87,10 +94,11 @@ test('paint checks the image keys only while the registry has entries', () => {
     paintSemanticLayout(
       host,
       { ...layout, pages: [measured] },
-      { scale: 1, ...(imageUrlPort ? { imageUrlPort } : {}) }
+      { scale, ...(imageUrlPort ? { imageUrlPort } : {}) }
     );
     return reads;
   }
+  paint();
   const without = paint();
   expect(without).toBeGreaterThan(0);
   expect(paint(port)).toBe(without);
@@ -102,12 +110,13 @@ test('paint checks the image keys only while the registry has entries', () => {
   });
   if (image.kind !== 'ready') throw Error('expected a ready picture');
   registry.urlForReady(image.validatedHandle, image.mime);
-  paint(port);
+  // Only a paint that builds or drops blocks can leave a picture unused, and a zoom builds all.
+  paint(port, 2);
   expect(revoked).toEqual(['blob:generated']);
 
   const element = registry.imageFor!('unused', image.resourceKey, document);
   element.setAttribute('src', 'blob:generated');
-  paint(port);
+  paint(port, 3);
   expect(element.hasAttribute('src')).toBe(false);
   expect(registry.imageForPending!('unused')).toBeNull();
 });

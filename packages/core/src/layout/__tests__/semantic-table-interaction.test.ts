@@ -16,6 +16,7 @@ import {
   tableInteractionTargetIdentity,
   resolveTableInteractionInsertHit,
 } from '../semantic-table-interaction.ts';
+import { pagesOf } from '../flow/view/pages-of-layout.ts';
 import {
   createFixedMeasurer,
   layoutSemanticDocument,
@@ -476,7 +477,17 @@ test('table occurrences follow the page position and the interaction index follo
   expect(index.occurrences[0]).toBe(rows[0]);
   const moved = { ...next, pages: [...layout(load(p('B'))).pages, ...next.pages] };
   expect(tableOccurrencesOnPage(moved, 0)).toEqual([]);
-  expect(tableOccurrencesOnPage(moved, 1)).toEqual([{ ...rows[0], pageIndex: 1 }]);
+  // Boxes stand on the sheet stack, so the table comes down by the sheet above it.
+  const down = pagesOf(moved).page(1)!.top - pagesOf(first).page(0)!.top;
+  expect(down).toBeGreaterThan(0);
+  const { pageContentBox } = rows[0]!;
+  expect(tableOccurrencesOnPage(moved, 1)).toEqual([
+    {
+      ...rows[0]!,
+      pageIndex: 1,
+      pageContentBox: { ...pageContentBox, y: pageContentBox.y + down },
+    },
+  ]);
   expect(tableOccurrencesOnPage(moved, 2)).toEqual([]);
   expect(rows[0]!.pageIndex).toBe(0);
 });

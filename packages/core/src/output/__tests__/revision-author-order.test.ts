@@ -45,6 +45,10 @@ test('text authors in reading order, then cell-only authors, repeats adding cell
   const layout = {
     pages: [
       {
+        id: 'page-0',
+        index: 0,
+        box: { x: 0, y: 0, width: 612, height: 792 },
+        contentBox: { x: 72, y: 72, width: 468, height: 648 },
         fragments: [
           table([
             {

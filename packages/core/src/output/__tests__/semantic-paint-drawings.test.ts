@@ -862,17 +862,17 @@ describe('drawing membership belongs to the immutable layout', () => {
   test('reused drawings deduplicate resources but retain each page occurrence', () => {
     const original = layoutWithResource();
     const first = original.pages[0]!;
-    const shifted = Object.freeze({ ...first, index: 7 });
+    const shifted = Object.freeze({ ...first, id: 'page-7', index: 7 });
     const layout = Object.freeze({ ...original, pages: Object.freeze([first, shifted]) });
     const originalElements = collectUsedDrawingElementKeys(original);
     expect([...collectUsedDrawingResourceKeys(layout)]).toEqual([READY_PNG.resourceKey]);
     expect([...collectUsedDrawingElementKeys(layout)]).toEqual([
       ...originalElements,
-      ...[...originalElements].map((key) => key.replace(/^p0\|/, 'p7|')),
+      ...[...originalElements].map((key) => key.replace(/^page-0\|/, 'page-7|')),
     ]);
     const removed = Object.freeze({ ...layout, pages: Object.freeze([shifted]) });
     expect([...collectUsedDrawingElementKeys(removed)]).toEqual(
-      [...originalElements].map((key) => key.replace(/^p0\|/, 'p7|'))
+      [...originalElements].map((key) => key.replace(/^page-0\|/, 'page-7|'))
     );
     expect(collectUsedDrawingElementKeys(original)).toBe(originalElements);
   });

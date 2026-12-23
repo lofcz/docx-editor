@@ -2,6 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { expect, test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer, layoutSemanticDocument } from '@docx-editor.dev/core/layout';
+import { SHEET_GUTTER_PT } from '../../layout/section-page-furniture.ts';
 import { discardRetainedPaintOf, paintSemanticLayout } from '../semantic-paint.ts';
 
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
@@ -32,8 +33,9 @@ test('a virtual page keeps its element across zoom, geometry, and accessibility 
   paintSemanticLayout(container, moved, { ...options, ariaHidden: false });
   expect(container.children[1]).toBe(shell);
   expect(shell.style).toMatchObject({
-    left: '2.5px',
-    top: '750px',
+    // The place of a sheet follows from the sheets above it, not from its record.
+    left: '0px',
+    top: `${(588 + SHEET_GUTTER_PT) * 1.25}px`,
     width: '500px',
     height: '735px',
   });

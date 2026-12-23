@@ -15,6 +15,7 @@ import {
   type PlacedLine,
 } from '../paragraph-lines.ts';
 import { spansInSelection } from '../semantic-interaction.ts';
+import { pagesOf } from '../flow/view/pages-of-layout.ts';
 import { pageNamedParagraphs } from '../story-fragments.ts';
 import { fragmentHolding, fragmentParagraphs, mergedPredecessorsOf } from '../line-segments.ts';
 import { paragraphFragmentsOf, type SemanticLayout } from '../semantic-records.ts';
@@ -75,16 +76,21 @@ describe('bulk paragraph reads', () => {
     const ids = paragraphIds(part);
     const last = original.pages.at(-1)!;
     let reads = 0;
-    const distant = {
-      ...last,
-      get fragments() {
+    const counted = {
+      get() {
         reads++;
         return last.fragments;
       },
     };
+    const distant = { ...last };
     const layout = { ...original, pages: [...original.pages.slice(0, -1), distant] };
+    // Readers take what a page shows from the page tree, and later layouts share that record.
+    const shown = pagesOf(layout).page(last.index)!.record;
+    Object.defineProperty(shown, 'fragments', counted);
+    Object.defineProperty(distant, 'fragments', counted);
     // A caret has already recorded page membership, including the distant page.
     pageNamedParagraphs(distant);
+    pageNamedParagraphs(shown);
     reads = 0;
     for (const end of [1, 40]) {
       const anchor = { paragraphId: ids[0]!, offset: 0 };
@@ -153,13 +159,14 @@ describe('every story the index covers', () => {
     const header = lay(load(plain('Header text'), '/word/header1.xml')).pages[0]!.fragments;
     const footer = lay(load(plain('Footer text'), '/word/footer1.xml')).pages[0]!.fragments;
     const note = lay(load(plain('Note text'), '/word/footnotes.xml')).pages[0]!.fragments;
+    const box = { x: 0, y: 0, width: 100, height: 14 };
     return {
       ...body,
       pages: body.pages.map((page, index) => ({
         ...page,
-        header: { ...(page.header ?? {}), fragments: header },
-        footer: { ...(page.footer ?? {}), fragments: footer },
-        ...(index === 0 ? { footnotes: { notes: [{ fragments: note }] } } : {}),
+        header: { box, ...(page.header ?? {}), fragments: header },
+        footer: { box, ...(page.footer ?? {}), fragments: footer },
+        ...(index === 0 ? { footnotes: { box, notes: [{ box, fragments: note }] } } : {}),
       })),
     } as unknown as SemanticLayout;
   }

@@ -18,6 +18,10 @@ export function applyAccessibility(
   }
 }
 
+/** The boxes of a sheet are kept to a millionth of a point, so a distance inside it is too. */
+const inside = (at: number, origin: number): number =>
+  origin === 0 ? at : Math.round((at - origin) * 1e6) / 1e6;
+
 export function positionedBox(
   element: HTMLElement,
   box: LayoutBox,
@@ -27,8 +31,8 @@ export function positionedBox(
   const ox = origin?.x ?? 0;
   const oy = origin?.y ?? 0;
   element.style.position = 'absolute';
-  element.style.left = `${(box.x - ox) * scale}px`;
-  element.style.top = `${(box.y - oy) * scale}px`;
+  element.style.left = `${inside(box.x, ox) * scale}px`;
+  element.style.top = `${inside(box.y, oy) * scale}px`;
   element.style.width = `${box.width * scale}px`;
   element.style.height = `${box.height * scale}px`;
   element.style.boxSizing = 'border-box';
