@@ -318,6 +318,44 @@ test('a large paste leaves the next sheet as it is, and the undo finds it', asyn
   expect([...sheet.querySelectorAll('*')]).toEqual(elements);
 });
 
+test('the height of an undone document waits for the paint, unless the view needs it', () => {
+  const { editor, scroller } = mount();
+  const surface = editor.surface!;
+  const layer = surface.hostElement().querySelector<HTMLElement>('.docx-pages')!;
+  const height = () => Number.parseFloat(layer.style.height);
+  Object.defineProperty(layer, 'offsetHeight', { get: height, configurable: true });
+  const short = height();
+  // Every page of the paste is laid out in its key.
+  cleanups.push(setDeferredLayoutForTest(Number.MAX_SAFE_INTEGER));
+  /** The height of the pages at each scroll. */
+  const heights: number[] = [];
+  let top = scroller.scrollTop;
+  Object.defineProperty(scroller, 'scrollTop', {
+    get: () => top,
+    set: (next: number) => {
+      top = next;
+      heights.push(height());
+    },
+    configurable: true,
+  });
+  const pasteAt = (text: string) => {
+    caretAt(editor, text);
+    heights.length = 0;
+    const lines = Array.from({ length: 900 }, (_, index) => `pasted ${index}`).join('\n');
+    expect(surface.pasteRich(lines, null)).toBe(true);
+  };
+  // The view goes beyond the end of the old document, so the browser has to know the new one.
+  pasteAt('paragraph 60');
+  const long = height();
+  expect(long).toBeGreaterThan(short);
+  expect(heights).toEqual([long]);
+  // The way back is inside both.
+  heights.length = 0;
+  expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+  expect(heights).toEqual([long]);
+  expect(height()).toBe(short);
+});
+
 test('a redo whose caret has no page yet keeps it, and shows it when the page comes', async () => {
   const { editor, scroller } = mount();
   const surface = editor.surface!;

@@ -159,8 +159,8 @@ export function createCaretViewFollower(deps: {
       if (!page || !scroller || scroller.clientHeight <= 0) return;
 
       const scale = deps.scale();
-      const top =
-        (contentTopOf(page) + geometry.y) * scale + surfaceTopInScroller(deps.container, scroller);
+      const surfaceTop = surfaceTopInScroller(deps.container, scroller);
+      const top = (contentTopOf(page) + geometry.y) * scale + surfaceTop;
       const bottom = top + geometry.height * scale;
       const viewportTop = scroller.scrollTop;
       const viewportBottom = viewportTop + scroller.clientHeight;
@@ -173,12 +173,17 @@ export function createCaretViewFollower(deps: {
         return;
       }
 
-      // A paste can put the caret beyond the old document's scroll limit.
+      // A paste can put the caret beyond the end of the old document, and an undo can leave the view
+      // beyond the end of the new one. Else the height waits for the paint, because the browser
+      // would lay it out here on its own.
       if (builtBeforePaint) {
         const last = pages.page(pages.count - 1)!;
-        const height = `${(last.top + last.height) * scale}px`;
-        deps.container.style.height = height;
-        deps.pagesLayer.style.height = height;
+        const height = (last.top + last.height) * scale;
+        const viewEnd = target + scroller.clientHeight - surfaceTop;
+        if (viewEnd > Math.min(height, deps.pagesLayer.offsetHeight)) {
+          deps.container.style.height = `${height}px`;
+          deps.pagesLayer.style.height = `${height}px`;
+        }
       }
       const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       const next = Math.max(0, Math.min(target, maxScroll));
