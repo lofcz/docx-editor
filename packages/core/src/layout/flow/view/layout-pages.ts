@@ -13,12 +13,12 @@ import {
 import { sequenceChanges, type SequenceChange } from '../../../store/story-index/sequence-diff.ts';
 import { SequenceLocator } from '../../../store/story-index/sequence-locator.ts';
 import { SHEET_GUTTER_PT } from '../../section-page-furniture.ts';
-import type { PageRecord } from '../../semantic-records.ts';
+import type { BlockFragmentRecord, PageRecord } from '../../semantic-records.ts';
 import { pageNamedParagraphs, paragraphFragmentsOnPage } from '../../story-fragments.ts';
 import { numberAfter, PAGE_SUMS, type PageEntry, type PageSums } from '../page-entry.ts';
 import type { LayoutReader, PageView, SettleScope, Settling } from '../layout-reader.ts';
 import type { FlowPlace } from '../flow-token.ts';
-import { sameSheet, sheetOf } from './sheet-record.ts';
+import { sameBlocks, sameSheet, sheetOf } from './sheet-record.ts';
 
 /** A finished page. Its start and end tokens come with the page filler. */
 export type SheetEntry = Pick<
@@ -340,13 +340,16 @@ function changedRuns(
   const [to, nextTo] = [before.length - end, after.length - end];
   // Between the ends, a sheet is found again by its text: an edit in several places leaves most
   // pages between them as they were.
-  const places = new Map<PageRecord['fragments'], number>();
-  for (let at = start; at < to; at += 1)
-    if (before[at]!.fragments.length) places.set(before[at]!.fragments, at);
+  const places = new Map<BlockFragmentRecord, number>();
+  for (let at = start; at < to; at += 1) {
+    const [first] = before[at]!.fragments;
+    if (first) places.set(first, at);
+  }
   const runs: SequenceChange[] = [];
   let [from, nextFrom] = [start, start];
   for (let at = start; at < nextTo; at += 1) {
-    const was = places.get(after[at]!.fragments);
+    const [first] = after[at]!.fragments;
+    const was = first && places.get(first);
     if (was === undefined || was < from || !stays(was, at)) continue;
     if (was > from || at > nextFrom) runs.push({ from, to: was, nextFrom, nextTo: at });
     from = was + 1;
@@ -356,17 +359,32 @@ function changedRuns(
   return runs;
 }
 
-/** A page goes on as the sheet that held its text, else as the next sheet that nobody took. */
+/**
+ * A page goes on as the sheet with its blocks, else as the sheet that began with its first block,
+ * else as the next sheet that nobody took. So a page put in between gets a new sheet, and the
+ * pages after it keep theirs.
+ */
 function sheetIds(
   before: readonly SheetEntry[],
   after: readonly PageRecord[]
 ): readonly (string | undefined)[] {
-  const holding = new Map(before.map(({ id, content }) => [content.fragments, id]));
-  const ids = after.map(({ fragments }) => {
-    const id = holding.get(fragments);
-    holding.delete(fragments);
-    return id;
-  });
+  const holding = new Map<string, SheetEntry>();
+  for (const sheet of before) {
+    const [first] = sheet.content.fragments;
+    if (first) holding.set(first.id, sheet);
+  }
+  const ids: (string | undefined)[] = after.map(() => undefined);
+  const take = (same: (sheet: SheetEntry, page: PageRecord) => boolean): void => {
+    after.forEach((page, at) => {
+      const [first] = page.fragments;
+      const sheet = first && holding.get(first.id);
+      if (!sheet || ids[at] || !same(sheet, page)) return;
+      ids[at] = sheet.id;
+      holding.delete(first.id);
+    });
+  };
+  take((sheet, page) => sameBlocks(sheet.content.fragments, page.fragments));
+  take(() => true);
   const taken = new Set(ids);
   const free = before.map(({ id }) => id).filter((id) => !taken.has(id));
   return ids.map((id) => id ?? free.shift());

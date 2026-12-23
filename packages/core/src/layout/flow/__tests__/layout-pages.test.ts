@@ -167,6 +167,26 @@ describe('the pages of a layout', () => {
     expect(after.page(20)!.top).toBeCloseTo(before.page(20)!.top, 6);
   });
 
+  test('a page put in between is the new sheet, also when the pages after it are new records', () => {
+    const list = reindexAndRestackPages(
+      ['a', 'b', 'c', 'd'].map((name) => pageOf([name, `${name}2`]))
+    );
+    const pages = pagesFrom(list, 0);
+    const [a, ...later] = list as [PageRecord, ...PageRecord[]];
+    // The flow makes a moved page anew, with a new list of the same blocks.
+    const next = reindexAndRestackPages([
+      pageOf(['a']),
+      pageOf(['a2']),
+      ...later.map((page) => ({ ...page, fragments: [...page.fragments] })),
+    ]);
+    expect(next).not.toContain(a);
+    const followed = followPages(pages, next, 1);
+    const ids = (of: LayoutPages) => next.map((_, index) => of.page(index)?.id);
+    expect(ids(followed).slice(2)).toEqual(ids(pages).slice(1, 4));
+    expect(ids(followed)[0]).toBe(ids(pages)[0]);
+    expect(followed.changesFrom(pages)).toEqual([{ from: 0, to: 1, nextFrom: 0, nextTo: 2 }]);
+  });
+
   test('a page with new text keeps its id', () => {
     const list = reindexAndRestackPages([pageOf(['a']), pageOf(['b']), pageOf(['c'])]);
     const before = pagesFrom(list, 1);

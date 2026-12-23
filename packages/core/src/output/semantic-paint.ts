@@ -2023,7 +2023,7 @@ export function paintSemanticLayoutWithAuthorSlots(
   const written =
     sameFurniture && !chromeChanged && (!beforePaint || beforePaint.keepsText)
       ? paintTextOnly(container, layoutPages, drawn, resolved.scale, (view) => {
-          const context = sheetContext(resolved, sheetPage(view));
+          const context: DrawingPaintHostContext = sheetContext(resolved, sheetPage(view));
           return (fragment, automaticText) =>
             paintFragment(
               document,

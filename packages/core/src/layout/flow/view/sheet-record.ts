@@ -76,6 +76,9 @@ function sameList<Item>(same: Same<Item>): Same<readonly Item[]> {
     left.length === right.length && left.every((item, index) => same(item, right[index]!));
 }
 
+/** A sheet that only moved can bring its blocks in a new list. */
+export const sameBlocks: Same<PageRecord['fragments']> = sameList((left, right) => left === right);
+
 function sameStory(box: Same<LayoutBox>): Same<HeaderFooterStoryRecord | undefined> {
   return (left, right) => sameFields(left, right, { box });
 }
@@ -106,8 +109,8 @@ function fieldsOn(before: PageRecord, after: PageRecord) {
     footer: sameStory(box),
     footnotes: sameNotes(box),
     endnotes: sameNotes(box),
+    fragments: sameBlocks,
     // The same object or another sheet: layout hands these on with a sheet that only moves.
-    fragments: no,
     anchoredDrawings: no,
     columnSeparators: no,
     pageBorders: no,
@@ -140,7 +143,7 @@ export function sameOnSheet(
 /** Whether both records show the same sheet. Costs the notes of the page, not its text. */
 export function sameSheet(before: PageRecord, after: PageRecord): boolean {
   if (before === after) return true;
-  if (before.fragments !== after.fragments) return false;
+  if (!sameBlocks(before.fragments, after.fragments)) return false;
   // A boundary of a control names the pages of the control by index.
   if (before.index !== after.index && before.contentControls?.length) return false;
   const same = fieldsOn(before, after) as Readonly<Record<string, Same<never> | undefined>>;
