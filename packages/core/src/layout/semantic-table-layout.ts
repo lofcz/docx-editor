@@ -1368,7 +1368,10 @@ export function layoutRowFragmentBounded(
   // table's own width, and every column gives up its share in proportion to its width.
   const gap = cellSpacingGeometry(cols, cellSpacingPt, row.spacingFrame);
   // Measured for a row without content alone: it asks for a font that the document may not use.
-  const defaultLineHeight = () => deps.measurer.lineMetrics(DEFAULT_RUN_STYLE).height;
+  // A probe reads the height only through a cell that takes its line length from it.
+  const heightless = deps.probedRow === row && !row.cells.some(waitsForRowHeight);
+  const defaultLineHeight = () =>
+    heightless ? 0 : deps.measurer.lineMetrics(DEFAULT_RUN_STYLE).height;
   const heightRule = row.height;
   const exactHeightPt =
     heightRule.rule === 'exact'

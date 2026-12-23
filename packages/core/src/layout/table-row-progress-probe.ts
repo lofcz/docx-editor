@@ -44,6 +44,7 @@ export function probeRowFragmentProgress(
   let anchorCrosses = false;
   const probeDeps: TableFlowDeps = {
     ...stripAnchorSinksForProbe(deps),
+    probedRow: row,
     // Reads only: a probe never retains a break, but it may reuse one placement measured.
     cache: readOnlyBreakCache(deps.cache),
     borderOwnershipBudget: undefined,

@@ -80,11 +80,11 @@ describe('semantic table layout', () => {
       families.add(style.fontFamily);
       return lineMetrics(style, text);
     };
-    const table = `<w:tbl>${tr(cell + cell)}${tr(cell + cell)}</w:tbl>`;
-    layoutSemanticDocument(loadPart(`${p('Above')}${table}${p('Below')}<w:sectPr/>`), 0, {
-      measurer,
-      styleCascade,
-    });
+    const header = '<w:trPr><w:tblHeader/></w:trPr>';
+    const table = `<w:tbl>${tr(header + cell + cell)}${tr(cell + cell)}</w:tbl>`;
+    // A long run of these also puts a table where its first row does not fit the page.
+    const body = `${p('Above')}${table}${p('Below')}`.repeat(60);
+    layoutSemanticDocument(loadPart(`${body}<w:sectPr/>`), 0, { measurer, styleCascade });
     expect([...families]).toEqual(['Inter']);
   });
 

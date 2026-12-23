@@ -32,6 +32,11 @@ export interface TableFlowDeps {
   readonly exactTerminalBorder?: { readonly row: SemanticTableRow; readonly widthPt: number };
   /** Height an exact row gains above its authored box when it opens a continuation fragment. */
   readonly exactOpeningExtension?: { readonly row: SemanticTableRow; readonly pt: number };
+  /**
+   * The row a probe places to learn whether it progresses. Nothing reads its height, so a cell
+   * without a line there needs no floor, and no face to measure one in.
+   */
+  readonly probedRow?: SemanticTableRow;
   /** The current row already has the full page band (possibly below repeated headers). */
   readonly rowAtPageStart?: boolean;
   /** A spaced table's row below its first opens a fragment the table continues in. */
