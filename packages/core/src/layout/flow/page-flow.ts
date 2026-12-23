@@ -77,9 +77,13 @@ export class PageFlow<Content> {
 
   /**
    * Go on with another version of the story. `changes` are places in the version before. The
-   * cost is the pages that read the changed blocks.
+   * cost is the pages that read the changed blocks. `holds`: a page that read them is still right.
    */
-  follow(source: FlowSource<Content>, changes: readonly FlowChange[]): void {
+  follow(
+    source: FlowSource<Content>,
+    changes: readonly FlowChange[],
+    holds?: (page: PageEntry<Content>, counts: PageCounts) => boolean
+  ): void {
     const before = this.source;
     for (const change of changes) {
       const first = this.firstPageReading(before, change.from);
@@ -87,7 +91,8 @@ export class PageFlow<Content> {
         const entry = this.sequence.get(at)!;
         if (entry.kind === 'gap') continue;
         if (this.readsFrom(before, entry) > Math.max(change.from, change.to - 1)) break;
-        if (!entry.dirty) this.put(at, { ...entry, dirty: true });
+        if (entry.dirty || holds?.(entry, countsAfter(this.sequence.before(at)))) continue;
+        this.put(at, { ...entry, dirty: true });
       }
     }
     this.source = source;

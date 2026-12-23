@@ -4,10 +4,11 @@
 // changed runs are found by comparing, and only the pages that read one of them are filled.
 
 import { changedRun } from '../block-run.ts';
+import { profileChange } from '../boxes/profile-change.ts';
 import { BlockPlaces } from './block-places.ts';
 import type { BlockCursor, FillPage, FlowBlock, FlowFacts, PageContent } from './page-filler.ts';
 import type { PageEnvironment } from './page-filler.ts';
-import type { FlowPlace, FlowToken, TableRowPlace } from './flow-token.ts';
+import { sameData, type FlowPlace, type FlowToken, type TableRowPlace } from './flow-token.ts';
 import {
   countsAfter,
   countsAfterPage,
@@ -201,6 +202,33 @@ export function changedBlocks(
   return changes;
 }
 
+/**
+ * Whether a paragraph with other text asks the same of its pages: every line is as high as it was
+ * and breaks where it did. That is a plain key. What a page can read besides the profile keeps it
+ * out: lines broken for another column or beside a float, and footnotes with their own text.
+ */
+function asksTheSame(before: FlowBlock, after: FlowBlock, was: FlowFacts, now: FlowFacts): boolean {
+  if (before.box === after.box || before.id !== after.id) return false;
+  const [old, own] = [before.box.profile, after.box.profile];
+  if (old.kind !== 'paragraph' || own.kind !== 'paragraph') return false;
+  const { columns } = now.section(after.section);
+  return (
+    profileChange(old, own) !== 'different' &&
+    old.lines.offsets[0] === own.lines.offsets[0] &&
+    own.notes.length === 0 &&
+    own.anchors.length === 0 &&
+    own.rules.frame === null &&
+    before.section === after.section &&
+    before.opensSection === after.opensSection &&
+    before.closesSection === after.closesSection &&
+    before.beforeRecordedBreak === after.beforeRecordedBreak &&
+    sameData(before.space, after.space) &&
+    sameData(before.room, after.room) &&
+    sameData(was.section(before.section), now.section(after.section)) &&
+    columns.every(({ width }) => width === columns[0]!.width)
+  );
+}
+
 interface ListedPages {
   readonly pages: readonly StoryPage[];
   readonly counts: readonly PageCounts[];
@@ -239,10 +267,11 @@ export class StoryFlow {
    * question for what a page has from text elsewhere (`PageEnvironments.headersSince`).
    */
   follow(story: FlowStory, otherRoom = false, holds?: PageHolds): void {
-    const before = this.source.story.blocks;
+    const { blocks: before, facts } = this.source.story;
     this.source = new StorySource(story, this.fillPage, this.source);
     this.listed = null;
-    this.flow.follow(this.source, changedBlocks(before, story.blocks, this.source.places));
+    const changes = changedBlocks(before, story.blocks, this.source.places);
+    this.flow.follow(this.source, changes, this.holdsWith(changes, before, facts));
     if (otherRoom) this.recheck();
     if (holds)
       this.flow.recheck(({ start, content }, counts) => {
@@ -250,6 +279,28 @@ export class StoryFlow {
         return holds(section, counts, opensSection, content);
       });
     this.checked = !story.sizedByNumber;
+  }
+
+  /** For a change of one paragraph that asks the same as before: the pages that stay. */
+  private holdsWith(
+    changes: readonly FlowChange[],
+    before: readonly FlowBlock[],
+    facts: FlowFacts
+  ): ((page: StoryPage, counts: PageCounts) => boolean) | undefined {
+    const [change, another] = changes;
+    if (!change || another || change.to - change.from !== 1) return undefined;
+    const { story } = this.source;
+    const [old, own] = [before[change.from]!, story.blocks[change.now ?? change.from]];
+    if (!own || before.length !== story.blocks.length) return undefined;
+    if (!asksTheSame(old, own, facts, story.facts)) return undefined;
+    return ({ start, end, content }, counts) =>
+      content.placed.every(
+        ({ block, from, to, beside }) => !beside && (block !== own.id || (!to && isStart(from, old)))
+      ) &&
+      content.floats.length === 0 &&
+      start.floats.length === 0 &&
+      end.floats.length === 0 &&
+      !this.source.environmentAt(start, counts).standing;
   }
 
   get settled(): boolean {
