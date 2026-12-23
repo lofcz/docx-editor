@@ -40,7 +40,7 @@ import { NoteStories } from './note-stories.ts';
 import { sameSection, type PageSection } from './page-environment.ts';
 import { PageNoteMarks } from './page-note-marks.ts';
 import { RunningHeaders } from './running-headers.ts';
-import { sameNotesInput } from './same-notes.ts';
+import { sameMarks, sameNotesInput, sameReferences } from './same-notes.ts';
 
 /**
  * Pages that are filled before the first report to a host that names no page of its view; each
@@ -54,7 +54,7 @@ export interface StoryState {
   readonly sections: LayoutSession[];
   /** What the pages have from each section, by its number. */
   readonly pages: PageSection[];
-  notes: { readonly input: NotesLayoutInput; readonly hits: string; stories: NoteStories } | null;
+  notes: KnownNotes | null;
 }
 
 export interface StoryInput {
@@ -69,10 +69,21 @@ export interface StoryInput {
 interface StoryNotes {
   /** References that stand on a page: those in folded content controls do not. */
   readonly hits: readonly PageRefHit[];
+  /** All of them. The marks follow from these and from the rules of `NotesLayoutInput`. */
+  readonly references: readonly PageRefHit[];
   readonly marks: NoteMarkContext;
 }
 
-function notesOf({ part, sections, options, notes }: StoryInput): StoryNotes | null {
+interface KnownNotes extends Pick<StoryNotes, 'references' | 'marks'> {
+  readonly input: NotesLayoutInput;
+  readonly stories: NoteStories;
+}
+
+/** `known`: the notes of the last pass. Marks that say the same stay the same object. */
+function notesOf(
+  { part, sections, options, notes }: StoryInput,
+  known: KnownNotes | null | undefined
+): StoryNotes | null {
   if (!notes) return null;
   const mode = options.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE;
   const authors = options.revisionAuthorFilter;
@@ -94,15 +105,27 @@ function notesOf({ part, sections, options, notes }: StoryInput): StoryNotes | n
   const hidden = options.contentControlCollapse?.hiddenIds;
   return {
     hits: hidden ? hits.filter(({ paragraphId }) => !hidden.has(paragraphId)) : hits,
-    marks: provisionalNoteMarks(hits, notes),
+    references: hits,
+    marks: marksOf(hits, notes, known),
   };
+}
+
+function marksOf(
+  references: readonly PageRefHit[],
+  notes: NotesLayoutInput,
+  known: KnownNotes | null | undefined
+): NoteMarkContext {
+  if (!known || !sameNotesInput(known.input, notes)) return provisionalNoteMarks(references, notes);
+  if (sameReferences(known.references, references)) return known.marks;
+  const marks = provisionalNoteMarks(references, notes);
+  return sameMarks(known.marks, marks) ? known.marks : marks;
 }
 
 /** The layout of the body. */
 export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
   const { revision, options, notes } = input;
   const { session } = options;
-  const cited = notesOf(input);
+  const cited = notesOf(input, session?.story?.notes);
   const [blocks, sections] = visibleBody(input.part, input.blocks, input.sections, options);
   const count = Math.max(1, sections.length);
 
@@ -279,11 +302,11 @@ function documentOf(
 ): FlowDocument {
   const { styleCascade } = options;
   if (cited && notes) {
-    const { marks, repeats = [] } = cited.marks;
-    const hits = JSON.stringify([...marks, ...repeats]);
-    const known = state.notes;
-    if (!known || known.hits !== hits || !sameNotesInput(known.input, notes))
-      state.notes = { input: notes, hits, stories: new NoteStories(notes, cited.marks) };
+    const { references, marks } = cited;
+    state.notes =
+      state.notes?.marks === marks
+        ? { ...state.notes, references }
+        : { input: notes, references, marks, stories: new NoteStories(notes, marks) };
   } else state.notes = null;
   return {
     sections,

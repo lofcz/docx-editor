@@ -3,6 +3,8 @@
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { W14_NAMESPACE_URI } from '../../store/package/ooxml-shared.ts';
 import type { NotesLayoutInput } from '../note-layout-input.ts';
+import type { NoteMarkContext } from '../note-projection.ts';
+import type { PageRefHit } from '../note-ref-hit.ts';
 
 /** The names of a paragraph (`w14:paraId`, `w14:textId`): the store gives them on a first edit. */
 const namesParagraph = ({ namespaceUri, localName }: OoxmlElement['attributes'][number]): boolean =>
@@ -36,6 +38,41 @@ function sameButNames(left: OoxmlNode, right: OoxmlNode): boolean {
 
 const samePart = (left: OoxmlPart | null, right: OoxmlPart | null): boolean =>
   left === right || (!!left && !!right && sameButNames(left.root, right.root));
+
+/** Whether two lists of references give each note the same place in the numbering. */
+export const sameReferences = (
+  left: readonly PageRefHit[],
+  right: readonly PageRefHit[]
+): boolean =>
+  left.length === right.length &&
+  left.every((one, at) => {
+    const other = right[at]!;
+    return (
+      one.nodeId === other.nodeId &&
+      one.noteId === other.noteId &&
+      one.noteKind === other.noteKind &&
+      one.sectionIndex === other.sectionIndex &&
+      one.customMarkFollows === other.customMarkFollows
+    );
+  });
+
+type Marks = NoteMarkContext['marks'];
+const sameList = (left: Marks = new Map(), right: Marks = new Map()): boolean => {
+  const others = right.entries();
+  return (
+    left.size === right.size &&
+    [...left].every(([name, mark]) => {
+      const [otherName, otherMark] = others.next().value!;
+      return name === otherName && mark === otherMark;
+    })
+  );
+};
+
+/** Whether the notes of a document show the same numbers. */
+export const sameMarks = (left: NoteMarkContext, right: NoteMarkContext): boolean =>
+  left.reservedMarkText === right.reservedMarkText &&
+  sameList(left.marks, right.marks) &&
+  sameList(left.repeats, right.repeats);
 
 /** Short data that is read from the document for every version. */
 const PROPERTIES: ReadonlySet<string> = new Set<keyof NotesLayoutInput>([
