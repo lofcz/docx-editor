@@ -32,7 +32,8 @@ export function ownMarkReferences(
     { name: '', root: block } as Parameters<typeof collectProjectedNoteReferences>[0],
     {
       includeReference: (node, ancestors) =>
-        customMarkFollows(node) && noteReferenceVisible(ancestors, displayMode, authorFilter),
+        customMarkFollows(node) === true &&
+        noteReferenceVisible(ancestors, displayMode, authorFilter),
       projectionKey: `own-mark;${displayMode};${authorFilter?.cacheKey ?? ''}`,
       ancestryKey: noteReferenceRevisionContextKey,
     }

@@ -9,6 +9,7 @@ import {
 import { NoteBox } from '../boxes/note-boxes.ts';
 import { footnoteContinuationNotice } from '../note-continuation-notice.ts';
 import {
+  findSpecialNote,
   layoutNoteCached,
   layoutNoteSeparator,
   normalNotesOf,
@@ -34,24 +35,38 @@ export interface NotesPage {
 
 export type SeparatorKind = 'separator' | 'continuationSeparator';
 
+const SHARED = ['separator', 'continuationSeparator', 'continuationNotice'] as const;
+const sameList = <T>(left: readonly T[], right: readonly T[]): boolean =>
+  left.length === right.length && left.every((one, at) => one === right[at]);
+
 export class NoteStories {
   private readonly stories: NoteStoryLayoutCache = new Map();
   private readonly boxes = new WeakMap<NoteStoryLayout, NoteBox>();
   private readonly separators = new Map<string, NoteSeparatorLayout>();
   private readonly nodes = new Map<string, object>();
 
+  /** The separators and the notice, which stand with the notes of any page (17.11.1, 17.11.23). */
+  private readonly shared: readonly (object | undefined)[];
+
   constructor(
     readonly input: NotesLayoutInput,
     readonly marks: NoteMarkContext
   ) {
+    this.shared = [input.footnotesPart, input.endnotesPart].flatMap((part) =>
+      SHARED.map((type) => findSpecialNote(part, type))
+    );
     for (const kind of ['footnote', 'endnote'] as const)
       for (const node of normalNotesOf(this.partOf(kind)))
         this.nodes.set(formatNoteScopeId(kind, noteIdOf(node)!), node);
   }
 
-  /** The notes whose text is another one than in `before`. */
+  /**
+   * The notes whose text is another one than in `before`, or all where the pages hold another
+   * separator or notice with them.
+   */
   changedSince(before: NoteStories): ReadonlySet<string> {
     const scopes = new Set([...this.nodes.keys(), ...before.nodes.keys()]);
+    if (!sameList(this.shared, before.shared)) return scopes;
     return new Set(
       [...scopes].filter((scope) => this.nodes.get(scope) !== before.nodes.get(scope))
     );
