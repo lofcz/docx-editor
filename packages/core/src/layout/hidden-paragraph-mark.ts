@@ -43,6 +43,7 @@ import {
   cascadeRunProperties,
   type StyleCascadeTable,
 } from './style-cascade.ts';
+import { withRun } from './block-run.ts';
 import { propertiesOfRunContainer } from './field-run-text.ts';
 import { resolveRunStyle } from './run-style.ts';
 import { readOnOffChild } from '../store/package/ooxml-shared.ts';
@@ -458,12 +459,12 @@ function withRuns(
   list: readonly OoxmlElement[],
   runs: readonly BlockRunEdit[]
 ): readonly OoxmlElement[] | undefined {
-  const next = list.slice();
+  let next = list;
   for (const { above, old, now } of runs) {
     const at = above ? next.indexOf(above) + 1 : next.indexOf(old[0]!);
     if (at < (above ? 1 : 0) || !old.every((block, index) => next[at + index] === block))
       return undefined;
-    next.splice(at, old.length, ...now);
+    next = withRun(next, at, at + old.length, now);
   }
   return next;
 }

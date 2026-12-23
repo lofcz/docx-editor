@@ -13,7 +13,7 @@ import type {
   LayoutBox,
   SemanticLayout,
 } from './semantic-records.ts';
-import { changedRun, type BlockRun } from './block-run.ts';
+import { changedRun, withRun, type BlockRun } from './block-run.ts';
 import { collectedControlIndexOf, type CollectedControl } from './content-control-collection.ts';
 import { ControlPlaces } from './content-control-places.ts';
 
@@ -130,13 +130,13 @@ export function controlIndexOver(
 ): { readonly index: ControlIndex; readonly change: ControlChange | null } {
   const own = parts.map((part) => collectedControlIndexOf(part));
   const lists = own.length === 1 ? own[0]!.lists : own.flatMap((part) => part.lists);
-  const inBody = own[0]!.controls.length;
+  const inBody = own[0]!.count;
   const { from, before, after } = changedRun(last?.lists ?? [], lists);
   if (last && from === before && from === after && last.inBody === inBody)
     return { index: last, change: null };
-  const controls = own.length === 1 ? own[0]!.controls : own.flatMap((part) => part.controls);
   const version = (lastVersion += 1);
   if (!last) {
+    const controls = lists.flat();
     const index = {
       version,
       lists,
@@ -161,6 +161,7 @@ export function controlIndexOver(
   const first =
     next < last.lists.length ? last.controls.indexOf(last.lists[next]![0]!) : last.controls.length;
   const run = { from: first, before: first + old.controls, after: first + now.controls };
+  const controls = withRun(last.controls, run.from, run.before, lists.slice(from, after).flat());
   holders.places.follow(last.controls, controls, run);
   holders.version = version;
   return { index: { version, lists, controls, inBody, holders }, change: { run, come } };

@@ -33,3 +33,18 @@ export function changedRun<Block>(
   }
   return { from, before: last, after: next };
 }
+
+/** `list` with `[from, before)` replaced by `now`. One copy, also for a list that grows. */
+export function withRun<Item>(
+  list: readonly Item[],
+  from: number,
+  before: number,
+  now: readonly Item[]
+): Item[] {
+  // Room for all of them at once, whatever stands there.
+  const next = list.concat(now.length > before - from ? now : []);
+  next.copyWithin(from + now.length, before, list.length);
+  for (let at = 0; at < now.length; at += 1) next[from + at] = now[at]!;
+  next.length = list.length + now.length - (before - from);
+  return next;
+}

@@ -68,6 +68,7 @@ import {
 } from './hidden-paragraph-mark.ts';
 import { projectRevisionFormatting } from './revision-formatting-projection.ts';
 import { framedTableAsFloat } from './framed-table-float.ts';
+import { withRun } from './block-run.ts';
 import { fieldCodeMergedParagraph } from './field-code-paragraph-merge.ts';
 import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 
@@ -724,9 +725,10 @@ function splicedBlocks(
     if (!own) return;
     found.push(own);
   }
-  const next = blocks.slice();
+  let next = blocks;
   // From the end, so the places of the earlier ones stay.
-  for (const { at, old, now } of [...found].reverse()) next.splice(at, old.length, ...now);
+  for (const { at, old, now } of [...found].reverse())
+    next = withRun(next, at, at + old.length, now);
   // The changes are outside every field. Keep the evidence for later edits.
   if (!spliceNumberingFlow(blocks, next, found)) return;
   let moved = 0;

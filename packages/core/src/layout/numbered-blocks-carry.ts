@@ -4,6 +4,7 @@
 // such as an Enter in plain text, changes no number, and the blocks it replaced say so.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import { withRun } from './block-run.ts';
 import { storyBlockChange } from './story-roots.ts';
 
 export type NumberedByBlock = readonly (readonly OoxmlElement[])[];
@@ -20,17 +21,16 @@ export function numberedAfterEdit(
 ): NumberedByBlock | null {
   const change = storyBlockChange(blocks);
   if (change?.previous.deref() !== before.blocks) return null;
-  let numbered: (readonly OoxmlElement[])[] | null = null;
+  let numbered = before.numberedByBlock;
   // From the end, so the places of the earlier splices stay valid.
   for (const { from, to, nextFrom, nextTo } of [...change.splices].reverse()) {
     const old = before.numberedByBlock.slice(from, to);
     const now = blocks.slice(nextFrom, nextTo).map(numberedOf);
     if (!same(now.flat(), old.flat())) return null;
     if (now.length === old.length && [...now, ...old].every(({ length }) => length === 0)) continue;
-    numbered ??= before.numberedByBlock.slice();
-    numbered.splice(from, to - from, ...now);
+    numbered = withRun(numbered, from, to, now);
   }
-  return numbered ?? before.numberedByBlock;
+  return numbered;
 }
 
 /** Whether an edit put as many blocks in each place as it took, so the lists keep their places. */

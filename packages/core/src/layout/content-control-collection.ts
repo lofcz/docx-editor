@@ -40,9 +40,19 @@ export interface CollectedControl {
 }
 
 /** The controls of one part: for each top-level block that holds some, and all of them. */
-export interface PartControls {
-  readonly lists: readonly (readonly CollectedControl[])[];
-  readonly controls: readonly CollectedControl[];
+export class PartControls {
+  private all: readonly CollectedControl[] | null = null;
+  readonly count: number;
+
+  constructor(readonly lists: readonly (readonly CollectedControl[])[]) {
+    let count = 0;
+    for (const { length } of lists) count += length;
+    this.count = count;
+  }
+
+  get controls(): readonly CollectedControl[] {
+    return (this.all ??= this.lists.flat());
+  }
 }
 
 /** Control ranges are model offsets: each field-result mode keeps its own entries. */
@@ -60,10 +70,7 @@ export function sameRefs<T>(left: readonly T[], right: readonly T[]): boolean {
 export function collectedControlIndexOf(part: OoxmlPart): PartControls {
   const cached = partControls.get(part);
   if (cached !== undefined) return cached;
-  const lists = collectControlLists(part);
-  const controls: CollectedControl[] = [];
-  for (const list of lists) for (const control of list) controls.push(control);
-  const found: PartControls = { lists, controls };
+  const found = new PartControls(collectControlLists(part));
   partControls.set(part, found);
   return found;
 }
