@@ -100,7 +100,8 @@ test.each(['PAGE', 'NUMPAGES'])(
       surface.type('x');
       surface.flushPendingInput();
       expect(surface.state().perf.fullPasses).toBe(1);
-      expect(surface.layout().pages[0]).toBe(layout.pages[0]);
+      // Its header has the new measurer; its text stays.
+      expect(surface.layout().pages[0]!.fragments).toBe(layout.pages[0]!.fragments);
 
       // A page break adds a sheet, whose header shows another page number and lays out again.
       const pages = layout.pages.length;

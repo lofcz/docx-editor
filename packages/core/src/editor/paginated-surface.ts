@@ -2031,6 +2031,7 @@ export function mountPaginatedSurface(
     busy: () => formatBatch.pending() || deferredLayout.pending() || openingBlockLimit !== null,
     reservations: () => blockView.reservations(),
     collapse: () => blockView.collapseOption(),
+    measurer: () => measurer,
   };
   const scheduler = createLayoutScheduler({
     // Use the same page geometry as the initial layout, including custom paper sizes.

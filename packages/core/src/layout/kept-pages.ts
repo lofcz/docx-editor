@@ -28,6 +28,7 @@ import {
   NOTE,
   paragraphContentFlags,
 } from '../store/package/paragraph-content-flags.ts';
+import { hasPredictedHeight } from './block-reservations.ts';
 import { placeBodyLine } from './body-line-placement.ts';
 import type { PreparedParagraph } from './boxes/paragraph-lines.ts';
 import { profileChange } from './boxes/profile-change.ts';
@@ -62,6 +63,8 @@ export interface TextChange {
   /** The host's room and folds now. Others than those of the last pass need a pass. */
   readonly reservations: SemanticLayoutOptions['blockReservations'];
   readonly collapse: SemanticLayoutOptions['contentControlCollapse'];
+  /** What measures text now. With another one than in the last pass that pass is repeated. */
+  readonly measurer?: SemanticLayoutOptions['measurer'];
 }
 
 export interface KeptPagesUpdate {
@@ -94,7 +97,7 @@ export type KeptPagesRefusal =
   /** A row that a pass places again: another height, a list, a merge, a split. Goes with rows as
    * boxes. */
   | 'row'
-  /** A widget took other room, or a control was folded. Goes with the page filler. */
+  /** A widget took other room, a control was folded, or fonts came. Goes with the page filler. */
   | 'view';
 
 const OWN_LAYOUT = FIELD | DRAWING | NESTED_PARAGRAPH | NOTE | CONTROL | MOVE_NODE | MOVE_START;
@@ -212,7 +215,7 @@ export class KeptPages {
   private make(
     session: LayoutSession,
     shown: SemanticLayout,
-    { paragraphId, before, after, revision, reservations, collapse }: TextChange
+    { paragraphId, before, after, revision, reservations, collapse, measurer }: TextChange
   ): KeptPagesUpdate | KeptPagesRefusal {
     const pages = pagesOf(shown).indexesNaming(paragraphId);
     const blockId = pages.length > 0 ? blockShowing(shown.pages[pages[0]!]!, paragraphId) : null;
@@ -223,7 +226,9 @@ export class KeptPages {
     const { options, displayMode, authorFilter, refFields } = boxes.inputs.context;
     if (
       options.blockReservations?.epoch !== reservations?.epoch ||
-      options.contentControlCollapse?.token !== collapse?.token
+      options.contentControlCollapse?.token !== collapse?.token ||
+      hasPredictedHeight(reservations, paragraphId) ||
+      (measurer && measurer !== options.measurer)
     )
       return 'view';
     const was = findNodeInEarlier(after, before, paragraphId);

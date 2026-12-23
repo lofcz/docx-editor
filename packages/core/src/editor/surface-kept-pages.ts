@@ -28,6 +28,7 @@ export interface KeptPagesHost {
   busy(): boolean;
   reservations(): BlockReservations | undefined;
   collapse(): SemanticLayoutOptions['contentControlCollapse'];
+  measurer(): SemanticLayoutOptions['measurer'];
 }
 
 /** The paragraph, when the commits since the last layout changed nothing but its text. */
@@ -71,6 +72,7 @@ export function layoutOfTextChange(host: KeptPagesHost, scope: LayoutScope): Sem
     revision: scope.revision,
     reservations: host.reservations(),
     collapse: host.collapse(),
+    measurer: host.measurer(),
   });
   if (!update) return null;
   session.stats = { ...session.stats, placed: 1, reusedPages: update.layout.pages.length };

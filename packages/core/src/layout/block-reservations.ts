@@ -61,6 +61,12 @@ function initialBlockBoxOf(reservations: BlockReservations | undefined, id: stri
   return box?.current() ? box : undefined;
 }
 
+/** Whether the host predicted the height of this paragraph. A change of its text can end that. */
+export const hasPredictedHeight = (
+  reservations: BlockReservations | undefined,
+  id: string
+): boolean => (reservations && openingBoxes.get(reservations)?.has(id)) === true;
+
 /** Quarter-point ceiling of a finite positive value; 0 for anything else. */
 export function quantizeBlockReservation(points: number): number {
   if (typeof points !== 'number' || !Number.isFinite(points) || points <= 0) return 0;
@@ -306,10 +312,7 @@ export function createBlockReservationState(): {
     heights: ReadonlyMap<string, (widthPt: number) => number>,
     current: (paragraphId: string) => boolean
   ): void;
-  set(
-    next: ReadonlyMap<string, number>,
-    groups?: readonly (readonly string[])[]
-  ): boolean;
+  set(next: ReadonlyMap<string, number>, groups?: readonly (readonly string[])[]): boolean;
   setInsets(next: ReadonlyMap<string, BlockInset>): boolean;
   option(): BlockReservations | undefined;
 } {
