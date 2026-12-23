@@ -150,6 +150,16 @@ export function isBareSectionMark(paragraph: OoxmlElement): boolean {
 }
 
 /**
+ * What a paragraph that ends its section holds: nothing but the mark, inert content as well, or
+ * content that shows. Null for a paragraph without a `w:sectPr`.
+ */
+export function sectionClosing(paragraph: OoxmlElement): 'mark' | 'inert' | 'content' | null {
+  if (paragraphSectionNode(paragraph) === undefined) return null;
+  if (holdsOnlyItsMark(paragraph)) return 'mark';
+  return holdsOnlyInertContent(paragraph) ? 'inert' : 'content';
+}
+
+/**
  * Whether an empty section mark before a continuous section stays in the flow because a table
  * is directly before it (`w:sectPr`, `CT_SectPr`, ECMA-376 Part 1 §17.6.18; `w:type`,
  * `CT_SectType`, §17.6.22). The mark is then the paragraph that closes the table: it keeps its

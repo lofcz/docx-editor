@@ -161,9 +161,8 @@ const PLACEMENT_SCALARS = new Set([
   'paragraphSpaceBefore',
 ]);
 
-/** Every input of the break except the paragraph's content, or undefined to refuse. */
-function contextTag(v: ParagraphKeyMemoEntry, request: Request): string | undefined {
-  const { flow } = request;
+/** Whether a line can only move the lines after it, for the inputs other than the content. */
+function breaksLineByLine({ flow, formatting, styleCascade }: Request): boolean {
   if (
     flow.startOffset ||
     flow.pageExclusionZones?.length ||
@@ -174,20 +173,24 @@ function contextTag(v: ParagraphKeyMemoEntry, request: Request): string | undefi
     flow.anchorCellBox ||
     flow.ownBandsFromFirstLine?.size
   )
-    return;
+    return false;
   // Automatic hyphenation (w:autoHyphenation, CT_OnOff, ECMA-376 Part 1
   // §17.15.1.10) counts consecutive hyphenated lines across the whole
   // paragraph (w:consecutiveHyphenLimit, CT_DecimalNumber, §17.15.1.22).
-  if (paragraphHyphenation(request.styleCascade, request.formatting.props)) return;
+  if (paragraphHyphenation(styleCascade, formatting.props)) return false;
   // A right-to-left paragraph (w:bidi, CT_OnOff, §17.3.1.6) reorders each line.
   // Inherited complex script, East Asian or fitted text runs refuse too.
-  const { formatting } = request;
-  if (
+  return !(
     paragraphIsRtl(formatting.props) ||
     formatting.inheritedRunProperties.some(complexRunProperty) ||
     formatting.markRunProperties.some(complexRunProperty)
-  )
-    return;
+  );
+}
+
+/** Every input of the break except the paragraph's content, or undefined to refuse. */
+function contextTag(v: ParagraphKeyMemoEntry, request: Request): string | undefined {
+  if (!breaksLineByLine(request)) return;
+  const { flow } = request;
   const scalars: unknown[] = [];
   for (const [name, value] of Object.entries(flow)) {
     if (typeof value === 'object' || typeof value === 'function') continue;
@@ -447,9 +450,10 @@ function plainLineEnd(line: PendingLine): boolean {
 function keptLines(
   lines: readonly PendingLine[],
   after: OoxmlElement,
-  edit: number
+  edit: number,
+  least = MIN_KEPT_LINES
 ): number | undefined {
-  if (lines.length < MIN_KEPT_LINES + UNKEPT_LINES + 1) return;
+  if (lines.length < least + UNKEPT_LINES + 1) return;
   // The line that holds the first changed character, or the last line.
   let low = 0;
   let high = lines.length - 1;
@@ -460,13 +464,13 @@ function keptLines(
   }
   let kept = low - UNKEPT_LINES;
   // Each kept line ends where the next one starts, at an ordinary wrap.
-  while (kept >= MIN_KEPT_LINES) {
+  while (kept >= least) {
     const last = lines[kept - 1]!;
     const next = lines[kept]!;
     if (last.end === next.start && last.end < edit && plainLineEnd(last)) break;
     kept--;
   }
-  if (kept < MIN_KEPT_LINES) return;
+  if (kept < least) return;
   // A kept line holds no tracked change: a view or author filter can show
   // it another way. Both revisions are the same before the edit.
   if (lines[kept]!.start > firstRevision(after)) return;
@@ -484,17 +488,20 @@ function keptLines(
   return kept;
 }
 
+function eligible(paragraph: OoxmlNode): paragraph is OoxmlElement {
+  return (
+    paragraph.kind === 'paragraph' &&
+    !styleSeparatorMembersOf(paragraph) &&
+    !paragraphMergeGroupOf(paragraph) &&
+    (ordinaryBreakParagraph(paragraph) || editableTableParagraph(paragraph, true)) &&
+    simpleParagraph(paragraph)
+  );
+}
+
 /** The context tag of an eligible paragraph, or undefined. */
 function eligibleTag(index: EditIndex, key: string, request: Request): string | undefined {
   const paragraph = request.paragraph;
-  if (
-    paragraph.kind !== 'paragraph' ||
-    styleSeparatorMembersOf(paragraph) ||
-    paragraphMergeGroupOf(paragraph) ||
-    !(ordinaryBreakParagraph(paragraph) || editableTableParagraph(paragraph, true)) ||
-    !simpleParagraph(paragraph)
-  )
-    return;
+  if (!eligible(paragraph)) return;
   const v = index.variant(paragraph, key);
   return v && contextTag(v, request);
 }
@@ -594,6 +601,44 @@ export function rememberEditedParagraph(
   remember(index, revisionOf(index, tag, request, key, lines), paragraph, edited);
 }
 
+/** The lines of the break before that the edit at `edit` keeps, and new ones after them. */
+function linesFromEdit(
+  lines: readonly PendingLine[],
+  request: Request,
+  edit: number,
+  breakTail: (request: Request) => readonly PendingLine[],
+  least: number
+): readonly PendingLine[] | undefined {
+  const kept = keptLines(lines, request.paragraph as OoxmlElement, edit, least);
+  if (kept === undefined) return;
+  const startOffset = lines[kept]!.start;
+  const tail = breakTail({ ...request, flow: { ...request.flow, startOffset } });
+  // The tail must start where the kept lines end, and its first line is no
+  // first line of the paragraph.
+  if (tail.length === 0 || tail[0]!.start !== startOffset || tail[0]!.firstLineOffset) return;
+  if (observed) {
+    observed.kept += kept;
+    observed.broken += tail.length;
+  }
+  return [...lines.slice(0, kept), ...tail.map(frozenLine)];
+}
+
+/**
+ * The same without a cache, for a caller that holds the break before: `lines` broke `before`
+ * with the inputs of `request`, and only the content of the paragraph is another one. The lines
+ * must be frozen, as {@link frozenLine} leaves them.
+ */
+export function linesAfterEdit(
+  before: OoxmlElement,
+  lines: readonly PendingLine[],
+  request: Request,
+  breakTail: (request: Request) => readonly PendingLine[]
+): readonly PendingLine[] | undefined {
+  const after = request.paragraph;
+  if (!eligible(before) || !eligible(after) || !breaksLineByLine(request)) return;
+  return linesFromEdit(lines, request, firstDifference(before, after), breakTail, 1);
+}
+
 /**
  * Lines for `request` that keep the start of the previous revision's break of
  * the same paragraph, or undefined. `breakTail` breaks the request from its
@@ -617,18 +662,8 @@ export function editedParagraphLines(
   if (!lines || index.breaks.get(lines) !== previous) return;
   const after = request.paragraph as OoxmlElement;
   const edit = firstDifference(before, after);
-  const kept = keptLines(lines, after, edit);
-  if (kept === undefined) return;
-  const startOffset = lines[kept]!.start;
-  const tail = breakTail({ ...request, flow: { ...request.flow, startOffset } });
-  // The tail must start where the kept lines end, and its first line is no
-  // first line of the paragraph.
-  if (tail.length === 0 || tail[0]!.start !== startOffset || tail[0]!.firstLineOffset) return;
-  if (observed) {
-    observed.kept += kept;
-    observed.broken += tail.length;
-  }
-  const result = [...lines.slice(0, kept), ...tail.map(frozenLine)];
+  const result = linesFromEdit(lines, request, edit, breakTail, MIN_KEPT_LINES);
+  if (!result) return;
   // An unchanged copy of the paragraph (a new node with the same content)
   // differs nowhere before its end, and takes no edited slot.
   const edited = Number.isFinite(edit);

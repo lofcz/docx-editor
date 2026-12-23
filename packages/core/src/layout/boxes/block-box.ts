@@ -21,8 +21,7 @@ export type BoxRead =
   | { readonly kind: 'list-marker'; readonly text: string; readonly roomPt: number }
   | { readonly kind: 'note-mark'; readonly note: string; readonly widthPt: number }
   | { readonly kind: 'reference'; readonly field: string; readonly value: string }
-  | { readonly kind: 'drawing'; readonly resource: string; readonly epoch: number }
-  | { readonly kind: 'neighbour'; readonly side: 'before' | 'after'; readonly key: string };
+  | { readonly kind: 'drawing'; readonly resource: string; readonly epoch: number };
 
 /** One box input. Equal inputs give the same box. */
 export interface BoxInput {
@@ -61,13 +60,56 @@ export const LINE_FLAGS = Object.freeze({
   empty: 8,
 });
 
+/**
+ * What a block tells its neighbours about the space between them, and what it asks of theirs:
+ * contextual spacing and the automatic spaces inside a list. `spaceBeside` puts the facts of
+ * three blocks together, and a box never reads the block beside it. A paragraph that a hidden
+ * mark took out is no block: the kept paragraph beside it stands in the flow as a copy that
+ * names it (`hidden-paragraph-mark.ts`), so it belongs to the content of the box.
+ */
+export interface SpacingFacts {
+  /** `w:contextualSpacing` (CT_OnOff, ECMA-376 Part 1, 17.3.1.9). */
+  readonly contextual: boolean;
+  /** The paragraph's own style; null for the implicit one. */
+  readonly style: string | null;
+  /**
+   * The styles that the block above and the block below compare with. A table opens with its
+   * first paragraph and closes with the mark of its last row. Undefined matches nothing.
+   */
+  readonly opensWith: string | null | undefined;
+  readonly closesWith: string | null | undefined;
+  /**
+   * The style of a paragraph beside this one that a hidden mark took out of the flow. It is
+   * the neighbour on its side, in place of the block that stands there.
+   */
+  readonly removedAbove?: string | null;
+  readonly removedBelow?: string | null;
+  /** The list that the paragraph counts in, and whether its end still belongs to that list. */
+  readonly list: string | null;
+  readonly endsInList: boolean;
+  /** The block's own spaces beside a block of the same list or style. */
+  readonly inList: { readonly before: number; readonly after: number };
+  /** The space before is automatic (`w:beforeAutospacing`, 17.3.1.33). */
+  readonly automaticBefore: boolean;
+  /** A table that stands beside the text. */
+  readonly floats: boolean;
+}
+
 export interface BlockRules {
+  /** The block's own spaces. `spaceBeside` gives those between two blocks. */
   readonly spaceBefore: number;
   readonly spaceAfter: number;
+  readonly spacing: SpacingFacts;
   readonly keepNext: boolean;
   readonly keepLines: boolean;
   readonly widowControl: boolean;
+  /**
+   * The paragraph's own `w:pageBreakBefore`. A filler ignores it for an empty mark that ends a
+   * section with other blocks: see `closesSection`.
+   */
   readonly breakBefore: boolean;
+  /** What a paragraph that ends its section holds (`sectionClosing`); null for all others. */
+  readonly closesSection: 'mark' | 'inert' | 'content' | null;
   /** Borders join the neighbours with the same key, up to a page line. */
   readonly groupKey: string;
   /** The fill runs through the space to a neighbour with the same key. Paint only. */

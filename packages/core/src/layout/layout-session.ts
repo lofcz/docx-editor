@@ -143,6 +143,8 @@ export interface LayoutSession {
    * owned by `semantic-layout.ts`, which is the only reader and writer.
    */
   prepass: unknown;
+  /** The boxes of this section's paragraphs, and where they stand (`kept-pages.ts`). @internal */
+  boxes?: import('./boxes/section-boxes.ts').SectionBoxes | null;
   /**
    * The notes pass's memoized state (reference hits, mark contexts, per-page attach
    * results), reused while its inputs are unchanged. Opaque here: the shape is owned by
@@ -206,6 +208,7 @@ export function createLayoutSession(): LayoutSession {
     parityDependent: false,
     startPageParity: 0,
     prepass: null,
+    boxes: null,
     startLineCounter: 0,
     endLineCounter: 0,
     endCursorY: 0,
@@ -230,6 +233,7 @@ export function replaceLayoutSession(target: LayoutSession, source: LayoutSessio
     parityDependent: source.parityDependent,
     startPageParity: source.startPageParity,
     prepass: source.prepass,
+    boxes: source.boxes,
     notes: source.notes,
     startLineCounter: source.startLineCounter,
     endLineCounter: source.endLineCounter,

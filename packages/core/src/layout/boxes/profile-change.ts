@@ -12,6 +12,7 @@ import type {
   ParagraphProfile,
   ProfileChange,
   RowProfile,
+  SpacingFacts,
   TableProfile,
 } from './block-box.ts';
 
@@ -107,16 +108,36 @@ function sameRules(before: BlockRules, after: BlockRules): boolean {
   return (
     before.spaceBefore === after.spaceBefore &&
     before.spaceAfter === after.spaceAfter &&
+    sameSpacing(before.spacing, after.spacing) &&
     before.keepNext === after.keepNext &&
     before.keepLines === after.keepLines &&
     before.widowControl === after.widowControl &&
     before.breakBefore === after.breakBefore &&
+    before.closesSection === after.closesSection &&
     before.groupKey === after.groupKey &&
     before.fillKey === after.fillKey &&
     before.borders.top === after.borders.top &&
     before.borders.between === after.borders.between &&
     before.borders.betweenGap === after.borders.betweenGap &&
     before.borders.bottom === after.borders.bottom
+  );
+}
+
+function sameSpacing(before: SpacingFacts, after: SpacingFacts): boolean {
+  return (
+    before === after ||
+    (before.contextual === after.contextual &&
+      before.style === after.style &&
+      before.opensWith === after.opensWith &&
+      before.closesWith === after.closesWith &&
+      before.removedAbove === after.removedAbove &&
+      before.removedBelow === after.removedBelow &&
+      before.list === after.list &&
+      before.endsInList === after.endsInList &&
+      before.inList.before === after.inList.before &&
+      before.inList.after === after.inList.after &&
+      before.automaticBefore === after.automaticBefore &&
+      before.floats === after.floats)
   );
 }
 

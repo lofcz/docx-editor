@@ -1,0 +1,64 @@
+// The boxes that one section of the old driver keeps between its passes, and what they depend on.
+
+import type { LayoutSession } from '../layout-session.ts';
+import type { SectionPrepass } from '../section-prepass-types.ts';
+import { ParagraphBoxes, type ParagraphBoxInputs } from './paragraph-boxes.ts';
+
+export interface SectionBoxes {
+  readonly paragraphs: ParagraphBoxes;
+  readonly columns: number;
+  /** The left edge of the first column. */
+  readonly columnX: number;
+}
+
+/** A pass begins over the section of `session`. A layout without a session keeps no boxes. */
+export function enterSectionBoxes(
+  session: LayoutSession | undefined,
+  columns: { readonly count: number; readonly lefts: readonly number[] },
+  inputs: ParagraphBoxInputs
+): ParagraphBoxes {
+  const paragraphs = session?.boxes?.paragraphs ?? new ParagraphBoxes();
+  paragraphs.enter(inputs);
+  if (session) session.boxes = { paragraphs, columns: columns.count, columnX: columns.lefts[0]! };
+  return paragraphs;
+}
+
+const names = new WeakMap<object, number>();
+let lastName = 0;
+let unknownPasses = 0;
+/** A short name for an immutable table: another table has another name. */
+function nameOf(table: object | undefined): number {
+  if (!table) return 0;
+  let name = names.get(table);
+  if (name === undefined) names.set(table, (name = lastName += 1));
+  return name;
+}
+
+/**
+ * The environment of a section's boxes: the epochs that its prepass compares. References and
+ * drawings count as a whole here, so a new value of one makes every box of the section again.
+ * Unless the epochs are `known`, nothing says that two passes have the same inputs.
+ */
+export const boxEnvironment = (
+  prepass: Pick<
+    SectionPrepass,
+    | 'producer'
+    | 'styleCascade'
+    | 'numberingIndex'
+    | 'drawingEpoch'
+    | 'projectionEpoch'
+    | 'tocToken'
+    | 'refToken'
+  >,
+  known: boolean
+): string =>
+  [
+    known ? 0 : (unknownPasses += 1),
+    prepass.producer,
+    nameOf(prepass.styleCascade),
+    nameOf(prepass.numberingIndex),
+    prepass.drawingEpoch,
+    prepass.projectionEpoch,
+    prepass.tocToken,
+    prepass.refToken,
+  ].join('\0');

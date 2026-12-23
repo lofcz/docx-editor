@@ -8,6 +8,7 @@ import { carryLayoutReadCaches } from './layout-read-caches.ts';
 import { resolveBodyRefFields } from './style-separator-ref.ts';
 import { styleSeparatorToken } from './style-separator-group.ts';
 import { bodyParagraphCacheKey } from './body-paragraph-flow.ts';
+import { boxEnvironment, enterSectionBoxes } from './boxes/section-boxes.ts';
 import { paragraphLinesRequest, type ParagraphLinesContext } from './boxes/paragraph-lines.ts';
 import { layoutWithCharacterHeadersSteps } from './character-header-layout.ts';
 import { contextualParagraphSpacing, flowNeighbourBeside } from './contextual-paragraph-spacing.ts';
@@ -1061,6 +1062,25 @@ function* layoutBlocksPass(
   // edit is reused only if it is the same AND lands in the same place; this bounds the first half.
   const commonSuffix = resumable ? commonKeySuffix(flowKeys, session.keys, firstChanged) : 0;
 
+  const linesContext: ParagraphLinesContext = {
+    options,
+    measurer,
+    producer,
+    styleCascade,
+    displayMode,
+    authorFilter,
+    refFields,
+    bodyPageFields: bodyPageFieldContext,
+    hostedStory,
+    firstLineSlotOf: createListFirstLineMetrics(listItems, measurer),
+  };
+  const paragraphBoxes = enterSectionBoxes(session, columns, {
+    context: linesContext,
+    cache,
+    listItems,
+    environment: boxEnvironment(prepass, drawingEpoch !== null && projectionEpoch !== null),
+  });
+
   // NOTHING CHANGED. Every key matches and the document is the same length, so the previous
   // layout still describes it exactly — re-placing it would allocate a second set of
   // identical records and destroy the identity a consumer uses to skip repainting.
@@ -1455,19 +1475,6 @@ function* layoutBlocksPass(
 
   type PreparedParagraph = Extract<PreparedBlock, { kind: 'paragraph' }>;
 
-  const linesContext: ParagraphLinesContext = {
-    options,
-    measurer,
-    producer,
-    styleCascade,
-    displayMode,
-    authorFilter,
-    refFields,
-    bodyPageFields: bodyPageFieldContext,
-    hostedStory,
-    firstLineSlotOf: createListFirstLineMetrics(listItems, measurer),
-  };
-
   const { rememberBreakKey, releasePlacedBreaks } = createParagraphBreakRetention(cache, options);
 
   const paragraphDrawingWrap = createParagraphDrawingWrap({
@@ -1581,22 +1588,29 @@ function* layoutBlocksPass(
         : null;
     if (cacheKey !== null) rememberBreakKey(paragraphId, cacheKey);
     // The placement-dependent flow options are built only when the measured break is absent.
-    return breakPreparedParagraphLazily(cache, cacheKey, () =>
-      paragraphLinesRequest(
-        linesContext,
-        entry,
-        startOffset,
-        {
-          paragraphStartY,
-          anchorParagraphStartY,
-          anchorFrameBase: anchorFrameBase(),
-          regionBottomY: contentHeight(),
-          paragraphSpaceBefore,
-          pageExclusionZones: localPageZones,
-          suppressChrome,
-        },
-        columnCount > 1 ? columnWidth() : undefined
-      )
+    return breakPreparedParagraphLazily(
+      cache,
+      cacheKey,
+      () =>
+        paragraphLinesRequest(
+          linesContext,
+          entry,
+          startOffset,
+          {
+            paragraphStartY,
+            anchorParagraphStartY,
+            anchorFrameBase: anchorFrameBase(),
+            regionBottomY: contentHeight(),
+            paragraphSpaceBefore,
+            pageExclusionZones: localPageZones,
+            suppressChrome,
+          },
+          columnCount > 1 ? columnWidth() : undefined
+        ),
+      // The plain key stands for a paragraph clear of floats, which is what a box holds.
+      cacheKey === entry.key && !suppressChrome && columnCount === 1
+        ? () => paragraphBoxes.linesAtHand(entry)
+        : undefined
     );
   };
 

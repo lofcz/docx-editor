@@ -6,21 +6,28 @@ import {
 import type {
   BlockBox,
   BlockProfile,
+  BlockRules,
   CellSums,
   ParagraphProfile,
   RowProfile,
   RowSums,
   TableProfile,
 } from '../block-box.ts';
+import { paragraphOwnSpacing } from '../neighbour-spacing.ts';
 import { profileChange } from '../profile-change.ts';
 
-const RULES = {
-  spaceBefore: 0,
+const RULES: BlockRules = {
+  ...paragraphOwnSpacing(
+    { props: [], contextualSpacing: false, styleId: null },
+    undefined,
+    undefined
+  ),
   spaceAfter: 8,
   keepNext: false,
   keepLines: false,
   widowControl: true,
   breakBefore: false,
+  closesSection: null,
   groupKey: '',
   fillKey: '',
   borders: { top: 0, between: 0, betweenGap: 0, bottom: 0 },
@@ -96,6 +103,10 @@ describe('profile change', () => {
     expect(
       profileChange(before, paragraph([0, 40, 80], { rules: { ...RULES, keepNext: true } }))
     ).toBe('different');
+    const spacing = { ...RULES.spacing, contextual: true };
+    expect(profileChange(before, paragraph([0, 40, 80], { rules: { ...RULES, spacing } }))).toBe(
+      'different'
+    );
     const hanging = { ...before.lines, hangs: Float64Array.of(2, 2) };
     expect(profileChange(before, { ...before, lines: hanging })).toBe('different');
   });
