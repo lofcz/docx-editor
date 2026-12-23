@@ -20,6 +20,7 @@ import type {
 } from './semantic-table.ts';
 import { finalizedWithHeadroom, withBudgetProof } from './table-budget-proof.ts';
 import { editableTableParagraph } from './table-ordinary-paragraph.ts';
+import { sameTableRow } from './table-row-changes.ts';
 
 /** The rows around the edit, before and after it. */
 export interface ChangedRow {
@@ -36,13 +37,20 @@ interface CellPlace {
 const propertiesOf = ({ children }: OoxmlElement) =>
   children.find(({ kind }) => kind === 'paragraphProperties');
 
+/** The row with empty cells: its own properties and those of its cells. */
+const withoutBlocks = (row: SemanticTableRow): SemanticTableRow => ({
+  ...row,
+  cells: row.cells.map((cell) => ({ ...cell, blocks: [] })),
+});
+
 /**
  * The one paragraph that differs, and that in its text alone, or null. Its properties decide more
- * than its lines: its borders, and the page of its row.
+ * than its lines: its borders, and the page of its row. A step can bring other properties of the
+ * row or a cell along with the text, such as another author's.
  */
 function changedParagraph(previous: SemanticTableRow, row: SemanticTableRow): CellPlace | null {
   let found: CellPlace | null = null;
-  if (previous.cells.length !== row.cells.length) return null;
+  if (!sameTableRow(withoutBlocks(previous), withoutBlocks(row))) return null;
   for (let cell = 0; cell < row.cells.length; cell += 1) {
     const [before, after] = [previous.cells[cell]!.blocks, row.cells[cell]!.blocks];
     if (before === after) continue;
