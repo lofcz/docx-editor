@@ -369,7 +369,6 @@ import {
   applyPageOffsets,
   equalPageSets,
   equalSurfaceExtents,
-  fillsFirstView,
   createScaleChange,
   scrollSurfaceToContentY,
   restoreViewportCentre,
@@ -1788,10 +1787,8 @@ export function mountPaginatedSurface(
 
   function layoutOnce(): SemanticLayout {
     const began = now();
-    const layout = openingFirst.layout(
-      openingBlockLimit,
-      (limit) => layoutDocumentSteps(session.packageRevision(), undefined, undefined, limit),
-      (pages) => fillsFirstView(container, pages, scale)
+    const layout = openingFirst.layout(openingBlockLimit, (limit) =>
+      layoutDocumentSteps(session.packageRevision(), undefined, undefined, limit)
     );
     lastLayoutMs = now() - began;
     return layout;
