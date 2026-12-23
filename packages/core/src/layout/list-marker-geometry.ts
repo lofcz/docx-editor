@@ -15,6 +15,7 @@ import { baselineShiftPtOf, displayText, type ResolvedRunStyle } from './run-sty
 import { lineBoxMetrics, textEffectLineBox } from './run-text-effect-extent.ts';
 import { lineGapOf } from './shaped-line-metrics.ts';
 import type { TextMeasurer } from './semantic-records.ts';
+import { measuredFacesRevision } from './measured-face-refresh-port.ts';
 import { markerScriptWidth } from './list-marker-script.ts';
 import {
   markerComplexStyle,
@@ -157,6 +158,21 @@ export function listMarkerEffectRoom(item: ResolvedListItem): number {
  */
 export function listMarkerWidth(item: ResolvedListItem, measurer: TextMeasurer): number {
   if (item.picBullet) return item.picBullet.width;
+  const known = markerWidths.get(item);
+  const faces = measuredFacesRevision();
+  if (known?.measurer === measurer && known.faces === faces) return known.width;
+  const width = measuredMarkerWidth(item, measurer);
+  markerWidths.set(item, { measurer, faces, width });
+  return width;
+}
+
+/** An item never changes. The lines after an edit ask for their markers again when they move. */
+const markerWidths = new WeakMap<
+  ResolvedListItem,
+  { readonly measurer: TextMeasurer; readonly faces: number; readonly width: number }
+>();
+
+function measuredMarkerWidth(item: ResolvedListItem, measurer: TextMeasurer): number {
   // A number that tracked changes move measures each side as a marker of its own, as it is
   // placed and painted, so the sides fill the marker box exactly.
   const sides = changeSideItems(item);

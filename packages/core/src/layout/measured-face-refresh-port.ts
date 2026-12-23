@@ -30,5 +30,11 @@ export function forwardMeasuredFaceRefresh(from: TextMeasurer, to: TextMeasurer)
  * them are stale.
  */
 export function refreshMeasuredFaces(measurer: TextMeasurer | undefined): boolean {
-  return (measurer && refreshes.get(measurer)?.()) ?? false;
+  const moved = (measurer && refreshes.get(measurer)?.()) ?? false;
+  if (moved) revision += 1;
+  return moved;
 }
+
+let revision = 0;
+/** Counts the refreshes that moved a face. A width kept under another count is measured again. */
+export const measuredFacesRevision = (): number => revision;

@@ -18,6 +18,7 @@ import { rtlListMarkerPieces } from './list-marker-bidi.ts';
 import { markerComplexStyle, markerComplexStyleFor } from './list-marker-complex-face.ts';
 import { ltrListMarkerPieces } from './list-marker-script.ts';
 import { listMarkerExtents, listMarkerWidth } from './list-marker-geometry.ts';
+import { measuredFacesRevision } from './measured-face-refresh-port.ts';
 import {
   changedMarkerPieces,
   listNumberChangeOf,
@@ -54,7 +55,7 @@ export function carryListItemShape(from: ResolvedListItem, to: ResolvedListItem)
 
 const geometryTokens = new WeakMap<
   ResolvedListItem,
-  { readonly measurer: TextMeasurer; readonly token: string }
+  { readonly measurer: TextMeasurer; readonly faces: number; readonly token: string }
 >();
 
 /**
@@ -69,14 +70,18 @@ export function registerListGeometry(
   measurer: TextMeasurer | undefined
 ): void {
   if (!listItems || !measurer) return;
+  const faces = measuredFacesRevision();
   for (const item of listItems.values()) {
-    if (item.picBullet || geometryTokens.get(item)?.measurer === measurer) continue;
+    if (item.picBullet) continue;
+    const known = geometryTokens.get(item);
+    if (known?.measurer === measurer && known.faces === faces) continue;
     const shape = shapeTokens.get(item);
     if (shape === undefined) continue;
     const { ascent, descent } = listMarkerExtents(item, measurer);
     const width = listMarkerWidth(item, measurer);
     geometryTokens.set(item, {
       measurer,
+      faces,
       token: framedTokenJoin(['geometry', shape, String(width), String(ascent), String(descent)]),
     });
   }

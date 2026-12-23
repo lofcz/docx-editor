@@ -747,9 +747,13 @@ function entriesAcrossPath(
     rebuilt.set(before, after);
   }
   // Entries stand in document order: the outermost control on the path, then all inside it.
-  const first = entries.findIndex(({ node }) => rebuilt.has(node));
-  if (first < 0) return entries;
-  const next = entries.slice();
+  const outermost = rebuilt.keys().next().value;
+  if (!outermost) return entries;
+  let first = 0;
+  while (first < entries.length && entries[first]!.node !== outermost) first += 1;
+  if (first === entries.length) return entries;
+  // A spread: `slice` copies a frozen list many times slower.
+  const next = [...entries];
   const outer = entries[first]!.depth;
   for (let at = first; at < next.length && (at === first || next[at]!.depth > outer); at += 1) {
     const { node, depth, ancestors } = next[at]!;
