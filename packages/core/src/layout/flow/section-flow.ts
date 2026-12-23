@@ -16,6 +16,7 @@ import type { PageGeometry } from '../page-geometry.ts';
 import { preparedRun, type SectionBlocks } from '../section-blocks.ts';
 import type { PreparedBlock } from '../section-prepass-types.ts';
 import type { PageRecord } from '../semantic-records.ts';
+import { copyWithProof } from '../table-budget-proof.ts';
 import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { pageFiller } from './fill/fill-page.ts';
 import type { FlowRules } from './fill/flow-rules.ts';
@@ -247,7 +248,8 @@ export class SectionFlow {
         const { profile } = block.box;
         if (entry.kind === 'table' || profile.kind === 'table') {
           if (!placed.rows) throw new Error('A part of a table without rows');
-          return { ...placed.rows, id: `${block.id}#f${index}`, fragmentIndex: index };
+          const named = { ...placed.rows, id: `${block.id}#f${index}`, fragmentIndex: index };
+          return copyWithProof(placed.rows, named);
         }
         const box = boxes.boxOf(entry);
         return paragraphFragment(

@@ -33,6 +33,7 @@ import {
   type TableBorderBox,
   type TableBorderOwnershipBudget,
 } from './table-borders.ts';
+import { copyWithProof } from './table-budget-proof.ts';
 import {
   resolveVMergeSpans,
   type TableVMergeResolveBudget,
@@ -81,7 +82,7 @@ export function shiftBlocks(
   if (dy === 0) return [...blocks];
   return blocks.map((block) => {
     if (block.kind === 'table') {
-      return {
+      return copyWithProof(block, {
         ...block,
         box: { ...block.box, y: block.box.y + dy },
         rows: block.rows.map((row) => ({
@@ -93,7 +94,7 @@ export function shiftBlocks(
             blocks: shiftBlocks(cell.blocks, dy),
           })),
         })),
-      };
+      });
     }
     return rememberMovableCopy(block, {
       ...block,

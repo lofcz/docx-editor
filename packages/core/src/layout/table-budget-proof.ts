@@ -8,8 +8,9 @@
 // without the budgets.
 //
 // The table fast paths finalize again without the pass budgets. They accept a table only
-// when every old fragment carries this proof. A copy made elsewhere has no proof and takes
-// the full layout, which marks its own result again.
+// when every old fragment carries this proof. A copy that only stands elsewhere or has another
+// name keeps it (`copyWithProof`). Any other copy has no proof and takes the full layout, which
+// marks its own result again.
 
 import type { TableFlowDeps } from './semantic-table-layout.ts';
 import type { TableFragmentRecord } from './semantic-records.ts';
@@ -35,4 +36,12 @@ export function withBudgetProof<T extends TableFragmentRecord>(fragment: T, prov
 /** True when `fragment` was finalized with headroom in both pass budgets. */
 export function finalizedWithHeadroom(fragment: TableFragmentRecord): boolean {
   return unspent.has(fragment);
+}
+
+/** A copy of `fragment` with the same rows, somewhere else on a page or under another name. */
+export function copyWithProof<T extends TableFragmentRecord>(
+  fragment: TableFragmentRecord,
+  copy: T
+): T {
+  return withBudgetProof(copy, finalizedWithHeadroom(fragment));
 }
