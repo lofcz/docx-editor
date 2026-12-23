@@ -5,24 +5,7 @@
 // only the mark would leave a base letter and a mark in different edits. Both cuts move
 // outward until they sit on a grapheme boundary of the old text and of the new text.
 
-let segmenter: Intl.Segmenter | undefined;
-
-const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
-const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
-
-/** A test for grapheme boundaries of `text`; without `Intl.Segmenter`, code point boundaries. */
-function boundariesOf(text: string): (at: number) => boolean {
-  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-    segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-    const starts = new Set<number>([text.length]);
-    for (const { index } of segmenter.segment(text)) starts.add(index);
-    return (at) => starts.has(at);
-  }
-  return (at) =>
-    at <= 0 ||
-    at >= text.length ||
-    !(isHighSurrogate(text.charCodeAt(at - 1)) && isLowSurrogate(text.charCodeAt(at)));
-}
+import { graphemeStarts } from '../store/package/text-segments.ts';
 
 /**
  * The part of `before` that differs from `after`: the common start and the common end are left
@@ -43,10 +26,13 @@ export function differingRange(
     suffix += 1;
   }
   if (prefix > 0 || suffix > 0) {
-    const inBefore = boundariesOf(before);
-    const inAfter = boundariesOf(after);
-    while (prefix > 0 && !(inBefore(prefix) && inAfter(prefix))) prefix -= 1;
-    while (suffix > 0 && !(inBefore(before.length - suffix) && inAfter(after.length - suffix))) {
+    const inBefore = graphemeStarts(before);
+    const inAfter = graphemeStarts(after);
+    while (prefix > 0 && !(inBefore.has(prefix) && inAfter.has(prefix))) prefix -= 1;
+    while (
+      suffix > 0 &&
+      !(inBefore.has(before.length - suffix) && inAfter.has(after.length - suffix))
+    ) {
       suffix -= 1;
     }
   }

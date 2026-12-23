@@ -1,12 +1,10 @@
 // Map case over the selected text before distributing its letters back to native runs.
 // Whole-language lowercasing supplies contextual forms such as the Greek final sigma.
 import type { EditorCommand, ParagraphTextProofing } from '../contracts/editor.ts';
+import { graphemeStarts, textSegmenter } from '../store/package/text-segments.ts';
 
 export type CaseMode = Extract<EditorCommand, { type: 'changeCase' }>['mode'];
 
-let graphemes: Intl.Segmenter | undefined;
-let words: Intl.Segmenter | undefined;
-let sentences: Intl.Segmenter | undefined;
 const CASED = /\p{Cased}/u;
 
 export function caseLetters(
@@ -16,27 +14,18 @@ export function caseLetters(
   mode: CaseMode,
   languages: readonly ParagraphTextProofing[]
 ): { start: number; end: number; text: string }[] | null {
-  if (typeof Intl.Segmenter !== 'function') return null;
-  graphemes ??= new Intl.Segmenter('und', { granularity: 'grapheme' });
   const input = text.slice(start, end);
   const initial = new Set<number>();
   if (mode === 'capitalizeWords' || mode === 'sentence') {
-    const boundaries =
-      mode === 'sentence'
-        ? (sentences ??= new Intl.Segmenter('und', { granularity: 'sentence' }))
-        : (words ??= new Intl.Segmenter('und', { granularity: 'word' }));
-    for (const { segment, index } of boundaries.segment(input)) {
+    const parts = textSegmenter(mode === 'sentence' ? 'sentence' : 'word');
+    for (const { segment, index } of parts.segment(input)) {
       const first = segment.search(CASED);
       if (first >= 0) initial.add(index + first);
     }
   }
   const changes: { start: number; end: number; text: string }[] = [];
-  const boundaries = graphemes.segment(text);
-  if (
-    boundaries.containing(start)?.index !== start ||
-    (end !== text.length && boundaries.containing(end)?.index !== end)
-  )
-    return null;
+  const starts = graphemeStarts(text);
+  if (start === text.length || !starts.has(start) || !starts.has(end)) return null;
   for (let i = 0; i < languages.length; i++) {
     const span = languages[i]!;
     const lang = span.lang ?? 'und';
@@ -59,7 +48,7 @@ export function caseLetters(
       return null;
     }
     let offset = 0;
-    for (const { segment, index } of graphemes.segment(part)) {
+    for (const { segment, index } of textSegmenter('grapheme').segment(part)) {
       const upper = segment.toLocaleUpperCase(lang);
       const size = segment.toLocaleLowerCase(lang).length;
       const small = lower.slice(offset, offset + size);

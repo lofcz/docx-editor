@@ -1,5 +1,8 @@
 // Unicode grapheme segmentation for semantic positions (interactive-paginated-editing 3.3).
-// The default boundary uses Intl.Segmenter except for strings of printable ASCII.
+// The default boundary uses the engine's segmenter except for strings of printable ASCII.
+
+import { textSegmenter } from '../store/package/text-segments.ts';
+export { isIntlSegmenterAvailable } from '../store/package/text-segments.ts';
 
 /**
  * One user-perceived character, and the UTF-16 range that encodes it.
@@ -17,8 +20,8 @@ export interface GraphemeSegment {
 /**
  * The replaceable segmentation strategy.
  *
- * An explicit seam rather than a direct `Intl.Segmenter` call, so tests can install a
- * deterministic boundary and a runtime without `Intl.Segmenter` can be given one.
+ * An explicit seam rather than a direct segmenter call, so tests can install a deterministic
+ * boundary.
  */
 export interface GraphemeBoundary {
   segment(text: string): readonly GraphemeSegment[];
@@ -27,44 +30,20 @@ export interface GraphemeBoundary {
 /** Invariant locale for deterministic cross-runtime grapheme boundaries. */
 export const GRAPHEME_SEGMENTER_LOCALE = 'und' as const;
 
-type IntlSegmenterCtor = new (
-  locales?: string | string[],
-  options?: { granularity: 'grapheme' }
-) => { segment(input: string): Iterable<{ segment: string; index: number }> };
-
-/** Whether this runtime provides `Intl.Segmenter`, which the default boundary requires. */
-export function isIntlSegmenterAvailable(): boolean {
-  return typeof (Intl as unknown as { Segmenter?: IntlSegmenterCtor }).Segmenter === 'function';
-}
-
-function requireIntlSegmenter(): IntlSegmenterCtor {
-  const Seg = (Intl as unknown as { Segmenter?: IntlSegmenterCtor }).Segmenter;
-  if (typeof Seg !== 'function') {
-    throw new Error(
-      `Intl.Segmenter is required for deterministic grapheme segmentation (locale: ${GRAPHEME_SEGMENTER_LOCALE})`
-    );
-  }
-  return Seg;
-}
-
 function createIntlBoundary(): GraphemeBoundary {
-  let segmenter: InstanceType<IntlSegmenterCtor> | undefined;
   return {
     segment(text: string): readonly GraphemeSegment[] {
       const out: GraphemeSegment[] = [];
       // Every printable ASCII character stands alone. Check the entire string first:
-      // a following non-ASCII mark can join the preceding letter. CRLF also needs Intl.
+      // a following non-ASCII mark can join the preceding letter. CRLF is one, too.
       if (/^[ -~]*$/.test(text)) {
         for (let index = 0; index < text.length; index += 1) {
           out.push({ index, text: text[index]!, utf16From: index, utf16To: index + 1 });
         }
         return out;
       }
-      segmenter ??= new (requireIntlSegmenter())(GRAPHEME_SEGMENTER_LOCALE, {
-        granularity: 'grapheme',
-      });
       let index = 0;
-      for (const part of segmenter.segment(text)) {
+      for (const part of textSegmenter('grapheme', GRAPHEME_SEGMENTER_LOCALE).segment(text)) {
         const utf16From = part.index;
         const utf16To = utf16From + part.segment.length;
         out.push({ index, text: part.segment, utf16From, utf16To });
@@ -76,7 +55,7 @@ function createIntlBoundary(): GraphemeBoundary {
 }
 
 /**
- * The default boundary, over `Intl.Segmenter` at the invariant `und` locale.
+ * The default boundary, at the invariant `und` locale.
  *
  * Locale-invariant on purpose: grapheme boundaries must not vary with the user's locale, or the
  * same document would paginate differently for different readers.
@@ -149,8 +128,7 @@ export function segmentGraphemes(text: string): readonly GraphemeSegment[] {
 /**
  * Install a different segmentation strategy, invalidating the memo.
  *
- * For tests and for runtimes lacking `Intl.Segmenter`. Call {@link resetGraphemeBoundary} to
- * restore the default.
+ * For tests. Call {@link resetGraphemeBoundary} to restore the default.
  */
 export function setGraphemeBoundary(boundary: GraphemeBoundary): void {
   activeBoundary = boundary;

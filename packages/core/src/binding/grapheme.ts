@@ -1,6 +1,8 @@
 // Minimal grapheme ↔ UTF-16 mapping for semantic selection sync (binding-local; engine-layout
-// owns the authoritative segmentation for layout). Uses Intl.Segmenter with the same invariant
-// locale as engine-layout so binding resolution matches published caret stops.
+// owns the authoritative segmentation for layout). Uses the same segmenter and invariant locale
+// as engine-layout so binding resolution matches published caret stops.
+
+import { textSegmenter } from '../store/package/text-segments.ts';
 
 export interface GraphemeSegment {
   readonly index: number;
@@ -8,24 +10,10 @@ export interface GraphemeSegment {
   readonly utf16To: number;
 }
 
-const GRAPHEME_LOCALE = 'und' as const;
-
-type IntlSegmenterCtor = new (
-  locales?: string | string[],
-  options?: { granularity: 'grapheme' }
-) => { segment(input: string): Iterable<{ segment: string; index: number }> };
-
 function segmentGraphemes(text: string): readonly GraphemeSegment[] {
-  const Seg = (Intl as unknown as { Segmenter?: IntlSegmenterCtor }).Segmenter;
-  if (typeof Seg !== 'function') {
-    throw new Error(
-      `Intl.Segmenter is required for semantic selection sync (locale: ${GRAPHEME_LOCALE})`
-    );
-  }
-  const segmenter = new Seg(GRAPHEME_LOCALE, { granularity: 'grapheme' });
   const out: GraphemeSegment[] = [];
   let index = 0;
-  for (const part of segmenter.segment(text)) {
+  for (const part of textSegmenter('grapheme').segment(text)) {
     out.push({ index, utf16From: part.index, utf16To: part.index + part.segment.length });
     index += 1;
   }

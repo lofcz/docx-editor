@@ -4,6 +4,7 @@
 // §17.16.5.14. Leave the file's application-defined property part unchanged.
 import { withFieldResultsMode } from '../store/package/field-result-mode.ts';
 import type { OoxmlElement } from '../store/package/ooxml-tree.ts';
+import { textSegmenter } from '../store/package/text-segments.ts';
 import { piecesOfParagraph } from './field-projection.ts';
 import type { RevisionDisplayMode } from './revision-projection.ts';
 import { paragraphFragmentsOf } from './semantic-record-queries.ts';
@@ -25,10 +26,7 @@ export function bodyStatistics(
       chars = 0,
       spaces = 0,
       count = 0;
-    const segmenter =
-      typeof Intl.Segmenter === 'function'
-        ? new Intl.Segmenter('en', { granularity: 'word' })
-        : undefined;
+    const segmenter = textSegmenter('word', 'en');
     const cascade: Parameters<typeof piecesOfParagraph>[3] = styles
       ? (base, direct) => cascadeRunProperties(base, direct, styles)
       : undefined;
@@ -72,12 +70,10 @@ export function bodyStatistics(
         if (/\s/u.test(c)) spaces++;
         else chars++;
       }
-      if (segmenter) {
-        // A colon separates words, including in an authored time pattern. ICU
-        // versions disagree on this boundary. Normalize it before segmentation.
-        for (const word of segmenter.segment(text.replaceAll(':', ' ')))
-          if (word.isWordLike) words++;
-      } else for (const _ of text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)) words++;
+      // A colon separates words, including in an authored time pattern. ICU
+      // versions disagree on this boundary. Normalize it before segmentation.
+      for (const word of segmenter.segment(text.replaceAll(':', ' ')))
+        if (word.isWordLike) words++;
     }
     return {
       WORDS: words,
