@@ -10,6 +10,7 @@ import {
   createLayoutSession,
   createParagraphLayoutCache,
   layoutSemanticDocument,
+  type SemanticLayoutOptions,
 } from '../../../index.ts';
 import { randomFrom } from '../../__tests__/toy-story.ts';
 import { difference, plain, story, type Mix } from './table-stories.ts';
@@ -18,7 +19,7 @@ const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const geometry = { width: 260, height: 220, margin: { top: 10, right: 10, bottom: 10, left: 10 } };
 const measurer = createFixedMeasurer(6, 14);
 
-function opened(body: string) {
+function opened(body: string, options: Partial<SemanticLayoutOptions> = {}) {
   const read = readOoxmlPart(`<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`, {
     name: '/word/document.xml',
     contentType: 'app/xml',
@@ -29,11 +30,12 @@ function opened(body: string) {
   let part = read.part;
   let revision = 1;
   const fresh = () =>
-    layoutSemanticDocument(part, 1, { measurer, geometry, compatibilityMode: 15 });
+    layoutSemanticDocument(part, 1, { measurer, geometry, compatibilityMode: 15, ...options });
   const live = () =>
     layoutSemanticDocument(part, revision, {
       ...{ measurer, geometry, session, cache },
       compatibilityMode: 15,
+      ...options,
     });
   return {
     fresh,
@@ -84,6 +86,52 @@ for (const [name, mix] of Object.entries(MIXES))
     }
     expect(wrong).toEqual([]);
   }, 120_000);
+
+// The editor gives each paragraph a value for what it shows of the rest of the document, as the
+// target of a link. All of a table were one value once: another paragraph in one cell, or another
+// target of one link, laid out every row and filled every page of the table again.
+test('another value of one cell, and another paragraph in one, leave the other rows as they are', () => {
+  const cell = (text: string) => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+  const rows = Array.from(
+    { length: 80 },
+    (_, at) => `<w:tr>${cell(`row ${at}`)}${cell('b')}</w:tr>`
+  );
+  const values = new Map<string, string>();
+  const valueOf = (id: string): string => values.get(id) ?? 'as before';
+  const document = opened(
+    `<w:p/><w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>${rows.join('')}</w:tbl><w:p/>`,
+    {
+      projectionTokenForParagraph: (node) => (node.kind === 'paragraph' ? valueOf(node.id) : ''),
+      get projectionEpoch() {
+        return JSON.stringify([...values]);
+      },
+    }
+  );
+  let before = document.live().pages;
+  expect(before.length).toBeGreaterThan(4);
+  const cells = paragraphsOf(document.root()).filter(({ inTable }) => inTable);
+  const { id } = cells[100]!;
+  const at = before.findIndex((page) => JSON.stringify(page.fragments).includes(`"${id}"`));
+  expect(at).toBeGreaterThan(1);
+  const edits: Record<string, () => void> = {
+    'another paragraph': () => document.edit({ op: 'splitParagraph', paragraphId: id, offset: 0 }),
+    'another value': () => {
+      values.set(id, 'another');
+      document.edit({ op: 'insertText', paragraphId: cells[101]!.id, offset: 0, text: 'x' });
+    },
+  };
+  for (const [name, edit] of Object.entries(edits)) {
+    edit();
+    const recorder = rowBoxesTestRecorder();
+    const { pages } = document.live();
+    recorder.dispose();
+    expect(plain(pages)).toEqual(plain(document.fresh().pages));
+    expect([name, recorder.rows]).toEqual([name, 1]);
+    for (let index = 0; index < at; index += 1)
+      expect([name, index, pages[index] === before[index]]).toEqual([name, index, true]);
+    before = pages;
+  }
+});
 
 /** The whole rows laid out by a key in a cell, and by Enter above the table. */
 function rowsLaidOut(rows: number): { readonly key: number; readonly enter: number } {

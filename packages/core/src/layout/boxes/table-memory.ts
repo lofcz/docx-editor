@@ -5,10 +5,10 @@
 
 import { sameData, sameFlowPlace, type FlowPlace } from '../flow/flow-token.ts';
 import type { TableFragmentRecord } from '../semantic-records.ts';
-import type { SemanticTableStructure } from '../semantic-table.ts';
+import type { SemanticTableRow, SemanticTableStructure } from '../semantic-table.ts';
 import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { leadingHeaderRows } from '../table-header-group-start.ts';
-import { changedRows } from '../table-row-changes.ts';
+import { changedRows, type ChangedRows } from '../table-row-changes.ts';
 import { partWithCellText } from '../table-paragraph-update.ts';
 import { TableRowBoxes } from './table-row-boxes.ts';
 import type { TableRun, TableRunRoom } from './table-run.ts';
@@ -23,6 +23,9 @@ interface KeptRun {
   readonly run: TableRun;
 }
 
+/** Notes seldom ask twice. More answers than this for one start are of notes that were edited. */
+const MOST_ANSWERS = 8;
+
 /** The parts of a table with other text in one cell, whose lines stand as before. */
 export interface CellText {
   /** The rows with the old text, and the row that has the new one. */
@@ -36,20 +39,29 @@ export interface TableMemory {
   /** Set when nothing but the text of one cell differs from the table before. */
   readonly text?: CellText;
   readonly rowBoxes: TableRowBoxes;
-  /** The last page from each start, by the name of the start. */
-  readonly runs: Map<string, KeptRun>;
+  /**
+   * The last pages from each start, by the name of the start. A page with notes asks for its rows
+   * again with less room for them, so it has one for each time.
+   */
+  readonly runs: Map<string, readonly KeptRun[]>;
 }
 
 export const emptyMemory = (): TableMemory => ({ rowBoxes: new TableRowBoxes(), runs: new Map() });
 
-/** The memory of the table `before` for the same table with other rows. */
+/**
+ * The memory of the table `before` for the same table with other rows. `showsSame` tells whether a
+ * row shows the same of the rest of the document as before.
+ */
 export function memoryAfter(
   before: SemanticTableStructure,
-  { rowBoxes, runs }: TableMemory,
+  { rowBoxes: known, runs }: TableMemory,
   after: SemanticTableStructure,
-  deps: TableFlowDeps
+  deps: TableFlowDeps,
+  showsSame: (row: SemanticTableRow) => boolean = () => true
 ): TableMemory {
-  const changed = changedRows(before, after);
+  const others = after.rows.flatMap((row, at) => (showsSame(row) ? [] : [at]));
+  const rowBoxes = others.length ? known.without(others.map((at) => after.rows[at]!.id)) : known;
+  const changed = together(changedRows(before, after), others);
   if (!changed) return { rowBoxes, runs };
   if (before.rows.length > after.rows.length)
     rowBoxes.keepOnly(new Set(after.rows.map(({ id }) => id)));
@@ -57,39 +69,63 @@ export function memoryAfter(
   const headers = Math.max(leadingHeaderRows(before).length, leadingHeaderRows(after).length);
   const stays = ({ first, run }: KeptRun): boolean =>
     run.through < changed.first || (first - 1 > changed.last && headers <= changed.first);
-  const others = new Map([...runs].filter(([, kept]) => stays(kept)));
+  const kept = new Map<string, readonly KeptRun[]>();
+  for (const [name, all] of runs) {
+    const left = all.filter(stays);
+    if (left.length) kept.set(name, left);
+  }
   const [previous, row] = [before.rows[changed.first], after.rows[changed.last]];
-  if (changed.first !== changed.last || !previous || !row) return { rowBoxes, runs: others };
+  if (others.length || changed.first !== changed.last || !previous || !row)
+    return { rowBoxes, runs: kept };
   // The text of one cell. Where its lines stay, the pages stay too.
   const parts = new Map<TableFragmentRecord, TableFragmentRecord>();
   const same = new Map(runs);
-  for (const [name, kept] of runs) {
-    if (others.has(name)) continue;
-    const { fragment, next } = kept.run;
-    const part = fragment && partWithCellText(fragment, { structure: after, previous, row }, deps);
-    if (fragment && !part) return { rowBoxes, runs: others };
-    if (fragment && part && part !== fragment) parts.set(fragment, part);
-    const opens = next !== null && next !== 'table' && next.row.id === row.id;
-    const run = { ...kept.run, fragment: part, next: opens ? { ...next, row } : next };
-    same.set(name, { ...kept, run });
+  for (const [name, all] of runs) {
+    const mine: KeptRun[] = [];
+    for (const one of all) {
+      if (stays(one)) {
+        mine.push(one);
+        continue;
+      }
+      const { fragment, next } = one.run;
+      const text = { structure: after, previous, row };
+      const part = fragment && partWithCellText(fragment, text, deps);
+      if (fragment && !part) return { rowBoxes, runs: kept };
+      if (fragment && part && part !== fragment) parts.set(fragment, part);
+      const opens = next !== null && next !== 'table' && next.row.id === row.id;
+      const run = { ...one.run, fragment: part, next: opens ? { ...next, row } : next };
+      mine.push({ ...one, run });
+    }
+    same.set(name, mine);
   }
   // No part shows the row, so nothing tells that its lines are as they were.
-  if (parts.size === 0) return { rowBoxes, runs: others };
+  if (parts.size === 0) return { rowBoxes, runs: kept };
   return { rowBoxes, runs: same, text: { before, row: row.id, parts } };
 }
 
-const ROOM = [
-  'x',
-  'y',
-  'bottom',
-  'pageBottom',
-  'pageHoldsContent',
-  'endsBefore',
-  'mayBreak',
-  'stackTop',
-] as const;
+/** The changed rows and the `others`, in order, as one run of rows. */
+function together(changed: ChangedRows | null, others: readonly number[]): ChangedRows | null {
+  if (!others.length) return changed;
+  const [first, last] = [others[0]!, others.at(-1)!];
+  return changed
+    ? { first: Math.min(changed.first, first), last: Math.max(changed.last, last) }
+    : { first, last };
+}
+
+/** What the notes of a page take from its rows. */
+const LIMIT = ['bottom', 'endsBefore'] as const;
+const PLACE = ['x', 'y', 'pageBottom', 'pageHoldsContent', 'mayBreak', 'stackTop'] as const;
 /** What a positioned table measures from. */
 const FRAMES = ['frames', 'verticalFrames'] as const;
+
+/** The same place on the page, whatever its notes take. */
+const samePlace = (kept: KeptRun, from: FlowPlace | null, room: KeptRun['room']): boolean =>
+  PLACE.every((key) => kept.room[key] === room[key]) &&
+  FRAMES.every((key) => sameData(kept.room[key], room[key])) &&
+  sameFlowPlace(kept.from, from);
+
+const sameLimit = (kept: KeptRun, room: KeptRun['room']): boolean =>
+  LIMIT.every((key) => kept.room[key] === room[key]);
 
 /** The page from `from` where the table stood in the same room, or null. */
 export function keptRun(
@@ -98,12 +134,8 @@ export function keptRun(
   from: FlowPlace | null,
   room: TableRunRoom
 ): TableRun | null {
-  const kept = runs.get(name);
-  return kept &&
-    ROOM.every((key) => kept.room[key] === room[key]) &&
-    FRAMES.every((key) => sameData(kept.room[key], room[key])) &&
-    sameFlowPlace(kept.from, from) &&
-    kept.asked.every(([height, opening]) => Object.is(room.following(height), opening))
+  const kept = runs.get(name)?.find((one) => sameLimit(one, room) && samePlace(one, from, room));
+  return kept?.asked.every(([height, opening]) => Object.is(room.following(height), opening))
     ? kept.run
     : null;
 }
@@ -132,6 +164,9 @@ export function keepRun(
     ...{ x, y, bottom, pageBottom, pageHoldsContent, endsBefore, mayBreak, stackTop },
     ...(frames && verticalFrames ? { frames, verticalFrames } : {}),
   };
-  runs.set(name, { from, room: place, asked, first, run });
+  const others = (runs.get(name) ?? []).filter(
+    (one) => samePlace(one, from, place) && !sameLimit(one, place)
+  );
+  runs.set(name, [{ from, room: place, asked, first, run }, ...others.slice(0, MOST_ANSWERS - 1)]);
   return run;
 }

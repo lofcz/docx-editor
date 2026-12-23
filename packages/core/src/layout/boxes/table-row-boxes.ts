@@ -167,6 +167,17 @@ export class TableRowBoxes {
     return { ...box.placed, record: restamped(box.placed.record, deps, occurrence) };
   }
 
+  /**
+   * The boxes of all rows but `others`, for a table in which these show something else. An undo goes
+   * back to the table before, so its boxes stay as they are.
+   */
+  without(others: Iterable<string>): TableRowBoxes {
+    const boxes = new TableRowBoxes();
+    for (const [id, ways] of this.boxes) boxes.boxes.set(id, [...ways]);
+    for (const id of others) boxes.boxes.delete(id);
+    return boxes;
+  }
+
   /** Forgets the rows that the table no longer has. */
   keepOnly(rows: ReadonlySet<string>): void {
     for (const id of this.boxes.keys()) if (!rows.has(id)) this.boxes.delete(id);

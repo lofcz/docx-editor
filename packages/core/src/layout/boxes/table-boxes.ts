@@ -4,7 +4,7 @@
 // of a paragraph does. Its rows are resolved once for a node. An edit in a cell makes a new
 // table node; the resolved rows that it did not touch stay the same objects.
 
-import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import { flattenContentControls, type OoxmlElement } from '@docx-editor.dev/core/store';
 import { PersistentSequence, type Measure } from '../../store/story-index/persistent-sequence.ts';
 import { numberedParagraphsOfBlock } from '../list-block-paragraphs.ts';
 import { tableListItemToken } from '../list-marker-reuse.ts';
@@ -39,6 +39,7 @@ export interface TableContent {
   readonly insetPt: number;
   /** What the pages of this table keep for the next ones. */
   readonly memory: TableMemory;
+  readonly shown: ShownInRows;
   /** Starts another placement: its bounds are whole again, and `part` names its line ids. */
   begin(part: string): void;
   /**
@@ -46,6 +47,15 @@ export interface TableContent {
    * Null for the page itself.
    */
   among?(zones: readonly ExclusionZone[] | null): void;
+}
+
+/** What the cells show of the rest of the document (`block-tokens.ts`). */
+interface ShownInRows {
+  /** The environment without it, and all of it as one value. */
+  readonly environment: string;
+  readonly whole: string;
+  /** The value of each row that shows something. */
+  readonly ofRow: ReadonlyMap<string, string>;
 }
 
 export interface TableBox extends BlockBox {
@@ -73,7 +83,8 @@ function contentOf(
   widthPt: number,
   insetPt: number,
   inputs: TableBoxInputs,
-  before: TableContent | null
+  before: TableContent | null,
+  shown: ShownInRows
 ): TableContent {
   const borderOwnershipBudget = createTableBorderOwnershipBudget();
   const vMergeResolveBudget = createTableVMergeResolveBudget();
@@ -105,8 +116,11 @@ function contentOf(
     structure,
     memory:
       before?.structure && structure
-        ? memoryAfter(before.structure, before.memory, structure, deps)
+        ? memoryAfter(before.structure, before.memory, structure, deps, ({ id }) => {
+            return before.shown.ofRow.get(id) === shown.ofRow.get(id);
+          })
         : emptyMemory(),
+    shown,
     begin(part) {
       occurrence = part;
       borderOwnershipBudget.intervalsRemaining = intervalsRemaining;
@@ -164,35 +178,68 @@ export class TableBoxes {
 
   /**
    * `insetPt`: the view keeps that much room on the left of the table in its column. `tokens`: what
-   * the cells show of the rest of the document (`block-tokens.ts`).
+   * the cells show of the rest of the document (`block-tokens.ts`), and what those of one row do.
    */
-  boxOf(table: OoxmlElement, widthPt: number, insetPt = 0, tokens = ''): TableBox {
+  boxOf(
+    table: OoxmlElement,
+    widthPt: number,
+    insetPt = 0,
+    tokens = '',
+    tokensOfRow = (_row: OoxmlElement): string => tokens
+  ): TableBox {
     if (!this.current) throw new Error('No pass has entered this section');
     const { deps } = this.current;
-    const environment = this.current.environment + tokens;
+    const { environment } = this.current;
     const reads = markerReads(table, deps);
     const edge = edgeOf(table, deps);
     /** All but the table's own content is as it was. */
     const stands = (box: TableBox | undefined): box is TableBox =>
       box?.input.widthPt === widthPt &&
       tableContentOf(box.profile).insetPt === insetPt &&
-      box.input.environment === environment &&
+      tableContentOf(box.profile).shown.environment === environment &&
       sameEdge(edgeOf(table, tableContentOf(box.profile).deps), edge) &&
       box.reads.length === reads.length &&
       box.reads.every((read, at) => sameMarker(read, reads[at]!));
     const known = this.boxes.get(table);
-    if (stands(known)) return known;
+    if (stands(known) && tableContentOf(known.profile).shown.whole === tokens) return known;
     const last = this.last.get(table.id)?.deref();
     const before = stands(last) ? tableContentOf(last.profile) : null;
+    const shown = {
+      ...{ environment, whole: tokens },
+      ofRow: shownOfRows(table, tokens, tokensOfRow, before),
+    };
     const box: TableBox = {
-      input: { block: table.id, content: table, widthPt, environment },
-      profile: profileOf(contentOf(table, widthPt, insetPt, this.current, before)),
+      input: { block: table.id, content: table, widthPt, environment: environment + tokens },
+      profile: profileOf(contentOf(table, widthPt, insetPt, this.current, before, shown)),
       reads,
     };
     this.boxes.set(table, box);
     this.last.set(table.id, new WeakRef(box));
     return box;
   }
+}
+
+const rowsOf = (table: OoxmlElement): readonly OoxmlElement[] =>
+  flattenContentControls(table.children).filter(
+    (row): row is OoxmlElement => row.kind === 'tableRow'
+  );
+
+/** Where all of it is as it was, only the rows with other content are asked again. */
+function shownOfRows(
+  table: OoxmlElement,
+  whole: string,
+  tokensOfRow: (row: OoxmlElement) => string,
+  before: TableContent | null
+): ReadonlyMap<string, string> {
+  const shown = new Map<string, string>();
+  if (whole === '') return shown;
+  const known = before?.shown.whole === whole ? before : null;
+  const same = new Set<OoxmlElement>(known ? rowsOf(known.table) : []);
+  for (const row of rowsOf(table)) {
+    const token = same.has(row) ? known!.shown.ofRow.get(row.id) : tokensOfRow(row);
+    if (token) shown.set(row.id, token);
+  }
+  return shown;
 }
 
 /** What the first cell reads from outside the table: the block above, and the document's start. */

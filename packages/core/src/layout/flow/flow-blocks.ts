@@ -7,7 +7,7 @@ import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { insetTableColumn, paragraphRoom } from '../block-reservations.ts';
 import { changedRun, withRun } from '../block-run.ts';
 import type { BlockBox } from '../boxes/block-box.ts';
-import { blockTokens } from '../boxes/block-tokens.ts';
+import { blockTokens, rowTokens } from '../boxes/block-tokens.ts';
 import { spaceBeside } from '../boxes/neighbour-spacing.ts';
 import type { ParagraphBox, ParagraphBoxes } from '../boxes/paragraph-boxes.ts';
 import type { ParagraphLinesContext } from '../boxes/paragraph-lines.ts';
@@ -257,7 +257,9 @@ export class FlowBlocks {
     const { left, width } = tableColumn(section, table.id);
     const { options, refFields } = section.context;
     const tokens = blockTokens(table, options, refFields);
-    return this.tables.boxOf(table, width, left - section.column.left, tokens);
+    return this.tables.boxOf(table, width, left - section.column.left, tokens, (row) =>
+      rowTokens(row, options, refFields)
+    );
   }
 
   private roomOf(

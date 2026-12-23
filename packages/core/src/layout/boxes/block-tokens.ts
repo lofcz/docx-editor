@@ -8,6 +8,7 @@ import { refTokenForTableBlock } from '../field-ref.ts';
 import { drawingTokenForTableBlockMemo } from '../inline-drawing-source.ts';
 import { aggregateParagraphTokensForTableBlock, framedTokenJoin } from '../layout-cache.ts';
 import type { BlockLayoutOptions } from '../semantic-layout-options.ts';
+import { tableParagraphsInOrder } from '../table-paragraph-tokens.ts';
 import { styleSeparatorToken } from '../style-separator-group.ts';
 
 type DrawingTokens = Pick<
@@ -54,6 +55,22 @@ export function projectionTokenOf(
     projectionTokenForTable?.(block) ??
     aggregateParagraphTokensForTableBlock(block, projectionTokenForParagraph)
   );
+}
+
+/** All of them for one row of a table, to tell which rows of it another value changes. */
+export function rowTokens(
+  row: OoxmlElement,
+  options: DrawingTokens & ProjectionTokens,
+  refFields: RefFieldContext | undefined
+): string {
+  const tokens = [options.drawingLayoutToken ?? ''];
+  for (const paragraph of tableParagraphsInOrder(row))
+    tokens.push(
+      options.drawingTokenForParagraph?.(paragraph) ?? '',
+      options.projectionTokenForParagraph?.(paragraph) ?? '',
+      (paragraph.kind === 'paragraph' && refFields?.tokenForParagraph(paragraph.id)) || ''
+    );
+  return tokens.some((token) => token !== '') ? framedTokenJoin(tokens) : '';
 }
 
 /** All of them, for the environment of the block's box. Empty for a block of text alone. */
