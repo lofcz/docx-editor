@@ -1,3 +1,4 @@
+import type { PreparedSave } from '../store/package/prepared-save.ts';
 import type { PageNumberFormat } from '../store/store/tree-op-section-page-numbering.ts';
 import type { UnsupportedElementRule } from '../layout/unsupported-content-types.ts';
 import type { ResolvedRevisionMarkup } from '../contracts/revision-markup.ts';
@@ -495,6 +496,12 @@ export interface PaginatedSurface
    * serializes happens at the call, and the document is captured then.
    */
   saveSteps(): Generator<void, Uint8Array>;
+  /**
+   * {@link save} without writing the file. The document then holds everything it will save, and
+   * the result is the rest as plain data. `writePreparedPackage` makes the file from both, for
+   * example in a worker that holds a copy of the package. Throws as {@link save} does.
+   */
+  prepareSave(): PreparedSave;
   /** Whether a body paragraph belongs to a detected TOC boundary or cached result. */
   isInsideToc(paragraphId: string): boolean;
   /**

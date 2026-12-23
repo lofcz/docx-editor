@@ -5,7 +5,8 @@ import { editorError } from './docx-editor-support.ts';
 import { commitTextFormInput } from './surface-text-form-fields.ts';
 import { pendingSurfaceCommit } from './surface-commit-state.ts';
 import { runStepsInSlices } from './sliced-steps.ts';
-import { surfaceSave, surfaceSaveSteps } from './vml-fit-save.ts';
+import { surfacePreparedSave } from './vml-fit-save.ts';
+import type { PreparedSave } from '../store/package/prepared-save.ts';
 
 export { registerFinalLayout } from './vml-fit-save.ts';
 
@@ -43,7 +44,18 @@ export function saveSurfaceDocument(
   container: HTMLElement,
   isDestroyed: () => boolean
 ): Uint8Array {
-  return captureSurfaceSave(surface, container, isDestroyed, () => surfaceSave(surface));
+  return captureSurfaceSave(surface, container, isDestroyed, () =>
+    surface.session.save(surfacePreparedSave(surface))
+  );
+}
+
+/** Everything of {@link saveSurfaceDocument} but the file: it is written from the result. */
+export function prepareSurfaceSave(
+  surface: PaginatedSurface,
+  container: HTMLElement,
+  isDestroyed: () => boolean
+): PreparedSave {
+  return captureSurfaceSave(surface, container, isDestroyed, () => surfacePreparedSave(surface));
 }
 
 /**
@@ -55,7 +67,9 @@ export function saveSurfaceDocumentSteps(
   container: HTMLElement,
   isDestroyed: () => boolean
 ): Generator<void, Uint8Array> {
-  return captureSurfaceSave(surface, container, isDestroyed, () => surfaceSaveSteps(surface));
+  return captureSurfaceSave(surface, container, isDestroyed, () =>
+    surface.session.saveSteps(surfacePreparedSave(surface))
+  );
 }
 
 function captureSurfaceSave<T>(

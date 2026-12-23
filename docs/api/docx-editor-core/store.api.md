@@ -2889,6 +2889,16 @@ export type Json = null | boolean | number | string | Json[] | {
 };
 
 // @public
+export interface LaidOutVmlTextboxHeight {
+    // (undocumented)
+    readonly heightPt: number;
+    // (undocumented)
+    readonly partName: string;
+    // (undocumented)
+    readonly pictId: string;
+}
+
+// @public
 export interface LegacyCheckboxFieldRange {
     // (undocumented)
     readonly checked: boolean;
@@ -4524,6 +4534,11 @@ export function prepareTrackedRunOrigins(part: OoxmlPart, paragraphId: string, r
     readonly end: number;
     readonly start: number;
 }[]): TrackedRunOriginPreparation;
+
+// @public
+export interface PreparedSave {
+    readonly textboxHeights: readonly LaidOutVmlTextboxHeight[];
+}
 
 // @public
 export type PreservedImageMime = 'image/tiff' | 'image/x-emf' | 'image/x-wmf';
@@ -7085,6 +7100,9 @@ export function writeOoxmlPackage(pkg: OoxmlPackage, options?: {
 
 // @internal
 export function writeOoxmlPackageKeepingRevisionIds(pkg: OoxmlPackage): Uint8Array;
+
+// @public
+export function writePreparedPackage(pkg: OoxmlPackage, prepared: PreparedSave | null, options?: Parameters<typeof writeOoxmlPackage>[1]): Uint8Array;
 
 // @public
 export function writeZip(entries: ReadonlyMap<string, Uint8Array>): Uint8Array;

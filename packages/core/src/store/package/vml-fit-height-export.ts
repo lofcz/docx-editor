@@ -99,7 +99,7 @@ function isPict(node: OoxmlNode | null): node is OoxmlElement {
   return node !== null && named(node, WML_NAMESPACE_URI, 'pict');
 }
 
-/** One laid-out text box: the `w:pict` node, the part that holds it, and its height. */
+/** One laid-out text box: the `w:pict` node, the part that holds it, and its height. @public */
 export interface LaidOutVmlTextboxHeight {
   readonly partName: string;
   readonly pictId: string;

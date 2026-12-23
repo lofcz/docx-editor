@@ -301,8 +301,8 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
     reviewItems(): readonly ReviewItem[];
     revision(): number;
     revisionFor(scope: StoryScope): number | null;
-    save(): Uint8Array;
-    saveSteps(): Generator<void, Uint8Array>;
+    save(prepared?: PreparedSave): Uint8Array;
+    saveSteps(prepared?: PreparedSave): Generator<void, Uint8Array>;
     setCommentResolved(commentId: string, resolved: boolean, options?: PackageWriteOptions): boolean;
     setCommentText(commentId: string, text: string, options?: PackageWriteOptions): boolean;
     setCommentTexts(edits: readonly {

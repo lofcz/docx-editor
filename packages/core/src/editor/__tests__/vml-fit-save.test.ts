@@ -9,6 +9,9 @@ import { describe, expect, test } from 'bun:test';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { forEachSemanticDrawing } from '../../layout/semantic-record-queries.ts';
 import { serializeOoxmlPart } from '../../store/package/ooxml-serialize.ts';
+import { bodyStoryRoot, storyParagraphs } from '../../store/package/story-blocks.ts';
+import type { ReviewModuleContribution } from '../../contracts/modules.ts';
+import { writePreparedPackage } from '../../store/package/prepared-save.ts';
 import { mountPaginatedSurface, type PaginatedSurface } from '../paginated-surface.ts';
 import { registerFinalLayout } from '../vml-fit-save.ts';
 import { createDocxEditor } from '../docx-editor.ts';
@@ -47,8 +50,11 @@ function docx(body: string, header?: string): Uint8Array {
   });
 }
 
-function mount(bytes: Uint8Array): PaginatedSurface {
-  const result = mountPaginatedSurface(document.createElement('div'), bytes, { scale: 1 });
+function mount(bytes: Uint8Array, reviewModel?: ReviewModuleContribution): PaginatedSurface {
+  const result = mountPaginatedSurface(document.createElement('div'), bytes, {
+    scale: 1,
+    ...(reviewModel ? { reviewModel } : {}),
+  });
   if (!result.ok) throw new Error(`${result.reason}: ${result.detail ?? ''}`);
   return result.surface;
 }
@@ -150,4 +156,51 @@ describe('saving before the layout is final', () => {
     expect(savedHeights(new Uint8Array(await editor.save()))).toEqual(['110pt']);
     editor.destroy();
   });
+});
+
+describe('a prepared save', () => {
+  const bookmark = (text: string) =>
+    `<w:p><w:bookmarkStart w:id="7" w:name="target"/><w:r><w:t>${text}</w:t></w:r><w:bookmarkEnd w:id="7"/></w:p>`;
+  const reference = (cached: string) =>
+    '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF target </w:instrText></w:r>' +
+    `<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>${cached}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`;
+  const tracked =
+    '<w:p><w:ins w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t>new</w:t></w:r></w:ins>' +
+    '<w:del w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>old</w:delText></w:r></w:del></w:p>';
+  const body = box('110pt', 't') + bookmark('Target') + reference('Target') + tracked;
+
+  test('the package and the plain data give the bytes of the save', () => {
+    const surface = mount(docx(body, box('90pt', 't')));
+    // The field's stored result is stale after this edit; preparing the save refreshes it.
+    const target = storyParagraphs(bodyStoryRoot(surface.session.part())!)[1]!.id;
+    const end = { paragraphId: target, offset: 3 };
+    surface.setSelection({ anchor: end, head: end });
+    surface.type('new');
+    const prepared = structuredClone(surface.prepareSave());
+    expect(prepared.textboxHeights.length).toBe(2);
+    const written = writePreparedPackage(surface.session.currentPackage(), prepared);
+    const xml = strFromU8(unzipSync(written)['word/document.xml']!);
+    expect(xml.split('Tarnewget').length).toBe(3);
+    expect(unzipSync(written)).toEqual(unzipSync(surface.save()));
+  });
+
+  test('a document without fitted boxes adds nothing', () => {
+    const surface = mount(docx(reference('x') + bookmark('x') + tracked));
+    expect(surface.prepareSave()).toEqual({ textboxHeights: [] });
+    const written = writePreparedPackage(surface.session.currentPackage(), null);
+    expect(unzipSync(written)).toEqual(unzipSync(surface.save()));
+  });
+});
+
+test('a fitted box and exported review references go into the same file', () => {
+  const calls: number[] = [];
+  const surface = mount(docx(box('110pt', 't')), {
+    collectReviewItems: () => [],
+    exportRevisionReferences: (_source, exported) => {
+      calls.push(exported.parts.size);
+      return exported;
+    },
+  } as unknown as ReviewModuleContribution);
+  surface.save();
+  expect(calls.length).toBe(1);
 });

@@ -40,6 +40,7 @@ import type { ParagraphAnchorIndex } from './paragraph-anchors.ts';
 import type { RunPropertyLike, StyleRunDefaults } from './document-run-defaults.ts';
 import type { DocumentTrackingSettings } from '../store/package/tracking-settings.ts';
 import type { DocumentProperties } from '../store/package/document-properties.ts';
+import type { PreparedSave } from '../store/package/prepared-save.ts';
 import type { HistoryGroup } from '../store/store/history-group.ts';
 
 /**
@@ -187,13 +188,13 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
   subscribe(onChange: (change: TreeModelChange) => void): () => void;
   /** Narrow provider-neutral attachment over this session's canonical package store. */
   collaborationPort(documentId: string): CollaborationDocumentPort;
-  /** Serialize the whole package back to DOCX bytes. */
-  save(): Uint8Array;
+  /** Serialize the whole package back to DOCX bytes, with what the pages add to it. */
+  save(prepared?: PreparedSave): Uint8Array;
   /**
    * {@link save} in steps a caller can pause between. The package is captured at the call, so
    * the bytes describe the document as it was then, whatever happens between steps.
    */
-  saveSteps(): Generator<void, Uint8Array>;
+  saveSteps(prepared?: PreparedSave): Generator<void, Uint8Array>;
   /**
    * The resolved header/footer parts of the section, by variant (phase 2).
    *

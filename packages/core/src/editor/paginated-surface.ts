@@ -165,7 +165,11 @@ import {
   memoizedContentControlSelection,
 } from './content-control-at-selection.ts';
 import { createParagraphMarkVisibility } from './surface-paragraph-mark-visibility.ts';
-import { saveSurfaceDocument, saveSurfaceDocumentSteps } from './docx-editor-save.ts';
+import {
+  prepareSurfaceSave,
+  saveSurfaceDocument,
+  saveSurfaceDocumentSteps,
+} from './docx-editor-save.ts';
 import { applyTextFormOperation, applyTextFormSave } from './surface-text-form-apply.ts';
 import {
   beginSurfaceCommit,
@@ -5109,6 +5113,7 @@ export function mountPaginatedSurface(
     refreshRefFieldResults,
     save: () => saveSurfaceDocument(surface, container, () => destroyed),
     saveSteps: () => saveSurfaceDocumentSteps(surface, container, () => destroyed),
+    prepareSave: () => prepareSurfaceSave(surface, container, () => destroyed),
     isInsideToc: (paragraphId) => paragraphInBodyToc(session.part(), paragraphId),
     retainSelection: () => {
       const pin = selectionPins.retain(selection);

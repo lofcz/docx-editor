@@ -41,6 +41,7 @@ import {
   type CustomNodeSweepOutcome,
 } from '../store/store/custom-node-writes.ts';
 import { resolveNotesPart } from '../store/package/note-references.ts';
+import { preparedPackage } from '../store/package/prepared-save.ts';
 import { runObservedStoreTransaction } from '../store/package/canonical-primitive-capture.ts';
 import {
   ORIGIN_IDS,
@@ -779,12 +780,12 @@ export function openSession<Extension extends object>(
         return packageStore.subscribe(onChange);
       },
 
-      save() {
-        return writePackage(currentPackage());
+      save(prepared) {
+        return writePackage(preparedPackage(currentPackage(), prepared ?? null));
       },
 
-      saveSteps() {
-        return writePackage.steps(currentPackage());
+      saveSteps(prepared) {
+        return writePackage.steps(preparedPackage(currentPackage(), prepared ?? null));
       },
 
       headerFooterParts: () => {

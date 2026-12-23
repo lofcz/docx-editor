@@ -222,6 +222,8 @@ export {
   type OoxmlExternalTarget,
   type OoxmlUnreadPart,
 } from './ooxml-package.ts';
+export { writePreparedPackage, type PreparedSave } from './prepared-save.ts';
+export type { LaidOutVmlTextboxHeight } from './vml-fit-height-export.ts';
 export { describeDocumentRejection } from './rejection-text.ts';
 export {
   type SupportedImageMime,
