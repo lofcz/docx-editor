@@ -31,7 +31,6 @@ import type { OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { stableHash } from '../store/comparators/canonical.ts';
 import { canonicalOoxmlFingerprint } from '../store/package/ooxml-tree.ts';
 import {
-  carryStrippedPageFieldProjection,
   detectStoryPageFields,
   fieldPageContextToken,
   storyNeedsPageFields,
@@ -771,39 +770,14 @@ export function layoutHeaderFooterStory(
  * Each section lays out with its own origin; the orchestrator assigns global indices and
  * cumulative Y so sheets of different heights still stack without gaps or overlaps.
  *
- * Furniture boxes must move with the sheet. The attach-time `pageFieldProjector` closes over
- * the section-local page box, so a bare shift of the current story box is not enough —
- * document-level page-field finalize would re-place at the pre-stack origin and paint
- * would compute `(story.box.y - page.box.y)` as a negative full-page offset onto the prior
- * sheet. Wrap the projector so projected furniture receives the same `dy`.
+ * Furniture boxes move with the sheet.
  */
 export function remapPage(page: PageRecord, globalIndex: number, sheetY: number): PageRecord {
   const dy = sheetY - page.box.y;
   const shiftBox = (box: LayoutBox): LayoutBox => ({ ...box, y: box.y + dy });
   const shiftFurniture = (
     story: HeaderFooterStoryRecord | undefined
-  ): HeaderFooterStoryRecord | undefined => {
-    if (!story) return undefined;
-    const shifted: HeaderFooterStoryRecord = {
-      ...story,
-      box: shiftBox(story.box),
-      ...(story.anchoredDrawings ? { anchoredDrawings: story.anchoredDrawings } : {}),
-    };
-    if (!story.pageFieldProjector) {
-      // A published (already-finalized) story keeps its projector on the side; carry it onto
-      // the shifted twin so a moved reused sheet can still re-project at a new page count.
-      carryStrippedPageFieldProjection(story, shifted, dy);
-      return shifted;
-    }
-    const project = story.pageFieldProjector;
-    return {
-      ...shifted,
-      pageFieldProjector: (context) => {
-        const projected = project(context);
-        return { ...projected, box: shiftBox(projected.box) };
-      },
-    };
-  };
+  ): HeaderFooterStoryRecord | undefined => story && { ...story, box: shiftBox(story.box) };
   const shiftNoteArea = (
     area: import('./semantic-records.ts').NoteAreaRecord | undefined
   ): import('./semantic-records.ts').NoteAreaRecord | undefined => {

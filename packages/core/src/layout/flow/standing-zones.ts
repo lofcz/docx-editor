@@ -51,7 +51,6 @@ export function standingZones(place: StandingPlace, sides: Sides): readonly Excl
       pageNumberStart: number - index,
       contentWidth: geometry.width - left - right,
       insetsFor: () => insets,
-      completedPages: [],
     }).furnitureZonesFor(index);
     zones.set(key, own);
   }

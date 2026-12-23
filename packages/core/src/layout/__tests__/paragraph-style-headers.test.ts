@@ -8,7 +8,6 @@ import { layoutHeaderFooterStory } from '../hf-layout.ts';
 import { layoutSemanticDocument, createLayoutSession } from '../semantic-layout.ts';
 import { paragraphFragmentsOfBlocks } from '../semantic-record-queries.ts';
 import type { SemanticLayout } from '../semantic-records.ts';
-import { completeFurniture, withFurnitureLater } from '../published-story-projections.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const run = (text: string, style = '') =>
@@ -312,17 +311,13 @@ test('headers deferred during an edit complete with their style values', () => {
   });
   expect(edit.ok).toBe(true);
   if (!edit.ok) return;
-  // An editor keystroke defers the headers off the first page and completes them later.
-  const deferred = withFurnitureLater(
-    (page) => page > 0,
-    () => layoutSemanticDocument(edit.part, 2, { ...f.options, session: f.session })
-  );
+  const warm = layoutSemanticDocument(edit.part, 2, { ...f.options, session: f.session });
   const cold = layoutSemanticDocument(edit.part, 2, f.options);
-  expect(text(completeFurniture(deferred))).toEqual(text(cold));
+  expect(text(warm)).toEqual(text(cold));
   expect(text(cold)).toEqual(['P1/5|Alpha', 'P2/5|Alpha', 'P3/5|Alpha', 'P4/5|Beta', 'P5/5|Gamma']);
 });
 
-// A header redrawn by finalize or by deferred furniture keeps the values it shows. When a
+// A header with another page count keeps the values it shows. When a
 // later edit removes every match, the saved result must come back on every page.
 function paragraphsOf(doc: OoxmlPart): OoxmlNode[] {
   const bodyNode = doc.root.children.find((node) => node.kind === 'body')!;
@@ -360,7 +355,7 @@ test('removing every match after a page-count redraw restores saved results', ()
   expect(text(cold).every((value) => value.endsWith('|cached'))).toBe(true);
 });
 
-test('removing every match after deferred headers complete restores saved results', () => {
+test('removing every match after the pages moved restores saved results', () => {
   const page = `<w:fldSimple w:instr=" PAGE ">${run('1')}</w:fldSimple>`;
   const content =
     para(run('Intro')) +
@@ -376,12 +371,7 @@ test('removing every match after deferred headers complete restores saved result
     text: ' more'.repeat(200),
   });
   if (!grown.ok) throw Error('grow');
-  completeFurniture(
-    withFurnitureLater(
-      (index) => index > 0,
-      () => layoutSemanticDocument(grown.part, 2, { ...f.options, session: f.session })
-    )
-  );
+  layoutSemanticDocument(grown.part, 2, { ...f.options, session: f.session });
   const cleared = applyTreeOp(grown.part, {
     op: 'deleteText',
     paragraphId: paragraphsOf(grown.part)[1]!.id,

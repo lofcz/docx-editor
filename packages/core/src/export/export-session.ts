@@ -44,7 +44,6 @@ import { pacedLayout, type LayoutPace } from './paced-layout.ts';
 import { sniffImageMime } from '../store/package/image-resources.ts';
 import { IMAGE_RESOURCE_HARD_CEILINGS } from '../store/runtime/limits.ts';
 import { createInlineDrawingLayoutBundle } from '../layout/inline-drawing-source.ts';
-import { releasePageFieldProjectionState } from '../layout/field-page-furniture.ts';
 import {
   createExportParagraphLayoutCache,
   createParagraphLayoutCache,
@@ -506,9 +505,6 @@ export function openDocumentForExport(
     resourceAbort.abort(callerSignal?.reason);
     state.drawingBundle.dispose();
     state.paragraphCache.clear();
-    for (const completed of state.completed.values()) {
-      releasePageFieldProjectionState(completed.internal);
-    }
     for (const fieldLinks of state.fieldLinks.values()) fieldLinks.registry.clear();
     state.fieldLinks.clear();
     state.completed.clear();
@@ -799,7 +795,6 @@ export function openDocumentForExport(
           // Byte exports cannot relayout against a new revision. Drop construction-only caches
           // before review projection and immutable publication so large serverless exports do
           // not hold construction state while walking the package and published record graph.
-          releasePageFieldProjectionState(layout);
           state.paragraphCache.clear();
           state.sessions.delete(mode);
           state.furniture.delete(mode);

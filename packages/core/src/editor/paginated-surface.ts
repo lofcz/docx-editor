@@ -142,7 +142,6 @@ import { replaceStoryMeasurer } from '../layout/story-measurer.ts';
 import { createSessionBreakCache } from '../layout/layout-cache.ts';
 import { forgetOpeningPageRefs } from '../layout/field-pageref-opening.ts';
 import { snapshotLayoutSession, snapshotBodyPrefix } from '../layout/layout-session-snapshot.ts';
-import { furnitureLaterSteps } from './surface-furniture-later.ts';
 import { createDisclosureViewport } from './disclosure-viewport.ts';
 import { createSurfaceBlockView } from './surface-block-view.ts';
 import {
@@ -1271,10 +1270,7 @@ export function mountPaginatedSurface(
     stablePositions: stablePositions.stableAt,
     afterInput: (run) => formatBatch.afterInput(run),
     again: () =>
-      furnitureLaterSteps(
-        layoutDocumentSteps(session.packageRevision(), undefined, undefined, undefined, true),
-        visiblePages
-      ),
+      layoutDocumentSteps(session.packageRevision(), undefined, undefined, undefined, true),
     revision: () => session.packageRevision(),
     publish: (layout) => fieldScope.wrap(() => publishLayout(layout))(),
     snapshot: () => snapshotLayoutSession(layoutSession),
@@ -2077,9 +2073,11 @@ export function mountPaginatedSurface(
       const first =
         !initial && bodySelection.firstScreen(!scope.structural && scope.impact === 'text-local');
       // An edit during an opening lays out the prefix so far; the opening slices go on after it.
-      const steps = furnitureLaterSteps(
-        layoutDocumentSteps(scope.revision, scope, undefined, openingBlockLimit ?? undefined),
-        visiblePages
+      const steps = layoutDocumentSteps(
+        scope.revision,
+        scope,
+        undefined,
+        openingBlockLimit ?? undefined
       );
       const layout =
         first ||
@@ -6630,10 +6628,7 @@ export function mountPaginatedSurface(
         finishBusy: () => deferredLayout.finish(),
         composing: () => selectionSync.isComposing(),
         prefixPass: (limit) =>
-          furnitureLaterSteps(
-            layoutDocumentSteps(session.packageRevision(), undefined, undefined, limit),
-            () => materializedSet
-          ),
+          layoutDocumentSteps(session.packageRevision(), undefined, undefined, limit),
         finish: fieldScope.wrap(() => {
           // Cleared first: an edit since the last prefix can have added blocks past it.
           openingBlockLimit = null;

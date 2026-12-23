@@ -774,7 +774,6 @@ describe('header/footer split-field projection and reuse', () => {
         )
         .join('');
       expect(text).toBe(`Page ${page.index + 1} of ${pageCount}`);
-      expect(page.footer?.pageFieldProjector).toBeUndefined();
     }
   });
 });
@@ -819,7 +818,6 @@ describe('document layout page index and page count', () => {
         )
         .join('');
       expect(text).toBe(`Page ${page.index + 1} of ${pageCount}`);
-      expect(page.footer?.pageFieldProjector).toBeUndefined();
     }
   });
 
@@ -846,7 +844,6 @@ describe('document layout page index and page count', () => {
     expect(layout.pages.length).toBeGreaterThan(1);
     const firstFragments = layout.pages[0]!.footer!.fragments;
     for (const page of layout.pages) {
-      expect(page.footer?.pageFieldProjector).toBeUndefined();
       expect(page.footer?.fragments).toBe(firstFragments);
       const text = page.footer?.fragments
         .flatMap((f) =>

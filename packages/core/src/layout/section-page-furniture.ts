@@ -19,12 +19,7 @@ import { furnitureDrawingExclusionsForPage } from './furniture-drawing-exclusion
 import { clipFurnitureFragments, furniturePaintLimit } from './furniture-overflow-clip.ts';
 import type { SectionPageBorders } from './page-borders.ts';
 import { geometryOnPage } from './page-geometry.ts';
-import type {
-  HeaderFooterStoryRecord,
-  LayoutBox,
-  PageGeometry,
-  PageRecord,
-} from './semantic-records.ts';
+import type { HeaderFooterStoryRecord, LayoutBox, PageGeometry } from './semantic-records.ts';
 
 export interface SectionPageFurnitureInputs {
   readonly furniture?: PageFurniture;
@@ -50,10 +45,10 @@ export interface SectionPageFurnitureInputs {
   /** This section's per-page content insets, by section-local index. */
   readonly insetsFor: (localIndex: number) => PageContentInsets;
   /**
-   * NUMPAGES (ECMA-376 Part 1 §17.16.5.42) in w:hdr or w:ftr (CT_HdrFtr,
-   * §§17.10.4, 17.10.3) needs the current count as the section grows.
+   * What the page fields of the stories show. Without it, those of a document that ends with the
+   * page: for a reader of places that no number moves.
    */
-  readonly completedPages: readonly PageRecord[];
+  readonly fields?: FieldPageContext;
   /** The section's `w:pgBorders`, for the frame a minted sheet draws. */
   readonly pageBorders?: SectionPageBorders;
 }
@@ -69,17 +64,11 @@ export interface SectionPageFurniture {
     index: number,
     box: LayoutBox
   ): HeaderFooterStoryRecord | undefined;
-  /** The content box and the furniture of the sheet at a DOCUMENT index, placed on `box`. */
-  shellAt(documentPageIndex: number, box: LayoutBox): SheetShell;
+  /** The content box and the borders of page `index`. */
+  shellAt(index: number): SheetShell;
   /** The wrap zones the header and footer of section-local page `index` lay over its body. */
   furnitureZonesFor(index: number, omitHidden?: boolean): readonly ExclusionZone[];
 }
-
-/** A page record without its body fragments. */
-export type PageShell = Pick<
-  PageRecord,
-  'id' | 'index' | 'box' | 'contentBox' | 'pageBorders' | 'header' | 'footer'
->;
 
 /** Everything a placed header or footer story reads, and nothing from the pass that placed it. */
 interface StoryPlacement {
@@ -149,18 +138,6 @@ function layoutStoryForPage(at: StoryPlacement, fields: FieldPageContext): Heade
   throw new Error('header/footer attached-page anchor layout did not converge');
 }
 
-/**
- * The projector a published story keeps for NUMPAGES. Built here, outside the section
- * factory, so it holds its placement and not the pass: a projector minted inside the
- * factory reached the pass's page counter, and through it every prepass, flow and table
- * memo of the pass that placed the sheet, for as long as the sheet was reused.
- */
-function storyProjector(
-  at: StoryPlacement
-): (context: FieldPageContext) => HeaderFooterStoryRecord {
-  return (context) => placeStory(at, layoutStoryForPage(at, context));
-}
-
 /** 24pt gutter between sheets, for the scroll surface. */
 export const SHEET_GUTTER_PT = 24;
 
@@ -209,9 +186,9 @@ export function createSectionPageFurniture(
       footer?.flowHeight ?? 0
     );
     const pageNumber = firstPageNumber + index;
-    const pageContext: FieldPageContext = {
+    const pageContext: FieldPageContext = inputs.fields ?? {
       pageNumber,
-      pageCount: Math.max(pageNumber, inputs.completedPages.length + 1),
+      pageCount: pageNumber,
       sectionPageCount: index + 1,
       sheetNumber: pageIndexStart + index + 1,
     };
@@ -235,26 +212,19 @@ export function createSectionPageFurniture(
       storyNeedsPageFields(needs) ||
       (story.anchoredDrawings?.length ?? 0) > 0 ||
       (placement.onEvenSide === true && story.positionedContent === true);
-    const laid = needsPerPageLayout ? layoutStoryForPage(placement, pageContext) : story;
-    const placed = placeStory(placement, laid);
-    if (storyNeedsPageFields(needs)) {
-      return { ...placed, pageFieldProjector: storyProjector(placement) };
-    }
-    return placed;
+    return placeStory(
+      placement,
+      needsPerPageLayout ? layoutStoryForPage(placement, pageContext) : story
+    );
   };
 
-  const shellAt = (documentPageIndex: number, box: LayoutBox): SheetShell => {
-    const local = documentPageIndex - pageIndexStart;
-    const header = furnitureFor('header', local, box);
-    const footer = furnitureFor('footer', local, box);
-    const onPage = geometryAt(local);
+  const shellAt = (index: number): SheetShell => {
+    const onPage = geometryAt(index);
     // `w:display` asks about the page's place in ITS section.
-    const pageBorders = pageBorderFrame(inputs.pageBorders, onPage, local === 0);
+    const pageBorders = pageBorderFrame(inputs.pageBorders, onPage, index === 0);
     return {
       ...(geometry.evenPageMargin ? { contentLeft: onPage.margin.left } : {}),
-      insets: inputs.insetsFor(local),
-      ...(header ? { header } : {}),
-      ...(footer ? { footer } : {}),
+      insets: inputs.insetsFor(index),
       ...(pageBorders ? { pageBorders } : {}),
     };
   };

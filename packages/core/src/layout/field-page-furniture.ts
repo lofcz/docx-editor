@@ -28,28 +28,17 @@ import {
 import { formatDecimal, formatNumFmt } from './numbering-format.ts';
 import type {
   BlockFragmentRecord,
-  HeaderFooterStoryRecord,
   LineRecord,
   PageRecord,
   SemanticLayout,
   StyleSpanRecord,
 } from './semantic-records.ts';
-import { contentControlContextToken } from './content-control-context-token.ts';
 import { isOutOfFlowFragment } from './fragment-flow.ts';
 import { paragraphStartPages } from './paragraph-start-page.ts';
 import { pageRefCalibrationVerdict, pageRefLatched } from './field-pageref-calibration.ts';
 import { restoredPageRefResult } from './field-pageref-restore.ts';
 import { pageRefFormat } from './field-ref-format.ts';
 import type { PageRefFieldProjection } from './field-ref.ts';
-import {
-  completedStories,
-  deferLiveStory,
-  furnitureWaits,
-  pageFieldContextOf,
-  sameFieldPageContext,
-  storyStale,
-  strippedStoryProjections,
-} from './published-story-projections.ts';
 
 /**
  * Placeholder a body PAGE/NUMPAGES/SECTIONPAGES atom paints during measurement.
@@ -754,57 +743,23 @@ export function substituteBodyPageFields(
   return next ?? blocks;
 }
 
-/** Release incremental page-field projectors attached to an exported layout. */
-export function releasePageFieldProjectionState(layout: SemanticLayout): void {
-  for (const page of Array.isArray(layout.pages) ? layout.pages : []) {
-    if (page.header) strippedStoryProjections.delete(page.header);
-    if (page.footer) strippedStoryProjections.delete(page.footer);
-  }
-}
-
-/**
- * Carry a published story's retained projection onto its Y-shifted twin, `dy` points away.
- *
- * `remapPage` moves a reused sheet's furniture by minting a shifted record, which would
- * orphan the retained projector — the shifted footer could never re-project at a new page
- * count. The shift folds into the retained OFFSET rather than wrapping the projector in
- * another closure, so repeated shifts cannot accumulate a call chain. The retained context
- * is the source's: the shifted text is still the text projected under it, and the first
- * finalize whose context differs re-projects.
- */
-export function carryStrippedPageFieldProjection(
-  source: HeaderFooterStoryRecord,
-  shifted: HeaderFooterStoryRecord,
-  dy: number
-): void {
-  const retained = strippedStoryProjections.get(source);
-  if (!retained) return;
-  strippedStoryProjections.set(shifted, {
-    context: retained.context,
-    projector: retained.projector,
-    dy: retained.dy + dy,
-  });
+/** The page-field context finalize projects `page` under, among `pageCount` pages. */
+function pageFieldContextOf(page: PageRecord, pageCount: number): FieldPageContext {
+  const source = page.pageFieldSource;
+  return {
+    pageNumber: source?.pageNumber ?? page.index + 1,
+    pageCount,
+    sectionPageCount: source?.sectionPageCount ?? pageCount,
+    ...(source?.format ? { format: source.format } : {}),
+    sheetNumber: page.index + 1,
+  };
 }
 
 /**
  * Finalized projection of one page under one total page count, memoized on the immutable
- * page record.
- *
- * The whole per-page finalize is a pure function of the page record and `pageCount`: the
- * field context reads `pageFieldSource` and `index` off the record, and the story
- * projectors are deterministic closures the story layout minted. Without this memo an
- * incremental pass that reused 555 of 561 pages by identity still re-projected all 561 —
- * including a header/footer story RE-LAYOUT for every sheet whose furniture carries a PAGE
- * field — and then threw 555 of those fresh records away when the previous finalized
- * identities were restored. Same idiom as `publishedPageMemos` in `multi-section-layout.ts`.
+ * page record: a pure function of that record, `pageCount` and the PAGEREF assignments.
  */
 const finalizedPageMemos = new WeakMap<PageRecord, FinalizedPageMemo[]>();
-
-// A w:endnote (CT_FtnEdn, ECMA-376 Part 1 §17.11.2) can add a page
-// after the body pass. Every edit then sees two NUMPAGES (§17.16.5.42)
-// values. Keep the intermediate page so the note pass finds its finalized
-// memo. It must never serve as a final page when it comes on screen.
-const deferredPageMemos = new WeakMap<PageRecord, FinalizedPageMemo>();
 
 interface FinalizedPageMemo {
   readonly pageCount: number;
@@ -812,11 +767,7 @@ interface FinalizedPageMemo {
   readonly result: PageRecord;
 }
 
-/**
- * Finalized answers kept per page. A footnote reserve search lays the body out several times
- * for one edit, and its page count can alternate between rounds; with one answer per page,
- * each round projected every sheet's furniture again under a count it had already seen.
- */
+/** Finalized answers kept per page: an undo and a redo go between two page counts. */
 const FINALIZED_PER_PAGE = 3;
 
 function finalizedMemoOf(
@@ -843,19 +794,18 @@ function rememberFinalized(page: PageRecord, memo: FinalizedPageMemo): void {
 }
 
 /**
- * Project allowlisted PAGE/NUMPAGES/SECTIONPAGES once the document page count is known.
+ * Project allowlisted PAGE/NUMPAGES/SECTIONPAGES of the body once the document page count is
+ * known. The page flow lays headers and footers out with their numbers (`flow/page-environment.ts`).
  *
- * Header/footer furniture substitutes through each story's transient projector. Body flow (and
- * body tables) substitutes the placeholders the paragraph walk reserved, using the SAME per-page
- * context — {@link PageFieldSource} when present (section restart + SECTIONPAGES + fmt), else the
- * physical 1-based index and the whole document as one section (empty-`pgNumType` behaviour).
- * Pages and stories with no page field are returned by identity.
+ * Body flow (and body tables) substitutes the placeholders the paragraph walk reserved, using the
+ * per-page context: {@link PageFieldSource} when present (section restart + SECTIONPAGES + fmt),
+ * else the physical 1-based index and the whole document as one section (empty-`pgNumType`
+ * behaviour). Pages with no page field are returned by identity.
  *
  * A `provisional` pass (one prefix of a sliced open) keeps a page it already finalized, even
- * when the page count or the PAGEREF assignments have moved since. Every prefix adds pages, so
- * without this each prefix re-projected the furniture of every earlier page, and a long
- * document paid for its footers once per slice. The full pass that ends the open is not
- * provisional: its count differs from every stale memo, so each page is projected once more.
+ * when the page count or the PAGEREF assignments have moved since. The full pass that ends the
+ * open is not provisional: its count differs from every stale memo, so each page is projected
+ * once more.
  */
 export function finalizePageFieldProjection(
   layout: SemanticLayout,
@@ -864,8 +814,8 @@ export function finalizePageFieldProjection(
   const pageCount = layout.pages.length;
   if (pageCount === 0) return layout;
   const provisional = options?.provisional === true;
-  // A provisional pass leaves furniture unprojected, so its memo must never pass for a final
-  // one: the full finalize that ends an open has to project every sheet it kept.
+  // The memo of a provisional pass must never pass for a final one: the full finalize that ends
+  // an open has to project every sheet it kept.
   const memoCount = provisional ? -1 : pageCount;
 
   // PAGEREF values are a function of the WHOLE pagination, not of the page they paint on, so
@@ -873,130 +823,34 @@ export function finalizePageFieldProjection(
   // target moved sheets must re-substitute, and one reused while nothing moved must not.
   const pageRefIndex = buildPageRefTargetIndex(layout.pages);
   const pageRefToken = pageRefIndex?.token ?? '';
+  const pageRefs = pageRefIndex
+    ? { hosts: pageRefIndex.hosts, revision: layout.revision }
+    : undefined;
 
-  let changed = false;
   const finalized = (page: PageRecord): PageRecord => {
     const memo = finalizedMemoOf(page, provisional, pageCount, pageRefToken);
-    if (memo) {
-      if (memo.result !== page) changed = true;
-      return memo.result;
-    }
-    const context = pageFieldContextOf(page, pageCount);
-    const offscreen = !provisional && !!(page.header || page.footer) && furnitureWaits(page.index);
-    const pending = offscreen ? deferredPageMemos.get(page) : undefined;
-    const prior =
-      pending?.pageCount === pageCount && pending.pageRefToken === pageRefToken
-        ? pending.result
-        : undefined;
-    /** Set when a story keeps its earlier text for now: the page is not final, so not memoized. */
-    let later = false;
-    const project = (
-      story: HeaderFooterStoryRecord | undefined,
-      previous: HeaderFooterStoryRecord | undefined
-    ): HeaderFooterStoryRecord | undefined => {
-      // A provisional pass (a growing prefix of an opening document) keeps the furniture it
-      // laid out under its own page context. Projecting it again under each prefix's page
-      // count laid every footer of the document out once per prefix, and the opening layout's
-      // final pass projects every page under the real count anyway.
-      if (!story || provisional) return story;
-      // The next pass measures controls against the projected text. Changing
-      // PAGE or NUMPAGES (ECMA-376 Part 1, 17.16.5.44 and 17.16.5.42) later
-      // can move any w:sdt (CT_SdtRun, §17.5.2.31) in a w:hdr or w:ftr
-      // (CT_HdrFtr, §17.10.4 and §17.10.3), leaving a stale hit target.
-      const canWait = offscreen && (!story.part || !contentControlContextToken(story.part));
-      let projector = story.pageFieldProjector;
-      let dy = 0;
-      if (!projector) {
-        const retained = strippedStoryProjections.get(story);
-        // Already-published story: keep it by identity while the context it was projected
-        // under still holds; re-project through the retained projector when the pagination
-        // moved under the reused sheet. No retained entry means the story never carried a
-        // page field.
-        if (!retained || sameFieldPageContext(retained.context, context)) return story;
-        const done = completedStories.get(story);
-        if (done && !storyStale(done, context)) {
-          changed = true;
-          return done;
-        }
-        if (canWait) {
-          later = true;
-          return story;
-        }
-        projector = retained.projector;
-        dy = retained.dy;
-      } else {
-        const done = completedStories.get(story);
-        if (done && !storyStale(done, context)) {
-          changed = true;
-          return done;
-        }
-        if (canWait) {
-          later = true;
-          changed = true;
-          return deferLiveStory(story, projector, previous);
-        }
-      }
-      changed = true;
-      const projected = projector(context);
-      // Strip the projector from the published record; retain it on the side so a reused
-      // sheet can still re-finalize when the page count moves. The retained offset applies
-      // here — the projector places at its minting pass's sheet Y.
-      const { pageFieldProjector: _drop, box, ...rest } = projected;
-      void _drop;
-      const placed: HeaderFooterStoryRecord = {
-        ...rest,
-        box: dy === 0 ? box : { ...box, y: box.y + dy },
-      };
-      strippedStoryProjections.set(placed, { context, projector, dy });
-      return placed;
-    };
-    const header = project(page.header, prior?.header);
-    const footer = project(page.footer, prior?.footer);
-    // A completed story wins. Only reuse a deferred page with identical
-    // stories and the same body field inputs, including PAGEREF (§17.16.5.45).
-    if (later && prior && prior.header === header && prior.footer === footer) {
-      if (prior !== page) changed = true;
-      return prior;
-    }
+    if (memo) return memo.result;
     // Fast-out: a page assembled with no body page field carries `hasBodyPageFields: false`, so
     // its whole fragment/table walk is skipped. An `undefined` flag (a page built by a path that
     // does not stamp it) still walks, which is safe — over-walking never drops a substitution.
     const fragments =
       page.hasBodyPageFields === false
         ? page.fragments
-        : substituteBodyPageFields(
-            page.fragments,
-            context,
-            pageRefIndex ? { hosts: pageRefIndex.hosts, revision: layout.revision } : undefined
-          );
-    // Reachable only for pages with NO live projector and NO body substitution: `project`
-    // always mints a fresh record for a projector-bearing story (the rest-spread above), so
-    // this identity entry can never publish — or memoize as final — a record that still
-    // carries a `pageFieldProjector`. A story kept by identity because its RETAINED
-    // projection context still holds is already published text under this exact context.
-    if (header === page.header && footer === page.footer && fragments === page.fragments) {
-      if (!later) rememberFinalized(page, { pageCount: memoCount, pageRefToken, result: page });
-      return page;
-    }
-    if (fragments !== page.fragments) changed = true;
-    const result: PageRecord = {
-      ...page,
-      ...(header !== undefined ? { header } : {}),
-      ...(footer !== undefined ? { footer } : {}),
-      ...(fragments !== page.fragments ? { fragments } : {}),
-    };
-    if (later) deferredPageMemos.set(page, { pageCount, pageRefToken, result });
-    else rememberFinalized(page, { pageCount: memoCount, pageRefToken, result });
+        : substituteBodyPageFields(page.fragments, pageFieldContextOf(page, pageCount), pageRefs);
+    const result = fragments === page.fragments ? page : { ...page, fragments };
+    rememberFinalized(page, { pageCount: memoCount, pageRefToken, result });
     return result;
   };
+  let changed = false;
   const pages: PageRecord[] = [];
   for (const page of layout.pages) {
     // Most pages stand since the last pass, which left its answer for them.
     const last = finalizedPageMemos.get(page)?.at(-1);
     const stands =
       last && (provisional || (last.pageCount === pageCount && last.pageRefToken === pageRefToken));
-    if (stands && last.result !== page) changed = true;
-    pages.push(stands ? last.result : finalized(page));
+    const result = stands ? last.result : finalized(page);
+    if (result !== page) changed = true;
+    pages.push(result);
   }
 
   return changed ? { ...layout, pages } : layout;

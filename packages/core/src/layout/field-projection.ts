@@ -32,7 +32,6 @@ export {
   type StoryPageFieldNeeds,
 } from './field-instruction.ts';
 export {
-  carryStrippedPageFieldProjection,
   fieldPageContextToken,
   finalizePageFieldProjection,
   formatPageNumber,

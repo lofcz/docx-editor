@@ -13,7 +13,7 @@
 // zero-height or negative column. Margins that alone pass the sheet height do the same.
 
 import type { HeaderFooterStoryLayout } from './hf-layout.ts';
-import type { HeaderFooterStoryRecord, PageBorderFrameRecord } from './semantic-records.ts';
+import type { PageBorderFrameRecord } from './semantic-records.ts';
 import { headerFooterVariantCanPaint } from '../store/package/hf-references.ts';
 import { marginIgnoresFurniture, marginInset } from './page-body-margins.ts';
 import {
@@ -176,7 +176,7 @@ export function createPageContentInsets(
   };
 }
 
-/** What a sheet shows around its text: its content box and its furniture. */
+/** The content box of a sheet, and its borders. */
 export interface SheetShell {
   readonly insets: PageContentInsets;
   /**
@@ -185,8 +185,6 @@ export interface SheetShell {
    * §17.15.1.57, `w:pgMar/@w:gutter` §17.6.11) has two values.
    */
   readonly contentLeft?: number;
-  readonly header?: HeaderFooterStoryRecord;
-  readonly footer?: HeaderFooterStoryRecord;
   /** The `w:pgBorders` frame of the sheet's own position in its section. */
   readonly pageBorders?: PageBorderFrameRecord;
 }

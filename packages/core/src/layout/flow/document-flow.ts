@@ -839,17 +839,7 @@ class Source implements RecordSource {
           ? 'endnote-overflow'
           : undefined;
     const drawings = content.floats.flatMap(({ record }) => record ?? []);
-    const {
-      header: _header,
-      footer: _footer,
-      ...sheet
-    } = this.environments.sheet(
-      section,
-      this.counts(index),
-      opens,
-      { pageNumber: 1, pageCount: 1, sheetNumber: index + 1 },
-      content
-    );
+    const sheet = this.environments.frame(section, this.counts(index), opens, content);
     return {
       id: `page-${index}`,
       index,

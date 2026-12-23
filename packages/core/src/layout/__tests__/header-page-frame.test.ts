@@ -13,7 +13,6 @@ import {
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { readHeaderPageFrame } from '../header-page-frame.ts';
 import { layoutHeaderFooterStory } from '../hf-layout.ts';
-import { finalizePageFieldProjection } from '../field-page-furniture.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { layoutSemanticDocument, type PageFurniture } from '../semantic-layout.ts';
 import { buildStyleCascadeTable } from '../style-cascade.ts';
@@ -514,39 +513,6 @@ describe('placement on document pages', () => {
       sectionFurniture: [draft, draft],
     });
     expect(frames(drafted).map((frame) => frame.left)).toEqual([0, WIDTH - 5 * CHAR, 0]);
-  });
-
-  test('a published header re-projects when its sheet moves but its number does not', () => {
-    const bodyXml =
-      `<w:p><w:pPr>${sectPr()}</w:pPr><w:r><w:t>one</w:t></w:r></w:p>` +
-      text('two') +
-      sectPr('<w:pgNumType w:start="1"/>');
-    const header = furniture(body);
-    const published = layoutSemanticDocument(documentPart(bodyXml), 1, {
-      measurer,
-      sectionFurniture: [header, header],
-    });
-    expect(frames(published).map((frame) => [frame.text, frame.left])).toEqual([
-      ['1', 0],
-      ['1', WIDTH - CHAR],
-    ]);
-    // Reused sheets that trade places: the same records, the same displayed number and page
-    // count, another sheet. Only the sheet parity moved, and each header must follow it.
-    const [first, second] = published.pages;
-    const swapped = finalizePageFieldProjection({
-      ...published,
-      revision: 2,
-      pages: [
-        { ...second!, index: 0 },
-        { ...first!, index: 1 },
-      ],
-    });
-    expect(swapped.pages[0]!.header).not.toBe(second!.header);
-    expect(swapped.pages[1]!.header).not.toBe(first!.header);
-    expect(frames(swapped).map((frame) => [frame.text, frame.left])).toEqual([
-      ['1', 0],
-      ['1', WIDTH - CHAR],
-    ]);
   });
 
   test('an edit that adds a sheet before a restarted section flips its frames', () => {

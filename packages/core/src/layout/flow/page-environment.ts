@@ -24,9 +24,9 @@ import {
   type PageFurniture,
 } from '../page-furniture-insets.ts';
 import { sectionNeedsParitySheet } from '../page-parity-sheet.ts';
-import { createSectionPageFurniture, type PageShell } from '../section-page-furniture.ts';
+import { createSectionPageFurniture } from '../section-page-furniture.ts';
 import type { SectionProperties } from '../section-properties.ts';
-import type { HeaderFooterStoryRecord, LayoutBox } from '../semantic-records.ts';
+import type { LayoutBox, PageRecord } from '../semantic-records.ts';
 import { headerFooterVariantCanPaint } from '../../store/package/hf-references.ts';
 import type { PageCounts, PageFill } from './page-entry.ts';
 import type { FlowBlock, PageContent, PageEnvironment } from './page-filler.ts';
@@ -385,15 +385,26 @@ export class PageEnvironments {
     content?: PageContent
   ) {
     const place = this.placeOf(section, counts, opensSection);
+    return withArea(sheetOf(this.withTextOf(place, fields, content), fields), content);
+  }
+
+  /** The sheet without its header and footer. */
+  frame(section: string, counts: PageCounts, opensSection: boolean, content: PageContent) {
+    const place = this.placeOf(section, counts, opensSection);
+    const sheetNumber = counts.index + 1;
+    const fields = { pageNumber: place.number, pageCount: sheetNumber, sheetNumber };
+    const own = content.area ? place : this.withTextOf(place, fields, content);
+    return withArea(frameOf(own, sheetNumber - 1), content);
+  }
+
+  /** The place with the headers that show text of the page. */
+  private withTextOf(place: PagePlace, fields: PageFields, content?: PageContent): PagePlace {
     const { running } = this;
     const { furniture } = place.section;
-    if (!running || !furniture || !content) return sheetOf(place, fields);
+    if (!running || !furniture || !content) return place;
     const values = running.headers.valuesOn(content.placed, running.story);
     const shows = running.headers.furnitureWith(furniture, values, fields);
-    const sheet = sheetOf({ ...place, section: { ...place.section, furniture: shows } }, fields);
-    const { area } = content;
-    if (!area) return sheet;
-    return { ...sheet, contentBox: { ...sheet.contentBox, y: area.top, height: area.height } };
+    return { ...place, section: { ...place.section, furniture: shows } };
   }
 
   private placeOf(id: string, counts: PageCounts, opensSection: boolean): PagePlace {
@@ -443,48 +454,65 @@ function fieldsOn({ section, number }: PagePlace): FieldPageContext {
 /** The values that the fields of a header or footer show on one page. */
 export type PageFields = FieldPageContext & { readonly sheetNumber: number };
 
-const shown = (
-  story: HeaderFooterStoryRecord | undefined,
-  fields: PageFields
-): HeaderFooterStoryRecord | undefined => {
-  if (!story?.pageFieldProjector) return story;
-  return story.pageFieldProjector(fields);
+type SheetFrame = Pick<PageRecord, 'box' | 'contentBox' | 'pageBorders'>;
+
+const sheetBox = ({ width, height }: PageGeometry): LayoutBox => ({ x: 0, y: 0, width, height });
+
+/** The room that the header had while the page was filled. */
+const withArea = <Sheet extends SheetFrame>(sheet: Sheet, content?: PageContent): Sheet => {
+  const area = content?.area;
+  if (!area) return sheet;
+  return { ...sheet, contentBox: { ...sheet.contentBox, y: area.top, height: area.height } };
 };
 
-/** The sheet of a page without its body, with the corner of the sheet at the origin. */
-export function sheetOf(
-  place: PagePlace,
-  fields: PageFields
-): Pick<PageShell, 'box' | 'contentBox' | 'pageBorders' | 'header' | 'footer'> {
+function furnitureAt(place: PagePlace, sheetIndex: number, fields?: PageFields) {
   const { section, number } = place;
   const { geometry, furniture, properties } = section;
   const index = localIndex(place);
-  const sheetIndex = fields.sheetNumber - 1;
-  const box: LayoutBox = { x: 0, y: 0, width: geometry.width, height: geometry.height };
-  const width = geometry.width - geometry.margin.left - geometry.margin.right;
-  const { insets, contentLeft, pageBorders, ...stories } = createSectionPageFurniture({
+  return createSectionPageFurniture({
     ...(furniture ? { furniture } : {}),
     geometry,
     headerDistance: geometry.headerDistance ?? DEFAULT_FURNITURE_DISTANCE,
     footerDistance: geometry.footerDistance ?? DEFAULT_FURNITURE_DISTANCE,
     pageIndexStart: sheetIndex - index,
     pageNumberStart: number - index,
-    contentWidth: width,
+    contentWidth: geometry.width - geometry.margin.left - geometry.margin.right,
     insetsFor: () => insetsAt(place, sheetIndex),
-    completedPages: [],
+    ...(fields ? { fields } : {}),
     ...(properties.pageBorders ? { pageBorders: properties.pageBorders } : {}),
-  }).shellAt(sheetIndex, box);
-  const header = shown(stories.header, fields);
-  const footer = shown(stories.footer, fields);
+  });
+}
+
+/** The sheet of a page and the area of its text, with the corner of the sheet at the origin. */
+function frameOf(place: PagePlace, sheetIndex: number): SheetFrame {
+  const { geometry } = place.section;
+  const { insets, contentLeft, pageBorders } = furnitureAt(place, sheetIndex).shellAt(
+    localIndex(place)
+  );
   return {
-    box,
+    box: sheetBox(geometry),
     contentBox: {
       x: contentLeft ?? geometry.margin.left,
       y: insets.top,
-      width,
+      width: geometry.width - geometry.margin.left - geometry.margin.right,
       height: insets.height,
     },
     ...(pageBorders ? { pageBorders } : {}),
+  };
+}
+
+/** The sheet of a page without its body. */
+export function sheetOf(
+  place: PagePlace,
+  fields: PageFields
+): SheetFrame & Pick<PageRecord, 'header' | 'footer'> {
+  const sheetIndex = fields.sheetNumber - 1;
+  const { furnitureFor } = furnitureAt(place, sheetIndex, fields);
+  const box = sheetBox(place.section.geometry);
+  const header = furnitureFor('header', localIndex(place), box);
+  const footer = furnitureFor('footer', localIndex(place), box);
+  return {
+    ...frameOf(place, sheetIndex),
     ...(header ? { header } : {}),
     ...(footer ? { footer } : {}),
   };

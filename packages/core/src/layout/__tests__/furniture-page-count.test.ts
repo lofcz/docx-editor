@@ -8,6 +8,7 @@ import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { layoutHeaderFooterStory } from '../hf-layout.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
+import { sharingNodes } from './shared-nodes.ts';
 
 const W = WML_NAMESPACE_URI;
 /** 6 pt per character and 14 pt per line at 11 pt; the default 10 pt text scales both. */
@@ -32,18 +33,26 @@ const footer = read(
   '/word/footer1.xml'
 );
 
+/** An editor keeps the story of a footer that no edit changed. */
+const story = layoutHeaderFooterStory(footer, 400, measurer, 'page-count');
+
+/** The last document of a session. A later one shares its nodes with it, as after an edit. */
+const lastOf = new WeakMap<object, ReturnType<typeof read>>();
+
 function layoutDocument(paragraphs: number, session = createLayoutSession(), revision = 0) {
   const body = Array.from(
     { length: paragraphs },
     (_, index) => `<w:p><w:r><w:t>Line ${index}</w:t></w:r></w:p>`
   ).join('');
-  const document = read(
+  const fresh = read(
     `<w:document xmlns:w="${W}"><w:body>${body}<w:sectPr><w:pgSz w:w="9600" w:h="${PAGE_HEIGHT * 20}"/>` +
       `<w:pgMar w:top="${MARGIN * 20}" w:bottom="${MARGIN * 20}" w:left="720" w:right="720" w:footer="${FOOTER_DISTANCE * 20}"/>` +
       '</w:sectPr></w:body></w:document>',
     '/word/document.xml'
   );
-  const story = layoutHeaderFooterStory(footer, 400, measurer, 'page-count');
+  const last = lastOf.get(session);
+  const document = last ? sharingNodes(last, fresh) : fresh;
+  lastOf.set(session, document);
   return layoutSemanticDocument(document, revision, {
     measurer,
     session,
