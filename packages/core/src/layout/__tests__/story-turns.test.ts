@@ -55,12 +55,12 @@ const NS =
   'xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"';
 const EMU = 12_700;
 
-/** A 200 x 60pt shape with one text line, as a group member at (x, y) in child space. */
+/** A 200 x 120pt shape, whose text is one line either way, as a group member in child space. */
 function member(vert: string, rot = 0): string {
   return (
     `<wps:wsp><wps:cNvPr id="3" name="Label"/><wps:cNvSpPr txBox="1"/><wps:spPr>` +
     `<a:xfrm${rot ? ` rot="${rot * 60_000}"` : ''}><a:off x="${50 * EMU}" y="${70 * EMU}"/>` +
-    `<a:ext cx="${200 * EMU}" cy="${60 * EMU}"/></a:xfrm>` +
+    `<a:ext cx="${200 * EMU}" cy="${120 * EMU}"/></a:xfrm>` +
     '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></wps:spPr>' +
     '<wps:txbx><w:txbxContent><w:p><w:r><w:t>Turned label</w:t></w:r></w:p></w:txbxContent></wps:txbx>' +
     `<wps:bodyPr vert="${vert}" lIns="0" tIns="0" rIns="0" bIns="0"/></wps:wsp>`
