@@ -43,6 +43,18 @@ describe('addOverlay', () => {
     expect(width(frames.at(-1)!)).toBeGreaterThan(before);
   });
 
+  test('tells the room that a host widget holds below its paragraph', () => {
+    const { surface } = mount();
+    const frames: SurfaceOverlayFrame[] = [];
+    surface.addOverlay('host-marks', (frame) => void frames.push(frame));
+    const [first, second] = surface.session.paragraphIds();
+    expect(frames[0]!.reservations?.extraAfter(first!) ?? 0).toBe(0);
+    surface.setBlockReservations(new Map([[first!, 90]]));
+    surface.layout();
+    expect(frames.at(-1)!.reservations!.extraAfter(first!)).toBe(90);
+    expect(frames.at(-1)!.reservations!.extraAfter(second!)).toBe(0);
+  });
+
   test('is reader furniture: no pointer events, no place for assistive technology, no document change', () => {
     const { surface, host } = mount();
     const revision = surface.session.packageRevision();

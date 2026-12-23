@@ -3283,6 +3283,7 @@ export function mountPaginatedSurface(
     if (later) {
       const left = waitingPagesOf(pagesLayer);
       waitingSheets.left(left, builtMs);
+      if (written) waitingSheets.typed();
       if (left.size > 0) waitingPages = left;
       const { waiting, growing } = later;
       const asked = growing ? [...waiting, growing.index] : [...waiting];
@@ -4391,6 +4392,7 @@ export function mountPaginatedSurface(
       measurer,
       ...(materializedSet ? { pages: materializedSet } : {}),
       ...(materializedExtent ? { pageOffsetX: materializedExtent.pageOffsetX } : {}),
+      reservations: blockView.reservations(),
     };
   }
 

@@ -4,6 +4,7 @@
 // not paint out of its own subtree, and a stray child of a contenteditable is editable content
 // a keystroke could land in. Sheets never take pointer events, so the pages keep the caret.
 
+import type { BlockReservations } from '../layout/block-reservations.ts';
 import type { SemanticLayout, TextMeasurer } from '../layout/semantic-records.ts';
 
 /** A non-editable, pointer-transparent sheet at the surface origin. */
@@ -45,6 +46,8 @@ export interface SurfaceOverlayFrame {
   readonly pages?: ReadonlySet<number>;
   readonly pageOffsetX?: ReadonlyMap<number, number>;
   readonly measurer?: TextMeasurer;
+  /** The room that host widgets hold below their paragraphs, which no paragraph's box includes. */
+  readonly reservations?: BlockReservations;
 }
 
 /** Create the stacked overlay sheets owned by a paginated surface, bottom first. */
