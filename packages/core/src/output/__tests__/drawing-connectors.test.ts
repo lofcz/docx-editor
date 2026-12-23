@@ -84,6 +84,19 @@ test('unsupported visible ends, invalid flips and unknown presets remain refused
   }
 });
 
+test('a step shorter than the arrowhead does not turn it', () => {
+  // As in a `bentConnector3` that turns 0.6 pt before its end: the line comes from above.
+  const { projection } = fixture({
+    commands:
+      '<a:lnTo><a:pt x="994" y="0"/></a:lnTo><a:lnTo><a:pt x="994" y="1000"/></a:lnTo><a:lnTo><a:pt x="1000" y="1000"/></a:lnTo>',
+  });
+  const [tip, left, right] = projection.vectorShape!.components[0]!.arrowheadsEmu![0]!;
+  expect(tip).toEqual({ x: 1270000, y: 635000 });
+  // The arrowhead is 10 pt long, and the middle of its base lies above the tip.
+  expect(Math.abs((left!.x + right!.x) / 2 - tip!.x)).toBeLessThan(12700);
+  expect(tip!.y - (left!.y + right!.y) / 2).toBeGreaterThan(126000);
+});
+
 test('repeated terminal vertices use the last nonzero tangent and stay finite', () => {
   const { projection } = fixture({
     commands:

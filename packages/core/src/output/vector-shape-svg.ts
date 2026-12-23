@@ -9,31 +9,47 @@ import type { LayoutBox } from '../layout/semantic-records.ts';
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 let nextClipId = 0;
 
+/** A frame of less than half a pixel paints nothing, so a lower one gets room around it, in points. */
+const LEAST_FRAME = 1;
+
 /**
  * The `viewBox` (in EMU) and the frame box (in layout points) that map a shape onto its
  * content box. A straight vertical or horizontal line has a zero width or height, which would
  * scale that axis, and the stroke drawn across it, to nothing. That axis instead gets a small
- * range around the line at the other axis's scale, so the outline keeps its authored width.
+ * range around the line at the other axis's scale, so the outline keeps its authored width. A
+ * line that is almost straight gets the same range beside its extent.
  */
 export function vectorShapeViewport(
   shape: VectorShapeProjection,
   content: LayoutBox
 ): { readonly viewBox: readonly [number, number, number, number]; readonly frame: LayoutBox } {
   const { cx, cy } = shape.extentEmu;
-  if (cx > 0 && cy > 0) return { viewBox: [0, 0, cx, cy], frame: content };
+  const isNarrow = cx <= 0 || content.width < LEAST_FRAME;
+  const isLow = cy <= 0 || content.height < LEAST_FRAME;
+  if (!isNarrow && !isLow) return { viewBox: [0, 0, cx, cy], frame: content };
   let pad = 1;
   for (const component of shape.components) pad = Math.max(pad, component.strokeWidthEmu);
-  if (cx <= 0) {
+  if (isNarrow) {
     const scale = cy > 0 ? content.height / cy : 0;
+    const across = cx > 0 ? content.width / cx : scale;
     return {
-      viewBox: [-pad, 0, 2 * pad, Math.max(1, cy)],
-      frame: { ...content, x: content.x - pad * scale, width: 2 * pad * scale },
+      viewBox: [-pad, 0, Math.max(0, cx) + 2 * pad, Math.max(1, cy)],
+      frame: {
+        ...content,
+        x: content.x - pad * across,
+        width: (Math.max(0, cx) + 2 * pad) * across,
+      },
     };
   }
   const scale = content.width / cx;
+  const across = cy > 0 ? content.height / cy : scale;
   return {
-    viewBox: [0, -pad, cx, 2 * pad],
-    frame: { ...content, y: content.y - pad * scale, height: 2 * pad * scale },
+    viewBox: [0, -pad, cx, Math.max(0, cy) + 2 * pad],
+    frame: {
+      ...content,
+      y: content.y - pad * across,
+      height: (Math.max(0, cy) + 2 * pad) * across,
+    },
   };
 }
 

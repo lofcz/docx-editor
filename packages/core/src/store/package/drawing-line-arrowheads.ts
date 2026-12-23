@@ -226,6 +226,22 @@ export function projectLineArrowheads(
   return projectLineEnds(paths, closed, ends, strokeWidth, strokeOnly);
 }
 
+/** Where a path runs at one of its ends, outwards, and how long its last piece is. */
+interface LastPiece extends Point {
+  readonly length: number;
+}
+
+/**
+ * Where a line end points. A last piece shorter than the end itself lies under it and shows no
+ * direction, as in a `bentConnector3` whose step is a fraction of a point before the tip. The
+ * end then points on from where the shaft stops.
+ */
+function directionOfEnd(piece: LastPiece, tip: Point, shaft: Point, setback: number): Point {
+  const [x, y] = [tip.x - shaft.x, tip.y - shaft.y];
+  const reach = Math.hypot(x, y);
+  return piece.length < setback && reach > 0 ? { x: x / reach, y: y / reach } : piece;
+}
+
 /** The same for line ends that are read already. */
 export function projectLineEnds(
   paths: readonly (readonly Point[])[],
@@ -254,20 +270,22 @@ export function projectLineEnds(
     // ECMA-376 Part 1, a:headEnd (20.1.8.38) and a:tailEnd (20.1.8.57),
     // CT_LineEndProperties. Follow the painted tangent at each end. A shortened
     // shaft uses samples. Its original curve no longer ends at the trimmed point.
-    const normals: { head?: Point; tail?: Point } = {};
-    visitStrokeSegments(points, false, trimmed === points, (_a, _b, entry, exit) => {
-      normals.head ??= entry;
-      normals.tail = exit;
+    const last: { head?: LastPiece; tail?: LastPiece } = {};
+    visitStrokeSegments(points, false, trimmed === points, (a, b, entry, exit, curved) => {
+      const length = curved ? Infinity : Math.hypot(b.x - a.x, b.y - a.y);
+      last.head ??= { x: -entry.y, y: entry.x, length };
+      last.tail = { x: exit.y, y: -exit.x, length };
     });
     for (const side of ['head', 'tail'] as const) {
       const end = ends[side];
-      const normal = normals[side];
-      if (!end || !normal) continue;
-      const point = side === 'head' ? points[0]! : points[points.length - 1]!;
-      const sign = side === 'head' ? -1 : 1;
+      const piece = last[side];
+      if (!end || !piece) continue;
+      const [point, shaft] =
+        side === 'head' ? [points[0]!, trimmed[0]!] : [points.at(-1)!, trimmed.at(-1)!];
       // The tip starts a separate path. Never copy a shaft's curve onto it.
       const tip = { x: point.x, y: point.y };
-      const outline = endOutline(tip, sign * normal.y, -sign * normal.x, end, strokeWidth);
+      const along = directionOfEnd(piece, tip, shaft, endSetback(end, strokeWidth));
+      const outline = endOutline(tip, along.x, along.y, end, strokeWidth);
       if (!outline.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y)))
         return null;
       arrows.push(outline);

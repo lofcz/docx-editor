@@ -230,6 +230,50 @@ describe('vector shape paint', () => {
     );
   });
 
+  test('a line that falls by a fraction of a point keeps a frame that a browser paints', () => {
+    const base = shapeRecord();
+    const [cx, cy] = [198_783, 607];
+    const content = { x: 0, y: 0, width: cx / EMU_PER_POINT, height: cy / EMU_PER_POINT };
+    const record = {
+      ...base,
+      paintBounds: content,
+      hitBounds: content,
+      geometry: { ...base.geometry, contentBounds: content, paintBounds: content },
+      vectorShape: {
+        ...vectorShape(),
+        extentEmu: { cx, cy },
+        components: [
+          {
+            subpathsEmu: [
+              [
+                { x: 0, y: 0 },
+                { x: cx, y: cy },
+              ],
+            ],
+            subpathsClosed: [false],
+            fillHex: null,
+            fillAlpha: 1,
+            strokeHex: '000000',
+            strokeAlpha: 1,
+            strokeWidthEmu: 12_700,
+          },
+        ],
+      },
+    } as InlineDrawingRecord;
+    const element = paintDrawingRecord(
+      document,
+      record,
+      { scale: 1, strings: DEFAULT_DRAWING_PAINT_STRINGS, imageUrlPort: null, inertLinks: true },
+      null
+    )!;
+    const frame = element.querySelector<HTMLElement>('.docx-drawing-image-frame')!;
+    expect(frame.style.top).toBe('-1px');
+    expect(parseFloat(frame.style.height)).toBeCloseTo(2 + cy / EMU_PER_POINT, 6);
+    expect(frame.querySelector('svg')!.getAttribute('viewBox')).toBe(
+      `0 -12700 ${cx} ${cy + 25_400}`
+    );
+  });
+
   test('an inset outline strokes at twice its width, clipped to its own geometry', () => {
     const base = shapeRecord();
     const square = [
