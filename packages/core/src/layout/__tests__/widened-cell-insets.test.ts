@@ -11,7 +11,7 @@ import {
   sharedCellContentInsets,
   widenedCellContentInsets,
 } from '../cell-content-insets-memo.ts';
-import { widenedCellInsets } from '../table-autofit-cell-cache.ts';
+import { widenedCellInsets } from '../table-autofit-cell-insets.ts';
 import { EMPTY_TABLE_CELL_STYLE_FORMATTING } from '../style-cascade.ts';
 
 const edge = { state: 'edge', style: 'single', color: null, widthPt: 2 } as const;

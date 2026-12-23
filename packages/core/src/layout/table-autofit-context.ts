@@ -1,8 +1,7 @@
-// The autofit context a table flow builds once per deps object, and the scope carry over it.
+// The autofit context a table flow builds once per deps object.
 // Split from `table-autofit-widths.ts`, which measures with the context this builds.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
-import { carryAutofitScope } from './autofit-context-reuse.ts';
 import { currentFieldResultsMode } from '../store/package/field-result-mode.ts';
 import { valueName } from './autofit-value-token.ts';
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
@@ -83,6 +82,8 @@ export function autofitContextOf(deps: AutofitFlowDeps): TableAutofitContext {
         deps.drawingTokenForParagraph?.(paragraph) ?? '',
         deps.refFields?.tokenForParagraph(paragraph.id) ?? '',
         tableListItemToken(paragraph.id, deps.listItems),
+        valueName(deps.fieldCodeRanges?.get(paragraph.id)),
+        valueName(deps.tocLinkStyleRanges?.get(paragraph.id)),
       ].join('\0');
       paragraphTokens.set(paragraph, token);
       return token;
@@ -90,27 +91,4 @@ export function autofitContextOf(deps: AutofitFlowDeps): TableAutofitContext {
   };
   flowContexts.set(deps, context);
   return context;
-}
-
-/** Share width measurements only after the section validates all dynamic projections. */
-export function carryTableAutofitScope(
-  previous: object | null | undefined,
-  next: object,
-  inputsEqual: boolean,
-  deps: AutofitFlowDeps,
-  onlyListsDiffer = false
-): boolean {
-  const context = autofitContextOf(deps);
-  return carryAutofitScope(
-    previous,
-    next,
-    inputsEqual,
-    context,
-    [
-      valueName(deps.fieldCodeRanges),
-      valueName(deps.tocLinkStyleRanges),
-      valueName(deps.noteMarks),
-    ].join('\0'),
-    onlyListsDiffer
-  );
 }

@@ -1,5 +1,4 @@
 import type { OoxmlElement } from '../store/package/ooxml-tree.ts';
-import { autofitReuseScope } from './autofit-context-reuse.ts';
 import { cellStyleKey } from './autofit-value-token.ts';
 import { matchingPlainParagraph } from './paragraph-repeat.ts';
 import type { RevisionDisplayMode } from './revision-projection.ts';
@@ -35,7 +34,7 @@ const paragraphMinimums = new WeakMap<
   ReturnType<typeof storyMeasurement>,
   WeakMap<
     OoxmlElement,
-    { readonly key: MinimumKey; readonly widths: ParagraphWidths; scope?: object; plain?: boolean }
+    { readonly key: MinimumKey; readonly widths: ParagraphWidths; readonly plain: boolean }
   >
 >();
 
@@ -84,30 +83,16 @@ export function cachedParagraphWidths(
   inputs: MinimumInputs,
   measure: (paragraph: OoxmlElement, inputs: MinimumInputs) => ParagraphWidths
 ): ParagraphWidths {
-  const { context, view } = inputs;
+  const { context } = inputs;
   const measurement = storyMeasurement(context.measurer);
-  const scope = autofitReuseScope(context);
   let byParagraph = paragraphMinimums.get(measurement);
   if (!byParagraph) paragraphMinimums.set(measurement, (byParagraph = new WeakMap()));
   const cached = byParagraph.get(paragraph);
-  if (
-    scope &&
-    cached?.scope === scope &&
-    cached.key.styleCascade === view.styleCascade &&
-    cached.key.displayMode === view.displayMode &&
-    cached.key.authorFilter === (view.authorFilter?.cacheKey ?? '') &&
-    cached.key.cellStyle === cellStyleKey(inputs.tableCellStyle)
-  )
-    return cached.widths;
   const key = minimumKey(paragraph, inputs);
-  if (key && cached && sameKey(cached.key, key)) {
-    cached.scope = scope;
-    return cached.widths;
-  }
-  // Use the measurer's weak paragraph index across sections. The section
-  // scope alone cannot prove agreement for different source paragraphs.
+  if (key && cached && sameKey(cached.key, key)) return cached.widths;
+  // Another paragraph with the same text and properties has the same widths. The tokens in the
+  // key do not name these three, which belong to one paragraph.
   const plain =
-    !!scope &&
     !context.listItems?.has(paragraph.id) &&
     !context.fields?.fieldCodeRanges?.has(paragraph.id) &&
     !context.fields?.tocLinkStyleRanges?.has(paragraph.id);
@@ -115,11 +100,11 @@ export function cachedParagraphWidths(
     const other = matchingPlainParagraph(byParagraph, paragraph);
     const previous = other && byParagraph.get(other);
     if (previous?.plain && sameKey(previous.key, key)) {
-      byParagraph.set(paragraph, { key, widths: previous.widths, scope, plain });
+      byParagraph.set(paragraph, { key, widths: previous.widths, plain });
       return previous.widths;
     }
   }
   const widths = measure(paragraph, inputs);
-  if (key) byParagraph.set(paragraph, { key, widths, scope, plain });
+  if (key) byParagraph.set(paragraph, { key, widths, plain });
   return widths;
 }

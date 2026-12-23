@@ -1,8 +1,7 @@
 import { drainLayoutSteps, TABLE_CELLS_PER_STEP, type LayoutSteps } from './layout-steps.ts';
 import { memoizedNestedNeed, type NestedTableNeed } from './nested-table-need-memo.ts';
-import { cachedAutofitCellWidths, widenedCellInsets } from './table-autofit-cell-cache.ts';
+import { widenedCellInsets } from './table-autofit-cell-insets.ts';
 import { rowForWidenedMeasurement } from './legacy-table-side-rules.ts';
-import { autofitReuseScope } from './autofit-context-reuse.ts';
 import { withDefaultTabInterval } from './paragraph-tabs.ts';
 import { MAX_TABLE_GROWTH_PT } from './table-widths.ts';
 import { unwrappedCellHold } from './table-cell-hide-mark.ts';
@@ -152,7 +151,7 @@ export interface AutofitFieldContext {
   readonly tocLinkStyleRanges?: TocLinkRanges;
 }
 
-export { autofitContextOf, carryTableAutofitScope } from './table-autofit-context.ts';
+export { autofitContextOf } from './table-autofit-context.ts';
 
 /** The view a structure was read in: the cascade, display mode, and author filter. */
 export interface AutofitView {
@@ -600,6 +599,62 @@ export function narrowNestedReader(
   };
 }
 
+interface CellWidths {
+  readonly least: number;
+  /** {@link least} once the column has to widen (`ContentWidths.minWidened`). */
+  readonly leastWidened: number;
+  readonly most: number;
+  readonly left: number;
+  readonly right: number;
+  readonly wideLeft: number;
+  readonly wideRight: number;
+}
+
+/** What the content of a cell needs, and its insets now and once the column has to widen. */
+function widthsOfCell(
+  cell: SemanticTableCell,
+  widenedCell: SemanticTableCell | undefined,
+  collapsed: boolean,
+  context: TableAutofitContext,
+  view: AutofitView
+): CellWidths {
+  let least = -1;
+  let leastWidened = -1;
+  let most = -1;
+  const insets = cellContentInsets(cell, collapsed);
+  for (const block of cell.blocks) {
+    if (block.kind === 'table') {
+      const nested = nestedTableMinimumPt(block, context, view);
+      least = Math.max(least, nested.plain);
+      leastWidened = Math.max(leastWidened, nested.widened);
+      most = Math.max(most, nested.widened);
+    }
+    if (block.kind !== 'paragraph') continue;
+    const widths = paragraphWidthsPt(block, {
+      context,
+      view,
+      tableCellStyle: cell.styleFormatting,
+    });
+    // A final empty w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) ends
+    // the w:tc (CT_Tc, §17.4.65). Its end mark adds no width.
+    // Decide here so the paragraph cache stays independent of order.
+    const mark = block === cell.blocks.at(-1) ? 0 : (widths.markWidth ?? 0);
+    least = Math.max(least, widths.min, mark);
+    leastWidened = Math.max(leastWidened, widths.minWidened, mark);
+    most = Math.max(most, widths.max, mark);
+  }
+  const widened = widenedCellInsets(cell, collapsed, insets, widenedCell);
+  return {
+    least,
+    leastWidened,
+    most,
+    left: insets.left,
+    right: insets.right,
+    wideLeft: widened.left,
+    wideRight: widened.right,
+  };
+}
+
 /**
  * Each physical column's autofit minimum, as a cell width: its widest single-column cell
  * content plus that cell's horizontal content insets, so an empty cell keeps them. A cell that
@@ -690,43 +745,7 @@ function* autofitColumnMinimumSteps(
         continue;
       }
       if (cell.gridSpan !== 1 && !content) continue;
-      const measured = cachedAutofitCellWidths(cell, collapsed, context, view, () => {
-        let least = -1;
-        let leastWidened = -1;
-        let most = -1;
-        const insets = cellContentInsets(cell, collapsed);
-        for (const block of cell.blocks) {
-          if (block.kind === 'table') {
-            const nested = nestedTableMinimumPt(block, context, view);
-            least = Math.max(least, nested.plain);
-            leastWidened = Math.max(leastWidened, nested.widened);
-            most = Math.max(most, nested.widened);
-          }
-          if (block.kind !== 'paragraph') continue;
-          const widths = paragraphWidthsPt(block, {
-            context,
-            view,
-            tableCellStyle: cell.styleFormatting,
-          });
-          // A final empty w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) ends
-          // the w:tc (CT_Tc, §17.4.65). Its end mark adds no width.
-          // Decide here so the paragraph cache stays independent of order.
-          const mark = block === cell.blocks.at(-1) ? 0 : (widths.markWidth ?? 0);
-          least = Math.max(least, widths.min, mark);
-          leastWidened = Math.max(leastWidened, widths.minWidened, mark);
-          most = Math.max(most, widths.max, mark);
-        }
-        const widened = widenedCellInsets(cell, collapsed, insets, widenedRow?.cells[cellIndex]);
-        return {
-          least,
-          leastWidened,
-          most,
-          left: insets.left,
-          right: insets.right,
-          wideLeft: widened.left,
-          wideRight: widened.right,
-        };
-      });
+      const measured = widthsOfCell(cell, widenedRow?.cells[cellIndex], collapsed, context, view);
       const { least, leastWidened, most } = measured;
       if (least < 0) continue;
       const keepsSharedLines = structure.autoOuterRulePt || structure.sharedGridLinesHold;
@@ -803,9 +822,8 @@ export function* autofitColumnWidthsSteps(
   context: TableAutofitContext,
   view: AutofitView
 ): LayoutSteps<readonly number[]> {
-  const owner = autofitReuseScope(context) ?? context;
-  let byStructure = passWidths.get(owner);
-  if (!byStructure) passWidths.set(owner, (byStructure = new WeakMap()));
+  let byStructure = passWidths.get(context);
+  if (!byStructure) passWidths.set(context, (byStructure = new WeakMap()));
   const known = byStructure.get(structure);
   if (known && known.contentWidthPt === contentWidthPt) return known.widths;
   const widths = structure.layoutFixed
