@@ -1,4 +1,3 @@
-import { ReviewAnchorIndex } from './review-anchor-index.ts';
 // Where a review card sits beside the page.
 //
 // One index per layout, covering every story a card can be anchored in: the body, the
@@ -22,29 +21,30 @@ import {
   joinedReviewAnchor,
   reviewAnchorParts,
 } from '../layout/review-anchor-pages.ts';
-import { pageMayNameParagraph } from '../layout/story-fragments.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { bodyReviewAnchors } from '../layout/body-review-anchors.ts';
 import { textboxOnlyLayout } from './textbox-presence-layout.ts';
 import { fragmentParagraphs } from '../layout/line-segments.ts';
-import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
+
+type Anchor = ReviewParagraphAnchor;
+
+/** The anchor of a body paragraph, from the pages that name it. */
+function bodyAnchor(
+  layout: SemanticLayout,
+  named: readonly number[],
+  id: string
+): Anchor | undefined {
+  return joined(named.map((index) => bodyReviewAnchors(layout.pages[index]!).get(id)));
+}
 
 // A prospective w:commentRangeStart (CT_MarkupRange, ECMA-376 Part 1
-// §17.13.4.4) needs only one anchor. Reuse the page membership read for
-// selection geometry. Join the parts of a split w:p (CT_P, §17.3.1.22)
-// in page order. Only other stories need the full lookup.
+// §17.13.4.4) needs only one anchor. Only other stories need the full lookup.
 export function selectionReviewAnchor(
   layout: SemanticLayout,
   id: string,
   indexOf: ReturnType<typeof createAnchorIndex>
 ): ReviewParagraphAnchor | undefined {
-  const parts: ReviewParagraphAnchor[] = [];
-  for (const page of layout.pages) {
-    if (!pageMayNameParagraph(page, id)) continue;
-    const anchor = bodyReviewAnchors(page).get(id);
-    if (anchor) parts.push(anchor);
-  }
-  if (!parts.length) return indexOf(layout).get(id);
-  return parts.length === 1 ? parts[0] : joinedReviewAnchor(parts);
+  return bodyAnchor(layout, pagesOf(layout).indexesNaming(id), id) ?? indexOf(layout).get(id);
 }
 
 /**
@@ -148,46 +148,111 @@ class TextboxHostAnchors implements ReadonlyMap<string, ReviewParagraphAnchor> {
   }
 }
 
-function createStoryAnchorIndex(): (
-  layout: SemanticLayout
-) => ReadonlyMap<string, ReviewParagraphAnchor> {
-  const cache = new WeakMap<SemanticLayout, ReviewAnchorIndex>();
-  let last: {
-    readonly pages: WeakRefOf<SemanticLayout['pages']>;
-    readonly index: WeakRefOf<ReviewAnchorIndex>;
-  } | null = null;
-  return (layout) => {
-    const cached = cache.get(layout);
-    if (cached) return cached;
-    const carried = last && carriedIndex(last, layout);
-    if (carried) {
-      cache.set(layout, carried);
-      last = { pages: weakRefOf(layout.pages), index: weakRefOf(carried) };
-      return carried;
-    }
-    const index = collectReviewAnchors(layout.pages, bodyReviewAnchors);
-    for (const page of layout.pages)
+const joins = new WeakMap<Anchor, Anchor>();
+
+/** One anchor for the parts of a paragraph on its pages, the same for the same parts. */
+function joined(found: readonly (Anchor | undefined)[]): Anchor | undefined {
+  const parts = found.filter((part) => part !== undefined);
+  const first = parts[0];
+  if (parts.length < 2) return first;
+  const known = joins.get(first!);
+  const same = known && reviewAnchorParts(known);
+  if (same?.length === parts.length && same.every((part, at) => part === parts[at])) return known;
+  const anchor = joinedReviewAnchor(parts);
+  joins.set(first!, anchor);
+  return anchor;
+}
+
+/**
+ * The anchors of one layout. A card asks for its own paragraph, which costs the pages that name
+ * it, so an edit costs nothing for the paragraphs that nobody asks for. Only a caller that goes
+ * through all anchors reads all pages.
+ */
+class LayoutAnchors implements ReadonlyMap<string, Anchor> {
+  readonly [Symbol.toStringTag] = 'Map';
+  private readonly found = new Map<string, Anchor | undefined>();
+  private complete: ReadonlyMap<string, Anchor> | null = null;
+
+  constructor(private readonly layout: SemanticLayout) {}
+
+  get(id: string): Anchor | undefined {
+    if (this.found.has(id)) return this.found.get(id);
+    const anchor = this.read(id);
+    this.found.set(id, anchor);
+    return anchor;
+  }
+
+  private read(id: string): Anchor | undefined {
+    const { layout } = this;
+    const named = pagesOf(layout).indexesNaming(id);
+    if (named.length === 0) return undefined;
+    // A paragraph stands in one story. A header repeats, and its first page is the one that counts.
+    const first = otherStoryAnchors(layout.pages[named[0]!]!);
+    if (first.furniture.has(id) && !bodyReviewAnchors(layout.pages[named[0]!]!).has(id))
+      return first.furniture.get(id);
+    return (
+      bodyAnchor(layout, named, id) ??
+      named
+        .map((index) => otherStoryAnchors(layout.pages[index]!).furniture.get(id))
+        .find((anchor) => anchor !== undefined) ??
+      joined(named.map((index) => otherStoryAnchors(layout.pages[index]!).notes.get(id)))
+    );
+  }
+
+  private all(): ReadonlyMap<string, Anchor> {
+    if (this.complete) return this.complete;
+    const { pages } = this.layout;
+    const all = collectReviewAnchors(pages, bodyReviewAnchors);
+    for (const page of pages)
       for (const [id, anchor] of otherStoryAnchors(page).furniture)
-        if (!index.has(id)) index.set(id, anchor);
-    for (const [id, anchor] of collectReviewAnchors(
-      layout.pages,
-      (page) => otherStoryAnchors(page).notes
-    ))
-      if (!index.has(id)) index.set(id, anchor);
-    const complete = ReviewAnchorIndex.from(index);
-    cache.set(layout, complete);
-    last = { pages: weakRefOf(layout.pages), index: weakRefOf(complete) };
-    return complete;
+        if (!all.has(id)) all.set(id, anchor);
+    for (const [id, anchor] of collectReviewAnchors(pages, (page) => otherStoryAnchors(page).notes))
+      if (!all.has(id)) all.set(id, anchor);
+    return (this.complete = all);
+  }
+
+  has(id: string): boolean {
+    return this.get(id) !== undefined;
+  }
+
+  get size(): number {
+    return this.all().size;
+  }
+
+  forEach(
+    callback: (value: Anchor, key: string, map: ReadonlyMap<string, Anchor>) => void,
+    thisArg?: unknown
+  ): void {
+    this.all().forEach((value, key) => callback.call(thisArg, value, key, this));
+  }
+
+  entries() {
+    return this.all().entries();
+  }
+
+  keys() {
+    return this.all().keys();
+  }
+
+  values() {
+    return this.all().values();
+  }
+
+  [Symbol.iterator]() {
+    return this.all()[Symbol.iterator]();
+  }
+}
+
+function createStoryAnchorIndex(): (layout: SemanticLayout) => ReadonlyMap<string, Anchor> {
+  const cache = new WeakMap<SemanticLayout, LayoutAnchors>();
+  return (layout) => {
+    let anchors = cache.get(layout);
+    if (!anchors) cache.set(layout, (anchors = new LayoutAnchors(layout)));
+    return anchors;
   };
 }
 
-function sameKeys(a: ReadonlyMap<string, unknown>, b: ReadonlyMap<string, unknown>): boolean {
-  if (a.size !== b.size) return false;
-  for (const key of a.keys()) if (!b.has(key)) return false;
-  return true;
-}
-
-type Anchors = ReadonlyMap<string, ReviewParagraphAnchor>;
+type Anchors = ReadonlyMap<string, Anchor>;
 const otherAnchors = new WeakMap<
   SemanticLayout['pages'][number],
   { furniture: Anchors; notes: Anchors }
@@ -212,58 +277,6 @@ function otherStoryAnchors(page: SemanticLayout['pages'][number]) {
   return anchors;
 }
 
-/**
- * The previous index with each changed page's anchors swapped in, when nothing else can have
- * moved. A keystroke publishes a new layout whose pages are the previous objects but the one it
- * landed on. A changed page qualifies when its stories anchor the same paragraphs.
- * For a split paragraph, replace only the fragments on changed pages.
- */
-function carriedIndex(
-  last: {
-    readonly pages: WeakRefOf<SemanticLayout['pages']>;
-    readonly index: WeakRefOf<ReviewAnchorIndex>;
-  },
-  layout: SemanticLayout
-): ReviewAnchorIndex | null {
-  const previous = last.pages.deref();
-  const lastIndex = last.index.deref();
-  if (!previous || !lastIndex || previous.length !== layout.pages.length) return null;
-  const index = new Map<string, ReviewParagraphAnchor>();
-  const split = new Map<string, readonly ReviewParagraphAnchor[]>();
-  const changed = new Map<ReviewParagraphAnchor, ReviewParagraphAnchor>();
-  const replace = (anchors: Anchors, was: Anchors) => {
-    if (!sameKeys(anchors, was)) return false;
-    for (const [id, anchor] of anchors) {
-      const old = was.get(id)!;
-      if (anchor === old) continue;
-      const prior = lastIndex.get(id)!;
-      if (prior === old) index.set(id, anchor);
-      else {
-        const fragments = reviewAnchorParts(prior);
-        if (fragments) {
-          split.set(id, fragments);
-          changed.set(old, anchor);
-        }
-      }
-    }
-    return true;
-  };
-  for (const [position, page] of layout.pages.entries()) {
-    const before = previous[position]!;
-    if (page === before) continue;
-    if (!replace(bodyReviewAnchors(page), bodyReviewAnchors(before))) return null;
-    const other = otherStoryAnchors(page);
-    const wasOther = otherStoryAnchors(before);
-    if (!replace(other.furniture, wasOther.furniture) || !replace(other.notes, wasOther.notes))
-      return null;
-  }
-  for (const [id, fragments] of split) {
-    const next = fragments.map((part) => changed.get(part) ?? part);
-    index.set(id, joinedReviewAnchor(next));
-  }
-  return lastIndex.updated(index);
-}
-
 function register(
   index: Map<string, ReviewParagraphAnchor>,
   fragments: Parameters<typeof paragraphFragmentsOfBlocks>[0],
@@ -281,26 +294,4 @@ function register(
       });
     }
   }
-}
-
-const warmsPending = new WeakSet<object>();
-
-/**
- * Run `warm` once the window is idle, at most once at a time per `key`.
- *
- * A layout can replace every page record without a change a host hears about (a background
- * pass settling footnote reserves does). The review rail then re-anchors every page on the
- * next keystroke instead, and that keystroke waited for it. Warming the index in idle time
- * moves that work off the keystroke.
- */
-export function warmAnchorsWhenIdle(key: object, view: Window, warm: () => void): void {
-  if (warmsPending.has(key)) return;
-  warmsPending.add(key);
-  const run = (): void => {
-    warmsPending.delete(key);
-    warm();
-  };
-  if (typeof view.requestIdleCallback === 'function')
-    view.requestIdleCallback(run, { timeout: 1000 });
-  else view.setTimeout(run, 200);
 }

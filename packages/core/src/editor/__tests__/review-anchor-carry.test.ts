@@ -1,7 +1,6 @@
-// A keystroke publishes a layout whose pages are the previous objects but the one it changed.
-// The card anchors carry over from the previous index with that page's anchors swapped in, and
-// must equal the index built from scratch, including both pages of a split paragraph
-// (p, CT_P, ECMA-376 Part 1, 17.3.1.22).
+// A card asks for the anchor of its paragraph, and the answer comes from the pages that name it.
+// It must equal the anchor among all anchors of the layout, including both pages of a split
+// paragraph (p, CT_P, ECMA-376 Part 1, 17.3.1.22).
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
@@ -9,6 +8,7 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 import { expect, test } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
 import { createDocxEditor } from '../docx-editor.ts';
+import { reviewAnchorParts } from '../../layout/review-anchor-pages.ts';
 import { reviewPosition } from '../../layout/review-support.ts';
 import { paragraphFragmentsOf } from '../../layout/semantic-records.ts';
 import { createAnchorIndex, selectionReviewAnchor } from '../docx-editor-anchors.ts';
@@ -89,6 +89,45 @@ test('the anchors after a keystroke equal the ones built from scratch', () => {
       });
       previous = carried;
     }
+  } finally {
+    editor.destroy();
+    container.remove();
+  }
+});
+
+test('the anchor of one paragraph is the one among all anchors, after Enter and undo too', () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const editor = createDocxEditor({ container, document: docx() });
+  try {
+    const surface = editor.surface!;
+    const anchorsOf = createAnchorIndex();
+    const check = () => {
+      const layout = surface.layout();
+      const all = new Map(createAnchorIndex()(layout));
+      const read = anchorsOf(layout);
+      const ids = [...surface.session.paragraphIds(), 'nowhere'];
+      const shown = (anchor: ReturnType<typeof read.get>) =>
+        anchor && { anchor, parts: reviewAnchorParts(anchor) };
+      expect(ids.map((id) => shown(read.get(id)))).toEqual(ids.map((id) => shown(all.get(id))));
+      expect(all.size).toBe(ids.length - 1);
+    };
+    check();
+    const steps = [
+      () => surface.splitParagraph(),
+      () => surface.type('new'),
+      () => surface.undo(),
+      () => surface.deleteBackward(),
+      () => surface.undo(),
+      () => surface.redo(),
+    ];
+    for (const position of [40, 70, 2])
+      for (const step of steps) {
+        const at = { paragraphId: surface.session.paragraphIds()[position]!, offset: 0 };
+        surface.setSelection({ anchor: at, head: at });
+        step();
+        check();
+      }
   } finally {
     editor.destroy();
     container.remove();

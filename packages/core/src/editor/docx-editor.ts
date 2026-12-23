@@ -129,7 +129,6 @@ import {
 import {
   createAnchorIndex,
   selectionReviewAnchor,
-  warmAnchorsWhenIdle,
 } from './docx-editor-anchors.ts';
 import type { PendingTextFormInput } from './surface-text-form-fields.ts';
 import { registerFinalLayout, saveEditorDocument } from './docx-editor-save.ts';
@@ -449,7 +448,6 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
     if (!destroyed) emitSelectionChange();
   });
   /** The revision the last surface publish showed; see the idle anchor warm-up. */
-  let lastPublishedRevision: number | undefined;
   const views = createEditorViews({
     surface: () => surface,
     destroyed: () => destroyed,
@@ -884,19 +882,6 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
         zoomLane.refitIfPublishedPageResized();
         liveFonts.scheduleAfterPaint(() => container);
         considerLocalFonts();
-        // Only a publish that moved no revision: an edit's publish reaches the rail through
-        // `change`, which rebuilds the anchors anyway, and warming those too only made garbage.
-        const publishedRevision = surface?.session.packageRevision();
-        const revisionMoved = publishedRevision !== lastPublishedRevision;
-        lastPublishedRevision = publishedRevision;
-        if (reviewEnabled && container && surface && !revisionMoved) {
-          const published = surface;
-          warmAnchorsWhenIdle(published, hostWindowOf(container), () => {
-            // Nothing to anchor without review items: the rail skips the index then too.
-            if (surface === published && published.session.reviewItems().length > 0)
-              anchorIndexOf(published.publishedLayout());
-          });
-        }
         const displayModeMoved =
           reviewEnabled && reviewDisplayMode !== surface.revisionDisplayMode();
         if (displayModeMoved) reviewDisplayMode = surface.revisionDisplayMode();
