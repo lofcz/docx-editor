@@ -8,18 +8,29 @@ import { insetTableColumn, paragraphRoom } from '../block-reservations.ts';
 import { changedRun } from '../block-run.ts';
 import type { BlockBox } from '../boxes/block-box.ts';
 import { spaceBeside } from '../boxes/neighbour-spacing.ts';
-import type { ParagraphBox } from '../boxes/paragraph-boxes.ts';
+import type { ParagraphBox, ParagraphBoxes } from '../boxes/paragraph-boxes.ts';
+import type { ParagraphLinesContext } from '../boxes/paragraph-lines.ts';
 import { TableBoxes } from '../boxes/table-boxes.ts';
 import { savedBreakAfterMark } from '../saved-page-boundary.ts';
+import type { ResolvedListItem } from '../list-resolve.ts';
 import type { PreparedBlock } from '../section-prepass-types.ts';
+import type { TableFlowDeps } from '../table-flow-deps.ts';
 import type { FlowBlock } from './page-filler.ts';
-import type { SectionPass } from './section-flow.ts';
+import { emptySection } from './plain-block.ts';
 
 /** A section of the story: its blocks, and what each of them was prepared with. */
-export type PreparedSection = Pick<
-  SectionPass,
-  'prepared' | 'boxes' | 'context' | 'listItems' | 'tables' | 'column' | 'joins'
->;
+export interface PreparedSection {
+  readonly prepared: readonly PreparedBlock[];
+  readonly boxes: ParagraphBoxes;
+  readonly context: ParagraphLinesContext;
+  readonly listItems: ReadonlyMap<string, ResolvedListItem> | undefined;
+  /** What tables are placed with, without a place in the flow (`tableInputsOf`). */
+  readonly tables: TableFlowDeps;
+  /** Its first column. */
+  readonly column: { readonly left: number; readonly width: number };
+  /** Whether two neighbours share the frame of their borders. */
+  joins(before: PreparedBlock | undefined, block: PreparedBlock | undefined): boolean;
+}
 
 /** The column that a table stands in: the view can keep room beside it. */
 export function tableColumn(
@@ -48,6 +59,7 @@ interface Version {
 export class FlowBlocks {
   private readonly tables = new TableBoxes();
   private last: Version | null = null;
+  private withoutText: FlowBlock | null = null;
 
   constructor(
     private readonly id: string,
@@ -146,6 +158,13 @@ export class FlowBlocks {
     });
     this.last = { section, environment: own, blocks };
     return blocks;
+  }
+
+  /** The one block of the section when it holds no text. */
+  empty(width: number): FlowBlock {
+    if (this.withoutText?.box.input.widthPt !== width)
+      this.withoutText = emptySection(this.id, width);
+    return this.withoutText;
   }
 
   private tableBox(section: PreparedSection, table: OoxmlElement): BlockBox {

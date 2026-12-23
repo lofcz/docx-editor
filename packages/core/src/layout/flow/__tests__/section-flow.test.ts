@@ -10,7 +10,7 @@ import {
   layoutSemanticDocument,
   type SemanticLayout,
 } from '../../index.ts';
-import { flowRoutes } from '../flow-section.ts';
+import { flowRoutes } from '../legacy-routes.ts';
 import { randomFrom } from './toy-story.ts';
 
 setDefaultTimeout(120_000);
@@ -59,7 +59,8 @@ function paragraph(random: Random): string {
 }
 
 function table(random: Random): string {
-  const cell = () => `<w:tc><w:tcPr><w:tcW w:w="2300" w:type="dxa"/></w:tcPr>${paragraph(random)}</w:tc>`;
+  const cell = () =>
+    `<w:tc><w:tcPr><w:tcW w:w="2300" w:type="dxa"/></w:tcPr>${paragraph(random)}</w:tc>`;
   const row = (at: number) =>
     `<w:tr>${at === 0 ? '<w:trPr><w:tblHeader/></w:trPr>' : ''}${cell()}${cell()}</w:tr>`;
   const rows = Array.from({ length: 1 + random(6) }, (_, at) => row(at)).join('');
@@ -88,14 +89,14 @@ const shown = ({ pages }: SemanticLayout): unknown =>
         ? undefined
         : key === 'fragmentIndex'
           ? Number(value) > 0
-        : typeof value === 'number'
-          ? Math.round(value * 1000) / 1000
-          : key === 'id' && typeof value === 'string'
-            ? value
-                .replace(/:occ:.*$/s, ':occ')
-                .replace(/^(line:.*):\d+(:\d+(?::occ)?)$/, '$1$2')
-                .replace(/#f[1-9]\d*$/, '#f+')
-            : value
+          : typeof value === 'number'
+            ? Math.round(value * 1000) / 1000
+            : key === 'id' && typeof value === 'string'
+              ? value
+                  .replace(/:occ:.*$/s, ':occ')
+                  .replace(/^(line:.*):\d+(:\d+(?::occ)?)$/, '$1$2')
+                  .replace(/#f[1-9]\d*$/, '#f+')
+              : value
     )
   );
 

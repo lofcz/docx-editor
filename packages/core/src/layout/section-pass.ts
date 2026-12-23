@@ -15,7 +15,6 @@ import { retainedFurnitureWrap } from './furniture-drawing-exclusion.ts';
 import { tocIdsToken, type TocIdSets } from './toc-id-sets.ts';
 import * as sectionPrep from './section-preparation.ts';
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
-import { WML_MAIN_DOCUMENT_PART } from '../store/package/opc-names.ts';
 import {
   aggregateParagraphTokensForTableBlock,
   framedTokenJoin,
@@ -31,10 +30,8 @@ import { resolveParagraphLayoutInputs } from './style-cascade.ts';
 import { paragraphBorderGroupKey, paragraphFillGroupKey } from './cell-border-groups.ts';
 import { createLeadingBreakGroups } from './leading-break-border-group.ts';
 import { prepareLargeTableStructures } from './semantic-table.ts';
-import { bodyAnchorFrameBase } from './body-flow-helpers.ts';
 import { isBareSectionMark } from './section-mark-break.ts';
 import { tableKeepFlow } from './table-row-keeps.ts';
-import { pageClipRegion } from './drawing-layout.ts';
 import { exclusionLayoutToken } from './drawing-exclusion.ts';
 import { drawingTokenForTableBlockMemo } from './inline-drawing-source.ts';
 import { furnitureLayoutContext } from './hf-layout.ts';
@@ -44,7 +41,7 @@ import { createPageContentInsets } from './page-furniture-insets.ts';
 import { layoutPassContextKey } from './layout-pass-context-key.ts';
 import { DEFAULT_SECTION_PROPERTIES } from './section-properties.ts';
 import { geometryOnPage } from './page-geometry.ts';
-import { resolveSectionColumns } from './section-columns.ts';
+import { resolveSectionColumns, type ResolvedSectionColumns } from './section-columns.ts';
 import * as blockSpace from './block-reservations.ts';
 import { passProducerOf } from './pass-producer.ts';
 import type { PageRecord } from './semantic-records.ts';
@@ -57,9 +54,17 @@ import { tableOpening } from './table-opening.ts';
 import type { BlockLayoutOptions } from './semantic-layout-options.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
 import { sectionBlocks, type SectionBlocks } from './section-blocks.ts';
-import { sectionFeatures } from './section-features.ts';
+import { sectionFeatures, type SectionFeatures } from './section-features.ts';
 import { tableInputsOf } from './boxes/table-inputs.ts';
-import type { DrivenSection } from './flow/flow-section.ts';
+import type { PreparedSection } from './flow/flow-blocks.ts';
+
+export interface PassedSection extends PreparedSection {
+  readonly columns: ResolvedSectionColumns;
+  /** What its blocks ask of the pages. */
+  readonly features: SectionFeatures;
+  /** Text wraps around something in the header or the footer. */
+  readonly wrapsFurniture: boolean;
+}
 
 /**
  * The section that `bodies` make up: `section` for the flow, `driver` for the old driver. In steps
@@ -67,7 +72,6 @@ import type { DrivenSection } from './flow/flow-section.ts';
  */
 export function* sectionPass(
   bodies: readonly OoxmlElement[],
-  revision: number,
   options: BlockLayoutOptions
 ) {
   const geometry = options.geometry;
@@ -287,7 +291,12 @@ export function* sectionPass(
       )
     : undefined;
   const marksPageBreak = options.sectionMarkCollapses !== true;
-  const prepareBlock = (block: OoxmlElement, availableWidth: number): PreparedBlock => {
+  /** `unframed`: a paragraph in a text frame as if it stood in the text. */
+  const prepareBlock = (
+    block: OoxmlElement,
+    availableWidth: number,
+    unframed = false
+  ): PreparedBlock => {
     // The RAW token, compared by the memo below so a table's kilobyte aggregate keeps its
     // identity fast path; the context joins only when a key is actually built. `||`, not
     // `??`, matching the cell lane: a per-paragraph callback answering `''` falls through
@@ -340,11 +349,12 @@ export function* sectionPass(
         : block.kind === 'table'
           ? refTokenForTableBlock(block, refFields)
           : styleSeparatorToken(block, (member) => refFields.tokenForParagraph(member.id));
-    const frameMode = options.disabledParagraphFrameIds?.has(block.id)
-      ? 'off'
-      : columns.count === 1
-        ? 'body'
-        : 'page';
+    const frameMode =
+      unframed || options.disabledParagraphFrameIds?.has(block.id)
+        ? 'off'
+        : columns.count === 1
+          ? 'body'
+          : 'page';
     const memo = preparedBlocks.get(block);
     if (
       memo &&
@@ -557,44 +567,19 @@ export function* sectionPass(
   const tableInputs = tableInputsOf(linesContext, cache, blocks.prepared);
   sectionBoxes.keepTableInputs(session, tableInputs);
 
-  const section: DrivenSection = {
-    routed: {
-      options,
-      features: yield* sectionFeatures(bodies, options, contentWidthForReflow),
-      savedMarks: blocks.savedMarks,
-      columns: columns.count,
-      wrapsFurniture: furnitureHasWrap || continuedZones !== undefined,
-      heightsDiffer: [1, 2].some((page) => insetsFor(page).height !== insetsFor(0).height),
-    },
-    blocks,
+  const section: PassedSection = {
+    features: yield* sectionFeatures(bodies, options, contentWidthForReflow),
+    wrapsFurniture: furnitureHasWrap || continuedZones !== undefined,
     prepared: blocks.prepared,
     boxes: paragraphBoxes,
     context: linesContext,
     tables: tableInputs,
     listItems,
-    geometry,
     column: { left: columns.lefts[0]!, width: contentWidth },
-    heightOf: (page) => Math.max(1, insetsFor(page).height),
     joins: leadingBreakGroups.joins,
-    shell: contextFor(''),
-    shellOf: pageShell,
-    clipOf: (page) =>
-      pageClipRegion(
-        bodyAnchorFrameBase({
-          pageNumber: page + 1,
-          onPageParityRead: () => undefined,
-          geometry,
-          insets: insetsFor(page),
-          contentWidth,
-          contentHeight: Math.max(1, insetsFor(page).height),
-          ownerPartName: options.inlineDrawingLayout?.ownerPartName ?? WML_MAIN_DOCUMENT_PART,
-          compatibilityMode: options.compatibilityMode,
-        })
-      ),
     columns,
-    revision,
-    lineCounterStart,
   };
+
   return {
     section,
     driver: {

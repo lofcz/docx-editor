@@ -6,6 +6,7 @@
 
 import { paragraphFragment } from '../boxes/paragraph-fragment.ts';
 import { fillGroupJoins } from '../cell-border-groups.ts';
+import { changedRun } from '../block-run.ts';
 import { bodyAnchorFrameBase } from '../body-flow-helpers.ts';
 import {
   clipInlineDrawingToBodyBand,
@@ -36,6 +37,7 @@ import { FlowBlocks, type PreparedSection } from './flow-blocks.ts';
 import { Footnotes } from './footnotes.ts';
 import type { NotesPage, NoteStories } from './note-stories.ts';
 import { PageCountFlow } from './page-count-flow.ts';
+import { isPlainBox } from './plain-block.ts';
 import type { PageCounts } from './page-entry.ts';
 import { environmentOf, PageEnvironments, type PageSection } from './page-environment.ts';
 import type {
@@ -65,8 +67,8 @@ export interface DocumentSection extends PreparedSection {
   readonly endnotesFollowTable: boolean;
   /** Something in the section takes room from other text, or its columns have other widths. */
   readonly floats: boolean;
-  /** A block of the section for a column of another width than its first. */
-  prepare(block: PreparedBlock, width: number): PreparedBlock;
+  /** A block of the section for a column of another width than its first, or out of its frame. */
+  prepare(block: PreparedBlock, width: number, unframed?: boolean): PreparedBlock;
 }
 
 export interface FlowDocument {
@@ -117,6 +119,8 @@ class Version {
   readonly facts: FlowFacts;
   readonly footnotes: Footnotes | null;
   readonly runs: ReadonlyMap<string, EndNoteRun>;
+  /** The story as headers with text of their page read it. */
+  readonly story: RunningStory;
   /** What the pages have around their text, as one value to compare. */
   readonly rooms: string;
   private readonly numbers: ReadonlyMap<string, number>;
@@ -128,13 +132,12 @@ class Version {
     readonly document: FlowDocument,
     parts: ReadonlyMap<string, FlowBlocks>,
     readonly endNotes: EndNotes | null,
-    story: RunningStory,
     changedNotes: ReadonlySet<string>
   ) {
     const { sections, notes, rules, facingPages, running } = document;
     this.numbers = new Map(sections.map(({ page }, number) => [page.id, number]));
     this.runs = new Map(notes?.runs.map((run) => [run.id, run]));
-    this.footnotes = notes && new Footnotes(notes.stories);
+    this.footnotes = notes && new Footnotes(notes.stories, notes.runs);
     const blocks: FlowBlock[] = [];
     const starts: number[] = [];
     const add = (more: readonly FlowBlock[]): void => {
@@ -150,7 +153,8 @@ class Version {
       ]);
       const pageHeight = this.notesPage(id).height;
       const { spacesAddUp } = rules;
-      add(parts.get(id)!.update(section, facts, { spacesAddUp, pageHeight, changedNotes }));
+      const own = parts.get(id)!.update(section, facts, { spacesAddUp, pageHeight, changedNotes });
+      add(own.length > 0 ? own : [parts.get(id)!.empty(section.column.width)]);
       for (const run of notes?.runs ?? [])
         if (run.after === id) add(endNotes!.blocksOf(run, this.notesPage(id)));
     }
@@ -161,6 +165,13 @@ class Version {
         [1, 2].flatMap((number) => [true, false].map((first) => at(page, first, number).key))
       )
     );
+    const places = new Map(blocks.map(({ id }, position) => [id, position]));
+    const listItems = sections[0]?.listItems;
+    this.story = {
+      blockAt: (position) => blocks[position],
+      positionOf: (block) => places.get(block) ?? -1,
+      ...(listItems ? { listItems } : {}),
+    };
     this.environments = new PageEnvironments(
       new Map(sections.map(({ page }) => [page.id, page])),
       new Map(
@@ -170,12 +181,12 @@ class Version {
         ])
       ),
       facingPages,
-      running && { headers: running, story }
+      running && { headers: running, story: this.story }
     );
-    this.facts = this.factsOf(new Map(blocks.map(({ id }, position) => [id, position])));
+    this.facts = this.factsOf();
   }
 
-  private factsOf(places: ReadonlyMap<string, number>): FlowFacts {
+  private factsOf(): FlowFacts {
     const { footnotes, blocks, document } = this;
     const section = (id: string): SectionFacts => this.sectionFacts(id);
     const facts: Partial<FlowFacts> = {
@@ -190,7 +201,7 @@ class Version {
         ? {
             floats: floatLayouts({
               context: document.sections[0]!.context,
-              positionOf: (block) => places.get(block) ?? -1,
+              positionOf: this.story.positionOf,
               preparedAt: (position) => this.preparedAt(position),
               prepare: (position, width) => {
                 const entry = this.preparedAt(position);
@@ -294,6 +305,7 @@ export class DocumentFlow {
   private rules = '';
   private shell = '';
   private records = new PageRecords();
+  private shownPages: readonly PageRecord[] = [];
   private readonly published = new WeakMap<PageRecord, PublishedPage>();
   /** Pages that the last version filled. */
   filled = 0;
@@ -315,34 +327,34 @@ export class DocumentFlow {
 
   /** Goes on with another version of the document. Its pages follow with `step`. */
   follow(document: FlowDocument): void {
-    const rules = JSON.stringify([document.rules, document.facingPages, document.noColumnBalance]);
+    const { running, sections } = document;
+    const rules = JSON.stringify([
+      document.rules,
+      document.facingPages,
+      document.noColumnBalance,
+      // Other headers with text of their page: the pages are asked anew what room they leave.
+      running && sections.map(({ page }) => storiesOf(page.furniture)),
+    ]);
     const parts = new Map<string, FlowBlocks>();
     document.sections.forEach(({ page: { id } }, number) => {
       parts.set(id, this.parts.get(id) ?? new FlowBlocks(id, number === 0));
     });
     this.parts = parts;
     const stories = document.notes?.stories;
-    const before = this.endNotes?.stories;
+    const known = this.endNotes?.stories;
     const changedNotes =
-      stories && before && stories !== before ? stories.changedSince(before) : NO_CHANGE;
-    if (stories !== before)
+      stories && known && stories !== known ? stories.changedSince(known) : NO_CHANGE;
+    if (stories !== known)
       this.endNotes = stories ? { stories, notes: new EndNotes(stories) } : null;
-    const listItems = document.sections[0]?.listItems;
-    const story: RunningStory = {
-      blockAt: (position) => this.version?.blocks[position],
-      positionOf: (block) => this.shown.positionOf(block),
-      ...(listItems ? { listItems } : {}),
-    };
-    const version = new Version(
+    const before = this.version;
+    const version: Version = new Version(
       document,
       parts,
       this.endNotes?.notes ?? null,
-      story,
       changedNotes
     );
-    const otherRooms = this.version?.rooms !== version.rooms;
-    // A header with text of its page can change on pages that hold no edited block.
-    const goesOn = this.flow !== null && this.rules === rules && !document.running;
+    const otherRooms = before?.rooms !== version.rooms;
+    const goesOn = this.flow !== null && this.rules === rules;
     this.version = version;
     this.rules = rules;
     this.filled = 0;
@@ -356,11 +368,18 @@ export class DocumentFlow {
     if (environments.sizedByCount) {
       const counted = (count: number | undefined): FlowStory =>
         storyWith(count === undefined ? environments : environments.counted(count));
-      if (goesOn && !otherRooms && this.flow instanceof PageCountFlow) this.flow.follow(counted);
+      if (goesOn && !otherRooms && !running && this.flow instanceof PageCountFlow)
+        this.flow.follow(counted);
       else this.flow = new PageCountFlow(counted, pageFiller(document.rules));
-    } else if (goesOn && this.flow instanceof StoryFlow)
-      this.flow.follow(storyWith(environments), otherRooms);
-    else this.flow = new StoryFlow(storyWith(environments), pageFiller(document.rules));
+    } else if (goesOn && before && this.flow instanceof StoryFlow) {
+      const { from, before: was, after } = changedRun(before.blocks, version.blocks);
+      const holds = environments.headersSince(
+        before.environments,
+        before.blocks.slice(from, was),
+        version.blocks.slice(from, after)
+      );
+      this.flow.follow(storyWith(environments), otherRooms, holds);
+    } else this.flow = new StoryFlow(storyWith(environments), pageFiller(document.rules));
   }
 
   /** Fill one page. False when all pages stand. */
@@ -401,13 +420,17 @@ export class DocumentFlow {
     for (const { content } of entries)
       for (const own of new Set(content.regions.map((r) => this.version!.numberOf(r.section))))
         sizes.set(own, (sizes.get(own) ?? 0) + 1);
+    const before = this.shownPages;
     let marks = NO_MARKS;
-    return pages.map((page, index) => {
+    this.shownPages = pages.map((page, index) => {
       const { content, restart } = entries[index]!;
       const y = flow.stackBefore(index).height + index * SHEET_GUTTER_PT;
       const { section, opens } = source.startOf(index);
       const own = this.version!.sectionOf(section).page;
-      if (page.parityBlank) return paritySheetAt(index, y, own.geometry, this.published.get(page)?.record);
+      if (page.parityBlank) {
+        const stood = before[index];
+        return paritySheetAt(index, y, own.geometry, stood?.parityBlank ? stood : undefined);
+      }
       const pageNumber = restart ?? flow.countsAt(index).number;
       const format = own.properties.pageNumbering?.fmt;
       const fieldSource = {
@@ -444,6 +467,7 @@ export class DocumentFlow {
       this.published.set(page, { key, marks, record: numbered });
       return numbered;
     });
+    return this.shownPages;
   }
 }
 
@@ -471,14 +495,7 @@ class Source implements RecordSource {
   }
 
   running({ placed }: PageContent) {
-    const { running, sections } = this.version.document;
-    const { blocks } = this.version;
-    const listItems = sections[0]?.listItems;
-    return running!.valuesOn(placed, {
-      blockAt: (position) => blocks[position],
-      positionOf: (block) => this.flow.positionOf(block),
-      ...(listItems ? { listItems } : {}),
-    });
+    return this.version.document.running!.valuesOn(placed, this.version.story);
   }
 
   /** A header or footer shows the number of pages. */
@@ -526,7 +543,7 @@ class Source implements RecordSource {
   }
 
   neighboursOf(position: number): PartNeighbours {
-    if (isEndNoteRun(this.version.blocks[position]!.section)) return NO_NEIGHBOURS;
+    if (isPlainBox(this.version.blocks[position]!.box)) return NO_NEIGHBOURS;
     const { section, at: own } = this.version.within(position);
     const { prepared, joins } = section;
     const [above, block, below] = [prepared[own - 1], prepared[own], prepared[own + 1]];
@@ -621,7 +638,7 @@ class Source implements RecordSource {
     return resolveSectionColumns(properties.columns, geometry.width - left - right);
   }
 
-  /** Null for endnotes: the note area of the page holds records of its own. */
+  /** Null for blocks without text of the story: the note area holds records of its own. */
   fragment({
     block,
     placed,
@@ -630,7 +647,7 @@ class Source implements RecordSource {
     page,
     opensPage,
   }: PlacedPart): BlockFragmentRecord | null {
-    if (isEndNoteRun(block.section)) return null;
+    if (isPlainBox(block.box)) return null;
     const position = this.flow.positionOf(block.id);
     const { section, at: own } = this.version.within(position);
     const isFlat = this.version.collapses(position);

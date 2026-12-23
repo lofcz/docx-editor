@@ -5,7 +5,8 @@ import { expect, setDefaultTimeout, test } from 'bun:test';
 import type { OoxmlPart } from '@docx-editor.dev/core/store';
 import { applyTreeOp } from '../../../store/store/tree-ops.ts';
 import { createLayoutSession, layoutSemanticDocument } from '../../index.ts';
-import { flowRoutes } from '../flow-section.ts';
+import { snapshotLayoutSession } from '../../layout-session-snapshot.ts';
+import { flowRoutes } from '../legacy-routes.ts';
 import { document, shown, type Wanted } from './document-stories.ts';
 import { randomFrom } from './toy-story.ts';
 
@@ -104,4 +105,27 @@ for (const [name, wanted] of KINDS)
       }
     }
     expect(kept).toBeGreaterThan(edits / 2);
+  });
+
+// A host drops a paused pass for a newer edit and puts the session back as it was before it.
+for (const [name, wanted] of KINDS)
+  test(`${name}: pages after a pass that was taken back equal fresh pages`, () => {
+    let taken = 0;
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const { part: first, options } = document(seed, wanted);
+      const random = randomFrom(seed + 900);
+      const session = createLayoutSession();
+      layoutSemanticDocument(first, 1, { ...options, session });
+      const takeBack = snapshotLayoutSession(session);
+      const dropped = edit(edit(first, random), random);
+      layoutSemanticDocument(dropped, 1, { ...options, session });
+      takeBack();
+      taken += Number(dropped !== first);
+      for (const part of [edit(dropped, random), edit(first, random)])
+        expect({
+          seed,
+          pages: shown(layoutSemanticDocument(part, 1, { ...options, session })),
+        }).toEqual({ seed, pages: shown(layoutSemanticDocument(part, 1, options)) });
+    }
+    expect(taken).toBeGreaterThan(20);
   });

@@ -21,12 +21,11 @@ import { DEFAULT_REVISION_DISPLAY_MODE } from '../revision-projection.ts';
 import { samePageSize } from '../continuous-section-sheet.ts';
 import { emptySectionNeedsBlankPage } from '../multi-section-layout.ts';
 import {
-  endnotePropsFor,
   endnotesFollowTable,
   sectionEndnoteContext,
 } from '../section-endnotes.ts';
 import { sectionMarksJoiningBreakSheet } from '../section-mark-break.ts';
-import { sectionPass } from '../section-pass.ts';
+import { sectionPass, type PassedSection } from '../section-pass.ts';
 import {
   DEFAULT_SECTION_PROPERTIES,
   sectionLineGridPt,
@@ -35,13 +34,11 @@ import {
 import type { SemanticLayoutOptions } from '../semantic-layout-options.ts';
 import { DEFAULT_PAGE_GEOMETRY, type PageGeometry, type SemanticLayout } from '../semantic-records.ts';
 import { DocumentFlow, type DocumentSection, type FlowDocument } from './document-flow.ts';
-import { endNoteRunId, type EndNoteRun } from './end-notes.ts';
-import { countRoute } from './flow-section.ts';
-import type { LegacyFlowFeature } from './legacy-routes.ts';
+import { endNoteRuns } from './end-notes.ts';
+import { countRoute, type LegacyFlowFeature } from './legacy-routes.ts';
 import { NoteStories } from './note-stories.ts';
 import { PageNoteMarks } from './page-note-marks.ts';
 import { RunningHeaders } from './running-headers.ts';
-import type { RoutedSection } from './section-route.ts';
 
 /** What a session keeps of the story between two commits. */
 export interface StoryState {
@@ -60,9 +57,9 @@ export interface StoryInput {
 }
 
 /** The first thing in the section that the page flow does not place yet, or null. */
-function legacyFeatureOf({ options, features, wrapsFurniture }: RoutedSection) {
+function legacyFeatureOf({ features, wrapsFurniture }: PassedSection) {
   if (features.floatingTables > 0) return 'positioned-tables';
-  if (features.frames > 0 || options.disabledParagraphFrameIds?.size) return 'frames';
+  if (features.frames > 0) return 'frames';
   if (wrapsFurniture) return 'anchored-drawings';
   return null;
 }
@@ -74,30 +71,6 @@ const sameInput = (left: NotesLayoutInput, right: NotesLayoutInput): boolean => 
     before.every(([key, value]) => typeof value === 'function' || Object.is(value, after[key]))
   );
 };
-
-/** Endnotes in the order of their references, where their section puts them. */
-function endNoteRuns(
-  hits: readonly PageRefHit[],
-  input: NotesLayoutInput,
-  sections: readonly DocumentSection[]
-): readonly EndNoteRun[] {
-  const last = sections[sections.length - 1]!;
-  const scopes = new Map<string, EndNoteRun & { readonly scopes: string[] }>();
-  for (const { noteKind, noteId, sectionIndex } of hits) {
-    if (noteKind !== 'endnote') continue;
-    const placement = endnotePropsFor(input, sectionIndex).pos === 'sectEnd' ? 'sectEnd' : 'docEnd';
-    const own = sections.find(({ number }) => number === sectionIndex) ?? last;
-    const after = (placement === 'sectEnd' ? own : last).page.id;
-    const id = endNoteRunId(after, placement);
-    let run = scopes.get(id);
-    if (!run) scopes.set(id, (run = { id, after, placement, scopes: [] }));
-    const scope = `endnote:${noteId}`;
-    if (!run.scopes.includes(scope)) run.scopes.push(scope);
-  }
-  return [...scopes.values()].sort(
-    (left, right) => Number(left.placement === 'docEnd') - Number(right.placement === 'docEnd')
-  );
-}
 
 interface StoryNotes {
   readonly hits: readonly PageRefHit[];
@@ -126,9 +99,6 @@ function notesOf({ part, sections, options, notes }: StoryInput): StoryNotes | n
   return { hits, marks: provisionalNoteMarks(hits, notes) };
 }
 
-const collectsFootnotes = ({ pos }: NotesLayoutInput['documentFootnoteProps']): boolean =>
-  pos === 'sectEnd' || pos === 'docEnd';
-
 /** The layout of the body, or null when the old driver has to make it. */
 export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | null> {
   const { blocks, sections, revision, options, notes } = input;
@@ -141,8 +111,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
   };
   const count = Math.max(1, sections.length);
   const cited = notesOf(input);
-  if (cited && [notes!.documentFootnoteProps, ...notes!.footnotePropsBySection].some(collectsFootnotes))
-    return refuse('endnotes');
 
   const state: StoryState = session?.story ?? { flow: new DocumentFlow(), sections: [], notes: null };
   const prepared: DocumentSection[] = [];
@@ -179,12 +147,9 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
       furnitureForSection(options, at, count) ?? (count === 1 ? options.furniture : undefined);
     const geometry = geometryIn(at);
     const bodies = section ? blocks.slice(section.blockStart, section.blockEndExclusive) : blocks;
-    if (bodies.length === 0) {
-      if (emptySectionNeedsBlankPage(properties.breakType)) return refuse('sections');
-      continue;
-    }
+    if (bodies.length === 0 && !emptySectionNeedsBlankPage(properties.breakType)) continue;
     const followsTable = endnotesFollowTable(context, at, bodies);
-    const pass = yield* sectionPass(bodies, revision, {
+    const pass = yield* sectionPass(bodies, {
       ...options,
       // The boxes of a body of one section stay where an edit without a pass looks for them.
       session: (state.sections[at] ??= count === 1 && session ? session : createLayoutSession()),
@@ -203,7 +168,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
         ? { sectionMarkCollapses: true }
         : {}),
     });
-    const legacy = legacyFeatureOf(pass.section.routed);
+    const legacy = legacyFeatureOf(pass.section);
     if (legacy) return refuse(legacy);
     pass.driver.publishRetainedKeys();
     const { widths } = pass.section.columns;
@@ -219,9 +184,13 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
         ...(furniture ? { furniture } : {}),
         notesRestart: 'continuous',
       },
-      floats: pass.section.routed.features.wraps > 0 || widths.some((width) => width !== widths[0]),
-      prepare: ({ ...block }, width) =>
-        pass.driver.prepareBlock(block.kind === 'table' ? block.table : block.paragraph, width),
+      floats: pass.section.features.wraps > 0 || widths.some((width) => width !== widths[0]),
+      prepare: (block, width, unframed) =>
+        pass.driver.prepareBlock(
+          block.kind === 'table' ? block.table : block.paragraph,
+          width,
+          unframed
+        ),
     });
   }
   if (retained && !options.retainKeys) cache!.retain(retained);
@@ -244,7 +213,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
       story: state,
       previous: layout,
       multi: null,
-      flow: null,
       notes: null,
       notePageBottomReserves: null,
       checkpoints: [],
@@ -289,7 +257,7 @@ function documentOf(
       runs: endNoteRuns(
         cited!.hits,
         notes!,
-        sections
+        new Map(sections.map(({ number, page }) => [number, page.id]))
       ),
       onPage: PageNoteMarks.of(cited!.hits, notes!),
     },

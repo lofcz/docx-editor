@@ -6,7 +6,6 @@ import { tryUpdateTableSession, reuseUnchangedLayout } from './table-text-sessio
 import { carryLayoutReadCaches } from './layout-read-caches.ts';
 import { resolveBodyRefFields } from './style-separator-ref.ts';
 import { bodyParagraphCacheKey } from './body-paragraph-flow.ts';
-import { flowSection } from './flow/flow-section.ts';
 import { storyLayout } from './flow/story-layout.ts';
 import { sectionPass } from './section-pass.ts';
 import { emptyParagraphStyleFields } from './empty-paragraph-style.ts';
@@ -409,13 +408,8 @@ function* layoutBlocksPass(
   );
   if (exclusions) return exclusions;
 
-  const { section, driver } = yield* sectionPass(bodies, revision, options);
+  const { driver } = yield* sectionPass(bodies, options);
   const { publishRetainedKeys, overflowShellAt } = driver;
-  const flowed = flowSection(options.session, section);
-  if (flowed) {
-    publishRetainedKeys();
-    return { ...flowed, overflowShellAt };
-  }
 
   // THE OLD DRIVER. Everything from here on goes with it.
   const {

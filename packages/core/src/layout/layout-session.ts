@@ -145,8 +145,6 @@ export interface LayoutSession {
   prepass: unknown;
   /** The boxes of this section's paragraphs, and where they stand (`kept-pages.ts`). @internal */
   boxes?: import('./boxes/section-boxes.ts').SectionBoxes | null;
-  /** The pages of this section in the new flow (`flow/section-flow.ts`). @internal */
-  flow?: import('./flow/section-flow.ts').SectionFlow | null;
   /** The pages of the whole body in the page flow (`flow/story-layout.ts`). @internal */
   story?: import('./flow/story-layout.ts').StoryState | null;
   /**
@@ -213,7 +211,6 @@ export function createLayoutSession(): LayoutSession {
     startPageParity: 0,
     prepass: null,
     boxes: null,
-    flow: null,
     story: null,
     startLineCounter: 0,
     endLineCounter: 0,
@@ -240,7 +237,6 @@ export function replaceLayoutSession(target: LayoutSession, source: LayoutSessio
     startPageParity: source.startPageParity,
     prepass: source.prepass,
     boxes: source.boxes,
-    flow: source.flow,
     story: source.story,
     notes: source.notes,
     startLineCounter: source.startLineCounter,
