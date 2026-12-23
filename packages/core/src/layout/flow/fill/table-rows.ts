@@ -40,6 +40,7 @@ import {
 import { contentBeside, type TableBeside } from './floats/table-beside.ts';
 import { contentInRun, type PositionedRun } from './floats/table-positioned.ts';
 import type { FlowRules } from './flow-rules.ts';
+import { PageFaultError } from './page-fault.ts';
 import type { TablePlaced, TableRoom, TableRules } from './table-parts.ts';
 import { citesNotes, noteReferencesOfRow } from './table-notes.ts';
 import { rowCursors, rowPlaces, type NestedRows } from './table-places.ts';
@@ -162,7 +163,10 @@ function filled(
       if (!tighter) break;
       // A row that was asked to leave has left, so the same answer twice would never end.
       if (tighter.bottom >= limit.bottom && tighter.endsBefore === limit.endsBefore)
-        throw new Error(`The notes of table ${block} ask twice for row ${tighter.endsBefore}`);
+        throw new PageFaultError(
+          'table-notes-ask-again',
+          `The notes of table ${block} ask twice for row ${tighter.endsBefore}`
+        );
       limit = tighter;
       room.notes.reset(mark);
       ({ run, pages } = runOf(content, name, from, { ...room, ...limit, ...frames, x, column }));

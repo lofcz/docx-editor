@@ -35,6 +35,7 @@ import {
  * - `history`: undo steps that did not group as the gesture intended (`history`).
  * - `customNodes`: custom node payloads that could not be read (`custom-node`).
  * - `hyphenation`: opened documents whose automatic hyphenation cannot work (`hyphenation`).
+ * - `layout`: pages that the engine could not arrange by its rules (`layout`).
  * - `collaborationClient`: collaboration status changes and room size (`collab.*`).
  * - `performance`: how fast the editor responds: key presses and clicks to the next frame,
  *   and engine layout and paint times, as one summary per minute of use (`performance`).
@@ -54,6 +55,7 @@ export type TelemetryArea =
   | 'history'
   | 'customNodes'
   | 'hyphenation'
+  | 'layout'
   | 'collaborationClient'
   | 'performance';
 
@@ -173,6 +175,7 @@ const ALL_AREAS: TelemetryInclude = {
   history: true,
   customNodes: true,
   hyphenation: true,
+  layout: true,
   collaborationClient: true,
   performance: true,
 };
@@ -206,6 +209,8 @@ function areaOf(event: EditorDiagnostic): TelemetryArea | null {
       return 'customNodes';
     case 'hyphenation':
       return 'hyphenation';
+    case 'layout':
+      return 'layout';
     case 'collab.status':
     case 'collab.participants':
       return 'collaborationClient';
@@ -540,6 +545,9 @@ function recordMetrics(pipeline: Pipeline, event: EditorDiagnostic, labels: Attr
       return;
     case 'hyphenation':
       labelled.metric(METRICS.hyphenationDiagnostics, 1, { code: event.code });
+      return;
+    case 'layout':
+      labelled.metric(METRICS.layoutDiagnostics, 1, { code: event.code });
       return;
     case 'collab.status':
       labelled.metric(METRICS.collabClientStatusTransitions, 1, {

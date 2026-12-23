@@ -28,6 +28,7 @@ import type {
   CustomNodeDiagnosticCode,
   HistoryDiagnosticCode,
   HyphenationDiagnosticCode,
+  LayoutDiagnosticCode,
   PerformanceDiagnosticCode,
   DiagnosticErrorName,
   DocumentPartKind,
@@ -50,6 +51,7 @@ export type {
   CustomNodeDiagnosticCode,
   HistoryDiagnosticCode,
   HyphenationDiagnosticCode,
+  LayoutDiagnosticCode,
   PerformanceDiagnosticCode,
   DiagnosticErrorName,
   DocumentPartKind,
@@ -330,6 +332,25 @@ export interface HyphenationDiagnosticEvent extends DiagnosticBase {
   readonly code: HyphenationDiagnosticCode;
 }
 
+/**
+ * A page did not stand by the rules of the engine. The document is shown all the same: the page gave
+ * up some rules, and a part that found no place comes on a later page. Reported once for each cause,
+ * block and remedy of an opened document. It holds no text and no place in the document.
+ *
+ * @public
+ */
+export interface LayoutDiagnosticEvent extends DiagnosticBase {
+  readonly kind: 'layout';
+  readonly code: LayoutDiagnosticCode;
+  /** The rule that could not be kept, or `exception` for an error the engine did not expect. */
+  readonly cause: string;
+  readonly errorName?: DiagnosticErrorName;
+  /** What the page starts with. `carried`: only notes and pictures of earlier pages. */
+  readonly block: 'paragraph' | 'table' | 'carried';
+  /** What the page gave up. */
+  readonly remedy: 'floats-move-nothing' | 'text-alone' | 'page-cut-short' | 'block-passed-over';
+}
+
 /** The number of people in the collaboration room changed. @public */
 export interface CollaborationParticipantsDiagnostic extends DiagnosticBase {
   readonly kind: 'collab.participants';
@@ -420,6 +441,7 @@ export type EditorDiagnostic =
   | HistoryDiagnosticEvent
   | CustomNodeDiagnosticEvent
   | HyphenationDiagnosticEvent
+  | LayoutDiagnosticEvent
   | CollaborationStatusDiagnostic
   | CollaborationParticipantsDiagnostic
   | PerformanceDiagnostic

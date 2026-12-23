@@ -91,6 +91,7 @@ Switch on `kind` to narrow the event. Every event also has `schemaVersion`, `edi
 | `history` | An undo step did not group as intended. Informational. | `code`. |
 | `custom-node` | A custom node payload could not be read. | `code`. The node name is not included. |
 | `hyphenation` | The document requests automatic hyphenation, but the editor lacks the module or some language patterns. Informational. | `code`. Language tags are not included. |
+| `layout` | A page could not be arranged by the rules of the engine, so it gave up some of them. The document is shown. | `code`, `cause`, `block`, `remedy`, and `errorName` for an exception. |
 | `collab.status` | A collaboration session joined, disconnected, failed, or healed. | `status`, `previous`, `recovering`, and `code` when something is wrong. The first `ready` has `connectMs` when the editor observed the wait. |
 | `collab.participants` | The number of people in the room changed. | `count`, including this editor. |
 | `performance` | A timing summary after a minute, on page hide, or on close. | `windowMs`, optional `pagesBucket`, `interaction`, `layout`, and `paint`. Slow interactions add `code`. See [Measure performance](/docs/2.x/telemetry/performance). |
@@ -298,6 +299,14 @@ The editor reports each code once for each opened document. It checks again when
 | --- | --- | --- |
 | <a id="hyphenation-module-required" />`hyphenation.module-required` | The document requests automatic hyphenation, but the editor lacks the module. | Add `hyphenationModule({ patterns })` from `@docx-editor.dev/pro/hyphenation`, or call `installHyphenation({ patterns })` on a server. The module needs the patterns of each language. See [Add languages](/docs/2.x/pro/hyphenation#add-languages). |
 | <a id="hyphenation-unsupported-language" />`hyphenation.unsupported-language` | The installed module lacks patterns for a language in the document. The editor skips automatic hyphenation for that language. | None, if the language does not need hyphenation. Read `inspectHyphenationSupport(pkg).languages` for the tags. |
+
+### Layout
+
+The editor reports each cause once for each opened document. The event holds no text and no place in the document. An export has the content warning `page-fault` instead.
+
+| Code | Cause | Action |
+| --- | --- | --- |
+| <a id="layout-page-fault" />`layout.page-fault` | No arrangement of a page kept all rules of the engine. The page gave up some of them, as `remedy` says. A picture, a note or a table can stand on a later page. | Report `cause`, `block`, `remedy` and the engine version. |
 
 ### Performance
 

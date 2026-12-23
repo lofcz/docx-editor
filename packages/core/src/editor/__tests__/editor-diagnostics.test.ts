@@ -392,6 +392,45 @@ describe('history, custom nodes, shape, and font messages', () => {
     expect(JSON.stringify(out)).not.toContain('Client');
   });
 
+  test('a page that the rules could not fill is told once for each document, without content', async () => {
+    const { createEditorDiagnostics } = await import('../editor-diagnostics.ts');
+    const { resolveEditorModules } = await import('../../contracts/modules.ts');
+    const out: EditorDiagnostic[] = [];
+    const diagnostics = createEditorDiagnostics({
+      modules: resolveEditorModules([]),
+      events: { emitDiagnostic: (event) => out.push(event), on: () => () => {} },
+    });
+    const { onPageFault } = diagnostics.surfaceHooks(
+      () => false,
+      () => null
+    );
+    const fault = {
+      kind: 'exception',
+      block: 'table',
+      remedy: 'text-alone',
+      error: new TypeError(SECRET_TEXT),
+    } as const;
+    // Every pass fills the page again.
+    onPageFault(fault);
+    onPageFault(fault);
+    onPageFault({ kind: 'empty-page', block: 'carried', remedy: 'block-passed-over' });
+    const faults = () => out.filter((event) => event.kind === 'layout');
+    expect(faults()).toMatchObject([
+      {
+        code: 'layout.page-fault',
+        cause: 'exception',
+        errorName: 'TypeError',
+        block: 'table',
+        remedy: 'text-alone',
+      },
+      { cause: 'empty-page', block: 'carried', remedy: 'block-passed-over' },
+    ]);
+    expect(JSON.stringify(out)).not.toContain(SECRET_TEXT);
+    diagnostics.openStarted(new Uint8Array(4));
+    onPageFault(fault);
+    expect(faults()).toHaveLength(3);
+  });
+
   test('an opened document carries its bucketed shape', () => {
     const { events, module } = observe();
     const editor = createDocxEditor({

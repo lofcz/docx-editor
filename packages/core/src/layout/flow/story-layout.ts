@@ -314,6 +314,7 @@ function documentOf(
       compatibilityMode: options.compatibilityMode,
       spacesAddUp: styleCascade?.fixedParagraphSpacing === true,
       markFollowsPageBreak: styleCascade?.pageBreakMarkOnNextPage === true,
+      ...(options.onPageFault ? { onFault: options.onPageFault } : {}),
     },
     facingPages: documentHasFacingPages(options.pageMarginSettings, evenAndOddHeaders),
     noColumnBalance: styleCascade?.noColumnBalance === true,

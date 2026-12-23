@@ -13,6 +13,8 @@ export class BlockReader implements BlockCursor {
   private at = -1;
   private atEnd = false;
   private readsBefore = false;
+  /** The page sees no block from this place on (`page-fault.ts`). */
+  private stop = Infinity;
 
   constructor(private readonly cursor: BlockCursor) {}
 
@@ -28,6 +30,7 @@ export class BlockReader implements BlockCursor {
   peek(ahead: number): FlowBlock | undefined {
     const place = this.at + ahead;
     if (place < 0) return this.storyBefore();
+    if (place >= this.stop) return undefined;
     while (place >= this.seen.length && !this.atEnd) {
       const block = this.cursor.next();
       if (block) this.seen.push(block);
@@ -52,6 +55,20 @@ export class BlockReader implements BlockCursor {
   private storyBefore(): FlowBlock | undefined {
     this.readsBefore = true;
     return this.cursor.before;
+  }
+
+  /** The place of the current block among those of the page, -1 before the first. */
+  get place(): number {
+    return this.at;
+  }
+
+  /** Lets the page end before the block at a place, or answers undefined where there is none. */
+  stopAt(place: number): FlowBlock | undefined {
+    this.stop = Infinity;
+    this.at = -1;
+    const block = this.peek(place + 1);
+    this.stop = place;
+    return block;
   }
 
   /** Start another run at a block that this page has read. */

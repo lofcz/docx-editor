@@ -4,6 +4,7 @@ import { LINE_FLAGS, type LineProfile, type ParagraphProfile } from '../../boxes
 import type { PendingLine } from '../../pending-line.ts';
 import type { FlowPlace } from '../flow-token.ts';
 import type { FlowRules } from './flow-rules.ts';
+import { PageFaultError } from './page-fault.ts';
 
 export const lineCount = (lines: LineProfile): number => lines.heights.length;
 
@@ -96,7 +97,11 @@ export function lineAt(lines: LineProfile, place: FlowPlace, first: Shown | null
     else high = middle;
   }
   if (lines.offsets[low] !== place.offset)
-    throw new Error(`No line of ${place.block} starts at ${place.offset}`);
+    throw new PageFaultError(
+      'lost-line',
+      `No line of ${place.block} starts at ${place.offset}`,
+      lines.offsets[Math.max(0, low - 1)]
+    );
   return low + (place.skipped ?? 0) - shownBefore(first, place.offset);
 }
 

@@ -73,6 +73,8 @@ export function describeEvent(event: TelemetryEvent): string {
       return `custom node payload unreadable: ${event.code}${repeated}`;
     case 'hyphenation':
       return `hyphenation unavailable: ${event.code}${repeated}`;
+    case 'layout':
+      return `page not arranged by the rules: ${event.cause} at a ${event.block}, ${event.remedy}${repeated}`;
     case 'collab.participants':
       return `collaboration: ${event.count} ${event.count === 1 ? 'person' : 'people'} in the room`;
     case 'collab.status': {

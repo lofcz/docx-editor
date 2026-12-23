@@ -144,6 +144,13 @@ export type PerformanceDiagnosticCode = 'performance.slow-interaction';
 export type HyphenationDiagnosticCode =
   'hyphenation.module-required' | 'hyphenation.unsupported-language';
 
+/**
+ * Why a page does not stand as the rules ask. `layout.page-fault`: no arrangement of the page kept
+ * all rules, so it gave up some of them and nothing of the document is lost. This is a fault of the
+ * engine: please report it with the fields of the event. @public
+ */
+export type LayoutDiagnosticCode = 'layout.page-fault';
+
 /** Why a custom node's stored payload could not be read. The node name is never reported. @public */
 export type CustomNodeDiagnosticCode =
   'custom-node.payload-invalid' | 'custom-node.payload-missing';
@@ -167,6 +174,7 @@ export type DiagnosticCode =
   | CustomNodeDiagnosticCode
   | PerformanceDiagnosticCode
   | HyphenationDiagnosticCode
+  | LayoutDiagnosticCode
   | CollaborationDiagnosticCode;
 
 /**

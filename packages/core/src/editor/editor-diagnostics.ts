@@ -76,6 +76,7 @@ import {
   reviewDiagnosticCode,
 } from './diagnostic-codes.ts';
 import { warnFontFailureOnce } from './font-configuration.ts';
+import type { PageFault } from '../layout/flow/fill/page-fault.ts';
 import { createPerformanceSampler, type PerformanceClock } from './editor-performance.ts';
 import { createSessionTracker, type SessionClock } from './editor-session.ts';
 import { onPageClose } from './page-close.ts';
@@ -309,6 +310,21 @@ export function createEditorDiagnostics(options: EditorDiagnosticsOptions) {
       options.events.hasDiagnosticHandlers?.() === true ||
       options.modules.wantsDiagnostic('hyphenation'),
   });
+  /** Told on every pass, so each fault counts once for the document. */
+  const pageFaults = new Set<string>();
+  const pageFault = ({ kind, block, remedy, error }: PageFault): void => {
+    const key = [kind, block, remedy].join('|');
+    if (pageFaults.has(key)) return;
+    pageFaults.add(key);
+    deliver({
+      kind: 'layout',
+      code: 'layout.page-fault',
+      cause: kind,
+      ...(error === undefined ? {} : { errorName: diagnosticErrorName(error) }),
+      block,
+      remedy,
+    });
+  };
   // A closed tab rarely destroys its editors: the page closing sends the last summaries.
   const stopPageClose = onPageClose(() => {
     performance.flush();
@@ -402,11 +418,13 @@ export function createEditorDiagnostics(options: EditorDiagnosticsOptions) {
         onTiming: (phase: 'layout' | 'paint' | 'input', value: number) =>
           this.timing(phase, value, surface() ?? undefined),
         onEdit: edited,
+        onPageFault: pageFault,
       };
     },
 
     /** A new document starts opening. A remount of the same document is not a new open. */
     openStarted(bytes: Uint8Array): void {
+      pageFaults.clear();
       opening = { sizeBucket: byteSizeBucket(bytes.byteLength), start: clock() };
     },
     /** The opening document waits detached; its clock restarts when it mounts. */

@@ -230,6 +230,8 @@ const HINTS: Readonly<Record<Exclude<DiagnosticCode, CollaborationDiagnosticCode
     'The document requests automatic hyphenation, but the editor lacks the module. Optional hyphens still work. Add hyphenationModule() from @docx-editor.dev/pro/hyphenation to the editor modules, or call installHyphenation() on a server.',
   'hyphenation.unsupported-language':
     'The hyphenation module lacks patterns for a language in the document. Optional hyphens still work. Read inspectHyphenationSupport(pkg).languages for the tags and the languages that the module supports.',
+  'layout.page-fault':
+    'A page could not be arranged by the rules of the engine, so it gave up some of them. The whole document is there, but a float or a note can stand on a later page. Report the cause, the block and the remedy of the event with the engine version.',
   'performance.slow-interaction':
     'More than one key press or click in 20 took over 200 ms to reach the screen. Compare the layout and paint timings in this event: slow layout follows document size, slow paint follows the pages on screen.',
 };

@@ -1,5 +1,6 @@
 import type { ConfigureInitialBlockView } from './surface-content-control-collapse.ts';
 import type { UnsupportedElementRule } from '../layout/unsupported-content-types.ts';
+import type { PageFault } from '../layout/flow/fill/page-fault.ts';
 import type { ParagraphAppearanceContribution } from '../contracts/paragraph-appearance.ts';
 import type { ResolvedRevisionMarkup } from '../contracts/revision-markup.ts';
 // What `openPaginated` takes: the options record of the paginated surface.
@@ -227,6 +228,8 @@ export interface PaginatedSurfaceOptions {
    * the next frame. Numbers only.
    */
   readonly onTiming?: (phase: 'layout' | 'paint' | 'input', value: number) => void;
+  /** Told of a page that layout could not fill by its rules. Without it, such a page throws. */
+  readonly onPageFault?: (fault: PageFault) => boolean | void;
   /**
    * Told once for each local edit that changed the document, with `typing` true for buffered
    * typing, which can land inside a later command's commit. Remote edits are not local.

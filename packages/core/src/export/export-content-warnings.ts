@@ -28,13 +28,15 @@ export interface ExportContentWarning {
    * `hyphenation-patterns-unavailable`: the settings part turns on `w:autoHyphenation`
    * (ECMA-376 Part 1, §17.15.1.10, `CT_OnOff`), but the patterns of a language that layout needed
    * failed to load or did not load by the export resource time limit.
+   * `page-fault`: a page could not be filled by the rules, so it gave up some of them.
    */
   readonly code:
     | 'legacy-textbox'
     | 'legacy-drawing'
     | 'scan-limit'
     | 'unsupported-style-separator'
-    | 'hyphenation-patterns-unavailable';
+    | 'hyphenation-patterns-unavailable'
+    | 'page-fault';
   /** Package part containing the content, or where the bounded scan stopped. */
   readonly partName: string;
 }

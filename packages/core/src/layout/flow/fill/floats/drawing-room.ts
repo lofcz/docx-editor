@@ -251,7 +251,9 @@ class DrawingRoom implements FloatRoom {
     private known: Known,
     carried: readonly CarriedFloat[],
     /** The height of the text area. */
-    private readonly height: number
+    private readonly height: number,
+    /** The floats of the page stand, but no text moves for them (`page-fault.ts`). */
+    private readonly isStill = false
   ) {
     this.frames = new PageFrames(layout, height);
     this.positioned = new PageTables(layout, {
@@ -477,6 +479,7 @@ class DrawingRoom implements FloatRoom {
 
   /** All that text on the page wraps around now. */
   private zones(): readonly ExclusionZone[] {
+    if (this.isStill) return [];
     if (this.seen) return this.seen;
     const { layout, pending, homes } = this;
     const drawings = layout.context.options.inlineDrawingLayout;
@@ -1044,6 +1047,7 @@ class DrawingRoom implements FloatRoom {
   /** Frames that leave their anchor no room stay in the text, so the page is filled again. */
   private keepInText(paragraphs: ReadonlySet<string>): void {
     const { refused } = this.known;
+    if (this.isStill) return;
     for (const paragraph of paragraphs)
       if (!refused.has(paragraph)) {
         refused.add(paragraph);
@@ -1397,16 +1401,19 @@ export function fillBesideDrawings<Text extends { readonly why: ColumnFill['why'
   carried: readonly CarriedFloat[],
   height: number,
   notes: NoteRoom | null,
-  fill: (room: FloatRoom) => Text
+  fill: (room: FloatRoom) => Text,
+  /** No text moves for the drawings (`page-fault.ts`). */
+  isStill = false
 ): PageWithFloats<Text> {
   const known = nothingKnown();
   const mark = notes?.mark();
   for (;;) {
-    const room = new DrawingRoom(layout, known, carried, height);
+    const room = new DrawingRoom(layout, known, carried, height, isStill);
     const text = fill(room);
     if (text.why !== 'refill') room.end();
     // Notes ask for the page again as well. That is not for this loop.
     const result = () => ({ text, ...room.close() });
+    if (isStill) return result();
     if (text.why === 'refill' && !room.asksAgain) return result();
     if (!room.asksAgain && !room.release()) return result();
     notes?.reset(mark);

@@ -132,6 +132,7 @@ const KINDS = {
   history: { codes: 'history', numbers: { repeated: true } },
   'custom-node': { codes: 'custom-node', numbers: { repeated: true } },
   hyphenation: { codes: 'hyphenation', numbers: { repeated: true } },
+  layout: { codes: 'layout', numbers: { repeated: true } },
   // Only the first `ready` after a wait the editor saw reports how long the join took; its
   // deduplication summary does not report it again.
   'collab.status': {
@@ -184,6 +185,9 @@ const ENUMS: Readonly<Record<string, ReadonlySet<string> | RegExp>> = {
   operation: OPERATIONS,
   changeKind: CHANGE_KINDS,
   formattingKind: FORMATTING_KINDS,
+  // What a page that the rules could not fill starts with, and what it gave up.
+  block: new Set(['paragraph', 'table', 'carried']),
+  remedy: new Set(['floats-move-nothing', 'text-alone', 'page-cut-short', 'block-passed-over']),
 };
 
 /** The largest count the guard accepts. A real editor stays far below it. */

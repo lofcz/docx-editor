@@ -158,6 +158,13 @@ export const METRICS = Object.freeze({
     'Opened documents whose automatic hyphenation cannot work, by code.',
     ['code', EDITOR_VERSION]
   ),
+  layoutDiagnostics: metric(
+    'docx_editor.layout.diagnostics',
+    'counter',
+    '{fault}',
+    'Pages that the engine could not arrange by its rules, by code.',
+    ['code', EDITOR_VERSION]
+  ),
   collabClientStatusTransitions: metric(
     'docx_editor.collab.client.status_transitions',
     'counter',

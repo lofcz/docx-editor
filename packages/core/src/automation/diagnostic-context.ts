@@ -6,6 +6,7 @@
  * tracked change. Every value comes from a closed list in this file or from the engine's own
  * tables, so a part name, an element name or a message from the file can never pass through.
  */
+import type { PageFaultKind } from '../layout/flow/fill/page-fault.ts';
 import type { RevisionBatchSkipDetail, ReviewRevisionKind } from '../store/store/index.ts';
 import { knownReasonTokens, reviewDiagnosticCode } from './diagnostics.ts';
 import type {
@@ -52,6 +53,15 @@ const REVIEW_SKIP_CAUSES: Readonly<Record<RevisionBatchSkipDetail, true>> = {
   'bound-content': true,
 };
 
+/** Why a page could not be filled by the rules (`PageFaultKind`). 'exception' is the one below. */
+const PAGE_FAULT_CAUSES: Readonly<Record<Exclude<PageFaultKind, 'exception'>, true>> = {
+  'empty-page': true,
+  'notes-ask-again': true,
+  'table-notes-ask-again': true,
+  'lost-line': true,
+  'table-row': true,
+};
+
 /** An exception the engine did not expect. */
 const EXCEPTION_CAUSE = 'exception';
 
@@ -63,6 +73,7 @@ function causeSet(): ReadonlySet<string> {
     ...knownReasonTokens().filter((token) => !token.includes(':')),
     ...BINDING_CAUSES,
     ...Object.keys(REVIEW_SKIP_CAUSES),
+    ...Object.keys(PAGE_FAULT_CAUSES),
     EXCEPTION_CAUSE,
   ]);
   return causes;

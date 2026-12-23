@@ -3,6 +3,7 @@ import type { FieldResultsMode } from '../store/package/field-result-mode.ts';
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
 import type { RefFieldContext } from './field-ref.ts';
 import type { FieldLinkProjector, HyperlinkProjector } from './field-projection.ts';
+import type { PageFault } from './flow/fill/page-fault.ts';
 import type { ParagraphLayoutCache } from './layout-cache.ts';
 import type { LayoutSession } from './layout-session.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
@@ -21,6 +22,12 @@ import type { StyleCascadeTable } from './style-cascade.ts';
  * injected here, which is what lets the same code paginate on a server and in a browser.
  */
 export interface SemanticLayoutOptions {
+  /**
+   * Told of a page that the rules could not fill. The page then gives up some of them
+   * (`flow/fill/page-fault.ts`). Without it such a page throws, as tests want it. It throws too
+   * when the answer is false: the caller does not take what the page gives up.
+   */
+  readonly onPageFault?: (fault: PageFault) => boolean | void;
   readonly geometry?: PageGeometry;
   readonly measurer: TextMeasurer;
   /**

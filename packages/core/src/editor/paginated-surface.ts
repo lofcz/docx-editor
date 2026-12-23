@@ -1767,6 +1767,7 @@ export function mountPaginatedSurface(
       revisionAuthorFilter: activeAuthorFilter,
       bodyBlockLimit,
       pageAfterView: canPause ? deferredLayout.pageAfterView : undefined,
+      onPageFault: runtimeOptions.onPageFault,
     } satisfies LayoutDocumentViewOptions & Record<keyof LayoutDocumentViewOptions, unknown>);
   }
 

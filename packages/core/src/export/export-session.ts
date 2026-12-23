@@ -445,6 +445,8 @@ export function openDocumentForExport(
     readonly measurer: TextMeasurer;
     readonly paragraphCache: ReturnType<typeof createParagraphLayoutCache<never>>;
     readonly sessions: Map<ReviewDisplayMode, ReturnType<typeof createLayoutSession>>;
+    /** A page of the document gave up some of the rules (`page-fault.ts`). */
+    hasPageFault: boolean;
     readonly completed: Map<
       ReviewDisplayMode,
       {
@@ -472,6 +474,7 @@ export function openDocumentForExport(
     measurer: initialMeasurer,
     paragraphCache: initialParagraphCache,
     sessions: new Map(),
+    hasPageFault: false,
     completed: new Map(),
     inFlight: new Map(),
     styles: createDocumentStyleDependencies(initialView, {
@@ -734,6 +737,9 @@ export function openDocumentForExport(
           showFieldCodes: false,
           bodyBlockLimit: undefined,
           pageAfterView: options.early?.through,
+          // An export with a float in another place is of use. One that lacks text is not.
+          onPageFault: ({ remedy }) =>
+            remedy !== 'block-passed-over' && (state.hasPageFault = true),
           // Export paints every field as one unit; the painted text is the same in both modes.
           fieldResults: 'atomic',
           // Exported pages follow the document alone, never a live view's widget measurements.
@@ -825,16 +831,20 @@ export function openDocumentForExport(
                   )
               )
           ),
-          contentWarnings:
-            hyphenates && hyphenationPatternsUnavailableFor(requestedPatterns)
-              ? Object.freeze([
-                  ...collectExportContentWarnings(state.view),
+          contentWarnings: Object.freeze([
+            ...collectExportContentWarnings(state.view),
+            ...(hyphenates && hyphenationPatternsUnavailableFor(requestedPatterns)
+              ? [
                   {
                     code: 'hyphenation-patterns-unavailable' as const,
                     partName: settingsPartOf(pkg)?.name ?? '/word/settings.xml',
                   },
-                ])
-              : collectExportContentWarnings(state.view),
+                ]
+              : []),
+            ...(state.hasPageFault
+              ? [{ code: 'page-fault' as const, partName: state.view.part().name }]
+              : []),
+          ]),
           reviewArtifacts,
         };
         // No other reader can see a single-reader layout, so it has no shared state to protect.
