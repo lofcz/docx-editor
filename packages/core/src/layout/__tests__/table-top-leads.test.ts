@@ -2,7 +2,6 @@
 // are read from all blocks.
 
 import { expect, test } from 'bun:test';
-import { changedRun } from '../block-run.ts';
 import { tableTopLeads } from '../cell-edge-neighbours.ts';
 import type { PreparedBlock } from '../section-prepass-types.ts';
 import { randomFrom } from '../flow/__tests__/toy-story.ts';
@@ -26,9 +25,8 @@ test('leads carried over edits equal those read anew', () => {
       const next = blocks.slice();
       const at = random(next.length + 1);
       next.splice(at, random(3), ...Array.from({ length: random(3) }, () => block(random)));
-      const change = { from: blocks, run: changedRun(blocks, next) };
-      const carried = tableTopLeads(next, undefined, change);
-      const anew = tableTopLeads(next.slice(), undefined);
+      const carried = tableTopLeads(next, undefined, blocks);
+      const anew = tableTopLeads(next.slice(), undefined, blocks.slice());
       expect(new Map([...carried].sort())).toEqual(new Map([...anew].sort()));
       if (Bun.deepEquals(new Map([...leads].sort()), new Map([...anew].sort())))
         expect(carried).toBe(leads);

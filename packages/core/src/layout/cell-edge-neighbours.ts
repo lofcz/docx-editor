@@ -20,7 +20,7 @@ import { neighbourBlockStyle, type TableEdgeFlow } from './contextual-paragraph-
 import { rowEndMarkStyle } from './row-end-mark-style.ts';
 import { extendedFlowKey } from './flow-key-intern.ts';
 import type { SemanticTableCell, SemanticTableRow } from './semantic-table.ts';
-import type { BlockRun } from './block-run.ts';
+import { changedRun } from './block-run.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
 import type { StyleCascadeTable, TableCellStyleFormatting } from './style-cascade.ts';
 import { tableOpening } from './table-opening.ts';
@@ -66,20 +66,22 @@ const leadsOf = new WeakMap<
 >();
 
 /**
- * Each body table's first row id, mapped to the block before the table. With `change`, the leads
- * go on from those of the earlier version: only tables in the run, and the one below it, can
- * stand under another block.
+ * Each body table's first row id, mapped to the block before the table. With `last`, an earlier
+ * version of `prepared`, the leads go on from its own: only tables in the run that differs, and
+ * the one below it, can stand under another block.
  */
 export function tableTopLeads(
   prepared: readonly PreparedBlock[],
   styles: StyleCascadeTable | undefined,
-  change?: { readonly from: readonly PreparedBlock[]; readonly run: BlockRun } | null
+  last?: readonly PreparedBlock[]
 ): Leads {
   const known = leadsOf.get(prepared);
   if (known && known.styles === styles) return known.leads;
-  const before = change ? leadsOf.get(change.from) : undefined;
+  const before = last && leadsOf.get(last);
   const carried =
-    change && before && before.styles === styles ? { ...change, leads: before.leads } : null;
+    last && before && before.styles === styles
+      ? { from: last, run: changedRun(last, prepared), leads: before.leads }
+      : null;
   const leads = new Map<string, EdgeNeighbour>(carried?.leads);
   let differs = !carried;
   const each = (

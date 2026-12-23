@@ -16,7 +16,9 @@ import type { ParagraphLinesContext } from './paragraph-lines.ts';
 export function tableInputsOf(
   { options, measurer, producer, styleCascade, displayMode, ...context }: ParagraphLinesContext,
   cache: TableFlowDeps['cache'],
-  { prepared, change }: Pick<SectionBlocks, 'prepared' | 'change'>
+  { prepared }: Pick<SectionBlocks, 'prepared'>,
+  /** The prepared blocks of the last pass over the section. */
+  last?: SectionBlocks['prepared']
 ): TableFlowDeps {
   const { authorFilter, refFields, bodyPageFields, hostedStory } = context;
   const first = prepared[0];
@@ -32,7 +34,7 @@ export function tableInputsOf(
       options.opensDocument && first?.kind === 'table'
         ? documentOpeningCellParagraph(first.table)
         : undefined,
-    tableTopLeads: tableTopLeads(prepared, styleCascade, change),
+    tableTopLeads: tableTopLeads(prepared, styleCascade, last),
     listItems: options.listItems,
     ...(options.defaultTabStopPt !== undefined
       ? { defaultTabStopPt: options.defaultTabStopPt }

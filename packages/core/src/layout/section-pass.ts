@@ -423,7 +423,7 @@ export function* sectionPass(
     columns,
   });
 
-  const tableInputs = tableInputsOf(linesContext, cache, blocks);
+  const tableInputs = tableInputsOf(linesContext, cache, blocks, blocksMemo?.prepared);
   sectionBoxes.keepTableInputs(session, tableInputs);
 
   const section: PassedSection = {
