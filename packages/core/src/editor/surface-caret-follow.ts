@@ -50,6 +50,12 @@ export interface CaretViewFollower {
    * calls restore rather than clear, so an inner scope cannot release an outer one.
    */
   without<T>(body: () => T): T;
+  /**
+   * Run `body` with one follow allowed inside a `without`: the one that a paint makes before it
+   * builds its pages. For a step that shows the caret in the end: the pages then are built once,
+   * where the view ends, and not first where it was.
+   */
+  beforePaint<T>(body: () => T): T;
 }
 
 export function createCaretViewFollower(deps: {
@@ -71,6 +77,7 @@ export function createCaretViewFollower(deps: {
 }): CaretViewFollower {
   let lastCaretPageIndex: number | null = null;
   let held = false;
+  let early = false;
 
   return {
     without(body) {
@@ -83,8 +90,18 @@ export function createCaretViewFollower(deps: {
       }
     },
 
+    beforePaint(body) {
+      const outer = early;
+      early = true;
+      try {
+        return body();
+      } finally {
+        early = outer;
+      }
+    },
+
     follow(force, requested, builtBeforePaint) {
-      const mode = held ? 'none' : requested;
+      const mode = held && !(early && builtBeforePaint) ? 'none' : requested;
       if (deps.storyScopeOpen()) return;
       const layout = deps.layout();
       if (builtBeforePaint && (mode === 'none' || builtBeforePaint.size >= layout.pages.length))
@@ -115,7 +132,9 @@ export function createCaretViewFollower(deps: {
       });
       if (!geometry) return;
       // A paint only moves the viewport early when it would otherwise build the wrong pages.
-      if (builtBeforePaint?.has(geometry.pageIndex)) return;
+      // The page of the caret stays built when the reader scrolls away, so a history step looks
+      // where the caret stands.
+      if (!early && builtBeforePaint?.has(geometry.pageIndex)) return;
       const changedPage = lastCaretPageIndex !== null && lastCaretPageIndex !== geometry.pageIndex;
       // Recorded whatever happens next, for everything that reaches here — a caller declines
       // the SCROLL, never the record. This is the only writer, and a stale value tells the

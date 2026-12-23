@@ -48,8 +48,11 @@ export interface SurfaceHistoryStepDeps {
   carriedSelection(direction: Direction): SemanticSelection | null;
   reportEdit(): void;
   withoutCaretView(run: () => void): void;
-  /** False when the mark is in another story, and the selection stayed where it was. */
-  restoreSelection(mark: SemanticSelection | SelectionMark | null): boolean;
+  /**
+   * False when the mark is in another story, and the selection stayed where it was. With
+   * `showsCaret`, a restored caret may bring its pages into view before they are painted.
+   */
+  restoreSelection(mark: SemanticSelection | SelectionMark | null, showsCaret: boolean): boolean;
   editingLayout(): SemanticLayout;
   paragraphOrder(): readonly string[];
   setCellSelection(cells: CellSelection): void;
@@ -96,8 +99,8 @@ export function createSurfaceHistoryStep(deps: SurfaceHistoryStepDeps) {
     if (!result.changed) return;
     // Restore the caret before propagating a host error so later keys land at the restored selection.
     const editError = errorOf(() => deps.reportEdit());
-    // The restore below writes the selection without moving the view; `revealHistoryStep`
-    // then decides whether the view moves.
+    // The restore below writes the selection without moving the view, but for a caret, which is
+    // followed in any case; `revealHistoryStep` then decides whether the view moves.
     let inStory = true;
     deps.withoutCaretView(() => {
       inStory = restoreHistorySelection(result, mark, member, direction);
@@ -117,7 +120,10 @@ export function createSurfaceHistoryStep(deps: SurfaceHistoryStepDeps) {
     // A shared undo restores the selection its step was made from, carried across the text
     // peers changed since.
     const carried = result.standsForEdit ? null : deps.carriedSelection(direction);
-    const inStory = deps.restoreSelection(carried ?? result.selection ?? mark);
+    const inStory = deps.restoreSelection(
+      carried ?? result.selection ?? mark,
+      !result.standsForEdit
+    );
     // A step made from selected cells selects the same cells again (`w:tc`, CT_Tc, ECMA-376
     // Part 1 §17.4.65), also one cell, whose text range alone reads back as text in the cell.
     // Only in the story being edited: a step from another story leaves its cells alone.

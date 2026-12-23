@@ -787,7 +787,7 @@ export function mountPaginatedSurface(
       historySelectionOf(direction, collaborationSession, collaborationPort),
     reportEdit: () => reportEdit(),
     withoutCaretView: (run) => caretView.without(run),
-    restoreSelection: (mark) => restoreSelection(mark),
+    restoreSelection: (mark, showsCaret) => restoreSelection(mark, showsCaret),
     editingLayout: () => editingLayout(),
     paragraphOrder: () => paragraphOrder(),
     setCellSelection: (cells) => setCellSelection(cells),
@@ -3784,7 +3784,8 @@ export function mountPaginatedSurface(
     if (!keepDesiredX) column.x = null;
     // Build both endpoints before writing a native range. Without this,
     // a virtualized page can leave the old DOM selection in place.
-    if (commitPaintOwed || !bodySelection.pagesBuilt(materializedSet)) {
+    const paints = commitPaintOwed || !bodySelection.pagesBuilt(materializedSet);
+    if (paints) {
       selectionSync.noteModelMoved();
       if (commitPaintOwed && follow === 'caret') caretFollowPending = true;
       // A new page must not scroll the viewport when the caller disabled follow.
@@ -3803,7 +3804,8 @@ export function mountPaginatedSurface(
     renderCommentHighlights();
     const nextActive = contentControlAtCaret()?.id ?? null;
     const nextToc = tocAtPosition(session.part(), selection.head)?.id;
-    if (previousActive !== nextActive || previousToc !== nextToc) {
+    // The paint above shows the furniture of this selection already.
+    if (!paints && (previousActive !== nextActive || previousToc !== nextToc)) {
       render(false);
     }
     publishLocalCollaborationSelection();
@@ -5984,7 +5986,7 @@ export function mountPaginatedSurface(
    * selection — so the caret stays where the user left it rather than jumping to the top.
    * False when the mark is in another story: see `historySelectionIn`.
    */
-  function restoreSelection(mark: HistoryMark | null): boolean {
+  function restoreSelection(mark: HistoryMark | null, showsCaret = false): boolean {
     // History restores text, input locale, and selection together. Retire pending typing
     // formats so the restored caret cannot inherit formatting armed against the old tree.
     pendingFormats = null;
@@ -6009,13 +6011,17 @@ export function mountPaginatedSurface(
     const shared = !!collaborationSession;
     const order = bodySelection.order(mark);
     const next = historySelectionIn(editingLayout(), order, mark, selection, shared, far.length);
-    setSelection(
-      next.selection,
-      false,
-      historyKeepsDomSelection ? 'none' : 'caret',
-      undefined,
-      historyKeepsDomSelection
-    );
+    const restore = () =>
+      setSelection(
+        next.selection,
+        false,
+        historyKeepsDomSelection ? 'none' : 'caret',
+        undefined,
+        historyKeepsDomSelection
+      );
+    const isCaret = selectionsEqual(next.selection, collapsedAt(next.selection.head));
+    if (showsCaret && next.inStory && isCaret) caretView.beforePaint(restore);
+    else restore();
     payOwedPaint(); // A form can decline the selection and leave this paint pending.
     return next.inStory;
   }

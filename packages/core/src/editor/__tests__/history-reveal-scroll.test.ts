@@ -148,6 +148,33 @@ test('undo still brings an edit on another page into view', () => {
   expect(scroller.scrollTop).toBeLessThan(600);
 });
 
+test('undo and redo of an edit on another page paint once, where the view ends', () => {
+  const { editor, scroller } = mount();
+  const surface = editor.surface!;
+  caretAt(editor, 'paragraph 0');
+  surface.type('x');
+  const paints: { top: number; pages: string[] }[] = [];
+  surface.observePaint({
+    afterPaint: ({ pagesLayer }) =>
+      void paints.push({
+        top: scroller.scrollTop,
+        pages: [...pagesLayer.querySelectorAll<HTMLElement>('[data-materialized="true"]')].map(
+          (sheet) => sheet.dataset.pageIndex!
+        ),
+      }),
+  });
+  for (const step of ['undo', 'redo'] as const) {
+    scrollTo(editor, scroller, 'paragraph 150');
+    paints.length = 0;
+    expect(editor.exec({ type: step }).ok).toBe(true);
+    expect(paints).toHaveLength(1);
+    expect(paints[0]!.top).toBe(scroller.scrollTop);
+    expect(paints[0]!.top).toBeLessThan(600);
+    expect(paints[0]!.pages[0]).toBe('0');
+    expect(paints[0]!.pages.length).toBeLessThan(4);
+  }
+});
+
 test('undo of typing far down a long table follows the caret there', () => {
   const { editor, scroller } = mount();
   caretAt(editor, 'left 79');
