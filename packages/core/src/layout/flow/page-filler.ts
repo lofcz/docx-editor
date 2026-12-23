@@ -16,6 +16,7 @@
 import type { StoryFacts } from '../../store/story-index/story-facts.ts';
 import type { BlockBox, BoxPart, LineProfile } from '../boxes/block-box.ts';
 import type { PageGeometry } from '../page-geometry.ts';
+import type { PageNotes } from './fill/note-room.ts';
 import type { FlowPlace, FlowToken } from './flow-token.ts';
 import type { PageFill } from './page-entry.ts';
 
@@ -67,6 +68,8 @@ export interface SectionFlow {
   readonly sharesSheet: boolean;
   /** Its columns end at one height, because the next section shares the sheet. */
   readonly balances: boolean;
+  /** Its page numbers restart here (`w:pgNumType/@w:start`, ECMA-376 Part 1, 17.6.12). */
+  readonly restart?: number;
 }
 
 export interface ColumnPlace {
@@ -80,6 +83,11 @@ export interface ColumnPlace {
  */
 export interface FlowFacts {
   section(section: string): SectionFlow;
+  /**
+   * What the footnotes of a page are measured with: its own, and those that go on from the page
+   * before. Absent for a story without footnotes.
+   */
+  footnotes?(environment: PageEnvironment, height: number): PageNotes;
   /** The sums before a block: list numbers, note numbers, sections. */
   before(block: string): StoryFacts;
   /** The paragraph that a table positioned on the page or margin is anchored to. */
@@ -102,6 +110,13 @@ export interface PageEnvironment {
   readonly headerBottom: number;
   readonly footerTop: number;
   readonly notesRestart: 'continuous' | 'section' | 'page';
+  /**
+   * A blank sheet has to stand before the page, so that its section opens on an odd or an even
+   * page. The filler answers it as a page of its own, unless the token says that it stands there.
+   */
+  readonly needsBlank?: true;
+  /** The number that the page restarts at, and what this environment read of its place. */
+  readonly place?: Pick<PageFill<unknown>, 'restart' | 'parity' | 'sequenceParity' | 'sheetParity'>;
 }
 
 /** Lines of one paragraph broken beside the floats of one page. */

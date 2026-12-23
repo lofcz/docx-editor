@@ -72,6 +72,18 @@ export class NoteBox {
     );
   }
 
+  /** The bottom of the first line, or 0 when the note does not open with text. */
+  get firstLine(): number {
+    const [first] = this.laid.fragments;
+    const line = first?.kind === 'paragraph' ? first.lines[0] : undefined;
+    return line ? line.box.y + line.box.height : 0;
+  }
+
+  /** The blocks of the note, with their places in it. */
+  get blocks(): readonly BlockFragmentRecord[] {
+    return this.laid.fragments;
+  }
+
   /** The height that is left from a place on. */
   heightFrom(from: FlowPlace | null): number {
     return this.rest(from).height;

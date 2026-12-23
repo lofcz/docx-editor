@@ -1,0 +1,84 @@
+// The footnotes of a document for its pages: what each page measures them with, and the records
+// that the page shows.
+
+import { parseNoteScopeId } from '../../store/package/note-nodes.ts';
+import type { NoteReference } from '../boxes/block-box.ts';
+import { hasCompatibilityRule } from '../compatibility/compatibility-rules.ts';
+import { noteAreaKeepsNoticeRoom, placeContinuationNotice } from '../note-continuation-notice.ts';
+import type { LayoutBox, NoteAreaRecord } from '../semantic-records.ts';
+import type { PlacedNotes } from './page-filler.ts';
+import type { PageNotes } from './fill/note-room.ts';
+import { separatorRecord, type NotesPage, type NoteStories } from './note-stories.ts';
+
+export class Footnotes {
+  constructor(private readonly stories: NoteStories) {}
+
+  on(page: NotesPage): PageNotes {
+    const { stories } = this;
+    const { compatibilityMode } = stories.input;
+    const stands = this.positionIn(page.section);
+    const collected = stands === 'sectEnd' || stands === 'docEnd';
+    const heightOf = (kind: PlacedNotes['separator']) =>
+      stories.separator(kind, 'footnote', page).flowHeight;
+    return {
+      height: page.height,
+      oneColumn: page.oneColumn,
+      beneathText: stands === 'beneathText',
+      separators: {
+        separator: heightOf('separator'),
+        continuationSeparator: heightOf('continuationSeparator'),
+      },
+      carriedSeparator: hasCompatibilityRule(compatibilityMode, 'noteContinuationKeepsSeparator')
+        ? 'separator'
+        : 'continuationSeparator',
+      notice: stories.notice(page)?.flowHeight ?? 0,
+      keepsNoticeRoom: noteAreaKeepsNoticeRoom(compatibilityMode),
+      tallRowsStay: hasCompatibilityRule(compatibilityMode, 'tallRowStaysWhole'),
+      footnote: ({ note }: NoteReference) =>
+        collected || !note.startsWith('footnote:') ? null : stories.boxOf(note, page),
+      carried({ scope }) {
+        const box = stories.boxOf(scope, page);
+        if (!box) throw new Error(`No note ${scope}`);
+        return box;
+      },
+    };
+  }
+
+  /** The records of a page's notes. `contentBox` is the text area on the sheet. */
+  record(
+    { separator, top, height, notice, pieces }: PlacedNotes,
+    page: NotesPage,
+    contentBox: LayoutBox
+  ): NoteAreaRecord {
+    const { stories } = this;
+    const { x, y, width } = contentBox;
+    const last = pieces[pieces.length - 1]!;
+    const laid = stories.separator(separator, 'footnote', page);
+    return {
+      kind: 'footnotes',
+      placement: this.positionIn(page.section) === 'beneathText' ? 'beneathText' : 'pageBottom',
+      box: { x, y: y + top, width, height },
+      separator: separatorRecord(laid, x, y + top, width),
+      notes: pieces.map((piece) => ({
+        noteKind: 'footnote' as const,
+        noteId: parseNoteScopeId(piece.scope)!.noteId,
+        scopeId: piece.scope,
+        mark: piece.opened ? null : stories.markOf(piece.scope),
+        ...(piece.opened ? { continuation: true as const } : {}),
+        box: { x, y: y + piece.y, width, height: piece.height },
+        fragments: stories.boxOf(piece.scope, page)!.fragments(piece.from, piece.to),
+      })),
+      ...placeContinuationNotice(
+        notice ? stories.notice(page) : undefined,
+        x,
+        y + last.y + last.height,
+        width
+      ),
+    };
+  }
+
+  private positionIn(section: number): string {
+    const { footnotePropsBySection: all, documentFootnoteProps } = this.stories.input;
+    return (all[section] ?? all[0] ?? documentFootnoteProps).pos;
+  }
+}

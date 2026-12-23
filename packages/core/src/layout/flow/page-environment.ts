@@ -112,6 +112,61 @@ export function environmentOf(place: PagePlace): PageEnvironment {
   return { key: environmentKey(environment), ...environment };
 }
 
+/** The pages of a document from their places. */
+export class PageEnvironments {
+  constructor(
+    private readonly sections: ReadonlyMap<string, PageSection>,
+    /**
+     * Runs of endnotes (`end-notes.ts`): the section whose sheets they go on, and the room that
+     * a page keeps at its top when it starts inside the run.
+     */
+    private readonly runs: ReadonlyMap<string, { readonly after: string; readonly top: number }>,
+    /** Even and odd pages differ in the document (`w:evenAndOddHeaders`, `w:mirrorMargins`). */
+    private readonly facingPages: boolean
+  ) {}
+
+  /** The page that starts in `section`, at its first block or later. */
+  of(section: string, counts: PageCounts, opensSection: boolean): PageEnvironment {
+    const run = this.runs.get(section);
+    const place = this.placeOf(section, counts, opensSection);
+    const environment = environmentOf(place);
+    const start =
+      opensSection && !run ? sectionStart(place.section, counts, this.facingPages) : null;
+    const parity =
+      start?.restart === undefined && numberRead(place.section) !== 'nothing'
+        ? { parity: (place.number % 2 === 0 ? 0 : 1) as 0 | 1 }
+        : {};
+    const top = run && !opensSection ? run.top : 0;
+    return {
+      ...environment,
+      section,
+      ...(top > 0
+        ? { headerBottom: environment.headerBottom + top, key: `${environment.key} ${top}` }
+        : {}),
+      ...(start?.needsBlank ? { needsBlank: true as const } : {}),
+      place: {
+        ...(start?.restart === undefined ? {} : { restart: start.restart }),
+        ...start?.read,
+        ...parity,
+      },
+    };
+  }
+
+  /** The sheet that the page shows around its text. */
+  sheet(section: string, counts: PageCounts, opensSection: boolean, fields: PageFields) {
+    return sheetOf(this.placeOf(section, counts, opensSection), fields);
+  }
+
+  private placeOf(id: string, counts: PageCounts, opensSection: boolean): PagePlace {
+    const run = this.runs.get(id);
+    const section = this.sections.get(run?.after ?? id);
+    if (!section) throw new Error(`No section ${id}`);
+    const firstOfSection = opensSection && !run;
+    const restart = firstOfSection ? section.properties.pageNumbering?.start : undefined;
+    return { section, number: restart ?? counts.number, firstOfSection };
+  }
+}
+
 /** The values that the fields of a header or footer show on one page. */
 export type PageFields = FieldPageContext & { readonly sheetNumber: number };
 

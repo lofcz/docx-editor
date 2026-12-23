@@ -234,7 +234,10 @@ export function continuedRow(
   return null;
 }
 
-function owningCell(row: TableRowFragmentRecord, ref: NoteRefSite): TableCellFragmentRecord | null {
+export function owningCell(
+  row: TableRowFragmentRecord,
+  ref: NoteRefSite
+): TableCellFragmentRecord | null {
   for (const cell of row.cells) {
     if (blocksOwn(cell.blocks, ref)) return cell;
   }
@@ -275,7 +278,7 @@ export function rowKeepsWithNext(row: TableRowFragmentRecord): boolean {
  * The first provable boundary below the reference in page coordinates. Return
  * undefined for a row-only bound and null for a clipped reference line.
  */
-function referenceLineBottom(
+export function referenceLineBottom(
   cell: TableCellFragmentRecord,
   row: TableRowFragmentRecord,
   ref: NoteRefSite,

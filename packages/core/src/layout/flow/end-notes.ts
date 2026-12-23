@@ -1,0 +1,273 @@
+// Endnotes, and footnotes that stand at the end of a section or of the document, as blocks of the
+// flow (`w:endnotePr/w:pos`, CT_EdnPos, ECMA-376 Part 1, 17.11.22).
+//
+// They follow the text as a section of their own that shares its sheet: one column over the whole
+// width, a separator first, then the paragraphs of the notes. Pages end in them by the rules of
+// every paragraph, and a long run goes on over the pages like text. A page that starts inside
+// the run keeps the room of the continuation separator at its top (`endNoteTop`).
+
+import { parseNoteScopeId } from '../../store/package/note-nodes.ts';
+import type {
+  BlockBox,
+  BlockRules,
+  LineProfile,
+  ParagraphProfile,
+  SpacingFacts,
+} from '../boxes/block-box.ts';
+import type { NoteBox } from '../boxes/note-boxes.ts';
+import { paragraphKeeps } from '../pagination-keeps.ts';
+import type {
+  BlockFragmentRecord,
+  LayoutBox,
+  NoteAreaRecord,
+  NoteStoryRecord,
+} from '../semantic-records.ts';
+import type { FlowPlace } from './flow-token.ts';
+import type { FlowBlock, PlacedBox, SectionFlow } from './page-filler.ts';
+import { separatorRecord, type NotesPage, type NoteStories } from './note-stories.ts';
+
+/** The notes that stand together at the end of a section or of the document. */
+export interface EndNoteRun {
+  /** The flow section of the run. */
+  readonly id: string;
+  /** The section whose sheets it goes on. */
+  readonly after: string;
+  readonly placement: 'sectEnd' | 'docEnd';
+  readonly scopes: readonly string[];
+}
+
+export const endNoteRunId = (after: string, placement: EndNoteRun['placement']): string =>
+  `${placement}-notes:${after}`;
+export const isEndNoteRun = (section: string): boolean => /^(sectEnd|docEnd)-notes:/.test(section);
+
+const SEPARATOR = 'separator';
+const blockId = (run: string, scope: string, block: string): string => `${run}/${scope}/${block}`;
+
+const NO_SPACING: SpacingFacts = {
+  contextual: false,
+  style: null,
+  opensWith: undefined,
+  closesWith: undefined,
+  list: null,
+  endsInList: false,
+  inList: { before: 0, after: 0 },
+  automaticBefore: false,
+  floats: false,
+};
+const PLAIN_RULES: BlockRules = {
+  spaceBefore: 0,
+  spaceAfter: 0,
+  spacing: NO_SPACING,
+  keepNext: false,
+  keepLines: false,
+  widowControl: false,
+  breakBefore: false,
+  closesSection: null,
+  groupKey: '',
+  fillKey: '',
+  borders: { top: 0, between: 0, betweenGap: 0, bottom: 0 },
+};
+
+const paragraph = (
+  offsets: readonly number[],
+  heights: readonly number[],
+  rules: Partial<BlockRules>
+): ParagraphProfile => ({
+  kind: 'paragraph',
+  lines: {
+    offsets: Int32Array.from(offsets),
+    heights: Float64Array.from(heights),
+    hangs: null,
+    topTrims: null,
+    flags: new Uint8Array(heights.length),
+  } satisfies LineProfile,
+  rules: { ...PLAIN_RULES, ...rules },
+  notes: [],
+  anchors: [],
+});
+
+/** A table of a note stands on one page, as one line. */
+function profileOf(fragment: BlockFragmentRecord): ParagraphProfile {
+  const { box } = fragment;
+  if (fragment.kind !== 'paragraph' || fragment.lines.length === 0)
+    return paragraph([0, 1], [box.height], {});
+  const { lines, props } = fragment;
+  // Borders and their spaces belong to the lines beside them.
+  const tops = lines.map((line, at) => (at === 0 ? box.y : line.box.y));
+  const heights = tops.map((top, at) => (tops[at + 1] ?? box.y + box.height) - top);
+  const offsets = [...lines.map(({ range }) => range.start), lines[lines.length - 1]!.range.end];
+  return paragraph(offsets, heights, paragraphKeeps(props));
+}
+
+const blockOf = (fragment: BlockFragmentRecord): string =>
+  fragment.kind === 'paragraph' ? fragment.paragraphId : fragment.id;
+
+interface NoteBlocks {
+  readonly blocks: readonly Pick<FlowBlock, 'id' | 'box' | 'space'>[];
+  readonly run: string;
+}
+
+export class EndNotes {
+  private readonly made = new WeakMap<NoteBox, NoteBlocks>();
+  private readonly runs = new Map<string, readonly FlowBlock[]>();
+
+  constructor(private readonly stories: NoteStories) {}
+
+  /** The run as blocks. The same notes at the same width are the same blocks. */
+  blocksOf({ id, scopes }: EndNoteRun, page: NotesPage): readonly FlowBlock[] {
+    const { flowHeight } = this.stories.separator('separator', 'endnote', page);
+    const separator = {
+      id: `${id}/${SEPARATOR}`,
+      // The first line of a note stands with the separator above it.
+      box: boxOf(this, paragraph([0, 1], [flowHeight], { keepNext: true }), page.width),
+      space: { before: 0, after: 0 },
+    };
+    const notes = scopes.flatMap((scope) => {
+      const box = this.stories.boxOf(scope, page);
+      return box ? this.noteBlocks(id, box, page.width) : [];
+    });
+    if (notes.length === 0) return [];
+    const all = [separator, ...notes];
+    const known = this.runs.get(id) ?? [];
+    const blocks = all.map((block, at): FlowBlock => {
+      const [opensSection, closesSection] = [at === 0, at === all.length - 1];
+      const old = known[at];
+      return old &&
+        (old.box === block.box || (at === 0 && old.box.input.widthPt === page.width)) &&
+        old.id === block.id &&
+        old.closesSection === closesSection
+        ? old
+        : { ...block, section: id, opensSection, closesSection };
+    });
+    this.runs.set(id, blocks);
+    return blocks;
+  }
+
+  private noteBlocks(run: string, note: NoteBox, width: number): NoteBlocks['blocks'] {
+    const known = this.made.get(note);
+    if (known?.run === run) return known.blocks;
+    let bottom = 0;
+    const { blocks: fragments } = note;
+    const blocks = fragments.map((fragment, at) => {
+      const { y, height } = fragment.box;
+      const before = Math.max(0, y - bottom);
+      bottom = y + height;
+      const isLast = at === fragments.length - 1;
+      return {
+        id: blockId(run, note.scope, blockOf(fragment)),
+        box: boxOf(fragment, profileOf(fragment), width),
+        space: { before, after: isLast ? Math.max(0, note.height - bottom) : 0 },
+      };
+    });
+    this.made.set(note, { blocks, run });
+    return blocks;
+  }
+
+  /** The room that a page keeps above notes that go on from the page before. */
+  topOf(page: NotesPage): number {
+    return this.stories.separator('continuationSeparator', 'endnote', page).flowHeight;
+  }
+
+  /**
+   * The records of the notes that a page holds, from its placed blocks. `contentBox` is the text
+   * area on the sheet, and `shift` the room that the page keeps above it (`topOf`).
+   */
+  record(
+    placed: readonly PlacedBox[],
+    blockAt: (id: string) => FlowBlock,
+    runs: ReadonlyMap<string, EndNoteRun>,
+    page: NotesPage,
+    contentBox: LayoutBox,
+    shift: number
+  ): NoteAreaRecord | null {
+    const { x, y, width } = contentBox;
+    const notes: NoteStoryRecord[] = [];
+    const separators: NonNullable<NoteAreaRecord['separator']>[] = [];
+    let placement: EndNoteRun['placement'] | null = null;
+    let [top, bottom] = [Infinity, 0];
+    const parts = placed.filter(({ block }) => isEndNoteRun(blockAt(block).section));
+    if (parts.length === 0) return null;
+    const rule = (kind: 'separator' | 'continuationSeparator', at: number): void => {
+      const laid = this.stories.separator(kind, 'endnote', page);
+      separators.push(separatorRecord(laid, x, y + at, width));
+      top = Math.min(top, at);
+      bottom = Math.max(bottom, at + laid.flowHeight);
+    };
+    if (shift > 0) rule('continuationSeparator', 0);
+    for (let at = 0; at < parts.length;) {
+      const part = parts[at]!;
+      const { section } = blockAt(part.block);
+      placement ??= runs.get(section)!.placement;
+      if (part.block === `${section}/${SEPARATOR}`) {
+        rule('separator', shift + part.y);
+        at += 1;
+        continue;
+      }
+      const scope = runs
+        .get(section)!
+        .scopes.find((name) => part.block.startsWith(blockId(section, name, '')))!;
+      const prefix = blockId(section, scope, '');
+      let last = at;
+      while (parts[last + 1]?.block.startsWith(prefix)) last += 1;
+      const box = this.stories.boxOf(scope, page)!;
+      const names = box.blocks.map(blockOf);
+      const inNote = ({ block, offset }: FlowPlace): FlowPlace => ({
+        block: block.slice(prefix.length),
+        offset,
+      });
+      const place = inNote(part.from);
+      const opens = place.block === names[0] && place.offset === startOf(box.blocks[0]!);
+      const from = opens ? null : place;
+      const end = parts[last]!;
+      const next = box.blocks[names.indexOf(end.block.slice(prefix.length)) + 1];
+      const to = end.to
+        ? inNote(end.to)
+        : next
+          ? { block: blockOf(next), offset: startOf(next) }
+          : null;
+      const fragments = box.fragments(from, to);
+      const height = to
+        ? fragments.reduce((low, { box: own }) => Math.max(low, own.y + own.height), 0)
+        : box.heightFrom(from);
+      const noteTop = shift + part.y;
+      notes.push({
+        ...parseNoteScopeId(scope)!,
+        scopeId: scope,
+        mark: opens ? this.stories.markOf(scope) : null,
+        ...(opens ? {} : { continuation: true as const }),
+        box: { x, y: y + noteTop, width, height },
+        fragments,
+      });
+      top = Math.min(top, noteTop);
+      bottom = Math.max(bottom, noteTop + height);
+      at = last + 1;
+    }
+    const [separator, ...laterSeparators] = separators;
+    return {
+      kind: 'endnotes',
+      placement: placement!,
+      box: { x, y: y + top, width, height: bottom - top },
+      ...(separator ? { separator } : {}),
+      ...(laterSeparators.length > 0 ? { laterSeparators } : {}),
+      notes,
+    };
+  }
+}
+
+const startOf = (fragment: BlockFragmentRecord): number =>
+  fragment.kind === 'paragraph' ? fragment.range.start : 0;
+
+const boxOf = (content: object, profile: ParagraphProfile, widthPt: number): BlockBox => ({
+  input: { block: '', content, widthPt, environment: 'note' },
+  profile,
+  reads: [],
+});
+
+/** A run shares the sheet of its section, in one column over the width of the text area. */
+export const endNoteSection = (width: number, left: number): SectionFlow => ({
+  columns: [{ x: 0, width }],
+  separator: false,
+  left,
+  sharesSheet: true,
+  balances: false,
+});
