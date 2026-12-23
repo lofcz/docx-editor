@@ -26,7 +26,10 @@ import * as notes from '../../store/package/note-references.ts';
 import * as furniture from '../../store/package/hf-references.ts';
 import { findTextWithoutWalk, UNCHANGED } from '../session-text-search.ts';
 import { holdsNoteReference } from '../secondary-search-reuse.ts';
-import { resolveHeaderFooterResolutionBySection } from '../../store/package/hf-references.ts';
+import {
+  resolveHeaderFooterResolutionBySection,
+  type HeaderFooterSectionResolution,
+} from '../../store/package/hf-references.ts';
 import { resolveNotesPart } from '../../store/package/note-references.ts';
 import { isNormalNote, resolvableNotesOf } from '../../store/package/note-nodes.ts';
 import { bodyStoryRoot, storyParagraphs, storyRootsOf } from '../../store/package/story-blocks.ts';
@@ -217,8 +220,11 @@ const shape = (result: DocumentSearchResult) => [
   result.matches.map((match) => `${match.scope?.kind ?? 'body'}:${match.blockId}`),
 ];
 
-/** Count the reads of the body, the notes and the other stories while `body` runs. */
-function reads<T>(body: () => T) {
+/**
+ * Count the reads of the body, the notes and the other stories while `body` runs. `sections` are
+ * the headers and footers from before: an answer that is another list was resolved again.
+ */
+function reads<T>(body: () => T, sections?: readonly HeaderFooterSectionResolution[]) {
   const spies = {
     walks: spyOn(frames, 'searchStoryParagraphs'),
     secondary: spyOn(search, 'collectSecondaryTextMatches'),
@@ -233,7 +239,8 @@ function reads<T>(body: () => T) {
     const counts = Object.fromEntries(
       Object.entries(spies).map(([name, spy]) => [name, spy.mock.calls.length])
     ) as Record<keyof typeof spies, number>;
-    return { value, ...counts };
+    const resolved = spies.sections.mock.results.filter((answer) => answer.value !== sections);
+    return { value, ...counts, sections: resolved.length };
   } finally {
     for (const spy of Object.values(spies)) spy.mockRestore();
   }
@@ -490,10 +497,11 @@ describe('early Find answers with headers, footers and notes', () => {
       const session = open(fixture(size, 7));
       const options: DocumentSearchOptions = { stories: 'all' };
       const original = session.findText('key', options);
+      const sections = session.headerFooterResolutionBySection();
       const target = bodyParagraphs(session)[1]!;
       expect(holdsNoteReference(target)).toBe(false);
       session.applyTreeOps([{ op: 'insertText', paragraphId: target.id, offset: 0, text: 'key ' }]);
-      const early = reads(() => findTextWithoutWalk(session.findText, 'key', options));
+      const early = reads(() => findTextWithoutWalk(session.findText, 'key', options), sections);
       if (!early.value || early.value === UNCHANGED) throw new Error('expected an early answer');
       expect(early.value).toEqual(complete(session, 'key', options));
       expect(early).toMatchObject({
@@ -514,7 +522,7 @@ describe('early Find answers with headers, footers and notes', () => {
         const check = reads(() => findTextWithoutWalk(session.findText, 'key', options));
         expect(check).toMatchObject({ value: UNCHANGED, walks: 0, references: 0, occurrences: 1 });
       }
-      const refresh = reads(() => session.findText('key', options));
+      const refresh = reads(() => session.findText('key', options), sections);
       expect(refresh.value).toEqual(complete(session, 'key', options));
       expect(refresh).toMatchObject({
         walks: 0,
