@@ -119,6 +119,7 @@ import { paintPageChangeBars, type ChangeBarsMode } from './semantic-paint-chang
 import { applyHeaderFooterPaintChrome } from './semantic-paint-hf-chrome.ts';
 import { sheetPage } from '../layout/flow/view/page-place.ts';
 import { sheetContext, sheetsToDraw } from './semantic-paint-sheets.ts';
+import { paintTextOnly } from './semantic-paint-text-only.ts';
 import { characterFillLayer } from './semantic-paint-character-fill.ts';
 import {
   paintHeaderFooterLayer,
@@ -1908,11 +1909,8 @@ export function paintSemanticLayoutWithAuthorSlots(
   options: PaintOptions & { readonly minimumFontPx?: number },
   authorSlots?: ReadonlyMap<string, number>,
   furnitureText: 'text' | 'attribute' = 'attribute',
-  beforePaint?: (
-    retainedPages: ReadonlySet<number>,
-    preserveParagraphRoots: PreserveParagraphRoots
-  ) => void
-): void {
+  beforePaint?: BeforePaint
+): 'text' | 'pages' {
   captureUnsupportedElementFocus(container);
   adoptPaintedTextSheet(container);
   container.classList.toggle('docx-show-paragraph-marks', options.showParagraphMarks ?? false);
@@ -2017,6 +2015,20 @@ export function paintSemanticLayoutWithAuthorSlots(
   const drawn = sheetsToDraw(layoutPages, options.materialize);
   /** The sheet in the DOM that shows a page, wherever it stood. */
   const priorOf = (id: string): RetainedPage | undefined => previous?.byId.get(id);
+  const sameFurniture =
+    parametersUnchanged &&
+    previous.activeHeaderFooterRId === resolved.activeHeaderFooterRId &&
+    previous.activeHeaderFooterPageIndex === resolved.activeHeaderFooterPageIndex;
+  if (
+    sameFurniture &&
+    !chromeChanged &&
+    (!beforePaint || beforePaint.keepsText) &&
+    paintTextOnly(container, layoutPages, drawn, resolved.scale)
+  ) {
+    container.dataset.revision = String(layout.revision);
+    notifyUnsupportedElementsPaint(container);
+    return 'text';
+  }
   const records = new Map<string, PageRecord>();
   for (const { view, materialized } of drawn) {
     const prior = materialized && priorOf(view.id);
@@ -2188,21 +2200,15 @@ export function paintSemanticLayoutWithAuthorSlots(
     }
     container.insertBefore(entry.element, cursor);
   }
-  const sameFurniture =
-    parametersUnchanged &&
-    previous.activeHeaderFooterRId === resolved.activeHeaderFooterRId &&
-    previous.activeHeaderFooterPageIndex === resolved.activeHeaderFooterPageIndex;
   applyHeaderFooterPaintChrome(visible, resolved, sameFurniture ? previous.visible : undefined);
   notifyUnsupportedElementsPaint(container);
+  return 'pages';
 }
 import { tabLeaderPattern } from '../layout/tab-leader-pattern.ts';
 import { plainLineForPaint } from './plain-line-paint.ts';
 import { equalBlockElement } from './semantic-paint-block-reuse.ts';
 import { reconcileSheetChangeBars, reconcilePageBlocks } from './semantic-paint-page-blocks.ts';
-import {
-  prepareParagraphRootPaint,
-  type PreserveParagraphRoots,
-} from './semantic-paint-paragraph-roots.ts';
+import { prepareParagraphRootPaint, type BeforePaint } from './semantic-paint-paragraph-roots.ts';
 import {
   recordParagraphChildren,
   retainOrPatchParagraph,

@@ -7,7 +7,7 @@ import { expect, test } from 'bun:test';
 import { mountPaginatedSurface } from '../../editor/paginated-surface.ts';
 import type { SemanticLayout } from '../../layout/semantic-records.ts';
 import { docx } from '../../editor/__tests__/paginated-surface-fixtures.ts';
-import { paintSemanticLayout } from '../semantic-paint.ts';
+import { paintSemanticLayout, paintSemanticLayoutWithAuthorSlots } from '../semantic-paint.ts';
 
 const run = (text: string, bold = false) =>
   `<w:r>${bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -15,7 +15,10 @@ const plain = 'Žluťoučký kůň úpěl ďábelské ódy a neslyšel ozvěnu. 
 const body =
   `<w:p>${run(plain)}</w:p>` +
   `<w:p>${run('Zadání: ', true)}${run(plain)}${run('konec', true)}${run(' – „uvozovky“.')}</w:p>` +
-  `<w:p><w:pPr><w:jc w:val="both"/></w:pPr>${run(plain)}</w:p>`;
+  `<w:p><w:pPr><w:jc w:val="both"/></w:pPr>${run(plain)}</w:p>` +
+  '<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>' +
+  `<w:tc><w:tcPr/><w:p>${run('Buňka vedle')}</w:p></w:tc>` +
+  `<w:tc><w:tcPr/><w:p>${run('Krátký text buňky')}</w:p></w:tc></w:tr></w:tbl><w:p/>`;
 
 function layouts(paragraph: number, offset: number): [SemanticLayout, SemanticLayout] {
   const mounted = mountPaginatedSurface(document.createElement('div'), docx(body), {
@@ -52,4 +55,33 @@ for (const [name, paragraph, kept] of [
     expect(host.innerHTML).toBe(fresh.innerHTML);
     expect(lines(host)).toEqual(old);
     if (kept) expect(lines(host).map((line) => [...line.children])).toEqual(runs);
+  });
+
+for (const [name, paragraph] of [
+  ['the body', 0],
+  ['a cell', 4],
+] as const)
+  test(`a key in ${name} calls no host that borrowed elements`, () => {
+    const [before, after] = layouts(paragraph, 5);
+    const host = document.createElement('div');
+    let calls = 0;
+    const paint = (layout: SemanticLayout, keepsText: boolean) =>
+      paintSemanticLayoutWithAuthorSlots(
+        host,
+        layout,
+        { scale: 1 },
+        undefined,
+        'attribute',
+        Object.assign(() => void (calls += 1), { keepsText })
+      );
+    paint(before, true);
+    expect(calls).toBe(1);
+    expect(paint(after, true)).toBe('text');
+    expect(calls).toBe(1);
+    const text = host.innerHTML;
+    // The next paint compares with what this one wrote.
+    paint(before, false);
+    expect(calls).toBe(2);
+    expect(paint(after, false)).toBe('pages');
+    expect(host.innerHTML).toBe(text);
   });

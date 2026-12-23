@@ -1,4 +1,7 @@
-import { retainPaintedParagraph } from './semantic-paint-paragraph-children.ts';
+import {
+  planPlainParagraphTextPatch,
+  retainPaintedParagraph,
+} from './semantic-paint-paragraph-children.ts';
 import type {
   BlockFragmentRecord,
   LayoutBox,
@@ -252,6 +255,96 @@ function reflowBlocks(
   }
   return blocks;
 }
+
+const NO_CELLS: ReadonlySet<string> = new Set(['cells']);
+const NO_BLOCKS: ReadonlySet<string> = new Set(['blocks']);
+const NO_ROWS: ReadonlySet<string> = new Set(['rows']);
+
+/**
+ * The writes that show `after` in a painted table where only the text of paragraphs differs, or
+ * null, with nothing touched.
+ */
+export function planTableTextPatch(
+  element: HTMLElement,
+  before: TableFragmentRecord,
+  after: TableFragmentRecord,
+  scale: number
+): (() => void) | null {
+  const painted = tables.get(element);
+  if (
+    painted?.fragment !== before ||
+    before.rows.length !== after.rows.length ||
+    !sameRecordExcept(before, after, NO_ROWS)
+  )
+    return null;
+  const writes: (() => void)[] = [];
+  const rows = new Map(painted.rows);
+  for (let at = 0; at < after.rows.length; at += 1) {
+    const [old, next] = [before.rows[at]!, after.rows[at]!];
+    if (old === next) continue;
+    const row = painted.rows.get(old);
+    if (
+      row?.children.length !== next.cells.length ||
+      old.cells.length !== next.cells.length ||
+      !sameRecordExcept(old, next, NO_CELLS)
+    )
+      return null;
+    for (let index = 0; index < next.cells.length; index += 1) {
+      if (old.cells[index] === next.cells[index]) continue;
+      const cell = row.children[index] as HTMLElement;
+      const write = planCellTextPatch(cell, old.cells[index]!, next.cells[index]!, scale);
+      if (!write) return null;
+      writes.push(write);
+    }
+    rows.delete(old);
+    rows.set(next, row);
+  }
+  return () => {
+    for (const write of writes) write();
+    tables.set(element, { fragment: after, rows });
+  };
+}
+
+function planCellTextPatch(
+  element: HTMLElement,
+  before: TableCellFragmentRecord,
+  after: TableCellFragmentRecord,
+  scale: number
+): (() => void) | null {
+  const painted = cells.get(element);
+  if (
+    painted?.cell !== before ||
+    painted.blocks.length !== after.blocks.length ||
+    before.blocks.length !== after.blocks.length ||
+    !sameRecordExcept(before, after, NO_BLOCKS)
+  )
+    return null;
+  const writes: (() => void)[] = [];
+  for (let index = 0; index < after.blocks.length; index += 1) {
+    const [old, next] = [before.blocks[index]!, after.blocks[index]!];
+    if (old === next) continue;
+    const block = painted.blocks[index]!;
+    const write =
+      old.kind === 'paragraph' && next.kind === 'paragraph'
+        ? planPlainParagraphTextPatch(
+            block,
+            old,
+            next,
+            scale * (Number(block.dataset.docxScaled) || 1)
+          )
+        : old.kind === 'table' && next.kind === 'table'
+          ? planTableTextPatch(block, old, next, scale)
+          : null;
+    // Layout may place a row anew with equal text in its other cells.
+    if (!write && !sameRecordExcept(old, next, NOTHING)) return null;
+    if (write) writes.push(write);
+  }
+  return () => {
+    for (const write of writes) write();
+    cells.set(element, { ...painted, cell: after });
+  };
+}
+const NOTHING: ReadonlySet<string> = new Set();
 
 /** Reuse a painted cell for `after`, or refuse with nothing changed. */
 function reflowCell(

@@ -23,6 +23,15 @@ export type PreserveParagraphRoots = (
   homeOf?: (root: HTMLElement) => ChildNode
 ) => boolean;
 
+/** Called before a paint that can move or replace elements a host borrowed. */
+export type BeforePaint = ((
+  retainedPages: ReadonlySet<number>,
+  preserveParagraphRoots: PreserveParagraphRoots
+) => void) & {
+  /** The hosts need no call when only text in place changes: every element stays. */
+  readonly keepsText?: boolean;
+};
+
 /** Keep the block roots only when each painted paragraph can keep its existing outer element. */
 function planParagraphRootPaint(
   prior: RetainedPage,

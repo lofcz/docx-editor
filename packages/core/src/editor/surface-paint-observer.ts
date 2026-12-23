@@ -1,4 +1,7 @@
-import type { PreserveParagraphRoots } from '../output/semantic-paint-paragraph-roots.ts';
+import type {
+  BeforePaint,
+  PreserveParagraphRoots,
+} from '../output/semantic-paint-paragraph-roots.ts';
 export type { PreserveParagraphRoots } from '../output/semantic-paint-paragraph-roots.ts';
 import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
 import type { SemanticLayout } from '../layout/semantic-records.ts';
@@ -28,6 +31,12 @@ export interface SurfacePaintObserver {
     preserveParagraphRoots?: PreserveParagraphRoots
   ): void;
   afterPaint(frame: SurfacePaintFrame): void;
+  /**
+   * The frame differs from the last one only in the text of paragraphs that kept their lines in
+   * place. Every painted element is the same node, also a borrowed one, so `beforePaint` was not
+   * called and there is nothing to attach. Without this method the host gets a whole paint.
+   */
+  textPainted?(frame: SurfacePaintFrame): void;
   /** Release host resources when this surface is destroyed or its document is replaced. */
   destroyed?(): void;
 }
@@ -54,9 +63,9 @@ export function destroyPaintObservers(observers: Set<SurfacePaintObserver>): voi
 export function createPaintObservers(repaint: () => void, parked: () => boolean) {
   const observers = new Set<SurfacePaintObserver>();
   let lastFrame: SurfacePaintFrame | null = null;
-  function beforePaint(retainedPages: ReadonlySet<number>, preserve: PreserveParagraphRoots): void {
+  const callAll = (retainedPages: ReadonlySet<number>, preserve: PreserveParagraphRoots): void => {
     for (const observer of observers) observer.beforePaint?.(retainedPages, preserve);
-  }
+  };
   return {
     subscribe(observer: SurfacePaintObserver) {
       observers.add(observer);
@@ -67,16 +76,21 @@ export function createPaintObservers(repaint: () => void, parked: () => boolean)
         if (observers.delete(observer)) observer.beforePaint?.();
       };
     },
-    preparePaint() {
+    preparePaint(): BeforePaint | undefined {
       lastFrame = null;
       // Only compute retained pages when a host borrows painted elements.
-      for (const observer of observers) if (observer.beforePaint) return beforePaint;
-      return undefined;
+      const lenders = [...observers].filter((observer) => observer.beforePaint);
+      if (lenders.length === 0) return undefined;
+      const keepsText = lenders.every((observer) => observer.textPainted);
+      return Object.assign((...paint: Parameters<BeforePaint>) => callAll(...paint), { keepsText });
     },
-    afterPaint(frame: SurfacePaintFrame) {
+    /** `text`: the paint wrote text in place, and called no `beforePaint`. */
+    afterPaint(frame: SurfacePaintFrame, wrote: 'text' | 'pages') {
       lastFrame = frame;
       for (const observer of [...observers]) {
-        if (observers.has(observer)) observer.afterPaint(frame);
+        if (!observers.has(observer)) continue;
+        if (wrote === 'text' && observer.textPainted) observer.textPainted(frame);
+        else observer.afterPaint(frame);
       }
     },
     destroy() {
