@@ -42,6 +42,8 @@ export interface Wanted {
   readonly columns?: boolean;
   readonly headers?: boolean;
   readonly notes?: boolean;
+  /** Half of the references name an earlier note, some with a mark of their own. */
+  readonly repeats?: boolean;
 }
 
 /** `length`: sections with that many times as many paragraphs. */
@@ -55,9 +57,16 @@ export function document(seed: number, wanted: Wanted, length = 1) {
   const counts = { footnote: 0, endnote: 0 };
   const reference = (): string => {
     const kind = share(70) ? 'footnote' : 'endnote';
+    if (wanted.repeats && counts[kind] > 0 && share(50)) {
+      const id = 1 + random(counts[kind]);
+      return share(20)
+        ? `<w:r><w:${kind}Reference w:id="${id}" w:customMarkFollows="1"/><w:t>*</w:t></w:r>`
+        : `<w:r><w:${kind}Reference w:id="${id}"/></w:r>`;
+    }
     const id = (counts[kind] += 1);
+    const mark = wanted.repeats ? `<w:r><w:${kind}Ref/></w:r>` : '';
     notes[kind] +=
-      `<w:${kind} w:id="${id}"><w:p>${run('note words '.repeat(1 + random(12)))}</w:p></w:${kind}>`;
+      `<w:${kind} w:id="${id}"><w:p>${mark}${run('note words '.repeat(1 + random(12)))}</w:p></w:${kind}>`;
     return `<w:r><w:${kind}Reference w:id="${id}"/></w:r>`;
   };
   let body = '';

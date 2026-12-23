@@ -39,6 +39,7 @@ export interface Piece {
   readonly noteNav?: {
     readonly scopeId: string;
     readonly direction: 'to-note' | 'to-body';
+    readonly reference?: string;
   };
   /** Zero-width `w:ptab` destination metadata. */
   readonly positionalTab?: PositionalTab;

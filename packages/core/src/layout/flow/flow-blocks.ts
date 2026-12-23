@@ -12,6 +12,7 @@ import { spaceBeside } from '../boxes/neighbour-spacing.ts';
 import type { ParagraphBox, ParagraphBoxes } from '../boxes/paragraph-boxes.ts';
 import type { ParagraphLinesContext } from '../boxes/paragraph-lines.ts';
 import { TableBoxes } from '../boxes/table-boxes.ts';
+import { instanceParts } from '../note-projection.ts';
 import { savedBreakAfterMark } from '../saved-page-boundary.ts';
 import type { ResolvedListItem } from '../list-resolve.ts';
 import type { PreparedBlock } from '../section-prepass-types.ts';
@@ -149,7 +150,8 @@ export class FlowBlocks {
     const { changedNotes } = options;
     const refersToChange = ({ box: { profile } }: FlowBlock): boolean =>
       changedNotes.size > 0 &&
-      (profile.kind === 'table' || profile.notes.some(({ note }) => changedNotes.has(note)));
+      (profile.kind === 'table' ||
+        profile.notes.some(({ note }) => changedNotes.has(instanceParts(note).scopeId)));
     if (
       last &&
       viewStays &&

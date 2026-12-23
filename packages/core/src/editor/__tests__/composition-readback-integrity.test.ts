@@ -337,9 +337,10 @@ describe('a paragraph the page repeats is read back ONCE, from the copy the care
       expect(surface.enterNote('footnote:1')).toBe(true);
       const id = surface.session.paragraphIdsIn(scope)[0]!;
       const copies = spansOf(container, id);
-      expect(copies.length).toBeGreaterThan(2);
+      expect(copies).toHaveLength(2);
       caretAt(surface, id, 9);
-      composeInto(container, copies[copies.length - 1]!, `text${COMPOSED}`);
+      const last = copies[1]!;
+      composeInto(container, last, `${last.textContent}${COMPOSED}`);
       expect(surface.state().lastRejection).toBeNull();
       expect(surface.session.storyText(scope)).toBe(`Note text${COMPOSED}`);
     });

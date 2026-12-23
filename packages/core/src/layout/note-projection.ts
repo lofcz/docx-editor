@@ -39,6 +39,13 @@ export interface NoteMarkContext {
    */
   readonly marks: ReadonlyMap<string, string | null>;
   /**
+   * The marks of further references to a note that an earlier one names, by the reference in the
+   * document (CT_FtnEdnRef, ECMA-376 Part 1, 17.11.14). `marks` holds that of the first one.
+   */
+  readonly repeats?: ReadonlyMap<string, string | null>;
+  /** The mark of the note story being laid out, where it is not that of `marks`. */
+  readonly activeMark?: string | null;
+  /**
    * When set, every automatic mark measures at least this string's width (eachPage
    * reservation). The string is the widest-measuring candidate under the effective mark
    * style (actual marks plus a bounded per-section value window) — not merely the longest
@@ -88,6 +95,24 @@ export interface ProjectedNoteMark {
   readonly noteId: number | null;
   readonly nav?: NoteNavDirection;
   readonly scopeId?: string;
+  /** See {@link noteInstance}. */
+  readonly reference?: string;
+}
+
+/**
+ * The name of a note as one reference shows it. Further references to a note have a copy of it
+ * each, with a number of its own, so its scope alone does not name them.
+ */
+export const noteInstance = (scopeId: string, reference: string | undefined): string =>
+  reference === undefined ? scopeId : `${scopeId}@${reference}`;
+
+/** The scope of an instance, and the reference that it belongs to. */
+export function instanceParts(name: string): {
+  readonly scopeId: string;
+  readonly reference?: string;
+} {
+  const at = name.indexOf('@');
+  return at < 0 ? { scopeId: name } : { scopeId: name.slice(0, at), reference: name.slice(at + 1) };
 }
 
 /** Resolve display text for a noteReference / noteRef node under a mark context. */
@@ -136,6 +161,7 @@ export function projectedNoteMarkText(
     ...(nav ? { nav } : {}),
     ...(scopeId ? { scopeId } : {}),
   };
+  const repeat = isBodyRef ? context?.repeats?.has(node.id) === true : false;
 
   if (isBodyRef && authoredId !== null && customMarkFollows(node)) {
     return { text: '', ...base };
@@ -152,7 +178,11 @@ export function projectedNoteMarkText(
     return { text: '', ...base };
   }
 
-  const mark = context.marks.get(key);
+  const mark = repeat
+    ? context.repeats!.get(node.id)
+    : !isBodyRef && authoredId === null && context.activeMark !== undefined
+      ? context.activeMark
+      : context.marks.get(key);
   if (mark === null || mark === undefined) return { text: '', ...base };
 
   // eachPage: paint the real mark, measure at least the reserved width so 9→10 cannot
@@ -162,9 +192,10 @@ export function projectedNoteMarkText(
       text: mark,
       measureText: context.reservedMarkText,
       ...base,
+      ...(repeat ? { reference: node.id } : {}),
     };
   }
-  return { text: mark, ...base };
+  return { text: mark, ...base, ...(repeat ? { reference: node.id } : {}) };
 }
 
 /** Parse `footnote:N` / `endnote:N` when it matches `expectedKind`. */
@@ -231,6 +262,7 @@ export function noteMarksCacheToken(context: NoteMarkContext | undefined): strin
     context.reservedMarkText ?? null,
     context.activeNoteKey ?? null,
     ...(context.measureSeparatorMarkers ? [true] : []),
+    ...(context.repeats ? [[...context.repeats]] : []),
   ]);
   // HASHED to a constant width, because this reaches the key of every paragraph in the
   // document, not just the section context. A thousand-note document would otherwise carry
@@ -259,7 +291,11 @@ export function noteAtomPiece(
   readonly text: string;
   readonly extras: {
     readonly measureText?: string;
-    readonly noteNav?: { readonly scopeId: string; readonly direction: NoteNavDirection };
+    readonly noteNav?: {
+      readonly scopeId: string;
+      readonly direction: NoteNavDirection;
+      readonly reference?: string;
+    };
     readonly noteSeparator?: 'separator' | 'continuationSeparator';
   };
 } | null {
@@ -268,7 +304,11 @@ export function noteAtomPiece(
   if (!projected || (projected.text.length === 0 && !projected.measureText)) return null;
   const noteNav =
     projected.scopeId && projected.nav
-      ? { scopeId: projected.scopeId, direction: projected.nav }
+      ? {
+          scopeId: projected.scopeId,
+          direction: projected.nav,
+          ...(projected.reference ? { reference: projected.reference } : {}),
+        }
       : undefined;
   return {
     text: projected.text.length > 0 ? projected.text : (projected.measureText ?? ''),

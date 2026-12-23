@@ -10,6 +10,7 @@ import { groupOpeningExtentPt, groupOpeningGapPt } from '../paragraph-fragment-b
 import type { ResolvedListItem } from '../list-resolve.ts';
 import { paragraphBorderExtentPt, paragraphBreaksBefore } from '../paragraph-style.ts';
 import { holdsOnlyPageBreak, type PendingLine } from '../pending-line.ts';
+import { noteInstance } from '../note-projection.ts';
 import { sectionClosing } from '../section-mark-break.ts';
 import type { StyleCascadeTable } from '../style-cascade.ts';
 import { pageTopLine } from '../suppress-top-spacing.ts';
@@ -94,7 +95,11 @@ function notesOf(lines: readonly PendingLine[]): readonly NoteReference[] {
   for (let line = 0; line < lines.length; line += 1)
     for (const { noteNav, range } of lines[line]!.spans)
       if (noteNav?.direction === 'to-note')
-        notes.push({ note: noteNav.scopeId, offset: range.start, line });
+        notes.push({
+          note: noteInstance(noteNav.scopeId, noteNav.reference),
+          offset: range.start,
+          line,
+        });
   return notes;
 }
 

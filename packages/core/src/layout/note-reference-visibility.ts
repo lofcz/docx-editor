@@ -86,6 +86,7 @@ export function collectBodyNoteReferences(
 ): readonly {
   readonly noteKind: NoteKind;
   readonly noteId: number;
+  readonly nodeId: string;
   readonly paragraphId: string;
   readonly atomOffset: number;
   readonly customMarkFollows: boolean;
@@ -102,6 +103,7 @@ export function collectBodyNoteReferences(
   return hits.map((hit) => ({
     noteKind: hit.noteKind,
     noteId: hit.noteId,
+    nodeId: hit.nodeId,
     paragraphId: hit.paragraphId,
     atomOffset: hit.atomOffset,
     customMarkFollows: hit.customMarkFollows,

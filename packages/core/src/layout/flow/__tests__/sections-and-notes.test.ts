@@ -160,7 +160,12 @@ function pagesOf(built: ReturnType<typeof document>) {
     notes: input,
   });
   const stories = new NoteStories(input, marks);
-  const listedRuns = endNoteRuns(hits, input, new Map(furniture.map((_, at) => [at, `s${at}`])));
+  const listedRuns = endNoteRuns(
+    hits,
+    input,
+    marks,
+    new Map(furniture.map((_, at) => [at, `s${at}`]))
+  );
   const runs = new Map(listedRuns.map((own) => [own.id, own]));
   const [footnotes, endNotes] = [new Footnotes(stories, listedRuns), new EndNotes(stories)];
   const pageOf = (section: number, height: number): NotesPage => ({

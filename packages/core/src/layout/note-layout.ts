@@ -207,6 +207,8 @@ export interface LayoutNoteStoryOptions {
   readonly maxFlowHeightPt?: number;
   /** Resolves inline drawing support for the notes part a story lives in. */
   readonly drawingsForPart?: (ownerPartName: string) => NoteStoryDrawings | undefined;
+  /** The copy of the note that one further reference shows, with its own mark (`noteInstance`). */
+  readonly copy?: { readonly reference: string; readonly mark: string | null };
   /** Lays out the rest of the note only, from a place inside a paragraph (`boxes/note-boxes.ts`). */
   readonly from?: { readonly block: string; readonly offset: number };
   /**
@@ -316,6 +318,7 @@ export function layoutNoteStory(
   const noteMarks: NoteMarkContext = {
     ...(options.noteMarks ?? { marks: new Map() }),
     activeNoteKey: scopeId,
+    ...(options.copy ? { activeMark: options.copy.mark } : {}),
     ...(measureSeparatorMarkers ? { measureSeparatorMarkers: true as const } : {}),
   };
 
@@ -359,6 +362,7 @@ export function layoutNoteStory(
       // pass's shared context, not the per-story copy above: the token is memoized per context
       // object, and a fresh copy per note would re-serialize every mark for every note.
       (options.noteMarks ? `|nm:${noteMarksCacheToken(options.noteMarks)}` : '') +
+      (options.copy ? `|copy:${JSON.stringify(options.copy.mark)}` : '') +
       `|${scopeId}`,
     nextLineId: () => `${prefix}-line-${lineCounter++}`,
     styleCascade: options.styleCascade,
@@ -465,7 +469,7 @@ export function layoutNoteCached(
   cache: NoteStoryLayoutCache | undefined
 ): NoteStoryLayout | null {
   if (!cache) return layoutNoteById(part, noteId, contentWidth, opts);
-  const key = `${part?.name ?? 'none'}\0${noteId}\0${contentWidth}\0${opts.lineGridPitchPt ?? ''}`;
+  const key = `${part?.name ?? 'none'}\0${noteId}\0${contentWidth}\0${opts.lineGridPitchPt ?? ''}\0${opts.copy?.reference ?? ''}`;
   let laid = cache.get(key);
   if (laid === undefined) cache.set(key, (laid = layoutNoteById(part, noteId, contentWidth, opts)));
   return laid;

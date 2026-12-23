@@ -159,7 +159,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
       sectionColumns: properties.columns,
       opensDocument: bodies[0] === blocks[0],
       paragraphLineUnitPt: sectionLineGridPt(section?.properties),
-      ...(properties.pageBorders ? { sectionPageBorders: properties.pageBorders } : {}),
       ...(properties.pageNumbering?.fmt
         ? { bodyPageNumberFormat: properties.pageNumbering.fmt }
         : {}),
@@ -206,8 +205,10 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
   // Its pages are final once they stand. Notes and floats can wait for what comes below them.
   const isPlain = !cited && prepared.every(({ floats }) => !floats);
   let reported = 0;
-  while (flow.step()) {
+  // An edit can leave the pages near the view as they stand. They show before the first step.
+  for (let stood = true; stood || flow.step(); stood = false) {
     const { ready, settled } = flow;
+    if (stood && (settled || ready === 0)) continue;
     const inTable = isPlain && flow.endsInLongTable;
     // A pause shows the pages twice, which costs as much as filling a few of them.
     const { open } = flow;
@@ -218,8 +219,9 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
     const reachesView = inTable && (!pageAfterView || ready === afterView);
     // A report lists every page that stands, so the pages between two of them grow as well.
     const enough = Math.max(coversView || reachesView ? 1 : PAGES_PER_REPORT, reported);
-    if (!isAwaited || settled || ready === 0 || flow.filled - reported < enough) {
-      yield;
+    const isDue = stood ? coversView || reachesView : flow.filled - reported >= enough;
+    if (!isAwaited || settled || ready === 0 || !isDue) {
+      if (!stood) yield;
       continue;
     }
     reported = flow.filled;
@@ -266,7 +268,8 @@ function documentOf(
 ): FlowDocument {
   const { styleCascade } = options;
   if (cited && notes) {
-    const hits = JSON.stringify([...cited.marks.marks]);
+    const { marks, repeats = [] } = cited.marks;
+    const hits = JSON.stringify([...marks, ...repeats]);
     const known = state.notes;
     if (!known || known.hits !== hits || !sameNotesInput(known.input, notes))
       state.notes = { input: notes, hits, stories: new NoteStories(notes, cited.marks) };
@@ -285,6 +288,7 @@ function documentOf(
       runs: endNoteRuns(
         cited!.hits,
         notes!,
+        cited!.marks,
         new Map(sections.map(({ number, page }) => [number, page.id]))
       ),
       onPage: PageNoteMarks.of(cited!.hits, notes!),

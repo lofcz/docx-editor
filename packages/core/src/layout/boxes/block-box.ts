@@ -141,6 +141,7 @@ export interface BorderRoom {
 }
 
 export interface NoteReference {
+  /** The note as this reference shows it (`noteInstance`). */
   readonly note: string;
   readonly offset: number;
   /** The line that holds the reference. The first part of the note goes on its page. */

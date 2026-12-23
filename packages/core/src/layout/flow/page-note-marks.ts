@@ -10,7 +10,7 @@ import type { NotesLayoutInput } from '../note-layout-input.ts';
 import type { NoteMarks } from '../note-mark-projection.ts';
 import { footnotePropsFor } from '../note-marks.ts';
 import { deriveNoteDisplayMarksResolved, type NoteReferenceSite } from '../note-numbering.ts';
-import { noteMarkKey } from '../note-projection.ts';
+import { instanceParts, noteInstance } from '../note-projection.ts';
 import { endnotePropsFor } from '../section-endnotes.ts';
 import type { BlockFragmentRecord } from '../semantic-records.ts';
 
@@ -34,12 +34,16 @@ export class PageNoteMarks {
    * row keeps the numbers of the page before it (`previous`).
    */
   on(fragments: readonly BlockFragmentRecord[], previous: NoteMarks): NoteMarks {
-    const sites: Record<NoteKind, NoteReferenceSite[]> = { footnote: [], endnote: [] };
-    for (const scope of citedIn(ownRows(fragments))) {
-      const note = parseNoteScopeId(scope);
-      const sectionIndex = this.sections.get(scope);
+    const sites: Record<NoteKind, (NoteReferenceSite & { readonly name: string })[]> = {
+      footnote: [],
+      endnote: [],
+    };
+    for (const name of citedIn(ownRows(fragments))) {
+      const { scopeId } = instanceParts(name);
+      const note = parseNoteScopeId(scopeId);
+      const sectionIndex = this.sections.get(scopeId);
       if (note && sectionIndex !== undefined)
-        sites[note.noteKind].push({ noteId: note.noteId, sectionIndex, pageIndex: 0 });
+        sites[note.noteKind].push({ noteId: note.noteId, sectionIndex, pageIndex: 0, name });
     }
     const marks = new Map<string, string | null>();
     for (const scope of citedIn(repeatedRows(fragments))) {
@@ -50,9 +54,10 @@ export class PageNoteMarks {
       const derived = deriveNoteDisplayMarksResolved(kind, sites[kind], (section) =>
         this.propertiesOf(kind, section)
       );
-      for (const [at, { noteId, mark }] of derived.entries())
-        if (this.restartsOnPage(kind, sites[kind][at]!.sectionIndex))
-          marks.set(noteMarkKey(kind, noteId), mark);
+      for (const [at, { mark }] of derived.entries()) {
+        const { sectionIndex, name } = sites[kind][at]!;
+        if (this.restartsOnPage(kind, sectionIndex)) marks.set(name, mark);
+      }
     }
     return marks;
   }
@@ -90,7 +95,9 @@ function citedIn(blocks: Blocks): readonly string[] {
     if (block.kind === 'table')
       return block.rows.flatMap(({ cells }) => cells.flatMap((cell) => citedIn(cell.blocks)));
     return block.lines.flatMap(({ spans }) =>
-      spans.flatMap(({ noteNav }) => (noteNav?.direction === 'to-note' ? [noteNav.scopeId] : []))
+      spans.flatMap(({ noteNav }) =>
+        noteNav?.direction === 'to-note' ? [noteInstance(noteNav.scopeId, noteNav.reference)] : []
+      )
     );
   });
 }

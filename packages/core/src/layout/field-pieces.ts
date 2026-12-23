@@ -213,6 +213,7 @@ export interface FieldAwarePiece {
   readonly noteNav?: {
     readonly scopeId: string;
     readonly direction: 'to-note' | 'to-body';
+    readonly reference?: string;
   };
   /** Typed inline drawing occupying one UTF-16 model unit. */
   readonly inlineDrawing?: InlineDrawingLayoutInput;

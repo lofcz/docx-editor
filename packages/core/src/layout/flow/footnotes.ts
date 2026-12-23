@@ -6,12 +6,18 @@ import type { NoteReference } from '../boxes/block-box.ts';
 import { hasCompatibilityRule } from '../compatibility/compatibility-rules.ts';
 import { noteAreaKeepsNoticeRoom, placeContinuationNotice } from '../note-continuation-notice.ts';
 import { noteSeparatorClearancePt } from '../note-layout.ts';
-import { blocksWithNoteMarks, type NoteMarks } from '../note-mark-projection.ts';
+import { blocksWithNoteMarks, marksIn, type NoteMarks } from '../note-mark-projection.ts';
+import { instanceParts } from '../note-projection.ts';
 import type { LayoutBox, NoteAreaRecord } from '../semantic-records.ts';
 import type { EndNoteRun } from './end-notes.ts';
 import type { PlacedNotes } from './page-filler.ts';
 import type { PageNotes } from './fill/note-room.ts';
 import { separatorRecord, type NotesPage, type NoteStories } from './note-stories.ts';
+
+const noteOf = (name: string) => {
+  const { scopeId } = instanceParts(name);
+  return { noteKind: 'footnote' as const, noteId: parseNoteScopeId(scopeId)!.noteId, scopeId };
+};
 
 export class Footnotes {
   private readonly elsewhere: ReadonlySet<string>;
@@ -21,7 +27,7 @@ export class Footnotes {
     private readonly stories: NoteStories,
     runs: readonly EndNoteRun[] = []
   ) {
-    this.elsewhere = new Set(runs.flatMap(({ scopes }) => scopes));
+    this.elsewhere = new Set(runs.flatMap(({ notes }) => notes));
   }
 
   on(page: NotesPage): PageNotes {
@@ -85,15 +91,13 @@ export class Footnotes {
       box: { x, y: y + top, width, height },
       separator: separatorRecord(laid, x, y + top, width),
       notes: pieces.map((piece) => ({
-        noteKind: 'footnote' as const,
-        noteId: parseNoteScopeId(piece.scope)!.noteId,
-        scopeId: piece.scope,
+        ...noteOf(piece.scope),
         mark: piece.opened ? null : (marks.get(piece.scope) ?? stories.markOf(piece.scope)),
         ...(piece.opened ? { continuation: true as const } : {}),
         box: { x, y: y + piece.y, width, height: piece.height },
         fragments: blocksWithNoteMarks(
           stories.boxOf(piece.scope, page)!.fragments(piece.from, piece.to),
-          marks
+          marksIn(piece.scope, marks)
         ),
       })),
       ...placeContinuationNotice(isShown ? own : undefined, x, y + end, width),

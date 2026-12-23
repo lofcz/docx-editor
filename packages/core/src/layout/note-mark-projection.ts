@@ -3,6 +3,7 @@
 // A number that restarts on every page is known only with its page. The text was measured with
 // the widest number that can stand there, so another number changes no line.
 
+import { instanceParts, noteInstance } from './note-projection.ts';
 import type {
   BlockFragmentRecord,
   LineRecord,
@@ -10,8 +11,19 @@ import type {
   StyleSpanRecord,
 } from './semantic-records.ts';
 
-/** Marks by note scope (`footnote:3`). Null: the reference has a mark of its own. */
+/** Marks by the name of a note (`noteInstance`). Null: the reference has a mark of its own. */
 export type NoteMarks = ReadonlyMap<string, string | null>;
+
+/** The marks for the text of a note: a copy of it shows its own number, by the scope of the note. */
+export function marksIn(note: string, marks: NoteMarks): NoteMarks {
+  const { scopeId, reference } = instanceParts(note);
+  if (reference === undefined || marks.size === 0) return marks;
+  const own = new Map(marks);
+  const mark = marks.get(note);
+  if (mark === undefined) own.delete(scopeId);
+  else own.set(scopeId, mark);
+  return own;
+}
 
 /** `blocks` with these marks. What does not change stays the same object. */
 export function blocksWithNoteMarks(
@@ -70,7 +82,7 @@ function lineWithNoteMarks(line: LineRecord, marks: NoteMarks): LineRecord {
 
 function spanWithNoteMark(span: StyleSpanRecord, marks: NoteMarks): StyleSpanRecord {
   if (!span.projected || !span.noteNav) return span;
-  const mark = marks.get(span.noteNav.scopeId);
+  const mark = marks.get(noteInstance(span.noteNav.scopeId, span.noteNav.reference));
   // Absent key: leave provisional text (dangling / unknown). null = customMarkFollows.
   if (mark === undefined) return span;
   const text = mark ?? '';

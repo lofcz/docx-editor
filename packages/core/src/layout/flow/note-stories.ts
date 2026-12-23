@@ -21,7 +21,7 @@ import {
   type NoteStoryLayoutCache,
 } from '../note-layout.ts';
 import type { NotesLayoutInput } from '../note-layout-input.ts';
-import type { NoteMarkContext } from '../note-projection.ts';
+import { instanceParts, type NoteMarkContext } from '../note-projection.ts';
 import { noteStoryOptions } from '../note-story-options.ts';
 import type { NoteAreaRecord } from '../semantic-records.ts';
 import type { FlowPlace } from './flow-token.ts';
@@ -64,8 +64,8 @@ export class NoteStories {
   }
 
   /**
-   * The notes whose text is another one than in `before`, or all where the pages hold another
-   * separator or notice with them, or where a setting of the notes is another one.
+   * The scopes of the notes whose text is another one than in `before`, or all where the pages hold
+   * another separator or notice with them, or where a setting of the notes is another one.
    */
   changedSince(before: NoteStories): ReadonlySet<string> {
     const scopes = new Set([...this.nodes.keys(), ...before.nodes.keys()]);
@@ -78,24 +78,30 @@ export class NoteStories {
     );
   }
 
-  markOf(scope: string): string | null {
-    return this.marks.marks.get(scope) ?? null;
+  markOf(name: string): string | null {
+    const { scopeId, reference } = instanceParts(name);
+    const { marks, repeats } = this.marks;
+    return (reference === undefined ? marks.get(scopeId) : repeats?.get(reference)) ?? null;
   }
 
   /** Null for a note that the document does not hold. */
-  boxOf(scope: string, page: Pick<NotesPage, 'width' | 'section'>): NoteBox | null {
-    const node = this.nodes.get(scope);
-    const note = parseNoteScopeId(scope);
+  boxOf(name: string, page: Pick<NotesPage, 'width' | 'section'>): NoteBox | null {
+    const { scopeId, reference } = instanceParts(name);
+    const node = this.nodes.get(scopeId);
+    const note = parseNoteScopeId(scopeId);
     if (!node || !note) return null;
     const part = this.partOf(note.noteKind);
-    const options = this.options(page.section);
+    const options = {
+      ...this.options(page.section),
+      ...(reference === undefined ? {} : { copy: { reference, mark: this.markOf(name) } }),
+    };
     const laid = layoutNoteCached(part, note.noteId, page.width, options, this.stories);
     if (!laid) return null;
     let box = this.boxes.get(laid);
     if (!box) {
       const layFrom = (from: FlowPlace) =>
         layoutNoteById(part, note.noteId, page.width, { ...options, from });
-      this.boxes.set(laid, (box = new NoteBox(laid, node, layFrom)));
+      this.boxes.set(laid, (box = new NoteBox(laid, name, node, layFrom)));
     }
     return box;
   }

@@ -64,15 +64,13 @@ export class NoteBox {
 
   constructor(
     private readonly laid: NoteStoryLayout,
+    /** Its name (`noteInstance`). */
+    readonly scope: string,
     /** The note in the package. */
     readonly node: object,
     /** Lays out the note from a place on, where the lines of the whole note do not break. */
     private readonly layFrom: (from: FlowPlace) => NoteStoryLayout | null = () => null
   ) {}
-
-  get scope(): string {
-    return this.laid.scopeId;
-  }
 
   get height(): number {
     return this.laid.flowHeight;

@@ -15,6 +15,7 @@ import {
   referencePairTop,
   rowKeepsWithNext,
 } from '../../note-table-reference-band.ts';
+import { noteInstance } from '../../note-projection.ts';
 import { referenceRowCut } from '../../note-table-row-cut.ts';
 import type {
   BlockFragmentRecord,
@@ -77,7 +78,11 @@ function citedIn(
           ? [
               {
                 paragraphId: range.paragraphId,
-                reference: { note: noteNav.scopeId, offset: range.start, line },
+                reference: {
+                  note: noteInstance(noteNav.scopeId, noteNav.reference),
+                  offset: range.start,
+                  line,
+                },
               },
             ]
           : []

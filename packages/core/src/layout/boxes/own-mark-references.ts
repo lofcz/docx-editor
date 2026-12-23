@@ -12,6 +12,7 @@ import {
   noteReferenceRevisionContextKey,
   noteReferenceVisible,
 } from '../note-reference-visibility.ts';
+import { noteInstance } from '../note-projection.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from '../revision-projection.ts';
 import type { NoteReference } from './block-box.ts';
 
@@ -40,9 +41,13 @@ export function ownMarkReferences(
   );
   if (hits.length === 0) return NONE;
   const found = new Map<string, OwnMarkReference[]>();
-  for (const { noteKind, noteId, paragraphId, atomOffset } of hits) {
+  for (const { noteKind, noteId, nodeId, paragraphId, atomOffset } of hits) {
     const own = found.get(paragraphId) ?? [];
-    own.push({ note: formatNoteScopeId(noteKind, noteId), offset: atomOffset });
+    // Its note shows no number, whatever number another reference gives the note.
+    own.push({
+      note: noteInstance(formatNoteScopeId(noteKind, noteId), nodeId),
+      offset: atomOffset,
+    });
     found.set(paragraphId, own);
   }
   return found;

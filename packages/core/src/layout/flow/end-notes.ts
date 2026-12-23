@@ -12,7 +12,8 @@ import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { footnotePropsFor } from '../note-marks.ts';
 import type { PageRefHit } from '../note-ref-hit.ts';
 import { endnotePropsFor } from '../section-endnotes.ts';
-import { blocksWithNoteMarks, type NoteMarks } from '../note-mark-projection.ts';
+import { blocksWithNoteMarks, marksIn, type NoteMarks } from '../note-mark-projection.ts';
+import { instanceParts, noteInstance, type NoteMarkContext } from '../note-projection.ts';
 import type { NoteBox } from '../boxes/note-boxes.ts';
 import { paragraphKeeps } from '../pagination-keeps.ts';
 import type {
@@ -33,7 +34,8 @@ export interface EndNoteRun {
   /** The section whose sheets it goes on. */
   readonly after: string;
   readonly placement: 'sectEnd' | 'docEnd';
-  readonly scopes: readonly string[];
+  /** The names of its notes (`noteInstance`): each reference has a note of its own. */
+  readonly notes: readonly string[];
 }
 
 export const endNoteRunId = (after: string, placement: EndNoteRun['placement']): string =>
@@ -43,18 +45,20 @@ export const isEndNoteRun = (section: string): boolean => /^(sectEnd|docEnd)-not
 /**
  * The runs of a document, those of sections first: every endnote, and the footnotes whose section
  * puts them at an end too (`w:footnotePr/w:pos`, CT_FtnPos, 17.11.21). In a run, notes stand in
- * the order of their references. `sections` are the flow sections that have pages, by the number
+ * the order of their references, and a note that several of them name stands there for each.
+ * `marks` are those of the document, and `sections` the flow sections that have pages, by the number
  * of the section in the document.
  */
 export function endNoteRuns(
   hits: readonly PageRefHit[],
   input: NotesLayoutInput,
+  { repeats }: NoteMarkContext,
   sections: ReadonlyMap<number, string>
 ): readonly EndNoteRun[] {
   const last = [...sections.values()].at(-1);
   if (last === undefined) return [];
-  const runs = new Map<string, EndNoteRun & { readonly scopes: string[] }>();
-  for (const { noteKind, noteId, sectionIndex } of hits) {
+  const runs = new Map<string, EndNoteRun & { readonly notes: string[] }>();
+  for (const { noteKind, noteId, nodeId, sectionIndex, customMarkFollows } of hits) {
     const { pos } =
       noteKind === 'footnote'
         ? footnotePropsFor(input, sectionIndex)
@@ -63,16 +67,16 @@ export function endNoteRuns(
     const after = pos === 'sectEnd' ? (sections.get(sectionIndex) ?? last) : last;
     const id = endNoteRunId(after, pos);
     let run = runs.get(id);
-    if (!run) runs.set(id, (run = { id, after, placement: pos, scopes: [] }));
-    const scope = formatNoteScopeId(noteKind, noteId);
-    if (!run.scopes.includes(scope)) run.scopes.push(scope);
+    if (!run) runs.set(id, (run = { id, after, placement: pos, notes: [] }));
+    const isCopy = nodeId !== undefined && (customMarkFollows || repeats?.has(nodeId) === true);
+    run.notes.push(noteInstance(formatNoteScopeId(noteKind, noteId), isCopy ? nodeId : undefined));
   }
   const isLast = ({ placement }: EndNoteRun): number => (placement === 'docEnd' ? 1 : 0);
   return [...runs.values()].sort((left, right) => isLast(left) - isLast(right));
 }
 
 const SEPARATOR = 'separator';
-const blockId = (run: string, scope: string, block: string): string => `${run}/${scope}/${block}`;
+const blockId = (run: string, note: string, block: string): string => `${run}/${note}/${block}`;
 
 /** A table of a note stands on one page, as one line. */
 function profileOf(fragment: BlockFragmentRecord): ParagraphProfile {
@@ -103,7 +107,7 @@ export class EndNotes {
   constructor(private readonly stories: NoteStories) {}
 
   /** The run as blocks. The same notes at the same width are the same blocks. */
-  blocksOf({ id, scopes }: EndNoteRun, page: NotesPage): readonly FlowBlock[] {
+  blocksOf({ id, notes: names }: EndNoteRun, page: NotesPage): readonly FlowBlock[] {
     const { flowHeight } = this.stories.separator('separator', 'endnote', page);
     const separator = {
       id: `${id}/${SEPARATOR}`,
@@ -111,8 +115,8 @@ export class EndNotes {
       box: plainBox(this, plainParagraph([0, 1], [flowHeight], { keepNext: true }), page.width),
       space: { before: 0, after: 0 },
     };
-    const notes = scopes.flatMap((scope) => {
-      const box = this.stories.boxOf(scope, page);
+    const notes = names.flatMap((name) => {
+      const box = this.stories.boxOf(name, page);
       return box ? this.noteBlocks(id, box, page.width) : [];
     });
     if (notes.length === 0) return [];
@@ -199,13 +203,14 @@ export class EndNotes {
         at += 1;
         continue;
       }
-      const scope = runs
+      const name = runs
         .get(section)!
-        .scopes.find((name) => part.block.startsWith(blockId(section, name, '')))!;
-      const prefix = blockId(section, scope, '');
+        .notes.find((own) => part.block.startsWith(blockId(section, own, '')))!;
+      const { scopeId } = instanceParts(name);
+      const prefix = blockId(section, name, '');
       let last = at;
       while (parts[last + 1]?.block.startsWith(prefix)) last += 1;
-      const box = this.stories.boxOf(scope, page)!;
+      const box = this.stories.boxOf(name, page)!;
       const names = box.blocks.map(blockOf);
       const inNote = ({ block, offset }: FlowPlace): FlowPlace => ({
         block: block.slice(prefix.length),
@@ -227,12 +232,12 @@ export class EndNotes {
         : box.heightFrom(from);
       const noteTop = shift + part.y;
       notes.push({
-        ...parseNoteScopeId(scope)!,
-        scopeId: scope,
-        mark: opens ? (marks.get(scope) ?? this.stories.markOf(scope)) : null,
+        ...parseNoteScopeId(scopeId)!,
+        scopeId,
+        mark: opens ? (marks.get(name) ?? this.stories.markOf(name)) : null,
         ...(opens ? {} : { continuation: true as const }),
         box: { x, y: y + noteTop, width, height },
-        fragments: blocksWithNoteMarks(fragments, marks),
+        fragments: blocksWithNoteMarks(fragments, marksIn(name, marks)),
       });
       top = Math.min(top, noteTop);
       bottom = Math.max(bottom, noteTop + height);

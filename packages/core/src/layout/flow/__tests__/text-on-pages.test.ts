@@ -111,6 +111,17 @@ const STORIES: readonly (readonly [string, number, (seed: number, mode: number) 
     24,
     (seed) => noteDocument(seed, { notes: true, sections: true, columns: seed % 2 === 0 }),
   ],
+  [
+    'notes that several references name',
+    24,
+    (seed) =>
+      noteDocument(seed, {
+        notes: true,
+        repeats: true,
+        sections: seed % 3 > 0,
+        columns: seed % 2 === 0,
+      }),
+  ],
 ];
 
 const childrenOf = (node: OoxmlNode): readonly OoxmlNode[] =>
@@ -195,6 +206,8 @@ interface Shown {
   readonly parts: PartsOfText;
   /** The same for the paragraphs of the notes. */
   readonly inNotes: PartsOfText;
+  /** The numbers that the text shows for notes, and those that the notes start with. */
+  readonly numbers: { readonly inText: readonly string[]; readonly atNotes: readonly string[] };
   /** How often each picture stands on a page. */
   readonly pictures: ReadonlyMap<string, number>;
   /**
@@ -210,6 +223,7 @@ function shownOn({ pages }: SemanticLayout): Shown {
     new Map<string, [number, number][]>(),
   ];
   const pictures = new Map<string, number>();
+  const [inText, atNotes]: [string[], string[]] = [[], []];
   let offSheet: string | null = null;
   const read = (blocks: readonly BlockFragmentRecord[], into: typeof parts): void => {
     for (const block of blocks) {
@@ -218,7 +232,9 @@ function shownOn({ pages }: SemanticLayout): Shown {
           if (!row.isHeaderRepeat) for (const cell of row.cells) read(cell.blocks, into);
         continue;
       }
-      for (const { range } of block.lines) {
+      for (const { range, spans } of block.lines) {
+        for (const { noteNav, text } of spans)
+          if (noteNav?.direction === 'to-note') inText.push(`${noteNav.scopeId} ${text}`);
         const { paragraphId, start, end } = range;
         into.set(paragraphId, [...(into.get(paragraphId) ?? []), [start, end]]);
       }
@@ -228,7 +244,10 @@ function shownOn({ pages }: SemanticLayout): Shown {
     const { box, contentBox, fragments, footnotes, endnotes, anchoredDrawings = [] } = page;
     read(fragments, parts);
     for (const area of [footnotes, endnotes])
-      for (const { fragments: own } of area?.notes ?? []) read(own, inNotes);
+      for (const { fragments: own, scopeId, mark } of area?.notes ?? []) {
+        read(own, inNotes);
+        if (mark) atNotes.push(`${scopeId} ${mark}`);
+      }
     for (const block of fragments) {
       if (block.kind === 'table' || block.outOfFlow) continue;
       for (const { box: line, range } of block.lines) {
@@ -240,18 +259,22 @@ function shownOn({ pages }: SemanticLayout): Shown {
     for (const { drawingNodeId: id } of anchoredDrawings)
       pictures.set(id, (pictures.get(id) ?? 0) + 1);
   }
-  return { parts, inNotes, pictures, offSheet };
+  return { parts, inNotes, numbers: { inText, atNotes }, pictures, offSheet };
 }
 
-/** What the pages miss of a text of `length`, or show twice. */
-function faultInText(parts: PartsOfText, id: string, length: number): string | null {
+/** What the pages miss of a text of `length` that stands there `times`, or show too often. */
+function faultInText(parts: PartsOfText, id: string, length: number, times = 1): string | null {
   const own = [...(parts.get(id) ?? [])].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  let end = 0;
+  const ends = Array.from({ length: times }, () => 0);
   for (const [from, to] of own) {
-    if (from > end) return `${id} misses ${end} to ${from} of ${length}`;
-    if (from < end) return `${id} shows ${from} to ${Math.min(end, to)} twice`;
-    end = to;
+    // Each part goes on where a copy of the text stopped.
+    const copy = ends.indexOf(from);
+    const least = Math.min(...ends);
+    if (copy >= 0) ends[copy] = to;
+    else if (from > least) return `${id} misses ${least} to ${from} of ${length}`;
+    else return `${id} shows ${from} to ${to} more than ${times} times`;
   }
+  const end = Math.min(...ends);
   return end < length ? `${id} misses ${end} to ${length} of ${length}` : null;
 }
 
@@ -261,20 +284,20 @@ function* within(node: OoxmlNode, name: string): Generator<OoxmlElement> {
   else for (const child of node.children) yield* within(child, name);
 }
 
-/** The notes that the paragraphs refer to, each by its paragraphs. */
+/** The notes that the paragraphs refer to. Each reference has the note once. */
 function citedNotes(
   sites: readonly Site[],
   { notes }: SemanticLayoutOptions
-): readonly { readonly part: OoxmlPart; readonly note: OoxmlElement }[] {
+): readonly { readonly part: OoxmlPart; readonly note: OoxmlElement; readonly times: number }[] {
   return (['footnote', 'endnote'] as const).flatMap((kind) => {
     const part = kind === 'footnote' ? notes?.footnotesPart : notes?.endnotesPart;
     if (!part) return [];
     const own = [...within(part.root, kind)];
     const cited = sites.flatMap(({ node }) => [...within(node, `${kind}Reference`)]);
-    return cited.flatMap((reference) => {
-      const id = attribute(reference, 'id');
-      const note = own.find((candidate) => attribute(candidate, 'id') === id);
-      return note ? [{ part, note }] : [];
+    return own.flatMap((note) => {
+      const id = attribute(note, 'id');
+      const times = cited.filter((reference) => attribute(reference, 'id') === id).length;
+      return times > 0 ? [{ part, note, times }] : [];
     });
   });
 }
@@ -285,7 +308,7 @@ function faultOf(
   options: SemanticLayoutOptions,
   layout: SemanticLayout
 ): string | null {
-  const { parts, inNotes, pictures, offSheet } = shownOn(layout);
+  const { parts, inNotes, numbers, pictures, offSheet } = shownOn(layout);
   if (offSheet) return offSheet;
   const sites = shownParagraphs(part);
   for (const { id, length, node, repeats } of sites) {
@@ -297,12 +320,13 @@ function faultOf(
       if (count > 1 && !repeats) return `the picture ${drawing.id} stands on ${count} pages`;
     }
   }
-  for (const { part: own, note } of citedNotes(sites, options))
+  for (const { part: own, note, times } of citedNotes(sites, options))
     for (const { id, length } of shownParagraphs(own, note)) {
-      const fault = faultInText(inNotes, id, length);
+      const fault = faultInText(inNotes, id, length, times);
       if (fault) return `note ${attribute(note, 'id')}: ${fault}`;
     }
-  return null;
+  const [inText, atNotes] = [numbers.inText, numbers.atNotes].map((own) => [...own].sort().join());
+  return inText === atNotes ? null : `the text shows ${inText}, and the notes ${atNotes}`;
 }
 
 /** One edit of a person. Answers what it was, or null when the store refused it. */

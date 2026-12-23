@@ -31,6 +31,7 @@ export function buildPageRefHits(
   refs: readonly {
     readonly noteKind: NoteKind;
     readonly noteId: number;
+    readonly nodeId?: string;
     readonly paragraphId: string;
     readonly atomOffset: number;
     readonly customMarkFollows: boolean;
@@ -135,9 +136,11 @@ function selectEachPageReservedMarkText(
   return best;
 }
 
+type MarkedSite = NoteReferenceSite & Pick<PageRefHit, 'nodeId'>;
+
 export function buildMarkContext(
-  footnoteSites: readonly NoteReferenceSite[],
-  endnoteSites: readonly NoteReferenceSite[],
+  footnoteSites: readonly MarkedSite[],
+  endnoteSites: readonly MarkedSite[],
   input: NotesLayoutInput
 ): NoteMarkContext {
   const fnMarks = deriveNoteDisplayMarksResolved('footnote', footnoteSites, (sectionIndex) =>
@@ -147,12 +150,21 @@ export function buildMarkContext(
     endnotePropsFor(input, sectionIndex)
   );
   const marks = new Map<string, string | null>();
-  for (const entry of fnMarks) {
-    marks.set(noteMarkKey('footnote', entry.noteId), entry.mark);
-  }
-  for (const entry of enMarks) {
-    marks.set(noteMarkKey('endnote', entry.noteId), entry.mark);
-  }
+  const repeats = new Map<string, string | null>();
+  const add = (
+    kind: NoteKind,
+    sites: readonly MarkedSite[],
+    entries: ReturnType<typeof deriveNoteDisplayMarksResolved>
+  ): void => {
+    for (const [at, { noteId, mark }] of entries.entries()) {
+      const key = noteMarkKey(kind, noteId);
+      const { nodeId } = sites[at]!;
+      if (!marks.has(key)) marks.set(key, mark);
+      else if (nodeId) repeats.set(nodeId, mark);
+    }
+  };
+  add('footnote', footnoteSites, fnMarks);
+  add('endnote', endnoteSites, enMarks);
 
   const reservedMarkText = selectEachPageReservedMarkText(
     marks,
@@ -162,6 +174,7 @@ export function buildMarkContext(
   );
   return {
     marks,
+    ...(repeats.size > 0 ? { repeats } : {}),
     ...(reservedMarkText ? { reservedMarkText } : {}),
   };
 }
@@ -175,11 +188,12 @@ export function provisionalNoteMarks(
   refs: readonly PageRefHit[],
   input: NotesLayoutInput
 ): NoteMarkContext {
-  const footnoteSites: NoteReferenceSite[] = [];
-  const endnoteSites: NoteReferenceSite[] = [];
+  const footnoteSites: MarkedSite[] = [];
+  const endnoteSites: MarkedSite[] = [];
   for (const ref of refs) {
-    const site: NoteReferenceSite = {
+    const site: MarkedSite = {
       noteId: ref.noteId,
+      ...(ref.nodeId ? { nodeId: ref.nodeId } : {}),
       sectionIndex: ref.sectionIndex,
       customMarkFollows: ref.customMarkFollows,
     };

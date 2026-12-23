@@ -117,7 +117,7 @@ function notesOf(seed: number, compatibilityMode: number) {
     id,
     after: 'section',
     placement: 'docEnd',
-    scopes: hits.map(({ noteId }) => `endnote:${noteId}`),
+    notes: hits.map(({ noteId }) => `endnote:${noteId}`),
   };
   const page = { height, width, section: 0, oneColumn: true };
   const blocks = [...flowBlocks(session, rules), ...endNotes.blocksOf(all, page)];

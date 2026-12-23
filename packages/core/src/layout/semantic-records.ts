@@ -322,6 +322,8 @@ export interface StyleSpanRecord extends SpanPaintMetrics {
   readonly noteNav?: {
     readonly scopeId: string;
     readonly direction: 'to-note' | 'to-body';
+    /** Set on a further reference to a note: the reference in the document. */
+    readonly reference?: string;
   };
 }
 
