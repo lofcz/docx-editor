@@ -392,62 +392,36 @@ export function lineBandText(
 }
 
 /**
- * Every {@link StyleSpanRecord} field outside range, text and box, as a checked record:
- * a new field fails to compile here until it is added (blocking the merge below when it
- * differs) or consciously exempted beside range/text/box in the `Exclude`.
- */
-const SPAN_DECORATIONS: Record<Exclude<keyof StyleSpanRecord, 'range' | 'text' | 'box'>, true> = {
-  props: true,
-  style: true,
-  fontSlot: true,
-  syntheticBold: true,
-  glyphOffsetPt: true,
-  borderBaselinePt: true,
-  lineEndBlankPt: true,
-  caretEdges: true,
-  tabLeader: true,
-  tabLeaderAdvancePt: true,
-  tabAlignment: true,
-  link: true,
-  wrapAdvanceBefore: true,
-  borderEndTrimPt: true,
-  revisions: true,
-  changeSites: true,
-  fieldAtom: true,
-  projected: true,
-  equation: true,
-  inlineWidget: true,
-  unsupported: true,
-  noteNav: true,
-  noteSeparator: true,
-  lineEndWhitespace: true,
-  optionalHyphenBreak: true,
-};
-
-const SPAN_DECORATION_KEYS = Object.keys(SPAN_DECORATIONS) as readonly (keyof StyleSpanRecord)[];
-
-/**
- * Everything outside a span's range, text and box, compared by reference.
+ * Whether two spans are the same outside their range, text and box, compared by reference.
  *
  * Two spans that share every decoration share the objects, because they come from one run's
  * one resolution — placement passes `piece.revisions`, `piece.link` and the rest through
  * without copying. Reference equality is therefore the exact test; the span-count tests in
  * `cjk-line-breaking.test.ts` pin a revised and a linked run so a future defensive copy on
  * that path cannot silently return CJK to one span per ideograph.
+ *
+ * It reads the fields that the spans have, so a new field blocks the merge when it differs.
+ * Most spans have two of some twenty.
  */
 function decorationsMatch(
   previous: StyleSpanRecord,
   current: StyleSpanRecord,
   endsLine: boolean
 ): boolean {
-  for (let index = 0; index < SPAN_DECORATION_KEYS.length; index += 1) {
-    const key = SPAN_DECORATION_KEYS[index]!;
-    if (previous[key] === current[key]) continue;
+  let key: keyof StyleSpanRecord;
+  for (key in previous)
+    if (!isPlaceOfSpan(key) && previous[key] !== undefined && previous[key] !== current[key])
+      return false;
+  for (key in current) {
+    if (isPlaceOfSpan(key) || previous[key] === current[key]) continue;
     // The blank behind the last word goes to the span that ends the line.
-    if (!endsLine || key !== 'lineEndBlankPt' || previous[key] !== undefined) return false;
+    if (!endsLine || key !== 'lineEndBlankPt') return false;
   }
   return true;
 }
+
+const isPlaceOfSpan = (key: keyof StyleSpanRecord): boolean =>
+  key === 'range' || key === 'text' || key === 'box';
 
 const isSoundMark = (codePoint: number) => codePoint === 0x3099 || codePoint === 0x309a;
 
