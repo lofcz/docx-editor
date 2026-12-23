@@ -2139,8 +2139,8 @@ export function paintSemanticLayoutWithAuthorSlots(
       filled,
       (page) => {
         const prior = parametersUnchanged ? priorOf(page.id) : undefined;
-        // A sheet that is painted in part holds nothing of a host.
-        return prior?.view.index === page.index && finished(prior) ? prior : undefined;
+        // Also of a sheet that shows a part: the next blocks join, and the others stay in place.
+        return prior?.view.index === page.index ? prior : undefined;
       },
       !chromeChanged,
       resolved.scale,
