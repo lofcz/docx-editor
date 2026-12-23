@@ -521,8 +521,44 @@
     .docx-page > .docx-hf-behind-layer,
     .docx-page > .docx-notes,
     .docx-page > .docx-drawing-layer
+  )::selection,
+.docx-editor.dark
+  :is(
+    .docx-page-content,
+    .docx-page > .docx-hf > :not([data-no-color-invert]),
+    .docx-page > .docx-hf-behind-layer,
+    .docx-page > .docx-notes,
+    .docx-page > .docx-drawing-layer
   )
-  ::selection {
+  .layout-run::selection,
+.docx-editor.dark
+  :is(
+    .docx-page-content,
+    .docx-page > .docx-hf > :not([data-no-color-invert]),
+    .docx-page > .docx-hf-behind-layer,
+    .docx-page > .docx-notes,
+    .docx-page > .docx-drawing-layer
+  )
+  .layout-run
+  span::selection,
+.docx-editor.dark
+  :is(
+    .docx-page-content,
+    .docx-page > .docx-hf > :not([data-no-color-invert]),
+    .docx-page > .docx-hf-behind-layer,
+    .docx-page > .docx-notes,
+    .docx-page > .docx-drawing-layer
+  )
+  img::selection,
+.docx-editor.dark
+  :is(
+    .docx-page-content,
+    .docx-page > .docx-hf > :not([data-no-color-invert]),
+    .docx-page > .docx-hf-behind-layer,
+    .docx-page > .docx-notes,
+    .docx-page > .docx-drawing-layer
+  )
+  .docx-line::selection {
   background-color: rgba(177, 98, 0, 0.32);
 }
 /* Every layer of document ink is inverted, not only the body. The header and footer
@@ -671,28 +707,9 @@
   display: inline-block;
 }
 
-/* Editable paragraphs container */
-.docx-paragraph-editable {
-  /* Allow cursor placement anywhere in paragraph */
-  cursor: text;
-}
-
 /* ============================================================================
   * FOCUS STATES
   * ============================================================================ */
-
-/* Subtle focus indicator without disrupting layout */
-.docx-run-editable[contenteditable='true']:focus {
-  outline: none;
-  /* Optional: very subtle indicator - uncomment if needed */
-  /* box-shadow: 0 0 0 1px rgba(26, 115, 232, 0.2); */
-}
-
-/* Focus within paragraph */
-.docx-paragraph-editable:focus-within {
-  /* No visible border to maintain WYSIWYG fidelity */
-  outline: none;
-}
 
 /* ============================================================================
   * SELECTION HIGHLIGHTING
@@ -709,15 +726,20 @@
   * - Use rgba for semi-transparent highlight that shows text clearly
   */
 
-/* Base selection styling for all editable elements. The bare [contenteditable]
-   variants are scoped under .docx-editor so host-app editors keep their own
-   selection colors. */
-.docx-run-editable::selection,
-.docx-run-editable *::selection,
-.docx-run::selection,
-.docx-run *::selection,
+/* The colour of selected content. The bare [contenteditable] is scoped under .docx-editor so
+   host-app editors keep their own selection colors.
+
+   The browser makes a second style, for the selection, of every element that such a rule
+   matches, so `*` would double the style work of each sheet that comes into view. The rule names
+   the elements that show a highlight: text, pictures, and the lines, whose colour Safari takes
+   for the gap behind their text. Everything else gets the colour of the root in a browser that
+   passes highlights on. `:where()` keeps the rule as strong as one that names the root
+   alone, so the rules below win. */
 .docx-editor [contenteditable='true']::selection,
-.docx-editor [contenteditable='true'] *::selection {
+.docx-editor [contenteditable='true'] :where(.layout-run)::selection,
+.docx-editor [contenteditable='true'] :where(.layout-run) span::selection,
+.docx-editor [contenteditable='true'] :where(img)::selection,
+.docx-editor [contenteditable='true'] :where(.docx-line)::selection {
   background-color: rgba(26, 115, 232, 0.3) !important;
   color: inherit !important;
 }
@@ -736,34 +758,6 @@
     background-color: Highlight !important;
     text-shadow: var(--docx-glyph-ink-offset, 0px) 0 HighlightText;
   }
-}
-
-/* Firefox selection */
-.docx-run-editable::-moz-selection,
-.docx-run-editable *::-moz-selection,
-.docx-run::-moz-selection,
-.docx-run *::-moz-selection,
-.docx-editor [contenteditable='true']::-moz-selection,
-.docx-editor [contenteditable='true'] *::-moz-selection {
-  background-color: rgba(26, 115, 232, 0.3) !important;
-  color: inherit !important;
-}
-
-/* Selection in paragraphs - ensure runs within get consistent styling */
-.docx-paragraph::selection,
-.docx-paragraph *::selection,
-.docx-paragraph-editable::selection,
-.docx-paragraph-editable *::selection {
-  background-color: rgba(26, 115, 232, 0.3) !important;
-  color: inherit !important;
-}
-
-.docx-paragraph::-moz-selection,
-.docx-paragraph *::-moz-selection,
-.docx-paragraph-editable::-moz-selection,
-.docx-paragraph-editable *::-moz-selection {
-  background-color: rgba(26, 115, 232, 0.3) !important;
-  color: inherit !important;
 }
 
 /* Painted hyperlinks.
@@ -804,67 +798,11 @@ a.docx-hyperlink:focus-visible,
   border-radius: calc(2 * var(--docx-screen-pixel, 1px));
 }
 
-/* Selection in hyperlinks */
+/* Links outside editable content show the same colour. */
 .docx-hyperlink::selection,
-.docx-hyperlink *::selection {
-  background-color: rgba(26, 115, 232, 0.3) !important;
-  color: inherit !important;
-}
-
-.docx-hyperlink::-moz-selection,
-.docx-hyperlink *::-moz-selection {
-  background-color: rgba(26, 115, 232, 0.3) !important;
-  color: inherit !important;
-}
-
-/* Selection on highlighted text - use darker selection for visibility */
-.docx-run-highlighted::selection,
-.docx-run-highlighted *::selection {
-  background-color: rgba(26, 115, 232, 0.5) !important;
-  color: inherit !important;
-}
-
-.docx-run-highlighted::-moz-selection,
-.docx-run-highlighted *::-moz-selection {
-  background-color: rgba(26, 115, 232, 0.5) !important;
-  color: inherit !important;
-}
-
-/* Selection on dark background text - lighter selection */
-.docx-run-dark-bg::selection,
-.docx-run-dark-bg *::selection {
-  background-color: rgba(100, 181, 246, 0.5) !important;
-  color: inherit !important;
-}
-
-.docx-run-dark-bg::-moz-selection,
-.docx-run-dark-bg *::-moz-selection {
-  background-color: rgba(100, 181, 246, 0.5) !important;
-  color: inherit !important;
-}
-
-/* Selection on bold text - ensure same style */
-.docx-run-bold::selection,
-.docx-run-bold *::selection {
-  background-color: rgba(26, 115, 232, 0.3) !important;
-  color: inherit !important;
-}
-
-.docx-run-bold::-moz-selection,
-.docx-run-bold *::-moz-selection {
-  background-color: rgba(26, 115, 232, 0.3) !important;
-  color: inherit !important;
-}
-
-/* Selection on italic text - ensure same style */
-.docx-run-italic::selection,
-.docx-run-italic *::selection {
-  background-color: rgba(26, 115, 232, 0.3) !important;
-  color: inherit !important;
-}
-
-.docx-run-italic::-moz-selection,
-.docx-run-italic *::-moz-selection {
+.docx-hyperlink .layout-run::selection,
+.docx-hyperlink .layout-run span::selection,
+.docx-hyperlink img::selection {
   background-color: rgba(26, 115, 232, 0.3) !important;
   color: inherit !important;
 }

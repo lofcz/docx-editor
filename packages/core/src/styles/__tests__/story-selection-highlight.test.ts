@@ -79,6 +79,17 @@ describe('the selection highlight follows the open story', () => {
     }
   });
 
+  test('no selection rule matches every element, so a sheet is not styled twice', () => {
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors) {
+        const [subject, pseudo] = selector.split(/::(?:-moz-)?selection$/);
+        if (pseudo === undefined) continue;
+        expect(subject!.trim()).toMatch(/[\w\])]$/);
+        expect(subject!).toBe(subject!.trimEnd());
+      }
+    });
+  });
+
   for (const [story, { hidden, own }] of Object.entries(STORIES)) {
     test(`with the ${story} open, only the ${story} takes the highlight`, () => {
       const scope = `.docx-pages[data-docx-active-story='${story}'] `;
