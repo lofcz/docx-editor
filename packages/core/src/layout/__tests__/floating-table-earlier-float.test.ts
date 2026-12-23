@@ -1,7 +1,8 @@
 // A floating table (`w:tblpPr`, `CT_TblPPr`, ECMA-376 Part 1, 17.4.57) after a wrapping picture
 // anchored earlier on the page (`wp:anchor`, 20.4.2.3). A wrap band (`wp:wrapSquare` 20.4.2.17,
 // `wp:wrapTight` 20.4.2.19, `wp:wrapTopAndBottom` 20.4.2.20) that ends above the table's cells
-// never wraps them: the table floats, and the text after it wraps beside it.
+// never wraps them, and neither does a band beside them: the table floats, and the text after it
+// wraps beside it.
 
 import { expect, test } from 'bun:test';
 import { WML_NAMESPACE_URI } from '../../store/package/ooxml-tree.ts';
@@ -157,9 +158,16 @@ test('a page-fixed square over the cells still needs row placement', () => {
   expectRowFlow(floated, side);
 });
 
-test('a square picture that reaches down beside the cells keeps the table in the row flow', () => {
-  // The band ends 38pt below the top of the cells, right of the table.
+test('a square picture that reaches down beside the cells leaves the passage open', () => {
+  // The band ends 38pt below the top of the cells, right of the table: text stands between them.
   const { floated, side } = render(p('Lead', picture(SQUARE, 300, 0, 60, 80)));
+  expectBesideTable(floated, side);
+  const last = side.lines[0]!.spans.at(-1)!;
+  expect(last.box.x + last.box.width).toBeLessThanOrEqual(300);
+});
+
+test('a square picture over the cells keeps the table in the row flow', () => {
+  const { floated, side } = render(p('Lead', picture(SQUARE, 50, 0, 60, 80)));
   expectRowFlow(floated, side);
 });
 
@@ -221,7 +229,7 @@ test('an edit that makes an earlier picture reach the cells gives the same pages
   const heights = [20, 80, 20];
   const floats: boolean[] = [];
   heights.forEach((height, revision) => {
-    const part = documentOf(p('Lead', picture(SQUARE, 150, 0, 60, height)));
+    const part = documentOf(p('Lead', picture(SQUARE, 50, 0, 60, height)));
     const options = optionsOf(part);
     const incremental = layoutSemanticDocument(part, revision, { ...options, session });
     const fresh = layoutSemanticDocument(part, revision, options);
