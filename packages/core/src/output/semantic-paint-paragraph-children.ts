@@ -22,6 +22,8 @@ const EDITED_FRAGMENT: ReadonlySet<string> = new Set(['lines', 'range']);
 const EDITED_LINE: ReadonlySet<string> = new Set(['spans', 'range', 'id']);
 const EDITED_SPAN: ReadonlySet<string> = new Set(['text', 'range', 'box', 'caretEdges']);
 const NO_GAP_RANK = (): number => 0;
+/** The line is a new record that shows the same. */
+const NOTHING_TO_WRITE = (): void => {};
 
 function isSimpleLiteralSpan(span: StyleSpanRecord): boolean {
   const { style } = span;
@@ -114,6 +116,13 @@ function planLineTextPatch(
     )
       return null;
   }
+  const same =
+    before.id === after.id &&
+    before.spans.every((old, index) => {
+      const { text, range } = after.spans[index]!;
+      return old.text === text && old.range.start === range.start && old.range.end === range.end;
+    });
+  if (same) return NOTHING_TO_WRITE;
   const boundaryLeft = trailing
     ? `${(lineTerminatorEdge(after, rtl).x - after.contentX) * scale}px`
     : null;
@@ -162,7 +171,7 @@ export function planPlainParagraphTextPatch(
       scale
     );
     if (!write) return null;
-    writes.push(write);
+    if (write !== NOTHING_TO_WRITE) writes.push(write);
   }
   return writes.length === 0
     ? null

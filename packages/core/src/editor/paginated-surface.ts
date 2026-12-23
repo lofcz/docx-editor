@@ -3193,7 +3193,7 @@ export function mountPaginatedSurface(
     paintedLayout = layout;
     paintedScale = scale;
     paintedMinimumFontPx = viewportBinding?.minimumFontPx() ?? 0;
-    const wrote = paintSemanticLayoutWithAuthorSlots(
+    const written = paintSemanticLayoutWithAuthorSlots(
       pagesLayer,
       layout,
       {
@@ -3260,7 +3260,7 @@ export function mountPaginatedSurface(
     // book the paint's own cost to the selection phase.
     lastPaintMs = now() - paintBegan;
     options.onTiming?.('paint', lastPaintMs);
-    paintObservers.afterPaint({ pagesLayer, layout, part, scale }, wrote);
+    paintObservers.afterPaint({ pagesLayer, layout, part, scale }, written);
     renderOverlay();
     renderRemoteSelections();
     renderCommentHighlights(true);

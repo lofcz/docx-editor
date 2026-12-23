@@ -268,7 +268,9 @@ export function planTableTextPatch(
   element: HTMLElement,
   before: TableFragmentRecord,
   after: TableFragmentRecord,
-  scale: number
+  scale: number,
+  /** Gets the paragraphs that the writes change. */
+  changed: Set<string>
 ): (() => void) | null {
   const painted = tables.get(element);
   if (
@@ -292,7 +294,7 @@ export function planTableTextPatch(
     for (let index = 0; index < next.cells.length; index += 1) {
       if (old.cells[index] === next.cells[index]) continue;
       const cell = row.children[index] as HTMLElement;
-      const write = planCellTextPatch(cell, old.cells[index]!, next.cells[index]!, scale);
+      const write = planCellTextPatch(cell, old.cells[index]!, next.cells[index]!, scale, changed);
       if (!write) return null;
       writes.push(write);
     }
@@ -309,7 +311,8 @@ function planCellTextPatch(
   element: HTMLElement,
   before: TableCellFragmentRecord,
   after: TableCellFragmentRecord,
-  scale: number
+  scale: number,
+  changed: Set<string>
 ): (() => void) | null {
   const painted = cells.get(element);
   if (
@@ -333,11 +336,13 @@ function planCellTextPatch(
             scale * (Number(block.dataset.docxScaled) || 1)
           )
         : old.kind === 'table' && next.kind === 'table'
-          ? planTableTextPatch(block, old, next, scale)
+          ? planTableTextPatch(block, old, next, scale, changed)
           : null;
     // Layout may place a row anew with equal text in its other cells.
     if (!write && !sameRecordExcept(old, next, NOTHING)) return null;
-    if (write) writes.push(write);
+    if (!write) continue;
+    writes.push(write);
+    if (next.kind === 'paragraph') changed.add(next.paragraphId);
   }
   return () => {
     for (const write of writes) write();

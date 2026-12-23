@@ -36,7 +36,7 @@ export interface SurfacePaintObserver {
    * place. Every painted element is the same node, also a borrowed one, so `beforePaint` was not
    * called and there is nothing to attach. Without this method the host gets a whole paint.
    */
-  textPainted?(frame: SurfacePaintFrame): void;
+  textPainted?(frame: SurfacePaintFrame, paragraphIds: ReadonlySet<string>): void;
   /** Release host resources when this surface is destroyed or its document is replaced. */
   destroyed?(): void;
 }
@@ -84,12 +84,12 @@ export function createPaintObservers(repaint: () => void, parked: () => boolean)
       const keepsText = lenders.every((observer) => observer.textPainted);
       return Object.assign((...paint: Parameters<BeforePaint>) => callAll(...paint), { keepsText });
     },
-    /** `text`: the paint wrote text in place, and called no `beforePaint`. */
-    afterPaint(frame: SurfacePaintFrame, wrote: 'text' | 'pages') {
+    /** `written`: the paint wrote text in place, and called no `beforePaint`. */
+    afterPaint(frame: SurfacePaintFrame, written: ReadonlySet<string> | null) {
       lastFrame = frame;
       for (const observer of [...observers]) {
         if (!observers.has(observer)) continue;
-        if (wrote === 'text' && observer.textPainted) observer.textPainted(frame);
+        if (written && observer.textPainted) observer.textPainted(frame, written);
         else observer.afterPaint(frame);
       }
     },

@@ -76,12 +76,12 @@ for (const [name, paragraph] of [
       );
     paint(before, true);
     expect(calls).toBe(1);
-    expect(paint(after, true)).toBe('text');
+    expect(paint(after, true)?.size).toBe(1);
     expect(calls).toBe(1);
     const text = host.innerHTML;
     // The next paint compares with what this one wrote.
     paint(before, false);
     expect(calls).toBe(2);
-    expect(paint(after, false)).toBe('pages');
+    expect(paint(after, false)).toBe(null);
     expect(host.innerHTML).toBe(text);
   });

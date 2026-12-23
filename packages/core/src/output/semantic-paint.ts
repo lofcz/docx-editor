@@ -1894,7 +1894,8 @@ export function paintSemanticLayout(
 /**
  * Paint with the attached surface's stable author-slot assignment.
  *
- * Internal editor-to-output seam. Standalone consumers use {@link paintSemanticLayout}.
+ * Internal editor-to-output seam. Standalone consumers use {@link paintSemanticLayout}. Answers
+ * the paragraphs whose text it wrote in place when it changed nothing else, or null.
  *
  * The editing surface puts the text of tab leaders, list markers, paragraph and line-break marks, and
  * break labels in an attribute that the engine sheet draws (see `setFurnitureText`). Such a
@@ -1910,7 +1911,7 @@ export function paintSemanticLayoutWithAuthorSlots(
   authorSlots?: ReadonlyMap<string, number>,
   furnitureText: 'text' | 'attribute' = 'attribute',
   beforePaint?: BeforePaint
-): 'text' | 'pages' {
+): ReadonlySet<string> | null {
   captureUnsupportedElementFocus(container);
   adoptPaintedTextSheet(container);
   container.classList.toggle('docx-show-paragraph-marks', options.showParagraphMarks ?? false);
@@ -2019,15 +2020,14 @@ export function paintSemanticLayoutWithAuthorSlots(
     parametersUnchanged &&
     previous.activeHeaderFooterRId === resolved.activeHeaderFooterRId &&
     previous.activeHeaderFooterPageIndex === resolved.activeHeaderFooterPageIndex;
-  if (
-    sameFurniture &&
-    !chromeChanged &&
-    (!beforePaint || beforePaint.keepsText) &&
-    paintTextOnly(container, layoutPages, drawn, resolved.scale)
-  ) {
+  const written =
+    sameFurniture && !chromeChanged && (!beforePaint || beforePaint.keepsText)
+      ? paintTextOnly(container, layoutPages, drawn, resolved.scale)
+      : null;
+  if (written) {
     container.dataset.revision = String(layout.revision);
     notifyUnsupportedElementsPaint(container);
-    return 'text';
+    return written;
   }
   const records = new Map<string, PageRecord>();
   for (const { view, materialized } of drawn) {
@@ -2202,7 +2202,7 @@ export function paintSemanticLayoutWithAuthorSlots(
   }
   applyHeaderFooterPaintChrome(visible, resolved, sameFurniture ? previous.visible : undefined);
   notifyUnsupportedElementsPaint(container);
-  return 'pages';
+  return null;
 }
 import { tabLeaderPattern } from '../layout/tab-leader-pattern.ts';
 import { plainLineForPaint } from './plain-line-paint.ts';
