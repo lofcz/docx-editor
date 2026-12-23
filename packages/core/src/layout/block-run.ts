@@ -33,11 +33,11 @@ const keep = (before: List, after: List, run: BlockRun): void => {
 
 /** Tell the readers of `after` which run of `before` an edit replaced. */
 export function noteRun(before: List, after: List, run: BlockRun): void {
-  keep(before, after, shortest(before, after, run));
+  keep(before, after, shortestRun(before, after, run));
 }
 
-/** `run` without the blocks at its ends that both lists hold. */
-function shortest(before: List, after: List, run: BlockRun): BlockRun {
+/** `run`, which holds every difference, without the blocks at its ends that both lists hold. */
+export function shortestRun(before: List, after: List, run: BlockRun): BlockRun {
   let { from, before: last, after: next } = run;
   while (from < last && from < next && before[from] === after[from]) from += 1;
   while (last > from && next > from && before[last - 1] === after[next - 1]) {
@@ -123,6 +123,6 @@ export function withRun<Item>(
   now: readonly Item[]
 ): Item[] {
   const next = spliced(list, from, before, now);
-  keep(list, next, shortest(list, next, { from, before, after: from + now.length }));
+  keep(list, next, shortestRun(list, next, { from, before, after: from + now.length }));
   return next;
 }

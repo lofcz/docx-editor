@@ -210,6 +210,18 @@ class KnownParts {
     else own[at] = made;
   }
 
+  /**
+   * Go on with `pages` in place of `others`, whose parts these are. The two are versions of one
+   * story, so only the pages that they do not share are read.
+   */
+  turnTo(pages: readonly MadePage[], others: readonly MadePage[]): void {
+    const [here, there] = [pages, others].map((list) => new Set(list.map(({ parts }) => parts)));
+    for (const { parts } of others)
+      if (!here!.has(parts)) for (const { part } of parts) this.renewed.add(part.placed.block);
+    for (const { parts } of pages)
+      if (!there!.has(parts)) for (const made of parts) this.add(made);
+  }
+
   /** All `pages` stand: forget the parts that none of them holds, and the blocks that went. */
   settle(pages: readonly MadePage[], went: Iterable<string>): void {
     for (const block of went) this.byBlock.delete(block);
@@ -228,7 +240,7 @@ class KnownParts {
 export class PageRecords {
   /** Up to the count of the last update by their index, then those that can still stand. */
   private pages: readonly MadePage[] = [];
-  /** Null in a copy until it goes on. */
+  /** Null in a copy until it goes on, and in the records that another version took over from. */
   private parts: KnownParts | null = null;
   private spans: Spans = { first: [], last: [] };
   private records: readonly PageRecord[] = [];
@@ -251,6 +263,14 @@ export class PageRecords {
     copy.blocks = this.blocks;
     copy.wasWhole = this.wasWhole;
     return copy;
+  }
+
+  /** Go on in place of `other`, which gives away what it knows of the parts of the pages. */
+  takeOver(other: PageRecords): void {
+    if (!other.parts) return;
+    this.parts = other.parts;
+    other.parts = null;
+    this.parts.turnTo(this.pages, other.pages);
   }
 
   /**
