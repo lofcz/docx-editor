@@ -12,7 +12,6 @@ const RUN_CONTENT: ReadonlySet<string> = new Set(['rPr', 't', 'tab', 'br', 'cr']
 /** Whether a paragraph holds runs of text and nothing that has a place of its own in them. */
 function holdsPlainRuns(paragraph: OoxmlParagraphNode): boolean {
   for (const child of paragraph.children) {
-    if (child.kind === 'textValue') return false;
     if (child.localName === 'pPr') continue;
     if (child.localName !== 'r') return false;
     for (const inner of child.children)
