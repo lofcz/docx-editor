@@ -13,6 +13,8 @@ import { changedDisclosure } from './disclosure-viewport.ts';
 
 interface SurfaceBlockViewDeps {
   anchor(id: string | undefined): void;
+  /** A block is about to get another height: the line that the reader sees stays in place. */
+  holdLine(): void;
   scope(): StoryScope;
   destroyed(): boolean;
   resolveNodeId(id: string): string | undefined;
@@ -74,7 +76,9 @@ export function createSurfaceBlockView(
   };
   let passFollows = false;
   const roomChanged = () => {
-    if (!passFollows) deps.invalidate('block-reservations');
+    if (passFollows) return;
+    deps.holdLine();
+    deps.invalidate('block-reservations');
   };
   const commands: SurfaceContentControlCollapse & SurfaceBlockReservations = {
     collapsedContentControls: state.current,

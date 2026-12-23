@@ -8,6 +8,9 @@
 // first of those lines that still exists is at the same distance again, clamped to the scroll
 // range. Geometry comes from the
 // layout, never from the DOM, so a line on a page that is not materialized still resolves.
+//
+// A block of the host above the viewport does the same when it learns its height, which it does
+// once its sheet is built. That is no change of the document, but the reader's line is held too.
 
 import {
   caretAt,
@@ -199,6 +202,8 @@ export function scrollToReadingAnchor(
 export interface ReadingAnchorKeeper {
   /** A change committed: a peer's change takes the anchor; this reader's own edit drops it. */
   note(remote: boolean): void;
+  /** A host gives a block another height: takes the anchor, unless the reader edits. */
+  hold(): void;
   /**
    * The surface has its new size: put the anchored line back in place. Returns whether every
    * change since the last paint was a peer's. Such a paint must not scroll to this reader's
@@ -216,15 +221,21 @@ export function createReadingAnchorKeeper(
   // The changes since the last paint: a peer's, and this reader's own.
   let peerChanged = false;
   let ownChanged = false;
+  // The first change since the last paint decides: the reader still sees that layout. An
+  // anchor from before the reader's own scroll is stale, so a new one replaces it.
+  const take = (): void => {
+    if (!anchor || surfaceScroller(container)?.scrollTop !== anchor.scrollTop)
+      anchor = captureReadingAnchor(container, painted(), scale());
+  };
   return {
     note(remote) {
       if (remote) peerChanged = true;
       else ownChanged = true;
-      // The first change since the last paint decides: the reader still sees that layout. An
-      // anchor from before the reader's own scroll is stale, so a new one replaces it.
-      if (!remote) anchor = null;
-      else if (!anchor || surfaceScroller(container)?.scrollTop !== anchor.scrollTop)
-        anchor = captureReadingAnchor(container, painted(), scale());
+      if (remote) take();
+      else anchor = null;
+    },
+    hold() {
+      if (!ownChanged) take();
     },
     restore(layout, currentScale) {
       const taken = anchor;

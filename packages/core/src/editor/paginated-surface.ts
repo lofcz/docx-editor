@@ -1114,6 +1114,7 @@ export function mountPaginatedSurface(
       scope: storyScope,
       destroyed: () => destroyed,
       resolveNodeId: (id) => collaborationSession?.resolveNodeId?.(id),
+      holdLine: () => readingAnchor.hold(),
       invalidate: (reason) => scheduler.invalidateAll(session.packageRevision(), reason),
       flush: flushLayout,
     },

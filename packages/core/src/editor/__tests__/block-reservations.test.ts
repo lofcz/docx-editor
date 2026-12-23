@@ -6,6 +6,7 @@ import {
   quantizeBlockReservation,
 } from '../../layout/block-reservations.ts';
 import { caretAt } from '../../layout/semantic-interaction.ts';
+import { pagesOf } from '../../layout/flow/view/pages-of-layout.ts';
 import { paragraphTextOf } from '../../store/store/tree-op-apply.ts';
 
 const contextual = (text: string) =>
@@ -272,4 +273,51 @@ test('a destroyed surface ignores reservations', () => {
   const id = doc.idOf('Alpha');
   doc.close();
   expect(() => doc.surface.setBlockReservations(new Map([[id, 10]]))).not.toThrow();
+});
+
+test('a block above the view that learns its height leaves the line of the reader in place', async () => {
+  const scroller = globalThis.document.createElement('div');
+  scroller.className = 'docx-editor__scroll-container';
+  Object.defineProperties(scroller, {
+    clientHeight: { value: 500 },
+    scrollHeight: { value: 1_000_000 },
+  });
+  const container = globalThis.document.createElement('div');
+  scroller.append(container);
+  globalThis.document.body.append(scroller);
+  const document = docx(Array.from({ length: 200 }, (_, index) => p(`Line ${index}`)).join(''));
+  const editor = createDocxEditor({ container, document });
+  const surface = editor.surface!;
+  try {
+    const ids = surface.session.paragraphIds();
+    const scale = (editor.getZoom() * 96) / 72;
+    const heightOf = (index: number) => {
+      const layout = surface.layout();
+      const caret = caretAt(layout, { paragraphId: ids[index]!, offset: 0 })!;
+      return pagesOf(layout).page(caret.pageIndex)!.top + caret.y;
+    };
+    // Its distance from the top of the viewport, in pixels.
+    const seen = (index: number) => heightOf(index) * scale - scroller.scrollTop;
+    scroller.scrollTop = heightOf(120) * scale - 100;
+    scroller.dispatchEvent(new Event('scroll'));
+    await settle();
+    const [line, offset] = [seen(120), scroller.scrollTop];
+    surface.setBlockReservations(new Map([[ids[3]!, 90]]));
+    await settle();
+    expect(scroller.scrollTop).not.toBe(offset);
+    expect(seen(120)).toBeCloseTo(line, 0);
+    // One below the view moves nothing.
+    const held = scroller.scrollTop;
+    surface.setBlockReservations(
+      new Map([
+        [ids[3]!, 90],
+        [ids[190]!, 90],
+      ])
+    );
+    await settle();
+    expect(scroller.scrollTop).toBe(held);
+  } finally {
+    editor.destroy();
+    scroller.remove();
+  }
 });
