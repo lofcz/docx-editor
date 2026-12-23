@@ -35,6 +35,7 @@ import { DEFAULT_SECTION_PROPERTIES } from './section-properties.ts';
 import { resolveSectionColumns, type ResolvedSectionColumns } from './section-columns.ts';
 import * as blockSpace from './block-reservations.ts';
 import { passProducerOf } from './pass-producer.ts';
+import { holdsNone, REVISION } from '../store/package/paragraph-content-flags.ts';
 import { listItemToken, listLayoutToken } from './list-marker-reuse.ts';
 import { createListFirstLineMetrics } from './list-marker.ts';
 import { hostedStoryFlowDeps, layoutTextboxStory } from './textbox-story-layout.ts';
@@ -121,6 +122,19 @@ export function* sectionPass(
     options.bodyPageNumberFormat,
     options.compatibilityMode
   );
+  // A paragraph without a tracked change (17.13.5) looks the same whoever's changes are shown.
+  const producerOfAll = authorFilter
+    ? passProducerOf(
+        options.producer,
+        styleCascade,
+        options.noteMarks,
+        defaultTabStopPt,
+        displayMode,
+        undefined,
+        options.bodyPageNumberFormat,
+        options.compatibilityMode
+      )
+    : producer;
 
   // The flow prepares a block again when it enters a column of another width.
   const contentWidth = columns.widths[0]!;
@@ -340,7 +354,7 @@ export function* sectionPass(
           paragraph: block,
           properties: breakProperties,
           width: available,
-          producer,
+          producer: holdsNone(block, REVISION) ? producerOfAll : producer,
           drawingToken: keyedDrawingToken,
           projectionToken,
         }),
