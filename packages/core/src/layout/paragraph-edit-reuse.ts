@@ -256,22 +256,9 @@ const SIMPLE_RUN_PROPERTIES = new Set([
  * whole paragraph. Combining marks, no-break spaces and hyphens join
  * neighbours, and optional hyphens (U+00AD) break inside words.
  */
-function simpleCode(code: number): boolean {
-  if (code >= 0x20 && code <= 0x7e) return true;
-  if (code >= 0xc0 && code <= 0x24f) return true;
-  // Greek letters with and without tonos and dialytika. U+0387 (ano teleia)
-  // is punctuation and refuses.
-  if (code === 0x386 || (code >= 0x388 && code <= 0x3ce)) return true;
-  if (code >= 0x400 && code <= 0x45f) return true;
-  return (
-    code === 0x2013 ||
-    code === 0x2014 ||
-    code === 0x2018 ||
-    code === 0x2019 ||
-    code === 0x201c ||
-    code === 0x201d
-  );
-}
+const SIMPLE_TEXT =
+  // U+0387 (ano teleia) is punctuation between the Greek letters and refuses.
+  /^[\u0020-\u007e\u00c0-\u024f\u0386\u0388-\u03ce\u0400-\u045f\u2013\u2014\u2018\u2019\u201c\u201d]*$/;
 
 const simpleTexts = new WeakMap<object, boolean>();
 const simpleParagraphs = new WeakMap<object, boolean>();
@@ -285,8 +272,8 @@ function simpleTextNode(node: OoxmlElement): boolean {
         known = false;
         break;
       }
-      const text = value.value;
-      for (let i = 0; i < text.length && known; i++) known = simpleCode(text.charCodeAt(i));
+      known = SIMPLE_TEXT.test(value.value);
+      if (!known) break;
     }
     simpleTexts.set(node, known);
   }

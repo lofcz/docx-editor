@@ -36,8 +36,6 @@ import { isLayoutOwnedPiece } from './layout-owned-piece.ts';
 import type { StyleSpanRecord } from './semantic-records.ts';
 
 const EN_SPACE = 0x2002;
-const EM_SPACE = 0x2003;
-const FOUR_PER_EM_SPACE = 0x2005;
 // The line-break and white-space rules read text. A placeholder must read as text that takes
 // room and allows no line end on either side, and U+00A0 is that text: the rules see it in
 // place of the placeholder (`placeholderSeam`, `whiteSpaceTextOf`). The source text stays.
@@ -128,21 +126,16 @@ function isRunOf(text: string, accepts: (unit: number) => boolean): boolean {
   return text.length > 0;
 }
 
-function isFixedWidthSpace(unit: number): boolean {
-  return unit === EN_SPACE || unit === EM_SPACE || unit === FOUR_PER_EM_SPACE;
-}
+// Every key asks this of the whole text of its paragraph, so one search answers for all of it.
+const FIXED_WIDTH_SPACE = /[\u2002\u2003\u2005]/;
+const FIXED_WIDTH_SPACE_RUN = /^[\u2002\u2003\u2005]+$/;
 
 /** Whether `text` holds only U+2002, U+2003 and U+2005, and at least one of them. */
 export function isFixedWidthSpaceRun(text: string): boolean {
-  return isRunOf(text, isFixedWidthSpace);
+  return FIXED_WIDTH_SPACE_RUN.test(text);
 }
 
-function holdsFixedWidthSpace(text: string): boolean {
-  for (let index = 0; index < text.length; index += 1) {
-    if (isFixedWidthSpace(text.charCodeAt(index))) return true;
-  }
-  return false;
-}
+const holdsFixedWidthSpace = (text: string): boolean => FIXED_WIDTH_SPACE.test(text);
 
 /**
  * Literal text that maps one to one to its model range. A piece that shapes against the text of
@@ -221,9 +214,9 @@ export function isolateFixedWidthSpaces(
     }
     let from = 0;
     while (from < text.length) {
-      const spaces = isFixedWidthSpace(text.charCodeAt(from));
+      const spaces = holdsFixedWidthSpace(text[from]!);
       let to = from + 1;
-      while (to < text.length && isFixedWidthSpace(text.charCodeAt(to)) === spaces) to += 1;
+      while (to < text.length && holdsFixedWidthSpace(text[to]!) === spaces) to += 1;
       push(
         from === 0 && to === text.length
           ? piece
