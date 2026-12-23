@@ -12,6 +12,7 @@ import { validFontFamily } from '../store/package/run-defaults.ts';
 import { collectFlowBlocks } from '../store/package/content-control-walk.ts';
 import { buildNumberingIndex } from './numbering-index.ts';
 import { buildStyleCascadeTable } from './style-cascade.ts';
+import type { ResolvedRunStyle } from './run-style.ts';
 import type { StyleBuildScope } from './style-build-scope.ts';
 import { storyListItemSteps, type ResolvedListItem } from './list-resolve.ts';
 import { continuedStoryListItemSteps } from './list-resolve-continue.ts';
@@ -157,8 +158,7 @@ const ASSUME_AVAILABLE = (): boolean => true;
 /** East Asian blocks a list marker can draw in the East Asian face. */
 const EAST_ASIAN_MARKER_TEXT = /[ᄀ-ᇿ⺀-鿿ꥠ-꥿가-퟿豈-﫿︰-﹏＀-￯]/u;
 
-interface NumberingFontOptions {
-  readonly noteText?: (text: string) => void;
+interface NumberingFontOptions extends MarkerObserver {
   readonly scope?: StyleBuildScope;
 }
 
@@ -218,29 +218,27 @@ function numberingFontContext(
 }
 
 type MarkerItems =
-  | ReadonlyMap<
-      string,
-      {
-        readonly markerText?: string;
-        readonly markerStyle: {
-          readonly fontFamily?: string | null;
-          readonly fontFamilyEastAsia?: string | null;
-        };
-      }
-    >
+  | ReadonlyMap<string, { readonly markerText?: string; readonly markerStyle: ResolvedRunStyle }>
   | undefined;
+
+/** Reads a marker's text, or the style that layout measures the marker in. */
+interface MarkerObserver {
+  readonly noteText?: (text: string) => void;
+  readonly noteStyle?: (style: ResolvedRunStyle) => void;
+}
 
 /** Add the marker faces of `items` to `byFold`, each case-folded family once, first spelling. */
 function noteMarkerFaces(
   items: MarkerItems,
   byFold: Map<string, string>,
-  noteText?: (text: string) => void
+  observer?: MarkerObserver
 ): void {
   if (!items) return;
   for (const item of items.values()) {
     // ECMA-376 Part 1 §17.9.11, w:lvlText (CT_LevelText). Only used levels
     // can put a literal emoji in a marker without a matching text run.
-    if (item.markerText) noteText?.(item.markerText);
+    if (item.markerText) observer?.noteText?.(item.markerText);
+    observer?.noteStyle?.(item.markerStyle);
     // The East Asian face draws only East Asian marker text; every run carries a default
     // East Asian face, so asking for it on a Latin marker loads a face nothing uses.
     const eastAsianMarker =
@@ -264,27 +262,27 @@ function* containerMarkerFaces(
   blocks: readonly OoxmlElement[],
   context: NumberingFontContext,
   byFold: Map<string, string>,
-  noteText?: (text: string) => void
+  observer?: MarkerObserver
 ): Generator<void, void> {
   const { numbering, styles } = context;
   noteMarkerFaces(
     yield* storyListItemSteps(blocks, numbering, styles, ASSUME_AVAILABLE),
     byFold,
-    noteText
+    observer
   );
-  noteTextboxMarkerFaces(blocks, context, byFold, noteText);
+  noteTextboxMarkerFaces(blocks, context, byFold, observer);
 }
 
 function noteTextboxMarkerFaces(
   blocks: readonly OoxmlElement[],
   { numbering, styles }: NumberingFontContext,
   byFold: Map<string, string>,
-  noteText?: (text: string) => void
+  observer?: MarkerObserver
 ): void {
   for (const block of blocks) {
     const hosted = hostedTextboxContents(block);
     for (const content of hosted.contents) {
-      noteMarkerFaces(textboxStoryListItems(content, numbering, styles), byFold, noteText);
+      noteMarkerFaces(textboxStoryListItems(content, numbering, styles), byFold, observer);
     }
   }
 }
@@ -305,12 +303,7 @@ export function* numberingFaceSteps(
   const context = numberingFontContext(numberingRoot, stylesRoot, theme, options?.scope);
   for (const root of storyRoots) {
     for (const container of storyFlowContainers(root)) {
-      yield* containerMarkerFaces(
-        collectFlowBlocks(container.children),
-        context,
-        byFold,
-        options?.noteText
-      );
+      yield* containerMarkerFaces(collectFlowBlocks(container.children), context, byFold, options);
     }
   }
   return byFold;
@@ -367,7 +360,7 @@ export function* continueStoryMarkerFaces(
   stylesRoot: OoxmlElement | null,
   theme: NumberingTheme,
   previous?: StoryMarkerFaces,
-  scope?: StyleBuildScope
+  options?: NumberingFontOptions
 ): Generator<void, StoryMarkerFaces> {
   const after =
     previous !== undefined &&
@@ -380,7 +373,7 @@ export function* continueStoryMarkerFaces(
   const textboxes = new Map(after?.textboxes);
   let continuation = after?.continuation;
   if (numberingRoot) {
-    const context = numberingFontContext(numberingRoot, stylesRoot, theme, scope);
+    const context = numberingFontContext(numberingRoot, stylesRoot, theme, options?.scope);
     const read = yield* continuedStoryListItemSteps(
       blocks,
       context.numbering,
@@ -388,8 +381,8 @@ export function* continueStoryMarkerFaces(
       ASSUME_AVAILABLE,
       continuation
     );
-    noteMarkerFaces(read.items, items);
-    noteTextboxMarkerFaces(blocks, context, textboxes);
+    noteMarkerFaces(read.items, items, options);
+    noteTextboxMarkerFaces(blocks, context, textboxes, options);
     continuation = read.continuation;
   }
   const walked = !after

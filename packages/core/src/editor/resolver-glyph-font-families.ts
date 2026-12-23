@@ -10,7 +10,7 @@ import {
   MAX_STORY_SDT_NESTING,
 } from '../store/package/story-blocks.ts';
 import { createRunProofingReader } from '../layout/run-proofing.ts';
-import type { ThemeFonts } from '../layout/run-style.ts';
+import type { ResolvedRunStyle, ThemeFonts } from '../layout/run-style.ts';
 import { createEastAsianLanguageFontScanner } from '../layout/east-asian-font-families.ts';
 import { styleBuildScopeOf } from '../layout/style-build-scope.ts';
 import type { DocumentThemeFonts } from '../binding/document-theme.ts';
@@ -55,7 +55,22 @@ const scanners = new WeakMap<
 
 const openingFaces = new WeakMap<TreeDocxSessionView, () => readonly UsedFontFace[]>();
 
-/** Record the first font request during the existing pre-mount cascade scan. */
+/** Where the marker walks before the first font request record the styles they read. */
+const markerStyles = new WeakMap<TreeDocxSessionView, (style: ResolvedRunStyle) => void>();
+
+/** What a marker walk over `session` reads with. */
+const markerWalkOf = (session: TreeDocxSessionView) => ({
+  scope: styleBuildScopeOf(session),
+  noteStyle: markerStyles.get(session),
+});
+
+/**
+ * Record the first font request during the existing pre-mount cascade scan.
+ *
+ * A list marker has the weight and slant of its level's `w:rPr` (`CT_Lvl`, ECMA-376 Part 1
+ * §17.9.6), which no run of the paragraph shows. Its face counts too: a face that only a marker
+ * uses arrived after the first page, and the whole document was laid out a second time.
+ */
 export function collectOpeningFontFaces(session: TreeDocxSessionView): void {
   const usage = createFontFaceUsage();
   let observe: typeof usage.note | undefined = usage.note;
@@ -63,8 +78,12 @@ export function collectOpeningFontFaces(session: TreeDocxSessionView): void {
     session,
     createEastAsianLanguageFontScanner(styleBuildScopeOf(session), (style) => observe?.(style))
   );
+  markerStyles.set(session, usage.note);
   openingFaces.set(session, () => {
+    // The request reads its families from this same walk, so the markers are read once.
+    if (observe) resolverGlyphFontFamilies(session, firstOpeningLimit(session));
     observe = undefined;
+    markerStyles.delete(session);
     return usage.faces();
   });
 }
@@ -428,9 +447,7 @@ function storyMarkerFaces(
     }
     (seenMain ? after : before).push(
       drainLayoutSteps(
-        numberingFaceSteps([root], numberingRoot, stylesRoot, theme, {
-          scope: styleBuildScopeOf(session),
-        })
+        numberingFaceSteps([root], numberingRoot, stylesRoot, theme, markerWalkOf(session))
       )
     );
   }
@@ -473,7 +490,7 @@ function openingMarkerFaces(
       stylesRoot,
       theme,
       body,
-      styleBuildScopeOf(session)
+      markerWalkOf(session)
     )
   );
   return sortedMarkerFaces([...before, whole.items, whole.textboxes, ...after]);
@@ -612,9 +629,7 @@ export function resolverGlyphFontFamilies(
     theme,
     numberingFamilies:
       openingMarkerFaces(session, revision, numberingRoot, stylesRoot, theme) ??
-      usedNumberingFontFamilies(roots, numberingRoot, stylesRoot, theme, {
-        scope: styleBuildScopeOf(session),
-      }),
+      usedNumberingFontFamilies(roots, numberingRoot, stylesRoot, theme, markerWalkOf(session)),
   };
   const families = [
     ...session.symbolFontFamilies(),
@@ -677,7 +692,7 @@ function prefixGlyphFontFamilies(session: TreeDocxSessionView, limit: number): r
         stylesRoot,
         theme,
         grows ? cached.markers.body : undefined,
-        styleBuildScopeOf(session)
+        markerWalkOf(session)
       )
     ),
   };
