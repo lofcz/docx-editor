@@ -445,3 +445,48 @@ export function carryNumberingFlow(
       counting.map((block) => replaced.get(block) ?? block)
     );
 }
+
+/** Blocks `old` that the edit replaced by `now`, right after the block `above` when it has one. */
+export interface BlockRunEdit {
+  readonly above: OoxmlElement | undefined;
+  readonly old: readonly OoxmlElement[];
+  readonly now: readonly OoxmlElement[];
+}
+
+/** `list` with the runs replaced, or undefined when one does not stand there as a whole. */
+function withRuns(
+  list: readonly OoxmlElement[],
+  runs: readonly BlockRunEdit[]
+): readonly OoxmlElement[] | undefined {
+  const next = list.slice();
+  for (const { above, old, now } of runs) {
+    const at = above ? next.indexOf(above) + 1 : next.indexOf(old[0]!);
+    if (at < (above ? 1 : 0) || !old.every((block, index) => next[at + index] === block))
+      return undefined;
+    next.splice(at, old.length, ...now);
+  }
+  return next;
+}
+
+/**
+ * {@link carryNumberingFlow} for runs of blocks that replaced others. A paragraph that a hidden
+ * mark removed stands beside none of them, so it keeps its place. False when a run is not in the
+ * lists as it is in `from`: `to` then has no numbering list.
+ */
+export function spliceNumberingFlow(
+  from: readonly OoxmlElement[],
+  to: readonly OoxmlElement[],
+  runs: readonly BlockRunEdit[]
+): boolean {
+  const [flow, counting] = [numberingFlows.get(from), listCountingFlows.get(from)];
+  const [nextFlow, nextCounting] = [
+    flow && withRuns(flow, runs),
+    counting && withRuns(counting, runs),
+  ];
+  if ((flow && !nextFlow) || (counting && !nextCounting)) return false;
+  if (nextFlow) numberingFlows.set(to, nextFlow);
+  if (nextCounting) listCountingFlows.set(to, nextCounting);
+  const spans = fieldCodeSpans.get(from);
+  if (spans) fieldCodeSpans.set(to, spans);
+  return true;
+}

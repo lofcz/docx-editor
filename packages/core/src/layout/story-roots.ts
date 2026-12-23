@@ -11,7 +11,8 @@ import { tableRecoveryParagraphs } from './table-recovery-paragraphs.ts';
 import { isUnsupportedLayoutParagraph, unsupportedBlockParagraph } from './unsupported-content.ts';
 import { currentFieldResultsMode } from '../store/package/field-result-mode.ts';
 import { tocCodeRanges } from './field-code-toc.ts';
-import { holdsFieldBoundary, inBodyToc } from '../store/package/toc-detect.ts';
+import { fieldsStayInside } from '../store/package/field-reach.ts';
+import { inBodyToc } from '../store/package/toc-detect.ts';
 import { tocFieldChromeParagraphIds, emptyTocSuppressedResultParagraphIds } from './toc-layout.ts';
 import type { NumberingIndex } from './numbering-index.ts';
 import { hiddenStyleSeparatorMark, withStyleSeparatorParagraphs } from './style-separator-flow.ts';
@@ -60,7 +61,8 @@ import { markRemovedInMode, revisionRemovesParagraph } from './revision-visibili
 import {
   carryNumberingFlow,
   insideFieldCodeSpan,
-  numberingFlowBlocks,
+  spliceNumberingFlow,
+  type BlockRunEdit,
   styleHidesMark,
   withoutHiddenMarkParagraphs,
 } from './hidden-paragraph-mark.ts';
@@ -645,11 +647,9 @@ const styleReachesNeighbours = (node: OoxmlNode, styles: StyleCascadeTable | und
 /** Changed children past this many lay the story's blocks out again. */
 const MAX_CARRIED_CHANGES = 8;
 
-/** One change of a block list: `[at, at + count)` became `now`. */
-interface BlockSplice {
+/** One change of a block list, at the place of its first block. */
+interface BlockSplice extends BlockRunEdit {
   readonly at: number;
-  readonly count: number;
-  readonly now: readonly OoxmlElement[];
 }
 
 /**
@@ -706,7 +706,7 @@ function blockSplice(
     const check = flow(run as OoxmlElement[]);
     if (check.length !== run.length || !check.every((block, i) => block === run[i])) return;
   }
-  return { at, count: old.length, now };
+  return { at, above: isBlock(above) ? above : undefined, old, now };
 }
 
 /** The list with every run of changed children put in, or undefined when one reaches further. */
@@ -717,8 +717,6 @@ function splicedBlocks(
   blocks: OoxmlElement[],
   spliceOf: (splice: ChildSplice) => BlockSplice | undefined
 ): OoxmlElement[] | undefined {
-  // A separate numbering flow also needs the removed paragraphs in order.
-  if (numberingFlowBlocks(blocks) !== blocks) return;
   if (splices.length > MAX_CARRIED_CHANGES) return;
   const found: BlockSplice[] = [];
   for (const splice of splices) {
@@ -728,16 +726,16 @@ function splicedBlocks(
   }
   const next = blocks.slice();
   // From the end, so the places of the earlier ones stay.
-  for (const { at, count, now } of [...found].reverse()) next.splice(at, count, ...now);
+  for (const { at, old, now } of [...found].reverse()) next.splice(at, old.length, ...now);
+  // The changes are outside every field. Keep the evidence for later edits.
+  if (!spliceNumberingFlow(blocks, next, found)) return;
   let moved = 0;
-  const changes = found.map(({ at, count, now }) => {
+  const changes = found.map(({ at, old, now }) => {
     const nextFrom = at + moved;
-    moved += now.length - count;
-    return { from: at, to: at + count, nextFrom, nextTo: nextFrom + now.length };
+    moved += now.length - old.length;
+    return { from: at, to: at + old.length, nextFrom, nextTo: nextFrom + now.length };
   });
   rememberChange(blocks, next, changes);
-  // The changes are outside every field. Keep the evidence for later edits.
-  carryNumberingFlow(blocks, next, new Map());
   return next;
 }
 
@@ -920,8 +918,8 @@ export function storyBlocks(
       );
     const lastKey = `${part.name}\u0000${key}`;
     const reachesFields = (before: OoxmlElement, after: OoxmlElement) =>
-      holdsFieldBoundary(before) ||
-      holdsFieldBoundary(after) ||
+      !fieldsStayInside(before) ||
+      !fieldsStayInside(after) ||
       (root.kind === 'body' && inBodyToc(part, after.id));
     const unlisted = authorFilter?.unlisted;
     const carried = carriedBlocks(

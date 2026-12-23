@@ -32,6 +32,11 @@ const numbered = (text: string) =>
 /** An empty numbered paragraph whose mark is hidden: it leaves the flow, and still counts. */
 const hiddenNumbered =
   '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr><w:vanish/></w:rPr></w:pPr></w:p>';
+/** A complex field that begins and ends in its paragraph. */
+const pageReference =
+  '<w:p><w:r><w:t>see page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+  '<w:r><w:instrText> PAGEREF _Ref1 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
+  '<w:r><w:t>4</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
 const plain = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 
 /** The same tree, every node a new object: no cache can answer for it. */
@@ -129,9 +134,13 @@ describe('story blocks after a keystroke', () => {
   });
 
   test('a split keeps the surrounding flow and numbering, including a removed mark', () => {
-    for (const prefix of [plain('first'), hiddenNumbered + plain('first')]) {
+    for (const [prefix, left] of [
+      [plain('first'), plain('left')],
+      [hiddenNumbered + plain('first'), plain('left')],
+      [plain('first'), pageReference],
+    ]) {
       const watched = watchFirstBlock(
-        part(prefix + plain('left') + numbered('middle') + plain('right') + plain('last'))
+        part(prefix + left! + numbered('middle') + plain('right') + plain('last'))
       );
       const source = watched.part;
       const before = storyBlocks(source);
@@ -145,7 +154,7 @@ describe('story blocks after a keystroke', () => {
       detectBodyTocs(edited.part);
       const reads = watched.reads();
       const carried = storyBlocks(edited.part);
-      if (numberingFlowBlocks(before) === before) expect(watched.reads()).toBe(reads);
+      expect(watched.reads()).toBe(reads);
       expect(carried.length).toBe(before.length + 1);
       expect(carried[1]).toBe(before[1]);
       expect(carried[4]).toBe(before[3]);
@@ -313,6 +322,7 @@ describe('story blocks inside content controls', () => {
         if (kind === 7) return '<w:p/>';
         if (kind === 8)
           return `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>${plain('cell')}</w:tc></w:tr></w:tbl>`;
+        if (kind === 10) return pageReference;
         if (kind === 9 && next(3) === 0)
           return `<w:p>${field('begin')}<w:r><w:instrText> TOC </w:instrText></w:r></w:p>${plain('entry')}<w:p>${field('separate')}${field('end')}</w:p>`;
         return plain('text');
