@@ -8,7 +8,6 @@ import {
   bodyBlockWeight,
   completeProgressiveOpen,
   nextPrefixLimit,
-  openingInputWait,
   progressiveOpenWait,
 } from '../surface-progressive-open.ts';
 import { docx, paragraph as bodyParagraph } from './paginated-surface-fixtures.ts';
@@ -41,36 +40,6 @@ describe('nextPrefixLimit', () => {
 });
 
 describe('painting a longer document during input', () => {
-  test('a drag yields to page layout when the selection approaches the last ready page', async () => {
-    let now = 0;
-    const waits: number[] = [];
-    const input = openingInputWait(
-      {
-        setTimeout(run, ms) {
-          waits.push(ms!);
-          run();
-          return waits.length;
-        },
-      },
-      () => now
-    );
-    input.dragged(0, 5);
-    now += 20;
-    input.dragged(1, 5);
-    now += 10;
-    await input.wait();
-    expect(waits).toEqual([60]);
-    expect(input.wait()).toBeNull();
-    input.dragged(2, 5);
-    input.dragged(3, 5);
-    expect(input.wait()).toBeNull();
-    input.dragged(4, 5);
-    expect(input.wait()).toBeNull();
-    input.dragged(4, 10);
-    now += 100;
-    expect(input.wait()).toBeNull();
-  });
-
   test('a queued layout step lets this editor paint toolbar and keyboard feedback first', async () => {
     const root = document.createElement('div');
     root.className = 'docx-editor';
@@ -116,6 +85,16 @@ describe('painting a longer document during input', () => {
         expect(tasks).toHaveLength(1);
         expect(progressiveOpenWait(surface)).toBeNull();
         const pages = container.querySelector('.docx-pages')!;
+        const move = (buttons: number) =>
+          void pages.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons }));
+        move(0);
+        expect(progressiveOpenWait(surface)).toBeNull();
+        // A drag that extends the selection paints first, too.
+        move(1);
+        const dragFrame = progressiveOpenWait(surface);
+        expect(dragFrame).not.toBeNull();
+        await dragFrame;
+        expect(progressiveOpenWait(surface)).toBeNull();
         pages.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
         const keyFrame = progressiveOpenWait(surface);
         expect(keyFrame).not.toBeNull();
@@ -132,38 +111,8 @@ describe('painting a longer document during input', () => {
     }
   });
 
-  test('only a burst delays the next task and time already spent counts', async () => {
-    let now = 0;
-    const waits: number[] = [];
-    const input = openingInputWait(
-      {
-        setTimeout(run, ms) {
-          waits.push(ms!);
-          run();
-          return waits.length;
-        },
-      },
-      () => now
-    );
-    input.typed();
-    expect(input.wait()).toBeNull();
-    now += 100;
-    input.typed();
-    now += 20;
-    await input.wait();
-    expect(waits).toEqual([50]);
-    expect(input.wait()).toBeNull();
-    now += 100;
-    input.typed();
-    now += 100;
-    expect(input.wait()).toBeNull();
-    now += 1000;
-    input.typed();
-    expect(input.wait()).toBeNull();
-  });
-
   for (const viewport of [false, true]) {
-    test(`only a host that builds every page waits after typing (viewport: ${viewport})`, async () => {
+    test(`text typed during an opening stands before the last page does (viewport: ${viewport})`, () => {
       const container = document.createElement('div');
       if (viewport) {
         const scroller = document.createElement('div');
@@ -195,14 +144,11 @@ describe('painting a longer document during input', () => {
         type('a');
         expect(progressiveOpenWait(surface)).toBeNull();
         type('b');
-        const pending = progressiveOpenWait(surface);
-        expect(pending !== null).toBe(!viewport);
         // A synchronous reader can still finish opening immediately.
         expect(completeProgressiveOpen(surface)).toBe(true);
         expect(surface.session.storyText({ kind: 'body' })?.startsWith('abA paragraph')).toBe(true);
         if (!viewport) expect(pages.textContent).toContain('Final paragraph');
         expect(progressiveOpenWait(surface)).toBeNull();
-        await pending;
       } finally {
         surface.destroy();
       }

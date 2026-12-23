@@ -16,7 +16,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import {
   createDocumentSearch,
   createDocxEditor,
-  SEARCH_DEBOUNCE_MS,
+  HIGHLIGHT_REFRESH_MS,
   type DocumentSearch,
 } from '@docx-editor.dev/core/editor';
 import { collectNoteReferences } from '@docx-editor.dev/core/store';
@@ -42,7 +42,7 @@ afterEach(() => {
 const QUERY = 'clause';
 const TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
 const EARLY_MS = 20;
-const settle = () => new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 60));
+const settle = () => new Promise((resolve) => setTimeout(resolve, HIGHLIGHT_REFRESH_MS + 60));
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const p = (text: string) => `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 

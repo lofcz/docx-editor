@@ -24,7 +24,7 @@ import { applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awarene
 import {
   createDocumentSearch,
   createDocxEditor,
-  SEARCH_DEBOUNCE_MS,
+  HIGHLIGHT_REFRESH_MS,
   type DocumentSearch,
 } from '@docx-editor.dev/core/editor';
 import { collaborationModule } from '../collaboration-module.ts';
@@ -140,8 +140,8 @@ function mount(bytes: Uint8Array, peer?: Peer): Side {
   return { editor, container, search };
 }
 
-/** Local changes refresh the open search after its debounce; remote changes refresh at once. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 60));
+/** Local changes refresh the open search when the writer rests, as the highlights; remote changes refresh at once. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, HIGHLIGHT_REFRESH_MS + 60));
 
 function resultKeys(side: Side): string[] {
   return side.search

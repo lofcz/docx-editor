@@ -15,7 +15,8 @@ import { collectTextMatches } from '../../binding/document-search.ts';
 import { resolveHeaderFooterResolutionBySection } from '../../store/package/hf-references.ts';
 import { resolveNotesPart } from '../../store/package/note-references.ts';
 import { mountAnchorEditor } from './scroll-to-anchor-fixture.ts';
-import { createDocumentSearch, SEARCH_DEBOUNCE_MS } from '../document-search.ts';
+import { createDocumentSearch } from '../document-search.ts';
+import { WRITER_REST_MS } from '../writer-rest.ts';
 import type { TreeDocxSessionView } from '../../binding/tree-session-contract.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -130,7 +131,7 @@ describe('Find panel with headers, footers and notes', () => {
           walks.mockClear();
           secondary.mockClear();
           type(index, keys);
-          await wait(SEARCH_DEBOUNCE_MS + 30);
+          await wait(WRITER_REST_MS + 30);
           const state = panel.getState();
           const reads = [walks.mock.calls.length, secondary.mock.calls.length];
           expect(state.isPending).toBe(false);

@@ -16,6 +16,7 @@ import type {
 } from './font-composition.ts';
 import { composeFontOrigins, defineFontResolver } from './font-resolver.ts';
 import { hostTimers } from './host-realm.ts';
+import type { WriterRest } from './writer-rest.ts';
 
 /**
  * How long late faces may hold `resolving` and the substitution notice. A stalled download
@@ -138,11 +139,11 @@ export function createLateFontArrival(options: {
   /** Overrides {@link LATE_FONT_WAIT_MS}; for tests. */
   readonly waitMs?: number;
   /**
-   * When this user last changed the document (`performance.now()`). An install lays the
-   * document out again, so late faces wait for a pause in editing (`whenEditsPause`), for at
-   * most {@link EDIT_PAUSE_MAX_MS}. Omitted, they install when they arrive.
+   * An install lays the document out again, so late faces wait until this writer rests, for at
+   * most {@link LATE_FACES_LONGEST_MS}. What peers write never holds them back. Omitted, they
+   * install when they arrive.
    */
-  readonly editedAt?: () => number;
+  readonly rest?: Pick<WriterRest, 'whenAtRest'>;
   /** Read the current mount when scheduling work, including after a move to a pop-out. */
   readonly node?: () => Node | null | undefined;
 }) {
@@ -159,7 +160,7 @@ export function createLateFontArrival(options: {
   const waiting = new Map<number, Arrival[]>();
   const scheduler = hostTimers(options.node ?? (() => null));
   const enqueue = (generation: number, arrival: Arrival): void => {
-    if (!options.editedAt) return options.deliver(generation, [arrival.delivery]);
+    if (!options.rest) return options.deliver(generation, [arrival.delivery]);
     const pending = waiting.get(generation);
     if (pending) {
       pending.push(arrival);
@@ -169,7 +170,7 @@ export function createLateFontArrival(options: {
     // for every download. The first ready face sets the deadline for the whole batch.
     const group = [arrival];
     waiting.set(generation, group);
-    void whenEditsPause(options.editedAt).then(() => {
+    options.rest.whenAtRest(() => {
       if (waiting.get(generation) !== group) return;
       waiting.delete(generation);
       const batch: LateFontDelivery[] = [];
@@ -178,7 +179,7 @@ export function createLateFontArrival(options: {
         else settle(delivery.token);
       }
       if (batch.length) options.deliver(generation, batch);
-    });
+    }, LATE_FACES_LONGEST_MS, true);
   };
   return {
     yieldForInput: () => new Promise<void>((resume) => scheduler.setTimeout(resume, 0)),
@@ -261,29 +262,5 @@ export function createLateFontArrival(options: {
   };
 }
 
-/** How long editing must pause before late faces install. */
-export const EDIT_PAUSE_MS = 1000;
-
-/** The longest late faces wait for a pause: text that needs them must not wait forever. */
-export const EDIT_PAUSE_MAX_MS = 3000;
-
-/**
- * Resolves once `changedAt()` (a `performance.now()` time) is `pauseMs` in the past, or after
- * `maxMs` at most.
- */
-export function whenEditsPause(
-  changedAt: () => number,
-  pauseMs = EDIT_PAUSE_MS,
-  maxMs = EDIT_PAUSE_MAX_MS
-): Promise<void> {
-  const deadline = performance.now() + maxMs;
-  return new Promise((resolve) => {
-    const check = (): void => {
-      const wait = Math.min(changedAt() + pauseMs, deadline) - performance.now();
-      // A timer, not DOM work: any window's clock will do.
-      if (wait > 0) globalThis.setTimeout(check, wait);
-      else resolve();
-    };
-    check();
-  });
-}
+/** The longest late faces wait for a rest: text that needs them must not wait forever. */
+export const LATE_FACES_LONGEST_MS = 3000;

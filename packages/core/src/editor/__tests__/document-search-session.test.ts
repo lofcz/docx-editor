@@ -9,6 +9,7 @@ import {
   SEARCH_HIGHLIGHT_SET,
 } from '../document-search.ts';
 import { HIGHLIGHT_REFRESH_MS, watchHighlights } from '../watch-highlights.ts';
+import { WRITER_REST_MS } from '../writer-rest.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -121,7 +122,7 @@ describe('createDocumentSearch', () => {
       for (const keys of [1, 3, 5]) {
         walks.mockClear();
         type(300, keys);
-        await wait(SEARCH_DEBOUNCE_MS + 30);
+        await wait(WRITER_REST_MS + 30);
         counts.push(walks.mock.calls.length);
         const fresh = collectTextMatches(session.part(), 'key').matches;
         expect(search.getState().matches.map((m) => [m.blockId, m.start])).toEqual(
@@ -133,7 +134,7 @@ describe('createDocumentSearch', () => {
       walks.mockClear();
       type(300, 2);
       type(100, 2);
-      await wait(SEARCH_DEBOUNCE_MS + 30);
+      await wait(WRITER_REST_MS + 30);
       expect(walks).toHaveBeenCalledTimes(1);
       // Twelve original matches, nine from the bursts and four from this refresh.
       expect(search.getState().matches).toHaveLength(25);
@@ -165,7 +166,7 @@ describe('createDocumentSearch', () => {
     editor.exec({ type: 'insertText', text: 'Supplier ' });
     // No rescan per keystroke: the results wait for the pause.
     expect(search.getState().matches).toHaveLength(3);
-    await wait(SEARCH_DEBOUNCE_MS + 30);
+    await wait(WRITER_REST_MS + 30);
     expect(search.getState().matches).toHaveLength(4);
   });
 
@@ -304,7 +305,7 @@ describe('createDocumentSearch', () => {
     const start = { paragraphId: search.getState().matches[0]!.blockId, offset: 0 };
     editor.exec({ type: 'setSelection', range: { anchor: start, head: start } });
     editor.exec({ type: 'insertText', text: 'Supplier ' });
-    await wait(SEARCH_DEBOUNCE_MS + 30);
+    await wait(WRITER_REST_MS + 30);
     const state = search.getState();
     expect(state.matches).toHaveLength(4);
     expect(state.activeIndex).toBe(3);

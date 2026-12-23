@@ -15,12 +15,12 @@ import { composeFontOrigins } from '../font-resolver.ts';
 import {
   answerFontRequest,
   createLateFontArrival,
-  EDIT_PAUSE_MS,
   lateFacesInstalled,
   lateFontOrigins,
-  whenEditsPause,
   type LateFontBatch,
 } from '../late-font-arrival.ts';
+import { createWriterRest, WRITER_REST_MS } from '../writer-rest.ts';
+import { hostTimers } from '../host-realm.ts';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const toFace = (family: string) => ({ family, weight: 400, style: 'normal' as const });
@@ -189,46 +189,32 @@ test('a malformed late answer is reported and ends the wait', async () => {
 
 test('late faces wait for a pause in editing, so an install never interrupts typing', async () => {
   const delivered: LateFontBatch[] = [];
-  let editedAt = performance.now();
+  const rest = createWriterRest(hostTimers(() => null));
+  rest.active();
   const arrival = createLateFontArrival({
     deliver: (_generation, delivery) => delivered.push(delivery),
     changed: () => {},
     report: () => {},
-    editedAt: () => editedAt,
+    rest,
   });
   arrival.track(Promise.resolve(someFaces), undefined, 1, () => true);
   await tick();
   // An edit a moment ago: the faces wait.
   expect(delivered).toHaveLength(0);
-  editedAt = performance.now() - EDIT_PAUSE_MS;
-  await new Promise((resolve) => setTimeout(resolve, EDIT_PAUSE_MS + 50));
+  await new Promise((resolve) => setTimeout(resolve, WRITER_REST_MS + 50));
   expect(delivered).toHaveLength(1);
-});
-
-test('whenEditsPause resolves at once when nothing was edited', async () => {
-  let resolved = false;
-  void whenEditsPause(() => -Infinity).then(() => (resolved = true));
-  await tick();
-  expect(resolved).toBe(true);
-});
-
-test('late faces install after the longest wait, even while editing goes on', async () => {
-  let resolved = false;
-  // An edit "now", on every check: editing never pauses.
-  void whenEditsPause(() => performance.now(), 1000, 50).then(() => (resolved = true));
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  expect(resolved).toBe(true);
 });
 
 test('one typing pause releases one ordered batch and ignores stale or rejected downloads', async () => {
   const batches: LateFontBatch[] = [];
-  let editing = true;
+  const rest = createWriterRest(hostTimers(() => null));
+  rest.active();
   let valid = true;
   const fonts = createLateFontArrival({
     deliver: (_generation, batch) => batches.push(batch),
     changed: () => {},
     report: () => {},
-    editedAt: () => (editing ? performance.now() : -Infinity),
+    rest,
   });
   const put = (step: number, current = () => true) =>
     fonts.track(Promise.resolve(someFaces), undefined, 1, current, step);
@@ -240,8 +226,7 @@ test('one typing pause releases one ordered batch and ignores stale or rejected 
   await tick();
   expect(batches).toHaveLength(0);
   valid = false;
-  editing = false;
-  await new Promise((resolve) => setTimeout(resolve, EDIT_PAUSE_MS + 50));
+  await new Promise((resolve) => setTimeout(resolve, WRITER_REST_MS + 50));
   expect(batches.map((batch) => batch.map((item) => item.step))).toEqual([[1, 3]]);
   expect(fonts.pending()).toBe(true);
   fonts.settle(batches[0]);
@@ -250,7 +235,8 @@ test('one typing pause releases one ordered batch and ignores stale or rejected 
 
 test('clearing the editor discards a pending batch before the next load', async () => {
   const generations: number[] = [];
-  let editing = true;
+  const rest = createWriterRest(hostTimers(() => null));
+  rest.active();
   const fonts = createLateFontArrival({
     deliver: (generation, batch) => {
       generations.push(generation);
@@ -258,14 +244,13 @@ test('clearing the editor discards a pending batch before the next load', async 
     },
     changed: () => {},
     report: () => {},
-    editedAt: () => (editing ? performance.now() : -Infinity),
+    rest,
   });
   fonts.track(Promise.resolve(someFaces), undefined, 1, () => true);
   await tick();
   fonts.clear();
-  editing = false;
   fonts.track(Promise.resolve(someFaces), undefined, 2, () => true);
-  await new Promise((resolve) => setTimeout(resolve, EDIT_PAUSE_MS + 50));
+  await new Promise((resolve) => setTimeout(resolve, WRITER_REST_MS + 50));
   expect(generations).toEqual([2]);
   expect(fonts.pending()).toBe(false);
 });

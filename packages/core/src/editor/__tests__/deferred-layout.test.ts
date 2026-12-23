@@ -16,6 +16,8 @@ import { docx as makeDocx } from './paginated-surface-fixtures.ts';
 import { createDocxEditor } from '../docx-editor.ts';
 import { mountPaginatedSurface, type PaginatedSurface } from '../paginated-surface.ts';
 import { createDeferredLayout, setDeferredLayoutForTest } from '../surface-deferred-layout.ts';
+import { hostTimers } from '../host-realm.ts';
+import { createWriterRest } from '../writer-rest.ts';
 import type { SemanticLayout } from '../../layout/semantic-records.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -622,6 +624,7 @@ describe('the pages below the view', () => {
 
   function resting() {
     let current = layoutOf(40);
+    const rest = createWriterRest(hostTimers(() => null));
     const made: string[] = [];
     const published: number[] = [];
     let time = 0;
@@ -646,7 +649,7 @@ describe('the pages below the view', () => {
       pageAfterView: () => 2,
       current: () => current,
       revision: () => 1,
-      restsBelowView: true,
+      rest,
       publish: (layout) => {
         current = layout;
         published.push(made.length);
@@ -655,13 +658,14 @@ describe('the pages below the view', () => {
         throw new Error('the page tree goes on from any state');
       },
     });
-    return { deferred, made, published, pass };
+    return { deferred, made, published, pass, rest };
   }
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   test('wait until no key comes, and are laid out once', async () => {
-    const { deferred, made, published, pass } = resting();
+    const { deferred, made, published, pass, rest } = resting();
     for (const name of ['first', 'second', 'third']) {
+      rest.active();
       deferred.abandon();
       deferred.run(pass(name) as never, 1);
       expect(deferred.resting()).toBe(true);

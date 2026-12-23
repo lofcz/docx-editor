@@ -14,6 +14,7 @@ import { searchResultTruncated } from './document-search-result.ts';
 import { searchWithoutWalk } from './document-search-refresh.ts';
 import { hostElementOfEditor, hostTimers } from './host-realm.ts';
 import { focusedElement } from './surface-selection-owner.ts';
+import { writerRestOf } from './writer-rest.ts';
 
 /** Milliseconds of quiet before a typed query runs. @public */
 export const SEARCH_DEBOUNCE_MS = 150;
@@ -306,21 +307,20 @@ export function createDocumentSearch(editor: Editor): DocumentSearch {
   // Results follow the document under the same query, after typing pauses: a rescan on every
   // keystroke would cost a document walk per character. Highlights stay on their text in
   // between, because the engine maps them through each edit. A load refreshes at once.
-  let refreshTimer: number | undefined;
-  let refreshFirstAt = 0;
+  const rest = writerRestOf(editor, () => hostElementOfEditor(editor));
+  let cancelRefresh: (() => void) | null = null;
   // When the results last followed the document, on the monotonic clock: a wall clock that
   // steps back would stop early updates. A new `find` keeps it, so the first edit after a
   // new search can update a full list at once. The debounced refresh paces the next one.
   let refreshedAt = -Infinity;
   const refreshNow = () => {
-    timers.clearTimeout(refreshTimer);
-    refreshTimer = undefined;
-    refreshFirstAt = 0;
+    cancelRefresh?.();
+    cancelRefresh = null;
     refreshedAt = performance.now();
     if (searched.length > 0) commit({ matches: derive() });
   };
   const flushRefresh = () => {
-    if (refreshTimer !== undefined) refreshNow();
+    if (cancelRefresh) refreshNow();
   };
   // An edit that adds or removes a match shows before the typing pause, when the editor can
   // update the results without a story walk. The check runs in its own task after the edit,
@@ -331,7 +331,7 @@ export function createDocumentSearch(editor: Editor): DocumentSearch {
   let earlyTimer: number | undefined;
   const refreshEarly = () => {
     earlyTimer = undefined;
-    if (refreshTimer === undefined || searched.length === 0 || !early) return;
+    if (!cancelRefresh || searched.length === 0 || !early) return;
     const now = performance.now();
     const budget = ((now - refreshedAt) * SEARCH_MATCH_LIMIT) / SEARCH_REFRESH_MAX_WAIT_MS;
     if (state.matches.length > budget) return;
@@ -347,19 +347,15 @@ export function createDocumentSearch(editor: Editor): DocumentSearch {
     )
       return;
     refreshedAt = now;
-    timers.clearTimeout(refreshTimer);
-    refreshTimer = undefined;
-    refreshFirstAt = 0;
+    cancelRefresh();
+    cancelRefresh = null;
     commit({ matches });
   };
   editor.on('change', (change) => {
     if (searched.length === 0) return;
     if (change.source) return refreshNow();
-    const now = Date.now();
-    if (refreshFirstAt === 0) refreshFirstAt = now;
-    timers.clearTimeout(refreshTimer);
-    const wait = Math.min(SEARCH_DEBOUNCE_MS, SEARCH_REFRESH_MAX_WAIT_MS - (now - refreshFirstAt));
-    refreshTimer = timers.setTimeout(refreshNow, Math.max(0, wait));
+    rest.changed();
+    cancelRefresh ??= rest.whenAtRest(refreshNow, SEARCH_REFRESH_MAX_WAIT_MS);
     if (early && earlyTimer === undefined) earlyTimer = timers.setTimeout(refreshEarly, 0);
   });
   // The editing mode narrows which stories search can reach.

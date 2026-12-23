@@ -27,6 +27,7 @@ import { paperSourceOf, type PaperSource } from './paper-source.ts';
 import { hostWindowOf } from './host-realm.ts';
 import { onSurfaceMeasurement } from './surface-measurement.ts';
 import { createSurfaceRevisionMarkup } from './surface-revision-markup.ts';
+import { writerRestOf } from './writer-rest.ts';
 
 /** Turns the stored document into the one that is printed. It must not change its input. @public */
 export type PaperProjection = (pkg: OoxmlPackage) => OoxmlPackage;
@@ -85,11 +86,8 @@ export interface PaperPages {
 const PAGES_FURTHER = 4;
 /** How long one slice of layout may run while somebody waits for the pages. */
 const URGENT_SLICE_MS = 40;
-/** The slice where the browser has no idle callback, and the longest wait for idle time. */
+/** The slice while nobody waits: each one starts when the writer rests. */
 const QUIET_SLICE_MS = 8;
-const IDLE_WAIT_MS = 1000;
-/** Without a reader who waits, an edited document has to rest this long before work goes on. */
-const REST_MS = 1000;
 /** How often to look whether the document's fonts have arrived. */
 const FONT_POLL_MS = 30;
 /** Layout time is not a stuck picture: the export session's own limit covers both. */
@@ -105,6 +103,8 @@ export function openPaperPages(surface: PaginatedSurface): PaperPages {
 function createPaperPages(surface: PaginatedSurface, source: PaperSource): PaperPages {
   const { session } = source;
   const view = () => hostWindowOf(surface.hostElement());
+  // Each look at another version of the document projects it, so nobody looks while keys come.
+  const writer = writerRestOf(surface, () => surface.hostElement());
   let projection: PaperProjection | null = null;
   let projected: { from: OoxmlPackage; by: PaperProjection | null; pkg: OoxmlPackage } | null =
     null;
@@ -143,48 +143,22 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
 
   /** Ends the waits that only somebody who needs the pages now has no time for. */
   const waits = new Set<() => void>();
-  const rest = async (): Promise<void> => {
-    // Each look at another version of the document projects it, so nobody looks while keys come.
-    for (let seen: OoxmlPackage | null = null; urgent === 0 && !disposed;) {
-      const from = session.currentPackage();
-      if (from === projected?.from || from === seen) return;
-      seen = from;
-      await new Promise<void>((resolve) => {
-        const go = () => {
-          waits.delete(go);
-          view().clearTimeout(timer);
-          resolve();
-        };
-        const timer = view().setTimeout(go, REST_MS);
-        waits.add(go);
-      });
-    }
-  };
-
   let sliceEnd = 0;
   const now = () => performance.now();
   const pause = (): Promise<void> | null => {
     if (now() < sliceEnd) return null;
-    return new Promise<number>((resolve) => {
+    return new Promise<void>((resolve) => {
       const go = (ms: number) => {
         waits.delete(hurry);
-        resolve(ms);
+        cancel?.();
+        sliceEnd = now() + ms;
+        resolve();
       };
       const hurry = () => go(URGENT_SLICE_MS);
-      if (urgent === 0) waits.add(hurry);
-      const win = view();
-      if (urgent > 0) win.setTimeout(() => go(URGENT_SLICE_MS), 0);
-      else if (typeof win.requestIdleCallback === 'function')
-        win.requestIdleCallback(
-          (deadline) => go(Math.min(QUIET_SLICE_MS, deadline.timeRemaining())),
-          {
-            timeout: IDLE_WAIT_MS,
-          }
-        );
-      else win.setTimeout(() => go(QUIET_SLICE_MS), 30);
-    }).then(async (ms) => {
-      await rest();
-      sliceEnd = now() + ms;
+      let cancel: (() => void) | undefined;
+      if (urgent > 0) return void view().setTimeout(hurry, 0);
+      waits.add(hurry);
+      cancel = writer.whenAtRest(() => go(QUIET_SLICE_MS));
     });
   };
 

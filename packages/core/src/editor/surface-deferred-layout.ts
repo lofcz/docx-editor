@@ -23,6 +23,7 @@ import { drainLayoutSteps, type LayoutProgress, type LayoutSteps } from '../layo
 import type { SemanticLayout } from '../layout/semantic-records.ts';
 import { OPENING_FIRST_SCREEN_PAGES } from './surface-progressive-open.ts';
 import { joinPreviewPages } from './surface-format-preview.ts';
+import type { WriterRest } from './writer-rest.ts';
 
 /** The foreground budget before a pass may hand its later pages to the background. */
 let foregroundMs = 40;
@@ -30,12 +31,6 @@ let foregroundMs = 40;
 const BACKGROUND_SLICE_MS = 12;
 /** Fewer pages than this left after the screen are cheaper to finish now. */
 const MIN_DEFERRED_PAGES = 8;
-/**
- * The pages below the view wait this long for another key. Every key can move them again, and
- * nobody sees them meanwhile.
- */
-const REST_MS = 300;
-
 let pageAfterViewForTest: number | null = null;
 
 /** @internal Test hook: defer after `page`, with a foreground budget of `budgetMs`. */
@@ -68,8 +63,8 @@ export interface DeferredLayoutHost {
   stablePositions?(): boolean;
   /** A later queued edit supersedes a prepared pass. Resume only the latest. */
   afterInput?(run: () => void): void;
-  /** The pages below the view can wait for a pause in the input. */
-  readonly restsBelowView?: boolean;
+  /** The pages below the view wait here: every key can move them again, and nobody sees them. */
+  readonly rest?: Pick<WriterRest, 'whenAtRest'>;
   /** The model revision now; a finished pass for an older one is not published. */
   revision(): number;
   /** Publish a finished layout of the current revision. */
@@ -224,6 +219,7 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
   let paused: Paused | null = null;
   /** The open page that the reader went to. */
   let wanted: number | undefined;
+  let stopRest: (() => void) | null = null;
   /** Scheduled work goes on only while nothing else took its place. */
   let turn = 0;
   const inTurn = (run: () => void): (() => void) => {
@@ -246,15 +242,13 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
     paused = next;
     wanted = undefined;
     turn += 1;
+    stopRest?.();
+    stopRest = null;
     if (changed) host.pendingChanged?.(next !== null);
   };
 
   const settle = (layout: SemanticLayout, revision: number): void => {
     if (host.revision() === revision) host.publish(layout);
-  };
-
-  const rest = (): void => {
-    (host.view?.() ?? globalThis).setTimeout(inTurn(drive), REST_MS);
   };
 
   /** Show the page that the reader went to, with the pages before it. */
@@ -412,10 +406,10 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
             caretStands &&
             progress.coversView === true &&
             !partial &&
-            host.restsBelowView === true,
+            host.rest !== undefined,
           shown: progress.pages.length,
         });
-        if (paused!.rests) rest();
+        if (paused!.rests) stopRest = host.rest!.whenAtRest(inTurn(drive));
         else afterPaint(inTurn(drive), host.view?.());
         return progress.finalize(pages);
       }

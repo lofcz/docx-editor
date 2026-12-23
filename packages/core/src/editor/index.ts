@@ -618,7 +618,7 @@ export {
   type LineSpacingMenuValue,
 } from './line-spacing-menu.ts';
 export { createDocumentRefresh, DocumentRefreshError } from './document-refresh.ts';
-export { HIGHLIGHT_REFRESH_MS, watchHighlights } from './watch-highlights.ts';
+export { HIGHLIGHT_REFRESH_MS, refreshAtRest, watchHighlights } from './watch-highlights.ts';
 export {
   acceptedOffsetFromText,
   acceptedTextRanges,

@@ -17,7 +17,6 @@ import { copyTextReader } from './surface-copy-text.ts';
 import { firstTablePages, planInteriorDeletion, prepareInterior } from './surface-body-interior.ts';
 import { wholeBodyRemoval, wholeBodyReplacement } from '../store/store/whole-body-removal.ts';
 import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
-import { hostWindowOf } from './host-realm.ts';
 import {
   canDeferFragmentPreparation,
   clipboardPolicySteps,
@@ -55,6 +54,7 @@ import {
   type PendingCaretText,
 } from './surface-pending-range.ts';
 import type { RevisionView } from './hidden-mark-joins.ts';
+import type { WriterRest } from './writer-rest.ts';
 import {
   orderedRangeOf,
   rangePlainText,
@@ -83,6 +83,8 @@ interface BodySelectionHost {
   preview?(part: OoxmlPart): SemanticLayout;
   /** The revision view of the layout: All Markup keeps every tracked character in place. */
   revisionView?(): RevisionView;
+  /** Copies are prepared while the writer rests. */
+  readonly rest: WriterRest;
 }
 
 interface BodyCheckpoint {
@@ -578,7 +580,7 @@ export function createBodySelection(host: BodySelectionHost) {
   }
 
   // Large selections and toolbar availability share one proof of the
-  // original body's structure. Check it once in idle time after opening.
+  // original body's structure. Check it once at rest after opening.
   // Never start a cold index or repeat the scan on every typed character.
   let checkedOpening = false;
   function checkOpening(layout: SemanticLayout) {
@@ -586,7 +588,7 @@ export function createBodySelection(host: BodySelectionHost) {
     checkedOpening = true;
     const part = session.part();
     const mode = currentFieldResultsMode();
-    hostWindowOf(host.owner).requestIdleCallback?.(() => {
+    host.rest.whenAtRest(() => {
       if (
         host.owner.isConnected &&
         part === session.part() &&
@@ -602,19 +604,17 @@ export function createBodySelection(host: BodySelectionHost) {
   // to the layout, so a change of fields or revision view gets a new pass.
   const warmed = new WeakSet<SemanticLayout>();
   function warmClipboard(part: OoxmlPart, layout: SemanticLayout) {
-    const win = hostWindowOf(host.owner);
-    if (!win.requestIdleCallback || warmed.has(layout)) return;
+    if (warmed.has(layout)) return;
     warmed.add(layout);
     const scan = clipboardPolicySteps(part.root);
     const text = bodyCopyTextSteps(layout);
-    const run = (time: IdleDeadline) => {
-      if (!host.owner.isConnected || part !== session.part() || layout !== host.layout()) return;
-      do {
-        if (scan.next().done && text.next().done) return;
-      } while (time.timeRemaining() > 5);
-      win.requestIdleCallback(run);
-    };
-    win.requestIdleCallback(run);
+    host.rest.workAtRest(
+      () =>
+        !host.owner.isConnected ||
+        part !== session.part() ||
+        layout !== host.layout() ||
+        (scan.next().done === true && text.next().done === true)
+    );
   }
 
   // Prepare the interior of a partial selection only after it stops moving.
@@ -625,8 +625,6 @@ export function createBodySelection(host: BodySelectionHost) {
     prepared = undefined;
     if (layout.pages.length < 8 || selection.anchor.paragraphId === selection.head.paragraphId)
       return;
-    const win = hostWindowOf(host.owner);
-    if (!win.requestIdleCallback) return;
     const range = interiorRange();
     if (!range) return;
     const { from, to, index, ids } = range;
@@ -637,21 +635,15 @@ export function createBodySelection(host: BodySelectionHost) {
     const plan = prepareInterior(part, layout, from, to, index);
     warming = selection;
     prepared = plan;
-    const run = (time: IdleDeadline) => {
-      if (
+    host.rest.workAtRest(
+      () =>
         !host.owner.isConnected ||
         part !== session.part() ||
         plan !== prepared ||
         !selectionsEqual(host.selection(), selection) ||
-        host.layout() !== layout
-      )
-        return;
-      do {
-        if (plan.advance()) return;
-      } while (time.timeRemaining() > 5);
-      win.requestIdleCallback(run);
-    };
-    win.requestIdleCallback(run);
+        host.layout() !== layout ||
+        plan.advance()
+    );
   }
 
   // Only materialized pages need rectangles. A scroll repaints those that enter the viewport.

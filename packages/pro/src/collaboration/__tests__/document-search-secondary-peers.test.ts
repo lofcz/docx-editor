@@ -24,7 +24,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import {
   createDocumentSearch,
   createDocxEditor,
-  SEARCH_DEBOUNCE_MS,
+  HIGHLIGHT_REFRESH_MS,
   type DocumentSearch,
 } from '@docx-editor.dev/core/editor';
 import { collectNoteReferences } from '@docx-editor.dev/core/store';
@@ -180,8 +180,8 @@ function mount(bytes: Uint8Array, name: string, peer?: Peer): Side {
   return { name, editor, container, search };
 }
 
-/** Local changes refresh the open search after its debounce; remote changes refresh at once. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 60));
+/** Local changes refresh the open search when the writer rests, as the highlights; remote changes refresh at once. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, HIGHLIGHT_REFRESH_MS + 60));
 
 /** One complete walk over every story the current mode reaches, from the current package. */
 function freshAnswer(side: Side, stories: 'all' | 'body'): readonly MatchLike[] {

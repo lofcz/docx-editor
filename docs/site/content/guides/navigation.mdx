@@ -348,7 +348,7 @@ Without an adapter, call `createDocumentSearch(editor)` from `@docx-editor.dev/c
 | `replace(text)` | Replaces the current match with `text` and goes to the next match. Without a current match, or when the selection is not on it, it selects a match and replaces nothing. A match that cannot take the replacement, such as tracked deleted text, stays, and the result is the refusal. |
 | `replaceAll(text)` | Replaces eligible matches in one undo step. Read `result.replacements` for the replaced and skipped counts. |
 | `clear()` | Clears the query, results, and highlight request. |
-| `matches`, `activeIndex`, `activeMatch` | The results and the current match. Edits refresh the results after 150 milliseconds without edits, one second maximum. |
+| `matches`, `activeIndex`, `activeMatch` | The results and the current match. Edits refresh the results after 300 milliseconds without edits, one second maximum. |
 | `truncated` | `true` when the result cap was reached. |
 
 `highlight` is `'all'`, `'active'`, or `'none'`. `useDocumentSearch()` highlights all results while mounted; pass `{ highlight: 'none' }` to only read results. When requests differ, `'all'` wins over `'active'`, and `'none'` does not hide another component's highlights.
@@ -580,7 +580,7 @@ The shortcuts work only while focus is in the same editor: its pages, pane, or c
 - Text highlights support the body, tables, headers, footers, notes, and text boxes in the body.
 - Highlights are not saved or shared, and they do not change selection or undo history. Give each one a text label.
 - A text highlight moves with its text when you edit earlier text. An edit inside a highlighted range hides it; undo shows it again. Loading, refreshing, or recovering the document removes all highlights.
-- Function sources recompute after edits (150 milliseconds idle, one second maximum) and loads. Fixed arrays return after refresh or recovery, not after an ordinary load.
+- Function sources recompute after edits (300 milliseconds idle, one second maximum) and loads. Fixed arrays return after refresh or recovery, not after an ordinary load.
 - Text drags work in the main document text, including tables. In headers, footers, notes, and text boxes, a press inside a selection starts a new selection, as before.
 - A press must land on the selected text, away from its edges. A press on a picture inside the selection moves only the picture.
 - A drag that ends in protected text, a locked content control, or a table of contents changes nothing, and the editor shows the reason. A selection too large to copy whole also refuses; cut and paste it instead.

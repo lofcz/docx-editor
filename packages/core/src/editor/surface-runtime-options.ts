@@ -14,10 +14,13 @@ import type {
 import type { RevisionAuthorVisibility } from './revision-author-visibility.ts';
 import type { PendingTextFormInput } from './surface-text-form-fields.ts';
 import type { EditorPictureCache } from './editor-picture-cache.ts';
+import type { WriterRest } from './writer-rest.ts';
 import type { EditorModuleRegistry, ProofingModuleContribution } from '../contracts/modules.ts';
 
 /** The public mount options plus the engine-internal ones. @internal */
 export type PaginatedSurfaceRuntimeOptions = PaginatedSurfaceOptions & {
+  /** The rest that the editor's other work waits for too. Without it the surface has its own. */
+  readonly writerRest?: WriterRest;
   readonly initialScale?: (part: OoxmlPart, displayMode?: ReviewDisplayMode) => number;
   readonly onTrackedChange?: () => void;
   readonly reviewAuthorSlots?: StableReviewAuthorSlots;

@@ -349,7 +349,7 @@ test('a document that rests after an edit is prepared without anybody asking', a
   );
   pages.setProjection(capitals);
   const ahead = pages.layout();
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  // Before the first slice has ended: the paper works on a version that is not the last.
   surface.type('Later ');
   expect(textOf(await ahead)[0]).toStartWith('LATER PARAGRAPH 0|');
 });

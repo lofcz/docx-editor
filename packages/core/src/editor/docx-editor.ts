@@ -47,8 +47,9 @@ import { isGroupedReviewWrite } from './review-document-decisions.ts';
 import { canEditorViewCommand, createEditorViews } from './docx-editor-view-commands.ts';
 import { bindPopupChromeRequests } from './text-form-field-chrome.ts';
 import { completePendingSuggesting } from './opening-editing-mode.ts';
-import { localEditAt, subscribeDocumentChanges } from './docx-editor-document-changes.ts';
-import { attachTargetRefusal, hostWindowOf, registerEditorHost } from './host-realm.ts';
+import { subscribeDocumentChanges } from './docx-editor-document-changes.ts';
+import { createWriterRest, shareWriterRest } from './writer-rest.ts';
+import { attachTargetRefusal, hostTimers, hostWindowOf, registerEditorHost } from './host-realm.ts';
 import * as openingLayout from './docx-editor-opening-layout.ts';
 import { formattingCommandActive } from './docx-editor-active.ts';
 import { createEditorScrolling } from './docx-editor-scroll.ts';
@@ -213,7 +214,7 @@ import { createEditorFallbackFonts } from './shared-fallback-fonts.ts';
 import {
   createLateFontArrival,
   answerFontRequest,
-  whenEditsPause,
+  LATE_FACES_LONGEST_MS,
   type LateFontBatch,
 } from './late-font-arrival.ts';
 import { initializeHarfBuzz } from '../layout/harfbuzz-shaper.ts';
@@ -541,11 +542,13 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
   let installedFontKey: string | undefined;
   const reportFontOnce = createFontReportOnce();
   const fontsDone = (): void => ((fontsResolving = false), bump());
+  // One rest for the editor, across the surfaces that it mounts.
+  const writerRest = createWriterRest(hostTimers(() => container));
   const lateFonts = createLateFontArrival({
     deliver: (generation, delivery) => liveFonts.deliver(generation, delivery),
     changed: () => (bump(), emitSelectionChange()),
     report: (cause) => reportFontError(toEditorFontError(cause)),
-    editedAt: () => localEditAt(surface),
+    rest: writerRest,
     node: () => container,
   });
   const fontHold = createFontPickHold({
@@ -825,6 +828,7 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
     let publishedReviewFilterState = reviewAuthorVisibility.stateKey;
     const mountZoom = zoomLane.beginMount();
     const result = mountPaginatedSurface(container, bytes, {
+      writerRest,
       initialScale: mountZoom.initialScale,
       ...displaySurfaceOptions(),
       ...views.surfaceOptions(),
@@ -1334,7 +1338,9 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
       // before registering its faces. A toolbar pick is a separate request.
       const opened = surface;
       if (preparing && opened?.session === mounted.session && current()) {
-        await whenEditsPause(() => localEditAt(opened));
+        await new Promise<void>((resolve) => {
+          writerRest.whenAtRest(resolve, LATE_FACES_LONGEST_MS, true);
+        });
         if (supersededNow()) return;
       }
       const { admitted, registration } = await paintFonts.registerDocumentFontFaces(
@@ -2571,6 +2577,7 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
   objects.bind(instance);
   tocTab.bind(instance);
   registerEditorHost(instance, () => container);
+  shareWriterRest(instance, writerRest);
   matchReads.register(instance, fieldScope.wrap);
   registerEditorAutomation(instance, historyGroups, modules.review?.compareDocuments);
   bindPopupChromeRequests(instance, views.popupChrome);

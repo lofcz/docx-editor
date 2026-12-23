@@ -1,149 +1,65 @@
-// The idle pre-warm exists to move the first structural edit's memo population off the
-// keystroke, so what matters is its scheduling contract: one step per task, input outranks
-// warming, an edit or view mode stops it, cancel stops it, and a failing step forfeits the
-// head start instead of throwing into the timer.
+// The warm moves the first structural edit's memo population off the keystroke. When it runs is
+// the writer's rest (`writer-rest.test.ts`); here: its order, and what ends it.
 
 import { describe, expect, test } from 'bun:test';
-import { createDerivationPrewarmSteps, scheduleDerivationPrewarm } from '../derivation-prewarm.ts';
+import { createDerivationPrewarmSteps, prewarmDerivations } from '../derivation-prewarm.ts';
 import { readOoxmlPart, usedParaIds, type OoxmlPart } from '../../store/index.ts';
 
-/** Manual scheduler: tasks run only when the test pumps, so ordering is explicit. */
-function manualScheduler(): {
-  schedule: (run: () => void, delayMs: number) => () => void;
-  pump: () => boolean;
-  pending: () => number;
-  delays: number[];
-} {
-  const queue: (() => void)[] = [];
-  const delays: number[] = [];
+/** A rest that takes a step when the test says so. */
+function manualRest() {
+  let step: (() => boolean) | null = null;
   return {
-    schedule(run, delayMs) {
-      queue.push(run);
-      delays.push(delayMs);
-      return () => {
-        const at = queue.indexOf(run);
-        if (at >= 0) queue.splice(at, 1);
-      };
+    workAtRest(next: () => boolean) {
+      step = next;
+      return () => void (step = null);
     },
-    pump() {
-      const next = queue.shift();
-      if (!next) return false;
-      next();
-      return true;
+    turn(): void {
+      if (step?.()) step = null;
     },
-    pending: () => queue.length,
-    delays,
+    works: () => step !== null,
   };
 }
 
-describe('scheduleDerivationPrewarm', () => {
-  test('runs every step, one per scheduled task', () => {
-    const timer = manualScheduler();
+describe('prewarmDerivations', () => {
+  test('runs the steps in order and ends', () => {
+    const rest = manualRest();
     const ran: number[] = [];
-    scheduleDerivationPrewarm({
-      steps: [() => ran.push(0), () => ran.push(1), () => ran.push(2)],
-      shouldRun: () => true,
-      hasPendingInput: () => false,
-      schedule: timer.schedule,
-    });
+    prewarmDerivations(rest, [() => ran.push(0), () => ran.push(1)], () => true);
     expect(ran).toEqual([]);
-    while (timer.pump()) {
-      // At most one new step lands per pumped task.
-    }
-    expect(ran).toEqual([0, 1, 2]);
-    expect(timer.pending()).toBe(0);
+    rest.turn();
+    expect(ran).toEqual([0]);
+    rest.turn();
+    expect(ran).toEqual([0, 1]);
+    expect(rest.works()).toBe(false);
   });
 
   test('stops between steps the moment shouldRun answers no', () => {
-    const timer = manualScheduler();
+    const rest = manualRest();
     const ran: number[] = [];
     let allowed = true;
-    scheduleDerivationPrewarm({
-      steps: [() => ran.push(0), () => ran.push(1)],
-      shouldRun: () => allowed,
-      hasPendingInput: () => false,
-      schedule: timer.schedule,
-    });
-    timer.pump();
-    expect(ran).toEqual([0]);
+    prewarmDerivations(rest, [() => ran.push(0), () => ran.push(1)], () => allowed);
+    rest.turn();
     allowed = false;
-    while (timer.pump()) {
-      // The re-check happens inside the task, so the queue drains without running step 1.
-    }
+    rest.turn();
     expect(ran).toEqual([0]);
+    expect(rest.works()).toBe(false);
   });
 
-  test('pending input defers the step and the deferral waits a frame, not zero', () => {
-    const timer = manualScheduler();
+  test('a step that throws ends the warm and nothing else', () => {
+    const rest = manualRest();
     const ran: number[] = [];
-    let busy = true;
-    scheduleDerivationPrewarm({
-      steps: [() => ran.push(0)],
-      shouldRun: () => true,
-      hasPendingInput: () => busy,
-      schedule: timer.schedule,
-    });
-    timer.pump();
-    expect(ran).toEqual([]);
-    expect(timer.delays.at(-1)).toBeGreaterThan(0);
-    busy = false;
-    timer.pump();
-    expect(ran).toEqual([0]);
-  });
-
-  test('gives up after sustained input pressure instead of spinning forever', () => {
-    const timer = manualScheduler();
-    const ran: number[] = [];
-    scheduleDerivationPrewarm({
-      steps: [() => ran.push(0)],
-      shouldRun: () => true,
-      hasPendingInput: () => true,
-      schedule: timer.schedule,
-    });
-    let pumps = 0;
-    while (timer.pump()) {
-      pumps += 1;
-      if (pumps > 200) throw new Error('the warm must stop re-arming under constant input');
-    }
-    expect(ran).toEqual([]);
-  });
-
-  test('cancel stops the chain', () => {
-    const timer = manualScheduler();
-    const ran: number[] = [];
-    const cancel = scheduleDerivationPrewarm({
-      steps: [() => ran.push(0), () => ran.push(1)],
-      shouldRun: () => true,
-      hasPendingInput: () => false,
-      schedule: timer.schedule,
-    });
-    timer.pump();
-    cancel();
-    while (timer.pump()) {
-      // Nothing scheduled after cancel may run a step.
-    }
-    expect(ran).toEqual([0]);
-  });
-
-  test('a throwing step ends the warm without throwing into the scheduler', () => {
-    const timer = manualScheduler();
-    const ran: number[] = [];
-    scheduleDerivationPrewarm({
-      steps: [
+    prewarmDerivations(
+      rest,
+      [
         () => {
           throw new Error('derivation failed');
         },
         () => ran.push(1),
       ],
-      shouldRun: () => true,
-      hasPendingInput: () => false,
-      schedule: timer.schedule,
-    });
-    expect(() => {
-      while (timer.pump()) {
-        // The failure must stay inside the task.
-      }
-    }).not.toThrow();
+      () => true
+    );
+    expect(() => rest.turn()).not.toThrow();
+    expect(rest.works()).toBe(false);
     expect(ran).toEqual([]);
   });
 });

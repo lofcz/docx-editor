@@ -124,7 +124,6 @@ import {
   createOpeningFirstPass,
   openThroughCaret,
   openingReveals,
-  openingInputWait,
   startOpeningSlices,
 } from './surface-progressive-open.ts';
 import { firstOpeningLimit } from './resolver-glyph-font-families.ts';
@@ -480,7 +479,8 @@ import {
 } from './surface-hf-editing.ts';
 import { createNoteOps, laidOutNote, REMOVED_NOTE, REVEAL_NOTE } from './surface-note-ops.ts';
 import { notePropertiesStateOf, surfaceNoteReads } from './surface-note-state.ts';
-import { createDerivationPrewarmSteps, scheduleDerivationPrewarm } from './derivation-prewarm.ts';
+import { createDerivationPrewarmSteps, prewarmDerivations } from './derivation-prewarm.ts';
+import { createWriterRest, noteCommit, shareWriterRest } from './writer-rest.ts';
 import { runWithTransactionActor } from '../store/package/actor-scoped-ids.ts';
 import {
   CommitHistoryGroup,
@@ -962,7 +962,9 @@ export function mountPaginatedSurface(
   const beside = (id: string, step: -1 | 1) =>
     paragraphBeside(editingLayout(), hfOutsideBox(), noteScopeId(), id, step);
   const bodyStory = () => storyScope().kind === 'body' && !textboxEditing?.active();
+  const writerRest = runtimeOptions.writerRest ?? createWriterRest(hostTimers(() => pagesLayer));
   const bodySelection = createBodySelection({
+    rest: writerRest,
     session,
     owner: pagesLayer,
     shared: !!collaborationSession,
@@ -1037,6 +1039,7 @@ export function mountPaginatedSurface(
   let lastSelectionMs = 0;
   // Diagnostic timings. Deferred layout reports each pass; the open reports its own duration.
   const onInputTiming = (event: Event): void => {
+    writerRest.active();
     if (event.type === 'pointerdown')
       typingContinuation.pressed(event, () => withoutCaretFollow(() => typeBuffer.flush()));
     if (timedPress(event)) options.onTiming?.('input', event.timeStamp);
@@ -1268,7 +1271,7 @@ export function mountPaginatedSurface(
     partial: () => openingBlockLimit !== null,
     stablePositions: stablePositions.stableAt,
     afterInput: (run) => formatBatch.afterInput(run),
-    restsBelowView: true,
+    rest: writerRest,
     revision: () => session.packageRevision(),
     publish: (layout) => fieldScope.wrap(() => publishLayout(layout))(),
     snapshot: () => snapshotLayoutSession(layoutSession),
@@ -1790,7 +1793,6 @@ export function mountPaginatedSurface(
     return layout;
   }
 
-  const openingInput = runtimeOptions.progressiveOpen ? openingInputWait(timers, now) : null;
   let deferredPublishRender: (() => void) | null = null;
   const paintTurn = createPaintTurn();
   /** Paints that ran because the one before them owed a paint. */
@@ -1834,16 +1836,12 @@ export function mountPaginatedSurface(
     if (derivationPrewarmArmed) return;
     derivationPrewarmArmed = true;
     const revisionAtArm = session.packageRevision();
-    cancelDerivationPrewarm = scheduleDerivationPrewarm({
-      steps: createDerivationPrewarmSteps(() => session.part()),
-      shouldRun: () =>
-        editingMode !== 'view' && session.editable && session.packageRevision() === revisionAtArm,
-      hasPendingInput: hasPendingBrowserInput,
-      schedule: (run, delayMs) => {
-        const handle = timers.setTimeout(run, delayMs);
-        return () => timers.clearTimeout(handle);
-      },
-    });
+    cancelDerivationPrewarm = prewarmDerivations(
+      writerRest,
+      createDerivationPrewarmSteps(() => session.part()),
+      () =>
+        editingMode !== 'view' && session.editable && session.packageRevision() === revisionAtArm
+    );
   }
 
   /** See `browserInputPending` for when to pass `includeContinuous`. */
@@ -1911,7 +1909,6 @@ export function mountPaginatedSurface(
     },
     landed: () => {
       typingHistory.landed(selection);
-      if (openingBlockLimit !== null && !materializedSet) openingInput?.typed();
     },
     revision: () => session.packageRevision(),
   });
@@ -2110,6 +2107,7 @@ export function mountPaginatedSurface(
   // Every committed transaction, whatever produced it — this surface, undo, or another
   // editor sharing the store — reaches layout the same way.
   const unsubscribe = session.subscribe((modelChange) => {
+    noteCommit(writerRest, modelChange, collaborationSession?.identity.actorId);
     // Shared node aliases remain valid during this synchronous publication only.
     blockView.reconcile();
     drawingIntent = remapDrawingIntent(
@@ -6382,8 +6380,7 @@ export function mountPaginatedSurface(
         },
         selection: () => hiddenMarks.shownSelection(selection),
         setSelection: (next, caret) => {
-          if (openingBlockLimit !== null && !caretPositionOf(next))
-            openingInput?.dragged(caret?.pageIndex, currentLayout.pages.length);
+          writerRest.active();
           clearPromptBoundary();
           setSelection(next, false, 'none', caret);
         },
@@ -6601,6 +6598,7 @@ export function mountPaginatedSurface(
     relayoutMeasured('inline-widgets');
   });
   registerRefreshComposition(surface, () => selectionSync.isComposing());
+  shareWriterRest(surface, writerRest);
   function beginOpening(): void {
     ({ finishPaused: finishOpeningPass, stop: stopOpening } = startOpeningSlices(
       surface,
@@ -6628,7 +6626,6 @@ export function mountPaginatedSurface(
         inputPending: () => hasPendingBrowserInput(false),
         fontsAhead: runtimeOptions.openingFonts?.ahead,
         fontsWaiting: runtimeOptions.openingFonts?.waiting,
-        inputWait: openingInput?.wait,
         fontsDone: runtimeOptions.openingFonts?.done,
         busy: () => deferredLayout.pending(),
         inputPendingPaint: formatBatch.pending,

@@ -13,7 +13,8 @@ import * as search from '../../binding/document-search.ts';
 import * as notes from '../../store/package/note-references.ts';
 import { resolveHeaderFooterResolutionBySection } from '../../store/package/hf-references.ts';
 import { mountAnchorEditor } from './scroll-to-anchor-fixture.ts';
-import { createDocumentSearch, SEARCH_DEBOUNCE_MS } from '../document-search.ts';
+import { createDocumentSearch } from '../document-search.ts';
+import { WRITER_REST_MS } from '../writer-rest.ts';
 import type { Editor } from '../../contracts/editor.ts';
 
 const cleanups: (() => void)[] = [];
@@ -27,7 +28,7 @@ const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
 const EARLY_MS = 20;
-const SETTLED_MS = SEARCH_DEBOUNCE_MS + 40;
+const SETTLED_MS = WRITER_REST_MS + 100;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;

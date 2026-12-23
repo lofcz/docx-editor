@@ -10,14 +10,12 @@ import {
   HIGHLIGHT_REFRESH_MS,
   type HighlightSource,
   hostTimers,
+  refreshAtRest,
 } from '@docx-editor.dev/core/editor';
 import type { MaybeRefOrGetter } from '../maybe-ref-or-getter';
 import { useDocxEditor, useEditorContentElement } from './context';
 
 export { HIGHLIGHT_REFRESH_MS, type HighlightSource };
-
-/** Longest a function source waits while changes keep arriving, such as remote typing. */
-const HIGHLIGHT_REFRESH_MAX_WAIT_MS = 1000;
 
 const EMPTY_RESULT: HighlightResult = Object.freeze({ applied: 0, unavailable: 0 });
 
@@ -148,21 +146,14 @@ export function useHighlights(
       // The editor's own window: a pop-out keeps its timers running while the opener is
       // hidden, and pending work moves home if the pop-out closes first.
       const timers = hostTimers(() => contentElement.value);
-      let timer: number | undefined;
+      let stopWaiting: (() => void) | null = null;
       const cancel = () => {
-        timers.clearTimeout(timer);
-        timer = undefined;
+        stopWaiting?.();
+        stopWaiting = null;
       };
-      let firstAt = 0;
-      // A refresh ends the burst too, so the next edit waits the full delay again.
-      const drop = () => {
-        cancel();
-        firstAt = 0;
-      };
-      cancelPending = drop;
+      cancelPending = cancel;
       const bump = () => {
-        timer = undefined;
-        firstAt = 0;
+        cancel();
         documentTick.value += 1;
       };
       // A large document lays out in the background after it opens, and a range that layout
@@ -181,7 +172,6 @@ export function useHighlights(
         }, 0);
       });
       const off = editor.on('change', (change) => {
-        cancel();
         if (change.source === 'refresh' || change.source === 'recovery') {
           // A refresh removes every set; ranges of the same document apply again.
           refreshTick.value += 1;
@@ -191,28 +181,17 @@ export function useHighlights(
           const ranges = toValue(source);
           if (Array.isArray(ranges)) result.value = { applied: 0, unavailable: ranges.length };
         }
-        // A loaded or replaced document runs at once; edits are batched, with a cap on the
-        // wait while changes keep arriving.
-        if (change.source) {
-          bump();
-          return;
-        }
-        const now = Date.now();
-        if (firstAt === 0) firstAt = now;
-        timer = timers.setTimeout(
-          bump,
-          Math.max(
-            0,
-            Math.min(HIGHLIGHT_REFRESH_MS, HIGHLIGHT_REFRESH_MAX_WAIT_MS - (now - firstAt))
-          )
-        );
+        // A loaded or replaced document runs at once; edits wait until the writer rests, with a
+        // cap on the wait while changes keep arriving.
+        if (change.source) bump();
+        else stopWaiting ??= refreshAtRest(editor, bump);
       });
       onCleanup(() => {
         off();
         offPages();
         timers.clearTimeout(recountTimer);
         cancel();
-        if (cancelPending === drop) cancelPending = () => {};
+        if (cancelPending === cancel) cancelPending = () => {};
       });
     },
     { immediate: true }

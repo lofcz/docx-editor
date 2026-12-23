@@ -3276,7 +3276,7 @@ export function hasEditorClipboardCopy(owner: Node | null, options?: {
 export function hasOpenNestedPopup(panel: Element | null): boolean;
 
 // @public
-export const HIGHLIGHT_REFRESH_MS = 150;
+export const HIGHLIGHT_REFRESH_MS = 300;
 
 // @public
 export interface HighlightHit<R extends HighlightRange = HighlightRange> {

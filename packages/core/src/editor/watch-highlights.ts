@@ -16,6 +16,7 @@ import type {
   HighlightResult,
 } from '../contracts/editor.ts';
 import { hostElementOfEditor, hostTimers } from './host-realm.ts';
+import { WRITER_REST_MS, writerRestOf } from './writer-rest.ts';
 
 /**
  * Ranges for `watchHighlights` and `useHighlights`: an array, or a function of the editor
@@ -24,11 +25,24 @@ import { hostElementOfEditor, hostTimers } from './host-realm.ts';
 export type HighlightSource =
   readonly HighlightRange[] | ((editor: Editor) => readonly HighlightRange[]);
 
-/** Milliseconds a function source waits after an edit before it runs again. @public */
-export const HIGHLIGHT_REFRESH_MS = 150;
+/**
+ * Milliseconds a function source waits after an edit before it runs again: the editor's own rest,
+ * which its other work on the document waits for too. @public
+ */
+export const HIGHLIGHT_REFRESH_MS = WRITER_REST_MS;
 
 /** Longest a function source waits while edits keep arriving, such as remote typing. */
 const HIGHLIGHT_REFRESH_MAX_WAIT_MS = 1000;
+
+/**
+ * After a change of the document: run `refresh` when it rests, or after the longest wait. Returns
+ * the cancel. @internal
+ */
+export function refreshAtRest(editor: Editor, refresh: () => void): () => void {
+  const rest = writerRestOf(editor, () => hostElementOfEditor(editor));
+  rest.changed();
+  return rest.whenAtRest(refresh, HIGHLIGHT_REFRESH_MAX_WAIT_MS);
+}
 
 /** Options for {@link watchHighlights}. @public */
 export interface WatchHighlightsOptions extends HighlightOptions {
@@ -79,8 +93,7 @@ export function watchHighlights(
   let stopped = false;
   // The editor's own window: an opener's timers are throttled while it is hidden.
   const timers = hostTimers(() => hostElementOfEditor(editor));
-  let timer: number | undefined;
-  let firstAt = 0;
+  let cancel: (() => void) | null = null;
   // The ranges of the last application, to count again when background layout adds pages.
   let applied: readonly HighlightRange[] = [];
   let pageTotal = -1;
@@ -92,9 +105,8 @@ export function watchHighlights(
     onResult?.(next);
   };
   const apply = () => {
-    timers.clearTimeout(timer);
-    timer = undefined;
-    firstAt = 0;
+    cancel?.();
+    cancel = null;
     if (stopped) return;
     const ranges = typeof currentSource === 'function' ? currentSource(editor) : currentSource;
     applied = ranges;
@@ -106,11 +118,7 @@ export function watchHighlights(
     report(editor.setHighlights(name, applied, currentOptions));
   };
   const schedule = () => {
-    const now = Date.now();
-    if (firstAt === 0) firstAt = now;
-    timers.clearTimeout(timer);
-    const wait = Math.min(HIGHLIGHT_REFRESH_MS, HIGHLIGHT_REFRESH_MAX_WAIT_MS - (now - firstAt));
-    timer = timers.setTimeout(apply, Math.max(0, wait));
+    cancel ??= refreshAtRest(editor, apply);
   };
 
   const offPages = editor.on('selectionChange', (snapshot) => {
@@ -148,7 +156,7 @@ export function watchHighlights(
     stop() {
       if (stopped) return;
       stopped = true;
-      timers.clearTimeout(timer);
+      cancel?.();
       timers.clearTimeout(recountTimer);
       off();
       offPages();

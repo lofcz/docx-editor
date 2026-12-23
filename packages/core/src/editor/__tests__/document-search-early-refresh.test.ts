@@ -16,9 +16,9 @@ import { docx } from './paginated-surface-fixtures.ts';
 import { mountAnchorEditor } from './scroll-to-anchor-fixture.ts';
 import {
   createDocumentSearch,
-  SEARCH_DEBOUNCE_MS,
   SEARCH_MATCH_LIMIT,
 } from '../document-search.ts';
+import { WRITER_REST_MS } from '../writer-rest.ts';
 import type { Editor } from '../../contracts/editor.ts';
 import type { DocxEditorConfig } from '../docx-editor-types.ts';
 
@@ -29,9 +29,9 @@ afterEach(() => {
 
 const p = (text: string) => `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-// Long enough for the zero-delay check, well inside the debounce.
+// Long enough for the zero-delay check, well inside the writer's rest.
 const EARLY_MS = 20;
-const SETTLED_MS = SEARCH_DEBOUNCE_MS + 40;
+const SETTLED_MS = WRITER_REST_MS + 100;
 
 function mount(paragraphs: readonly string[], config: Partial<DocxEditorConfig> = {}) {
   // A paragraph given as XML is used as it is.
@@ -118,6 +118,7 @@ describe('early refresh of an active search', () => {
       walks.mockClear();
       // The complete refresh then has nothing new to show.
       const before = search.getState().matches;
+      now += SETTLED_MS;
       await wait(SETTLED_MS);
       expect(search.getState().matches).toBe(before);
       // Deleting a match shows early too, a max wait after the last early commit.
@@ -173,6 +174,7 @@ describe('early refresh of an active search', () => {
       type(301, 'key '.repeat(400));
       await wait(EARLY_MS);
       expect(search.getState().matches).toHaveLength(13);
+      now += SETTLED_MS;
       await wait(SETTLED_MS);
       expect(search.getState().matches).toHaveLength(413);
       expect(addresses(editor)).toEqual(fresh('key'));
@@ -199,6 +201,7 @@ describe('early refresh of an active search', () => {
       remove(301, 0, 4);
       await wait(EARLY_MS);
       expect(search.getState().matches, 'the second change waits').toHaveLength(1901);
+      now += SETTLED_MS;
       await wait(SETTLED_MS);
       expect(search.getState().matches).toHaveLength(1900);
       expect(addresses(editor)).toEqual(fresh('key'));
@@ -207,6 +210,7 @@ describe('early refresh of an active search', () => {
       type(301, 'key ');
       await wait(EARLY_MS);
       expect(search.getState().matches, 'the debounced refresh took the turn').toHaveLength(1900);
+      now += SETTLED_MS;
       await wait(SETTLED_MS);
       expect(search.getState().matches).toHaveLength(1901);
       now += 1_000;
