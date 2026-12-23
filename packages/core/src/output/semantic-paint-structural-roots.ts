@@ -4,28 +4,12 @@ import {
   canRetainPaintedParagraph,
   retainPaintedParagraph,
 } from './semantic-paint-paragraph-children.ts';
+import { sameContent } from '../layout/flow/view/same-content.ts';
+import { planMovedBlock } from './semantic-paint-moved-block.ts';
 import { sameBlockElsewhere, sameDataWithin } from './semantic-paint-record-equality.ts';
-import { planMovedTable } from './semantic-paint-table-retention.ts';
 
 /** Objects that the comparison of two records of one block may visit. */
 const COMPARISON_BUDGET = 20_000;
-
-/** The writes that move the painted block to its new place, or null when more than that differs. */
-function planMove(
-  root: HTMLElement,
-  before: BlockFragmentRecord,
-  after: BlockFragmentRecord,
-  scale: number
-): (() => void) | null {
-  if (!sameBlockElsewhere(before, after, COMPARISON_BUDGET)) return null;
-  const inside =
-    before.kind === 'table' && after.kind === 'table' ? planMovedTable(root, before, after) : null;
-  if (after.kind === 'table' && !inside) return null;
-  return () => {
-    inside?.();
-    root.style.top = `${after.box.y * scale}px`;
-  };
-}
 
 /** Insert and remove fragments at their canonical page positions, including host-owned markers. */
 export function planStructuralRoots(
@@ -72,7 +56,7 @@ export function planStructuralRoots(
   }[] = [];
   const seen = new Set<string>();
   const updates = new Map<HTMLElement, HTMLElement>();
-  const moves: (() => void)[] = [];
+  const writes: (() => void)[] = [];
   const survivors = new Map<HTMLElement, ChildNode>();
   previous = undefined;
   for (const fragment of page.fragments) {
@@ -80,8 +64,15 @@ export function planStructuralRoots(
     if (seen.has(key)) return null;
     seen.add(key);
     const old = existing.get(key);
-    const same = old !== undefined && sameDataWithin(old.record, fragment, COMPARISON_BUDGET);
-    const move = old && !same ? planMove(old.root, old.record, fragment, scale) : null;
+    // The flow says which blocks only moved. The records of another maker are compared.
+    const known = old !== undefined && sameContent(old.record, fragment);
+    const same =
+      old !== undefined && !known && sameDataWithin(old.record, fragment, COMPARISON_BUDGET);
+    const moves =
+      old !== undefined &&
+      !same &&
+      (known || sameBlockElsewhere(old.record, fragment, COMPARISON_BUDGET));
+    const move = moves ? planMovedBlock(old.root, old.record, fragment, scale) : null;
     // Paint added blocks and replacement tables only after the host accepts this plan.
     const fresh =
       !move && !same && old?.record.kind === 'paragraph' && fragment.kind === 'paragraph'
@@ -102,7 +93,7 @@ export function planStructuralRoots(
       } else {
         survivors.set(old.root, old.home);
         planned.push({ fragment, root: old.root });
-        if (move) moves.push(move);
+        if (move) writes.push(move);
         if (fresh) updates.set(old.root, fresh);
       }
     } else planned.push({ fragment, root: fresh });
@@ -128,7 +119,7 @@ export function planStructuralRoots(
         root.remove();
       }
       for (const [root, fresh] of updates) retainPaintedParagraph(root, fresh);
-      for (const move of moves) move();
+      for (const write of writes) write();
       let before: ChildNode | null = null;
       const ordered = [...nextBlocks.values()];
       for (let i = ordered.length - 1; i >= 0; i--) {

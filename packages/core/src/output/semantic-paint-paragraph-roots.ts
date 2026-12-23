@@ -3,6 +3,7 @@ import type {
   PageRecord,
   ParagraphFragmentRecord,
 } from '../layout/semantic-records.ts';
+import { sameContent } from '../layout/flow/view/same-content.ts';
 import { changedPageParts } from './semantic-paint-page-diff.ts';
 import { sameDataWithin } from './semantic-paint-record-equality.ts';
 import {
@@ -71,7 +72,10 @@ function planParagraphRootPaint(
       root.dataset.fragmentIndex !== String(to.fragmentIndex)
     )
       return null;
-    if (from !== to && !sameDataWithin(from, to, 20000)) {
+    const known = sameContent(from, to);
+    // A block that moved needs a new top, which only the structural plan writes.
+    if (known && from.box.y !== to.box.y) return null;
+    if (!known && !sameDataWithin(from, to, 20000)) {
       if (to.kind !== 'paragraph' || from.kind !== 'paragraph') return null;
       const patch = planPlainParagraphTextPatch(root, from, to, scale);
       if (patch) {

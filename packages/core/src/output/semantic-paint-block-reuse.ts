@@ -1,6 +1,8 @@
 // A block whose new record says exactly what its painted element already shows.
 
+import { sameContent } from '../layout/flow/view/same-content.ts';
 import type { BlockFragmentRecord } from '../layout/semantic-records.ts';
+import { planMovedBlock } from './semantic-paint-moved-block.ts';
 import {
   moveRelativeBox,
   reflowParagraph,
@@ -66,6 +68,11 @@ export function equalBlockElement(
   if (prior) {
     const [record, element] = prior;
     if (record.id !== fragment.id) return undefined;
+    if (paint && sameContent(record, fragment)) {
+      const move = planMovedBlock(element, record, fragment, paint.scale);
+      move?.();
+      if (move) return element;
+    }
     if (sameRecord(record, fragment, { left: COMPARISON_BUDGET })) return element;
     // A disclosure can move a following paragraph down the same sheet. Its line and
     // run positions are relative to that paragraph once painted, as in table cells.

@@ -72,4 +72,16 @@ test('blocks below a split paragraph keep their elements and are not reported as
     expect(shown(host)).toBe(shown(fresh));
     expect(below.every((element) => host.contains(element))).toBe(true);
   }
+
+  // The same without a host that borrows elements.
+  const alone = document.createElement('div');
+  paintSemanticLayout(alone, before, { scale: 1.1 });
+  const kept = [...alone.querySelectorAll('.docx-paragraph-fragment, .docx-table-cell')].slice(1);
+  for (const layout of [split, twice, split, before]) {
+    paintSemanticLayout(alone, layout, { scale: 1.1 });
+    const fresh = document.createElement('div');
+    paintSemanticLayout(fresh, layout, { scale: 1.1 });
+    expect(shown(alone)).toBe(shown(fresh));
+    expect(kept.every((element) => alone.contains(element))).toBe(true);
+  }
 });

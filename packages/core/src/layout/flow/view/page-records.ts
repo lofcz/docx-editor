@@ -8,6 +8,7 @@ import type { BlockFragmentRecord, PageRecord } from '../../semantic-records.ts'
 import { carryTableFragmentFacts } from '../../table-fragment-facts.ts';
 import type { FlowBlock, PageContent, PlacedBox } from '../page-filler.ts';
 import type { StoryFlow, StoryPage } from '../story-flow.ts';
+import { rememberMoved } from './same-content.ts';
 
 /** What a fragment shows of the blocks beside it. */
 export interface PartNeighbours {
@@ -57,13 +58,13 @@ function sameNeighbours(left: PartNeighbours, right: PartNeighbours): boolean {
   );
 }
 
-function samePlaced(left: PlacedBox, right: PlacedBox): boolean {
+/** The same lines or rows with the same room around them, wherever they stand on the page. */
+function sameShape(left: PlacedBox, right: PlacedBox): boolean {
   if (left === right) return true;
   // A split row and lines beside a float belong to the page that made them.
   if (left.from.row || right.from.row || left.to?.row || right.to?.row) return false;
   return (
     left.beside === right.beside &&
-    left.y === right.y &&
     left.column === right.column &&
     left.keptBelow === right.keptBelow &&
     left.spaceBefore === right.spaceBefore &&
@@ -81,11 +82,12 @@ function samePlaced(left: PlacedBox, right: PlacedBox): boolean {
 const startOf = ({ block, from }: PlacedBox): string =>
   `${block} ${from.offset}${from.row ? ` ${from.row.row}` : ''}`;
 
-const samePart = (left: PlacedPart, right: PlacedPart): boolean =>
+/** At most the height on the page differs. */
+const sameButHeight = (left: PlacedPart, right: PlacedPart): boolean =>
   left.block === right.block &&
   left.index === right.index &&
   left.opensPage === right.opensPage &&
-  samePlaced(left.placed, right.placed) &&
+  sameShape(left.placed, right.placed) &&
   sameNeighbours(left.neighbours, right.neighbours);
 
 export class PageRecords {
@@ -151,12 +153,15 @@ export class PageRecords {
           opensPage: at === 0,
         };
         const same = old?.parts[at] ?? known.get(startOf(placed));
-        if (same && samePart(same.part, part)) {
+        const moved = same !== undefined && sameButHeight(same.part, part);
+        if (moved && same.part.placed.y === placed.y) {
           parts.push({ part, fragment: same.fragment });
           continue;
         }
         this.made += 1;
         const fragment = source.fragment(part);
+        if (moved && sameShell && same.part.page === index && same.fragment && fragment)
+          rememberMoved(same.fragment, fragment);
         if (same?.fragment?.kind === 'table' && fragment?.kind === 'table')
           carryTableFragmentFacts(same.fragment, fragment);
         parts.push({ part, fragment });
