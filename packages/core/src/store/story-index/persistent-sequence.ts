@@ -317,21 +317,32 @@ class Builder<T, S> {
     ];
   }
 
+  /**
+   * The summaries in one, joined in pairs, then the pairs in pairs. A copied node joins all but
+   * one path of the same halves again, so a measure that remembers its large joins answers
+   * them from memory.
+   */
+  private combined(summaries: S[]): S {
+    let level = summaries;
+    while (level.length > 1) {
+      const pairs: S[] = [];
+      for (let at = 0; at < level.length; at += 2)
+        pairs.push(
+          at + 1 < level.length ? this.measure.combine(level[at]!, level[at + 1]!) : level[at]!
+        );
+      level = pairs;
+    }
+    return level[0] ?? this.measure.empty;
+  }
+
   private leaf(items: readonly T[], key = nextKey++): SequenceNode<T, S> {
-    const { combine, measure, empty } = this.measure;
-    let summary = empty;
-    for (const item of items) summary = combine(summary, measure(item));
+    const summary = this.combined(items.map((item) => this.measure.measure(item)));
     return { key, height: 0, size: items.length, summary, items, nodes: null };
   }
 
   private parent(nodes: readonly SequenceNode<T, S>[], key = nextKey++): SequenceNode<T, S> {
-    const { combine, empty } = this.measure;
-    let summary = empty;
-    let size = 0;
-    for (const node of nodes) {
-      summary = combine(summary, node.summary);
-      size += node.size;
-    }
+    const summary = this.combined(nodes.map((node) => node.summary));
+    const size = nodes.reduce((sum, node) => sum + node.size, 0);
     return { key, height: nodes[0]!.height + 1, size, summary, items: null, nodes };
   }
 }
