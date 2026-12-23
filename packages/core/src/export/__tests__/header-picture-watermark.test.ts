@@ -75,12 +75,14 @@ describe('an authored header picture watermark', () => {
     for (const { drawing } of pictures(layout)) expect(drawing.resource.kind).toBe('external');
   });
 
-  test('a picture that also names a linked source file stays refused', async () => {
+  test('a picture that also names a linked source file shows its own copy, never the file', async () => {
     const layout = await layoutOf(docx({ imageData: ' o:href="file:///C:/images/wm.png"' }));
-    expect(layout.contentWarnings).toContainEqual(
-      expect.objectContaining({ code: 'legacy-drawing' })
-    );
-    for (const page of layout.pages) expect(page.header?.anchoredDrawings ?? []).toEqual([]);
+    expect(layout.contentWarnings ?? []).toEqual([]);
+    for (const { drawing, box } of pictures(layout)) {
+      expectCentered(box);
+      expect(drawing.resource.kind).toBe('ready');
+      expect(JSON.stringify([drawing.groupPicture, drawing.name])).not.toContain('C:/images');
+    }
   });
 
   test('the header markup survives save and reopen unchanged', () => {
