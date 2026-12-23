@@ -189,15 +189,16 @@ const CASES: readonly Case[] = [
     ],
   },
   {
-    // The caret goes to the new column's first cell, whichever row the command ran from.
+    // The caret takes the new column in its own row. It went to the first row before, which in a
+    // table of several pages is out of view: the next letter was written where nobody looked.
     name: 'insert column left',
     run: (editor) => {
       caret(editor, 3, 1);
       expect(editor.exec({ type: 'insertColumn', where: 'left' }).ok).toBe(true);
     },
     expected: [
-      ['A1', 'New!', 'B1'],
-      ['A2', '', 'B2'],
+      ['A1', '', 'B1'],
+      ['A2', 'New!', 'B2'],
     ],
   },
   {

@@ -496,6 +496,7 @@ import { TypingHistory } from './typing-history.ts';
 import { createTypingContinuation } from './surface-typing-continuation.ts';
 import { settingsPartOf } from '../store/package/note-properties.ts';
 import { STALE_CARET_REFUSAL, trackCommittedCaret } from './surface-committed-caret.ts';
+import { paragraphAtGridPlace } from './table-column-caret.ts';
 import { fontTableSerifHangulFace } from '../store/package/font-table-alternates.ts';
 import { resolveNotesPart } from '../store/package/note-references.ts';
 import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
@@ -5891,12 +5892,16 @@ export function mountPaginatedSurface(
           adoptCaret
             ? () => {
                 const caret = committedCaret.take();
-                const preferred =
-                  plan.selection.kind === 'adoptCommittedCaret'
-                    ? plan.selection.caretParagraphId
-                    : undefined;
+                const policy =
+                  plan.selection.kind === 'adoptCommittedCaret' ? plan.selection : null;
+                const preferred = policy?.caretParagraphId;
                 if (preferred && paragraphOrder().includes(preferred))
                   return collapsedAt({ paragraphId: preferred, offset: 0 });
+                // The ops publish a caret only for an edit that moves it.
+                const place = caret ? policy?.caretPlace : undefined;
+                const part = place && partOfNodeId(session, place.tableId);
+                const own = part && paragraphAtGridPlace(part, place);
+                if (own) return collapsedAt({ paragraphId: own, offset: 0 });
                 return caret ? collapsedAt(caret) : null;
               }
             : undefined,

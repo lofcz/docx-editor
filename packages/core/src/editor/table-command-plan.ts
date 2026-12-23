@@ -58,6 +58,7 @@ import { mapStoreRejection, refusal } from './table-command-refusal.ts';
 import { isVisualRtlTable, visualBorderTarget } from './table-visual-rtl.ts';
 import { planDeleteCells } from './table-delete-cells-plan.ts';
 import { planToggleHeaderRow } from './table-header-rows.ts';
+import type { TableGridPlace } from './table-column-caret.ts';
 
 export { TABLE_LOCKED_REASON } from './table-command-refusal.ts';
 
@@ -103,6 +104,8 @@ export type TableCommandSelectionPolicy =
       readonly kind: 'adoptCommittedCaret';
       /** A paragraph that survives the edit, preferred to the caret the ops publish. */
       readonly caretParagraphId?: string;
+      /** Where the caret goes in the grid the ops leave, preferred to the caret they publish. */
+      readonly caretPlace?: TableGridPlace;
     }
   | { readonly kind: 'selectCells'; readonly cells: CellSelection };
 
@@ -272,6 +275,33 @@ function resolveAnchor(input: TableCommandPlannerInput): ResolvedAnchor | null {
     ...(anchor.gridColumnId ? { gridColumnId: anchor.gridColumnId } : {}),
     isHeaderRepeat: anchor.isHeaderRepeat,
   };
+}
+
+/** After a column op: the caret goes to grid column `column` in the row where it stands. */
+function adoptCaretInOwnRow(
+  input: TableCommandPlannerInput,
+  tableId: string,
+  column: number
+): TableCommandSelectionPolicy {
+  const own = resolveAnchor(input);
+  return {
+    kind: 'adoptCommittedCaret',
+    ...(own?.tableId === tableId ? { caretPlace: { tableId, rowId: own.rowId, column } } : {}),
+  };
+}
+
+/** The index of a grid column, or `fallback` in a table without a grid. */
+function gridColumnIndexOf(
+  part: OoxmlPart,
+  tableId: string,
+  gridColumnId: string | null,
+  fallback: number
+): number {
+  const topo = readEditableTableTopology(part.root, tableId);
+  const index = topo.ok
+    ? topo.topology.gridColumns.findIndex((column) => column.id === gridColumnId)
+    : -1;
+  return index === -1 ? fallback : index;
 }
 
 function readCellGridSpan(cell: OoxmlTableCellNode): number {
@@ -649,7 +679,16 @@ export function planTableCommand(input: TableCommandPlannerInput): TableCommandP
             where,
             referenceCellId: firstRowReferenceCellId(part, anchor),
           };
-      return planValidated(part, columnInsertionOps(input, op), { kind: 'adoptCommittedCaret' });
+      return planValidated(
+        part,
+        columnInsertionOps(input, op),
+        adoptCaretInOwnRow(
+          input,
+          tableId,
+          gridColumnIndexOf(part, tableId, gridColumnId, anchor.gridColumnIndex) +
+            Number(where === 'right')
+        )
+      );
     }
     case 'deleteColumn': {
       if (!anchor) return refusal('unsupported', 'the selection is not inside a table');
@@ -679,7 +718,9 @@ export function planTableCommand(input: TableCommandPlannerInput): TableCommandP
         tableId,
         gridColumnId: id,
       }));
-      return planValidated(part, ops, { kind: 'adoptCommittedCaret' });
+      // The column behind the deleted ones takes their place.
+      const column = gridColumnIndexOf(part, tableId, ids[0]!, anchor.gridColumnIndex);
+      return planValidated(part, ops, adoptCaretInOwnRow(input, tableId, column));
     }
     case 'moveRow':
     case 'moveColumn': {

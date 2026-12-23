@@ -98,7 +98,8 @@ describe('a row or column delete beside a cell that starts with another block', 
     });
 
     test(`deleting the last column lands the caret in ${name}`, async () => {
-      const editor = mount(table(a1), 'B2');
+      // The caret stays in its own row, so it starts in the row of the cell that this is about.
+      const editor = mount(table(a1), 'B1');
       expect(editor.can({ type: 'deleteColumn' })).toEqual({ ok: true });
       expect(editor.exec({ type: 'deleteColumn' })).toEqual(OK);
       expect(await texts(editor)).toBe(`Before,${first},A2,After`);
@@ -113,10 +114,16 @@ describe('a row or column delete beside a cell that starts with another block', 
       `<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr>${control(p('Wide'))}</w:tc>${tc(p('C1'))}</w:tr>` +
       `<w:tr>${tc(p('A2'))}${tc(p('B2'))}${tc(p('C2'))}</w:tr></w:tbl>` +
       p('After');
-    const editor = mount(body, 'C2');
-    expect(editor.exec({ type: 'deleteColumn' })).toEqual(OK);
-    expect(await texts(editor)).toBe('Wide,A2,B2,After');
-    expect(editorText(editor, editor.surface!.state().selection.head.paragraphId)).toBe('Wide');
+    // The caret stays in its own row: beside the control in the first, beside B2 in the second.
+    for (const [from, to] of [
+      ['C1', 'Wide'],
+      ['C2', 'B2'],
+    ] as const) {
+      const editor = mount(body, from);
+      expect(editor.exec({ type: 'deleteColumn' })).toEqual(OK);
+      expect(await texts(editor)).toBe('Wide,A2,B2,After');
+      expect(editorText(editor, editor.surface!.state().selection.head.paragraphId)).toBe(to);
+    }
   });
 
   test('splitting a cell that starts with a control keeps the caret in its first paragraph', async () => {
