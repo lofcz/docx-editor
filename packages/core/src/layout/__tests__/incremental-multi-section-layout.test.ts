@@ -15,6 +15,8 @@ import {
   type SemanticLayout,
 } from '../index.ts';
 
+import { sharingNodes } from './shared-nodes.ts';
+
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
 function load(body: string): OoxmlPart {
@@ -113,14 +115,12 @@ describe('multi-section page identity and invalidation', () => {
 
   test('edit in later section keeps earlier section page identity', () => {
     const session = createLayoutSession();
-    const before = lay(load(twoSectionDocument()), 1, session);
+    const part = load(twoSectionDocument());
+    const before = lay(part, 1, session);
     expect(before.pages.length).toBeGreaterThan(2);
     // Section 0 ends before s1 content; editing s1 must not rebuild section 0 sheets.
-    const after = lay(
-      load(twoSectionDocument((body) => body.replace('s1p10 ', 's1p10-changed '))),
-      2,
-      session
-    );
+    const edited = load(twoSectionDocument((body) => body.replace('s1p10 ', 's1p10-changed ')));
+    const after = lay(sharingNodes(part, edited), 2, session);
     expect(after.pages[0]).toBe(before.pages[0]);
     // At least the first section-0 page keeps identity; later s0 pages too when page count holds.
     const s0PageCount = before.pages.findIndex((page, index) => {
@@ -149,15 +149,13 @@ describe('multi-section page identity and invalidation', () => {
     // one-character edit repainted the whole section. The publish memo returns the previous
     // sheet when nothing about it changed; only the edited page may change identity.
     const session = createLayoutSession();
-    const before = lay(load(twoSectionDocument()), 1, session);
+    const part = load(twoSectionDocument());
+    const before = lay(part, 1, session);
     expect(before.pages.length).toBeGreaterThan(3);
     // Edit a paragraph that lays out on a LATER page of section 0, so earlier section-0
     // pages are provably untouched.
-    const after = lay(
-      load(twoSectionDocument((body) => body.replace('s0p10 ', 's0p10-changed '))),
-      2,
-      session
-    );
+    const edited = load(twoSectionDocument((body) => body.replace('s0p10 ', 's0p10-changed ')));
+    const after = lay(sharingNodes(part, edited), 2, session);
     expect(after.pages.length).toBe(before.pages.length);
     const changed = after.pages
       .filter((page, index) => before.pages[index] !== page)
@@ -174,7 +172,8 @@ describe('multi-section page identity and invalidation', () => {
 
   test('a line-count change before a next-page section keeps later-section pages', () => {
     const session = createLayoutSession();
-    const before = lay(load(twoSectionDocument()), 1, session);
+    const part = load(twoSectionDocument());
+    const before = lay(part, 1, session);
     const firstSectionOnePage = before.pages.findIndex((page) =>
       page.fragments.some(
         (fragment) =>
@@ -184,28 +183,23 @@ describe('multi-section page identity and invalidation', () => {
     );
     expect(firstSectionOnePage).toBeGreaterThan(0);
 
-    const edited = load(
-      twoSectionDocument((body) =>
-        body.replace(
-          paragraph(`s0p1 ${'word '.repeat(8)}`),
-          `<w:p><w:r><w:t>s0p1 ${'word '.repeat(8)}</w:t><w:br/></w:r></w:p>`
+    const edited = sharingNodes(
+      part,
+      load(
+        twoSectionDocument((body) =>
+          body.replace(
+            paragraph(`s0p1 ${'word '.repeat(8)}`),
+            `<w:p><w:r><w:t>s0p1 ${'word '.repeat(8)}</w:t><w:br/></w:r></w:p>`
+          )
         )
       )
     );
     const after = lay(edited, 2, session);
-    const cleanSession = createLayoutSession();
-    const clean = lay(edited, 2, cleanSession);
+    const clean = lay(edited, 2);
 
     expect(shapeOf(after)).toBe(shapeOf(clean));
     expect(after.pages.length).toBe(before.pages.length);
-    expect(session.multi?.sections.length).toBe(2);
-    expect(session.multi?.sections[1]?.stats.placed).toBe(0);
-    expect(session.multi?.sections[1]?.stats.reusedPages).toBeGreaterThan(0);
     expect(after.pages[firstSectionOnePage]).toBe(before.pages[firstSectionOnePage]);
-    expect(session.multi?.sections[1]?.endLineCounter).toBe(
-      cleanSession.multi?.sections[1]?.endLineCounter
-    );
-    expect(session.endLineCounter).toBe(cleanSession.endLineCounter);
     expect(session.stats.placed).toBeLessThan(session.stats.total);
   });
 

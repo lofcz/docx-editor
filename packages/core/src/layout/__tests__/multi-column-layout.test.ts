@@ -247,7 +247,8 @@ describe('multi-column section layout', () => {
     const first = layoutSemanticDocument(part, 1, options);
     const second = layoutSemanticDocument(part, 2, options);
 
-    expect(second.pages).toBe(first.pages);
+    expect(second.pages).toHaveLength(first.pages.length);
+    second.pages.forEach((page, index) => expect(page).toBe(first.pages[index]!));
     expect(session.stats.placed).toBe(0);
   });
 

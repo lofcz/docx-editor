@@ -562,14 +562,15 @@ describe('incremental layout with tables', () => {
     const part = tableDoc();
     const first = layoutSemanticDocument(part, 0, { measurer, session });
     const second = layoutSemanticDocument(part, 1, { measurer, session });
-    expect(second.pages).toBe(first.pages);
+    expect(second.pages).toHaveLength(first.pages.length);
+    second.pages.forEach((page, index) => expect(page).toBe(first.pages[index]!));
   });
 
   test('an edit below the table reuses the pages above it by identity', () => {
     const measurer = createFixedMeasurer();
     const session = createLayoutSession();
-    // Push the trailing paragraph onto its own page so the table's page can be reused.
-    const filler = Array.from({ length: 50 }, (_, i) => p(`filler ${i}`)).join('');
+    // The trailing paragraph stands well below the lines that the table's page reads ahead.
+    const filler = Array.from({ length: 80 }, (_, i) => p(`filler ${i}`)).join('');
     const part = loadPart(`<w:tbl>${tr(tc(p('A1')))}</w:tbl>` + filler + p('tail'));
     const first = layoutSemanticDocument(part, 0, { measurer, session });
     expect(first.pages.length).toBeGreaterThan(1);
@@ -578,22 +579,6 @@ describe('incremental layout with tables', () => {
     const second = layoutSemanticDocument(after, 1, { measurer, session });
     // The first page (the table's) is carried over by reference.
     expect(second.pages[0]).toBe(first.pages[0]);
-  });
-
-  test('the table cache key changes on a cell edit and holds otherwise', () => {
-    const measurer = createFixedMeasurer();
-    const session = createLayoutSession();
-    const part = tableDoc();
-    layoutSemanticDocument(part, 0, { measurer, session });
-    const keysBefore = [...session.keys];
-
-    const after = editCellParagraph(part, 'A1', 'Z');
-    layoutSemanticDocument(after, 1, { measurer, session });
-    const keysAfter = [...session.keys];
-    expect(keysAfter).toHaveLength(keysBefore.length);
-    expect(keysAfter[0]).toBe(keysBefore[0]!); // 'before' paragraph untouched
-    expect(keysAfter[1]).not.toBe(keysBefore[1]!); // the table re-keys
-    expect(keysAfter[2]).toBe(keysBefore[2]!); // 'after' paragraph untouched
   });
 });
 

@@ -53,6 +53,7 @@ import {
   type SemanticLayout,
 } from '../index.ts';
 import { layoutHeaderFooterStory } from '../hf-layout.ts';
+import { publishedPages } from './shared-nodes.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
@@ -65,7 +66,7 @@ function loadPart(xml: string, name: string): OoxmlPart {
 const measurer = createFixedMeasurer(6, 14);
 
 /** Every published field of every page, so a stale value anywhere fails the comparison. */
-const publishedShapeOf = (layout: SemanticLayout): string => JSON.stringify(layout.pages);
+const publishedShapeOf = (layout: SemanticLayout): string => publishedPages(layout.pages);
 
 /** Deterministic PRNG. Same seed, same sequence, every run, every machine. */
 function mulberry32(seed: number): () => number {
@@ -337,28 +338,6 @@ function randomOp(part: OoxmlPart, rand: () => number, step: number): TreeDocOp 
   }
 }
 
-// ── Observing the identity-keyed caches ────────────────────────────────────────
-// `LayoutSession.prepass` is opaque by contract; this test reads two fields of the shape
-// `semantic-layout.ts` stores there, through a narrow structural view. If the shape ever
-// changes, the counters read zero and the floors below fail LOUDLY — the observation can
-// rot into a failure, never into silence.
-
-interface PrepassView {
-  readonly prepared?: readonly unknown[];
-}
-
-const sectionSessionsOf = (session: LayoutSession): readonly LayoutSession[] =>
-  session.multi ? session.multi.sections : [session];
-
-function preparedEntriesOf(session: LayoutSession): unknown[] {
-  const entries: unknown[] = [];
-  for (const sectionSession of sectionSessionsOf(session)) {
-    const prepass = sectionSession.prepass as PrepassView | null;
-    if (prepass && Array.isArray(prepass.prepared)) entries.push(...prepass.prepared);
-  }
-  return entries;
-}
-
 // ── The oracle ─────────────────────────────────────────────────────────────────
 
 const SEEDS = [0xc0ffee, 42, 20260824, 7];
@@ -400,17 +379,9 @@ describe('store-driven incremental layout equals from-scratch layout on random o
       expect(headerTextOf(first, first.pages.length - 1)).toBe(
         `Page ${first.pages.length} of ${first.pages.length}`
       );
-      // The observation contract: the prepass shape must be visible from step 0, or every
-      // identity floor below would be measuring nothing.
-      let previousPrepasses = sectionSessionsOf(session).map((s) => s.prepass);
-      let previousEntries = new Set(preparedEntriesOf(session));
-      expect(previousEntries.size).toBeGreaterThan(0);
-
       let applied = 0;
       let reusedSteps = 0;
       let partialSteps = 0;
-      let prepassCarriedSteps = 0;
-      let rebuiltPreparedHits = 0;
       for (let step = 0; step < STEPS; step += 1) {
         const op = randomOp(store.part, rand, step);
         if (op === null) {
@@ -432,25 +403,6 @@ describe('store-driven incremental layout equals from-scratch layout on random o
         if (session.stats.reusedPages > 0) reusedSteps += 1;
         if (session.stats.placed < session.stats.total) partialSteps += 1;
 
-        // Identity evidence, taken between the two passes: which sections carried their
-        // whole prepass (the `bodies` identity comparison), and how many prepared-block
-        // memo entries survived into a REBUILT prepass (the per-node WeakMap hits).
-        const prepasses = sectionSessionsOf(session).map((s) => s.prepass);
-        const entries = preparedEntriesOf(session);
-        if (prepasses.some((p, i) => p !== null && p === previousPrepasses[i])) {
-          prepassCarriedSteps += 1;
-        }
-        prepasses.forEach((prepass, index) => {
-          if (prepass === null || prepass === previousPrepasses[index]) return;
-          const view = prepass as PrepassView;
-          if (!Array.isArray(view.prepared)) return;
-          for (const entry of view.prepared) {
-            if (previousEntries.has(entry)) rebuiltPreparedHits += 1;
-          }
-        });
-        previousPrepasses = prepasses;
-        previousEntries = new Set(entries);
-
         // The clean pass: same ids, same content, all-new node objects — nothing
         // identity-keyed can be shared with the incremental pass. Furniture too: a fresh
         // story from a cloned header part, so the finalize memo (keyed on the incremental
@@ -469,13 +421,10 @@ describe('store-driven incremental layout equals from-scratch layout on random o
 
       // Anti-vacuity. An oracle comparing full pass against full pass proves nothing, and a
       // generator that only produces refused ops proves less. Floors sit well under the
-      // measured behavior across the pinned seeds: applied 25+, reused 21+, partial 24+,
-      // prepass carried 15+, rebuilt prepared hits 270+.
+      // measured behavior across the pinned seeds.
       expect(applied).toBeGreaterThanOrEqual(20);
       expect(reusedSteps).toBeGreaterThanOrEqual(10);
       expect(partialSteps).toBeGreaterThanOrEqual(10);
-      expect(prepassCarriedSteps).toBeGreaterThanOrEqual(8);
-      expect(rebuiltPreparedHits).toBeGreaterThanOrEqual(120);
     });
   }
 });

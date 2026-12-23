@@ -42,6 +42,7 @@ import { createFixedMeasurer } from '../semantic-layout.ts';
 import type { TextMeasurer } from '../semantic-records.ts';
 import { paragraphMinimumWidthPt } from '../table-autofit-widths.ts';
 import { layoutContext, load as loadDocument } from './anchored-drawing-test-fixtures.ts';
+import { sharingNodes } from './shared-nodes.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 /** 6pt per UTF-16 unit at 11pt. A zero-width space takes no width, as in a shaped font. */
@@ -683,12 +684,13 @@ describe('incremental layout of Thai paragraphs equals a clean pass', () => {
         return { parts, bold: parts.map(() => rand() < 0.3) };
       });
       const session = createLayoutSession();
-      expect(lay(load(renderDoc(paras)), 1, session).pages.length).toBeGreaterThan(1);
+      let part = load(renderDoc(paras));
+      expect(lay(part, 1, session).pages.length).toBeGreaterThan(1);
       const log: string[] = [];
       let partialSteps = 0;
       for (let step = 0; step < STEPS; step++) {
         log.push(randomEdit(paras, rand));
-        const part = load(renderDoc(paras));
+        part = sharingNodes(part, load(renderDoc(paras)));
         const incremental = JSON.stringify(lay(part, step + 2, session).pages);
         if (session.stats.placed < session.stats.total) partialSteps += 1;
         const fresh = JSON.stringify(lay(part, step + 2).pages);

@@ -45,6 +45,7 @@ import {
 import { paragraphFragmentsOf } from '../semantic-records.ts';
 import { layoutHeaderFooterStory, type HeaderFooterStoryLayout } from '../hf-layout.ts';
 import type { HeaderFooterStoryRecord } from '../semantic-records.ts';
+import { sharingNodes } from './shared-nodes.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const measurer = createFixedMeasurer(6, 14);
@@ -277,12 +278,13 @@ describe('finalizePageFieldProjection memo', () => {
 
     // Grow section 1: section 0's sheets are untouched, so a memo that ignored the page count
     // would keep serving the stale total on them.
-    const second = layoutSemanticDocument(build(26), 2, options);
+    const grown = build(26);
+    const second = layoutSemanticDocument(grown, 2, options);
     expect(second.pages.length).toBeGreaterThan(firstTotal);
     expect(footerText(second, 0)).toBe(`Page 1 of ${second.pages.length}`);
 
     // A count-stable pass returns the previous pages by identity — the memo hit path.
-    const third = layoutSemanticDocument(build(26), 3, options);
+    const third = layoutSemanticDocument(grown, 3, options);
     expect(third.pages.length).toBe(second.pages.length);
     third.pages.forEach((page, index) => expect(page).toBe(second.pages[index]!));
     expect(footerText(third, 0)).toBe(`Page 1 of ${third.pages.length}`);
@@ -306,14 +308,16 @@ describe('single-section incremental reuse re-projects furniture page fields (#4
     const build = (count: number) => partOf(filler(count) + tightSectPr);
     const options = { measurer, producer: 'test', session, furniture };
 
-    const first = layoutSemanticDocument(build(18), 1, options);
+    const part = build(18);
+    const first = layoutSemanticDocument(part, 1, options);
     const firstTotal = first.pages.length;
     expect(firstTotal).toBeGreaterThan(2);
     expect(footerText(first, 0)).toBe(`Page 1 of ${firstTotal}`);
 
     // Grow the tail: page 1's flow is untouched, so the resume path carries its finished
     // sheet over by reference — the reuse under suspicion.
-    const second = layoutSemanticDocument(build(40), 2, options);
+    const grown = sharingNodes(part, build(40));
+    const second = layoutSemanticDocument(grown, 2, options);
     const secondTotal = second.pages.length;
     expect(secondTotal).toBeGreaterThan(firstTotal);
     expect(session.stats.reusedPages).toBeGreaterThan(0);
@@ -322,7 +326,7 @@ describe('single-section incremental reuse re-projects furniture page fields (#4
 
     // A no-change pass keeps every sheet by identity: the retained projection context still
     // holds, so re-finalize must not mint fresh footers.
-    const third = layoutSemanticDocument(build(40), 3, options);
+    const third = layoutSemanticDocument(grown, 3, options);
     expect(third.pages.length).toBe(secondTotal);
     third.pages.forEach((page, index) => expect(page).toBe(second.pages[index]!));
 

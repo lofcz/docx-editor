@@ -27,6 +27,7 @@ import {
   type LayoutSession,
   type SemanticLayout,
 } from '../index.ts';
+import { publishedPages, sharingNodes } from './shared-nodes.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
@@ -45,7 +46,7 @@ const lay = (part: OoxmlPart, revision: number, session?: LayoutSession): Semant
   layoutSemanticDocument(part, revision, { measurer, ...(session ? { session } : {}) });
 
 /** Every published field of every page, so a stale value anywhere fails the comparison. */
-const publishedShapeOf = (layout: SemanticLayout): string => JSON.stringify(layout.pages);
+const publishedShapeOf = (layout: SemanticLayout): string => publishedPages(layout.pages);
 
 /** Deterministic PRNG. Same seed, same sequence, every run, every machine. */
 function mulberry32(seed: number): () => number {
@@ -215,14 +216,15 @@ describe('incremental layout equals from-scratch layout on random edit sequences
       const session = createLayoutSession();
       const log: Edit[] = [];
 
-      const first = lay(load(renderDoc(doc)), 1, session);
+      let part = load(renderDoc(doc));
+      const first = lay(part, 1, session);
       expect(first.pages.length).toBeGreaterThan(1);
 
       let reusedSteps = 0;
       let partialSteps = 0;
       for (let step = 0; step < STEPS; step += 1) {
         log.push(randomEdit(doc, rand, step));
-        const part = load(renderDoc(doc));
+        part = sharingNodes(part, load(renderDoc(doc)));
         const incremental = publishedShapeOf(lay(part, step + 2, session));
         if (session.stats.reusedPages > 0) reusedSteps += 1;
         if (session.stats.placed < session.stats.total) partialSteps += 1;

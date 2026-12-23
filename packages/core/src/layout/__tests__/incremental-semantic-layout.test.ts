@@ -18,6 +18,7 @@ import {
   type PageGeometry,
   type SemanticLayout,
 } from '../index.ts';
+import { sharingNodes } from './shared-nodes.ts';
 import { fragmentSignature, sameFragments } from '../semantic-fragment-signature.ts';
 import type {
   BlockFragmentRecord,
@@ -147,9 +148,11 @@ describe('work is bounded, measured structurally (tasks 9.3, 9.6)', () => {
 
   test('an edit near the END places only the tail, not the document', () => {
     const session = createLayoutSession();
-    lay(load(DOCUMENT), 1, session);
+    const part = load(DOCUMENT);
+    lay(part, 1, session);
     const total = session.stats.total;
-    lay(load(DOCUMENT.replace('paragraph 22 ', 'paragraph twenty-two ')), 2, session);
+    const edited = load(DOCUMENT.replace('paragraph 22 ', 'paragraph twenty-two '));
+    lay(sharingNodes(part, edited), 2, session);
     expect(session.stats.placed).toBeLessThan(total);
     expect(session.stats.placed).toBeLessThanOrEqual(2);
   });
@@ -158,25 +161,28 @@ describe('work is bounded, measured structurally (tasks 9.3, 9.6)', () => {
     // A short edit that does not move anything: the paragraphs below keep their positions,
     // so the flow returns to exactly where it was and the rest is carried over.
     const session = createLayoutSession();
-    const first = lay(load(DOCUMENT), 1, session);
-    lay(load(DOCUMENT.replace('paragraph 1 ', 'paragraph A ')), 2, session);
+    const part = load(DOCUMENT);
+    const first = lay(part, 1, session);
+    lay(sharingNodes(part, load(DOCUMENT.replace('paragraph 1 ', 'paragraph A '))), 2, session);
     expect(session.stats.placed).toBeLessThan(session.stats.total);
     expect(session.stats.reusedPages).toBeGreaterThan(0);
     expect(session.stats.reusedPages).toBeLessThanOrEqual(first.pages.length);
   });
 
-  test('same-height text edits reuse the remaining paragraphs and keep later checkpoints fresh', () => {
+  test('same-height text edits place only the paragraph that they change', () => {
     const session = createLayoutSession();
     let body = DOCUMENT;
-    lay(load(body), 1, session);
+    let part = load(body);
+    lay(part, 1, session);
     for (const [before, after] of [
       ['paragraph 1 ', 'edited item 1 '],
       ['paragraph 3 ', 'edited item 3 '],
       ['edited item 1 ', 'paragraph 1 '],
     ] as const) {
       body = body.replace(before, after);
-      const incremental = lay(load(body), 2, session);
-      expect(incremental.pages).toEqual(lay(load(body), 2).pages);
+      part = sharingNodes(part, load(body));
+      const incremental = lay(part, 2, session);
+      expect(incremental.pages).toEqual(lay(part, 2).pages);
       expect(session.stats.placed).toBeLessThanOrEqual(2);
     }
   });
@@ -200,10 +206,11 @@ describe('work is bounded, measured structurally (tasks 9.3, 9.6)', () => {
       for (const before of [1, 6]) {
         const document = (word: string) => lines(before) + block(word) + lines(12);
         const session = createLayoutSession();
-        lay(load(document('one')), 1, session);
+        let part = load(document('one'));
+        lay(part, 1, session);
         for (const word of ['ones', 'onset', 'one']) {
-          const edited = load(document(word));
-          expect(lay(edited, 2, session).pages).toEqual(lay(edited, 2).pages);
+          part = sharingNodes(part, load(document(word)));
+          expect(lay(part, 2, session).pages).toEqual(lay(part, 2).pages);
           expect(session.stats.placed).toBeLessThanOrEqual(2);
         }
       }
@@ -225,12 +232,16 @@ describe('work is bounded, measured structurally (tasks 9.3, 9.6)', () => {
       paragraph('paragraph 8 word word word word word word ') + pageBreak
     );
     const session = createLayoutSession();
-    lay(load(withReset), 1, session);
+    const part = load(withReset);
+    lay(part, 1, session);
 
-    const edited = load(
-      withReset.replace(
-        paragraph('paragraph 1 word word word word word word '),
-        `<w:p><w:r><w:t>paragraph 1 word word word word word word </w:t><w:br/></w:r></w:p>`
+    const edited = sharingNodes(
+      part,
+      load(
+        withReset.replace(
+          paragraph('paragraph 1 word word word word word word '),
+          `<w:p><w:r><w:t>paragraph 1 word word word word word word </w:t><w:br/></w:r></w:p>`
+        )
       )
     );
     const incremental = lay(edited, 2, session);
@@ -242,8 +253,10 @@ describe('work is bounded, measured structurally (tasks 9.3, 9.6)', () => {
 
   test('unchanged pages keep their IDENTITY, so a consumer can skip repainting them', () => {
     const session = createLayoutSession();
-    const before = lay(load(DOCUMENT), 1, session);
-    const after = lay(load(DOCUMENT.replace('paragraph 20 ', 'paragraph twenty ')), 2, session);
+    const part = load(DOCUMENT);
+    const before = lay(part, 1, session);
+    const edited = load(DOCUMENT.replace('paragraph 20 ', 'paragraph twenty '));
+    const after = lay(sharingNodes(part, edited), 2, session);
     // Not merely equal — the same objects.
     expect(after.pages[0]).toBe(before.pages[0]);
     expect(after.pages[1]).toBe(before.pages[1]);
