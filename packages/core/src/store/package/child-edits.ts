@@ -73,6 +73,24 @@ export function recordChildSplices(
   to.depth = cut ? 0 : from.depth + 1;
 }
 
+/**
+ * Record that `next` is `previous` with other properties in front and one run of children written
+ * anew, as a split and a join of w:p leave them (CT_P, ECMA-376 Part 1, 17.3.1.22).
+ */
+export function recordPropertiesAndRun(previous: Children, next: Children): void {
+  const front = previous[0] !== next[0] && previous[0]?.id === next[0]?.id ? 1 : 0;
+  const { first, oldPast, newPast } = comparedWindow(previous, next, front);
+  const properties = { from: 0, to: front, nextFrom: 0, nextTo: front };
+  const run = { from: first, to: oldPast, nextFrom: first, nextTo: newPast };
+  // Splices do not touch: a run right behind the properties is one with them.
+  const splices = first === front ? [{ ...run, from: 0, nextFrom: 0 }] : [properties, run];
+  recordChildSplices(
+    previous,
+    next,
+    splices.filter(({ from, to, nextTo }) => from < to || from < nextTo)
+  );
+}
+
 let comparisons = 0;
 /**
  * How often two long lists were compared because no writer said what changed. The edit primitives
@@ -97,9 +115,7 @@ export function childSplices(previous: Children, next: Children): ChildSplices {
   const direct = stepBetween(to, from) ?? reversed(stepBetween(from, to));
   if (direct) return direct;
   const found = pathBetween(to, from) ?? reversed(pathBetween(from, to));
-  const splices = found
-    ? exact(found, previous, next)
-    : comparedByWriter(previous, next);
+  const splices = found ? exact(found, previous, next) : comparedByWriter(previous, next);
   addStep(to, from, splices);
   return splices;
 }
@@ -125,10 +141,10 @@ export interface ChildWindow {
   readonly newPast: number;
 }
 
-/** The window between the ends that both lists hold, read from the ends. */
-export function comparedWindow(previous: Children, next: Children): ChildWindow {
+/** The window between the ends that both lists hold from the place `from` on, read from the ends. */
+export function comparedWindow(previous: Children, next: Children, from = 0): ChildWindow {
   const shorter = Math.min(previous.length, next.length);
-  let first = 0;
+  let first = from;
   while (first < shorter && previous[first] === next[first]) first += 1;
   let oldPast = previous.length;
   let newPast = next.length;

@@ -11,6 +11,7 @@ import {
   comparedChildren,
   childListComparisons,
   recordChildSplices,
+  recordPropertiesAndRun,
   reverseSplices,
   type ChildSplices,
 } from '../child-edits.ts';
@@ -289,6 +290,30 @@ describe('splices of a child list', () => {
     part = removed.part;
     commitChildSplices(before, blocksOf(part));
     expect(text.of(blocksOf(part))).toBe(expected());
+  });
+
+  test('a split and a join say what they wrote: the properties and one run', () => {
+    const nodes = blocksOf(document(200));
+    const [first, ...rest] = nodes.slice(0, 100) as [OoxmlNode, ...OoxmlNode[]];
+    const added = nodes.slice(100);
+    const other = { ...first } as OoxmlNode;
+    const versionsOf = (list: readonly OoxmlNode[]): (readonly OoxmlNode[])[] => [
+      list.slice(0, 40),
+      [...list, ...added],
+      [other, ...list.slice(1, 40)],
+      [other, ...list.slice(1), ...added],
+      [other, ...added],
+      [other],
+      [...list],
+    ];
+    for (const next of versionsOf([first, ...rest])) {
+      const previous = [first, ...rest];
+      recordPropertiesAndRun(previous, next);
+      const compared = childListComparisons();
+      const splices = childSplices(previous, next);
+      expect(childListComparisons()).toBe(compared);
+      expect(splices).toEqual(comparedChildren(previous, next));
+    }
   });
 
   test('a list without a record is compared once', () => {

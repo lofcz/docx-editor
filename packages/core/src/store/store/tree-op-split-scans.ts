@@ -1,3 +1,4 @@
+import { recordPropertiesAndRun } from '../package/child-edits.ts';
 import { carryNoteReferencesAcrossTextEdit } from '../package/note-references.ts';
 import {
   cachedUniqueNode,
@@ -36,6 +37,7 @@ export function replaceSplitParagraph(
     return replaceChildren(part, parent.id, children, options);
   }
   const place = { from: index, to: index + 1 };
+  if (head.kind === 'paragraph') recordPropertiesAndRun(original.children, head.children);
   const result = spliceChildren(part, parent.id, place, [head, tail], options);
   if (result.ok && head.kind === 'paragraph' && tail.kind === 'paragraph')
     carryParagraphScans(part, result.part, [original], [head, tail]);

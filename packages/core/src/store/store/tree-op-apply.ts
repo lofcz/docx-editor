@@ -14,6 +14,7 @@ import {
 import { applyTrackedTableStructureOp } from './tree-op-tracked-table-structure.ts';
 import { afterTrackedTextEdit } from './tree-op-tracked-text-scans.ts';
 import { carryParagraphScans, replaceSplitParagraph } from './tree-op-split-scans.ts';
+import { recordPropertiesAndRun } from '../package/child-edits.ts';
 import { carryNoteReferencesAcrossTextEdit } from '../package/note-references.ts';
 import { mathFormatTarget } from './math-run-format.ts';
 import { insertsBeforePrompt } from './tree-op-prompt-bias.ts';
@@ -3116,6 +3117,7 @@ function applyJoin(
     kept = retireParagraph(kept, nextId, true, isJoinedParagraphKeepingFirst(second));
   const merged = Object.freeze({ ...kept, children: [...kept.children, ...moved] }) as OoxmlNode;
   const defer = temporaryControls.length > 0 ? { ...options, deferValidation: true } : options;
+  if (merged.kind === 'paragraph') recordPropertiesAndRun(first.children, merged.children);
   const both = { from: pair.index, to: pair.index + 2 };
   const joined = spliceChildren(part, parent.id, both, [merged], defer);
   if (joined.ok && merged.kind === 'paragraph')
