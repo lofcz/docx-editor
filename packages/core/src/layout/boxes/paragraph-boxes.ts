@@ -27,6 +27,7 @@ import {
   type ParagraphLinesContext,
   type PreparedParagraph,
 } from './paragraph-lines.ts';
+import { ownMarkReferences } from './own-mark-references.ts';
 import { paragraphProfile } from './paragraph-profile.ts';
 
 export interface ParagraphBox extends BlockBox {
@@ -118,6 +119,9 @@ export class ParagraphBoxes {
         anchors: drawings
           ? anchoredDrawingAtomsInParagraph(paragraph, drawings).map(({ atomId }) => atomId)
           : [],
+        ownMarks: ownMarkReferences(paragraph, context.displayMode, context.authorFilter).get(
+          paragraph.id
+        ),
       }),
     };
     this.boxes.set(paragraph, box);

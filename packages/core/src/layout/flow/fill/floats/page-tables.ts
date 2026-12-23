@@ -7,6 +7,7 @@
 //
 // Where a table stands and which tables break are the rules of the modules imported here.
 
+import { ownMarkReferences } from '../../../boxes/own-mark-references.ts';
 import { tableContentOf, type TableContent } from '../../../boxes/table-boxes.ts';
 import { wholeTable, type WholeTablePlace } from '../../../boxes/table-run.ts';
 import { ownTableStaysForAnchor } from '../../../earlier-line-push.ts';
@@ -367,11 +368,18 @@ export class PageTables {
 
   /** The note references in the tables that stand with an anchor at `y`. */
   cites(anchor: string, y: number, region: ColumnRegion): readonly RowReference[] {
-    const { compatibilityMode } = this.layout.context.options;
-    if (!this.waitingFor(anchor).some(({ own }) => citesNotes(own.table))) return [];
+    const { options, displayMode, authorFilter } = this.layout.context;
+    const { compatibilityMode } = options;
+    const tables = this.waitingFor(anchor).map(({ own }) => own.table);
+    if (!tables.some(citesNotes)) return [];
+    const ownMarks = new Map(
+      tables.flatMap((table) => [...ownMarkReferences(table, displayMode, authorFilter)])
+    );
     const height = this.layout.tableFrames(region, y).verticalFrames.margin.height;
     return this.standAt(anchor, y, region).flatMap(({ rows, box }) =>
-      noteReferencesBesideText(rows, { blockTop: box.y, pageHeight: height, compatibilityMode })
+      noteReferencesBesideText(rows, {
+        ...{ blockTop: box.y, pageHeight: height, compatibilityMode, ownMarks },
+      })
     );
   }
 

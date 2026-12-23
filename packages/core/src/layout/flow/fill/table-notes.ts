@@ -9,6 +9,7 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { NOTE, paragraphContentFlags } from '../../../store/package/paragraph-content-flags.ts';
 import type { NoteReference } from '../../boxes/block-box.ts';
+import { withOwnMarks, type OwnMarkReferences } from '../../boxes/own-mark-references.ts';
 import { referenceLineBottom, rowKeepsWithNext } from '../../note-table-reference-band.ts';
 import { referenceRowCut } from '../../note-table-row-cut.ts';
 import type {
@@ -32,6 +33,8 @@ export interface PlacedRow {
   /** The height of the page's text area. */
   readonly pageHeight: number;
   readonly compatibilityMode: number | undefined;
+  /** The references of the table with a mark that the author wrote. */
+  readonly ownMarks: OwnMarkReferences;
 }
 
 interface Cited {
@@ -40,13 +43,25 @@ interface Cited {
 }
 
 /** The references in blocks, in document order. A repeated header row refers to nothing here. */
-function citedIn(blocks: readonly BlockFragmentRecord[]): readonly Cited[] {
+function citedIn(
+  blocks: readonly BlockFragmentRecord[],
+  ownMarks: OwnMarkReferences
+): readonly Cited[] {
   return blocks.flatMap((block): readonly Cited[] => {
     if (block.kind === 'table')
       return block.rows
         .filter(({ isHeaderRepeat }) => !isHeaderRepeat)
-        .flatMap(({ cells }) => cells.flatMap((cell) => citedIn(cell.blocks)));
-    return block.lines.flatMap(({ spans }, line) =>
+        .flatMap(({ cells }) => cells.flatMap((cell) => citedIn(cell.blocks, ownMarks)));
+    const { paragraphId, lines, range } = block;
+    const own = ownMarks
+      .get(paragraphId)
+      ?.filter(({ offset }) => offset >= range.start && offset < range.end);
+    const written = withOwnMarks(
+      [],
+      own,
+      lines.map((line) => line.range.start)
+    ).map((reference) => ({ paragraphId, reference }));
+    const cited = lines.flatMap(({ spans }, line) =>
       spans.flatMap(({ noteNav, range }) =>
         noteNav?.direction === 'to-note'
           ? [
@@ -57,6 +72,10 @@ function citedIn(blocks: readonly BlockFragmentRecord[]): readonly Cited[] {
             ]
           : []
       )
+    );
+    if (written.length === 0) return cited;
+    return [...cited, ...written].sort(
+      (one, other) => one.reference.offset - other.reference.offset
     );
   });
 }
@@ -76,7 +95,7 @@ export function citesNotes(table: OoxmlElement): boolean {
 
 export function noteReferencesOfRow(
   row: TableRowFragmentRecord,
-  { blockTop, movable, pageHeight, compatibilityMode }: PlacedRow
+  { blockTop, movable, pageHeight, compatibilityMode, ownMarks }: PlacedRow
 ): readonly RowReference[] {
   if (row.isHeaderRepeat) return [];
   const rowBottom = row.box.y + row.box.height;
@@ -91,7 +110,7 @@ export function noteReferencesOfRow(
   // Header rows, the rest of a split row and rows that keep with the next one do not move alone.
   const isBound = row.isHeaderRow || row.isContinuation === true || rowKeepsWithNext(row);
   return row.cells.flatMap((cell) =>
-    citedIn(cell.blocks).map((cited): RowReference => {
+    citedIn(cell.blocks, ownMarks).map((cited): RowReference => {
       const spans = row.isHeaderRow || (cell.rowSpan ?? 1) > 1;
       const bottom = spans ? rowBottom : bottomOf(cell, cited);
       return {

@@ -8,6 +8,7 @@
 // page from the same place in the same room is kept (`boxes/table-memory.ts`).
 
 import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
+import { ownMarkReferences } from '../../boxes/own-mark-references.ts';
 import { tableContentOf, type TableContent } from '../../boxes/table-boxes.ts';
 import { keepRun, keptRun } from '../../boxes/table-memory.ts';
 import {
@@ -52,7 +53,7 @@ export const tableRules = (rules: FlowRules): TableRules => ({
     const whole = from?.row ? null : wholeAt(content, room);
     if (whole) {
       const cites = room.notes !== null && citesNotes(content.table);
-      if (!cites || !limitOfNotes(whole.fragment, room, room, rules))
+      if (!cites || !limitOfNotes(whole.fragment, content, room, room, rules))
         return placedOf(block.id, from, whole, null);
       room.notes!.reset(mark);
     }
@@ -143,7 +144,7 @@ function filled(
   if (room.notes && citesNotes(content.table)) {
     const mark = room.notes.mark();
     for (;;) {
-      const tighter = limitOfNotes(run.fragment, room, limit, rules);
+      const tighter = limitOfNotes(run.fragment, content, room, limit, rules);
       if (!tighter) break;
       limit = tighter;
       room.notes.reset(mark);
@@ -199,12 +200,14 @@ interface RowLimit {
  */
 function limitOfNotes(
   fragment: TableFragmentRecord | null,
+  { table, deps }: TableContent,
   { notes, pageHoldsContent, pageBottom }: TableRoom,
   limit: RowLimit,
   { compatibilityMode }: FlowRules
 ): RowLimit | null {
   if (!fragment || !notes) return null;
   const { rows, box } = fragment;
+  const ownMarks = ownMarkReferences(table, deps.displayMode, deps.revisionAuthorFilter);
   let opensPart = true;
   for (const [at, row] of rows.entries()) {
     if (row.isHeaderRepeat) continue;
@@ -216,6 +219,7 @@ function limitOfNotes(
       ...place,
       pageHeight: pageBottom,
       compatibilityMode,
+      ownMarks,
     }))
       if (notes.admit(references, at) === 'move') return { ...limit, endsBefore: row.id };
     const { bottom } = notes;

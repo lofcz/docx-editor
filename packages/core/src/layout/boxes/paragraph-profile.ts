@@ -21,6 +21,7 @@ import {
   type ParagraphProfile,
 } from './block-box.ts';
 import { paragraphOwnSpacing } from './neighbour-spacing.ts';
+import { withOwnMarks, type OwnMarkReference } from './own-mark-references.ts';
 import type { PreparedParagraph } from './paragraph-lines.ts';
 
 /** The profile's inputs apart from the lines. */
@@ -31,6 +32,8 @@ export interface ParagraphFormat {
   readonly lineUnitPt: number | undefined;
   /** The floating objects anchored here. */
   readonly anchors: readonly string[];
+  /** The references with a mark that the author wrote. */
+  readonly ownMarks: readonly OwnMarkReference[] | undefined;
 }
 
 function flagsOf(line: PendingLine): number {
@@ -141,6 +144,10 @@ export const paragraphProfile = (
   kind: 'paragraph',
   lines: lineProfile(lines, format),
   rules: rulesOf(lines, format),
-  notes: notesOf(lines),
+  notes: withOwnMarks(
+    notesOf(lines),
+    format.ownMarks,
+    lines.map(({ start }) => start)
+  ),
   anchors: format.anchors,
 });

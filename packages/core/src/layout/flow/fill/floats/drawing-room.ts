@@ -71,6 +71,7 @@ import type {
 } from '../page-parts.ts';
 import { endAmong, lineFrom, withoutShown } from '../line-runs.ts';
 import type { FloatLayout } from './float-layout.ts';
+import { ownMarkReferences } from '../../../boxes/own-mark-references.ts';
 import { keptTableSkip } from '../../../table-float-exclusion.ts';
 import { PageFrames, type FramePictures } from './page-frames.ts';
 import { withSharedFrames } from './shared-frames.ts';
@@ -507,7 +508,7 @@ class DrawingRoom implements FloatRoom {
     entry: PreparedParagraph,
     lines: readonly PendingLine[]
   ): ReturnType<typeof paragraphProfile> {
-    const { options, styleCascade } = this.layout.context;
+    const { options, styleCascade, displayMode, authorFilter } = this.layout.context;
     const { profile } = block.box;
     return paragraphProfile(lines, {
       entry,
@@ -515,6 +516,9 @@ class DrawingRoom implements FloatRoom {
       listItem: entry.listItem,
       lineUnitPt: options.paragraphLineUnitPt,
       anchors: profile.kind === 'paragraph' ? profile.anchors : [],
+      ownMarks: ownMarkReferences(entry.paragraph, displayMode, authorFilter).get(
+        entry.paragraph.id
+      ),
     });
   }
 

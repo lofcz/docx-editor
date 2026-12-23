@@ -301,6 +301,7 @@ const citedByRows = ({ rows }: TableFragmentRecord, compatibilityMode: number): 
   rows.flatMap((row) =>
     noteReferencesOfRow(row, {
       blockTop: 0,
+      ownMarks: new Map(),
       movable: false,
       pageHeight: height,
       compatibilityMode,
