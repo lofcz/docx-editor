@@ -128,7 +128,7 @@ test('an undo that brings a line back over the page break leaves the sheet finis
 });
 
 test('a sheet in view that a key changed for the most part gets the rest without a scroll', async () => {
-  const { surface, scroller, goTo, sheet, text, fresh, built, wrong } = mount();
+  const { editor, surface, scroller, goTo, sheet, text, fresh, built, wrong } = mount();
   await built(1);
   await built(2);
   const pages = surface.layout().pages;
@@ -144,6 +144,12 @@ test('a sheet in view that a key changed for the most part gets the rest without
   // The text comes from sheets that were not built. What is in view stands at once.
   expect(wrong()).toBe(null);
   expect(text(1)).not.toBe(fresh(1));
+  expect(sheet(1).hasAttribute('data-docx-unfinished')).toBe(true);
+  await built(1);
+  expect(sheet(1).hasAttribute('data-docx-unfinished')).toBe(false);
+  // The undo paints once. Nothing but its own steps finishes the sheet.
+  expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+  expect(wrong()).toBe(null);
   expect(sheet(1).hasAttribute('data-docx-unfinished')).toBe(true);
   await built(1);
   expect(sheet(1).hasAttribute('data-docx-unfinished')).toBe(false);
