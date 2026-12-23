@@ -33,6 +33,7 @@ import { noteMarksCacheToken, type NoteMarkContext } from './note-projection.ts'
 import type { PendingLine } from './paragraph-flow.ts';
 import { paragraphBorders } from './paragraph-style.ts';
 import { flowBlocksInBox } from './semantic-table-layout.ts';
+import type { TableFlowDeps } from './table-flow-deps.ts';
 import { withResolvedListItems } from './list-resolve.ts';
 import { noteSeparatorRuleBox } from './note-separator-rule.ts';
 import type { BlockFragmentRecord, LayoutBox, TextMeasurer } from './semantic-records.ts';
@@ -206,6 +207,8 @@ export interface LayoutNoteStoryOptions {
   readonly maxFlowHeightPt?: number;
   /** Resolves inline drawing support for the notes part a story lives in. */
   readonly drawingsForPart?: (ownerPartName: string) => NoteStoryDrawings | undefined;
+  /** Lays out the rest of the note only, from a place inside a paragraph (`boxes/note-boxes.ts`). */
+  readonly from?: { readonly block: string; readonly offset: number };
   /**
    * Notes part the story being laid out came from. Set by {@link layoutNoteById} /
    * {@link layoutNoteSeparator}, which are the callers that hold the part.
@@ -298,7 +301,11 @@ export function layoutNoteStory(
     noteTypeOf(note) === 'continuationNotice'
       ? withoutTrailingHiddenMarkParagraphs(storyBlocks, displayMode, options.revisionAuthorFilter)
       : storyBlocks;
-  const prefix = noteLineIdPrefix(noteKind, noteId);
+  const { from } = options;
+  const blockIndex = from ? blocks.findIndex(({ id }) => id === from.block) : 0;
+  if (blockIndex < 0) return null;
+  // The rest stands beside lines of the whole note on other pages.
+  const prefix = noteLineIdPrefix(noteKind, noteId) + (from ? `-from-${from.offset}` : '');
   let lineCounter = 0;
   const width = Math.max(1, contentWidth);
   const maxHeight = options.maxFlowHeightPt ?? Number.POSITIVE_INFINITY;
@@ -333,7 +340,7 @@ export function layoutNoteStory(
     blocks
   ).listItems;
 
-  const flow = flowBlocksInBox(blocks, 0, width, 0, 0, {
+  const deps: TableFlowDeps = {
     measurer: options.measurer,
     cache: options.cache,
     // TOC detection reads the body only, so a note story has no TOC link ranges.
@@ -393,7 +400,9 @@ export function layoutNoteStory(
         }
       : {}),
     ...(options.revisionAuthorFilter ? { revisionAuthorFilter: options.revisionAuthorFilter } : {}),
-  });
+  };
+  const start = from && { blockIndex, startOffset: from.offset };
+  const flow = flowBlocksInBox(blocks, 0, width, 0, 0, deps, start);
 
   let fragments = flow.blocks;
   let flowHeight = flow.bottom;

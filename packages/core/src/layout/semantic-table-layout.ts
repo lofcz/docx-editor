@@ -1003,7 +1003,9 @@ export function flowBlocksInBox(
   right: number,
   top: number,
   depth: number,
-  deps: TableFlowDeps
+  deps: TableFlowDeps,
+  /** Goes on inside a paragraph, at a model offset that may start no line at this width. */
+  from?: { readonly blockIndex: number; readonly startOffset: number }
 ): { readonly blocks: BlockFragmentRecord[]; readonly bottom: number } {
   const bounded = flowBlocksInBoxBounded(
     blocks,
@@ -1013,13 +1015,7 @@ export function flowBlocksInBox(
     Number.POSITIVE_INFINITY,
     depth,
     deps,
-    {
-      blockIndex: 0,
-      lineIndex: 0,
-      previousSpaceAfter: 0,
-      paragraphFragmentIndex: 0,
-      precededByEmittedTable: false,
-    }
+    from ? { ...initialCellCursor(), ...from, paragraphFragmentIndex: 1 } : initialCellCursor()
   );
   return { blocks: bounded.blocks, bottom: bounded.bottom };
 }

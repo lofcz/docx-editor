@@ -35,10 +35,23 @@ interface NoteRest {
 const blockOf = (fragment: BlockFragmentRecord): string =>
   fragment.kind === 'paragraph' ? fragment.paragraphId : fragment.id;
 
-const placeOf = (fragment: BlockFragmentRecord): FlowPlace => ({
-  block: blockOf(fragment),
-  offset: fragment.kind === 'paragraph' ? fragment.range.start : 0,
-});
+/** Where the rest `next` starts among `fragments`, which hold all of its block. */
+function placeOf(
+  next: BlockFragmentRecord,
+  fragments: readonly BlockFragmentRecord[],
+  from: FlowPlace | null
+): FlowPlace {
+  const block = blockOf(next);
+  if (next.kind !== 'paragraph') return { block, offset: 0 };
+  const offset = next.range.start;
+  const whole = fragments.find((fragment) => blockOf(fragment) === block);
+  const above = whole?.kind === 'paragraph' ? whole.lines.slice(0, -next.lines.length) : [];
+  // The lines of a field's result all start at the field.
+  const shown = above.filter(({ range }) => range.start === offset).length;
+  const skipped =
+    shown + (from?.block === block && from.offset === offset ? (from.skipped ?? 0) : 0);
+  return { block, offset, ...(skipped > 0 ? { skipped } : {}) };
+}
 
 const linesOf = (fragments: readonly BlockFragmentRecord[]): number =>
   fragments.reduce(
@@ -47,10 +60,14 @@ const linesOf = (fragments: readonly BlockFragmentRecord[]): number =>
   );
 
 export class NoteBox {
+  private readonly rests = new Map<string, NoteStoryLayout>();
+
   constructor(
     private readonly laid: NoteStoryLayout,
     /** The note in the package. */
-    readonly node: object
+    readonly node: object,
+    /** Lays out the note from a place on, where the lines of the whole note do not break. */
+    private readonly layFrom: (from: FlowPlace) => NoteStoryLayout | null = () => null
   ) {}
 
   get scope(): string {
@@ -107,7 +124,7 @@ export class NoteBox {
     return {
       from,
       ends: !next,
-      to: goesOn ? placeOf(next) : null,
+      to: goesOn ? placeOf(next, fragments, from) : null,
       height: headHeight,
       lines: linesOf(head),
     };
@@ -120,18 +137,19 @@ export class NoteBox {
     const at = fragments.findIndex((fragment) => blockOf(fragment) === to.block);
     const last = fragments[at]!;
     const head = fragments.slice(0, at);
-    const line = lineAt(last, to);
+    const isRest = from?.block === to.block && from.offset === to.offset;
+    const line = lineAt(last, isRest ? { ...to, skipped: skippedAfter(from, to) } : to);
+    if (line === null) throw new Error(`No line of ${to.block} starts at ${to.offset}`);
     if (line > 0 && last.kind === 'paragraph') head.push(splitParagraphFragmentAt(last, line).head);
     return head;
   }
 
   private rest(from: FlowPlace | null): NoteRest {
-    const { fragments, flowHeight } = this.laid;
-    if (!from) return { fragments, height: flowHeight };
+    if (!from) return { fragments: this.laid.fragments, height: this.laid.flowHeight };
+    const { fragments, flowHeight } = this.holding(from);
     const at = fragments.findIndex((fragment) => blockOf(fragment) === from.block);
-    if (at < 0) throw new Error(`${this.scope} has no block ${from.block}`);
     const first = fragments[at]!;
-    const line = lineAt(first, from);
+    const line = lineAt(first, from)!;
     const opens =
       line > 0 && first.kind === 'paragraph' ? splitParagraphFragmentAt(first, line).tail : first;
     const up = opens.box.y;
@@ -142,12 +160,38 @@ export class NoteBox {
       height: flowHeight - up,
     };
   }
+
+  /**
+   * The note with a line that starts at `from`. A page of another width can hold the text above
+   * a place inside a line. The rest breaks anew from there, as the text of the body does.
+   */
+  private holding(from: FlowPlace): NoteStoryLayout {
+    const first = this.laid.fragments.find((fragment) => blockOf(fragment) === from.block);
+    if (!first) throw new Error(`${this.scope} has no block ${from.block}`);
+    if (lineAt(first, from) !== null) return this.laid;
+    const name = `${from.block}\0${from.offset}`;
+    let rest = this.rests.get(name);
+    if (!rest) {
+      const laid = this.layFrom(from);
+      if (!laid?.fragments.length)
+        throw new Error(`${this.scope} has no text at ${from.offset} of ${from.block}`);
+      this.rests.set(name, (rest = laid));
+    }
+    return rest;
+  }
 }
 
-/** The line of a paragraph that a place names; 0 for its start and for a table. */
-function lineAt(fragment: BlockFragmentRecord, place: FlowPlace): number {
-  if (fragment.kind !== 'paragraph' || place.offset === fragment.range.start) return 0;
-  const line = fragment.lines.findIndex(({ range }) => range.start === place.offset);
-  if (line < 0) throw new Error(`No line of ${place.block} starts at ${place.offset}`);
-  return line;
+/** How many of the lines that start at one offset stand between two places. */
+const skippedAfter = (from: FlowPlace, to: FlowPlace): number =>
+  (to.skipped ?? 0) - (from.skipped ?? 0);
+
+/**
+ * The line of a paragraph that a place names; 0 for its start and for a table. Null where no line
+ * starts at the place.
+ */
+function lineAt(fragment: BlockFragmentRecord, { offset, skipped = 0 }: FlowPlace): number | null {
+  if (fragment.kind !== 'paragraph') return 0;
+  if (offset === fragment.range.start && skipped === 0) return 0;
+  const line = fragment.lines.findIndex(({ range }) => range.start === offset);
+  return line < 0 ? null : Math.min(line + skipped, fragment.lines.length - 1);
 }

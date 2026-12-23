@@ -10,6 +10,7 @@ import { NoteBox } from '../boxes/note-boxes.ts';
 import { footnoteContinuationNotice } from '../note-continuation-notice.ts';
 import {
   findSpecialNote,
+  layoutNoteById,
   layoutNoteCached,
   layoutNoteSeparator,
   normalNotesOf,
@@ -23,6 +24,7 @@ import type { NotesLayoutInput } from '../note-layout-input.ts';
 import type { NoteMarkContext } from '../note-projection.ts';
 import { noteStoryOptions } from '../note-story-options.ts';
 import type { NoteAreaRecord } from '../semantic-records.ts';
+import type { FlowPlace } from './flow-token.ts';
 import { sameNotesInput } from './same-notes.ts';
 
 /** The text area of a page, as its notes see it. */
@@ -90,7 +92,11 @@ export class NoteStories {
     const laid = layoutNoteCached(part, note.noteId, page.width, options, this.stories);
     if (!laid) return null;
     let box = this.boxes.get(laid);
-    if (!box) this.boxes.set(laid, (box = new NoteBox(laid, node)));
+    if (!box) {
+      const layFrom = (from: FlowPlace) =>
+        layoutNoteById(part, note.noteId, page.width, { ...options, from });
+      this.boxes.set(laid, (box = new NoteBox(laid, node, layFrom)));
+    }
     return box;
   }
 
