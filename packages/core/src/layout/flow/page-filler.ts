@@ -117,6 +117,12 @@ export interface PageEnvironment {
   readonly needsBlank?: true;
   /** The number that the page restarts at, and what this environment read of its place. */
   readonly place?: Pick<PageFill<unknown>, 'restart' | 'parity' | 'sequenceParity' | 'sheetParity'>;
+  /**
+   * The header shows text of the page. Asked with the filled page: another environment when the
+   * header needs another height with that text. After the first answer the header only grows, so
+   * this ends.
+   */
+  settle?(placed: readonly PlacedBox[]): PageEnvironment | null;
 }
 
 /** Lines of one paragraph broken beside the floats of one page. */
@@ -179,6 +185,8 @@ export interface PlacedNotes {
 }
 
 export interface PageContent {
+  /** The text area on the sheet, where a header with text of the page decided it. */
+  readonly area?: { readonly top: number; readonly height: number };
   readonly placed: readonly PlacedBox[];
   readonly regions: readonly PageRegion[];
   /** The footnotes at the foot of the page, with their separator above. */

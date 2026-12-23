@@ -3,7 +3,7 @@ import {
   currentFieldResultsMode,
   type FieldResultsMode,
 } from '../store/package/field-result-mode.ts';
-import type { OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
+import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { piecesOfParagraph } from './field-projection.ts';
 import type { FieldAwarePiece } from './field-pieces.ts';
 import { MAX_STORY_FIELD_SCAN_DEPTH } from './field-instruction.ts';
@@ -116,6 +116,114 @@ const paragraphMemo = new WeakMap<
   }
 >();
 
+/** What a paragraph's occurrences depend on, apart from the paragraph. */
+export interface OccurrenceSettings {
+  readonly styles: StyleCascadeTable;
+  readonly options: Pick<SemanticLayoutOptions, 'displayMode' | 'revisionAuthorFilter'>;
+  readonly paragraphStyles: ReadonlySet<string> | 'all';
+  /** One string for `paragraphStyles`. */
+  readonly paragraphStylesKey: string;
+}
+
+export function occurrenceSettings(
+  styles: StyleCascadeTable,
+  options: OccurrenceSettings['options'],
+  paragraphStyles: OccurrenceSettings['paragraphStyles']
+): OccurrenceSettings {
+  const paragraphStylesKey =
+    paragraphStyles === 'all' ? '\u0000all' : [...paragraphStyles].sort().join('\u0000');
+  return { styles, options, paragraphStyles, paragraphStylesKey };
+}
+
+/** The style occurrences of one paragraph, in order. */
+export function paragraphOccurrences(
+  node: OoxmlElement,
+  { styles, options, paragraphStyles, paragraphStylesKey }: OccurrenceSettings
+): readonly Occurrence[] {
+  const fieldResults = currentFieldResultsMode();
+  const memo = paragraphMemo.get(node);
+  if (
+    memo?.styles === styles &&
+    memo.mode === options.displayMode &&
+    memo.author === options.revisionAuthorFilter &&
+    memo.fieldResults === fieldResults &&
+    memo.paragraphStyles === paragraphStylesKey
+  ) {
+    return memo.found;
+  }
+  const inherited = cascadeParagraphFormatting(
+    styles,
+    node.children.find((child) => child.kind === 'paragraphProperties')
+  ).runProperties;
+  const pieces = piecesOfParagraph(
+    node,
+    inherited,
+    undefined,
+    (base, direct) => cascadeRunProperties(base, direct, styles),
+    undefined,
+    undefined,
+    options.displayMode,
+    undefined,
+    undefined,
+    styles.themeFonts,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    options.revisionAuthorFilter
+  );
+  const found: Occurrence[] = [];
+  // The style the view shows: a tracked paragraph-property change can restore an older one.
+  const shown = projectRevisionFormatting(
+    node,
+    options.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
+    options.revisionAuthorFilter
+  );
+  const paragraphStyle = paragraphStyleOf(shown, styles);
+  if (paragraphStyle && (paragraphStyles === 'all' || paragraphStyles.has(paragraphStyle)))
+    found.push(paragraphOccurrence(node.id, paragraphStyle, pieces));
+  let previous: Occurrence | undefined;
+  for (const piece of pieces) {
+    const style = styleIdFromProps(piece.props, 'rStyle');
+    if (
+      !style ||
+      styles.styles.get(style)?.type !== 'character' ||
+      piece.projected ||
+      piece.inlineDrawing ||
+      piece.equation ||
+      !piece.text
+    ) {
+      previous = undefined;
+      continue;
+    }
+    if (previous?.style === style && previous.end === piece.start) {
+      previous.text =
+        previous.text !== null && previous.text.length + piece.text.length <= MAX_OCCURRENCE_TEXT
+          ? previous.text + piece.text
+          : null;
+      previous.end = piece.end;
+    } else {
+      previous = {
+        paragraphId: node.id,
+        start: piece.start,
+        end: piece.end,
+        text: piece.text.length <= MAX_OCCURRENCE_TEXT ? piece.text : null,
+        style,
+      };
+      found.push(previous);
+    }
+  }
+  paragraphMemo.set(node, {
+    styles,
+    mode: options.displayMode,
+    author: options.revisionAuthorFilter,
+    fieldResults,
+    paragraphStyles: paragraphStylesKey,
+    found,
+  });
+  return found;
+}
+
 /**
  * The body's style occurrences: every directly applied character style, and every paragraph
  * whose style is one of `paragraphStyles`. A body past the scan bound answers `undefined`, so
@@ -128,8 +236,8 @@ export function characterStyleIndex(
 ): CharacterStyleIndex | undefined {
   const styles = options.styleCascade;
   if (!styles) return undefined;
-  const paragraphStylesKey =
-    paragraphStyles === 'all' ? '\u0000all' : [...paragraphStyles].sort().join('\u0000');
+  const settings = occurrenceSettings(styles, options, paragraphStyles);
+  const { paragraphStylesKey } = settings;
   const cached = indexes.get(part);
   if (
     cached?.styles === styles &&
@@ -139,8 +247,7 @@ export function characterStyleIndex(
     cached.paragraphStyles === paragraphStylesKey
   )
     return cached.index;
-  const byParagraph = new Map<string, Occurrence[]>();
-  const fieldResults = currentFieldResultsMode();
+  const byParagraph = new Map<string, readonly Occurrence[]>();
   let count = 0;
   let bounded = true;
   const visit = (node: OoxmlNode, depth: number): void => {
@@ -151,88 +258,7 @@ export function characterStyleIndex(
     }
     if (node.kind === 'textValue') return;
     if (node.kind === 'paragraph') {
-      const memo = paragraphMemo.get(node);
-      if (
-        memo?.styles === styles &&
-        memo.mode === options.displayMode &&
-        memo.author === options.revisionAuthorFilter &&
-        memo.fieldResults === fieldResults &&
-        memo.paragraphStyles === paragraphStylesKey
-      ) {
-        if (memo.found.length) byParagraph.set(node.id, memo.found as Occurrence[]);
-        return;
-      }
-      const inherited = cascadeParagraphFormatting(
-        styles,
-        node.children.find((child) => child.kind === 'paragraphProperties')
-      ).runProperties;
-      const pieces = piecesOfParagraph(
-        node,
-        inherited,
-        undefined,
-        (base, direct) => cascadeRunProperties(base, direct, styles),
-        undefined,
-        undefined,
-        options.displayMode,
-        undefined,
-        undefined,
-        styles.themeFonts,
-        undefined,
-        undefined,
-        false,
-        undefined,
-        options.revisionAuthorFilter
-      );
-      const found: Occurrence[] = [];
-      // The style the view shows: a tracked paragraph-property change can restore an older one.
-      const shown = projectRevisionFormatting(
-        node,
-        options.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
-        options.revisionAuthorFilter
-      );
-      const paragraphStyle = paragraphStyleOf(shown, styles);
-      if (paragraphStyle && (paragraphStyles === 'all' || paragraphStyles.has(paragraphStyle)))
-        found.push(paragraphOccurrence(node.id, paragraphStyle, pieces));
-      let previous: Occurrence | undefined;
-      for (const piece of pieces) {
-        const style = styleIdFromProps(piece.props, 'rStyle');
-        if (
-          !style ||
-          styles.styles.get(style)?.type !== 'character' ||
-          piece.projected ||
-          piece.inlineDrawing ||
-          piece.equation ||
-          !piece.text
-        ) {
-          previous = undefined;
-          continue;
-        }
-        if (previous?.style === style && previous.end === piece.start) {
-          previous.text =
-            previous.text !== null &&
-            previous.text.length + piece.text.length <= MAX_OCCURRENCE_TEXT
-              ? previous.text + piece.text
-              : null;
-          previous.end = piece.end;
-        } else {
-          previous = {
-            paragraphId: node.id,
-            start: piece.start,
-            end: piece.end,
-            text: piece.text.length <= MAX_OCCURRENCE_TEXT ? piece.text : null,
-            style,
-          };
-          found.push(previous);
-        }
-      }
-      paragraphMemo.set(node, {
-        styles,
-        mode: options.displayMode,
-        author: options.revisionAuthorFilter,
-        fieldResults,
-        paragraphStyles: paragraphStylesKey,
-        found,
-      });
+      const found = paragraphOccurrences(node, settings);
       if (found.length) byParagraph.set(node.id, found);
       return;
     }

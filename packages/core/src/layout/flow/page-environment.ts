@@ -6,7 +6,6 @@
 // reads only the environment. Page numbers and header text are read when the page is shown, and
 // a change of them fills no page again unless a header or footer gets another height.
 
-import { characterHeaderPageToken } from '../character-header-pages.ts';
 import type { FieldPageContext } from '../field-page-furniture.ts';
 import { furnitureHeightFollowsPage } from '../furniture-page-count.ts';
 import { geometryOnPage, type PageGeometry } from '../page-geometry.ts';
@@ -22,7 +21,8 @@ import type { SectionProperties } from '../section-properties.ts';
 import type { HeaderFooterStoryRecord, LayoutBox } from '../semantic-records.ts';
 import { headerFooterVariantCanPaint } from '../../store/package/hf-references.ts';
 import type { PageCounts, PageFill } from './page-entry.ts';
-import type { PageEnvironment } from './page-filler.ts';
+import type { PageContent, PageEnvironment } from './page-filler.ts';
+import type { RunningHeaders, RunningStory } from './running-headers.ts';
 
 /** One section as its pages see it. */
 export interface PageSection {
@@ -122,14 +122,18 @@ export class PageEnvironments {
      */
     private readonly runs: ReadonlyMap<string, { readonly after: string; readonly top: number }>,
     /** Even and odd pages differ in the document (`w:evenAndOddHeaders`, `w:mirrorMargins`). */
-    private readonly facingPages: boolean
+    private readonly facingPages: boolean,
+    /** Set when a header shows text of its page (`STYLEREF`). */
+    private readonly running: {
+      readonly headers: RunningHeaders;
+      readonly story: RunningStory;
+    } | null = null
   ) {}
 
   /** The page that starts in `section`, at its first block or later. */
   of(section: string, counts: PageCounts, opensSection: boolean): PageEnvironment {
     const run = this.runs.get(section);
     const place = this.placeOf(section, counts, opensSection);
-    const environment = environmentOf(place);
     const start =
       opensSection && !run ? sectionStart(place.section, counts, this.facingPages) : null;
     const parity =
@@ -137,12 +141,8 @@ export class PageEnvironments {
         ? { parity: (place.number % 2 === 0 ? 0 : 1) as 0 | 1 }
         : {};
     const top = run && !opensSection ? run.top : 0;
-    return {
-      ...environment,
+    const own = {
       section,
-      ...(top > 0
-        ? { headerBottom: environment.headerBottom + top, key: `${environment.key} ${top}` }
-        : {}),
       ...(start?.needsBlank ? { needsBlank: true as const } : {}),
       place: {
         ...(start?.restart === undefined ? {} : { restart: start.restart }),
@@ -150,11 +150,78 @@ export class PageEnvironments {
         ...parity,
       },
     };
+    const around = (on: PagePlace): PageEnvironment => {
+      const { key, headerBottom, ...environment } = environmentOf(on);
+      return {
+        ...environment,
+        ...own,
+        key: top > 0 ? `${key} ${top}` : key,
+        headerBottom: headerBottom + top,
+      };
+    };
+    const { running } = this;
+    const { furniture } = place.section;
+    if (!running || !furniture) return around(place);
+    const heightIn = ({ variant }: PageEnvironment, { headers }: PageFurniture): number =>
+      headers.get(variant === 'odd' ? 'default' : variant)?.flowHeight ?? 0;
+    /** The page with room for a header of `height`, and what it asks for once it is filled. */
+    const withRoom = (
+      shows: PageFurniture,
+      height: number,
+      settle: (needs: number, shows: PageFurniture) => PageEnvironment | null
+    ): PageEnvironment => ({
+      ...around({
+        ...place,
+        section: { ...place.section, furniture: withHeaderHeight(shows, height) },
+      }),
+      settle: (placed) => {
+        const text = running.headers.furnitureWith(
+          furniture,
+          running.headers.valuesOn(placed, running.story),
+          { pageNumber: place.number, pageCount: place.number }
+        );
+        return settle(heightIn(saved, text), text);
+      },
+    });
+    const saved = around(place);
+    // The room grows with the text of the page. A page that then needs less is tried once with
+    // less, and goes back to the larger room when that does not hold.
+    const grown = (text: PageFurniture, room: number): PageEnvironment =>
+      withRoom(text, room, (needs, shows) => {
+        if (needs > room) return grown(shows, needs);
+        if (needs === room) return null;
+        return withRoom(shows, needs, (again) =>
+          again <= needs ? null : withRoom(text, room, () => null)
+        );
+      });
+    // The first fill has the header that the file holds.
+    const room = heightIn(saved, furniture);
+    return withRoom(furniture, room, (needs, shows) =>
+      needs === room ? null : grown(shows, needs)
+    );
   }
 
-  /** The sheet that the page shows around its text. */
-  sheet(section: string, counts: PageCounts, opensSection: boolean, fields: PageFields) {
-    return sheetOf(this.placeOf(section, counts, opensSection), fields);
+  /**
+   * The sheet that the page shows around its text. `content` is the filled page, for a header
+   * that shows its text and for the room that the header had.
+   */
+  sheet(
+    section: string,
+    counts: PageCounts,
+    opensSection: boolean,
+    fields: PageFields,
+    content?: PageContent
+  ) {
+    const place = this.placeOf(section, counts, opensSection);
+    const { running } = this;
+    const { furniture } = place.section;
+    if (!running || !furniture || !content) return sheetOf(place, fields);
+    const values = running.headers.valuesOn(content.placed, running.story);
+    const shows = running.headers.furnitureWith(furniture, values, fields);
+    const sheet = sheetOf({ ...place, section: { ...place.section, furniture: shows } }, fields);
+    const { area } = content;
+    if (!area) return sheet;
+    return { ...sheet, contentBox: { ...sheet.contentBox, y: area.top, height: area.height } };
   }
 
   private placeOf(id: string, counts: PageCounts, opensSection: boolean): PagePlace {
@@ -166,6 +233,13 @@ export class PageEnvironments {
     return { section, number: restart ?? counts.number, firstOfSection };
   }
 }
+
+const withHeaderHeight = (furniture: PageFurniture, flowHeight: number): PageFurniture => ({
+  ...furniture,
+  headers: new Map(
+    [...furniture.headers].map(([variant, story]) => [variant, { ...story, flowHeight }] as const)
+  ),
+});
 
 /** The values that the fields of a header or footer show on one page. */
 export type PageFields = FieldPageContext & { readonly sheetNumber: number };
@@ -216,10 +290,6 @@ export function sheetOf(
     ...(footer ? { footer } : {}),
   };
 }
-
-/** Whether the header of a section shows text of its pages (`w:fldSimple` STYLEREF, 17.16.5.59). */
-export const hasRunningHeader = ({ furniture }: PageSection): boolean =>
-  furniture !== undefined && characterHeaderPageToken(furniture) !== '';
 
 /** What the first page of a section says about the sheet before it. */
 export interface SectionStart {

@@ -42,18 +42,20 @@ function blankPage(
 
 export const pageFiller: PageFiller<FlowRules> = (rules) => {
   const run = columnFiller(rules, tableRules(rules));
-  return (start, cursor, environment): PageFill<PageContent> => {
-    if (environment.needsBlank && !start.blankBefore) return blankPage(start, cursor, environment);
+  const fillWith = (
+    start: FlowToken,
+    reader: BlockReader,
+    environment: PageEnvironment
+  ): PageFill<PageContent> => {
     const { geometry, headerBottom, footerTop, section } = environment;
     const { margin } = geometry;
-    const reader = new BlockReader(cursor);
     const height = Math.max(
       1,
       geometry.height - margin.top - margin.bottom - headerBottom - footerTop
     );
     const fill = (notes: NoteRoom | null) =>
       fillRegions(run, start, reader, { section, bottom: height }, { notes, floats: null });
-    const measured = cursor.facts.footnotes?.(environment, height);
+    const measured = reader.facts.footnotes?.(environment, height);
     const {
       text,
       placed: notes,
@@ -65,7 +67,7 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
     // A section that restarts the numbers on a sheet it shares moves those of the later sheets.
     const restarted = regions
       .slice(1)
-      .map((region) => cursor.facts.section(region.section).restart)
+      .map((region) => reader.facts.section(region.section).restart)
       .findLast((number) => number !== undefined);
     return {
       start,
@@ -77,5 +79,22 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
       ...(restarted === undefined ? {} : { continuesAt: restarted + 1 }),
       content: { placed, regions, notes, floats: [], retreats },
     };
+  };
+  return (start, cursor, environment) => {
+    if (environment.needsBlank && !start.blankBefore) return blankPage(start, cursor, environment);
+    // The page reads its blocks once, also when it is filled again.
+    const reader = new BlockReader(cursor);
+    let page = fillWith(start, reader, environment);
+    if (!environment.settle) return page;
+    let settled = environment;
+    for (let next = environment.settle(page.content.placed); next;) {
+      settled = next;
+      page = fillWith(start, reader, settled);
+      next = settled.settle?.(page.content.placed) ?? null;
+    }
+    const { geometry, headerBottom, footerTop } = settled;
+    const top = geometry.margin.top + headerBottom;
+    const height = geometry.height - top - geometry.margin.bottom - footerTop;
+    return { ...page, content: { ...page.content, area: { top, height } } };
   };
 };
