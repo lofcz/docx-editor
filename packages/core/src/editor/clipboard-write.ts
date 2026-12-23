@@ -74,10 +74,6 @@ function writePlainText(text: string, view?: Window): void {
  * the richer flavour is an enhancement, never the difference between copy working and not.
  * The window remembers what landed, as `writeClipboardText` does.
  */
-export function writeClipboardRich(text: string, html: string | null, view?: Window): void {
-  writeRich(text, html, view);
-}
-
 function writeRich(text: string, html: string | null, view?: Window, source?: object): void {
   if (text === '' && (html === null || html === '')) return;
   cancelDeferredClipboardWrite(view);
@@ -116,7 +112,7 @@ function writeRich(text: string, html: string | null, view?: Window, source?: ob
  * Put the flavours of a copy command on the clipboard: both now, or, for a large copy whose
  * HTML is still building (`pendingHtml`), the plain text now and both when the HTML is ready.
  * The plain write runs inside the user gesture, so it lands where a later write is refused.
- * Same never-throws contract as `writeClipboardRich`.
+ * Same never-throws contract as `writeClipboardText`.
  */
 export function writeClipboardFlavours(
   flavours: {

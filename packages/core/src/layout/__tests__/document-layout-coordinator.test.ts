@@ -15,7 +15,7 @@ import {
   createDocumentFurnitureSource,
   readDocumentFurniture,
 } from '../document-furniture-source.ts';
-import { layoutDocumentView } from '../document-layout-coordinator.ts';
+import { layoutDocumentView } from './layout-document-view.ts';
 import { createDocumentLinkProjectors } from '../document-link-projector.ts';
 import { createDocumentStyleDependencies } from '../document-style-deps.ts';
 import { createStoryProjectionDependencies } from '../text-projection-epoch.ts';

@@ -21,12 +21,7 @@ import type { ParagraphLayoutCache } from './layout-cache.ts';
 import type { PendingLine } from './pending-line.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
 import { layoutSemanticDocumentSteps, type SemanticLayoutOptions } from './semantic-layout.ts';
-import {
-  drainLayoutSteps,
-  stepsInFieldScope,
-  withFieldScope,
-  type LayoutSteps,
-} from './layout-steps.ts';
+import { stepsInFieldScope, type LayoutSteps } from './layout-steps.ts';
 import type { SemanticLayout, TextMeasurer } from './semantic-records.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 
@@ -182,18 +177,9 @@ type CoordinatorInputsFor<Sink extends Exclude<LayoutDocumentViewSink, 'both'>> 
 }[keyof typeof _LAYOUT_DOCUMENT_VIEW_OPTION_SINKS];
 
 /**
- * Lay out one neutral document view with the complete browser/exporter dependency set.
- *
- * Resource scheduling remains host-specific; semantic composition does not.
- * @internal
- */
-export function layoutDocumentView(options: LayoutDocumentViewOptions): SemanticLayout {
-  return withFieldScope(options, () => drainLayoutSteps(layoutDocumentViewSteps(options)));
-}
-
-/**
- * {@link layoutDocumentView} as steps that may pause inside a long table; see
- * `layout-steps.ts`. A sliced open runs its prefix passes this way.
+ * Lay out one neutral document view with the complete browser/exporter dependency set, as steps
+ * that may pause inside a long table; see `layout-steps.ts`. Resource scheduling remains
+ * host-specific; semantic composition does not.
  * @internal
  */
 export function layoutDocumentViewSteps(

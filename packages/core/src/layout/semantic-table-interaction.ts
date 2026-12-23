@@ -341,25 +341,6 @@ export function sheetToPageContent(
   return { pageIndex: page.index, ...inContent(page, { x, y }) };
 }
 
-/** Stable identity for hover furniture refresh within one table. */
-export function tableInteractionHitIdentity(hit: TableInteractionHit): string {
-  const revision = hit.sourceRevision;
-  switch (hit.kind) {
-    case 'rowDivider':
-      return `${revision}:${hit.kind}:${hit.pageIndex}:${hit.tableId}:${hit.rowId}:${hit.isHeaderRepeat}:${hit.edgeY}`;
-    case 'columnDivider':
-      return `${revision}:${hit.kind}:${hit.pageIndex}:${hit.tableId}:${hit.rowId}:${hit.isHeaderRepeat}:${hit.leftGridColumnId}:${hit.rightGridColumnId}:${hit.edgeX}`;
-    case 'rightEdge':
-      return `${revision}:${hit.kind}:${hit.pageIndex}:${hit.tableId}:${hit.rowId}:${hit.isHeaderRepeat}:${hit.gridColumnId}:${hit.edgeX}`;
-    case 'insertRow':
-      return `${revision}:${hit.kind}:${hit.pageIndex}:${hit.tableId}:${hit.rowId}:${hit.isHeaderRepeat}`;
-    case 'insertColumn':
-      return `${revision}:${hit.kind}:${hit.pageIndex}:${hit.tableId}:${hit.rowId}:${hit.gridColumnId}:${hit.isHeaderRepeat}`;
-    case 'tableBody':
-      return `${revision}:${hit.kind}:${hit.pageIndex}:${hit.tableId}:${hit.nestingDepth}:${hit.editable}`;
-  }
-}
-
 /** Canonical target identity ignoring captured revision (for relayout refresh). */
 export function tableInteractionTargetIdentity(hit: TableInteractionHit): string {
   switch (hit.kind) {
@@ -376,55 +357,6 @@ export function tableInteractionTargetIdentity(hit: TableInteractionHit): string
     case 'tableBody':
       return `${hit.kind}:${hit.pageIndex}:${hit.tableId}:${hit.nestingDepth}:${hit.editable}`;
   }
-}
-
-/** Resolve a retained insertion target against a fresh interaction index. */
-export function resolveTableInteractionInsertHit(
-  index: TableInteractionIndex,
-  prior: Extract<TableInteractionHit, { kind: 'insertRow' | 'insertColumn' }>
-): Extract<TableInteractionHit, { kind: 'insertRow' | 'insertColumn' }> | null {
-  if (prior.kind === 'insertRow') {
-    for (const occ of index.occurrences) {
-      if (occ.pageIndex !== prior.pageIndex) continue;
-      if (occ.table.tableId !== prior.tableId) continue;
-      if (occ.row.id !== prior.rowId) continue;
-      if (occ.row.isHeaderRepeat !== prior.isHeaderRepeat) continue;
-      if (!occ.editable) return null;
-      return {
-        kind: 'insertRow',
-        pageIndex: occ.pageIndex,
-        sourceRevision: index.sourceRevision,
-        tableId: occ.table.tableId,
-        rowId: occ.row.id,
-        isHeaderRepeat: occ.row.isHeaderRepeat,
-        nestingDepth: occ.nestingDepth,
-      };
-    }
-    return null;
-  }
-
-  for (const occ of index.occurrences) {
-    if (occ.pageIndex !== prior.pageIndex) continue;
-    if (occ.table.tableId !== prior.tableId) continue;
-    if (occ.row.id !== prior.rowId) continue;
-    if (occ.row.isHeaderRepeat !== prior.isHeaderRepeat) continue;
-    if (!occ.editable) continue;
-    for (let col = 0; col < occ.table.columnEdges.length - 1; col += 1) {
-      const gridColumnId = gridColumnIdAt(occ.row, col);
-      if (gridColumnId !== prior.gridColumnId) continue;
-      return {
-        kind: 'insertColumn',
-        pageIndex: occ.pageIndex,
-        sourceRevision: index.sourceRevision,
-        tableId: occ.table.tableId,
-        rowId: occ.row.id,
-        gridColumnId,
-        isHeaderRepeat: occ.row.isHeaderRepeat,
-        nestingDepth: occ.nestingDepth,
-      };
-    }
-  }
-  return null;
 }
 
 function gridColumnIdAt(row: TableRowFragmentRecord, columnIndex: number): string | null {

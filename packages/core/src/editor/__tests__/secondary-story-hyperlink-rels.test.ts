@@ -24,7 +24,7 @@ import {
   createLayoutSession,
   createParagraphLayoutCache,
 } from '../../layout/index.ts';
-import { layoutDocumentView } from '../../layout/document-layout-coordinator.ts';
+import { layoutDocumentView } from '../../layout/__tests__/layout-document-view.ts';
 import {
   DEFAULT_DRAWING_PROJECTION_LIMITS,
   indexInlineDrawingProjectionsInPart,

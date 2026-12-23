@@ -10,11 +10,9 @@ import {
   isInteractionIndexFresh,
   pageContentToSheet,
   sheetToPageContent,
-  tableInteractionHitIdentity,
   tableInteractionIndex,
   tableOccurrencesOnPage,
   tableInteractionTargetIdentity,
-  resolveTableInteractionInsertHit,
 } from '../semantic-table-interaction.ts';
 import { pagesOf } from '../flow/view/pages-of-layout.ts';
 import {
@@ -240,26 +238,6 @@ describe('table interaction geometry', () => {
     expect(authored?.editable).toBe(true);
   });
 
-  test('resolveTableInteractionInsertHit refuses non-editable header-repeat occurrences', () => {
-    const header = tr(tc(p('HEAD')), '<w:trPr><w:tblHeader/></w:trPr>');
-    const body = Array.from({ length: 40 }, (_, i) => tr(tc(p(`row ${i}`)))).join('');
-    const result = layout(load(`<w:tbl>${header}${body}</w:tbl>`));
-    const index = tableInteractionIndex(result);
-    const repeat = index.occurrences.find((occ) => occ.row.isHeaderRepeat)!;
-    expect(repeat.editable).toBe(false);
-    expect(
-      resolveTableInteractionInsertHit(index, {
-        kind: 'insertRow',
-        pageIndex: repeat.pageIndex,
-        sourceRevision: index.sourceRevision,
-        tableId: repeat.table.tableId,
-        rowId: repeat.row.id,
-        isHeaderRepeat: true,
-        nestingDepth: repeat.nestingDepth,
-      })
-    ).toBeNull();
-  });
-
   test('interaction index is a pure WeakMap cache keyed on layout with layout.revision provenance', () => {
     const part = load(`<w:tbl>${tr(tc(p('only')))}</w:tbl>`);
     const result = layout(part, 7);
@@ -461,7 +439,7 @@ describe('table interaction geometry', () => {
       expect(tableInteractionTargetIdentity(hitRow0)).toBe(
         tableInteractionTargetIdentity(hitRow0b)
       );
-      expect(tableInteractionHitIdentity(hitRow0)).not.toBe(tableInteractionHitIdentity(hitRow0b));
+      expect(hitRow0.sourceRevision).not.toBe(hitRow0b.sourceRevision);
     }
   });
 });

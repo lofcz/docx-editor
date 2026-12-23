@@ -168,8 +168,6 @@ export function readRevisionOrigin(node: OoxmlNode, namespaceUri?: string): Revi
     : null;
 }
 
-export const readRevisionOriginScope = (node: OoxmlNode) => readRevisionOrigin(node)?.scope ?? null;
-
 export interface TextOrigin {
   readonly token: string;
   readonly identity: 'source' | null;

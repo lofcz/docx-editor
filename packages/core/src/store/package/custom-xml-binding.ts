@@ -286,12 +286,6 @@ export function bindingTargetValue(target: BindingTarget): string | null {
   return stringValue(target.element);
 }
 
-/** Evaluate parsed steps against a store's root element. Null when nothing matches. */
-export function evaluateBindingXPath(root: OoxmlElement, steps: readonly Step[]): string | null {
-  const target = resolveBindingTarget(root, steps);
-  return target ? bindingTargetValue(target) : null;
-}
-
 /**
  * The parts a package carries as binding stores, by upper-cased store ID: every custom XML
  * data part the main document relates to, and the two document-property parts.

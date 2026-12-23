@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { SemanticLayout } from '../../layout/semantic-records.ts';
-import { publishImmutableSemanticLayout } from '../semantic-layout-publication.ts';
+import { publishEngineSemanticLayout } from '../semantic-layout-publication.ts';
 
 test('publication recursively freezes shallow-frozen page records in bounded chunks', () => {
   const spans: unknown[] = [{ text: 'published' }];
@@ -13,7 +13,7 @@ test('publication recursively freezes shallow-frozen page records in bounded chu
     pages: [page],
   } as unknown as SemanticLayout;
 
-  const published = publishImmutableSemanticLayout(layout);
+  const published = publishEngineSemanticLayout(layout);
 
   expect(published).toBe(layout);
   expect(Object.isFrozen(published)).toBe(true);
@@ -28,7 +28,7 @@ test('publication rejects a cycle instead of recursing or silently exposing it',
   cycle.self = cycle;
   const layout = { revision: 1, pages: [], cycle } as unknown as SemanticLayout;
 
-  expect(() => publishImmutableSemanticLayout(layout)).toThrow('cyclic record graph');
+  expect(() => publishEngineSemanticLayout(layout)).toThrow('cyclic record graph');
 });
 
 test('publication rejects executable values instead of silently exposing them', () => {
@@ -38,17 +38,17 @@ test('publication rejects executable values instead of silently exposing them', 
     accidentalCapability: () => 'mutable engine state',
   } as unknown as SemanticLayout;
 
-  expect(() => publishImmutableSemanticLayout(layout)).toThrow('function value');
+  expect(() => publishEngineSemanticLayout(layout)).toThrow('function value');
 });
 
-test('publication batches many pages with shared furniture', () => {
+test('publication freezes the furniture that many pages share once', () => {
   let sharedRecordVisits = 0;
   const nested = new Proxy(
     { value: 'shared' },
     {
-      getPrototypeOf(target) {
+      preventExtensions(target) {
         sharedRecordVisits += 1;
-        return Reflect.getPrototypeOf(target);
+        return Reflect.preventExtensions(target);
       },
     }
   );
@@ -61,7 +61,7 @@ test('publication batches many pages with shared furniture', () => {
   }));
   const layout = { revision: 1, pages } as unknown as SemanticLayout;
 
-  const published = publishImmutableSemanticLayout(layout);
+  const published = publishEngineSemanticLayout(layout);
 
   expect(Object.isFrozen(published.pages[39])).toBe(true);
   expect(Object.isFrozen(sharedHeader.fragments[0]?.nested)).toBe(true);

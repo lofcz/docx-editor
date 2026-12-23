@@ -84,18 +84,6 @@ import { liftedOutOfForeignInsertions } from './tree-op-tracked-foreign-split.ts
 export { sameEditingMoment } from './tree-op-tracked-adjacency.ts';
 export { build, revisionAttributes } from './tree-op-tracked-builders.ts';
 
-/** A `w:t`, or the `w:delText` the same characters become once struck. */
-export function textNode(mint: () => string, value: string, deleted: boolean): OoxmlNode {
-  const valueId = mint();
-  return build(
-    mint(),
-    deleted ? 'deletedText' : 'text',
-    deleted ? 'delText' : 't',
-    [],
-    [{ id: valueId, kind: 'textValue', value } as OoxmlNode]
-  );
-}
-
 /** A `w:r` over its children — the ONE spelling of the run shape this module writes. */
 function runOf(
   mint: () => string,

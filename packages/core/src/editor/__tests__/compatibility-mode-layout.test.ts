@@ -9,7 +9,7 @@ import {
 } from '@docx-editor.dev/core/store';
 import { createDocumentFurnitureSource } from '../../layout/document-furniture-source.ts';
 import { createDocumentLinkProjectors } from '../../layout/document-link-projector.ts';
-import { layoutDocumentView } from '../../layout/document-layout-coordinator.ts';
+import { layoutDocumentView } from '../../layout/__tests__/layout-document-view.ts';
 import { createFixedMeasurer } from '../../layout/fixed-measurer.ts';
 import { createParagraphLayoutCache } from '../../layout/layout-cache.ts';
 import { createLayoutSession } from '../../layout/layout-session.ts';
