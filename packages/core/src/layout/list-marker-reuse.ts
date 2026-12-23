@@ -130,6 +130,24 @@ export function tableListItemToken(paragraphId: string, listItems: ListItems | u
   return item && hasOrdinalLevel(item) ? item.cacheToken : listItemToken(item, listItems);
 }
 
+/**
+ * Whether a paragraph is laid out the same with its items of two versions: at most the number in
+ * its marker differs. `inTable`: a cell can write the number in another language.
+ */
+export function sameListLayout(
+  paragraphId: string,
+  before: ListItems | undefined,
+  after: ListItems | undefined,
+  inTable = false
+): boolean {
+  const [old, now] = [before?.get(paragraphId), after?.get(paragraphId)];
+  if (old === now) return true;
+  if (!old || !now) return false;
+  return inTable
+    ? tableListItemToken(paragraphId, before) === tableListItemToken(paragraphId, after)
+    : listLayoutToken(old, before) === listLayoutToken(now, after);
+}
+
 function relabeledMarker(
   marker: ListMarkerRecord,
   item: ResolvedListItem,

@@ -135,16 +135,13 @@ export class FlowBlocks {
       readonly changedNotes: ReadonlySet<string>;
     }
   ): readonly FlowBlock[] {
-    const { prepared, boxes, context, listItems } = section;
+    const { prepared, boxes, context } = section;
     const own = `${boxes.inputs.environment}\0${environment}`;
     this.tables.enter({ deps: section.tables, environment: boxes.inputs.environment });
     const last = this.last?.environment === own ? this.last : null;
     const [was, known] = [last?.section.prepared ?? [], last?.blocks ?? []];
-    const items = last?.section.listItems;
-    const sameItem = (entry: PreparedBlock): boolean =>
-      entry.kind === 'table' ||
-      items?.get(entry.paragraph.id) === listItems?.get(entry.paragraph.id);
-    const run = changedRun(was, prepared, items === listItems ? undefined : sameItem);
+    // A block with another number of another width was prepared again, so it is another entry.
+    const run = changedRun(was, prepared);
     const reservations = context.options.blockReservations;
     const viewStays = last?.section.context.options.blockReservations === reservations;
     const { changedNotes } = options;

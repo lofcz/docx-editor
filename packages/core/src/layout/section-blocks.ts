@@ -9,6 +9,7 @@ import { changedRun, withRun } from './block-run.ts';
 import type { LayoutSteps } from './layout-steps.ts';
 import { resolveListAutoSpacing } from './list-auto-spacing.ts';
 import { numberedParagraphsOfBlock } from './list-block-paragraphs.ts';
+import { sameListLayout } from './list-marker-reuse.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
 import { savedBreakAfterMark } from './saved-page-boundary.ts';
 import { blockReservationToken } from './block-reservations.ts';
@@ -48,12 +49,12 @@ function keepsEntry(
   const [before, after] = [previous.listItems, listItems];
   if (sectionPrepassInputsMatch(previous, inputs)) {
     if (before === after) return 'every';
-    const sameItem = ({ id }: { readonly id: string }): boolean =>
-      before?.get(id) === after?.get(id);
     return (block) =>
       block.kind === 'table'
-        ? numberedParagraphsOfBlock(block, inputs.styleCascade).every(sameItem)
-        : sameItem(block);
+        ? numberedParagraphsOfBlock(block, inputs.styleCascade).every(({ id }) =>
+            sameListLayout(id, before, after, true)
+          )
+        : sameListLayout(block.id, before, after);
   }
   const { blockReservations, projectionEpoch } = previous;
   if (
