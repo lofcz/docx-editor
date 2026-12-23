@@ -718,6 +718,7 @@ export {
 export {
   openPaperPages,
   type PaperPages,
+  type PaperPagesOptions,
   type PaperProjection,
   type PaperRange,
 } from './paper-pages.ts';

@@ -2,8 +2,9 @@
 //
 // The editing surface lays the same document out for the screen: block controls take room, folded
 // controls hide their content, and a host can project it for print (its own labels, formulas and
-// pictures as Word content). Paper has none of the first and all of the last. When neither
-// applies, the layout on screen is already the paper layout and is used as it is. Otherwise a
+// pictures as Word content). Paper has none of the first and all of the last, and the room around
+// blocks only where the host asks for it on paper as well. When none of this applies, the layout
+// on screen is already the paper layout and is used as it is. Otherwise a
 // second layout session lays out the projection. It reads the line breaks the surface already
 // found and keeps its own pages, so a later edit lays out only what changed.
 //
@@ -11,7 +12,7 @@
 // count. They cannot disagree.
 
 import type { HeadlessDocumentView, OoxmlPackage } from '@docx-editor.dev/core/store';
-import type { SemanticLayout } from '@docx-editor.dev/core/layout';
+import type { BlockInset, SemanticLayout } from '@docx-editor.dev/core/layout';
 import type { ExportSession } from '../export/export-session.ts';
 import { headlessViewOfPackages } from '../store/headless-document-view.ts';
 import { DEFAULT_REVISION_MARKUP } from '../contracts/revision-markup.ts';
@@ -93,14 +94,34 @@ const FONT_POLL_MS = 30;
 /** Layout time is not a stuck picture: the export session's own limit covers both. */
 const LAYOUT_LIMIT_MS = 30 * 60_000;
 
-/** Open the paper pages of the document on `surface`. @public */
-export function openPaperPages(surface: PaginatedSurface): PaperPages {
-  const source = paperSourceOf(surface);
-  if (!source) throw new Error('This surface has no paper pages.');
-  return createPaperPages(surface, source);
+/** What a host adds to the paper pages of a document. @public */
+export interface PaperPagesOptions {
+  /**
+   * Room around paragraphs and tables of the projected document, in points, by node ID. Give the
+   * room that the host also keeps on screen with `setBlockInsets` and that belongs to the text, for
+   * example around tables. Then the pages break in the same places. Leave out the frames that only
+   * the screen shows.
+   */
+  readonly blockInsets?: (pkg: OoxmlPackage) => ReadonlyMap<string, BlockInset>;
 }
 
-function createPaperPages(surface: PaginatedSurface, source: PaperSource): PaperPages {
+const NO_INSETS: ReadonlyMap<string, BlockInset> = new Map();
+
+/** Open the paper pages of the document on `surface`. @public */
+export function openPaperPages(
+  surface: PaginatedSurface,
+  options: PaperPagesOptions = {}
+): PaperPages {
+  const source = paperSourceOf(surface);
+  if (!source) throw new Error('This surface has no paper pages.');
+  return createPaperPages(surface, source, options.blockInsets ?? (() => NO_INSETS));
+}
+
+function createPaperPages(
+  surface: PaginatedSurface,
+  source: PaperSource,
+  blockInsets: NonNullable<PaperPagesOptions['blockInsets']>
+): PaperPages {
   const { session } = source;
   const view = () => hostWindowOf(surface.hostElement());
   // Each look at another version of the document projects it, so nobody looks while keys come.
@@ -176,6 +197,7 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       producer: source.producer(),
       warmParagraphCache: source.paragraphCache as ParagraphLayoutCache<never>,
       imageDecodePort: source.decodePort,
+      blockInsets,
       displayMode: source.displayMode(),
       ...(markup === DEFAULT_REVISION_MARKUP ? {} : { revisionMarkup: markup }),
       revisionFilter: createSurfaceRevisionMarkup(
@@ -256,7 +278,7 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       if (same) return same;
       // Nothing on screen belongs to the editor alone: both views are the same pages.
       const onScreen =
-        pkg === session.currentPackage()
+        pkg === session.currentPackage() && blockInsets(pkg).size === 0
           ? (liveSurfaceExportSeedOf(session)?.paperLayoutFor(pkg) ?? null)
           : null;
       let images = source.imageUrlPort;

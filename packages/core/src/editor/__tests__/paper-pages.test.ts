@@ -100,6 +100,31 @@ test('room for block controls stays off the paper', async () => {
   expect(after.pages[0]).toBe(before.pages[0]!);
 });
 
+test('room that a host keeps on paper too parts the pages as on screen', async () => {
+  const { surface } = open(LONG);
+  const plain = surface.layout().pages.length;
+  const ids = surface.session.paragraphIds();
+  const room = (from: number) =>
+    new Map(
+      ids.slice(from, from + 30).map((id) => [id, { left: 0, right: 0, top: 10, bottom: 8 }])
+    );
+  let from = 0;
+  const pages = openPaperPages(surface, { blockInsets: () => room(from) });
+  closing.push(() => pages.dispose());
+  surface.setBlockInsets(room(0));
+  const paper = await pages.layout();
+  expect(paper.pages.length).toBeGreaterThan(plain);
+  expect(textOf(paper)).toEqual(textOf(surface.layout()));
+  // The room follows the document.
+  from = 40;
+  surface.type('New ');
+  surface.setBlockInsets(room(40));
+  const next = textOf(await pages.layout());
+  expect(next).toEqual(textOf(surface.layout()));
+  expect(next).not.toEqual(textOf(paper));
+  expect(next[0]).toStartWith('New Paragraph 0');
+});
+
 test('a projection prints, and the document keeps its own text', async () => {
   const { surface, pages } = open(paragraph('one') + paragraph('two'));
   pages.setProjection(capitals);

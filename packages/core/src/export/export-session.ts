@@ -18,7 +18,9 @@ import {
   type HeadlessDocumentRejection,
   type HeadlessDocumentView,
   type ImageDecodePort,
+  type OoxmlPackage,
 } from '@docx-editor.dev/core/store';
+import { createBlockReservationState, type BlockInset } from '../layout/block-reservations.ts';
 import {
   createDocumentFurnitureSource,
   type CreateDocumentFurnitureSourceOptions,
@@ -150,6 +152,8 @@ export interface OpenDocumentForExportOptions {
   };
   /** Pauses between layout steps. Without it a pass runs to its end. @internal */
   readonly pace?: LayoutPace;
+  /** Room around paragraphs and tables of the main story, in points, by node ID. @internal */
+  readonly blockInsets?: (pkg: OoxmlPackage) => ReadonlyMap<string, BlockInset>;
   /**
    * Show DATE and TIME fields at this moment, as the editor's
    * `fieldDate` option does. This covers complex fields (`w:fldChar`, `CT_FldChar`, ECMA-376
@@ -413,6 +417,11 @@ export function openDocumentForExport(
     (options.measurer ? 'host-export-measurer' : 'export-fixed-measurer');
   // Byte exports are immutable one-shot snapshots. Their break cache exists only to share work
   // inside the pass, so release entries after placement instead of retaining them across revisions.
+  const reservations = createBlockReservationState();
+  const insetsOf = (pkg: OoxmlPackage) => {
+    if (options.blockInsets) reservations.setInsets(options.blockInsets(pkg));
+    return reservations.option();
+  };
   const localParagraphCache = reuseAcrossRevisions
     ? createParagraphLayoutCache<never>()
     : createExportParagraphLayoutCache<never>();
@@ -742,8 +751,9 @@ export function openDocumentForExport(
             remedy !== 'block-passed-over' && (state.hasPageFault = true),
           // Export paints every field as one unit; the painted text is the same in both modes.
           fieldResults: 'atomic',
-          // Exported pages follow the document alone, never a live view's widget measurements.
-          blockReservations: undefined,
+          // Exported pages follow the document alone, never a live view's widget measurements. Room
+          // that the host keeps around its blocks on paper as well follows the document.
+          blockReservations: insetsOf(pkg),
           contentControlCollapse: undefined,
           // Saved DATE and TIME results unless the caller asked for a moment.
           fieldDate,
