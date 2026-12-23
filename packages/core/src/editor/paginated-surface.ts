@@ -1,5 +1,6 @@
 import { createSurfaceAutomation } from './surface-automation.ts';
 import { withParagraphAppearance } from '../layout/paragraph-appearance.ts';
+import { createPaintTurn } from './surface-paint-turn.ts';
 import { followLayout } from '../layout/flow/view/pages-of-layout.ts';
 import {
   SurfaceInlineWidgetMetrics,
@@ -1775,6 +1776,9 @@ export function mountPaginatedSurface(
 
   const openingInput = runtimeOptions.progressiveOpen ? openingInputWait(timers, now) : null;
   let deferredPublishRender: number | null = null;
+  const paintTurn = createPaintTurn();
+  /** Paints that ran because the one before them owed a paint. */
+  let owedPaints = 0;
   /** Hold paint until an edit or history step installs its selection in the new layout. */
   let commitRunDepth = 0;
   let commitPaintOwed = false;
@@ -1848,6 +1852,10 @@ export function mountPaginatedSurface(
     // Paint and DOM selection do not need to run once per event already waiting in the
     // browser's input queue. One task catches the view up to the newest published layout;
     // ordinary isolated edits still render synchronously through the branch above.
+    deferPublishRender();
+  }
+
+  function deferPublishRender(): void {
     if (deferredPublishRender !== null) return;
     deferredPublishRender = timers.setTimeout(
       fieldScope.wrap(() => {
@@ -1855,8 +1863,11 @@ export function mountPaginatedSurface(
         // Superseded: a newer commit is already pending, so this layout is not the one the
         // user will see — its own publish paints and reports. Painting here anyway spent one
         // full render per flush batch on a frame one commit behind, and mirrored the newer
-        // model selection into the older spans.
-        if (scheduler.pending() !== null) return;
+        // model selection into the older spans. The paint stays owed until that publish.
+        if (scheduler.pending() !== null) {
+          commitPaintOwed = true;
+          return;
+        }
         render();
         armDerivationPrewarmOnce();
       }),
@@ -2269,9 +2280,14 @@ export function mountPaginatedSurface(
    *
    * The one seam every synchronous reader shares — selection reads, navigation, geometry,
    * scope flips, the contract's `flushPendingInput`. Both halves are no-ops when nothing is
-   * pending, so the common case costs two cheap checks.
+   * pending, so the common case costs two cheap checks. A reader that a paint calls gets the
+   * layout of that paint: `surface-paint-turn.ts`.
    */
   function flushPendingInputAndLayout(): void {
+    if (!paintTurn.writing()) landInputAndLayout();
+  }
+
+  function landInputAndLayout(): void {
     if (publishedReads === 0) formatBatch.flush();
     typeBuffer.flush();
     if (publishedReads === 0) flushLayout();
@@ -3040,12 +3056,54 @@ export function mountPaginatedSurface(
     try {
       paintSurface(notifyChange, false);
     } finally {
-      currentLayout = prior;
-      selection = selected;
+      // Code that the paint called can have published a newer layout, or moved the caret.
+      if (currentLayout === preview.layout) currentLayout = prior;
+      if (!preview.caret || selection === preview.caret) selection = selected;
     }
   }
 
   function paintSurface(notifyChange: boolean, viewportOnly: boolean): void {
+    if (!paintTurn.begin(notifyChange)) {
+      commitPaintOwed = true;
+      return;
+    }
+    let paint: ReturnType<typeof paintPages>;
+    let owed: boolean | null = null;
+    try {
+      paint = paintPages(notifyChange, viewportOnly);
+    } catch (error) {
+      commitPaintOwed = true;
+      throw error;
+    } finally {
+      owed = paintTurn.end();
+    }
+    if (owed !== null) {
+      // An observer that changes the document on each paint must not hold the page forever.
+      if (owedPaints > 0) return deferPublishRender();
+      owedPaints += 1;
+      try {
+        return paintSurface(paint.report || owed, false);
+      } finally {
+        owedPaints -= 1;
+      }
+    }
+    if (paint.report) options.onChange?.(currentState());
+    // A zoom that waited for a composition keeps the viewport centre it had, as `setScale`
+    // does for a zoom that paints at once.
+    if (!paint.painted) return;
+    const zoomAnchor = owedZoomAnchor;
+    owedZoomAnchor = null;
+    if (zoomAnchor) {
+      restoreViewportCentre(container, zoomAnchor, scale);
+      rematerialize();
+    }
+  }
+
+  /** Paint the pages and what lies over them, unless they are held or have no viewport. */
+  function paintPages(
+    notifyChange: boolean,
+    viewportOnly: boolean
+  ): { readonly painted: boolean; readonly report: boolean } {
     drop?.refresh();
     // Any render catches the screen up to `currentLayout`, so a paint deferred under input
     // pressure is performed BY this one rather than repeated a task later — a scroll repaint
@@ -3062,16 +3120,14 @@ export function mountPaginatedSurface(
     // ends, and the readback carries the composed text onto it (surface-composition-rebase).
     if (paintHeld()) {
       commitPaintOwed = true;
-      if (notifyChange) options.onChange?.(currentState());
-      return;
+      return { painted: false, report: notifyChange };
     }
     // Parked: no viewport, so a paint would build every page into a holder nobody sees. State
     // still reports, and `moveTo` repaints in full.
     if (hosting.parked()) {
       commitPaintOwed = false;
       paintHighlights(); // keeps host highlights mapped through each revision
-      if (notifyChange) options.onChange?.(currentState());
-      return;
+      return { painted: false, report: notifyChange };
     }
     // Reading the DOM selection BEFORE the paint replaces the nodes it lives in is what makes
     // a repaint carry a gesture the queued `selectionchange` has not delivered yet, rather
@@ -3101,12 +3157,15 @@ export function mountPaginatedSurface(
     const activeHf = hfScope?.getActive() ?? null;
     const contentControlChrome = contentControlChromeOptions();
     const emptyTocIds = emptyTocPlaceholderParagraphIds(session.part());
-    paintedLayout = currentLayout;
+    // Code that the painter calls can publish a newer layout. This paint shows this one.
+    const layout = currentLayout;
+    const part = session.part();
+    paintedLayout = layout;
     paintedScale = scale;
     paintedMinimumFontPx = viewportBinding?.minimumFontPx() ?? 0;
     paintSemanticLayoutWithAuthorSlots(
       pagesLayer,
-      currentLayout,
+      layout,
       {
         scale,
         minimumFontPx: paintedMinimumFontPx,
@@ -3141,6 +3200,7 @@ export function mountPaginatedSurface(
       'attribute',
       paintObservers.preparePaint()
     );
+    paintTurn.written();
     // Paint just rebuilt every span, so the caret's field lost its mark with the old DOM.
     textboxEditing?.syncDom();
     syncActiveFieldShading(pagesLayer, collapsedCaretPosition(), { domReplaced: true });
@@ -3151,8 +3211,8 @@ export function mountPaginatedSurface(
     // The pages are absolutely positioned, so the layer has no intrinsic size and the
     // surface would collapse to zero — pages then escape whatever centres or scrolls it.
     // Size it from the records, which is the only place the extent is known.
-    materializedExtent = surfaceExtent(currentLayout, viewportSet);
-    applyPageOffsets(pagesLayer, currentLayout, materializedExtent, scale);
+    materializedExtent = surfaceExtent(layout, viewportSet);
+    applyPageOffsets(pagesLayer, layout, materializedExtent, scale);
     const { width, height } = materializedExtent;
     const widthCss = `${width * scale}px`;
     const heightCss = `${height * scale}px`;
@@ -3162,7 +3222,7 @@ export function mountPaginatedSurface(
     if (container.style.height !== heightCss) container.style.height = heightCss;
     sizeOverlaySheets(sheets, widthCss, heightCss);
     // A peer's change keeps the reader's line, and it does not scroll to this reader's caret.
-    const peerChangeOnly = readingAnchor.restore(currentLayout, scale);
+    const peerChangeOnly = readingAnchor.restore(layout, scale);
     disclosureScroll?.restore();
     tableInteraction.update();
     // Sizing included: the style writes above invalidate layout, and the selection sync
@@ -3170,7 +3230,7 @@ export function mountPaginatedSurface(
     // book the paint's own cost to the selection phase.
     lastPaintMs = now() - paintBegan;
     options.onTiming?.('paint', lastPaintMs);
-    paintObservers.afterPaint({ pagesLayer, layout: currentLayout, part: session.part(), scale });
+    paintObservers.afterPaint({ pagesLayer, layout, part, scale });
     renderOverlay();
     renderRemoteSelections();
     renderCommentHighlights(true);
@@ -3190,19 +3250,12 @@ export function mountPaginatedSurface(
     );
     // SPENT either way. Kept alive through a suppressed pass it would only wait for the next
     // repaint — the reader's own wheel scroll — and yank the view to a caret they had just
-    // scrolled away from, and nothing on the press path consumes it in between.
-    caretFollowPending = false;
+    // scrolled away from, and nothing on the press path consumes it in between. A paint owed
+    // to this one shows the caret of its own edit.
+    if (!paintTurn.owes()) caretFollowPending = false;
     // A scroll reports nothing — nothing about the document or the selection moved. Taking up
     // a pending gesture DID move the selection, so that pass has to report after all.
-    if (notifyChange || adopted) options.onChange?.(currentState());
-    // A zoom that waited for a composition keeps the viewport centre it had, as `setScale`
-    // does for a zoom that paints at once.
-    const zoomAnchor = owedZoomAnchor;
-    owedZoomAnchor = null;
-    if (zoomAnchor) {
-      restoreViewportCentre(container, zoomAnchor, scale);
-      rematerialize();
-    }
+    return { painted: true, report: notifyChange || adopted };
   }
 
   /**
@@ -4744,8 +4797,7 @@ export function mountPaginatedSurface(
       }
     },
     // This call landed the keys, so their host error is its own.
-    flushPendingInput: () =>
-      finishThenThrowHeld(flushPendingInputAndLayout, typeBuffer.takeHostError),
+    flushPendingInput: () => finishThenThrowHeld(landInputAndLayout, typeBuffer.takeHostError),
 
     type(text) {
       if (typeParagraphs(text) || typingInDropdown(currentLayout, selection)) return; // Not run text.
