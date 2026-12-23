@@ -4,22 +4,15 @@
 import { expect } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
 import { readOoxmlPackage } from '../../store/package/ooxml-package.ts';
-import { collectNoteReferences, resolveNotesPart } from '../../store/package/note-references.ts';
+import { resolveNotesPart } from '../../store/package/note-references.ts';
 import {
   resolveEndnoteProperties,
   resolveFootnoteProperties,
 } from '../../store/package/note-properties.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import { bodyOnlyPage, noteReferenceLineBandPt } from '../note-fragment-geometry.ts';
-import {
-  buildPageRefHits,
-  computeFootnoteReserves,
-  provisionalNoteMarks,
-  type NotesLayoutInput,
-} from '../note-pagination.ts';
-import { footnoteReservesEqual } from '../note-reserves.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
-import type { SemanticLayout, TableFragmentRecord } from '../semantic-records.ts';
+import type { BlockFragmentRecord, SemanticLayout } from '../semantic-records.ts';
 import { blockText, measurer, para, SECT, W } from './table-row-keep-fixtures.ts';
 
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -109,12 +102,6 @@ export function probeDocx(body: string, notes: ReadonlyMap<number, number>): Uin
 
 export interface Laid {
   readonly layout: SemanticLayout;
-  /** The published reserves reproduce themselves from the layout they produced. */
-  readonly fixedPoint: boolean;
-  readonly refs: ReturnType<typeof buildPageRefHits>;
-  /** The reserves the layout was laid under, by page index. */
-  readonly reserves: ReadonlyMap<number, number>;
-  readonly compatibilityMode?: number;
 }
 
 export function layoutProbe(
@@ -147,24 +134,7 @@ export function layoutProbe(
     producer: 'footnote-table-row-bands',
     compatibilityMode,
   });
-  const used = session.notePageBottomReserves ?? new Map<number, number>();
-  const collected = collectNoteReferences(part);
-  const refs = buildPageRefHits(collected, new Map(collected.map((ref) => [ref.paragraphId, 0])));
-  const computed = computeFootnoteReserves(
-    { ...layout, pages: layout.pages.map(bodyOnlyPage) },
-    refs,
-    input,
-    provisionalNoteMarks(refs, input),
-    undefined,
-    used
-  );
-  return {
-    layout,
-    refs,
-    reserves: used,
-    compatibilityMode,
-    fixedPoint: computed.stable && footnoteReservesEqual(computed.reserves, used),
-  };
+  return { layout };
 }
 
 /** `body text | notes` per page; a trailing `c` marks a note continuation. */
@@ -211,19 +181,27 @@ export function expectComplete(
   expect(opened).toEqual(noteIds);
 }
 
-/** The band of footnote `noteId`'s reference on the page that paints it. */
-export function bandOf(laid: Laid, noteId: number) {
-  const ref = laid.refs.find((hit) => hit.noteId === noteId)!;
-  for (const page of laid.layout.pages) {
-    const body = bodyOnlyPage(page);
-    const band = noteReferenceLineBandPt(body, ref, laid.compatibilityMode);
-    if (band.bottom > 0) {
-      const table = body.fragments.find((f): f is TableFragmentRecord => f.kind === 'table')!;
-      return { page: page.index, band, table };
-    }
-  }
-  throw new Error(`reference ${noteId} is not on any page`);
-}
+const citesNote = (block: BlockFragmentRecord, noteId: number): boolean =>
+  block.kind === 'paragraph'
+    ? block.lines.some((line) =>
+        line.spans.some(
+          ({ noteNav }) =>
+            noteNav?.direction === 'to-note' && noteNav.scopeId.endsWith(`:${noteId}`)
+        )
+      )
+    : block.rows.some((row) =>
+        row.cells.some((cell) => cell.blocks.some((inner) => citesNote(inner, noteId)))
+      );
+
+/** The page of the line that cites footnote `noteId`. */
+export const citedOn = (layout: SemanticLayout, noteId: number): number =>
+  layout.pages.findIndex((page) => page.fragments.some((block) => citesNote(block, noteId)));
+
+/** The page where footnote `noteId` begins. */
+export const opensOn = (layout: SemanticLayout, noteId: number): number =>
+  layout.pages.findIndex((page) =>
+    page.footnotes?.notes.some((note) => note.noteId === noteId && !note.continuation)
+  );
 
 /** Drops a painted footnote mark (`R2b1` -> `R2b`); note ids stay below 10 here. */
 export const unmark = (text: string) => text.replace(/^(R\d+b|Nb)\d$/, '$1');

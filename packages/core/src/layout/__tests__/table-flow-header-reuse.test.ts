@@ -10,7 +10,7 @@ import {
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache, tableCellBreakKeysOf } from '../layout-cache.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { readTableStructure, type SemanticTableStructure } from '../semantic-table.ts';
 import {
   layoutRowFragment,

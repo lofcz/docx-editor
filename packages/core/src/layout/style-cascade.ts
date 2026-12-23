@@ -704,7 +704,7 @@ export function cascadeRunProperties(
         // the defaults are the only way §17.7.3's short circuit reaches it at all.
         //
         // EMPTY inherited list means the paragraph cascade never ran, and then there is no
-        // short circuit to apply: the defaults level is left out entirely. `note-pagination`
+        // short circuit to apply: the defaults level is left out entirely. `note-marks.ts`
         // resolves a note mark from its character style alone and passes `[]` for exactly
         // that reason. Injecting the defaults there would apply HALF of them — the toggles,
         // because they combine here, and not `w:sz` or `w:rFonts`, because they do not — so a

@@ -325,7 +325,7 @@ export class FootnoteRoom implements NoteRoom {
   }
 
   /**
-   * A note of a row that runs past the bottom margin (`note-overflow-row.ts`). No page can make
+   * A note of a row that runs past the bottom margin. No page can make
    * room below such a row, so its notes take none from the text.
    */
   private overRow(state: NoteState, box: NoteBox): NoteState {

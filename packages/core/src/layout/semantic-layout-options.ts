@@ -192,43 +192,8 @@ export interface SemanticLayoutOptions {
    * by the surface and shared across body, table, note and header/footer flows.
    */
   readonly documentProperties?: DocumentProperties;
-  /**
-   * Footnote/endnote layout input. When present, body layout projects note marks and a
-   * post-pass attaches note areas (with bounded reflow for pageBottom reservation).
-   */
+  /** Footnote and endnote input. The text then shows the marks, and the pages hold the notes. */
   readonly notes?: import('./note-layout-input.ts').NotesLayoutInput;
-  /**
-   * Per-page bottom reserves (points) subtracted from content height before line placement,
-   * keyed by DOCUMENT page index. A section's pass reads its own slice through
-   * `pageIndexStart`. Produced by the note reflow loop; absent means full content column.
-   */
-  readonly pageBottomReserves?: ReadonlyMap<number, number>;
-  /**
-   * `pageBottomReserves` index the pages of the previous pass, the seed a notes pass starts
-   * from. A multi-section pass moves each section's entries by how far its first page moved,
-   * so a section after an edit that added or removed pages sees the reserves it had.
-   * @internal
-   */
-  readonly pageBottomReservesFromPreviousPass?: boolean;
-  /**
-   * With a seed: each page reads its reserve where its content stood in the previous pass, and
-   * the pass reports what it read (`takeReadReserves`); see `note-reserve-search.ts`.
-   * @internal
-   */
-  readonly pageBottomReservesFollowFlow?: boolean;
-  /**
-   * Lay out only the first this many body blocks: a round of the footnote reserve search,
-   * which reads only the pages near the one it decides. The result is not published.
-   * @internal
-   */
-  readonly noteRoundBlockLimit?: number;
-  /**
-   * One object for every round of one footnote reserve walk. Between such rounds only the
-   * reserves and the block limit move, so a section with the same blocks, flow state and
-   * reserves on its pages takes its result from the round before.
-   * @internal
-   */
-  readonly noteRoundContext?: object;
   /** Derived note marks for body/note projection (provisional or final). */
   readonly noteMarks?: import('./note-projection.ts').NoteMarkContext;
   /** Inline drawing projection for typed `w:drawing` / `wp:inline` nodes. */

@@ -24,7 +24,7 @@ import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import type { SemanticLayout } from '../index.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
 

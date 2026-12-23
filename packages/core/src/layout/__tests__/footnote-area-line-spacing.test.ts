@@ -1,11 +1,10 @@
 // Auto line spacing below a line's text may cross the bottom margin of a plain page, but
-// not into a footnote area. The footnote hold-out follows the same fit.
+// not into a footnote area.
 
 import { describe, expect, test } from 'bun:test';
 import { zipSync, strToU8 } from 'fflate';
-import type { PageRecord, ParagraphFragmentRecord } from '../semantic-records.ts';
+import type { PageRecord } from '../semantic-records.ts';
 import { readOoxmlPackage } from '../../store/package/ooxml-package.ts';
-import { readOoxmlPart } from '../../store/package/ooxml-tree.ts';
 import { resolveNotesPart } from '../../store/package/note-references.ts';
 import {
   resolveEndnoteProperties,
@@ -14,7 +13,6 @@ import {
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
-import { holdOutReserveNeed, type HoldOutArgs } from '../note-reserve-holdout.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -128,120 +126,5 @@ describe('line spacing above a footnote area', () => {
 
   test('the same spacing may still cross the bottom margin of a page without notes', () => {
     expect(secondLinePage(2, false)).toBe(0);
-  });
-});
-
-const CONTENT = 648;
-const STEP = 14;
-
-function notesPart() {
-  const result = readOoxmlPart(
-    `<w:footnotes xmlns:w="${W}"><w:footnote w:id="1"><w:p><w:pPr><w:spacing w:line="280" w:lineRule="exact"/></w:pPr><w:r><w:t>N</w:t></w:r></w:p></w:footnote></w:footnotes>`,
-    { name: '/word/footnotes.xml', contentType: 'application/xml' }
-  );
-  if (!result.ok) throw new Error(result.reason);
-  return result.part;
-}
-
-function fragment(
-  id: string,
-  top: number,
-  count: number,
-  props: string[] = [],
-  after = 0
-): ParagraphFragmentRecord {
-  return {
-    kind: 'paragraph',
-    id: `${id}#0`,
-    paragraphId: id,
-    fragmentIndex: 0,
-    paragraphEnd: true,
-    range: { start: 0, end: count * 10 },
-    box: { x: 0, y: top, width: 468, height: count * STEP + after },
-    props: props.map((localName) => ({ kind: 'generic', localName, attributes: {}, children: [] })),
-    spacing: { before: 0, after, line: null, lineRule: 'auto' },
-    indent: { start: 0, end: 0, firstLine: 0, hanging: 0 },
-    lines: Array.from({ length: count }, (_, index) => ({
-      id: `${id}-${index}`,
-      range: { paragraphId: id, start: index * 10, end: (index + 1) * 10 },
-      spans: [],
-      box: { x: 0, y: top + index * STEP, width: 468, height: STEP },
-      contentX: 0,
-      baseline: 11,
-      leading: 0,
-    })),
-  } as ParagraphFragmentRecord;
-}
-
-function sheet(index: number, fragments: readonly ParagraphFragmentRecord[]): PageRecord {
-  return {
-    id: `page-${index}`,
-    index,
-    box: { x: 0, y: 0, width: 612, height: 792 },
-    contentBox: { x: 72, y: 72, width: 468, height: CONTENT },
-    fragments,
-  };
-}
-
-/**
- * A page of 40 filler lines beside its own two-line note area. The next page opens with a
- * one-line heading kept with a four-line paragraph whose line `refLine` cites a note.
- */
-function headingInput(refLine: number): HoldOutArgs {
-  return {
-    bodyPage: sheet(0, [fragment('filler', 0, 40)]),
-    nextPage: sheet(1, [fragment('heading', 0, 1, ['keepNext']), fragment('cited', STEP, 4)]),
-    existingAreaHeight: 2 * STEP,
-    ownReservePt: 2 * STEP,
-    usedReservePt: 2 * STEP,
-    pageBottomRefsOf: (candidate) =>
-      candidate.index === 1
-        ? [{ noteId: 1, paragraphId: 'cited', atomOffset: (refLine - 1) * 10 + 5 }]
-        : [],
-    footnotesPart: notesPart(),
-    opts: { measurer: createFixedMeasurer(6, STEP), producer: 'area-line-spacing' },
-    plainSeparatorHeight: STEP,
-    noteLayoutCache: new Map(),
-  };
-}
-
-describe('footnote hold-out with a heading ahead of the cited paragraph', () => {
-  const bodyBottom = 40 * STEP;
-
-  test('the heading returns with the opening lines that end above the reference', () => {
-    // The heading and the opening pair fit beside the existing notes; the reference line
-    // and its note do not. The hold admits exactly that head.
-    const head = 3 * STEP;
-    expect(holdOutReserveNeed(headingInput(4))).toBeCloseTo(CONTENT - bodyBottom - head - 0.5);
-  });
-
-  test('a reference inside the opening lines keeps the whole group out', () => {
-    expect(holdOutReserveNeed(headingInput(2))).toBeGreaterThan(CONTENT - bodyBottom - STEP);
-  });
-});
-
-describe('footnote hold-out for a reference on a closing line', () => {
-  test('the closing pair returns when it and its note fit, with no spare line of room', () => {
-    // A two-line opening paragraph ends the next page's first block with the reference on
-    // its closing line. It and its note fit beside the existing notes exactly, with no room
-    // for one more line.
-    const area = 2 * STEP;
-    const note = STEP;
-    const pair = 2 * STEP;
-    const bodyBottom = CONTENT - area - note - pair;
-    const args: HoldOutArgs = {
-      bodyPage: sheet(0, [fragment('filler', 0, bodyBottom / STEP)]),
-      nextPage: sheet(1, [fragment('cited', 0, 2), fragment('later', pair, 10)]),
-      existingAreaHeight: area,
-      ownReservePt: area,
-      usedReservePt: CONTENT - bodyBottom,
-      pageBottomRefsOf: (candidate) =>
-        candidate.index === 1 ? [{ noteId: 1, paragraphId: 'cited', atomOffset: 15 }] : [],
-      footnotesPart: notesPart(),
-      opts: { measurer: createFixedMeasurer(6, STEP), producer: 'area-line-spacing' },
-      plainSeparatorHeight: STEP,
-      noteLayoutCache: new Map(),
-    };
-    expect(holdOutReserveNeed(args)).toBe(0);
   });
 });

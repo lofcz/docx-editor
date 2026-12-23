@@ -280,7 +280,7 @@ export function findSeparatorNote(
  * Lay one note node out at `contentWidth`.
  *
  * Does not paginate. Callers that need splits ask for fragments and cut at paragraph/line
- * boundaries in the note-pagination layer.
+ * boundaries (`note-splitting.ts`).
  */
 export function layoutNoteStory(
   note: OoxmlNode,
@@ -445,49 +445,8 @@ export function layoutNoteById(
   return layoutNoteStory(note, contentWidth, { ...options, ownerPartName: part.name });
 }
 
-/**
- * Each mark context owns its map of stories. A final context can also read a
- * reserved story under four conditions.
- *
- * - The notes memo validated the same input identities and fingerprint.
- * - The part, note ID, width and line grid match the reserved key.
- * - The reserved mark width and the displayed number both match.
- * - The story reads no other note's mark.
- *
- * Check new NoteMarkContext fields in noteStoryCacheFor and layoutNoteCached.
- * Include new LayoutNoteStoryOptions inputs in fingerprintNotesInput or
- * notesInputIdentities so the memo cannot outlive the inputs it measures.
- */
-export interface NoteStoryLayoutCache extends Map<string, NoteStoryLayout | null> {
-  reserve?: {
-    readonly marks: NoteMarkContext['marks'];
-    readonly layouts: ReadonlyMap<string, NoteStoryLayout | null>;
-  };
-}
-
-// The normal w:footnoteRef and w:endnoteRef marks (CT_Empty, ECMA-376
-// Part 1 §§17.11.13, 17.11.6) read only the enclosing note's number.
-// A w:footnoteReference or w:endnoteReference (CT_FtnEdnRef, §§17.11.14,
-// 17.11.7) can read another note's number. An explicit ID on a misplaced
-// mark can do the same. Check the immutable note once, on a reserve hit.
-const localMarks = new WeakMap<OoxmlNode, boolean>();
-
-function readsAnotherMark(node: OoxmlNode): boolean {
-  if (node.kind === 'textValue') return false;
-  if (node.kind === 'noteReference' || (isNoteRefNode(node) && noteIdOf(node) !== null))
-    return true;
-  return node.children.some(readsAnotherMark);
-}
-
-function readsLocalMarks(part: OoxmlPart, noteId: number): boolean {
-  const note = findNoteById(part.root, noteId);
-  if (!note) return false;
-  const known = localMarks.get(note);
-  if (known !== undefined) return known;
-  const local = !readsAnotherMark(note);
-  localMarks.set(note, local);
-  return local;
-}
+/** The stories that are laid out for one state of the note marks, by part, note and width. */
+export type NoteStoryLayoutCache = Map<string, NoteStoryLayout | null>;
 
 export function layoutNoteCached(
   part: OoxmlPart | null,
@@ -498,21 +457,8 @@ export function layoutNoteCached(
 ): NoteStoryLayout | null {
   if (!cache) return layoutNoteById(part, noteId, contentWidth, opts);
   const key = `${part?.name ?? 'none'}\0${noteId}\0${contentWidth}\0${opts.lineGridPitchPt ?? ''}`;
-  const cached = cache.get(key);
-  if (cached !== undefined) return cached;
-  const reserved = cache.reserve?.layouts.get(key);
-  // w:numRestart (CT_NumRestart, §17.11.19) can change a note's
-  // number after pagination. Compare the displayed mark, including null.
-  const laid =
-    reserved &&
-    part &&
-    cache.reserve &&
-    opts.noteMarks &&
-    cache.reserve.marks.get(reserved.scopeId) === opts.noteMarks.marks.get(reserved.scopeId) &&
-    readsLocalMarks(part, noteId)
-      ? reserved
-      : layoutNoteById(part, noteId, contentWidth, opts);
-  cache.set(key, laid);
+  let laid = cache.get(key);
+  if (laid === undefined) cache.set(key, (laid = layoutNoteById(part, noteId, contentWidth, opts)));
   return laid;
 }
 

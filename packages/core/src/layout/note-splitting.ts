@@ -1,6 +1,6 @@
 // Note story splitting: cut a laid note at a line boundary so its head fits a page's
 // remaining note room and its tail carries to the next page. Pure fragment surgery —
-// pagination policy (when to split at all) stays in note-pagination.ts.
+// the page decides when to split at all (`flow/fill/note-room.ts`).
 
 import { fragmentFlowBottom, shiftFragments } from './note-fragment-geometry.ts';
 import { adjustedBreakIndex, paragraphKeeps } from './pagination-keeps.ts';

@@ -1,8 +1,3 @@
-import {
-  headerStoryForPage,
-  characterHeaderPageToken,
-  characterHeaderReserveHeight,
-} from './character-header-pages.ts';
 // Per-page content-box insets, derived from the header and footer variant THAT page shows.
 //
 // Layout resolves the variant page by page (`w:titlePg` 17.10.6, `w:evenAndOddHeaders` 17.10.1)
@@ -18,12 +13,7 @@ import {
 // zero-height or negative column. Margins that alone pass the sheet height do the same.
 
 import type { HeaderFooterStoryLayout } from './hf-layout.ts';
-import type {
-  HeaderFooterStoryRecord,
-  LayoutBox,
-  PageBorderFrameRecord,
-  SemanticLayout,
-} from './semantic-records.ts';
+import type { HeaderFooterStoryRecord, PageBorderFrameRecord } from './semantic-records.ts';
 import { headerFooterVariantCanPaint } from '../store/package/hf-references.ts';
 import { marginIgnoresFurniture, marginInset } from './page-body-margins.ts';
 import {
@@ -146,20 +136,14 @@ export function createPageContentInsets(
     distance: number,
     story: HeaderFooterStoryLayout | undefined,
     margin: number,
-    reserveHeight = 0,
-    pageNumber = 0
+    pageNumber: number
   ) =>
     // A negative margin is exact (§17.6.11): the header or footer overlaps the body instead of
     // pushing it. An absent variant reserves nothing: the page has no furniture on that edge
     // at all, so the authored margin is the whole inset.
     marginIgnoresFurniture(margin)
       ? marginInset(margin)
-      : Math.max(
-          margin,
-          story
-            ? distance + Math.max(furnitureStoryHeight(story, pageNumber, pageCount), reserveHeight)
-            : 0
-        );
+      : Math.max(margin, story ? distance + furnitureStoryHeight(story, pageNumber, pageCount) : 0);
   return (index: number): PageContentInsets => {
     // Local page 0 of a continued section is the host's sheet, not this section's first page.
     if (index === 0 && inputs.continuedPageInsets) return inputs.continuedPageInsets;
@@ -172,24 +156,14 @@ export function createPageContentInsets(
     const pageNumber = (inputs.pageNumberStart ?? inputs.pageIndexStart + 1) + index;
     // A count-sized story whose PAGE field also moves its height is sized page by page.
     const perPage =
-      (furniture && characterHeaderPageToken(furniture)) ||
       furnitureHeightFollowsPage(furniture?.footers.get(variant), pageCount) ||
       furnitureHeightFollowsPage(furniture?.headers.get(variant), pageCount);
     const key = perPage ? `${variant}:${index}` : variant;
     const cached = memo.get(key);
     if (cached) return cached;
-    const header = headerStoryForPage(furniture, variant, inputs.pageIndexStart + index);
-    const top = edge(
-      inputs.headerDistance,
-      header,
-      marginTop,
-      header && !marginIgnoresFurniture(marginTop)
-        ? characterHeaderReserveHeight(furniture, inputs.pageIndexStart + index)
-        : 0,
-      pageNumber
-    );
+    const top = edge(inputs.headerDistance, furniture?.headers.get(variant), marginTop, pageNumber);
     const bottom = Math.min(
-      edge(inputs.footerDistance, furniture?.footers.get(variant), marginBottom, 0, pageNumber),
+      edge(inputs.footerDistance, furniture?.footers.get(variant), marginBottom, pageNumber),
       pageHeight - top - MIN_FURNITURE_COLUMN
     );
     const insets: PageContentInsets = Object.freeze({
@@ -202,104 +176,17 @@ export function createPageContentInsets(
   };
 }
 
-/**
- * The whole shell a sheet minted AFTER layout should carry: its content box and its furniture.
- *
- * A page record carries the box and the header/footer records it was built with, and a pass
- * that MINTS a new sheet from an existing one — note overflow does exactly that — used to copy
- * both verbatim. That was right while every page in a section shared one box and one variant,
- * and wrong once each page derives its own: a sheet cloned from a title page inherits a box
- * AND furniture its own variant never resolves to, and lays its notes against them.
- */
-export interface OverflowPageShell {
+/** What a sheet shows around its text: its content box and its furniture. */
+export interface SheetShell {
   readonly insets: PageContentInsets;
   /**
    * The content box's left edge from the sheet's left edge, for the number the sheet shows.
    * A section with mirrored side margins or a gutter on facing pages (`w:mirrorMargins`
-   * §17.15.1.57, `w:pgMar/@w:gutter` §17.6.11) has two values; the template has only its own.
+   * §17.15.1.57, `w:pgMar/@w:gutter` §17.6.11) has two values.
    */
   readonly contentLeft?: number;
   readonly header?: HeaderFooterStoryRecord;
   readonly footer?: HeaderFooterStoryRecord;
-  /**
-   * The `w:pgBorders` frame the sheet's OWN position in its section resolves to. Not the
-   * template's: a template that is the section's first page has no `notFirstPage` frame, and
-   * the sheets minted after it must still draw one.
-   */
+  /** The `w:pgBorders` frame of the sheet's own position in its section. */
   readonly pageBorders?: PageBorderFrameRecord;
-}
-
-/**
- * Resolve the shell for a sheet minted at `documentPageIndex`, in the section that owns
- * `sectionAnchorIndex`.
- *
- * TWO indices, because the two questions live in different index spaces and the notes pass
- * makes that unavoidable.
- *
- * `sectionAnchorIndex` picks the SECTION. It has to read in the layout's ORIGINAL index space,
- * where the section spans were recorded, so it comes from a page the body pass produced. It
- * cannot be the new sheet's own index: at a section boundary a `sectEnd` sheet is inserted at
- * the first page of the NEXT section, and dispatching on that index picks that section instead.
- *
- * `documentPageIndex` is where the sheet finally LANDS, which is what decides its variant —
- * `w:evenAndOddHeaders` alternates on the page's number in the document, so drain sheets and
- * earlier overflow sheets in front of it all count. It is the sheet's array position, which the
- * notes pass turns into the page index when it reindexes at the end.
- *
- * A sheet inserted INSIDE its own section is final at that moment, because every later run
- * works at or beyond it. A footnote DRAIN sheet is not: it appends at the document's end before
- * the section loop runs — which is the document order, continuation ahead of the section's
- * endnotes — and each sheet an earlier section then inserts moves it one position along. Those
- * sheets are re-resolved once every insertion is done, by `resettleMintedSheets` in
- * `note-sheet-resettle.ts`, which is where the argument for this index actually lives.
- *
- * `box` is the sheet the new page occupies, which furniture is positioned against.
- *
- * `pageNumberShift` asks instead for a BODY page at `documentPageIndex` whose displayed number
- * moved by that much because sheets were inserted before it: the shell keeps the page's own
- * index and takes the variant of its new number. A `first` page and a header that repeats
- * running values keep their shell.
- */
-export type OverflowPageShellResolver = (
-  sectionAnchorIndex: number,
-  documentPageIndex: number,
-  box: LayoutBox,
-  pageNumberShift?: number
-) => OverflowPageShell | undefined;
-
-/**
- * Keyed by the finished layout rather than by a page, because every published page is a fresh
- * object (page-field sources, projection finalize, boundary attachment all rebuild them) while
- * the layout the notes pass receives is exactly the one the body pass returned. Absent — a
- * caller that assembled a layout some other way — degrades to cloning the template.
- */
-const layoutOverflowShells = new WeakMap<SemanticLayout, OverflowPageShellResolver>();
-
-/** Release overflow-shell resolver state attached to an exported layout. */
-export function releaseOverflowPageShellState(layout: SemanticLayout): void {
-  layoutOverflowShells.delete(layout);
-}
-
-/** Publish `resolve` for `layout`; see {@link overflowPageShellAt}. */
-export function registerOverflowPageShell(
-  layout: SemanticLayout,
-  resolve: OverflowPageShellResolver
-): void {
-  layoutOverflowShells.set(layout, resolve);
-}
-
-/** The shell a minted sheet resolves to, or undefined when the layout published none. */
-export function overflowPageShellAt(
-  layout: SemanticLayout,
-  sectionAnchorIndex: number,
-  documentPageIndex: number,
-  box: LayoutBox,
-  pageNumberShift?: number
-): OverflowPageShell | undefined {
-  return layoutOverflowShells.get(layout)?.(
-    sectionAnchorIndex,
-    documentPageIndex,
-    box,
-    pageNumberShift
-  );
 }

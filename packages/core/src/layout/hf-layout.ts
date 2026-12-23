@@ -8,7 +8,6 @@ import { storyMeasurement } from './story-measurer.ts';
 import { withFieldResultsProducer } from './field-results-producer.ts';
 import { withHyphenationProducer } from './pass-producer.ts';
 import { characterStyleValuesToken } from './character-style-tokens.ts';
-import { characterHeaderPageToken } from './character-header-pages.ts';
 import { headerTopMarginOrigin } from './header-footer-drawing-origin.ts';
 // Header/footer story layout (phase 2 of the legacy-lane retirement).
 //
@@ -974,7 +973,6 @@ export function furnitureLayoutContext(
     framedTokenJoin([
       stories('h', furniture.headers),
       stories('f', furniture.footers),
-      characterHeaderPageToken(furniture),
       // The page count a pass sizes its stories under (`furniture-page-count.ts`).
       String((furniture as { readonly pageCount?: number }).pageCount ?? ''),
     ])

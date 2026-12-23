@@ -17,7 +17,7 @@ import {
   fragmentParagraphs,
   lineSegments,
 } from '../line-segments.ts';
-import { buildPageRefIndex, filterRefsOnPage, type PageRefHit } from '../note-pagination.ts';
+import { noticeFixture } from './note-continuation-fixture.ts';
 import { anchorLineY, reviewAnchorIndex } from '../review-support.ts';
 import { paragraphsInCells } from '../semantic-cell-selection.ts';
 import { paragraphFragmentsOf } from '../semantic-records.ts';
@@ -96,41 +96,22 @@ describe('a fragment answers for every paragraph it draws', () => {
 });
 
 describe('a note reference in the absorbed half still reaches its page', () => {
-  test('the reference is kept, by both the indexed and the unindexed path', () => {
+  test('the page that shows the text also shows the note', () => {
     // The bug this closes is a footnote that vanishes: the mark is painted in the text and
     // the note itself never reaches the bottom of the page, because no fragment claimed the
     // paragraph the reference names.
-    const part = load(MERGED);
-    const [absorbed] = paragraphIds(part);
-    const page = lay(part).pages[0]!;
-    const ref: PageRefHit = {
-      noteKind: 'footnote',
-      noteId: 1,
-      paragraphId: absorbed!,
-      atomOffset: 2,
-      customMarkFollows: false,
-      sectionIndex: 0,
-    };
-    expect(filterRefsOnPage(page, [ref])).toEqual([ref]);
-    expect(filterRefsOnPage(page, [ref], buildPageRefIndex([ref]))).toEqual([ref]);
-  });
-
-  test('a reference past the end of its member is still not on the page', () => {
-    // The fix widens WHICH paragraphs a fragment answers for. It must not widen the offsets:
-    // an atom beyond the member's own text belongs to no fragment, merged or not.
-    const part = load(MERGED);
-    const [absorbed] = paragraphIds(part);
-    const page = lay(part).pages[0]!;
-    const ref: PageRefHit = {
-      noteKind: 'footnote',
-      noteId: 1,
-      paragraphId: absorbed!,
-      atomOffset: 99,
-      customMarkFollows: false,
-      sectionIndex: 0,
-    };
-    expect(filterRefsOnPage(page, [ref])).toEqual([]);
-    expect(filterRefsOnPage(page, [ref], buildPageRefIndex([ref]))).toEqual([]);
+    const { options } = noticeFixture(null, 12, false, 1);
+    const cited = marked('Hello ').replace(
+      '</w:p>',
+      '<w:r><w:footnoteReference w:id="2"/></w:r></w:p>'
+    );
+    const layout = layoutSemanticDocument(load(cited + plain('world')), 1, {
+      ...options,
+      displayMode: 'proposed',
+      notes: { ...options.notes, displayMode: 'proposed' },
+    });
+    expect(paragraphFragmentsOf(layout.pages[0]!)).toHaveLength(1);
+    expect(layout.pages[0]!.footnotes?.notes.map((note) => note.noteId)).toEqual([2]);
   });
 });
 

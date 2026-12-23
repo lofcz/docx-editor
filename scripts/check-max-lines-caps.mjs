@@ -45,7 +45,6 @@ const BLANKET_DISABLES = new Map([
   ['packages/core/src/editor/paginated-surface.ts', 6490],
   ['packages/core/src/store/store/tree-op-apply.ts', 3452],
   ['packages/core/src/output/semantic-paint.ts', 2225],
-  ['packages/core/src/layout/note-pagination.ts', 2700],
   ['packages/core/src/store/package/note-lifecycle.ts', 1320],
 ]);
 

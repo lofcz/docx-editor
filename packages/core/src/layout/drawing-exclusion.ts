@@ -118,8 +118,6 @@ export interface ExclusionZone {
   readonly sourceKind?: 'table' | 'frame' | 'furniture';
   /** Minimum usable passage beside a text frame. Drop caps impose no minimum. */
   readonly minPassagePt?: number;
-  /** Body table whose visible fragment cites a footnote on this page. */
-  readonly footnoteTableId?: string;
   /** An earlier section on a shared sheet reaches every line and column here. */
   readonly earlierSection?: boolean;
   /**
@@ -841,7 +839,7 @@ export function exclusionLayoutToken(
         // paragraph. Only offset zero can also wrap the preceding paragraph.
         // Other frames can depend on the exact line that holds the drawing.
         paragraphSideWrap(zone) && zone.anchorModelStart > 0 ? 1 : zone.anchorModelStart,
-        `${zone.sourceKind ?? ''}${zone.earlierSection ? '+earlier' : ''}${zone.footnoteTableId ? '+note' : ''}${zone.anchorOnlyTail ? '+anchor' : ''}${zoneReachToken(zone)}`,
+        `${zone.sourceKind ?? ''}${zone.earlierSection ? '+earlier' : ''}${zone.anchorOnlyTail ? '+anchor' : ''}${zoneReachToken(zone)}`,
         String(zone.sourceOrder),
         String(zone.columnIndex),
         zone.y.toFixed(3),

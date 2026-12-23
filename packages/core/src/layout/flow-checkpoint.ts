@@ -39,14 +39,6 @@ export function firstCheckpointAtPage(
   return lo;
 }
 
-/** A block can start before the first page that it changes. */
-export function resumeLimitBeforePage(
-  checkpoints: readonly FlowCheckpoint[],
-  page: number
-): number {
-  return Math.max(0, firstCheckpointAtPage(checkpoints, page) - 1);
-}
-
 /** Mutable placement values held by the body pass, independent of pending story owners. */
 export interface FlowCheckpointPlacement {
   pageCount: number;

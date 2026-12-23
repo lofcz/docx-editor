@@ -4,12 +4,7 @@
 
 import { expect, test } from 'bun:test';
 import { readOoxmlPart, WML_NAMESPACE_URI } from '../../store/package/ooxml-tree.ts';
-import {
-  characterHeaderPageToken,
-  registerCharacterHeaderPages,
-} from '../character-header-pages.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
-import { withFurniturePageCount } from '../furniture-page-count.ts';
 import { layoutHeaderFooterStory } from '../hf-layout.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
@@ -101,23 +96,6 @@ test('a warm pass under a shorter page count gives the footer its one line again
   const shorter = layoutDocument(20, session, 1);
   expect(shorter.pages.length).toBeLessThan(10);
   expect(bottomInset(shorter, 0)).toBeCloseTo(MARGIN, 6);
-});
-
-test('counted furniture keeps the page-specific header stories of its source', () => {
-  const source = {
-    titlePage: false,
-    evenAndOddHeaders: false,
-    headers: new Map(),
-    footers: new Map(),
-  };
-  registerCharacterHeaderPages(source, {
-    token: 'styleref',
-    reserveHeight: () => 0,
-    resolve: () => undefined,
-  });
-  const counted = withFurniturePageCount(source, 12);
-  expect(counted).not.toBe(source);
-  expect(characterHeaderPageToken(counted!)).toBe('styleref');
 });
 
 test('deleting lines at a digit boundary yields the same footer and page count as reopening', () => {

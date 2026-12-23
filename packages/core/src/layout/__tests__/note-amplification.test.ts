@@ -5,29 +5,21 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 import { describe, expect, test } from 'bun:test';
 import { zipSync, strToU8 } from 'fflate';
 import { readOoxmlPackage, readOoxmlPart } from '@docx-editor.dev/core/store';
-import { resolveNotesPart, collectNoteReferences } from '../../store/package/note-references.ts';
+import { resolveNotesPart } from '../../store/package/note-references.ts';
 import {
   resolveEndnoteProperties,
   resolveFootnoteProperties,
 } from '../../store/package/note-properties.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
-import {
-  attachNotesToLayout,
-  buildPageRefHits,
-  buildPageRefIndex,
-  filterRefsOnPage,
-  MAX_NOTE_OVERFLOW_PAGES,
-  type NotesLayoutInput,
-  type PageRefHit,
-} from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { DEFAULT_NOTE_SEPARATOR_HEIGHT_PT, layoutNoteSeparator } from '../note-layout.ts';
 import {
   enumerateDocumentSections,
   enumerateDocumentSectionsBounded,
   MAX_DOCUMENT_SECTIONS,
 } from '../section-properties.ts';
-import type { PageRecord, ParagraphFragmentRecord } from '../semantic-records.ts';
+import type { PageRecord } from '../semantic-records.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -124,30 +116,12 @@ describe('P0 tall separator fails closed', () => {
     const zeroNoteDrains = drainPages.filter((page) => (page.footnotes?.notes.length ?? 0) === 0);
 
     // Pre-fix amplifier: pages=257, drain=256, ~51k separator fragments.
-    expect(layout.pages.length).toBeLessThan(257);
-    expect(layout.pages.length).toBeLessThan(MAX_NOTE_OVERFLOW_PAGES);
+    expect(layout.pages.length).toBe(1);
+    expect(layout.pages[0]!.footnotes?.notes).toHaveLength(1);
+    // The separator that fills a page gives way to the synthetic rule.
+    expect(layout.pages[0]!.footnotes?.separator?.synthetic).toBe(true);
     expect(zeroNoteDrains.length).toBeLessThanOrEqual(1);
     expect(countSeparatorFragments(layout.pages)).toBeLessThan(200 * 2);
-
-    // Reasons surface on a notes-attach pass (body layout has no prior note areas).
-    const bodyLayout = layoutSemanticDocument(part, 1, {
-      measurer: notes.measurer,
-      producer: 'hostile-sep-body',
-    });
-    const packageRefs = collectNoteReferences(part).map((hit) => ({
-      noteKind: hit.noteKind,
-      noteId: hit.noteId,
-      paragraphId: hit.paragraphId,
-      atomOffset: hit.atomOffset,
-      customMarkFollows: hit.customMarkFollows,
-    }));
-    const hits = buildPageRefHits(packageRefs, new Map());
-    const attached = attachNotesToLayout(bodyLayout, hits, notes);
-    expect(
-      attached.fallbackReasons.some(
-        (r) => r === 'note-separator-height-cap' || r === 'note-overflow-stalled'
-      )
-    ).toBe(true);
   });
 
   test('oversize authored separator becomes synthetic short rule', () => {
@@ -164,52 +138,6 @@ describe('P0 tall separator fails closed', () => {
     expect(laid.synthetic).toBe(true);
     expect(laid.fragments).toEqual([]);
     expect(laid.flowHeight).toBe(DEFAULT_NOTE_SEPARATOR_HEIGHT_PT);
-  });
-});
-
-describe('P2 filterRefsOnPage index', () => {
-  test('indexed path matches unindexed results with fewer candidate scans', () => {
-    const refs: PageRefHit[] = [];
-    for (let i = 0; i < 40; i += 1) {
-      refs.push({
-        noteKind: 'footnote',
-        noteId: i + 1,
-        paragraphId: `p-${Math.floor(i / 2)}`,
-        atomOffset: (i % 2) * 4,
-        customMarkFollows: false,
-        sectionIndex: 0,
-      });
-    }
-    const frag = (paragraphId: string): ParagraphFragmentRecord =>
-      ({
-        kind: 'paragraph',
-        id: `${paragraphId}-frag`,
-        paragraphId,
-        fragmentIndex: 0,
-        box: { x: 0, y: 0, width: 100, height: 12 },
-        range: { start: 0, end: 8 },
-        props: [],
-        spacing: { before: 0, after: 0, line: null, lineRule: 'auto' },
-        indent: { start: 0, end: 0, firstLine: 0, hanging: 0 },
-        lines: [],
-      }) as ParagraphFragmentRecord;
-    const page: PageRecord = {
-      id: 'page-0',
-      index: 0,
-      box: { x: 0, y: 0, width: 100, height: 100 },
-      contentBox: { x: 0, y: 0, width: 100, height: 100 },
-      fragments: [frag('p-3'), frag('p-7')],
-    };
-
-    const unindexed = filterRefsOnPage(page, refs);
-    const index = buildPageRefIndex(refs);
-    const indexed = filterRefsOnPage(page, refs, index);
-    expect(indexed.map((r) => `${r.paragraphId}:${r.atomOffset}:${r.noteId}`)).toEqual(
-      unindexed.map((r) => `${r.paragraphId}:${r.atomOffset}:${r.noteId}`)
-    );
-    // Index only retains refs for paragraphs that exist; page touches 2 paragraphs × 2 refs.
-    expect(indexed.length).toBe(4);
-    expect([...index.keys()].length).toBeLessThan(refs.length);
   });
 });
 

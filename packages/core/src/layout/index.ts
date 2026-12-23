@@ -498,21 +498,8 @@ export {
   type NoteSeparatorRuleStyle,
   type NoteLayoutFallbackReason,
 } from './note-layout.ts';
-export {
-  attachNotesToLayout,
-  buildPageRefIndex,
-  computeFootnoteReserves,
-  filterRefsOnPage,
-  fragmentOwnsAtomOffset,
-  provisionalNoteMarks,
-  MAX_NOTE_OVERFLOW_PAGES,
-  MAX_NOTE_REFLOW_ATTEMPTS,
-  MAX_EACH_PAGE_MARK_CANDIDATES,
-  type NotesLayoutInput,
-  type NotesAttachResult,
-  type NotePaginationFallbackReason,
-  type PageRefIndex,
-} from './note-pagination.ts';
+export { provisionalNoteMarks, MAX_EACH_PAGE_MARK_CANDIDATES } from './note-marks.ts';
+export type { NotesLayoutInput } from './note-layout-input.ts';
 export { noteMarkKey, projectedNoteMarkText, type NoteMarkContext } from './note-projection.ts';
 export {
   parseRefInstruction,

@@ -1,11 +1,7 @@
-import { characterHeaderPageToken, headerStoryForPage } from './character-header-pages.ts';
-// The furniture one section's pages show, and the shell a sheet minted after layout gets.
+// The header, the footer and the content box of the pages of one section.
 //
-// Extracted from the section pass so both live beside each other: what a page's header and
-// footer records ARE, and what a page that did not exist when the pass ran should be given.
-// They have to agree — a page whose content box comes from one variant and whose header comes
-// from another paints an empty band exactly a header high — and keeping them in one factory is
-// what makes that agreement checkable.
+// They have to agree: a page whose content box comes from one variant and whose header comes
+// from another paints an empty band exactly a header high. So one factory makes both.
 
 import type { FieldPageContext } from './field-page-furniture.ts';
 import { storyNeedsPageFields } from './field-projection.ts';
@@ -13,7 +9,7 @@ import type { HeaderFooterLayoutPageContext, HeaderFooterStoryLayout } from './h
 import {
   headerFooterVariantFor,
   type HeaderFooterVariantName,
-  type OverflowPageShell,
+  type SheetShell,
   type PageContentInsets,
   type PageFurniture,
 } from './page-furniture-insets.ts';
@@ -56,8 +52,6 @@ export interface SectionPageFurnitureInputs {
   /**
    * NUMPAGES (ECMA-376 Part 1 §17.16.5.42) in w:hdr or w:ftr (CT_HdrFtr,
    * §§17.10.4, 17.10.3) needs the current count as the section grows.
-   * Keep the list itself. A callback created inside the layout pass can
-   * keep its working data alive through the note overflow resolver.
    */
   readonly completedPages: readonly PageRecord[];
   /** The section's `w:pgBorders`, for the frame a minted sheet draws. */
@@ -75,21 +69,8 @@ export interface SectionPageFurniture {
     index: number,
     box: LayoutBox
   ): HeaderFooterStoryRecord | undefined;
-  /**
-   * Content box AND furniture for a sheet minted at a DOCUMENT index, placed on `box`.
-   * `pageNumberShift` asks for a body page whose displayed number moved by that much after
-   * the body pass; see {@link OverflowPageShellResolver}.
-   */
-  overflowShellAt(
-    documentPageIndex: number,
-    box: LayoutBox,
-    pageNumberShift?: number
-  ): OverflowPageShell;
-  /**
-   * The page record of section-local page `index` before its body: its box, content box, page
-   * borders, header and footer. `index` is section-local, which is what `w:display` asks about.
-   */
-  pageShell(index: number): PageShell;
+  /** The content box and the furniture of the sheet at a DOCUMENT index, placed on `box`. */
+  shellAt(documentPageIndex: number, box: LayoutBox): SheetShell;
   /** The wrap zones the header and footer of section-local page `index` lay over its body. */
   furnitureZonesFor(index: number, omitHidden?: boolean): readonly ExclusionZone[];
 }
@@ -201,32 +182,23 @@ export function createSectionPageFurniture(
    * (`PageGeometry.evenPageMargin`), so the content box, the header, the footer and the page
    * borders of one page all take the same side.
    */
-  const geometryAt = (index: number, pageNumberShift = 0): PageGeometry =>
+  const geometryAt = (index: number): PageGeometry =>
     geometryOnPage(
       geometry,
-      ((index === 0 ? inputs.hostPageNumber : undefined) ?? firstPageNumber + index) +
-        pageNumberShift
+      (index === 0 ? inputs.hostPageNumber : undefined) ?? firstPageNumber + index
     );
 
-  const variantFor = (index: number, pageNumberShift = 0): HeaderFooterVariantName =>
-    headerFooterVariantFor(
-      furniture,
-      firstPageNumber + pageNumberShift,
-      index,
-      inputs.titlePageIndex
-    );
+  const variantFor = (index: number): HeaderFooterVariantName =>
+    headerFooterVariantFor(furniture, firstPageNumber, index, inputs.titlePageIndex);
 
   const furnitureFor = (
     kind: 'header' | 'footer',
     index: number,
-    box: LayoutBox,
-    pageNumberShift = 0,
-    // The side follows the page's number even where the story keeps the page's own values.
-    sideShift = pageNumberShift
+    box: LayoutBox
   ): HeaderFooterStoryRecord | undefined => {
     if (!furniture) return undefined;
-    const variant = variantFor(index, pageNumberShift);
-    const header = headerStoryForPage(furniture, variant, pageIndexStart + index);
+    const variant = variantFor(index);
+    const header = furniture.headers.get(variant);
     const footer = furniture.footers.get(variant);
     const story = kind === 'header' ? header : footer;
     // An absent variant shows nothing: the page falls back to blank, not to `default`.
@@ -236,7 +208,7 @@ export function createSectionPageFurniture(
       header?.flowHeight ?? 0,
       footer?.flowHeight ?? 0
     );
-    const pageNumber = firstPageNumber + pageNumberShift + index;
+    const pageNumber = firstPageNumber + index;
     const pageContext: FieldPageContext = {
       pageNumber,
       pageCount: Math.max(pageNumber, inputs.completedPages.length + 1),
@@ -248,13 +220,13 @@ export function createSectionPageFurniture(
       variant,
       story,
       box,
-      geometry: geometryAt(index, sideShift),
+      geometry: geometryAt(index),
       headerDistance,
       footerDistance,
       contentWidth: inputs.contentWidth,
       insets: inputs.insetsFor(index),
       ...(paintLimit !== undefined ? { paintLimit } : {}),
-      ...(geometryAt(index, sideShift) !== geometry ? { onEvenSide: true as const } : {}),
+      ...(geometryAt(index) !== geometry ? { onEvenSide: true as const } : {}),
     };
     const needs = story.pageFieldNeeds;
     // A per-page layout gets the page's side margins (`onEvenSide`), so a drawing, a text
@@ -271,27 +243,16 @@ export function createSectionPageFurniture(
     return placed;
   };
 
-  const overflowShellAt = (
-    documentPageIndex: number,
-    box: LayoutBox,
-    pageNumberShift = 0
-  ): OverflowPageShell => {
+  const shellAt = (documentPageIndex: number, box: LayoutBox): SheetShell => {
     const local = documentPageIndex - pageIndexStart;
-    // A renumbered page keeps its own index, so its place in the section, its running
-    // header values and its section page count stay its own; only the number moves. A
-    // `first` page stays `first`, because that variant follows the index. A header that
-    // repeats running values is laid out per page index and is not re-resolved here.
-    const shift = furniture && characterHeaderPageToken(furniture) ? 0 : pageNumberShift;
-    const header = furnitureFor('header', local, box, shift, pageNumberShift);
-    const footer = furnitureFor('footer', local, box, shift, pageNumberShift);
-    const onPage = geometryAt(local, pageNumberShift);
-    // Same rule as a body page: `w:display` asks about the page's place in ITS section.
+    const header = furnitureFor('header', local, box);
+    const footer = furnitureFor('footer', local, box);
+    const onPage = geometryAt(local);
+    // `w:display` asks about the page's place in ITS section.
     const pageBorders = pageBorderFrame(inputs.pageBorders, onPage, local === 0);
     return {
       ...(geometry.evenPageMargin ? { contentLeft: onPage.margin.left } : {}),
-      // Off the first page, insets depend only on the variant. A page that changes variant
-      // takes the insets of the next local page, which shows the other parity's variant.
-      insets: inputs.insetsFor(variantFor(local, shift) === variantFor(local) ? local : local + 1),
+      insets: inputs.insetsFor(local),
       ...(header ? { header } : {}),
       ...(footer ? { footer } : {}),
       ...(pageBorders ? { pageBorders } : {}),
@@ -322,27 +283,5 @@ export function createSectionPageFurniture(
     );
   };
 
-  const pageShell = (index: number): PageShell => {
-    const box = pageBox(index);
-    const header = furnitureFor('header', index, box);
-    const footer = furnitureFor('footer', index, box);
-    const insets = inputs.insetsFor(index);
-    const borderFrame = pageBorderFrame(inputs.pageBorders, geometryAt(index), index === 0);
-    return {
-      id: `page-${index}`,
-      index,
-      box,
-      contentBox: {
-        x: box.x + geometryAt(index).margin.left,
-        y: box.y + insets.top,
-        width: inputs.contentWidth,
-        height: insets.height,
-      },
-      ...(borderFrame ? { pageBorders: borderFrame } : {}),
-      ...(header ? { header } : {}),
-      ...(footer ? { footer } : {}),
-    };
-  };
-
-  return { pageBox, variantFor, furnitureFor, overflowShellAt, furnitureZonesFor, pageShell };
+  return { pageBox, variantFor, furnitureFor, shellAt, furnitureZonesFor };
 }

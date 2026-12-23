@@ -5,7 +5,6 @@ import { layoutHeaderFooterStory } from '../hf-layout.ts';
 import { createLayoutSession, layoutSemanticDocument } from '../semantic-layout.ts';
 import type { SemanticLayout } from '../semantic-records.ts';
 import type { SemanticLayoutOptions } from '../semantic-layout-options.ts';
-import { noteBodyGeometryChanged } from '../note-body-geometry.ts';
 import { noticeFixture } from './note-continuation-fixture.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -143,40 +142,6 @@ for (const liveHeader of [false, true]) {
   });
 }
 
-test('note geometry ignores page count and whole-page translation', () => {
-  const { document, options } = fixture(42);
-  const layout = layoutSemanticDocument(document, 1, { ...options, session: undefined });
-  const session = {};
-  expect(noteBodyGeometryChanged(session, layout, document)).toBe(false);
-  const shifted = layout.pages.map((page) => ({
-    ...page,
-    box: { ...page.box, x: page.box.x + 40, y: page.box.y + 80 },
-    contentBox: { ...page.contentBox, x: page.contentBox.x + 40, y: page.contentBox.y + 80 },
-  }));
-  expect(noteBodyGeometryChanged(session, { ...layout, pages: shifted }, document)).toBe(false);
-  expect(
-    noteBodyGeometryChanged(session, { ...layout, pages: shifted.slice(0, 1) }, document)
-  ).toBe(false);
-  expect(noteBodyGeometryChanged(session, { ...layout, pages: shifted }, document)).toBe(false);
-  expect(
-    noteBodyGeometryChanged(
-      session,
-      {
-        ...layout,
-        pages: shifted.map((page) => ({
-          ...page,
-          contentBox: {
-            ...page.contentBox,
-            y: page.contentBox.y + 12,
-            height: page.contentBox.height - 12,
-          },
-        })),
-      },
-      document
-    )
-  ).toBe(true);
-});
-
 test('body edits that change live header height retain cold geometry', () => {
   const { document, options } = fixture(42);
   layoutSemanticDocument(document, 1, options);
@@ -192,21 +157,4 @@ test('body edits that change live header height retain cold geometry', () => {
     expect(geometry(repeat)).toEqual(geometry(cold));
     expect(repeat.pages[0]!.fragments === warm.pages[0]!.fragments).toBe(true);
   }
-});
-
-test('a replacement body part keeps the existing edit reserve policy', () => {
-  const { document, options } = fixture(42);
-  const layout = layoutSemanticDocument(document, 1, { ...options, session: undefined });
-  const session = {};
-  expect(noteBodyGeometryChanged(session, layout, document)).toBe(false);
-  const changed = {
-    ...layout,
-    pages: layout.pages.map((page) => ({
-      ...page,
-      contentBox: { ...page.contentBox, height: page.contentBox.height + 0.5 },
-    })),
-  };
-  const replacement = fixture(43).document;
-  expect(noteBodyGeometryChanged(session, changed, replacement)).toBe(false);
-  expect(noteBodyGeometryChanged(session, layout, replacement)).toBe(true);
 });

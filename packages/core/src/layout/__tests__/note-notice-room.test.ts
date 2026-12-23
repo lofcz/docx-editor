@@ -13,9 +13,6 @@ import {
 } from '../../store/package/note-properties.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import { adoptNoticeBuildReasons, keepSeparatorReason } from '../note-continuation-notice.ts';
-import { fingerprintNotesInput } from '../note-input-fingerprint.ts';
-import type { NotePaginationFallbackReason } from '../note-pagination.ts';
 import { caretAt } from '../semantic-interaction.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import type { PageRecord } from '../semantic-records.ts';
@@ -559,32 +556,6 @@ describe('editing beside a footnote area that keeps the notice room', () => {
   });
 });
 
-describe('the fallback reasons of the build with the notice', () => {
-  test('an adopted build reports each reason once more than the first build did', () => {
-    const reasons: NotePaginationFallbackReason[] = ['note-overflow-stalled', 'missing-note-body'];
-    const built = adoptNoticeBuildReasons('built', reasons, 1, [
-      'missing-note-body',
-      'missing-note-body',
-      'note-continuation-notice-height-cap',
-    ]);
-    expect(built).toBe('built');
-    expect(reasons).toEqual([
-      'note-overflow-stalled',
-      'missing-note-body',
-      'missing-note-body',
-      'note-continuation-notice-height-cap',
-    ]);
-  });
-
-  test('an unused build still reports a separator that it was the first to lay out', () => {
-    const reasons: NotePaginationFallbackReason[] = [];
-    keepSeparatorReason(reasons, ['missing-note-body']);
-    expect(reasons).toEqual([]);
-    keepSeparatorReason(reasons, ['missing-note-body', 'note-separator-height-cap']);
-    expect(reasons).toEqual(['note-separator-height-cap']);
-  });
-});
-
 describe('the special footnote list of settings.xml', () => {
   const settings = (inner: string) =>
     read(`<w:settings xmlns:w="${W}">${inner}</w:settings>`, '/word/settings.xml');
@@ -612,9 +583,18 @@ describe('the special footnote list of settings.xml', () => {
     expect(listedSpecialFootnoteIds(part)).toEqual([-1, 1]);
   });
 
-  test('is part of the notes input fingerprint', () => {
-    const { options } = fixture({ mode: 14, notice: EMPTY_NOTICE, listed: [-1, 0, 1] });
-    const other = { ...options.notes, listedSpecialFootnoteIds: [-1, 0] };
-    expect(fingerprintNotesInput(options.notes)).not.toBe(fingerprintNotesInput(other));
+  test('a notice that leaves the list leaves the pages of a warm session too', () => {
+    const { document, options } = fixture({ mode: 14, notice: TEXT_NOTICE, listed: [-1, 0, 1] });
+    const unlisted = { ...options.notes, listedSpecialFootnoteIds: [-1, 0] };
+    const session = createLayoutSession();
+    const before = layoutSemanticDocument(document, 0, { ...options, session });
+    const warm = layoutSemanticDocument(document, 1, { ...options, session, notes: unlisted });
+    const fresh = layoutSemanticDocument(document, 1, {
+      ...options,
+      session: createLayoutSession(),
+      notes: unlisted,
+    });
+    expect(warm.pages).toEqual(fresh.pages);
+    expect(warm.pages).not.toEqual(before.pages);
   });
 });

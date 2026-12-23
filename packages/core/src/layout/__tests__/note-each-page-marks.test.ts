@@ -12,11 +12,10 @@ import {
 } from '../../store/package/note-properties.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession, layoutSemanticDocument } from '../semantic-layout.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
-import { provisionalNoteMarks, reprojectBodyNoteMarks } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
+import { provisionalNoteMarks } from '../note-marks.ts';
 import { paintSemanticLayout } from '../../output/semantic-paint.ts';
 import type { BlockFragmentRecord, SemanticLayout, StyleSpanRecord } from '../semantic-records.ts';
-import { noteMarkKey } from '../note-projection.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -292,32 +291,6 @@ describe('eachPage body note mark projection', () => {
     expect(secondCitations.map((c) => c.box)).toEqual(firstBoxes);
     // Source ranges (model atom) must not drift.
     expect(secondCitations.map((c) => c.range)).toEqual(firstCitations.map((c) => c.range));
-
-    const tagged: SemanticLayout = {
-      ...second,
-      displayMode: 'proposed',
-      controlContextToken: 'metadata-sentinel',
-    };
-    const changedMarks = {
-      marks: new Map([
-        [noteMarkKey('footnote', 1), '9'],
-        [noteMarkKey('footnote', 2), '9'],
-      ]),
-    };
-    const reprojected = reprojectBodyNoteMarks(tagged, changedMarks);
-    expect(reprojected).not.toBe(tagged);
-    expect(reprojected.displayMode).toBe('proposed');
-    expect(reprojected.controlContextToken).toBe('metadata-sentinel');
-
-    // Pure reproject is a no-op when marks already match (identity).
-    const alreadyFinal = {
-      marks: new Map([
-        [noteMarkKey('footnote', 1), '1'],
-        [noteMarkKey('footnote', 2), '1'],
-      ]),
-    };
-    const again = reprojectBodyNoteMarks(second, alreadyFinal);
-    expect(again).toBe(second);
   });
 });
 

@@ -56,7 +56,6 @@ import {
   packageMayHaveRevisionSites,
 } from '../layout/live-surface-export-seed.ts';
 import { createLayoutSession } from '../layout/layout-session.ts';
-import { releaseOverflowPageShellState } from '../layout/page-furniture-insets.ts';
 import type { AnchoredDrawingRecord, InlineDrawingRecord } from '../layout/drawing-layout.ts';
 import type { ListMarkerPictureRecord } from '../layout/semantic-records.ts';
 import type { SemanticLayout, TextMeasurer } from '../layout/semantic-records.ts';
@@ -509,7 +508,6 @@ export function openDocumentForExport(
     state.paragraphCache.clear();
     for (const completed of state.completed.values()) {
       releasePageFieldProjectionState(completed.internal);
-      releaseOverflowPageShellState(completed.internal);
     }
     for (const fieldLinks of state.fieldLinks.values()) fieldLinks.registry.clear();
     state.fieldLinks.clear();
@@ -802,7 +800,6 @@ export function openDocumentForExport(
           // before review projection and immutable publication so large serverless exports do
           // not hold construction state while walking the package and published record graph.
           releasePageFieldProjectionState(layout);
-          releaseOverflowPageShellState(layout);
           state.paragraphCache.clear();
           state.sessions.delete(mode);
           state.furniture.delete(mode);

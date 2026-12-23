@@ -34,13 +34,11 @@ describe('a paragraph whose note splits', () => {
     const laid = layoutProbe(INTRO + P4 + cite('P5', 2) + cite('P6') + TAIL, notes(8));
     expect(pages(laid.layout)).toEqual(['INTRO1 INTRO2 P11 P2 P3 P4 P52 | 1,2', 'P6 TAIL | 2c']);
     expect(noteLines(laid.layout, 0, 2)).toBe(3);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a note that fits whole leaves the next paragraph in place', () => {
     const laid = layoutProbe(cite('INTRO') + P4 + cite('P5', 2) + cite('P6') + TAIL, notes(3));
     expect(pages(laid.layout)[0]).toBe('INTRO P11 P2 P3 P4 P52 P6 | 1,2');
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('the rest of the citing paragraph moves on', () => {
@@ -49,7 +47,6 @@ describe('a paragraph whose note splits', () => {
       'INTRO1 INTRO2 P11 P2 P3 P4 Q12 | 1,2',
       'Q2 Q3 Q4 TAIL | 2c',
     ]);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('widow control keeps the orphan pair', () => {
@@ -59,7 +56,6 @@ describe('a paragraph whose note splits', () => {
       'Q3 Q4 TAIL | 2c',
     ]);
     expect(noteLines(laid.layout, 0, 2)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a kept paragraph keeps the first line of its successor in mode 15', () => {
@@ -74,7 +70,6 @@ describe('a paragraph whose note splits', () => {
     );
     expect(pages(laid.layout)).toEqual(['INTRO P11 P2 P3 P4 P52 Q1 | 1,2', 'Q2 TAIL | 2c']);
     expect(noteLines(laid.layout, 0, 2)).toBe(3);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a warm pass that starts the split matches a clean layout', () => {
@@ -84,6 +79,5 @@ describe('a paragraph whose note splits', () => {
     layoutProbe(before, notes(4), session, 1);
     const warm = layoutProbe(after, notes(4), session, 2);
     expect(pages(warm.layout)).toEqual(pages(layoutProbe(after, notes(4)).layout));
-    expect(warm.fixedPoint).toBe(true);
   });
 });

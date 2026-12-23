@@ -16,7 +16,7 @@ import {
 } from '../../store/package/note-properties.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import type { PageRecord } from '../semantic-records.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';

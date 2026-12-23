@@ -27,7 +27,7 @@ import { planRefFieldResultRefresh } from '../field-ref-refresh.ts';
 import { isFldChar } from '../field-instruction.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import type { SemanticLayout } from '../index.ts';
 import { paragraphFragmentsOf } from '../index.ts';

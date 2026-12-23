@@ -26,17 +26,3 @@ export function raisedFloatAnchors(
   }
   return anchors;
 }
-
-/** The kept anchor top of `tableId` when `page` is the balanced page of the section. */
-export function keptFloatAnchor(
-  options: {
-    readonly columnRegionPage?: number;
-    readonly raisedFloatAnchors?: ReadonlyMap<string, number>;
-  },
-  page: number,
-  tableId: string
-): number | undefined {
-  return page === (options.columnRegionPage ?? 0)
-    ? options.raisedFloatAnchors?.get(tableId)
-    : undefined;
-}

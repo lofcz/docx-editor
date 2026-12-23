@@ -25,7 +25,7 @@ import {
   type PageFurniture,
 } from '../index.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { createPageContentInsets, type HeaderFooterVariantName } from '../page-furniture-insets.ts';
 import type { HeaderFooterStoryLayout } from '../hf-layout.ts';
 import { pageBorderFrame } from '../page-border-frame.ts';

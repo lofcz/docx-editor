@@ -24,7 +24,7 @@ import {
   paragraphTextFromLayout,
   type SemanticLayout,
 } from '../index.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { resolveNotesPart } from '../../store/package/note-references.ts';
 import {
   resolveEndnoteProperties,

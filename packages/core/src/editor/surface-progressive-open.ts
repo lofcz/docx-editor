@@ -115,11 +115,9 @@ export function progressiveOpenPending(surface: object): boolean {
 /**
  * The body text one prefix step adds, in characters, and its bounds in blocks.
  *
- * Sized by CONTENT, never by the time a pass took. Each prefix is its own footnote-reserve
- * problem and seeds the next one, so a schedule that followed the clock published a different
- * pagination on a slower or busier machine. Content is the same on every machine and tracks the
- * work closely enough: a footnoted body lays a step out in one task, so the step bounds the
- * longest pause, and every prefix also walks the blocks before it, so steps must not be tiny.
+ * Sized by CONTENT, never by the time a pass took, so every machine opens a document in the
+ * same steps. A step bounds the longest pause, and every prefix also walks the blocks before
+ * it, so steps must not be tiny.
  */
 const PREFIX_STEP_CHARACTERS = 60_000;
 

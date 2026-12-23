@@ -20,7 +20,7 @@ import { storyBlocks } from './story-roots.ts';
 import { withDrawingSourceOrder } from './inline-drawing-source.ts';
 import { controlsForPass } from './content-control-quiet-pass.ts';
 import { enumerateDocumentSectionsFromBlocks } from './section-properties.ts';
-import { inheritNotesLayoutInput } from './note-pagination.ts';
+import { inheritNotesLayoutInput } from './note-layout-input.ts';
 import { documentProjectionOptions } from './document-property-context.ts';
 import { type SemanticLayout } from './semantic-records.ts';
 import { withResolvedListItems, sessionListItemSteps } from './list-resolve.ts';
@@ -103,7 +103,7 @@ function* layoutInModeSteps(
 
   // Resolve REF targets across the whole body, including targets beyond the opening cut.
   // Share the bookmark and numbering context with sections and notes. It is null without REF.
-  // NOTEREF uses the same section bounds and note properties as attachNotesToLayout.
+  // NOTEREF uses the same section bounds and note properties as the note areas.
   if (blocks.length >= 512) yield;
   const refFields = resolveBodyRefFields(
     part,

@@ -30,8 +30,6 @@ import { extendedFlowKey, keepChainDigest } from './flow-key-intern.ts';
 
 /** Extra retries for line retreat; this does not limit keep-chain membership. */
 export const KEEP_BREAK_RETRY_ALLOWANCE = 8;
-/** Bound for note holdout scans, independent of paragraph-chain membership. */
-export const MAX_NOTE_KEEP_SCAN = 8;
 
 /** Minimum lines left on each side of a page break under widow/orphan control. */
 const MIN_LINES_EITHER_SIDE = 2;

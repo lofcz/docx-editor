@@ -4,7 +4,6 @@
 // stores where the flow WAS. One survives reflow, the other is invalidated by it.
 
 import { adoptSessionBreakCache } from './session-layout-options.ts';
-import { copyReserveContext } from './note-reserve-resume.ts';
 import type { PendingParagraphFrames } from './paragraph-frame-flow.ts';
 import type { AnchoredDrawingRecord } from './drawing-layout.ts';
 import type { PageRecord, SemanticLayout } from './semantic-records.ts';
@@ -250,6 +249,5 @@ export function replaceLayoutSession(target: LayoutSession, source: LayoutSessio
     notePageBottomReserves: source.notePageBottomReserves,
   } satisfies LayoutSession & Record<keyof LayoutSession, unknown>;
   Object.assign(target, replacement);
-  copyReserveContext(target, source);
   adoptSessionBreakCache(target, source);
 }

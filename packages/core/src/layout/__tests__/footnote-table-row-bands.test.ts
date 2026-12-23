@@ -8,18 +8,17 @@
 // footnote separator and every note line are exact 14pt lines too.
 import { describe, expect, test } from 'bun:test';
 import { createLayoutSession } from '../layout-session.ts';
-import { bodyOnlyPage } from '../note-fragment-geometry.ts';
-import { continuedRow } from '../note-table-reference-band.ts';
 import type { SemanticLayout } from '../semantic-records.ts';
 import {
-  bandOf,
   cite,
+  citedOn,
   expectComplete,
   INTRO,
   type Laid,
   layoutProbe,
   names,
   noteLines,
+  opensOn,
   pages,
   rows,
   TAIL,
@@ -49,18 +48,7 @@ describe('footnote references in body table rows', () => {
       'INTRO1 INTRO2 R1a R1b R2a R2b1 R3a R3b R4a R4b2 R5a R5b R6a R6b3 | 1,2,3',
       'R7a R7b R8a R8b4 TAIL | 4',
     ]);
-    expect(laid.fixedPoint).toBe(true);
     expectComplete(laid.layout, ['INTRO1', 'INTRO2', ...names(8), 'TAIL'], [1, 2, 3, 4]);
-  });
-
-  test('the band is the referencing row, in page-content coordinates', () => {
-    const laid = layoutProbe(body, notes);
-    const { band, table } = bandOf(laid, 2);
-    const row = table.rows.find((r) => r.rowIndex === 3)!;
-    expect(band.top).toBeCloseTo(row.box.y, 3);
-    expect(band.bottom).toBeCloseTo(row.box.y + row.box.height, 3);
-    expect(band.bottom).toBeLessThan(table.box.y + table.box.height - 1);
-    expect(band.evictable).toBe(true);
   });
 
   test('repeated header rows move nothing but the body rows', () => {
@@ -74,7 +62,6 @@ describe('footnote references in body table rows', () => {
       'INTRO1 INTRO2 R1a R1b R2a R2b1 R3a R3b R4a R4b2 R5a R5b R6a R6b3 | 1,2,3',
       'R1a R1b R7a R7b R8a R8b4 TAIL | 4',
     ]);
-    expect(laid.fixedPoint).toBe(true);
   });
 });
 
@@ -98,7 +85,6 @@ describe('a row whose long note keeps two lines below it', () => {
       'R6a R6b R7a R7b R8a R8b TAIL | 2c',
     ]);
     expect(noteLines(laid.layout, 0, 2)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
     expectComplete(laid.layout, ['INTRO1', 'INTRO2', ...names(8), 'TAIL'], [1, 2]);
   });
 
@@ -109,7 +95,6 @@ describe('a row whose long note keeps two lines below it', () => {
       'R6a R6b R7a R7b R8a R8b TAIL | 2c',
     ]);
     expect(noteLines(laid.layout, 0, 2)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('the last row of a table stays, and the content after the table moves on', () => {
@@ -121,7 +106,6 @@ describe('a row whose long note keeps two lines below it', () => {
       'TAIL1 TAIL2 TAIL3 | 2c',
     ]);
     expect(noteLines(laid.layout, 0, 2)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
     expectComplete(laid.layout, ['INTRO1', 'INTRO2', ...names(5), 'TAIL1', 'TAIL2', 'TAIL3']);
   });
 
@@ -132,7 +116,6 @@ describe('a row whose long note keeps two lines below it', () => {
       'R6a R6b TAIL1 TAIL2 TAIL3 | 2c',
     ]);
     expect(noteLines(laid.layout, 0, 2)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a vertical merge in another cell does not keep the table band', () => {
@@ -147,7 +130,6 @@ describe('a row whose long note keeps two lines below it', () => {
       'INTRO1 INTRO2 M R1b1 R2b R3b R4b R5b2 | 1,2',
       'R6b R7b R8b TAIL | 2c',
     ]);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a reference in a nested table takes the outer row band', () => {
@@ -162,7 +144,6 @@ describe('a row whose long note keeps two lines below it', () => {
       'R6a R6b R7a R7b R8a R8b TAIL | 2c',
     ]);
     expect(noteLines(laid.layout, 0, 2)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a note that fits whole leaves the next rows in place', () => {
@@ -177,7 +158,6 @@ describe('a row whose long note keeps two lines below it', () => {
     expect(pages(laid.layout)[0]).toBe(
       'INTRO1 R1a R1b1 R2a R2b R3a R3b R4a R4b R5a R5b2 R6a R6b | 1,2'
     );
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a split note fills the room below its reference', () => {
@@ -194,7 +174,6 @@ describe('a row whose long note keeps two lines below it', () => {
       'R6a R6b R7a R7b R8a R8b TAIL | 2c',
     ]);
     expect(noteLines(laid.layout, 0, 2)).toBe(4);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('warm passes that start or stop the split match a clean layout', () => {
@@ -209,7 +188,6 @@ describe('a row whose long note keeps two lines below it', () => {
       const warm = layoutProbe(after, notes, session, 2);
       const clean = layoutProbe(after, notes);
       expect(pages(warm.layout)).toEqual(pages(clean.layout));
-      expect(warm.fixedPoint).toBe(true);
     }
   });
 });
@@ -234,7 +212,6 @@ describe('a row with room for one note line below it', () => {
       'INTRO1 INTRO2 INTRO3 INTRO4 R1a R1b1 R2a R2b R3a R3b R4a R4b | 1',
       'R5a R5b2 R6a R6b R7a R7b R8a R8b TAIL | 2',
     ]);
-    expect(laid.fixedPoint).toBe(true);
     expectComplete(laid.layout, [...intro, ...names(8), 'TAIL'], [1, 2]);
   });
 
@@ -245,7 +222,6 @@ describe('a row with room for one note line below it', () => {
     const warm = layoutProbe(edited, notes, session, 2);
     const clean = layoutProbe(edited, notes);
     expect(pages(warm.layout)).toEqual(pages(clean.layout));
-    expect(warm.fixedPoint).toBe(true);
   });
 
   test('a whole row that ends the page moves with its note', () => {
@@ -259,13 +235,11 @@ describe('a row with room for one note line below it', () => {
       'INTRO1 INTRO2 INTRO3 INTRO4 R1a R1b R2a R2b R3a R3b R4a R4b R5a R5b R6a R6b R7a R7b | ',
       'R8a R8b1 TAIL | 1',
     ]);
-    expect(laid.fixedPoint).toBe(true);
     // A warm pass that reaches the same shape from a layout where row 8 had room agrees.
     const session = createLayoutSession();
     layoutProbe(body(INTRO), lastNotes, session, 1);
     const warm = layoutProbe(body(INTRO4), lastNotes, session, 2);
     expect(pages(warm.layout)).toEqual(pages(laid.layout));
-    expect(warm.fixedPoint).toBe(true);
   });
 
   test('a rotated referencing cell takes its row band', () => {
@@ -284,7 +258,6 @@ describe('a row with room for one note line below it', () => {
       'INTRO1 INTRO2 R1a R1b1 R2a R2b R3a R3b R4a R4b | 1',
       'R5a R5b2 R6a R6b R7a R7b R8a R8b TAIL | 2',
     ]);
-    expect(laid.fixedPoint).toBe(true);
   });
 });
 
@@ -310,9 +283,6 @@ describe('a multi-line referencing row', () => {
       'INTRO1 INTRO2 R1a R1b1 R2a R2b R3a R3b R4a R4b R5a1 R5a2 R5b2 | 1,2',
       'R5a3 R6a R6b R7a R7b R8a R8b TAIL | ',
     ]);
-    const { band } = bandOf(laid, 2);
-    expect(band.bottom - band.top).toBeCloseTo(14, 3);
-    expect(laid.fixedPoint).toBe(true);
     expectComplete(laid.layout, ['INTRO1', 'INTRO2', ...lines, 'TAIL'], [1, 2]);
   });
 
@@ -322,20 +292,17 @@ describe('a multi-line referencing row', () => {
       'INTRO1 INTRO2 R1a R1b1 R2a R2b R3a R3b R4a R4b | 1',
       'R5a1 R5a2 R5a3 R5b2 R6a R6b R7a R7b R8a R8b TAIL | 2',
     ]);
-    expect(laid.fixedPoint).toBe(true);
     expectComplete(laid.layout, ['INTRO1', 'INTRO2', ...lines, 'TAIL'], [1, 2]);
   });
 
-  test('a row that the body alone moves publishes no hold', () => {
-    // Nine introduction lines leave 16pt, and the row that cannot split needs 56pt. It
-    // moves for body reasons, so the page before it reserves nothing to keep it out.
+  test('a row that does not fit the rest of the page moves with its note', () => {
+    // Nine introduction lines leave 16pt, and the row that cannot split needs 56pt.
     const pushed = rows(4, new Map([[3, 1]]), (n, spec) =>
       n === 3 ? { ...spec, trPr: '<w:cantSplit/>', first: para('R3a', 4) } : spec
     );
     const laid = layoutProbe(para('INTRO', 9) + tbl(pushed) + TAIL, new Map([[1, 1]]));
     expect(pages(laid.layout)[1]).toStartWith('R3a1 R3a2 R3a3 R3a4 R3b1');
-    expect(laid.reserves.get(0) ?? 0).toBe(0);
-    expect(laid.fixedPoint).toBe(true);
+    expect(opensOn(laid.layout, 1)).toBe(1);
   });
 });
 
@@ -357,8 +324,6 @@ describe('legal breaks inside a multi-line referencing row', () => {
       'INTRO1 R1a R1b R2a R2b R3a R3b R4a R4b R5a1 R5a2 R5b1 | 1',
       'R5a3 R6a R6b R7a R7b R8a R8b TAIL | ',
     ]);
-    expect(bandOf(laid, 1).band.bottom - bandOf(laid, 1).band.top).toBeCloseTo(14, 3);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a three-line paragraph under widow control keeps the row whole', () => {
@@ -375,11 +340,7 @@ describe('legal breaks inside a multi-line referencing row', () => {
       'INTRO1 R1a R1b R2a R2b R3a R3b R4a R4b R5a1 R5a2 R5a3 R5b1 | 1',
       'R6a R6b R7a R7b R8a R8b TAIL | 1c',
     ]);
-    const { band, table } = bandOf(laid, 1);
-    const row = table.rows.find((r) => r.rowIndex === 4)!;
-    expect(band.bottom).toBeCloseTo(row.box.y + row.box.height, 3);
     expect(noteLines(laid.layout, 0, 1)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a paragraph that keeps its lines together keeps the row whole', () => {
@@ -395,7 +356,6 @@ describe('legal breaks inside a multi-line referencing row', () => {
       'R6a R6b R7a R7b R8a R8b TAIL | 1c',
     ]);
     expect(noteLines(laid.layout, 0, 1)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('widow control moves the split to the first legal break', () => {
@@ -413,7 +373,6 @@ describe('legal breaks inside a multi-line referencing row', () => {
       'R5a3 R5a4 R6a R6b R7a R7b R8a R8b TAIL | ',
     ]);
     expect(noteLines(laid.layout, 0, 1)).toBe(4);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('in compatibility mode 14 a cell paragraph under widow control breaks anywhere', () => {
@@ -428,7 +387,6 @@ describe('legal breaks inside a multi-line referencing row', () => {
       'INTRO1 R1a R1b R2a R2b R3a R3b R4a R4b R5a1 R5a2 R5b1 | 1',
       'R5a3 R6a R6b R7a R7b R8a R8b TAIL | ',
     ]);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('in compatibility mode 14 a cell paragraph that keeps its lines breaks anywhere', () => {
@@ -444,7 +402,6 @@ describe('legal breaks inside a multi-line referencing row', () => {
       'R5a3 R6a R6b R7a R7b R8a R8b TAIL | ',
     ]);
     expect(noteLines(laid.layout, 0, 1)).toBe(4);
-    expect(laid.fixedPoint).toBe(true);
   });
 });
 
@@ -460,9 +417,13 @@ describe('a row that cannot continue below its reference line', () => {
   const after8 = (xml: string) =>
     xml.replaceAll('w:after="0" w:line="280"', 'w:after="160" w:line="280"');
   const rowBand = (laid: Laid) => {
-    const { band, table } = bandOf(laid, 1);
+    const page = laid.layout.pages[citedOn(laid.layout, 1)]!;
+    const table = page.fragments.find((f): f is TableFragmentRecord => f.kind === 'table')!;
     const row = table.rows.find((r) => r.rowIndex === 4)!;
-    expect(band.bottom).toBeCloseTo(row.box.y + row.box.height, 3);
+    // The note area begins below the whole row.
+    expect(page.footnotes!.box.y - page.contentBox.y).toBeGreaterThanOrEqual(
+      row.box.y + row.box.height - 0.001
+    );
     return row;
   };
 
@@ -478,7 +439,6 @@ describe('a row that cannot continue below its reference line', () => {
     ]);
     expect(rowBand(laid).placesWhole).toBe(true);
     expect(noteLines(laid.layout, 0, 1)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('an exact-height row keeps its height and splits the note', () => {
@@ -492,7 +452,6 @@ describe('a row that cannot continue below its reference line', () => {
     ]);
     expect(rowBand(laid).box.height).toBeCloseTo(30, 3);
     expect(noteLines(laid.layout, 0, 1)).toBe(3);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('rows with space after keep it below the reference line', () => {
@@ -501,13 +460,11 @@ describe('a row that cannot continue below its reference line', () => {
     expect(pages(laid.layout)[0]).toBe('R1a R1b R2a R2b R3a R3b R4a R4b R5a R5b1 | 1');
     expect(noteLines(laid.layout, 0, 1)).toBe(2);
     expect(rowBand(laid).box.height).toBeCloseTo(22, 3);
-    expect(laid.fixedPoint).toBe(true);
     // With a 5pt spacer, two lines fit below the space after and three below the line. The
     // row keeps its space after, so the note places two lines.
     const tight = layoutProbe(spacer(5) + after8(tbl(rows(9, refs))) + TAIL, new Map([[1, 6]]));
     expect(pages(tight.layout)[0]).toBe('R1a R1b R2a R2b R3a R3b R4a R4b R5a R5b1 | 1');
     expect(noteLines(tight.layout, 0, 1)).toBe(2);
-    expect(tight.fixedPoint).toBe(true);
   });
 
   test('an at-least row keeps its minimum height and splits the note', () => {
@@ -530,7 +487,6 @@ describe('a row that cannot continue below its reference line', () => {
     expect(row.box.height).toBeCloseTo(25, 3);
     expect(row.placesWhole).toBeUndefined();
     expect(noteLines(laid.layout, 0, 1)).toBe(4);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   // Reference probe al_m0: without compatibility mode 15, the at-least row moves whole to
@@ -557,7 +513,6 @@ describe('a referencing row that splits at the page end', () => {
         const laid = layoutProbe(INTRO + tbl(tall) + TAIL, new Map([[1, 2]]), undefined, 1, mode);
         const refPage = pages(laid.layout).findIndex((text) => text.includes('R3b1'));
         expect(openings(laid.layout)[refPage]).toEqual([1]);
-        expect(laid.fixedPoint).toBe(true);
       }
     });
   }
@@ -579,19 +534,16 @@ describe('a referencing row that splits at the page end', () => {
     expect(refPage).toBe(0);
     expect(openings(laid.layout)[0]).toEqual([1]);
     expect(noteLines(laid.layout, 0, 1)).toBe(2);
-    expect(laid.fixedPoint).toBe(true);
   });
 });
 
-describe('rows that keep the whole-table band', () => {
+describe('a note stays on the page of its reference', () => {
   const refs = new Map([[5, 1]]);
   const notes = new Map([[1, 1]]);
 
-  const tableBand = (laid: Laid, noteId: number) => {
-    const { band, table } = bandOf(laid, noteId);
-    expect(band.top).toBeCloseTo(table.box.y, 3);
-    expect(band.bottom).toBeCloseTo(table.box.y + table.box.height, 3);
-    expect(band.evictable).toBe(false);
+  const together = (laid: Laid) => {
+    expect(citedOn(laid.layout, 1)).toBeGreaterThanOrEqual(0);
+    expect(opensOn(laid.layout, 1)).toBe(citedOn(laid.layout, 1));
   };
 
   test('a reference in a vertically merged cell that spans rows', () => {
@@ -602,34 +554,34 @@ describe('rows that keep the whole-table band', () => {
           ? { ...spec, secondTcPr: '<w:vMerge/>', second: cite('') }
           : spec
     );
-    tableBand(layoutProbe(INTRO + tbl(merged) + TAIL, notes), 1);
+    together(layoutProbe(INTRO + tbl(merged) + TAIL, notes));
   });
 
   test('a row that keeps with the next row', () => {
     const kept = rows(8, refs, (n, spec) =>
       n === 5 ? { ...spec, first: cite('R5a', undefined, '<w:keepNext/>') } : spec
     );
-    tableBand(layoutProbe(INTRO + tbl(kept) + TAIL, notes), 1);
+    together(layoutProbe(INTRO + tbl(kept) + TAIL, notes));
   });
 
   test('a reference in an authored header row', () => {
     const header = rows(8, new Map([[1, 1]]), (n, spec) =>
       n === 1 ? { ...spec, trPr: '<w:tblHeader/>' } : spec
     );
-    tableBand(layoutProbe(INTRO + tbl(header) + TAIL, notes), 1);
+    together(layoutProbe(INTRO + tbl(header) + TAIL, notes));
   });
 
   test('a positioned table', () => {
     const floating =
       '<w:tblpPr w:leftFromText="0" w:rightFromText="0" w:vertAnchor="text" w:tblpY="0"/>';
-    tableBand(layoutProbe(INTRO + tbl(rows(8, refs), floating) + TAIL, notes), 1);
+    together(layoutProbe(INTRO + tbl(rows(8, refs), floating) + TAIL, notes));
   });
 });
 
-describe('rows that take the row band but do not move', () => {
+describe('rows at the start of a page', () => {
   test('the first body row under repeated header rows', () => {
     // Row 9 opens page 2 under the repeated header row. Moving it would reopen page 3 the
-    // same way, so its band never evicts.
+    // same way, so it stays with its note.
     const refs = new Map([[9, 1]]);
     const laid = layoutProbe(
       INTRO +
@@ -637,14 +589,8 @@ describe('rows that take the row band but do not move', () => {
         TAIL,
       new Map([[1, 1]])
     );
-    const { band, table, page } = bandOf(laid, 1);
-    expect(page).toBe(1);
-    const header = table.rows[0]!;
-    const row = table.rows[1]!;
-    expect(header.isHeaderRepeat).toBe(true);
-    expect(band.top).toBeCloseTo(row.box.y, 3);
-    expect(band.blockTop).toBeCloseTo(row.box.y - header.box.height, 3);
-    expect(band.evictable).toBe(false);
+    expect(pages(laid.layout)[1]).toStartWith('R1a R1b R9a R9b1');
+    expect(opensOn(laid.layout, 1)).toBe(1);
   });
 
   test('a row taller than the page keeps every line and its note', () => {
@@ -665,20 +611,15 @@ describe('rows that take the row band but do not move', () => {
       'T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 | ',
       'T17 T18 T19 T20 R5a R5b R6a R6b TAIL | ',
     ]);
-    const { band } = bandOf(laid, 1);
-    expect(band.pageEndRow).toBeDefined();
-    expect(continuedRow(bodyOnlyPage(laid.layout.pages[1]!))?.id).toBe(band.pageEndRow!.id);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a row below a row that keeps with it', () => {
     const kept = rows(8, new Map([[5, 1]]), (n, spec) =>
       n === 4 ? { ...spec, first: cite('R4a', undefined, '<w:keepNext/>') } : spec
     );
-    const { band, table } = bandOf(layoutProbe(INTRO + tbl(kept) + TAIL, new Map([[1, 1]])), 1);
-    const row = table.rows.find((r) => r.rowIndex === 4)!;
-    expect(band.top).toBeCloseTo(row.box.y, 3);
-    expect(band.evictable).toBe(false);
+    const { layout } = layoutProbe(INTRO + tbl(kept) + TAIL, new Map([[1, 1]]));
+    expect(citedOn(layout, 1)).toBeGreaterThanOrEqual(0);
+    expect(opensOn(layout, 1)).toBe(citedOn(layout, 1));
   });
 });
 
@@ -726,7 +667,6 @@ describe('a whole row taller than the page before mode 15', () => {
       // Note 1 continues without a mark; note 2 opens with its own mark.
       expect(notesOn(laid.layout, at + 1)).toEqual(['1c:-', '2:2']);
       expect(noteLines(laid.layout, at + 1, 1)).toBe(2);
-      expect(laid.fixedPoint).toBe(true);
     }
   });
 
@@ -753,12 +693,10 @@ describe('a whole row taller than the page before mode 15', () => {
       (f): f is TableFragmentRecord => f.kind === 'table'
     )!;
     expect(table.rows[0]?.isHeaderRepeat).toBe(true);
-    expect(bandOf(laid, 1).band.rowOverflowsPage).toBeUndefined();
     // The row page has no footnote area; the next page opens the whole note with its mark.
     expect(laid.layout.pages[at]!.footnotes).toBeUndefined();
     expect(notesOn(laid.layout, at + 1)).toEqual(['1:1']);
     expect(noteLines(laid.layout, at + 1, 1)).toBe(3);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a note carried from the page before keeps the row notes behind it', () => {
@@ -792,7 +730,6 @@ describe('a whole row taller than the page before mode 15', () => {
     expect(opened(2)).toBe(lastOf(1));
     expect(notesOn(laid.layout, opened(2))).toEqual(['1c:-', '2:2']);
     expect(noteLines(laid.layout, opened(2), 2)).toBe(3);
-    expect(laid.fixedPoint).toBe(true);
   });
 
   test('a single note referenced past the bottom margin stays on the row page', () => {
@@ -801,7 +738,6 @@ describe('a whole row taller than the page before mode 15', () => {
     const at = rowPage(laid.layout);
     expect(notesOn(laid.layout, at)).toEqual(['1:1']);
     expect(notesOn(laid.layout, at + 1)).toEqual([]);
-    expect(laid.fixedPoint).toBe(true);
   });
 });
 
@@ -817,7 +753,6 @@ test('a short split row moves with its footnote when only the reference line fit
   const end = ['T1', 'T2', 'T3', 'T4', 'R10b', 'TAIL'];
   expect(pages(laid.layout)).toEqual([start.join(' ') + ' | ', 'T1 T2 T3 T4 R10b1 TAIL | 1']);
   expectComplete(laid.layout, [...start, ...end], [1]);
-  expect(laid.fixedPoint).toBe(true);
 });
 
 test('changing the length of a split row updates the note reserve in a reused session', () => {
@@ -838,6 +773,5 @@ test('changing the length of a split row updates the note reserve in a reused se
     const first = pages(warm.layout)[0]!;
     // With the separator and both note lines, only the four-line row fits whole.
     expect(first.includes('R10b1')).toBe(count > 4);
-    expect(warm.fixedPoint).toBe(true);
   }
 });

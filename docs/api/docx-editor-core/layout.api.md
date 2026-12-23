@@ -72,14 +72,6 @@ export function applyLineSpacing(spacing: ParagraphLineSpacing, naturalHeight: n
 };
 
 // @public
-export function attachNotesToLayout(layout: SemanticLayout, allRefs: readonly PageRefHit[], input: NotesLayoutInput, options?: {
-    readonly fallbackReasons?: readonly NotePaginationFallbackReason[];
-    readonly memo?: unknown;
-    readonly paragraphSectionIndex?: ReadonlyMap<string, number>;
-    readonly partial?: boolean;
-}): NotesAttachResult;
-
-// @public
 export const AUTO_PARAGRAPH_SPACING_PT = 14;
 
 // @public
@@ -202,9 +194,6 @@ export const boundedStructuralFontValidator: FontByteValidator;
 
 // @public
 export function buildNumberingIndex(root: OoxmlElement | null | undefined, pictureBulletPixelHeight?: (relationshipId: string) => number | undefined): NumberingIndex;
-
-// @public
-export function buildPageRefIndex(allRefs: readonly PageRefHit[]): PageRefIndex;
 
 // @public
 export function buildStyleCascadeTable(stylesRoot: OoxmlElement | null, themeFonts?: ThemeFonts, settingsRoot?: OoxmlElement | null, defaultLanguage?: string | null): StyleCascadeTable;
@@ -564,15 +553,6 @@ export function compoundBorderStrokesForExtentPt(val: string, extentPt: number):
 
 // @public
 export function computeDoubleBorderMetricsPt(widthPt: number): CompoundBorderMetrics;
-
-// @public
-export function computeFootnoteReserves(layout: SemanticLayout, allRefs: readonly PageRefHit[], input: NotesLayoutInput, noteMarks: NoteMarkContext,
-passMemo?: unknown,
-previousReserves?: ReadonlyMap<number, number>): {
-    readonly reasons: readonly NotePaginationFallbackReason[];
-    readonly reserves: ReadonlyMap<number, number>;
-    readonly stable: boolean;
-};
 
 // @public
 export function contentControlAtPoint(layout: SemanticLayout, pageIndex: number, point: HitPoint): ContentControlBoundaryRecord | null;
@@ -1421,9 +1401,6 @@ export interface FieldLinkRegistry {
 }
 
 // @public
-export function filterRefsOnPage(page: PageRecord, allRefs: readonly PageRefHit[], refIndex?: PageRefIndex): readonly PageRefHit[];
-
-// @public
 export function findDrawingOverlayFrameInLayout(layout: SemanticLayout, drawingNodeId: string, preferPage?: number): DrawingOverlayFrame | null;
 
 // @public
@@ -1766,9 +1743,6 @@ export function formatUpperLetter(value: number): string;
 
 // @public
 export function formatUpperRoman(value: number): string;
-
-// @public
-export function fragmentOwnsAtomOffset(fragment: ParagraphFragmentRecord, atomOffset: number): boolean;
 
 // @public
 export function fragmentsOfParagraph(layout: SemanticLayout, paragraphId: string): ParagraphFragmentRecord[];
@@ -2686,12 +2660,6 @@ export const MAX_MARKER_TEXT_LENGTH = 64;
 export const MAX_NOTE_FRAGMENTS = 512;
 
 // @public
-export const MAX_NOTE_OVERFLOW_PAGES = 256;
-
-// @public @deprecated
-export const MAX_NOTE_REFLOW_ATTEMPTS = 64;
-
-// @public
 export const MAX_NOTES_LAID_OUT = 10000;
 
 // @public
@@ -2831,30 +2799,11 @@ export interface NoteMarkContext {
 export function noteMarkKey(noteKind: NoteKind$1, noteId: number): string;
 
 // @public
-export type NotePaginationFallbackReason = NoteLayoutFallbackReason | 'note-reflow-exhausted' | 'note-area-fragment-limit' | 'note-overflow-page-limit'
-/**
-* Overflow/drain iteration placed zero note stories while carry/pending remained —
-* abort rather than minting blank separator-only sheets up to the page budget.
-*/
-| 'note-overflow-stalled'
-/** A single note line exceeds the full content column; content is not placed overflowing. */
-| 'note-line-exceeds-page';
-
-// @public
 export interface NoteReferenceSite {
     readonly customMarkFollows?: boolean;
     readonly noteId: number;
     readonly pageIndex?: number;
     readonly sectionIndex: number;
-}
-
-// @public
-export interface NotesAttachResult {
-    // (undocumented)
-    readonly fallbackReasons: readonly NotePaginationFallbackReason[];
-    // (undocumented)
-    readonly layout: SemanticLayout;
-    readonly noteMarks: NoteMarkContext;
 }
 
 // @public
@@ -3210,9 +3159,6 @@ export interface PageRefFieldProjection {
     readonly calibration: PageRefCalibrationCell;
     readonly targetParagraphId: string;
 }
-
-// @public
-export type PageRefIndex = ReadonlyMap<string, readonly PageRefHit[]>;
 
 // @public
 export function pageRefPageNumbersFromLayout(layout: SemanticLayout): (targetParagraphId: string) => string | null;
@@ -4497,17 +4443,8 @@ export interface SemanticLayoutOptions {
     // (undocumented)
     readonly measurer: TextMeasurer;
     readonly noteMarks?: NoteMarkContext;
-    // @internal
-    readonly noteRoundBlockLimit?: number;
-    // @internal
-    readonly noteRoundContext?: object;
     readonly notes?: NotesLayoutInput;
     readonly numberingIndex?: NumberingIndex;
-    readonly pageBottomReserves?: ReadonlyMap<number, number>;
-    // @internal
-    readonly pageBottomReservesFollowFlow?: boolean;
-    // @internal
-    readonly pageBottomReservesFromPreviousPass?: boolean;
     readonly pageMarginSettings?: Pick<PageMarginSettings, 'mirrorMargins' | 'gutterAtTop'>;
     readonly paragraphLineUnitPt?: number;
     readonly producer?: string;

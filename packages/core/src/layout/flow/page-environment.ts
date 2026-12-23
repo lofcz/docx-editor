@@ -473,7 +473,7 @@ export function sheetOf(
     insetsFor: () => insetsAt(place, sheetIndex),
     completedPages: [],
     ...(properties.pageBorders ? { pageBorders: properties.pageBorders } : {}),
-  }).overflowShellAt(sheetIndex, box);
+  }).shellAt(sheetIndex, box);
   const header = shown(stories.header, fields);
   const footer = shown(stories.footer, fields);
   return {

@@ -23,6 +23,7 @@ import type { NotesLayoutInput } from '../note-layout-input.ts';
 import type { NoteMarkContext } from '../note-projection.ts';
 import { noteStoryOptions } from '../note-story-options.ts';
 import type { NoteAreaRecord } from '../semantic-records.ts';
+import { sameNotesInput } from './same-notes.ts';
 
 /** The text area of a page, as its notes see it. */
 export interface NotesPage {
@@ -62,11 +63,14 @@ export class NoteStories {
 
   /**
    * The notes whose text is another one than in `before`, or all where the pages hold another
-   * separator or notice with them.
+   * separator or notice with them, or where a setting of the notes is another one.
    */
   changedSince(before: NoteStories): ReadonlySet<string> {
     const scopes = new Set([...this.nodes.keys(), ...before.nodes.keys()]);
-    if (!sameList(this.shared, before.shared)) return scopes;
+    const { footnotesPart, endnotesPart } = before.input;
+    const settings = { ...this.input, footnotesPart, endnotesPart };
+    if (!sameList(this.shared, before.shared) || !sameNotesInput(before.input, settings))
+      return scopes;
     return new Set(
       [...scopes].filter((scope) => this.nodes.get(scope) !== before.nodes.get(scope))
     );

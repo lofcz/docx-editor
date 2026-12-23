@@ -13,8 +13,6 @@ import {
   resolveEndnoteProperties,
   resolveFootnoteProperties,
 } from '../../store/package/note-properties.ts';
-import { layoutNoteCached } from '../note-layout.ts';
-import { noteStoryCacheFor } from '../note-pagination-cache.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
@@ -154,12 +152,8 @@ describe('a renumbered note is measured, not just relettered', () => {
 
 // `order` is the citation order in the body. The notes part keeps its notes in id order, as a
 // new note is appended to it, so an earlier note's paragraph is unchanged by the insertion.
-function notesDoc(
-  order: readonly number[],
-  extra = '',
-  separator = true,
-  kind: 'footnote' | 'endnote' = 'footnote'
-): Uint8Array {
+function notesDoc(order: readonly number[], extra = ''): Uint8Array {
+  const kind = 'footnote';
   const words = ['', 'One.', 'Two.', 'Three.'];
   const body = order
     .map(
@@ -192,9 +186,7 @@ function notesDoc(
     ),
     [`word/${kind}s.xml`]: strToU8(
       `<w:${kind}s xmlns:w="${W}">` +
-        (separator
-          ? `<w:${kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:${kind}>`
-          : '') +
+        `<w:${kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:${kind}>` +
         `${notes}</w:${kind}s>`
     ),
   });
@@ -207,11 +199,11 @@ function noteAreaText(
     readonly cache: ReturnType<typeof createParagraphLayoutCache>;
     readonly session?: ReturnType<typeof createLayoutSession>;
     readonly numFmt?: string;
-    readonly separator?: boolean;
-    readonly countStory?: () => void;
+    /** Runs that every note shows after its own mark. */
+    readonly extra?: string;
   }
 ): string[] {
-  const loaded = readOoxmlPackage(notesDoc(order, '', pass.separator));
+  const loaded = readOoxmlPackage(notesDoc(order, pass.extra));
   if (!loaded.ok) throw new Error(loaded.reason);
   const part = loaded.package.parts.get(loaded.package.mainDocumentPart)!;
   const fp = resolveFootnoteProperties({ numFmt: pass.numFmt ?? 'decimal' } as never, undefined);
@@ -226,16 +218,6 @@ function noteAreaText(
     measurer,
     producer: 'probe',
     cache: pass.cache,
-    ...(pass.countStory
-      ? {
-          // The note story selects its link projector once at the start of layout.
-          projectLinkForPart: () => {
-            pass.countStory!();
-            return undefined;
-          },
-          linkRelsEpoch: 'fixed',
-        }
-      : {}),
   };
   const layout = layoutSemanticDocument(part, pass.revision, {
     measurer,
@@ -278,6 +260,16 @@ describe("a note's own mark follows its renumbering", () => {
     ]);
   });
 
+  // A w:footnoteReference inside a note (CT_FtnEdnRef, ECMA-376 Part 1, 17.11.14) shows the
+  // number of the note it names, so that number can change while the note keeps its own.
+  test('a note that names another note shows its new number', () => {
+    const cache = createParagraphLayoutCache();
+    const session = createLayoutSession();
+    const extra = '<w:r><w:footnoteReference w:id="2"/></w:r>';
+    expect(noteAreaText([1, 2], { revision: 1, cache, session, extra })[0]).toBe('12 One.');
+    expect(noteAreaText([1, 3, 2], { revision: 2, cache, session, extra })[0]).toBe('13 One.');
+  });
+
   test('unchanged marks still reuse the note paragraphs from the break cache', () => {
     const cache = createParagraphLayoutCache();
     noteAreaText([1, 2], { revision: 1, cache });
@@ -286,90 +278,3 @@ describe("a note's own mark follows its renumbering", () => {
     expect(cache.size).toBe(entries);
   });
 });
-
-// A w:footnoteRef (CT_Empty, ECMA-376 Part 1 §17.11.13) shows the
-// number of its w:footnote (CT_FtnEdn, §17.11.10).
-test('reserving space and attaching the same three notes lays out each story once', () => {
-  let starts = 0;
-  const text = noteAreaText([1, 2, 3], {
-    revision: 1,
-    cache: createParagraphLayoutCache(),
-    session: createLayoutSession(),
-    // Use the default rule. An authored separator has its own layout.
-    separator: false,
-    countStory: () => {
-      starts++;
-    },
-  });
-  expect(text).toEqual(['1 One.', '2 Two.', '3 Three.']);
-  expect(starts).toBe(3);
-});
-
-function reservedStory(extra = '', kind: 'footnote' | 'endnote' = 'footnote') {
-  const pkg = readOoxmlPackage(notesDoc([1, 2], extra, false, kind));
-  if (!pkg.ok) throw new Error(pkg.reason);
-  const part = resolveNotesPart(pkg.package, kind);
-  const reserve = {
-    marks: new Map([
-      [`${kind}:1`, '1'],
-      [`${kind}:2`, '2'],
-    ]),
-  };
-  const options = { measurer, producer: 'mark-reuse' };
-  const laid = layoutNoteCached(
-    part,
-    1,
-    400,
-    { ...options, noteMarks: reserve },
-    noteStoryCacheFor(reserve)
-  );
-  expect(laid).toBeTruthy();
-  return {
-    laid,
-    attach(mark: string | null, reservedMarkText?: string, width = 400) {
-      // When the editor opens a prefix, the next page has no number yet.
-      const marks = { marks: new Map([[`${kind}:1`, mark]]), reservedMarkText };
-      return layoutNoteCached(
-        part,
-        1,
-        width,
-        { ...options, noteMarks: marks },
-        noteStoryCacheFor(marks, reserve)
-      );
-    },
-  };
-}
-
-test('an opening prefix can use a reserved note only with the same mark and geometry', () => {
-  const { laid, attach } = reservedStory();
-  expect(attach('1')).toBe(laid);
-  expect(attach('2')).not.toBe(laid);
-  expect(attach(null)).not.toBe(laid);
-  expect(attach('1', '88')).not.toBe(laid);
-  expect(attach('1', undefined, 390)).not.toBe(laid);
-});
-
-// A w:footnoteReference or w:endnoteReference (CT_FtnEdnRef, §§17.11.14,
-// 17.11.7) reads the target's number. An unexpected ID on w:footnoteRef
-// or w:endnoteRef (CT_Empty, §§17.11.13, 17.11.6) can do the same.
-for (const kind of ['footnote', 'endnote'] as const) {
-  test(`an unchanged ${kind} can reuse its own mark`, () => {
-    const { laid, attach } = reservedStory('', kind);
-    expect(attach('1')).toBe(laid);
-    expect(attach('2')).not.toBe(laid);
-  });
-
-  for (const tag of [`${kind}Reference`, `${kind}Ref`]) {
-    test(`a nested w:${tag} with an ID must use the marks of the current prefix`, () => {
-      const { laid, attach } = reservedStory(`<w:r><w:${tag} w:id="2"/></w:r>`, kind);
-      const text = (value: typeof laid) =>
-        value?.fragments
-          .flatMap((f) =>
-            f.kind === 'paragraph' ? f.lines.flatMap((l) => l.spans.map((s) => s.text)) : []
-          )
-          .join('');
-      expect(text(laid)).toBe('12 One.');
-      expect(text(attach('1'))).toBe('1 One.');
-    });
-  }
-}

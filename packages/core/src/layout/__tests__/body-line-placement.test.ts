@@ -23,7 +23,7 @@ import { createLayoutSession } from '../layout-session.ts';
 import { frozenLine, type PendingLine } from '../pending-line.ts';
 import { DEFAULT_RUN_STYLE } from '../run-style.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import type { OoxmlPart } from '../../store/package/ooxml-package.ts';
 import type { InlineDrawingRecord } from '../drawing-layout.ts';
 import type { LineRecord, SemanticLayout, StyleSpanRecord } from '../semantic-records.ts';

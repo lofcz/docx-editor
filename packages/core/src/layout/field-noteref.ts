@@ -70,7 +70,7 @@ export interface NoteRefSectionRange {
 /**
  * What NOTEREF resolution numbers against: the section bounds of the SAME walk that resolves
  * the fields, paired with the per-section note properties the notes pass numbers with —
- * the exact pairing `attachNotesToLayout` uses, so field and note area agree by construction.
+ * the exact pairing the note areas use, so field and note area agree by construction.
  */
 export interface NoteRefNumberingInput {
   readonly sections: readonly NoteRefSectionRange[];

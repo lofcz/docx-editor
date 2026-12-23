@@ -1,12 +1,3 @@
-import type { SemanticLayoutOptions } from '../semantic-layout-options.ts';
-import { createPageContentInsets } from '../page-furniture-insets.ts';
-import { registerCharacterHeaderPages } from '../character-header-pages.ts';
-import { layoutWithCharacterHeaders } from '../character-header-layout.ts';
-import {
-  headerStoryForPage,
-  characterHeaderReserveHeight,
-  characterHeaderPageToken,
-} from '../character-header-pages.ts';
 import { expect, test } from 'bun:test';
 import { applyTreeOp } from '@docx-editor.dev/core/store';
 import { readOoxmlPart, serializeOoxmlPart } from '../../store/package/ooxml-tree.ts';
@@ -400,62 +391,6 @@ test('page geometry edits reset live header reserves', () => {
   expect(warm.pages[0]!.contentBox.y).toBe(15);
 });
 
-/**
- * The first answer of a mocked run, with a header taller than the projected one. A first pass
- * whose header heights all hold settles without projected passes, so these tests start from a
- * height that moves to reach the projected passes they check.
- */
-function tallerFirstHeader(layout: SemanticLayout): SemanticLayout {
-  const [first, ...rest] = layout.pages;
-  const header = first!.header!;
-  return {
-    ...layout,
-    pages: [
-      { ...first!, header: { ...header, box: { ...header.box, height: header.box.height + 10 } } },
-      ...rest,
-    ],
-  };
-}
-
-for (const value of ['Alpha', 'Alpha Beta Gamma Delta Epsilon Zeta']) {
-  test(`stable live header avoids a reserve-only repeat: ${value}`, () => {
-    const f = fixture(p(value, 'Base'));
-    const tall = tallerFirstHeader(f.laid);
-    const session = createLayoutSession();
-    const options = { ...f.options, session };
-    let calls = 0;
-    const tokens: string[] = [];
-    const run = (input: SemanticLayoutOptions) => {
-      calls += 1;
-      tokens.push(characterHeaderPageToken(input.furniture!));
-      headerStoryForPage(input.furniture, 'default', 0);
-      characterHeaderReserveHeight(input.furniture, 0);
-      return calls === 1 ? tall : f.laid;
-    };
-    layoutWithCharacterHeaders(f.main, options, run);
-    expect(calls).toBe(2);
-    const lastToken = tokens.at(-1);
-    layoutWithCharacterHeaders(f.main, options, run);
-    expect(calls).toBe(3);
-    expect(tokens.at(-1)).toBe(lastToken);
-  });
-}
-
-test('a projected header without an inset read does not reserve the shared page', () => {
-  const f = fixture(p('Alpha Beta Gamma Delta Epsilon Zeta', 'Base'));
-  const tall = tallerFirstHeader(f.laid);
-  let calls = 0;
-  layoutWithCharacterHeaders(f.main, f.options, (input) => {
-    calls += 1;
-    // A continued section shares the sheet. Simulate its late story resolution
-    // after an earlier section already consumed that sheet's inset.
-    characterHeaderReserveHeight(input.furniture, 0);
-    headerStoryForPage(input.furniture, 'default', 0);
-    return calls === 1 ? tall : f.laid;
-  });
-  expect(calls).toBe(2);
-});
-
 test('continuous sections share a page without losing warm header geometry', () => {
   const f = fixture(p('Alpha', 'Base'));
   const section = (continuous: boolean) =>
@@ -495,62 +430,7 @@ test('continuous sections share a page without losing warm header geometry', () 
   expect(text(warm)).toEqual(text(cold));
 });
 
-test('an exact negative margin never admits an ignored header reserve', () => {
-  const f = fixture(p('Alpha', 'Base'));
-  const furniture = { ...f.options.furniture };
-  let reads = 0;
-  registerCharacterHeaderPages(furniture, {
-    token: 'negative-margin-control',
-    reserveHeight: () => {
-      reads += 1;
-      return 50;
-    },
-    resolve: (variant) => furniture.headers.get(variant),
-  });
-  const inset = createPageContentInsets({
-    furniture,
-    pageHeight: 140,
-    marginTop: -15,
-    marginBottom: 15,
-    headerDistance: 5,
-    footerDistance: 5,
-    pageIndexStart: 0,
-  })(0);
-  expect(inset.top).toBe(15);
-  expect(reads).toBe(0);
-});
-
-test('an absent header never admits a reserve', () => {
-  const furniture = {
-    titlePage: false,
-    evenAndOddHeaders: false,
-    headers: new Map(),
-    footers: new Map(),
-  };
-  let reads = 0;
-  registerCharacterHeaderPages(furniture, {
-    token: 'absent-header-control',
-    reserveHeight: () => {
-      reads += 1;
-      return 50;
-    },
-    resolve: () => undefined,
-  });
-  expect(
-    createPageContentInsets({
-      furniture,
-      pageHeight: 140,
-      marginTop: 15,
-      marginBottom: 15,
-      headerDistance: 5,
-      footerDistance: 5,
-      pageIndexStart: 0,
-    })(0).top
-  ).toBe(15);
-  expect(reads).toBe(0);
-});
-
-test('an ignored tall header does not enlarge a following shared-page inset', () => {
+test('a tall header over a negative margin moves neither its page nor the next one', () => {
   const f = fixture(p('Alpha', 'Base'));
   const tall = {
     ...f.options.furniture,
@@ -571,30 +451,18 @@ test('an ignored tall header does not enlarge a following shared-page inset', ()
       ],
     ]),
   };
-  let positiveInset = 0;
-  layoutWithCharacterHeaders(
-    f.main,
-    { ...f.options, sectionFurniture: [tall, f.options.furniture] },
-    (input) => {
-      const common = {
-        pageHeight: 140,
-        marginBottom: 15,
-        headerDistance: 5,
-        footerDistance: 5,
-        pageIndexStart: 0,
-      };
-      createPageContentInsets({ ...common, marginTop: -15, furniture: input.sectionFurniture![0] })(
-        0
-      );
-      positiveInset = createPageContentInsets({
-        ...common,
-        marginTop: 15,
-        furniture: input.sectionFurniture![1],
-      })(0).top;
-      return f.laid;
-    }
+  // A negative top margin keeps its place under any header (w:pgMar, ECMA-376 Part 1, 17.6.11).
+  const sect = (top: number, continuous = false) =>
+    `<w:sectPr>${continuous ? '<w:type w:val="continuous"/>' : ''}<w:pgSz w:w="2400" w:h="2800"/><w:pgMar w:top="${top}" w:bottom="300" w:left="200" w:right="200" w:header="100"/></w:sectPr>`;
+  const main = part(
+    `<w:document xmlns:w="${W}"><w:body>${p('Alpha', 'Base')}<w:p><w:pPr>${sect(-300)}</w:pPr></w:p>${p('Beta', '', true)}${sect(300, true)}</w:body></w:document>`,
+    '/word/document.xml'
   );
-  expect(positiveInset).toBe(15);
+  const laid = layoutSemanticDocument(main, 1, {
+    ...f.options,
+    sectionFurniture: [tall, f.options.furniture],
+  });
+  expect(laid.pages.map((page) => page.contentBox.y - page.box.y)).toEqual([15, 15]);
 });
 
 for (const mark of ['<w:vanish/>', '<w:vanish/><w:specVanish/>']) {

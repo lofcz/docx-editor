@@ -475,7 +475,7 @@ describe('toggle properties combine across the levels of the style hierarchy', (
     });
 
     test('a note mark resolved from a character style alone gets NO document defaults', () => {
-      // `note-pagination.ts` passes an empty inherited list on purpose: a footnote reference
+      // `note-marks.ts` passes an empty inherited list on purpose: a footnote reference
       // mark is resolved from its character style and nothing else. Listing the document
       // defaults there applied HALF of them — the toggles, which combine here, and not `w:sz`
       // or `w:rFonts`, which do not — so the mark came back bold at the unchanged size.

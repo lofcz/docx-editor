@@ -156,7 +156,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
       furniture,
       retainKeys: live,
       noteMarks: cited?.marks,
-      pageBottomReserves: undefined,
       sectionColumns: properties.columns,
       opensDocument: bodies[0] === blocks[0],
       paragraphLineUnitPt: sectionLineGridPt(section?.properties),
@@ -188,11 +187,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
         pass.section.features.floatingTables > 0 ||
         widths.some((width) => width !== widths[0]),
       prepare: (block, width, unframed) =>
-        pass.prepareBlock(
-          block.kind === 'table' ? block.table : block.paragraph,
-          width,
-          unframed
-        ),
+        pass.prepareBlock(block.kind === 'table' ? block.table : block.paragraph, width, unframed),
     });
   }
   state.sections.length = count;

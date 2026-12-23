@@ -5,13 +5,7 @@ import type { ParagraphFragmentRecord } from '../semantic-records.ts';
 import { summarizeFlushedPage } from '../field-page-furniture.ts';
 import { hitTestFragments } from '../semantic-hit-test.ts';
 import { hasFlowFragments } from '../table-float-position.ts';
-import {
-  bodyFitBottomPt,
-  firstBodyContentTopPt,
-  fragmentFlowBottom,
-  noteReferenceLineBandPt,
-  shiftParagraphFragment,
-} from '../note-fragment-geometry.ts';
+import { fragmentFlowBottom, shiftParagraphFragment } from '../note-fragment-geometry.ts';
 
 function fixture() {
   const parsed = readOoxmlPart(
@@ -29,23 +23,14 @@ function fixture() {
   return { layout, page: { ...page, fragments: [frame, body] }, frame, body };
 }
 
-test('positioned paragraph ink does not consume note, column, or ordinary story flow', () => {
+test('positioned paragraph ink does not consume column or ordinary story flow', () => {
   const { page, frame, body } = fixture();
   const bottom = body.box.y + body.box.height;
   expect(fragmentFlowBottom(page.fragments)).toBe(bottom);
-  expect(bodyFitBottomPt(page)).toBe(bottom - body.spacing.after);
-  expect(firstBodyContentTopPt(page)).toBe(body.lines[0]!.box.y);
   expect(summarizeFlushedPage(page.fragments, 0).usedBottom).toBe(bottom);
   expect(hasFlowFragments([frame], 0)).toBe(false);
   expect(hasFlowFragments(page.fragments, 0)).toBe(true);
   expect(fragmentFlowBottom([frame])).toBe(0);
-});
-
-test('note reserve cannot evict an absolutely positioned reference by shrinking body flow', () => {
-  const { page, frame } = fixture();
-  const band = noteReferenceLineBandPt(page, { paragraphId: frame.paragraphId, atomOffset: 0 });
-  expect(band.bottom).toBeGreaterThan(500);
-  expect(band.evictable).toBe(false);
 });
 
 test('overlapping positioned paragraphs follow paint order without forcing frames above anchor text', () => {
