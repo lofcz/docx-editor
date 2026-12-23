@@ -3,7 +3,9 @@
 // Actions run on a mounted surface, as a person's would. After an action the surface settles: no
 // timer, frame, or background pass is left. Then its pages, carets, and painted sheets must equal
 // those of a second surface over a deep copy of the package. The copy shares no object with the
-// live document, so no memo that is keyed by a node can agree with itself.
+// live document, so no memo that is keyed by a node can agree with itself. A sheet out of view keeps
+// what it showed until the reader scrolls (`surface-waiting-sheets.ts`), so the reader scrolls a little
+// before the sheets are compared.
 //
 // The published layout right after the action is read too. A page that settling then changes was
 // shown wrong in the meantime, and the oracle counts it.
@@ -47,8 +49,9 @@ function variedMeasurer(): TextMeasurer {
 }
 
 /**
- * Timers and frames of the page, run without their delay and counted. The surface has passes that
- * start only after an idle time; with this, "settled" is a fact and not a wait.
+ * Timers and frames of the page, run without their delay and counted: when one runs, the clock of the
+ * page stands where its delay ends. The surface has passes that start only after an idle time; with
+ * this, "settled" is a fact and not a wait.
  */
 export function pendingWork() {
   const host = globalThis as unknown as Record<string, (...args: never[]) => unknown>;
@@ -59,10 +62,16 @@ export function pendingWork() {
     cancelAnimationFrame: host.cancelAnimationFrame!.bind(globalThis),
   } as unknown as Record<string, (...args: unknown[]) => unknown>;
   const pending = new Set<unknown>();
-  const start = (run: (time: number) => void): unknown => {
+  const clock = performance.now.bind(performance);
+  let skipped = 0;
+  const now = (): number => clock() + skipped;
+  Object.defineProperty(performance, 'now', { configurable: true, value: now });
+  const start = (run: (time: number) => void, delay = 0): unknown => {
+    const due = now() + delay;
     const handle = native.setTimeout!(() => {
       pending.delete(handle);
-      run(performance.now());
+      skipped += Math.max(0, due - now());
+      run(now());
     }, 0);
     pending.add(handle);
     return handle;
@@ -81,7 +90,10 @@ export function pendingWork() {
   return {
     count: () => pending.size,
     turn: () => new Promise<void>((resolve) => void native.setTimeout!(resolve, 0)),
-    restore: () => void Object.assign(host, native),
+    restore: () => {
+      Object.assign(host, native);
+      Object.defineProperty(performance, 'now', { configurable: true, value: clock });
+    },
   };
 }
 
@@ -298,6 +310,13 @@ export async function settled(
   }
 }
 
+/** The reader moves the view by a pixel. What is painted then has to be right on every sheet. */
+function scroll({ container }: Mounted): void {
+  const scroller = container.parentElement!;
+  scroller.scrollTop += 1;
+  scroller.dispatchEvent(new Event('scroll'));
+}
+
 export async function runLayoutOracle(
   bytes: Uint8Array,
   { seed, steps, compareEvery = 1, surface: surfaceOptions = {} }: OracleOptions
@@ -342,6 +361,8 @@ export async function runLayoutOracle(
       // the document is open, so its result has to be written before another surface reads it.
       live.surface.refreshRefFieldResults();
       await settle(live);
+      scroll(live);
+      await settle(live);
       const saved = read(live);
       const copy = structuredClone(live.surface.session.currentPackage());
       const fresh = mounted(new Uint8Array(), {
@@ -351,6 +372,8 @@ export async function runLayoutOracle(
       try {
         // The caret shows in the page: an active control paints its frame.
         fresh.surface.setSelection(live.surface.state().selection);
+        await settle(fresh);
+        scroll(fresh);
         await settle(fresh);
         const reference = read(fresh);
         const ids = live.surface.session.paragraphIds();
