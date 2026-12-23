@@ -316,6 +316,30 @@ describe('a pass that stops below the view', () => {
     expect(shown(drainLayoutSteps(steps))).toEqual(shown(expected));
   });
 
+  test('counts as far as the page that somebody goes to', () => {
+    const part = document(...Array.from({ length: 3000 }, (_, at) => `item ${at}`));
+    const options = { measurer, numberingIndex: numbers };
+    const session = createLayoutSession();
+    const before = layoutSemanticDocument(part, 1, { ...options, session });
+    const paragraphId = paragraphsOf(part)[3]!.id;
+    const typed = applyTreeOp(part, { op: 'splitParagraph', paragraphId, offset: 2 });
+    if (!typed.ok) throw new Error(typed.reason);
+    const expected = layoutSemanticDocument(typed.part, 2, options);
+    let view = 1;
+    const steps = layoutSemanticDocumentSteps(typed.part, 2, {
+      ...options,
+      session,
+      pageAfterView: () => view,
+    });
+    for (view of [1, 2, 12]) {
+      const { layout, count } = toView(steps, before);
+      expect(count).toBeGreaterThan(view);
+      expect(shown(layout, count)).toEqual(shown(expected, count));
+      expect(layout.pages.at(-1)).toBe(before.pages.at(-1)!);
+    }
+    expect(shown(drainLayoutSteps(steps))).toEqual(shown(expected));
+  });
+
   test('goes on over further edits before the rest is counted', () => {
     let seed = 11;
     const random = (below: number): number => (seed = (seed * 48271) % 2147483647) % below;

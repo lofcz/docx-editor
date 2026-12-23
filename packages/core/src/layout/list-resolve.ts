@@ -997,18 +997,20 @@ function* resolveStoryListItemsStable(
   return remember(next);
 }
 
-/** Items counted below an edit before the rest waits: more than the pages in view hold. */
-const NEAR_ITEMS = 256;
+/** Items counted below an edit at first: more than the pages in view hold. */
+export const NEAR_ITEMS = 256;
 
 /**
- * `sessionListItemSteps` for the pages near an edit, or null when the whole count costs little
- * more: when it is short, when no number moves, and when a number depends on more than the counters
- * before it. The session still has its last whole count, and the next one goes on from there.
+ * `sessionListItemSteps` with the first `count` items below an edit, or null when the whole count
+ * costs little more: when it is short, when no number moves, and when a number depends on more than
+ * the counters before it. The session still has its last whole count, and the next one goes on from
+ * there.
  */
 export function nearListItems<T extends WithResolvedListItemsOptions>(
   options: T,
   flowBlocks: readonly OoxmlElement[],
-  session: LayoutSession
+  session: LayoutSession,
+  count: number
 ): (T & { readonly numberingIndex: NumberingIndex; readonly listItems: NearListItems }) | null {
   const last = lastStoryResolvesBySession.get(session);
   const { styleCascade } = options;
@@ -1025,7 +1027,7 @@ export function nearListItems<T extends WithResolvedListItemsOptions>(
   )
     return null;
   const { paragraphs, resolve } = last.walk;
-  if (paragraphs.length < 2 * NEAR_ITEMS) return null;
+  if (paragraphs.length < 2 * count) return null;
   const blocks = listCountingBlocks(flowBlocks);
   const run = changedRun(last.blocks, blocks);
   const old = last.numberedByBlock.slice(run.from, run.before).flat();
@@ -1036,7 +1038,7 @@ export function nearListItems<T extends WithResolvedListItemsOptions>(
   let from = 0;
   for (let at = 0; at < run.from; at += 1) from += last.numberedByBlock[at]!.length;
   const below = from + old.length;
-  if (paragraphs.length - below < 2 * NEAR_ITEMS) return null;
+  if (paragraphs.length - below < 2 * count) return null;
   if (
     now.some(
       (paragraph) =>
@@ -1053,16 +1055,16 @@ export function nearListItems<T extends WithResolvedListItemsOptions>(
   const counters = createListCounterState(linked);
   const checkpoint = Math.min(Math.floor(from / LIST_RESUME_STRIDE), resolve.states.length - 1);
   if (checkpoint > 0) loadListCounters(counters, resolve.states[checkpoint]!);
-  const count = (paragraph: OoxmlElement) => {
+  const advance = (paragraph: OoxmlElement) => {
     const { numPr } = paragraphListPrelude(paragraph, styleCascade);
     return numPr ? counters.advance(numPr.numId, numPr.ilvl) : null;
   };
   for (let at = Math.max(0, checkpoint) * LIST_RESUME_STRIDE; at < from; at += 1)
-    count(paragraphs[at]!);
+    advance(paragraphs[at]!);
   const counted = new Map<string, ResolvedListItem>();
-  const near = [...now, ...paragraphs.slice(below, below + NEAR_ITEMS)];
+  const near = [...now, ...paragraphs.slice(below, below + count)];
   for (const paragraph of near) {
-    const advanced = count(paragraph);
+    const advanced = advance(paragraph);
     if (!advanced) continue;
     const prelude = paragraphListPrelude(paragraph, styleCascade);
     counted.set(
@@ -1077,7 +1079,7 @@ export function nearListItems<T extends WithResolvedListItemsOptions>(
     counted,
     gone,
     near[near.length - 1]!.id,
-    paragraphs[below + NEAR_ITEMS]!.id
+    paragraphs[below + count]!.id
   );
   lastStoryResolvesBySession.set(session, { ...last, behind: true });
   rememberResolvedListItemsMemo(blocks, session, {

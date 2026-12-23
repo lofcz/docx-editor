@@ -23,7 +23,12 @@ import { enumerateDocumentSectionsFromBlocks } from './section-properties.ts';
 import { inheritNotesLayoutInput } from './note-layout-input.ts';
 import { documentProjectionOptions } from './document-property-context.ts';
 import { type SemanticLayout } from './semantic-records.ts';
-import { nearListItems, withResolvedListItems, sessionListItemSteps } from './list-resolve.ts';
+import {
+  NEAR_ITEMS,
+  nearListItems,
+  withResolvedListItems,
+  sessionListItemSteps,
+} from './list-resolve.ts';
 import type { NearListItems } from './near-list-items.ts';
 import { storyMovesListNumbers, withTrackedListNumbers } from './list-number-changes.ts';
 import { relabelListMarkers } from './list-marker-reuse.ts';
@@ -149,14 +154,15 @@ function* layoutInModeSteps(
     return () => finish(layout, before);
   };
 
-  // The pages in view need the numbers near the edit. The rest of the pass counts all of them.
+  // The pages in view need the numbers near the edit, and a page further down the numbers up to it.
+  // A pass that goes on to the last page counts all of them.
   const movesNumbers = displayMode === 'all-markup' && storyMovesListNumbers(allBlocks);
   const isDeferrable = options.pageAfterView !== undefined && options.bodyBlockLimit === undefined;
-  const near =
-    options.session && isDeferrable && !movesNumbers
-      ? nearListItems(drawingOptions, allBlocks, options.session)
-      : null;
-  if (near) yield* nearSteps(bodySteps(near), near.listItems);
+  for (let count = NEAR_ITEMS; options.session && isDeferrable && !movesNumbers; count *= 4) {
+    const near = nearListItems(drawingOptions, allBlocks, options.session, count);
+    if (!near || !(yield* nearSteps(bodySteps(near), near.listItems, options.pageAfterView!)))
+      break;
+  }
   const optionsWithLists = withTrackedListNumbers(
     options.session
       ? yield* sessionListItemSteps(drawingOptions, allBlocks, options.session)
@@ -167,15 +173,22 @@ function* layoutInModeSteps(
   return (yield* bodySteps(optionsWithLists))();
 }
 
-/** The steps up to the first report that the pages in view stand, if each has all its numbers. */
-function* nearSteps(steps: LayoutSteps<unknown>, items: NearListItems): LayoutSteps<void> {
+/**
+ * The steps while somebody waits for a page (`wanted`), and each report whose pages have all their
+ * numbers. Answers whether a page is waited for that needs more items than were counted.
+ */
+function* nearSteps(
+  steps: LayoutSteps<unknown>,
+  items: NearListItems,
+  wanted: () => number | undefined
+): LayoutSteps<boolean> {
   for (;;) {
     const { done, value: progress } = steps.next();
-    if (done) return;
+    if (done) return false;
     const covers = progress?.coversView === true;
-    if (covers && !items.stands(progress.pages)) return;
+    if (covers && !items.stands(progress.pages)) return true;
     yield progress;
-    if (covers) return;
+    if (covers && (wanted() ?? -1) < progress.pages.length) return false;
   }
 }
 
