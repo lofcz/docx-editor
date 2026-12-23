@@ -340,7 +340,8 @@ function* layoutInModeSteps(
     const recounted = recount && recountedFurniture(published, furniture, raw);
     return recounted ? yield* runBodySteps(recounted, false) : published;
   }
-  const finish = (layout: SemanticLayout): SemanticLayout => {
+  // `known` is the layout that readers have, when `layout` is not a wrapper of one they have.
+  const finish = (layout: SemanticLayout, known = layout): SemanticLayout => {
     let projected = withLayoutDisplayMode(layout, displayMode);
     // Reused records keep the labels they were laid out with; renumbered ones get theirs here.
     // A sliced open's prefix passes only append blocks, which renumber nothing before them.
@@ -349,7 +350,7 @@ function* layoutInModeSteps(
       projected = relabelListMarkers(projected, optionsWithLists.listItems, options.measurer);
     }
     const pass = publishLayoutPass(projected, part, controls, allBlocks, sections, blocks);
-    carryLayoutReadCaches(layout, pass.published, pass.retained);
+    carryLayoutReadCaches(layout, pass.published, pass.retained, known);
     if (options.session) options.session.previous = pass.retained;
     return pass.published;
   };
@@ -367,12 +368,13 @@ function* layoutInModeSteps(
     options.notes &&
     inheritNotesLayoutInput(options.notes, refFields ? { ...options, refFields } : options);
   const controls = controlsForPass(part, options);
+  const before = options.session?.previous ?? undefined;
   const aligner = interimSectionAligner(part, controls.token, sections, blocks);
   const flowed = yield* withAlignedProgress(
     storyLayout({ part, revision, blocks, sections, options: optionsForBody, notes: notesInput }),
     aligner
   );
-  if (flowed) return finish(flowed);
+  if (flowed) return finish(flowed, before);
   const steps = layoutWithCharacterHeadersSteps(part, optionsForBody, (opts) =>
     notesInput
       ? layoutSemanticDocumentWithNotesSteps(part, sections, opts, notesInput, runBodySteps, blocks)

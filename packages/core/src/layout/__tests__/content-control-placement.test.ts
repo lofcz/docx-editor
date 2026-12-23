@@ -11,6 +11,7 @@ import {
   type ContentControlBoundaryWork,
 } from '../semantic-layout.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
+import { pagesOf } from '../flow/view/pages-of-layout.ts';
 import type { PageGeometry, SemanticLayout } from '../semantic-records.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -184,4 +185,26 @@ test('an edit in one of many controls makes the bounds of that control again', (
   // One page has room for twelve lines, each in two controls at most.
   expect(work.blockLookups).toBeLessThan(40);
   expect(work.geometryEntries).toBeLessThan(40);
+});
+
+test('the page tree of the readers changes where the published pages do', () => {
+  const part = load(
+    Array.from({ length: 200 }, (_, at) => control(paragraph(run(`control ${at}`)))).join('')
+  );
+  const session = createLayoutSession();
+  const lay = (of: OoxmlPart) => layoutSemanticDocument(of, 1, { measurer, geometry, session });
+  const first = lay(part);
+  expect(first.pages.length).toBeGreaterThan(10);
+  // Every page has a control. The pages of a pass have none until it publishes them.
+  expect(first.pages.every((page) => page.contentControls?.length)).toBe(true);
+  const before = pagesOf(first);
+  const paragraphId = paragraphsOf(part)[100]!;
+  const result = applyTreeOp(part, { op: 'insertText', paragraphId, offset: 3, text: 'x' });
+  if (!result.ok) throw new Error(result.reason);
+  const after = pagesOf(lay(result.part));
+  const at = before.indexesNaming(paragraphId)[0]!;
+  expect(after.sharesWith(before)).toBe(true);
+  expect(after.changesFrom(before)).toEqual([
+    { from: at, to: at + 1, nextFrom: at, nextTo: at + 1 },
+  ]);
 });
