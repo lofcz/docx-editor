@@ -329,8 +329,12 @@ function detectTocsInContainer(
 
 function tocsInControl(control: OoxmlElement, depth: number): readonly DetectedToc[] {
   if (depth >= TOC_MAX_FIELD_NESTING) return EMPTY_TOCS;
-  const contents = control.children.filter(isContentControlContent);
-  return contents.flatMap((content) => detectTocsInContainer(content, control.id, depth + 1));
+  const tocs: DetectedToc[] = [];
+  for (const content of control.children) {
+    if (!isContentControlContent(content)) continue;
+    tocs.push(...detectTocsInContainer(content, control.id, depth + 1));
+  }
+  return tocs;
 }
 
 /** A container's last detection per id: an edit makes a new container that keeps its id. */
