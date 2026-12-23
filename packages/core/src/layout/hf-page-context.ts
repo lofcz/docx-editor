@@ -16,6 +16,24 @@ export interface HeaderFooterPageContext {
   readonly marginBottom: number;
   /** `w:pgMar/@w:header` for a header, `@w:footer` for a footer: the story edge's distance. */
   readonly storyDistance?: number;
+  /** The pages that show the story, where even and odd pages have their own (17.10.1). */
+  readonly facing?: Facing;
+}
+
+export type Facing = 'odd' | 'even';
+
+/**
+ * The page side that `inside` and `outside` stand for (`w:xAlign`, ST_XAlign, 22.9.2.18): 1 for an
+ * odd page and 2 for an even one. A story of odd or even pages has one side. Any other takes that of
+ * its sheet, or null without one: both sides then have to do.
+ */
+export function pageSideOf(
+  section: Pick<HeaderFooterPageContext, 'facing'> | undefined,
+  page: FieldPageContext | undefined
+): 1 | 2 | null {
+  if (section?.facing) return section.facing === 'odd' ? 1 : 2;
+  if (!page) return null;
+  return (page.sheetNumber ?? page.pageNumber) % 2 === 0 ? 2 : 1;
 }
 
 /** Per-sheet geometry needed to resolve header/footer anchors before wrap and clipping. */

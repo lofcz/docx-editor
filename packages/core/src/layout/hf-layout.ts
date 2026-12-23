@@ -74,10 +74,11 @@ import {
 } from './hf-floating-tables.ts';
 import { withoutFloatingTableZones } from './table-float-overlap.ts';
 import { placeHeaderPageFrame, readHeaderPageFrame } from './header-page-frame.ts';
-import { layoutStoryWithTextFrames } from './story-text-frames.ts';
+import { layoutStoryWithTextFrames, storyFramesFaceSides } from './story-text-frames.ts';
 import { createStoryContextCache } from './bounded-context-cache.ts';
 import {
   pageContextOnSide,
+  pageSideOf,
   storyHoldsPositionedContent,
   type HeaderFooterLayoutPageContext,
   type HeaderFooterPageContext,
@@ -241,18 +242,22 @@ export function layoutHeaderFooterStory(
   const positionedFrames = readPositionedHeaderFrames(part);
   const positionedContent = storyHoldsPositionedContent(part, styleCascade) || undefined;
   const detected = detectStoryPageFields(part.root);
-  // An `inside`/`outside` frame moves with the sheet's parity, so the story needs a page
-  // context even when no page field is detected in it.
-  const needs = pageFrame?.parity ? { ...detected, hasPageParity: true } : detected;
-  const contextCache = createStoryContextCache<HeaderFooterStoryLayout>(
-    maxPageContextEntries,
-    storyNeedsPageFields(needs)
-  );
   // WITH the display mode, like every other consumer of this list. The inline flow already
   // received it — a deleted run vanished from a header in `proposed` — while the block list
   // did not, so the paragraph a tracked mark merges away kept its own line, and a paragraph a
   // revision removed entirely kept a blank one. The cache is namespaced by mode below.
   const blocks = storyBlocks(part, displayMode, revisionAuthorFilter);
+  // An `inside`/`outside` frame moves with the sheet's parity, so the story needs a page
+  // context even when no page field is detected in it. Even and odd pages with stories of their
+  // own settle it.
+  const readsSide =
+    !sectionPageContext?.facing &&
+    (pageFrame?.parity || storyFramesFaceSides(blocks, styleCascade));
+  const needs = readsSide ? { ...detected, hasPageParity: true } : detected;
+  const contextCache = createStoryContextCache<HeaderFooterStoryLayout>(
+    maxPageContextEntries,
+    storyNeedsPageFields(needs)
+  );
   const tableReads = { contentWidth, styleCascade, displayMode, inputs };
   const floatingSplit = splitFloatingStoryTables(blocks, tableReads);
   // The story's own list-item map, resolved once per layout of this occurrence.
@@ -580,7 +585,7 @@ export function layoutHeaderFooterStory(
               framed,
               flow,
               contentWidth,
-              effectiveCtx?.sheetNumber ?? pageNumber,
+              pageSideOf(hfPageContext, effectiveCtx),
               decideFrame,
               anchorsWrapText
             )
@@ -710,7 +715,10 @@ export function layoutHeaderFooterStory(
           frame: (paragraphs, width) => flowBlocksInBox(paragraphs, 0, width, 0, 0, plainDeps()),
           styles: styleCascade,
         },
-        { contentWidth, ...hfPageContext, footer, anchorsWrapText, wrapZones },
+        {
+          ...{ contentWidth, ...hfPageContext, footer, anchorsWrapText, wrapZones },
+          pageSide: pageSideOf(hfPageContext, effectiveCtx),
+        },
         (framed) => (flow = framed),
         effectiveCtx !== undefined && storyFramesAdmitted === true
       );

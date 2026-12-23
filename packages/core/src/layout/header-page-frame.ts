@@ -229,8 +229,8 @@ function meetsFrame(
 
 type Side = 'left' | 'center' | 'right';
 
-function sideOf(align: FrameAlignment, sheetNumber: number): Side {
-  const odd = Math.abs(sheetNumber % 2) === 1;
+function sideOf(align: FrameAlignment, pageSide: 1 | 2): Side {
+  const odd = pageSide === 1;
   if (align === 'inside') return odd ? 'left' : 'right';
   if (align === 'outside') return odd ? 'right' : 'left';
   return align;
@@ -243,8 +243,8 @@ function sideOf(align: FrameAlignment, sheetNumber: number): Side {
  * story. Returns null when the frame or the band is outside the lane; the caller then keeps
  * the ordinary flow. Both paragraphs stay addressable, and the source is never rewritten.
  *
- * `sheetNumber` is the 1-based physical sheet. It picks the side of an `inside` or `outside`
- * frame; the frame's text comes from the displayed number the caller already laid out.
+ * `pageSide` (`pageSideOf`) picks the edge of an `inside` or `outside` frame; the frame's text
+ * comes from the displayed number the caller already laid out.
  *
  * `checkBand` tests the band on every side the frame can take, so the answer does not change
  * with the sheet. The caller asks once, without a page context, and places the frame on
@@ -256,7 +256,7 @@ export function placeHeaderPageFrame<T extends { blocks: BlockFragmentRecord[]; 
   framed: { readonly blocks: readonly BlockFragmentRecord[] },
   rest: T,
   contentWidth: number,
-  sheetNumber: number,
+  pageSide: 1 | 2 | null,
   checkBand: boolean,
   wrapText: boolean
 ): T | null {
@@ -294,7 +294,8 @@ export function placeHeaderPageFrame<T extends { blocks: BlockFragmentRecord[]; 
     width,
     height: fragment.box.height,
   });
-  const box = boxAt(sideOf(frame.align, sheetNumber));
+  const side = sideOf(frame.align, pageSide ?? 1);
+  const box = boxAt(side);
   // The frame starts in the anchor's first line: the only band this lane has evidence for.
   const firstLine = anchor.lines[0];
   if (!firstLine || box.y >= firstLine.box.y + firstLine.box.height) return null;
@@ -308,9 +309,7 @@ export function placeHeaderPageFrame<T extends { blocks: BlockFragmentRecord[]; 
         )
       : undefined;
   if (checkBand && !frame.empty && !beside) {
-    const sides: readonly Side[] = frame.parity
-      ? ['left', 'right']
-      : [sideOf(frame.align, sheetNumber)];
+    const sides: readonly Side[] = frame.parity && !pageSide ? ['left', 'right'] : [side];
     // The answer holds for every page, and a number in letters is soon longer than the one
     // tested here. The band is tested with room for it, away from the frame's margin.
     const growth = letterNumberGrowth(frameLine);

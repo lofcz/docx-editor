@@ -12,6 +12,7 @@ import {
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
 import type { DocumentLinkProjectors } from './document-link-projector.ts';
 import { layoutHeaderFooterStory } from './hf-layout.ts';
+import type { Facing } from './hf-page-context.ts';
 import { limitFurnitureStory } from './furniture-story-limit.ts';
 import { type HeaderFooterVariantName, type PageFurniture } from './page-furniture-insets.ts';
 import { verticalMarginInsets } from './page-body-margins.ts';
@@ -117,6 +118,11 @@ function headerFooterOccurrenceOwner(
  * (portrait and landscape); the bound keeps a file with many page sizes from growing the memo.
  */
 const MAX_STORY_GEOMETRIES_PER_PART = 8;
+/** A first page can be an even or an odd one. */
+const FACING: Readonly<Partial<Record<HeaderFooterVariantName, Facing>>> = {
+  default: 'odd',
+  even: 'even',
+};
 
 /** A header measures from the sheet top, a footer (`w:ftr` root) from the sheet bottom. */
 function storyDistanceOf(
@@ -157,6 +163,7 @@ export function createDocumentFurnitureSource(
     marginLeft: number;
     marginRight: number;
     storyDistance: number | undefined;
+    facing: Facing | undefined;
     producer: string;
     projectionEpoch: string;
     revisionAuthorFilterKey: string;
@@ -235,7 +242,8 @@ export function createDocumentFurnitureSource(
     part: OoxmlPart,
     width: number,
     geometry: ReturnType<typeof geometryOfSection>,
-    listCounterSeed: ListCounterSnapshot | undefined
+    listCounterSeed: ListCounterSnapshot | undefined,
+    facing: Facing | undefined
   ): ReturnType<typeof layoutHeaderFooterStory> => {
     const projectionEpoch = linkProjectors.epochForPart(part.name);
     const { styles, numbering } = inputs;
@@ -259,6 +267,7 @@ export function createDocumentFurnitureSource(
         entry.marginLeft === geometry.margin.left &&
         entry.marginRight === geometry.margin.right &&
         entry.storyDistance === storyDistanceOf(part, geometry) &&
+        entry.facing === facing &&
         entry.listCounterSeed === listCounterSeed
     );
     if (
@@ -300,6 +309,7 @@ export function createDocumentFurnitureSource(
         marginTop: margins.top,
         marginBottom: margins.bottom,
         storyDistance: storyDistanceOf(part, geometry),
+        ...(facing ? { facing } : {}),
       },
       view.documentProperties(),
       {
@@ -326,6 +336,7 @@ export function createDocumentFurnitureSource(
       marginLeft: geometry.margin.left,
       marginRight: geometry.margin.right,
       storyDistance: storyDistanceOf(part, geometry),
+      facing,
       producer: memoProducer,
       projectionEpoch,
       revisionAuthorFilterKey,
@@ -380,7 +391,8 @@ export function createDocumentFurnitureSource(
         const rId =
           slot?.partName === part.name ? slot.rId : rIdOf(packageOwner, occurrenceOwner, part.name);
         const seed = seedFor(kind, variant);
-        const baseline = storyOf(inputs, part, width, geometry, seed);
+        const facing = parts.evenAndOddHeaders ? FACING[variant] : undefined;
+        const baseline = storyOf(inputs, part, width, geometry, seed, facing);
         stories.set(variant, rId ? stampStoryRId(occurrenceOwner, baseline, rId) : baseline);
       }
       return stories;

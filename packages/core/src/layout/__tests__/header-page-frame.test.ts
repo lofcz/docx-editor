@@ -653,6 +653,21 @@ describe('placement on document pages', () => {
   });
 });
 
+test('a frame raised above its anchor is clear of the text below, and takes no room', () => {
+  const story = lay(body.replace('w:y="1"', 'w:y="-20"'));
+  const [frame, running] = paragraphs(story.fragments);
+  expect(story.flowHeight).toBe(2 * LINE);
+  expect(running!.box.y).toBe(0);
+  for (const [page, x] of [
+    [1, 0],
+    [2, WIDTH - CHAR],
+  ] as const) {
+    const [shown] = paragraphs(onPage(story, page).fragments);
+    expect([shown!.box.x, shown!.box.y]).toEqual([expect.closeTo(x, 6), -1]);
+  }
+  expect(frame!.outOfFlow).toBe(true);
+});
+
 describe('structures that keep the ordinary flow', () => {
   const inFlow = (content: string, root = 'hdr') => {
     const blocks = lay(content, root).fragments;
@@ -666,7 +681,6 @@ describe('structures that keep the ordinary flow', () => {
     ['page-relative', body.replace('w:hAnchor="margin"', 'w:hAnchor="page"')],
     ['page-anchored', body.replace('w:vAnchor="text"', 'w:vAnchor="page"')],
     ['wrap through', body.replace('w:wrap="around"', 'w:wrap="through"')],
-    ['a negative offset', body.replace('w:y="1"', 'w:y="-20"')],
     ['an offset below the anchor line', body.replace('w:y="1"', 'w:y="400"')],
     ['a foreign attribute', body.replace('<w:framePr ', `<w:framePr xmlns:x="urn:x" x:y="1" `)],
     // A side that follows the sheet parity is placed by this lane only, and this lane takes

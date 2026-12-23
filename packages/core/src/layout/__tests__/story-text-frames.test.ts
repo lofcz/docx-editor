@@ -22,7 +22,7 @@ const text = (value: string, props = '') =>
 const frame = (extra = '') =>
   `<w:framePr w:w="4000" w:h="1000" w:x="6400" w:y="960" w:hAnchor="page" w:vAnchor="text" ${extra}/>`;
 
-function lay(content: string, root = 'hdr') {
+function lay(content: string, root = 'hdr', section = page) {
   const read = readOoxmlPart(`<w:${root} xmlns:w="${WML_NAMESPACE_URI}">${content}</w:${root}>`, {
     name: `/word/${root === 'hdr' ? 'header1' : 'footer1'}.xml`,
     contentType: 'app/xml',
@@ -42,7 +42,7 @@ function lay(content: string, root = 'hdr') {
     undefined,
     undefined,
     undefined,
-    page
+    section
   );
   return { story, paragraphs: story.fragments as readonly ParagraphFragmentRecord[] };
 }
@@ -414,7 +414,7 @@ test('a self-sized frame with text and two page fields answers clicks and takes 
   expect(stops.some((stop) => stop.position.paragraphId === anchor!.paragraphId)).toBe(true);
 });
 
-test('page-number frames that wrap text out of place, follow page parity, or span paragraphs stay in flow', () => {
+test('page-number frames that wrap text out of place, meet the text on one page side, or span paragraphs stay in flow', () => {
   const framePr = (wrap: string, align = 'right', y = '1') =>
     `<w:framePr w:wrap="${wrap}" w:vAnchor="text" w:hAnchor="margin" w:xAlign="${align}" w:y="${y}"/>`;
   const number = (props: string) => framed(props, pageField('PAGE', '1'));
@@ -423,7 +423,7 @@ test('page-number frames that wrap text out of place, follow page parity, or spa
     number(frame('w:wrap="around"')),
     // Borders paint outside the frame's one line, so that frame keeps its flow.
     number(framePr('around') + '<w:pBdr><w:bottom w:val="single"/></w:pBdr>'),
-    // Inside and outside alignment follow odd and even pages.
+    // On even pages the outside is the left, where the text stands.
     number(framePr('none', 'outside')),
     // A STYLEREF result follows each page's headings and has no bound, so no room holds it.
     framed(framePr('around'), pageField('STYLEREF "Heading 1"', 'Title')),
@@ -663,4 +663,28 @@ test('a page number that would start past the sheet edge stays in flow', () => {
   const { paragraphs } = lay(framed(framePr, pageField('PAGE', '1')) + text('Version 9'), 'ftr');
   expect(paragraphs[0]!.outOfFlow).toBe(true);
   expect(paragraphs[0]!.box.y).toBeCloseTo(35, 6);
+});
+
+test('a page number on the outside changes its edge with the page and takes no room', () => {
+  const number = framed(
+    '<w:framePr w:wrap="around" w:vAnchor="text" w:hAnchor="margin" w:xAlign="outside" w:y="1"/>',
+    pageField('PAGE', '1')
+  );
+  /** The edge of the text area that the number stands at. */
+  const edgeOf = (pageNumber: number, content: string, section = page) => {
+    const [digits, words] = onPage(lay(number + content, 'ftr', section).story, pageNumber);
+    expect(textOf(digits!)).toBe(String(pageNumber));
+    if (!digits!.outOfFlow) return 'none';
+    expect(words!.box.y).toBe(0);
+    const { x, width } = digits!.box;
+    return x === 0 ? 'left' : Math.abs(x + width - 460) < 1e-6 ? 'right' : x;
+  };
+  const centered = text('Version 9', '<w:jc w:val="center"/>');
+  expect(edgeOf(3, centered)).toBe('right');
+  expect(edgeOf(12, centered)).toBe('left');
+  // Text at one edge is clear of the number only on the pages of one side.
+  const right = text('Version 9', '<w:jc w:val="right"/>');
+  expect(edgeOf(12, right)).toBe('none');
+  expect(edgeOf(12, right, { ...page, facing: 'even' })).toBe('left');
+  expect(edgeOf(3, text('Version 9'), { ...page, facing: 'odd' })).toBe('right');
 });

@@ -22,6 +22,8 @@ export interface StoryFrameGeometry {
   readonly pageHeight?: number;
   readonly storyDistance?: number;
   readonly footer?: boolean;
+  /** The side of the page (`pageSideOf`). Without one, frames have to fit on both. */
+  readonly pageSide?: 1 | 2 | null;
   readonly anchorsWrapText?: boolean;
   /**
    * The story's floating objects that wrap text, read after the story without its frames is

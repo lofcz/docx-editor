@@ -237,10 +237,29 @@ function plainContent(paragraph: OoxmlElement, fields: boolean): boolean {
   return visible || !text;
 }
 
+/** Whether a frame of the story follows the side of its page (`inside`, `outside`). */
+export function storyFramesFaceSides(
+  blocks: readonly OoxmlElement[],
+  styles?: StyleCascadeTable
+): boolean {
+  const own = styles && hasStyleFrames(styles) ? styles : undefined;
+  return blocks.some((block) => {
+    const align = block.kind === 'paragraph' ? frameOf(block, own)?.xAlign : undefined;
+    return align === 'inside' || align === 'outside';
+  });
+}
+
+/** The frame with `inside` and `outside` as the edge that they are on that side. */
+function onSide(frame: ParagraphFrame, side: 1 | 2): ParagraphFrame {
+  if (frame.xAlign !== 'inside' && frame.xAlign !== 'outside') return frame;
+  return { ...frame, xAlign: (frame.xAlign === 'outside') === (side === 1) ? 'right' : 'left' };
+}
+
 /** Groups of adjacent frame paragraphs with equal properties, each with its anchor paragraph. */
 function textFrameGroups(
   blocks: readonly OoxmlElement[],
-  styles: StyleCascadeTable | undefined
+  styles: StyleCascadeTable | undefined,
+  side: 1 | 2
 ): readonly FrameGroup[] | null {
   type Open = { frame: ParagraphFrame; paragraphs: OoxmlElement[]; fields?: FrameFieldCount };
   const groups: Open[] = [];
@@ -258,9 +277,7 @@ function textFrameGroups(
     // such a frame keeps its place on the sheet, whatever the story holds around it.
     if (!frame || frame.dropCap !== undefined) return null;
     // A wrapping frame needs fixed geometry and plain text, unless it sizes itself to its one
-    // line; one that wraps nothing may size itself, align, and hold fields. The lane places
-    // every page alike, so it never takes inside or outside alignment, which follows odd and
-    // even pages.
+    // line; one that wraps nothing may size itself, align, and hold fields.
     const free = frame.wrap === 'none';
     // `w:framePr` without `w:w` (CT_FramePr, ECMA-376 Part 1 §17.3.1.11): the frame is as wide
     // as its content, whatever that inline content is. A page number in any `w:fmt`
@@ -276,17 +293,12 @@ function textFrameGroups(
     // A frame of exact height (`w:hRule="exact"`, ST_HeightRule, §17.18.37) keeps its box
     // whatever its fields show, so a longer page number on a later page cannot reach the text.
     const fields = sized || frame.heightRule === 'exact';
-    if (
-      (!sized && (frame.autoWidth || frame.xAlign !== undefined)) ||
-      frame.xAlign === 'inside' ||
-      frame.xAlign === 'outside' ||
-      !plainContent(block, fields)
-    )
+    if ((!sized && (frame.autoWidth || frame.xAlign !== undefined)) || !plainContent(block, fields))
       return null;
     if (open && open.frame.token === frame.token) open.paragraphs.push(block);
     else {
       open = {
-        frame,
+        frame: onSide(frame, side),
         paragraphs: [block],
         ...(selfSized ? { fields: countFrameFields(block) } : {}),
       };
@@ -617,7 +629,12 @@ export function placeStoryTextFrames(
   geometry: StoryFrameGeometry,
   overlapDecided = false
 ): Flow | null {
-  const groups = textFrameGroups(blocks, layout.styles);
+  const { pageSide } = geometry;
+  if (!pageSide && !overlapDecided && storyFramesFaceSides(blocks, layout.styles)) {
+    const even = placeStoryTextFrames(blocks, layout, { ...geometry, pageSide: 2 });
+    return even && placeStoryTextFrames(blocks, layout, { ...geometry, pageSide: 1 });
+  }
+  const groups = textFrameGroups(blocks, layout.styles, pageSide ?? 1);
   if (!groups?.length) return null;
   const framed = new Set(groups.flatMap((group) => group.paragraphs.map((node) => node.id)));
   const source = blocks.filter((block) => !framed.has(block.id));
