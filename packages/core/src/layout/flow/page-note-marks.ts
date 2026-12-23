@@ -30,10 +30,14 @@ export class PageNoteMarks {
   }
 
   /**
-   * The marks that the citations in the body of one page decide, and no others. A repeated header
-   * row keeps the numbers of the page before it (`previous`).
+   * The marks that one page shows. The citations in its body decide them. A repeated header row
+   * and a note that waited for this page keep the number that an earlier page gave (`known`).
    */
-  on(fragments: readonly BlockFragmentRecord[], previous: NoteMarks): NoteMarks {
+  on(
+    fragments: readonly BlockFragmentRecord[],
+    notes: readonly string[],
+    known: NoteMarks
+  ): NoteMarks {
     const sites: Record<NoteKind, (NoteReferenceSite & { readonly name: string })[]> = {
       footnote: [],
       endnote: [],
@@ -46,8 +50,8 @@ export class PageNoteMarks {
         sites[note.noteKind].push({ noteId: note.noteId, sectionIndex, pageIndex: 0, name });
     }
     const marks = new Map<string, string | null>();
-    for (const scope of citedIn(repeatedRows(fragments))) {
-      const mark = previous.get(scope);
+    for (const scope of [...citedIn(repeatedRows(fragments)), ...notes]) {
+      const mark = known.get(scope);
       if (mark !== undefined) marks.set(scope, mark);
     }
     for (const kind of ['footnote', 'endnote'] as const) {

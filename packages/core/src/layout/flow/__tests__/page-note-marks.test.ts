@@ -104,16 +104,17 @@ const ROMAN = 'i ii iii iv v vi vii viii ix x xi xii xiii xiv xv'.split(' ');
 
 test('numbers restart on every page, in the text and in front of each note', () => {
   let cited = 0;
+  let waited = 0;
   for (let seed = 1; seed <= 12; seed += 1) {
     const { pages, hits, input } = pagesOf(seed);
     const before = provisionalNoteMarks(hits, input).marks;
     const marks = PageNoteMarks.of(hits, input)!;
     const sections = noteReferenceSections(hits);
-    let onPage: NoteMarks = new Map();
+    const known = new Map<string, string | null>();
     for (const { fragments, footnotes } of pages) {
       const unread = blocksWithNoteMarks(fragments, before);
-      const repeated = onPage;
-      onPage = marks.on(unread, onPage);
+      const notes = (footnotes?.notes ?? []).map(({ scopeId }) => scopeId);
+      const onPage: NoteMarks = marks.on(unread, notes, known);
       // The first section counts from 9 on every page. The second one, in even stories, from i.
       for (const [at, note] of citedIn(fragments).entries()) {
         const inFirst = sections.get(note) === 0;
@@ -123,16 +124,20 @@ test('numbers restart on every page, in the text and in front of each note', () 
         cited += 1;
       }
       for (const [note, mark] of onPage)
-        if (!citedIn(fragments).includes(note)) expect(repeated.get(note)).toBe(mark);
+        if (!citedIn(fragments).includes(note)) expect(known.get(note)).toBe(mark);
+      for (const [note, mark] of onPage) known.set(note, mark);
       expect(blocksWithNoteMarks(unread, onPage)).toEqual(fragments);
       for (const { fragments: own, scopeId, mark, continuation } of footnotes?.notes ?? []) {
-        if (continuation || !onPage.has(scopeId)) continue;
-        expect(onPage.get(scopeId)).toBe(mark);
+        if (continuation || (seed % 2 === 1 && sections.get(scopeId) === 1)) continue;
+        expect(onPage.get(scopeId) ?? null).toBe(mark);
+        // The number is the one of the reference, also when the note waited for this page.
+        if (!citedIn(fragments).includes(scopeId)) waited += 1;
         expect(blocksWithNoteMarks(blocksWithNoteMarks(own, before), onPage)).toEqual(own);
       }
     }
   }
   expect(cited).toBeGreaterThan(80);
+  expect(waited).toBeGreaterThan(0);
 }, 60_000);
 
 test('a document whose numbers go on has no numbers by page', () => {

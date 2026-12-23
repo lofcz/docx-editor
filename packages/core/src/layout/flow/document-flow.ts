@@ -606,6 +606,8 @@ export class DocumentFlow {
     const tops = last?.tops.slice(0, keeps ? undefined : end) ?? [];
     const numbers = last?.numbers.slice(0, keeps ? undefined : end) ?? [];
     let marks = NO_MARKS;
+    /** The number that each reference got on the last page that shows it, when numbers restart. */
+    const marked = new Map<string, string | null>();
     let changed = last?.shown.length !== end;
     /** The place and the number of the page before were those of the last time. */
     let inStep = true;
@@ -643,7 +645,11 @@ export class DocumentFlow {
         sectionPageCount: sizes.get(this.version!.numberOf(section)) ?? 1,
         ...(format ? { format } : {}),
       };
-      if (onPage) marks = onPage.on(page.fragments, marks);
+      if (onPage) {
+        const notes = content.notes?.pieces.map(({ scope }) => scope) ?? [];
+        marks = onPage.on(page.fragments, notes, marked);
+        for (const [note, mark] of marks) marked.set(note, mark);
+      }
       const values = document.running && source.running(content);
       const key: readonly unknown[] = [
         index,
