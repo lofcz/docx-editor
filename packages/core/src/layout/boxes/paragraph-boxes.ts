@@ -65,6 +65,10 @@ const sameInput = (left: BoxInput, right: BoxInput): boolean =>
   left.widthPt === right.widthPt &&
   left.environment === right.environment;
 
+/** Whether a paragraph was laid out as it is now, but for its text. Another room moves every line. */
+const onlyTextDiffers = ({ input, reads }: ParagraphBox, now: BoxInput, its: readonly BoxRead[]) =>
+  input.widthPt === now.widthPt && input.environment === now.environment && sameReads(reads, its);
+
 /** Boxes with their lines at hand: the paragraph in work, and those around it. */
 const HELD_LINES = 32;
 
@@ -107,7 +111,8 @@ export class ParagraphBoxes {
 
     const { options, styleCascade } = context;
     const drawings = options.inlineDrawingLayout;
-    const lines = this.breakLines(entry, before ?? this.lastBox(input, reads));
+    const last = before ?? this.last.get(input.block);
+    const lines = this.breakLines(entry, last && onlyTextDiffers(last, input, reads) ? last : undefined);
     const box: ParagraphBox = {
       input,
       reads,
@@ -127,16 +132,6 @@ export class ParagraphBoxes {
     this.boxes.set(paragraph, box);
     this.hold(box, lines);
     return box;
-  }
-
-  /** The last box of a paragraph, if only the text can differ. */
-  private lastBox(input: BoxInput, reads: readonly BoxRead[]): ParagraphBox | undefined {
-    const box = this.last.get(input.block);
-    return box?.input.widthPt === input.widthPt &&
-      box.input.environment === input.environment &&
-      sameReads(box.reads, reads)
-      ? box
-      : undefined;
   }
 
   /** The lines of a box that {@link boxOf} gave for `entry`. */
