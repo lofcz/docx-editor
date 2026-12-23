@@ -68,7 +68,7 @@ import {
 } from './hidden-paragraph-mark.ts';
 import { projectRevisionFormatting } from './revision-formatting-projection.ts';
 import { framedTableAsFloat } from './framed-table-float.ts';
-import { withRun } from './block-run.ts';
+import { noteRun, withRun } from './block-run.ts';
 import { fieldCodeMergedParagraph } from './field-code-paragraph-merge.ts';
 import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 
@@ -584,6 +584,9 @@ function rememberChange(
   splices: ChildSplices
 ): void {
   blockChanges.set(blocks, { previous: weakRefOf(previous), splices });
+  const [first, last] = [splices[0], splices[splices.length - 1]];
+  if (first && last)
+    noteRun(previous, blocks, { from: first.from, before: last.to, after: last.nextTo });
   // Two replaced blocks side by side are one change.
   recordChildSplices(previous, blocks, joinSplices(splices, []));
   commitChildSplices(previous, blocks);

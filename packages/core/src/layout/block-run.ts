@@ -31,6 +31,11 @@ const keep = (before: List, after: List, run: BlockRun): void => {
   if (after.length >= MIN_KEPT) known.set(after, { before: weakRefOf(before), run });
 };
 
+/** Tell the readers of `after` which run of `before` an edit replaced. */
+export function noteRun(before: List, after: List, run: BlockRun): void {
+  keep(before, after, shortest(before, after, run));
+}
+
 /** `run` without the blocks at its ends that both lists hold. */
 function shortest(before: List, after: List, run: BlockRun): BlockRun {
   let { from, before: last, after: next } = run;
