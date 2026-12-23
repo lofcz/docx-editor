@@ -293,6 +293,9 @@ test('typed letters let the resting sheets go, and an Enter alone does not', asy
   };
   for (const index of [6, 4, 1]) {
     goTo(index);
+    // The surface follows a scroll in the next frame, also to a sheet that stands already.
+    await frame();
+    await frame();
     await built(index);
   }
   const before = resting();

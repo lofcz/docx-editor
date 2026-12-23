@@ -290,6 +290,45 @@ test('only the sheets near the painted ones are in the document', () => {
   expect(both).toContain(3);
 });
 
+test('blocks that come from a sheet that goes wait out of view, and then join with their elements', () => {
+  // The text of sheet 2 moves up to sheet 1, as when an undo takes out what stood between.
+  const [zero, one, two, ...rest] = opened.pages as [PageRecord, PageRecord, PageRecord];
+  const next: SemanticLayout = {
+    ...opened,
+    pages: reindexAndRestackPages([
+      zero,
+      { ...one, fragments: [one.fragments[0]!, ...two.fragments] },
+      ...(rest as PageRecord[]),
+    ]),
+  };
+  const container = globalThis.document.createElement('div');
+  paintSemanticLayout(container, opened, { scale: 1, materialize: new Set([0, 1, 2]) });
+  const blocksOf = (sheet: Element) => [...sheet.querySelector('.docx-page-content')!.children];
+  const before = blocksOf(sheets(container)[2]!);
+  expect(before.length).toBeGreaterThan(6);
+  const kept = blocksOf(sheets(container)[1]!)[0]!;
+  const inView = new Map([[1, { top: 0, bottom: 1 }]]);
+  const shown = { scale: 1, materialize: new Set([0, 1]) };
+
+  paintSemanticLayout(container, next, { ...shown, inView });
+  const sheet = sheets(container)[1]!;
+  const first = blocksOf(sheet);
+  expect(first[0]).toBe(kept);
+  expect(first.length).toBeLessThan(before.length);
+  expect(sheet.hasAttribute('data-docx-unfinished')).toBe(true);
+
+  // Another paint in between, such as a key, does not lose them.
+  paintSemanticLayout(container, next, { ...shown, inView });
+  paintSemanticLayout(container, next, { ...shown, inView, growing: { index: 1, weight: 4000 } });
+  expect(sheet.hasAttribute('data-docx-unfinished')).toBe(false);
+  const after = blocksOf(sheet);
+  expect(after).toHaveLength(before.length + 1);
+  for (const [at, block] of before.entries()) expect(after[at + 1] === block).toBe(true);
+  const reference = globalThis.document.createElement('div');
+  paintSemanticLayout(reference, next, shown);
+  expect(sheet.outerHTML).toBe(sheets(reference)[1]!.outerHTML);
+});
+
 test('a split, Undo, and Redo move the same chapter sheets and update each page field', () => {
   const host = globalThis.document.createElement('div');
   globalThis.document.body.append(host);

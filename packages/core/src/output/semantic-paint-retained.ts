@@ -76,9 +76,41 @@ interface RetainedPaint {
   readonly activeHeaderFooterPageIndex: number | undefined;
   /** By page index: sheets left with what they showed, and one that is painted in part. */
   readonly waiting: ReadonlySet<number>;
+  /** Sheets that are gone, with the blocks that an unfinished sheet still takes from them. */
+  readonly aside: readonly RetainedPage[];
 }
 
 export const retainedPaints = new WeakMap<Element, RetainedPaint>();
+
+/**
+ * What the next paints can take from the sheets that this one removed: the blocks that a sheet
+ * lacks which shows only a part of its page.
+ */
+export function blocksAside(
+  gone: readonly RetainedPage[],
+  visible: readonly RetainedPage[]
+): readonly RetainedPage[] {
+  const lacking = new Set<string>();
+  for (const page of visible) {
+    if (finished(page)) continue;
+    const shown = new Set(page.record.fragments);
+    for (const block of page.view.record.fragments) if (!shown.has(block)) lacking.add(block.id);
+  }
+  if (lacking.size === 0) return [];
+  return gone.flatMap((page) => {
+    const blocks = new Map(
+      [...(page.blocks ?? [])].filter(
+        ([block, element]) => lacking.has(block.id) && element.parentElement === page.content
+      )
+    );
+    if (blocks.size === 0) return [];
+    // Not the sheet that has the number now.
+    const id = page.record.id.startsWith(ASIDE) ? page.record.id : ASIDE + page.record.id;
+    return [{ ...page, blocks, record: { ...page.record, id, fragments: [...blocks.keys()] } }];
+  });
+}
+
+const ASIDE = 'aside:';
 
 const NONE: ReadonlySet<number> = new Set();
 

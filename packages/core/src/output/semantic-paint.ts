@@ -1,5 +1,6 @@
 import { measureMinimumFont, paragraphPaintFactor } from './browser-font-size.ts';
 import {
+  blocksAside,
   finished,
   letSheetRest,
   movedPageBodies,
@@ -2116,16 +2117,11 @@ export function paintSemanticLayoutWithAuthorSlots(
   );
   // A sheet that waits gives no block away: it is compared with what it shows later.
   const sources = parametersUnchanged
-    ? (previous!.visible ?? previous!.pages).filter((page) => !left.has(page))
+    ? [
+        ...(previous!.visible ?? previous!.pages).filter((page) => !left.has(page)),
+        ...previous!.aside,
+      ]
     : [];
-  let blocksInPage: ReadonlySet<string> | undefined;
-  /** Whether a block stands on one of the sheets, so that showing it costs next to nothing. */
-  const stands = ({ id }: BlockFragmentRecord): boolean => {
-    blocksInPage ??= new Set(
-      sources.flatMap((page) => (page.materialized ? page.record.fragments.map((it) => it.id) : []))
-    );
-    return blocksInPage.has(id);
-  };
   /** What this paint shows of a sheet. */
   const shownOf = ({ view, grows }: DrawnSheet): PageRecord => {
     const page = sheetPage(view);
@@ -2135,9 +2131,12 @@ export function paintSemanticLayoutWithAuthorSlots(
     // One that was finished before only changed. A host can have elements there, so it goes at once.
     if (band ? whole && prior.view.record === view.record : whole || grows === undefined)
       return page;
+    // What stands on this sheet stays. A block from another sheet is new to the browser, so out of
+    // view it comes like one that has to be built.
+    const own = new Set(prior?.materialized ? prior.record.fragments.map(({ id }) => id) : []);
     return partOfPage(
       page,
-      (block) => (!!band && isInBand(block, band)) || stands(block),
+      (block) => (!!band && isInBand(block, band)) || own.has(block.id),
       grows ?? (whole ? CHANGED_AT_ONCE : 0)
     );
   };
@@ -2275,6 +2274,7 @@ export function paintSemanticLayoutWithAuthorSlots(
     if (!left.has(page)) chromeKeys.set(page.element, chromeKey);
   }
   drawn.forEach(({ rests }, at) => letSheetRest(pages[at]!, rests));
+  const kept = new Set<HTMLElement>(pages.map((entry) => entry.element));
   retainedPaints.set(container, {
     visible,
     activeHeaderFooterRId: resolved.activeHeaderFooterRId,
@@ -2289,6 +2289,10 @@ export function paintSemanticLayoutWithAuthorSlots(
       ...left.values(),
       ...visible.flatMap((page) => (finished(page) ? [] : page.view.index)),
     ]),
+    aside: blocksAside(
+      sources.filter(({ element }) => !kept.has(element)),
+      visible
+    ),
   });
   container.dataset.revision = String(layout.revision);
 
@@ -2306,7 +2310,6 @@ export function paintSemanticLayoutWithAuthorSlots(
   // Keyed reconcile instead of `replaceChildren`: retained elements stay where they are —
   // keeping the browser's style and layout for them, and the DOM selection anchored inside
   // them — while changed pages are placed in order and anything else is dropped.
-  const kept = new Set<HTMLElement>(pages.map((entry) => entry.element));
   let child = container.firstChild;
   while (child) {
     const next = child.nextSibling;
