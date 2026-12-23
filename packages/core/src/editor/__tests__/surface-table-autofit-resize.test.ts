@@ -217,4 +217,21 @@ describe('column drag in an autofit table', () => {
     expect(wmlAttributeValue(after.layout!, 'type')).toBe('fixed');
     expect(after.grid).toEqual([3000, 500, 2500]);
   });
+
+  test('a fixed table whose cells state other widths starts from what it paints', async () => {
+    const row = `<w:tr>${tc('One', 1500)}${tc('Two', 2500)}${tc('Three', 2000)}</w:tr>`;
+    const mounted = mount(
+      '<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>' +
+        `<w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}</w:tblGrid>${row}${row}</w:tbl>`
+    );
+    const painted = paintedTwips(tableFragment(mounted.surface).columnEdges);
+    expect(painted).toEqual([1500, 2500, 2000]);
+    const plan = await dragDivider(mounted, 1, 32);
+    expect(plan.ok).toBe(true);
+    // The first column grows by what the pointer moved, and the third one stays.
+    expect(paintedTwips(tableFragment(mounted.surface).columnEdges)).toEqual([2140, 1860, 2000]);
+    const after = storedTable(mounted.surface);
+    expect(after.grid).toEqual([2140, 1860, 2000]);
+    expect(wmlAttributeValue(after.layout!, 'type')).toBe('fixed');
+  });
 });

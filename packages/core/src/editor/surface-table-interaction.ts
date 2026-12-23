@@ -245,8 +245,8 @@ function gridScaleOf(
 
 /**
  * Whether the table has a fixed layout (`w:tblLayout` `w:type="fixed"`, CT_TblLayoutType,
- * ST_TblLayoutType, 17.4.52). A fixed table paints its `w:gridCol` widths, so a column drag
- * starts from the grid and not from the painted widths.
+ * ST_TblLayoutType, 17.4.52). It paints its `w:gridCol` widths unless its cells state others
+ * (`w:tcW`, 17.4.71).
  */
 function hasFixedLayout(table: OoxmlElement): boolean {
   const tblPr = wmlChildNamed(table, 'tblPr');
@@ -273,6 +273,14 @@ function layoutGridWidthsTwips(
     row.cells.some((cell) => cell.logicalGridColumn !== undefined)
   );
   return rtl ? physical.reverse() : physical;
+}
+
+/** Whether the columns stand as wide as the grid says, all by the same measure. */
+function paintsItsGrid(painted: readonly number[], grid: readonly number[]): boolean {
+  const total = (widths: readonly number[]) => widths.reduce((sum, width) => sum + width, 0);
+  const scale = total(painted) / total(grid);
+  // Every painted width and the scale are rounded on their own.
+  return painted.every((width, index) => Math.abs(width - grid[index]! * scale) <= 2);
 }
 
 /**
@@ -410,20 +418,20 @@ export function createSurfaceTableInteraction(
     if (validateTableResizeGrid(topology, true)) return null;
     const { gridColumns } = topology;
     if (table.columnEdges.length !== gridColumns.length + 1) return null;
-    const layoutWidthsTwips = hasFixedLayout(topology.table)
-      ? null
-      : layoutGridWidthsTwips(table, gridColumns.length);
-    const widths: number[] = [];
-    const indices = new Map<string, number>();
-    let tableWidthTwips = 0;
-    for (const [index, column] of gridColumns.entries()) {
-      const stored = readTwipsMeasure(wmlAttributeValue(column, 'w'));
-      if (stored === null || stored < 0) return null;
-      const width = layoutWidthsTwips?.[index] ?? stored;
-      widths.push(width);
-      indices.set(column.id, index);
-      tableWidthTwips += width;
+    const stored: number[] = [];
+    for (const column of gridColumns) {
+      const width = readTwipsMeasure(wmlAttributeValue(column, 'w'));
+      if (width === null || width < 0) return null;
+      stored.push(width);
     }
+    const painted = layoutGridWidthsTwips(table, gridColumns.length);
+    // A drag starts from what the reader sees. Where that is the grid itself, the drag writes
+    // only the two columns that it moves.
+    const layoutWidthsTwips =
+      painted && hasFixedLayout(topology.table) && paintsItsGrid(painted, stored) ? null : painted;
+    const widths = layoutWidthsTwips ?? stored;
+    const indices = new Map(gridColumns.map((column, index) => [column.id, index]));
+    const tableWidthTwips = widths.reduce((sum, width) => sum + width, 0);
     // The store requires the complete autofit width snapshot to fit the table limit.
     if (layoutWidthsTwips && tableWidthTwips > MAX_TABLE_WIDTH_TWIPS) return null;
     const minimums = tableResizeMinimums(topology, widths);
