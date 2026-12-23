@@ -155,10 +155,14 @@ export class TableBoxes {
     this.current = inputs;
   }
 
-  /** `insetPt`: the view keeps that much room on the left of the table in its column. */
-  boxOf(table: OoxmlElement, widthPt: number, insetPt = 0): TableBox {
+  /**
+   * `insetPt`: the view keeps that much room on the left of the table in its column. `tokens`: what
+   * the cells show of the rest of the document (`block-tokens.ts`).
+   */
+  boxOf(table: OoxmlElement, widthPt: number, insetPt = 0, tokens = ''): TableBox {
     if (!this.current) throw new Error('No pass has entered this section');
-    const { environment, deps } = this.current;
+    const { deps } = this.current;
+    const environment = this.current.environment + tokens;
     const reads = markerReads(table, deps);
     const edge = edgeOf(table, deps);
     /** All but the table's own content is as it was. */

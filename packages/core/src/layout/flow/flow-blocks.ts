@@ -7,6 +7,7 @@ import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { insetTableColumn, paragraphRoom } from '../block-reservations.ts';
 import { changedRun } from '../block-run.ts';
 import type { BlockBox } from '../boxes/block-box.ts';
+import { blockTokens } from '../boxes/block-tokens.ts';
 import { spaceBeside } from '../boxes/neighbour-spacing.ts';
 import type { ParagraphBox, ParagraphBoxes } from '../boxes/paragraph-boxes.ts';
 import type { ParagraphLinesContext } from '../boxes/paragraph-lines.ts';
@@ -87,7 +88,8 @@ export class FlowBlocks {
     const [was, known] = [last?.section.prepared ?? [], last?.blocks ?? []];
     const items = last?.section.listItems;
     const sameItem = (entry: PreparedBlock): boolean =>
-      entry.kind === 'table' || items?.get(entry.paragraph.id) === listItems?.get(entry.paragraph.id);
+      entry.kind === 'table' ||
+      items?.get(entry.paragraph.id) === listItems?.get(entry.paragraph.id);
     const run = changedRun(was, prepared, items === listItems ? undefined : sameItem);
     const reservations = context.options.blockReservations;
     const viewStays = last?.section.context.options.blockReservations === reservations;
@@ -95,7 +97,13 @@ export class FlowBlocks {
     const refersToChange = ({ box: { profile } }: FlowBlock): boolean =>
       changedNotes.size > 0 &&
       (profile.kind === 'table' || profile.notes.some(({ note }) => changedNotes.has(note)));
-    if (last && viewStays && changedNotes.size === 0 && run.from === run.before && run.from === run.after) {
+    if (
+      last &&
+      viewStays &&
+      changedNotes.size === 0 &&
+      run.from === run.before &&
+      run.from === run.after
+    ) {
       this.last = { section, environment: own, blocks: known };
       return known;
     }
@@ -173,7 +181,9 @@ export class FlowBlocks {
 
   private tableBox(section: PreparedSection, table: OoxmlElement): BlockBox {
     const { left, width } = tableColumn(section, table.id);
-    return this.tables.boxOf(table, width, left - section.column.left);
+    const { options, refFields } = section.context;
+    const tokens = blockTokens(table, options, refFields);
+    return this.tables.boxOf(table, width, left - section.column.left, tokens);
   }
 
   private roomOf(

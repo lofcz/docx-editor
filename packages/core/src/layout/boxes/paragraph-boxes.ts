@@ -18,6 +18,7 @@ import { linesAfterEdit } from '../paragraph-edit-reuse.ts';
 import { frozenLine, type PendingLine } from '../pending-line.ts';
 import type { ResolvedListItem } from '../list-resolve.ts';
 import type { BlockBox, BoxInput, BoxRead, ParagraphProfile } from './block-box.ts';
+import { blockTokens } from './block-tokens.ts';
 import {
   paragraphLinesRequest,
   type ParagraphLinesContext,
@@ -185,10 +186,17 @@ export class ParagraphBoxes {
     if (this.last.get(oldest.input.block) === oldest) this.last.delete(oldest.input.block);
   }
 
-  /** The environment of the section, and the room that the view keeps around this paragraph. */
-  private environmentOf({ id }: OoxmlElement): string {
-    const { context, environment } = this.inputs;
-    return environment + blockReservationToken(context.options.blockReservations, id);
+  /** The environment of the section, what this paragraph shows of the rest, and its room. */
+  private environmentOf(paragraph: OoxmlElement): string {
+    const {
+      context: { options, refFields },
+      environment,
+    } = this.inputs;
+    return (
+      environment +
+      blockTokens(paragraph, options, refFields) +
+      blockReservationToken(options.blockReservations, paragraph.id)
+    );
   }
 
   private listItemOf(entry: PreparedParagraph): ResolvedListItem | undefined {

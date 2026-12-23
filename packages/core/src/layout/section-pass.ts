@@ -7,6 +7,7 @@
 
 import { isContentControlPlaceholder } from './content-control-placeholder.ts';
 import { styleSeparatorToken } from './style-separator-group.ts';
+import { drawingTokenOf, projectionTokenOf, refTokenOf } from './boxes/block-tokens.ts';
 import * as sectionBoxes from './boxes/section-boxes.ts';
 import type { ParagraphLinesContext } from './boxes/paragraph-lines.ts';
 import { resolveParagraphFrame } from './paragraph-drop-cap.ts';
@@ -16,7 +17,6 @@ import { tocIdsToken, type TocIdSets } from './toc-id-sets.ts';
 import * as sectionPrep from './section-preparation.ts';
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import {
-  aggregateParagraphTokensForTableBlock,
   framedTokenJoin,
   listTokenForTableBlock,
   paragraphLayoutKey,
@@ -33,7 +33,6 @@ import { prepareLargeTableStructures } from './semantic-table.ts';
 import { isBareSectionMark } from './section-mark-break.ts';
 import { tableKeepFlow } from './table-row-keeps.ts';
 import { exclusionLayoutToken } from './drawing-exclusion.ts';
-import { drawingTokenForTableBlockMemo } from './inline-drawing-source.ts';
 import { furnitureLayoutContext } from './hf-layout.ts';
 import type { BodyPageFieldContext } from './field-page-furniture.ts';
 import { createSectionPageFurniture } from './section-page-furniture.ts';
@@ -46,7 +45,6 @@ import * as blockSpace from './block-reservations.ts';
 import { passProducerOf } from './pass-producer.ts';
 import type { PageRecord } from './semantic-records.ts';
 import { listItemToken, markerFlowToken } from './list-marker-reuse.ts';
-import { refTokenForTableBlock } from './field-ref.ts';
 import { createListFirstLineMetrics } from './list-marker.ts';
 import { hostedStoryFlowDeps, layoutTextboxStory } from './textbox-story-layout.ts';
 import { preparedBlocks, preparedKeyScope } from './prepared-block-memo.ts';
@@ -70,10 +68,7 @@ export interface PassedSection extends PreparedSection {
  * The section that `bodies` make up: `section` for the flow, `driver` for the old driver. In steps
  * (`LayoutSteps`), because the first pass over a long section takes long.
  */
-export function* sectionPass(
-  bodies: readonly OoxmlElement[],
-  options: BlockLayoutOptions
-) {
+export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayoutOptions) {
   const geometry = options.geometry;
   const contentWidthForReflow = geometry.width - geometry.margin.left - geometry.margin.right;
   const columns = resolveSectionColumns(
@@ -298,31 +293,9 @@ export function* sectionPass(
     unframed = false
   ): PreparedBlock => {
     // The RAW token, compared by the memo below so a table's kilobyte aggregate keeps its
-    // identity fast path; the context joins only when a key is actually built. `||`, not
-    // `??`, matching the cell lane: a per-paragraph callback answering `''` falls through
-    // to the document-wide token.
-    const paragraphDrawingToken =
-      block.kind === 'paragraph'
-        ? styleSeparatorToken(block, options.drawingTokenForParagraph) ||
-          options.drawingLayoutToken ||
-          ''
-        : block.kind === 'table' && options.drawingTokenForParagraph
-          ? drawingTokenForTableBlockMemo(
-              block,
-              options.drawingLayoutEpoch,
-              options.drawingTokenForParagraph
-            ) ||
-            options.drawingLayoutToken ||
-            ''
-          : options.drawingLayoutToken || '';
-    const projectionToken = `${
-      block.kind === 'paragraph'
-        ? styleSeparatorToken(block, options.projectionTokenForParagraph)
-        : block.kind === 'table' && options.projectionTokenForParagraph
-          ? (options.projectionTokenForTable?.(block) ??
-            aggregateParagraphTokensForTableBlock(block, options.projectionTokenForParagraph))
-          : ''
-    }${blockSpace.blockReservationToken(options.blockReservations, block.id)}|${options.paragraphLineUnitPt ?? '-'}`;
+    // identity fast path; the context joins only when a key is actually built.
+    const paragraphDrawingToken = drawingTokenOf(block, options);
+    const projectionToken = `${projectionTokenOf(block, options)}${blockSpace.blockReservationToken(options.blockReservations, block.id)}|${options.paragraphLineUnitPt ?? '-'}`;
     // A TABLE'S LIST STATE IS ITS CELLS'. `listItems` is keyed by PARAGRAPH, and a numbered
     // list that continues inside a table cell has its markers there — so reading the table's
     // own id gave an empty token, and a renumbering that left the table's flow key untouched
@@ -343,12 +316,7 @@ export function* sectionPass(
         : framedTokenJoin([ownListToken, hostedListToken]);
     // The RESOLVED VALUES this block's REF fields paint. The block's own subtree is identical
     // after a renumbering edit elsewhere, so only this token can invalidate its memo and key.
-    const refToken =
-      refFields === undefined
-        ? ''
-        : block.kind === 'table'
-          ? refTokenForTableBlock(block, refFields)
-          : styleSeparatorToken(block, (member) => refFields.tokenForParagraph(member.id));
+    const refToken = refTokenOf(block, refFields);
     const frameMode =
       unframed || options.disabledParagraphFrameIds?.has(block.id)
         ? 'off'

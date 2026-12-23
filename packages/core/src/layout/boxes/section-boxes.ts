@@ -26,7 +26,11 @@ export function enterSectionBoxes(
   { columns, ...inputs }: SectionInputs
 ): ParagraphBoxes {
   const paragraphs = session?.boxes?.paragraphs ?? new ParagraphBoxes();
-  const environment = boxEnvironment(prepass, epochsKnown);
+  const environment = boxEnvironment(
+    prepass,
+    inputs.context.options.inlineDrawingLayout !== undefined,
+    epochsKnown
+  );
   paragraphs.enter({ ...inputs, environment });
   // A pass that finds nothing changed ends before it makes the inputs of tables.
   const tables = session?.boxes?.tables;
@@ -59,13 +63,16 @@ function nameOf(table: object | undefined): number {
 }
 
 /**
- * The environment of a section's boxes: the epochs that its prepass compares. References and
- * drawings count as a whole here, so a new value of one makes every box of the section again.
- * Folds and the room that the view keeps around a block are not part of it: they move blocks and
- * change no other box. Unless the epochs are `known`, nothing says that two passes have the same
+ * The environment of a section's boxes: the epochs that its prepass compares. What a block shows of
+ * the drawings, links and references is in the environment of its own box (`block-tokens.ts`), as
+ * is the room that the view keeps around it. Folds are not part of it: they move blocks and change no box. Unless the epochs are `known`, nothing says that two passes have the same
  * inputs.
  */
-const boxEnvironment = (prepass: SectionPrepassInputs, known: boolean): string =>
+const boxEnvironment = (
+  prepass: SectionPrepassInputs,
+  drawingContext: boolean,
+  known: boolean
+): string =>
   [
     known ? 0 : (unknownPasses += 1),
     prepass.producer,
@@ -73,8 +80,7 @@ const boxEnvironment = (prepass: SectionPrepassInputs, known: boolean): string =
     prepass.framePolicy,
     nameOf(prepass.styleCascade),
     nameOf(prepass.numberingIndex),
-    prepass.drawingEpoch,
-    prepass.baseProjectionEpoch,
+    // The epoch of all drawings, without its value: whether text is laid out with drawings.
+    drawingContext,
     prepass.tocToken,
-    prepass.refToken,
   ].join('\0');
