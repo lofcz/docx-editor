@@ -61,10 +61,8 @@ export interface StoryInput {
 }
 
 /** The first thing in the section that the page flow does not place yet, or null. */
-function legacyFeatureOf({ features, wrapsFurniture }: PassedSection) {
-  if (features.floatingTables > 0) return 'positioned-tables';
-  if (wrapsFurniture) return 'anchored-drawings';
-  return null;
+function legacyFeatureOf({ features }: PassedSection): LegacyFlowFeature | null {
+  return features.floatingTables > 0 ? 'positioned-tables' : null;
 }
 
 const sameInput = (left: NotesLayoutInput, right: NotesLayoutInput): boolean => {
@@ -191,7 +189,10 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
         ...(furniture ? { furniture } : {}),
         notesRestart: 'continuous',
       },
-      floats: pass.section.features.wraps > 0 || widths.some((width) => width !== widths[0]),
+      floats:
+        pass.section.wrapsFurniture ||
+        pass.section.features.wraps > 0 ||
+        widths.some((width) => width !== widths[0]),
       prepare: (block, width, unframed) =>
         pass.driver.prepareBlock(
           block.kind === 'table' ? block.table : block.paragraph,

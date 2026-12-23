@@ -40,9 +40,38 @@ function blankPage(
   };
 }
 
+/**
+ * The page with fewer objects of its header and footer in the way of its text: first without those
+ * as tall as the text area, then without any. Null when none is left.
+ */
+function withLessStanding(environment: PageEnvironment, height: number): PageEnvironment | null {
+  const { standing = [] } = environment;
+  if (standing.length === 0) return null;
+  const lower = standing.filter(
+    ({ verticalBand: { y, height: tall } }) => y > 0 || y + tall < height
+  );
+  return { ...environment, standing: lower.length < standing.length ? lower : [] };
+}
+
 export const pageFiller: PageFiller<FlowRules> = (rules) => {
   const run = columnFiller(rules, tableRules(rules));
+  /** Objects that leave no room for a single line do not move the text of the page. */
   const fillWith = (
+    start: FlowToken,
+    reader: BlockReader,
+    environment: PageEnvironment
+  ): PageFill<PageContent> => {
+    const page = fillAround(start, reader, environment);
+    const { placed, floats, notes } = page.content;
+    const isEmpty = placed.length === 0 && floats.length === 0 && !notes && start.at !== null;
+    if (!environment.standing?.length || !isEmpty) return page;
+    const { geometry, headerBottom, footerTop } = environment;
+    const { top, bottom } = geometry.margin;
+    const height = geometry.height - top - bottom - headerBottom - footerTop;
+    const less = withLessStanding(environment, height);
+    return less ? fillWith(start, reader, less) : page;
+  };
+  const fillAround = (
     start: FlowToken,
     reader: BlockReader,
     environment: PageEnvironment

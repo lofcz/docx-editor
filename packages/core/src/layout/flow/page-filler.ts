@@ -16,6 +16,7 @@
 import type { StoryFacts } from '../../store/story-index/story-facts.ts';
 import type { BlockBox, BoxPart, LineProfile } from '../boxes/block-box.ts';
 import type { PreparedParagraph } from '../boxes/paragraph-lines.ts';
+import type { ExclusionZone } from '../drawing-exclusion.ts';
 import type { PageGeometry } from '../page-geometry.ts';
 import type { ParagraphFragmentRecord } from '../semantic-records.ts';
 import type { AnchoredDrawingRecord } from '../drawing-layout.ts';
@@ -126,6 +127,11 @@ export interface PageEnvironment {
   readonly headerBottom: number;
   readonly footerTop: number;
   readonly notesRestart: 'continuous' | 'section' | 'page';
+  /**
+   * What stands on the sheet before its text and moves it: objects of the header and footer,
+   * relative to the corner of the text area (`standing-zones.ts`).
+   */
+  readonly standing?: readonly ExclusionZone[];
   /**
    * A blank sheet has to stand before the page, so that its section opens on an odd or an even
    * page. The filler answers it as a page of its own, unless the token says that it stands there.

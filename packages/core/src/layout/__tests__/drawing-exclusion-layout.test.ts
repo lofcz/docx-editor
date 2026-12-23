@@ -964,10 +964,19 @@ describe('header and footer drawing exclusions in body flow', () => {
       105
     );
   });
-  test('a wrapping object covering every body page fails with a bounded diagnostic', () => {
-    expect(() =>
-      render(body(paragraph('Body')), 'header', furnitureStory('header', 200, 0, false, 240))
-    ).toThrow('wrapping page furniture leaves no room for body content');
+  test('a wrapping object that covers every page does not move the text', () => {
+    const text = 'Body text '.repeat(100);
+    const covered = render(
+      body(paragraph(text)),
+      'header',
+      furnitureStory('header', 200, 0, false, 240)
+    );
+    const { pages } = layoutSemanticDocument(body(paragraph(text)), 0, { measurer, geometry });
+    expect(pages.length).toBeGreaterThan(1);
+    expect(covered.pages.map(({ fragments }) => fragments)).toEqual(
+      pages.map(({ fragments }) => fragments)
+    );
+    expect(covered.pages.every(({ header }) => header !== undefined)).toBe(true);
   });
   test('an absent first-page variant contributes no body exclusion', () => {
     const content = paragraph('First') + paragraph('Second', '<w:pageBreakBefore/>');

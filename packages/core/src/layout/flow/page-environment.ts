@@ -14,6 +14,7 @@ import {
   withFurniturePageCount,
   type CountedPageFurniture,
 } from '../furniture-page-count.ts';
+import { exclusionLayoutToken } from '../drawing-exclusion.ts';
 import type { HeaderFooterStoryLayout } from '../hf-layout.ts';
 import { geometryOnPage, type PageGeometry } from '../page-geometry.ts';
 import {
@@ -30,6 +31,7 @@ import { headerFooterVariantCanPaint } from '../../store/package/hf-references.t
 import type { PageCounts, PageFill } from './page-entry.ts';
 import type { FlowBlock, PageContent, PageEnvironment } from './page-filler.ts';
 import type { RunningHeaders, RunningStory } from './running-headers.ts';
+import { sidesRead, standingZones, type Sides, type StandingPlace } from './standing-zones.ts';
 import type { PageHolds } from './story-flow.ts';
 
 /** One section as its pages see it. */
@@ -50,6 +52,8 @@ export interface PagePlace {
   readonly number: number;
   /** The first sheet that the section has for itself. It shows the `first` variant. */
   readonly firstOfSection: boolean;
+  /** Its place among the sheets, from 1. Only odd or even counts, for some objects of a header. */
+  readonly sheetNumber?: number;
 }
 
 /** Sheet edge to header or footer when the section says nothing: 720 twips (17.6.11). */
@@ -93,18 +97,42 @@ export function numberRead({ geometry, furniture }: PageSection): 'nothing' | 'p
 
 /** Equal keys mean that the body of a page has the same room. */
 function environmentKey(environment: Omit<PageEnvironment, 'key'>): string {
-  const { geometry, variant, headerBottom, footerTop, notesRestart } = environment;
-  return JSON.stringify([geometry, variant, headerBottom, footerTop, notesRestart]);
+  const { geometry, variant, headerBottom, footerTop, notesRestart, standing } = environment;
+  const room = [geometry, variant, headerBottom, footerTop, notesRestart];
+  return JSON.stringify(standing ? [...room, exclusionLayoutToken(standing)] : room);
 }
 
-export function environmentOf(place: PagePlace): PageEnvironment {
+/** Where the objects of the header and footer stand, or null when the section has no header. */
+function standingPlace(place: PagePlace, insets: PageContentInsets): StandingPlace | null {
+  const { geometry, furniture } = place.section;
+  if (!furniture) return null;
+  return {
+    furniture,
+    geometry,
+    headerDistance: geometry.headerDistance ?? DEFAULT_FURNITURE_DISTANCE,
+    footerDistance: geometry.footerDistance ?? DEFAULT_FURNITURE_DISTANCE,
+    index: localIndex(place),
+    insets,
+  };
+}
+const odd = (number: number): 0 | 1 => (number % 2 === 0 ? 0 : 1);
+const sidesOf = ({ number, sheetNumber = 1 }: PagePlace): Sides => ({
+  number: odd(number),
+  sheet: odd(sheetNumber),
+});
+
+/** `below`: room that the page keeps between its header and its text. */
+export function environmentOf(place: PagePlace, below = 0): PageEnvironment {
   const { section, number } = place;
   const geometry = geometryOnPage(section.geometry, number);
   const { margin } = geometry;
   const { furniture } = section;
   const index = localIndex(place);
   const variant = headerFooterVariantFor(furniture, number - index, index);
-  const insets = insetsAt(place);
+  const own = insetsAt(place);
+  const insets = below > 0 ? { ...own, top: own.top + below, height: own.height - below } : own;
+  const objects = standingPlace(place, insets);
+  const standing = objects ? standingZones(objects, sidesOf(place)) : [];
   const environment = {
     section: section.id,
     geometry,
@@ -116,6 +144,7 @@ export function environmentOf(place: PagePlace): PageEnvironment {
     headerBottom: insets.top - margin.top,
     footerTop: insets.bottom - margin.bottom,
     notesRestart: section.notesRestart,
+    ...(standing.length > 0 ? { standing } : {}),
   };
   return { key: environmentKey(environment), ...environment };
 }
@@ -172,10 +201,13 @@ export class PageEnvironments {
     const place = this.placeOf(section, counts, opensSection);
     const start =
       opensSection && !run ? sectionStart(place.section, counts, this.facingPages) : null;
+    const objects = standingPlace(place, insetsAt(place));
+    const sides = objects ? sidesRead(objects, sidesOf(place)) : {};
     const parity =
-      start?.restart === undefined && numberRead(place.section) !== 'nothing'
-        ? { parity: (place.number % 2 === 0 ? 0 : 1) as 0 | 1 }
+      start?.restart === undefined && (sides.number || numberRead(place.section) !== 'nothing')
+        ? { parity: odd(place.number) }
         : {};
+    const sheetParity = sides.sheet ? { sheetParity: (counts.index % 2) as 0 | 1 } : {};
     const top = run && !opensSection ? run.top : 0;
     const own = {
       section,
@@ -185,17 +217,10 @@ export class PageEnvironments {
         ...(start?.restart === undefined ? {} : { restart: start.restart }),
         ...start?.read,
         ...parity,
+        ...sheetParity,
       },
     };
-    const around = (on: PagePlace): PageEnvironment => {
-      const { key, headerBottom, ...environment } = environmentOf(on);
-      return {
-        ...environment,
-        ...own,
-        key: top > 0 ? `${key} ${top}` : key,
-        headerBottom: headerBottom + top,
-      };
-    };
+    const around = (on: PagePlace): PageEnvironment => ({ ...environmentOf(on, top), ...own });
     const { running } = this;
     const { furniture } = place.section;
     if (!running || !furniture) return around(place);
@@ -298,7 +323,8 @@ export class PageEnvironments {
     if (!section) throw new Error(`No section ${id}`);
     const firstOfSection = opensSection && !run;
     const restart = firstOfSection ? section.properties.pageNumbering?.start : undefined;
-    return { section, number: restart ?? counts.number, firstOfSection };
+    const sheetNumber = counts.index + 1;
+    return { section, number: restart ?? counts.number, firstOfSection, sheetNumber };
   }
 }
 

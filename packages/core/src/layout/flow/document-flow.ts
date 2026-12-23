@@ -217,6 +217,7 @@ class Version {
               spaceAt: (position) => blocks[position]!.space,
               sectionAt: (position) => blocks[position]!.section,
               facts: { section },
+              standingOn: ({ standing }) => standing ?? [],
             }),
           }
         : {}),
