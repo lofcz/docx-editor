@@ -7,7 +7,8 @@
 
 import type { CarriedNote, FlowPlace, FlowToken } from '../flow-token.ts';
 import type { FlowBlock, LinesBeside, PageContent, PlacedBox } from '../page-filler.ts';
-import type { LineProfile, NoteReference } from '../../boxes/block-box.ts';
+import type { PricedLines } from './keep-chain.ts';
+import type { NoteReference } from '../../boxes/block-box.ts';
 import type { TableBeside } from './floats/table-beside.ts';
 import type { PositionedRun } from './floats/table-positioned.ts';
 import type { RowReference } from './table-notes.ts';
@@ -152,8 +153,8 @@ export interface LeftPlace {
 export interface ParagraphBeside extends Omit<LinesBeside, 'skips'> {
   readonly broken: readonly PendingLine[];
   readonly notes: readonly NoteReference[];
-  /** The lines as the keep rules count them: each as tall as the floats that it anchors ask. */
-  priced(): LineProfile;
+  /** The lines as the keep rules count them, with what the floats that they anchor ask. */
+  priced(): PricedLines;
   /** The empty height above a line whose top would be `y`, in the order that lines are placed. */
   skipBefore(line: number, y: number): number;
   /** What the first line needs from `y` on, with the floats that it has to clear. */
@@ -196,7 +197,7 @@ export interface FloatRoom {
   /** The lines beside the floats of the page, or null where the box's own lines hold. */
   beside(block: FlowBlock, place: BesidePlace, region: ColumnRegion): ParagraphBeside | null;
   /** The same lines as `priced`, of a paragraph ahead whose text would start at `y`. */
-  linesAhead(block: FlowBlock, y: number, region: ColumnRegion): LineProfile | null;
+  linesAhead(block: FlowBlock, y: number, region: ColumnRegion): PricedLines | null;
   /**
    * The paragraph moves on as a whole. A positioned table that pushed it out stays where it stood,
    * and so do those that a page break or a keep rule parts from it.

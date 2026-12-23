@@ -20,6 +20,12 @@ const WIDOW_LINES = 2;
 /** A chain is read through this many tables whose rows all keep. */
 const MAX_TABLES = 8;
 
+/** Lines, and the height from the top of each to the bottom of the floats that it anchors. */
+export interface PricedLines extends LineProfile {
+  /** At least the height of the line. A float stands beside the lines below, not above them. */
+  readonly needs?: Float64Array;
+}
+
 /** The story that chains are read in. */
 export interface ChainSource {
   readonly reader: BlockReader;
@@ -34,10 +40,10 @@ export interface ChainSource {
    */
   readonly fitsColumn: boolean;
   /**
-   * The lines of a paragraph ahead beside floats, each as tall as the floats that it anchors ask,
-   * where `left` is the height left above the end of the text. Null when its box says it.
+   * The lines of a paragraph ahead beside floats, where `left` is the height left above the end of
+   * the text. Null when its box says it.
    */
-  linesAhead(block: FlowBlock, left: number): LineProfile | null;
+  linesAhead(block: FlowBlock, left: number): PricedLines | null;
   /**
    * How much of the spacing below a last line and of the space after it has to fit above the notes
    * that the page holds. 0 on a page without notes.
@@ -71,13 +77,16 @@ function priced(
   lead: number,
   room: number,
   tallest: number,
-  { tablesRead = 0, linesHere }: { tablesRead?: number; linesHere?: LineProfile } = {}
+  { tablesRead = 0, linesHere }: { tablesRead?: number; linesHere?: PricedLines } = {}
 ): Price | null {
   const { reader, section, rules } = source;
   let total = 0;
   let after = 0;
   let splits = -1;
   let fits = true;
+  /** The bottom of the lowest float that a line of the chain anchors. */
+  let reach = 0;
+  const price = (height: number): Price => ({ height: Math.max(height, reach), splits });
   for (let at = first; ; at += 1) {
     const block = reader.peekIn(section, at);
     if (!block) return null;
@@ -87,7 +96,7 @@ function priced(
       // A table has no space before; the member above keeps its space after.
       const table = at > first ? source.tables?.openingOf(box.profile, source.page) : null;
       if (!table) return null;
-      if (table.breaksPage) return { height: total - after, splits };
+      if (table.breaksPage) return price(total - after);
       const through = table.throughHeight;
       const following =
         through === undefined || tablesRead >= MAX_TABLES
@@ -95,22 +104,21 @@ function priced(
           : openingAfter(source, at + 1, room - total - through, tablesRead + 1);
       const goesOn = typeof following === 'number';
       return {
-        height: total + (goesOn ? through! + following : table.height),
-        splits,
+        ...price(total + (goesOn ? through! + following : table.height)),
         endsAtTable: true,
       };
     }
     const { rules: own } = box.profile;
     // A forced new page drops the space after the paragraph above it.
     if (at > first && breaksBefore(block))
-      return { height: total - after + source.aboveNotes(0, after), splits };
+      return price(total - after + source.aboveNotes(0, after));
     if (at === first) total += lead;
     else if (rules.spacesAddUp) total += space.before;
     else total += Math.max(space.before, after) - after;
     // A widget of the host counts below the paragraph that it stands in for.
     const below = host ? host.bottom + host.after : 0;
     if (host && at !== first) total += host.top;
-    const lines =
+    const lines: PricedLines =
       (at === first ? linesHere : source.linesAhead(block, room - total)) ?? box.profile.lines;
     const from = at === first ? line : 0;
     const end = openingEnd(lines, from);
@@ -118,6 +126,15 @@ function priced(
     const breaks = end > from && breaksAfter(lines, end - 1);
     const opening = shortestOpeningLines(count, end - from, own);
     const closing = breaks ? 0 : below;
+    /** Takes the floats of lines up to `to` into the price. */
+    const reachTo = (to: number): void => {
+      if (!lines.needs) return;
+      let top = total;
+      for (let each = from; each < to; each += 1) {
+        reach = Math.max(reach, top + lines.needs[each]!);
+        top += lines.heights[each]!;
+      }
+    };
     const fitsTo = (to: number): number => {
       const isEnd = to === from + count;
       const height = linesFit(lines, from, to);
@@ -125,19 +142,22 @@ function priced(
       return total + height + source.aboveNotes(hang, isEnd ? space.after : 0);
     };
     const shortest = fitsTo(from + opening) + (opening === count ? closing : 0);
+    reachTo(from + opening);
     // The last block of a section keeps with nothing, and with no empty mark below it.
     const next = reader.peekIn(section, pastFrames(source, at + 1));
-    if (!own.keepNext || !next || sectionMarkOf(next)) return { height: shortest, splits };
-    const whole = fitsTo(end) + closing;
+    if (!own.keepNext || !next || sectionMarkOf(next)) return price(shortest);
+    const opened = price(shortest);
+    reachTo(end);
+    const whole = Math.max(fitsTo(end) + closing, reach);
     // A member that may split carries its last line to the page of the next one.
-    if (!breaks && opening < count && whole > room) return { height: shortest, splits };
+    if (!breaks && opening < count && whole > room) return opened;
     // An authored break holds the opening before it, and ends the chain.
-    if (breaks) return { height: whole, splits };
+    if (breaks) return price(whole);
     if (whole > room) fits = false;
     else if (fits && opening < count) splits = at;
     total += linesHeight(lines, from, end) + space.after + below;
     after = space.after;
-    if (total - after > tallest) return { height: Infinity, splits };
+    if (Math.max(total - after, reach) > tallest) return { height: Infinity, splits };
   }
 }
 
@@ -163,11 +183,8 @@ export function openingAfter(
 export interface ChainStart {
   /** The first line that earlier pages do not hold. */
   readonly line: number;
-  /**
-   * The block's lines beside floats of the page, where they are not those of its box, each as
-   * tall as the floats that it anchors ask.
-   */
-  readonly lines?: LineProfile;
+  /** The block's lines beside floats of the page, where they are not those of its box. */
+  readonly lines?: PricedLines;
   /** Where the block above ends. */
   readonly y: number;
   /** The space and the host's room above the block, and the room of its opening rule. */

@@ -154,6 +154,9 @@ function ownPageFitAnchors(paragraph: OoxmlNode, scope: OwnAnchorScope): readonl
 const onLine = (start: number, line: AnchorLine, lastLine: boolean): boolean =>
   start >= line.start && (start < line.end || (lastLine && start === line.end));
 
+/** Word puts no text into less than an inch beside an object. */
+const MIN_WIDTH_BESIDE = 72;
+
 /** Where one paragraph's lines meet `wrappedAnchorsEndAtBottomMargin`. */
 export interface OwnAnchorPageFit {
   /**
@@ -221,19 +224,27 @@ export function createOwnAnchorPageFit(
  * ends above the margin where it is, or when `h` fits below the line's bottom (the object then
  * moves up, and starts at or below that bottom). `opening` gives the space and top border above
  * the first line, which a paragraph-relative offset counts from. Modern modes only (`modern`);
- * other modes return the lines unchanged.
+ * other modes return the lines unchanged. An object with text beside it raises no height: its
+ * need stands in `need`, as the lines below stand beside it too.
  */
 export function linesWithOwnAnchorNeeds<T extends AnchorLine>(
   paragraph: OoxmlNode,
   lines: readonly T[],
-  scope: OwnAnchorScope & { readonly modern: () => boolean; readonly opening: () => number }
-): readonly T[] {
+  scope: OwnAnchorScope & {
+    readonly modern: () => boolean;
+    readonly opening: () => number;
+    /** The width of the paragraph's text. Absent: no text stands beside an object. */
+    readonly width?: number;
+  }
+): readonly (T & { readonly need?: number })[] {
   const anchors = ownPageFitAnchors(paragraph, scope);
   if (anchors.length === 0 || !scope.modern()) return lines;
   let fromParagraphTop = scope.opening();
+  const room = (scope.width ?? 0) - MIN_WIDTH_BESIDE;
   return lines.map((line, index) => {
     const lineTop = fromParagraphTop;
     fromParagraphTop += line.height;
+    let height = line.height;
     let need = line.height;
     for (const anchor of anchors) {
       if (!onLine(anchor.start, line, index === lines.length - 1)) continue;
@@ -245,15 +256,18 @@ export function linesWithOwnAnchorNeeds<T extends AnchorLine>(
       // centre. The offset places the extent top, and the box ends below it by
       // `layoutBoxBottomBelowExtentTop`, as the page fit above reads it.
       const extent = measureInlineDrawing(anchor.projection);
-      const boxHeight = layoutBoxSize(anchor.projection, extent).height;
+      const { width, height: boxHeight } = layoutBoxSize(anchor.projection, extent);
       // An aligned position aligns the box itself (`layoutBoxEdge`), so it ends one box
       // height below its top.
       const bottom =
         vertical.align === null
           ? layoutBoxBottomBelowExtentTop(anchor.projection, extent)
           : boxHeight;
-      need = Math.max(need, Math.min(line.height + boxHeight, belowLine + bottom));
+      const asked = Math.min(line.height + boxHeight, belowLine + bottom);
+      if (anchor.projection.wrap !== 'topAndBottom' && width <= room) need = Math.max(need, asked);
+      else height = Math.max(height, asked);
     }
-    return need === line.height ? line : { ...line, height: need };
+    if (need > height) return { ...line, height, need };
+    return height === line.height ? line : { ...line, height };
   });
 }

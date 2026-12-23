@@ -69,6 +69,7 @@ import type {
   NoteRoom,
   ParagraphBeside,
 } from '../page-parts.ts';
+import type { PricedLines } from '../keep-chain.ts';
 import { endAmong, lineFrom, withoutShown } from '../line-runs.ts';
 import type { FloatLayout } from './float-layout.ts';
 import { ownMarkReferences } from '../../../boxes/own-mark-references.ts';
@@ -232,7 +233,7 @@ class DrawingRoom implements FloatRoom {
       readonly y: number;
       readonly width: number;
       readonly zones: readonly ExclusionZone[];
-      readonly lines: LineProfile;
+      readonly lines: PricedLines;
     }
   >();
   /** The region whose floats are being settled, over what is known for the page. */
@@ -607,13 +608,13 @@ class DrawingRoom implements FloatRoom {
     });
   }
 
-  /** `lines`, with each line as tall as the drawings that it anchors ask. */
+  /** `lines` with what the drawings that they anchor ask (`linesWithOwnAnchorNeeds`). */
   private withNeeds(
     entry: PreparedParagraph,
     index: number,
     broken: readonly PendingLine[],
     lines: LineProfile
-  ): LineProfile {
+  ): PricedLines {
     const { layout, frame } = this;
     const { options, displayMode, authorFilter, hostedStory, styleCascade } = layout.context;
     const raised = linesWithOwnAnchorNeeds(entry.paragraph, broken, {
@@ -624,18 +625,24 @@ class DrawingRoom implements FloatRoom {
       modern: () => frame().wrappedParagraphAnchorBottom === 'margin',
       opening: () =>
         openingAbove(entry, layout.blockAt(index - 1), styleCascade?.fixedParagraphSpacing),
+      width: entry.available,
     });
     if (raised === broken) return lines;
-    return { ...lines, heights: Float64Array.from(raised, ({ height }) => height) };
+    return {
+      ...lines,
+      heights: Float64Array.from(raised, ({ height }) => height),
+      needs: Float64Array.from(raised, ({ height, need = height }) => need),
+    };
   }
 
-  linesAhead(block: FlowBlock, y: number, region: ColumnRegion): LineProfile | null {
+  linesAhead(block: FlowBlock, y: number, region: ColumnRegion): PricedLines | null {
     const { layout, ahead } = this;
     const { profile, input } = block.box;
     if (profile.kind !== 'paragraph') return null;
     const zones = this.zones();
     const known = ahead.get(block.id);
-    if (known?.y === y && known.zones === zones && known.width === region.width) return known.lines;
+    if (known?.y === y && known.zones === zones && known.width === region.width)
+      return known.lines;
     const index = layout.positionOf(block.id);
     const entry = layout.paragraphAt(index, region.width);
     if (!entry || entry.frame) return null;
