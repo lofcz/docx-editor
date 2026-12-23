@@ -60,9 +60,9 @@ describe('packaged manifest', () => {
 
   test('every substituted family has its faces packaged: four, or two for an upright-only plan', () => {
     expect(ALL_DEFAULT_FONT_FAMILIES).toHaveLength(7);
-    // Six four-face families, Segoe UI's two upright Selawik faces, and one face for each of
-    // the five glyph fallback families.
-    expect(FONT_ASSET_MANIFEST).toHaveLength(26 + GLYPH_FALLBACK_FACE_FAMILIES.length);
+    // Six four-face families, Segoe UI's two upright Selawik faces, Latin Modern Math for
+    // equations, and one face for each glyph fallback family.
+    expect(FONT_ASSET_MANIFEST).toHaveLength(27 + GLYPH_FALLBACK_FACE_FAMILIES.length);
   });
 
   test('the omitted-families default carries only DOCUMENT defaults', () => {

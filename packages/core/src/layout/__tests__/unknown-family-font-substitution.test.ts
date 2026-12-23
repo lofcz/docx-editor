@@ -231,11 +231,10 @@ test('unavailable whole alternate can use an explicitly chosen script default', 
     ['SimSun']
   );
   const fonts = composeFontConfiguration({ sources: [source('SimSun')] });
-  const result = applyDocumentFontSubstitutions(
-    fonts,
-    plan,
-    new Map([['meiryo;simsun', 'SimSun']])
-  );
+  const result = applyDocumentFontSubstitutions(fonts, {
+    ...plan,
+    fallbacks: new Map([['meiryo;simsun', 'SimSun']]),
+  });
   expect(result.substitutions?.[0]?.from.family).toBe('Meiryo;SimSun');
   expect(result.substitutions?.[0]?.to.family).toBe('SimSun');
 });
