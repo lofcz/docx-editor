@@ -1,4 +1,4 @@
-// Which parts a boundary pass collects controls from, and their merged index.
+// Which parts a boundary pass collects controls from, and the index over their controls.
 //
 // A control lives in the part that DECLARES it, and a header is a different part from the
 // body. The pass used to derive boundaries from the body part alone, so a control in a header
@@ -13,12 +13,8 @@ import type {
   LayoutBox,
   SemanticLayout,
 } from './semantic-records.ts';
-import {
-  collectedControlIndexOf,
-  sameRefs,
-  type CollectedControl,
-  type CollectedControlIndex,
-} from './content-control-boundary-layout.ts';
+import { changedRun, type BlockRun } from './block-run.ts';
+import { collectedControlIndexOf, type CollectedControl } from './content-control-collection.ts';
 
 /**
  * The body's part, then each distinct HEADER and FOOTER part the layout draws.
@@ -53,72 +49,107 @@ export function boundaryParts(layout: SemanticLayout, part: OoxmlPart): readonly
   return parts;
 }
 
-/**
- * The collected controls of every story part, as one index.
- *
- * Each part's own index is memoized on the part, so this is a concat and two set unions —
- * the walks themselves are not repeated.
- */
-const mergedControlIndexes = new WeakMap<
-  OoxmlPart,
-  { readonly parts: readonly OoxmlPart[]; readonly index: CollectedControlIndex }
->();
+/** The controls of every story part that a layout draws, and the blocks they stand on. */
+export interface ControlIndex {
+  /** Tells an index from every other one, for the pages that were read with it. */
+  readonly version: number;
+  readonly lists: readonly (readonly CollectedControl[])[];
+  readonly controls: readonly CollectedControl[];
+  /** How many of the controls are the body's. The others stand on every page of their story. */
+  readonly inBody: number;
+  /** Blocks of block controls, and paragraphs that hold inline controls. */
+  readonly blockIds: ReadonlySet<string>;
+  readonly paragraphIds: ReadonlySet<string>;
+}
+
+/** What differs between two indexes. */
+export interface ControlChange {
+  /** The run of lists, as places in the controls of each index. */
+  readonly run: BlockRun;
+  /** Blocks and paragraphs that only one of the two asks for. */
+  readonly ids: ReadonlySet<string>;
+}
+
+interface Ids {
+  readonly blocks: Set<string>;
+  readonly paragraphs: Set<string>;
+}
+
+function idsOf(
+  lists: readonly (readonly CollectedControl[])[],
+  from: number,
+  to: number,
+  into: Ids = { blocks: new Set(), paragraphs: new Set() }
+): Ids {
+  for (let at = from; at < to; at += 1)
+    for (const { blockIds, paragraphId } of lists[at]!) {
+      for (const id of blockIds) into.blocks.add(id);
+      if (paragraphId !== undefined) into.paragraphs.add(paragraphId);
+    }
+  return into;
+}
+
+const countOf = (lists: readonly (readonly CollectedControl[])[], end: number): number => {
+  let count = 0;
+  for (let at = 0; at < end; at += 1) count += lists[at]!.length;
+  return count;
+};
+
+/** `before` without the ids that only the earlier lists held, and with those of the later ones. */
+function movedOn(
+  before: ReadonlySet<string>,
+  old: ReadonlySet<string>,
+  now: ReadonlySet<string>,
+  changed: Set<string>
+): ReadonlySet<string> {
+  const gone = [...old].filter((id) => !now.has(id));
+  const come = [...now].filter((id) => !old.has(id));
+  if (gone.length === 0 && come.length === 0) return before;
+  const next = new Set(before);
+  for (const id of gone) next.delete(id);
+  for (const id of come) next.add(id);
+  for (const id of gone) changed.add(id);
+  for (const id of come) changed.add(id);
+  return next;
+}
+
+let lastVersion = 0;
 
 /**
- * The retained previous merge, guarded by the per-part INDEX identities. A keystroke mints a
- * new body part, so the part-keyed memo above misses by design — but the body's own index
- * comes back by identity when its controls are unchanged, and an identical index tuple
- * proves the merge cannot differ. Keyed weakly on the body's index, so a closed document's
- * merge dies with its index instead of staying pinned in a module slot.
+ * The controls of `parts`, and how they differ from `last`. An edit changes the list of one
+ * top-level block, so the rest is taken from `last` as it is. A block has one place in the
+ * story, so an id of a changed list is in no other one.
  */
-const mergedIndexByBodyIndex = new WeakMap<
-  CollectedControlIndex,
-  {
-    readonly indexes: readonly CollectedControlIndex[];
-    readonly index: CollectedControlIndex;
+export function controlIndexOver(
+  parts: readonly OoxmlPart[],
+  last: ControlIndex | undefined
+): { readonly index: ControlIndex; readonly change: ControlChange | null } {
+  const own = parts.map((part) => collectedControlIndexOf(part));
+  const lists = own.length === 1 ? own[0]!.lists : own.flatMap((part) => part.lists);
+  const inBody = own[0]!.controls.length;
+  const { from, before, after } = changedRun(last?.lists ?? [], lists);
+  if (last && from === before && from === after && last.inBody === inBody)
+    return { index: last, change: null };
+  const controls = own.length === 1 ? own[0]!.controls : own.flatMap((part) => part.controls);
+  const version = (lastVersion += 1);
+  if (!last) {
+    const { blocks, paragraphs } = idsOf(lists, 0, lists.length);
+    const index = { version, lists, controls, inBody, blockIds: blocks, paragraphIds: paragraphs };
+    return { index, change: null };
   }
->();
-
-export function collectedControlIndexOverParts(parts: readonly OoxmlPart[]): CollectedControlIndex {
-  if (parts.length === 1) return collectedControlIndexOf(parts[0]!);
-  // Memoized on the BODY part, guarded by the exact part list. Each part's own index is
-  // already memoized, but the merge was not, and one layout pass makes several passes over it.
-  // Part objects are immutable, so identity is the whole comparison.
-  const cached = mergedControlIndexes.get(parts[0]!);
-  if (cached && sameRefs(cached.parts, parts)) return cached.index;
-
-  const indexes = parts.map((storyPart) => collectedControlIndexOf(storyPart));
-  const slot = mergedIndexByBodyIndex.get(indexes[0]!);
-  if (slot && sameRefs(slot.indexes, indexes)) {
-    mergedControlIndexes.set(parts[0]!, { parts, index: slot.index });
-    return slot.index;
-  }
-
-  const controls: CollectedControl[] = [];
-  const neededBlockIds = new Set<string>();
-  const neededParagraphIds = new Set<string>();
-  for (const index of indexes) {
-    // A LOOP, not a spread: the control count comes from a file, and spreading an unbounded
-    // array into `push` throws `RangeError` once it is large enough.
-    for (const control of index.controls) controls.push(control);
-    for (const id of index.neededBlockIds) neededBlockIds.add(id);
-    for (const id of index.neededParagraphIds) neededParagraphIds.add(id);
-  }
-  // Recomputed over the MERGED sets, not concatenated from the parts. This token is the
-  // per-page geometry memo's key: if it did not move when a furniture control appeared, every
-  // page would keep serving the contribution it built before that control existed.
-  const neededToken = `${[...neededBlockIds].sort().join(',')};${[...neededParagraphIds]
-    .sort()
-    .join(',')}`;
-  const index: CollectedControlIndex = {
-    controls,
-    neededBlockIds,
-    neededParagraphIds,
-    neededToken,
+  const [old, now] = [idsOf(last.lists, from, before), idsOf(lists, from, after)];
+  const ids = new Set<string>();
+  const blockIds = movedOn(last.blockIds, old.blocks, now.blocks, ids);
+  const paragraphIds = movedOn(last.paragraphIds, old.paragraphs, now.paragraphs, ids);
+  const first = countOf(lists, from);
+  const rest = countOf(lists, lists.length) - countOf(lists, after);
+  return {
+    index: { version, lists, controls, inBody, blockIds, paragraphIds },
+    change: {
+      run: { from: first, before: last.controls.length - rest, after: controls.length - rest },
+      ids,
+    },
   };
-  mergedIndexByBodyIndex.set(indexes[0]!, { indexes, index });
-  mergedControlIndexes.set(parts[0]!, { parts, index });
-  return index;
 }
 
 /** Whether two fragment lists draw and hit-test the same, so a record can be reused. */

@@ -7,28 +7,18 @@
 // spans of the two pages it rebuilt, not the whole document.
 
 import { withoutContentControls } from './content-control-quiet-pass.ts';
-import { FieldResultsModeMemo } from '../store/package/field-result-mode.ts';
-import type {
-  OoxmlElement,
-  OoxmlNode,
-  OoxmlParagraphNode,
-  OoxmlPart,
-} from '@docx-editor.dev/core/store';
-import { isInlineRunContainer, MAX_INLINE_CONTAINER_DEPTH } from '../store/package/ooxml-shared.ts';
-import { paragraphOffsetIndex } from '../store/store/tree-op-segments.ts';
+import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
+import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { paragraphContentBounds } from './paragraph-content-bounds.ts';
-import { linesOfUnneededTable } from './table-fragment-facts.ts';
-import { blockStoryContainerChildren, storyRootsOf } from '../store/package/story-blocks.ts';
+import { linesOfUnneededTable, tableFragmentFacts } from './table-fragment-facts.ts';
+import { storyRootsOf } from '../store/package/story-blocks.ts';
 import {
-  MAX_CONTENT_CONTROL_NESTING as MAX_SDT_NESTING,
   contentControlContentChildren,
   isContentControl,
 } from '../store/package/content-control-walk.ts';
 import {
   contentControlPropertiesOf,
-  controlLevelOf,
   mapContentControlType,
-  parseContentControlLock,
   propertyChild,
   propertyVal,
 } from './content-control-properties.ts';
@@ -38,18 +28,22 @@ import {
   type BlockFragmentRecord,
   type ContentControlBoundaryRecord,
   type ContentControlGeometryFragment,
-  type ContentControlLevel,
-  type ContentControlLock,
   type LayoutBox,
   type PageRecord,
   type SemanticLayout,
+  type TableFragmentRecord,
 } from './semantic-records.ts';
 
+import { contentControlContextToken } from './content-control-context-token.ts';
 import {
-  contentControlContextToken,
-  contentControlSubtreeToken,
-} from './content-control-context-token.ts';
-
+  boundaryParts,
+  controlIndexOver,
+  sameGeometryFragments,
+  type ControlChange,
+  type ControlIndex,
+} from './content-control-boundary-parts.ts';
+import { collectedControlIndexOf, type CollectedControl } from './content-control-collection.ts';
+import { placeControls, type ControlPlacement } from './content-control-placement.ts';
 import { modelRangeOf, sameModelRange } from './content-control-model-range.ts';
 import { depthBelowGlyphs } from './run-text-effect-extent.ts';
 import { equationPaintField } from './equation-paint-box.ts';
@@ -60,253 +54,7 @@ import {
   type PlacedBlockBox,
 } from './content-control-block-fragments.ts';
 
-export { contentControlContextToken };
-
-export interface CollectedControl {
-  readonly control: OoxmlElement;
-  readonly nestingDepth: number;
-  readonly lockStack: readonly ContentControlLock[];
-  readonly level: ContentControlLevel;
-  readonly paragraphId?: string;
-  readonly range?: { readonly start: number; readonly end: number };
-  readonly blockIds: readonly string[];
-}
-
-/** Collected controls plus the id sets their geometry needs, memoized per immutable part. */
-export interface CollectedControlIndex {
-  readonly controls: readonly CollectedControl[];
-  readonly neededBlockIds: ReadonlySet<string>;
-  readonly neededParagraphIds: ReadonlySet<string>;
-  /** Content identity of the needed sets, for the per-page geometry memo. */
-  readonly neededToken: string;
-}
-
-/** Control ranges are model offsets: each field-result mode keeps its own entries. */
-const collectedControlIndexes = new FieldResultsModeMemo<OoxmlPart, CollectedControlIndex>();
-
-/** Same references, same order — the identity comparison every retained memo here uses. */
-export function sameRefs<T>(left: readonly T[], right: readonly T[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
-}
-
-/**
- * The retained previous index, content-validated: the index is a pure function of the
- * per-top-level-block control lists, and a keystroke outside any control leaves every one of
- * those lists identical (the edited block's list is the shared empty constant). Rebuilding
- * the sets and the sorted needed-token for a control-heavy document on every fresh part cost
- * more than the walk the per-block memo already saves.
- *
- * Keyed weakly on the story's FIRST block node rather than held in a module slot, so a
- * closed document's index dies with its tree instead of staying pinned until some other
- * document lays out, and two live editors do not thrash one slot (the `list-resolve.ts`
- * anchor idiom). An edit to the first block itself only misses once, never mixes — the
- * lists are still compared reference-for-reference.
- */
-const collectedIndexByAnchor = new FieldResultsModeMemo<
-  OoxmlNode,
-  {
-    readonly lists: readonly (readonly CollectedControl[])[];
-    readonly index: CollectedControlIndex;
-  }
->();
-
-function firstStoryChildOf(part: OoxmlPart): OoxmlNode | null {
-  for (const story of storyRootsOf(part)) {
-    if (story.root.kind === 'textValue') continue;
-    for (const child of story.root.children) {
-      if (child.kind !== 'textValue') return child;
-    }
-  }
-  return null;
-}
-
-export function collectedControlIndexOf(part: OoxmlPart): CollectedControlIndex {
-  const cached = collectedControlIndexes.get(part);
-  if (cached !== undefined) return cached;
-  const lists = collectControlLists(part);
-  const anchor = firstStoryChildOf(part);
-  const slot = anchor ? collectedIndexByAnchor.get(anchor) : undefined;
-  if (slot && sameRefs(slot.lists, lists)) {
-    collectedControlIndexes.set(part, slot.index);
-    return slot.index;
-  }
-  const controls: CollectedControl[] = [];
-  for (const list of lists) {
-    for (const control of list) controls.push(control);
-  }
-  const neededBlockIds = new Set<string>();
-  const neededParagraphIds = new Set<string>();
-  for (const control of controls) {
-    for (const blockId of control.blockIds) neededBlockIds.add(blockId);
-    if (control.paragraphId !== undefined) neededParagraphIds.add(control.paragraphId);
-  }
-  const index: CollectedControlIndex = {
-    controls,
-    neededBlockIds,
-    neededParagraphIds,
-    neededToken: `${[...neededBlockIds].sort().join(',')};${[...neededParagraphIds].sort().join(',')}`,
-  };
-  if (anchor) collectedIndexByAnchor.set(anchor, { lists, index });
-  collectedControlIndexes.set(part, index);
-  return index;
-}
-
-const EMPTY_CONTROLS: readonly CollectedControl[] = Object.freeze([]);
-
-function collectControlLists(part: OoxmlPart): readonly (readonly CollectedControl[])[] {
-  const out: CollectedControl[] = [];
-
-  const collectBlocks = (nodes: readonly OoxmlNode[], into: string[], containerDepth = 0): void => {
-    for (const child of nodes) {
-      if (child.kind === 'paragraph' || child.kind === 'table') {
-        into.push(child.id);
-        continue;
-      }
-      const nested = blockStoryContainerChildren(child);
-      if (nested !== null && containerDepth < MAX_SDT_NESTING) {
-        collectBlocks(nested, into, containerDepth + 1);
-        continue;
-      }
-      if (child.kind === 'tableRow' || child.kind === 'tableCell') {
-        collectBlocks(child.children, into, containerDepth);
-      }
-    }
-  };
-
-  const walkInline = (
-    nodes: readonly OoxmlNode[],
-    paragraph: OoxmlParagraphNode,
-    depth: number,
-    containerDepth: number,
-    lockStack: readonly ContentControlLock[]
-  ): void => {
-    if (containerDepth >= MAX_INLINE_CONTAINER_DEPTH) return;
-    for (const child of nodes) {
-      if (child.kind === 'textValue' || child.kind === 'paragraphProperties') continue;
-      if (isContentControl(child)) {
-        // Resolve spans only for actual controls. Ordinary paragraphs must not retain
-        // a complete offset index merely because the document's controls are queried.
-        const range = paragraphOffsetIndex(paragraph).spanOf(child);
-        if (!range) continue;
-        const properties = contentControlPropertiesOf(child);
-        const lock = parseContentControlLock(propertyVal(properties, 'lock'));
-        const nextStack = [...lockStack, lock];
-        walkInline(
-          contentControlContentChildren(child),
-          paragraph,
-          depth + 1,
-          containerDepth + 1,
-          nextStack
-        );
-        out.push({
-          control: child,
-          nestingDepth: depth,
-          lockStack: nextStack,
-          level: 'inline',
-          paragraphId: paragraph.id,
-          range,
-          blockIds: [],
-        });
-        continue;
-      }
-      if (isInlineRunContainer(child)) {
-        walkInline(child.children, paragraph, depth, containerDepth + 1, lockStack);
-      }
-    }
-  };
-
-  const walkBlocks = (
-    nodes: readonly OoxmlNode[],
-    depth: number,
-    lockStack: readonly ContentControlLock[],
-    containerDepth = 0
-  ): void => {
-    for (const child of nodes) {
-      if (child.kind === 'textValue') continue;
-      if (child.kind === 'paragraph') {
-        walkInline(child.children, child, depth, 0, lockStack);
-        continue;
-      }
-      if (child.kind === 'table') {
-        if (contentControlSubtreeToken(child, depth) === '') continue;
-        for (const row of child.children) {
-          if (row.kind !== 'tableRow' && !isContentControl(row)) continue;
-          walkBlocks([row], depth, lockStack, containerDepth);
-        }
-        continue;
-      }
-      if (child.kind === 'tableRow' || child.kind === 'tableCell') {
-        const children =
-          child.kind === 'tableCell'
-            ? child.children
-            : child.children.filter((cell) => cell.kind === 'tableCell' || isContentControl(cell));
-        walkBlocks(children, depth, lockStack, containerDepth);
-        continue;
-      }
-      if (!isContentControl(child)) {
-        const nested = blockStoryContainerChildren(child);
-        if (nested !== null && containerDepth < MAX_SDT_NESTING)
-          walkBlocks(nested, depth, lockStack, containerDepth + 1);
-        continue;
-      }
-      if (depth >= MAX_SDT_NESTING) continue;
-      const properties = contentControlPropertiesOf(child);
-      const lock = parseContentControlLock(propertyVal(properties, 'lock'));
-      const nextStack = [...lockStack, lock];
-      const level = controlLevelOf(child);
-      const content = blockStoryContainerChildren(child) ?? [];
-      if (level === 'inline') {
-        // Inline at body level is malformed; still walk content for nested discovery.
-        walkBlocks(content, depth + 1, nextStack, containerDepth + 1);
-        continue;
-      }
-      const blockIds: string[] = [];
-      collectBlocks(content, blockIds);
-      out.push({
-        control: child,
-        nestingDepth: depth,
-        lockStack: nextStack,
-        level,
-        blockIds,
-      });
-      walkBlocks(content, depth + 1, nextStack, containerDepth + 1);
-    }
-  };
-
-  // Per top-level block, memoized on the immutable node: at body level the depth is 0 and
-  // the lock stack is empty, so a block's entries are a pure function of its subtree. A
-  // keystroke publishes a new part whose body children are all shared but one — without
-  // this the whole document re-walked per pass. An empty answer is the SHARED constant, so
-  // the retained-index slot can identity-compare a replaced control-free block.
-  // EVERY story the part holds, not a `w:body` child. A header's root is `w:hdr` and a note
-  // part's stories hang off `w:footnote` elements, so looking for `body` collected nothing
-  // from either — which is why a content control in a header had no record at all, and the
-  // caret's geometry then matched whichever BODY control sat at the same page coordinates.
-  const lists: (readonly CollectedControl[])[] = [];
-  for (const story of storyRootsOf(part)) {
-    if (story.root.kind === 'textValue') continue;
-    for (const child of story.root.children) {
-      if (child.kind === 'textValue') continue;
-      const cached = topLevelBlockControls.get(child);
-      if (cached !== undefined) {
-        lists.push(cached);
-        continue;
-      }
-      const before = out.length;
-      walkBlocks([child], 0, []);
-      const collected = out.length === before ? EMPTY_CONTROLS : Object.freeze(out.slice(before));
-      topLevelBlockControls.set(child, collected);
-      lists.push(collected);
-    }
-  }
-  return lists;
-}
-
-const topLevelBlockControls = new FieldResultsModeMemo<OoxmlNode, readonly CollectedControl[]>();
+export { collectedControlIndexOf, contentControlContextToken };
 
 interface PlacedSpanBox {
   readonly pageIndex: number;
@@ -370,9 +118,9 @@ interface PlacedGeometryIndex {
 /** More lines than one page can carry; keeps composite line keys ordered across pages. */
 const PAGE_LINE_ORDINAL_SPAN = 1 << 20;
 
-export interface PageGeometryContribution {
-  /** Version of the needed-id sets this contribution was filtered under. */
-  readonly neededStamp: number;
+interface PageGeometryContribution {
+  /** The index of controls whose blocks these are (`ControlIndex.version`). */
+  version: number;
   readonly blocks: readonly PlacedBlockBox[];
   readonly spans: readonly PlacedSpanBox[];
 }
@@ -380,32 +128,43 @@ export interface PageGeometryContribution {
 /**
  * Per-page geometry contributions, memoized on the immutable page record.
  *
- * A page object owns its fragments and its index, so its contribution is a pure function
- * of the page plus WHICH ids the controls need — versioned by `neededStamp`. Rebuilding
- * this for every page on every pass made boundary attachment, not layout, the cost of a
- * keystroke in a long document full of controls.
+ * A page owns its fragments and its index, so its contribution follows from the page and from
+ * the blocks that controls ask for. It stays for another index that asks for the same blocks of
+ * this page.
  */
 const pageGeometryContributions = new WeakMap<PageRecord, PageGeometryContribution>();
 
-let lastNeededToken: string | null = null;
-let neededStamp = 0;
-
-function neededStampOf(neededToken: string): number {
-  if (neededToken !== lastNeededToken) {
-    lastNeededToken = neededToken;
-    neededStamp += 1;
-  }
-  return neededStamp;
+/** Whether a page shows one of the blocks, in its text, its header or its footer. */
+function showsAny(page: PageRecord, ids: ReadonlySet<string>): boolean {
+  const inTable = (table: TableFragmentRecord): boolean => {
+    if (ids.has(table.tableId)) return true;
+    const { paragraphIds, nestedTableIds } = tableFragmentFacts(table);
+    for (const id of ids) if (paragraphIds.has(id) || nestedTableIds.has(id)) return true;
+    return false;
+  };
+  const shows = (fragment: BlockFragmentRecord): boolean =>
+    fragment.kind === 'table' ? inTable(fragment) : ids.has(fragment.paragraphId);
+  return (
+    ids.size > 0 &&
+    (page.fragments.some(shows) ||
+      page.header?.fragments.some(shows) === true ||
+      page.footer?.fragments.some(shows) === true)
+  );
 }
 
 function pageContribution(
   page: PageRecord,
-  index: CollectedControlIndex,
-  stamp: number,
+  index: ControlIndex,
+  last: ControlIndex | undefined,
+  change: ControlChange | null,
   work?: ContentControlBoundaryWork
 ): PageGeometryContribution {
   const cached = pageGeometryContributions.get(page);
-  if (cached !== undefined && cached.neededStamp === stamp) return cached;
+  if (cached?.version === index.version) return cached;
+  if (cached && change && cached.version === last?.version && !showsAny(page, change.ids)) {
+    cached.version = index.version;
+    return cached;
+  }
   const blocks: PlacedBlockBox[] = [];
   const spans: PlacedSpanBox[] = [];
   let lineOrdinal = page.index * PAGE_LINE_ORDINAL_SPAN;
@@ -421,7 +180,7 @@ function pageContribution(
       : { x: box.x + offsetX, y: box.y + offsetY, width: box.width, height: box.height };
   const visit = (pageIndex: number, fragment: BlockFragmentRecord): void => {
     if (fragment.kind === 'paragraph') {
-      if (index.neededBlockIds.has(fragment.paragraphId)) {
+      if (index.blockIds.has(fragment.paragraphId)) {
         work && (work.geometryEntries += 1);
         const box = shift(paragraphContentBounds(fragment));
         blocks.push({
@@ -431,7 +190,7 @@ function pageContribution(
           ...paragraphPaintField(fragment, box, offsetX, offsetY),
         });
       }
-      const needSpans = index.neededParagraphIds.has(fragment.paragraphId);
+      const needSpans = index.paragraphIds.has(fragment.paragraphId);
       for (const line of fragment.lines) {
         const lineKey = lineOrdinal;
         // Clamped inside the page's key band: a hostile page with a million zero-height
@@ -490,7 +249,7 @@ function pageContribution(
       }
       return;
     }
-    if (index.neededBlockIds.has(fragment.tableId)) {
+    if (index.blockIds.has(fragment.tableId)) {
       work && (work.geometryEntries += 1);
       const box = shift(fragment.box);
       blocks.push({
@@ -501,7 +260,7 @@ function pageContribution(
       });
     }
     // Nothing inside is needed: count its lines as the walk below would, one clamp per line.
-    const lines = linesOfUnneededTable(fragment, index.neededBlockIds, index.neededParagraphIds);
+    const lines = linesOfUnneededTable(fragment, index.blockIds, index.paragraphIds);
     if (lines !== null) {
       const cap = page.index * PAGE_LINE_ORDINAL_SPAN + PAGE_LINE_ORDINAL_SPAN - 1;
       lineOrdinal = Math.min(lineOrdinal + lines, cap);
@@ -523,7 +282,11 @@ function pageContribution(
   }
   offsetX = 0;
   offsetY = 0;
-  const contribution: PageGeometryContribution = { neededStamp: stamp, blocks, spans };
+  const contribution: PageGeometryContribution = {
+    version: index.version,
+    blocks,
+    spans,
+  };
   pageGeometryContributions.set(page, contribution);
   return contribution;
 }
@@ -715,6 +478,37 @@ function boundaryRecordOf(
   return { ...boundaryRecord(collected, fragments), firstFragmentIndex: 0 };
 }
 
+type Placement = ControlPlacement<PageGeometryContribution>;
+
+/**
+ * The last placement of a story, by its first and its last block: an edit changes one of them
+ * at most. A layout holds its own placement, so the one of a closed document is collected.
+ */
+const lastPlacements = new WeakMap<OoxmlNode, WeakRefOf<Placement>>();
+const placementsOf = new WeakMap<readonly ContentControlBoundaryRecord[], Placement>();
+
+function endsOfStory(part: OoxmlPart): readonly OoxmlNode[] {
+  const root = storyRootsOf(part)[0]?.root;
+  if (!root || root.kind === 'textValue' || root.children.length === 0) return [];
+  return [root.children[0]!, root.children[root.children.length - 1]!];
+}
+
+function lastPlacementOf(part: OoxmlPart): Placement | undefined {
+  for (const block of endsOfStory(part)) {
+    const placement = lastPlacements.get(block)?.deref();
+    if (placement) return placement;
+  }
+  return undefined;
+}
+
+function rememberPlacement(part: OoxmlPart, placement: Placement, layout: SemanticLayout): void {
+  placementsOf.set(placement.contentControls, placement);
+  // A layout that is returned as it came keeps its own list, which says the same.
+  if (layout.contentControls) placementsOf.set(layout.contentControls, placement);
+  const ref = weakRefOf(placement);
+  for (const block of endsOfStory(part)) lastPlacements.set(block, ref);
+}
+
 function sameBoundaryRecord(
   left: ContentControlBoundaryRecord,
   right: ContentControlBoundaryRecord
@@ -779,12 +573,6 @@ const wrappedPages = new WeakMap<
  * an identity-reused page. When no page wrapper needs rewriting, the prior `pages` array is
  * kept by reference so a no-change resume still satisfies `layout.pages` identity.
  */
-import { placedControlBoundaries } from './content-control-placement.ts';
-import {
-  boundaryParts,
-  collectedControlIndexOverParts,
-  sameGeometryFragments,
-} from './content-control-boundary-parts.ts';
 
 export function attachContentControlBoundaries(
   layout: SemanticLayout,
@@ -820,18 +608,20 @@ export function attachContentControlBoundaries(
     return { ...layout, pages, contentControls: [], controlContextToken: token };
   }
 
-  const index = collectedControlIndexOverParts(parts);
-  const stamp = neededStampOf(index.neededToken);
-  const contributions = layout.pages.map((page) => pageContribution(page, index, stamp, work));
-  const { contentControls, byPage } = placedControlBoundaries(
-    index,
-    contributions,
-    () => {
-      const geometry = placedGeometryOf(contributions);
-      return index.controls.map((entry) => boundaryRecordOf(entry, geometry, work));
-    },
-    work
+  const known = lastPlacementOf(part);
+  const last = known?.index;
+  const { index, change } = controlIndexOver(parts, last);
+  const contributions = layout.pages.map((page) =>
+    pageContribution(page, index, last, change, work)
   );
+  const placement = placeControls(index, contributions, known, change, {
+    geometryOf: placedGeometryOf,
+    recordOf: (control, geometry) => boundaryRecordOf(control, geometry, work),
+    same: sameBoundaryRecord,
+    ...(work ? { onPage: () => void (work.pageFragments += 1) } : {}),
+  });
+  const { contentControls, byPage } = placement;
+  rememberPlacement(part, placement, layout);
 
   if (
     layout.controlContextToken === token &&
