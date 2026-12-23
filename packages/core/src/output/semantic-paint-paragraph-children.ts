@@ -1,6 +1,11 @@
 import { paragraphIsRtl } from '../layout/rtl-paragraph.ts';
-import type { ParagraphFragmentRecord, StyleSpanRecord } from '../layout/semantic-records.ts';
+import type {
+  LineRecord,
+  ParagraphFragmentRecord,
+  StyleSpanRecord,
+} from '../layout/semantic-records.ts';
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
+import { interSpanGapBefore } from './semantic-paint-letter-gap.ts';
 import { plainLineForPaint } from './plain-line-paint.ts';
 import { PARAGRAPH_BOUNDARY_CLASS } from './semantic-paragraph-boundary.ts';
 import { lineTerminatorEdge } from './semantic-paragraph-marks.ts';
@@ -13,8 +18,10 @@ const PLAIN_LATIN_SPAN = /^[\x20-\x7e\u00c0-\u017f]+$/;
 // The fields an edit of plain text moves. Every other field must be equal, so a field that
 // paint starts to read, such as a format revision, refuses the patch without a new check here.
 const EDITED_FRAGMENT: ReadonlySet<string> = new Set(['lines', 'range']);
-const EDITED_LINE: ReadonlySet<string> = new Set(['spans', 'range']);
+/** A line id names the offset where the line starts, so it moves with the text before it. */
+const EDITED_LINE: ReadonlySet<string> = new Set(['spans', 'range', 'id']);
 const EDITED_SPAN: ReadonlySet<string> = new Set(['text', 'range', 'box', 'caretEdges']);
+const NO_GAP_RANK = (): number => 0;
 
 function isSimpleLiteralSpan(span: StyleSpanRecord): boolean {
   const { style } = span;
@@ -48,9 +55,85 @@ function isSimpleLiteralSpan(span: StyleSpanRecord): boolean {
   );
 }
 
+/** Whether the run painted for `before` shows `after` once its text and its offsets are written. */
+function sameRunButText(before: StyleSpanRecord, after: StyleSpanRecord): boolean {
+  if (before === after) return true;
+  if (
+    before.range.paragraphId !== after.range.paragraphId ||
+    before.box.y !== after.box.y ||
+    before.box.height !== after.box.height ||
+    !sameRecordExcept(before, after, EDITED_SPAN)
+  )
+    return false;
+  return before.text === after.text
+    ? before.box.width === after.box.width
+    : isSimpleLiteralSpan(before) && isSimpleLiteralSpan(after);
+}
+
+/** The writes that make the element of `before` show `after`, or null when it needs new runs. */
+function planLineTextPatch(
+  element: HTMLElement,
+  before: LineRecord,
+  after: LineRecord,
+  rtl: boolean,
+  scale: number
+): (() => void) | null {
+  if (
+    before.spans.length !== after.spans.length ||
+    before.spans.length === 0 ||
+    !sameRecordExcept(before, after, EDITED_LINE) ||
+    after.drawings?.length ||
+    after.hangingMarkBlank ||
+    after.deletedRanges?.length ||
+    after.anchorRevisions?.length ||
+    after.changeSites?.length ||
+    after.characterFillBand ||
+    before.spans[0]!.box.x !== after.spans[0]!.box.x
+  )
+    return null;
+  const runs = ownedChildren.get(element);
+  const trailing = runs?.[after.spans.length];
+  if (
+    !runs ||
+    runs.length > after.spans.length + 1 ||
+    runs.length !== element.childNodes.length ||
+    (trailing && (!paragraphBoundary(trailing) || trailing.parentNode !== element))
+  )
+    return null;
+  for (let index = 0; index < after.spans.length; index += 1) {
+    const [old, next] = [before.spans[index]!, after.spans[index]!];
+    const run = runs[index];
+    if (
+      !plainRun(run) ||
+      run.parentNode !== element ||
+      run.dataset.paragraphId !== old.range.paragraphId ||
+      run.dataset.start !== String(old.range.start) ||
+      !sameRunButText(old, next) ||
+      interSpanGapBefore(before, index, NO_GAP_RANK) !==
+        interSpanGapBefore(after, index, NO_GAP_RANK)
+    )
+      return null;
+  }
+  const boundaryLeft = trailing
+    ? `${(lineTerminatorEdge(after, rtl).x - after.contentX) * scale}px`
+    : null;
+  return () => {
+    if (before.id !== after.id) element.dataset.lineId = after.id;
+    for (let index = 0; index < after.spans.length; index += 1) {
+      const [old, { text, range }] = [before.spans[index]!, after.spans[index]!];
+      const run = runs[index]!;
+      if (old.text !== text) setRunText(run.firstChild as Text, text);
+      if (old.range.start !== range.start) run.dataset.start = String(range.start);
+      if (old.range.end !== range.end) run.dataset.end = String(range.end);
+    }
+    if (trailing && boundaryLeft !== null && trailing.style.left !== boundaryLeft)
+      trailing.style.left = boundaryLeft;
+  };
+}
+
 /**
- * Plan a zero-allocation in-place text update when only one plain literal line changed text
- * without changing paragraph or line geometry. Returns null for any structural or styled change.
+ * Plan the update of a painted paragraph whose lines kept their places: the text of plain runs,
+ * and the offsets of every run after them. Returns null for any structural or styled change.
  */
 export function planPlainParagraphTextPatch(
   root: HTMLElement,
@@ -60,73 +143,32 @@ export function planPlainParagraphTextPatch(
 ): (() => void) | null {
   if (from.lines.length !== to.lines.length || !sameRecordExcept(from, to, EDITED_FRAGMENT))
     return null;
-  let changedIndex = -1;
-  for (let i = 0; i < to.lines.length; i++) {
-    if (from.lines[i] === to.lines[i]) continue;
-    if (changedIndex !== -1) return null;
-    changedIndex = i;
-  }
-  if (changedIndex === -1) return null;
-  const oldLine = plainLineForPaint(from.lines[changedIndex]!);
-  const newLine = plainLineForPaint(to.lines[changedIndex]!);
-  if (
-    !sameRecordExcept(oldLine, newLine, EDITED_LINE) ||
-    newLine.drawings?.length ||
-    newLine.hangingMarkBlank ||
-    newLine.deletedRanges?.length ||
-    newLine.anchorRevisions?.length ||
-    newLine.changeSites?.length ||
-    newLine.characterFillBand ||
-    oldLine.spans.length !== 1 ||
-    newLine.spans.length !== 1
-  ) {
-    return null;
-  }
-  const oldSpan = oldLine.spans[0]!;
-  const newSpan = newLine.spans[0]!;
-  if (
-    oldSpan.range.paragraphId !== newSpan.range.paragraphId ||
-    oldSpan.range.start !== newSpan.range.start ||
-    !sameRecordExcept(oldSpan, newSpan, EDITED_SPAN) ||
-    oldSpan.box.x !== newSpan.box.x ||
-    oldSpan.box.y !== newSpan.box.y ||
-    oldSpan.box.height !== newSpan.box.height ||
-    !isSimpleLiteralSpan(oldSpan) ||
-    !isSimpleLiteralSpan(newSpan)
-  ) {
-    return null;
-  }
   const children = ownedChildren.get(root);
   if (!children) return null;
-  const lineEl = children.find((child) => child.dataset.lineId === newLine.id);
-  if (!lineEl || lineEl.parentNode !== root) return null;
-  const runs = ownedChildren.get(lineEl);
-  if (!runs || runs.length < 1 || runs.length > 2 || runs.length !== lineEl.childNodes.length)
-    return null;
-  const spanEl = runs[0]!;
-  if (
-    !plainRun(spanEl) ||
-    spanEl.parentNode !== lineEl ||
-    spanEl.dataset.paragraphId !== newSpan.range.paragraphId ||
-    spanEl.dataset.start !== String(newSpan.range.start)
-  ) {
-    return null;
+  const rtl = paragraphIsRtl(to.props);
+  const writes: (() => void)[] = [];
+  let child = 0;
+  for (let index = 0; index < to.lines.length; index += 1) {
+    const [old, next] = [from.lines[index]!, to.lines[index]!];
+    while (child < children.length && children[child]!.dataset.lineId !== old.id) child += 1;
+    const element = children[child];
+    if (!element || element.parentNode !== root) return null;
+    if (old === next) continue;
+    const write = planLineTextPatch(
+      element,
+      plainLineForPaint(old),
+      plainLineForPaint(next),
+      rtl,
+      scale
+    );
+    if (!write) return null;
+    writes.push(write);
   }
-  const trailing = runs[1];
-  if (trailing && (!paragraphBoundary(trailing) || trailing.parentNode !== lineEl)) {
-    return null;
-  }
-  const nextEnd = String(newSpan.range.end);
-  const nextBoundaryLeft = trailing
-    ? `${(lineTerminatorEdge(newLine, paragraphIsRtl(to.props)).x - newLine.contentX) * scale}px`
-    : null;
-  return () => {
-    setRunText(spanEl.firstChild as Text, newSpan.text);
-    if (spanEl.dataset.end !== nextEnd) spanEl.dataset.end = nextEnd;
-    if (trailing && nextBoundaryLeft !== null && trailing.style.left !== nextBoundaryLeft) {
-      trailing.style.left = nextBoundaryLeft;
-    }
-  };
+  return writes.length === 0
+    ? null
+    : () => {
+        for (const write of writes) write();
+      };
 }
 
 export function recordParagraphChildren(root: HTMLElement): HTMLElement {
