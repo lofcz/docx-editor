@@ -4,6 +4,20 @@ import { noteRoundBlocks } from './note-reserve-search.ts';
 import { enumerateDocumentSectionsFromBlocks, type DocumentSection } from './section-properties.ts';
 import type { SemanticLayoutOptions } from './semantic-layout-options.ts';
 
+/** The blocks that folded content controls leave, and the sections over them. */
+export function visibleBody(
+  part: OoxmlPart,
+  blocks: readonly OoxmlElement[],
+  sections: readonly DocumentSection[],
+  options: SemanticLayoutOptions
+): readonly [readonly OoxmlElement[], readonly DocumentSection[]] {
+  const visible = visibleCollapsedControlFlow(blocks, options.contentControlCollapse);
+  // Validation excludes hidden section boundaries, so section properties retain their owners.
+  return visible === blocks
+    ? [blocks, sections]
+    : [visible, enumerateDocumentSectionsFromBlocks(part, visible).sections];
+}
+
 /** Filter flow after canonical counters and references resolve, before note pagination rounds. */
 export function visibleBodyRound(
   part: OoxmlPart,
@@ -11,10 +25,7 @@ export function visibleBodyRound(
   sections: readonly DocumentSection[],
   options: SemanticLayoutOptions
 ) {
-  const visible = visibleCollapsedControlFlow(blocks, options.contentControlCollapse);
-  // Validation excludes hidden section boundaries, so section properties retain their owners.
-  const visibleSections =
-    visible === blocks ? sections : enumerateDocumentSectionsFromBlocks(part, visible).sections;
+  const [visible, visibleSections] = visibleBody(part, blocks, sections, options);
   return noteRoundBlocks(part, visible, visibleSections, options);
 }
 

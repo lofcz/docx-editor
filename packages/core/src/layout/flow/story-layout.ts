@@ -4,6 +4,7 @@
 // that the filler does not place yet goes to the old driver as a whole (`legacy-routes.ts`).
 
 import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
+import { visibleBody } from '../content-control-collapse-flow.ts';
 import { finalizePageFieldProjection } from '../field-projection.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
 import type { LayoutSteps } from '../layout-steps.ts';
@@ -74,6 +75,7 @@ const sameInput = (left: NotesLayoutInput, right: NotesLayoutInput): boolean => 
 };
 
 interface StoryNotes {
+  /** References that stand on a page: those in folded content controls do not. */
   readonly hits: readonly PageRefHit[];
   readonly marks: NoteMarkContext;
 }
@@ -97,12 +99,16 @@ function notesOf({ part, sections, options, notes }: StoryInput): StoryNotes | n
       referenceScope(notes, references)
     )
   );
-  return { hits, marks: provisionalNoteMarks(hits, notes) };
+  const hidden = options.contentControlCollapse?.hiddenIds;
+  return {
+    hits: hidden ? hits.filter(({ paragraphId }) => !hidden.has(paragraphId)) : hits,
+    marks: provisionalNoteMarks(hits, notes),
+  };
 }
 
 /** The layout of the body, or null when the old driver has to make it. */
 export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | null> {
-  const { blocks, sections, revision, options, notes } = input;
+  const { revision, options, notes } = input;
   const { session } = options;
   if (options.comparedDriver) return null;
   const refuse = (feature: LegacyFlowFeature): null => {
@@ -110,8 +116,9 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
     if (session) session.story = null;
     return null;
   };
-  const count = Math.max(1, sections.length);
   const cited = notesOf(input);
+  const [blocks, sections] = visibleBody(input.part, input.blocks, input.sections, options);
+  const count = Math.max(1, sections.length);
 
   const state: StoryState = session?.story ?? {
     flow: new DocumentFlow(),
