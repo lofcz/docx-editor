@@ -10,6 +10,7 @@ import {
   syncPendingDrawingBaselines,
 } from './pending-line-drawings.ts';
 import { numericWidthTrace } from './numeric-width-proof.ts';
+import { placePlainWords, plainWordsEnd } from './plain-line-words.ts';
 import { storePendingLines } from './paragraph-break-cache-store.ts';
 import {
   paragraphFinalAt,
@@ -906,6 +907,16 @@ export function breakParagraph(
     );
   }
   const shrinkTail = spaceShrinkWordTail(pieces, measurer);
+  // Whether words of plain text may be placed without the rules for a line's end.
+  const plainFlow =
+    !paragraphRtl &&
+    !cjkBreaks &&
+    !automaticSpacing &&
+    !opticalCompression &&
+    !charactersBreak &&
+    sameParagraphAnchorStarts.length === 0 &&
+    !flow?.pageExclusionZones?.length &&
+    seamNaturalWidths.size === 0;
   for (let pieceIndex = 0; pieceIndex < pieces.length; pieceIndex += 1) {
     const piece = pieces[pieceIndex]!;
     if (piece.breakKind === 'column') {
@@ -1115,7 +1126,33 @@ export function breakParagraph(
     const textBreaks = layoutOwned ? null : cjkBreaks;
     let consumed = 0;
     const boundaries = cjkBreaks?.boundaries(piece) ?? wordBoundaries(piece.text, !layoutOwned);
+    const plainEnd = plainFlow && boundaries.length > 3 ? plainWordsEnd(piece) : 0;
     for (let boundaryIndex = 0; boundaryIndex < boundaries.length; boundaryIndex += 1) {
+      if (consumed > 0 && consumed < plainEnd && segmentRight === 0) {
+        const words = placePlainWords(
+          {
+            line,
+            piece,
+            paragraphId,
+            face: faceStyle,
+            origin: lineOrigin(),
+            room: lineAvailable(),
+            measurer,
+            typography,
+          },
+          boundaries,
+          boundaryIndex,
+          plainEnd
+        );
+        if (words) {
+          const { span, width, end, height, baseline } = words.start;
+          [wordStartSpan, wordStartWidth, wordStartEnd] = [span, width, end];
+          wordStartMetrics = { height, baseline };
+          boundaryIndex += words.count;
+          consumed = boundaries[boundaryIndex - 1]!;
+          lastEmitted = piece.text.slice(boundaries[boundaryIndex - 2] ?? 0, consumed);
+        }
+      }
       const boundary = boundaries[boundaryIndex]!;
       const candidate = piece.text.slice(consumed, boundary);
       if (candidate.length === 0) continue;

@@ -1,0 +1,139 @@
+// The words in the middle of a line of plain text.
+//
+// Only a word at a line's end, or beside a tab, a float or East Asian text, needs the placement
+// rules of `breakParagraph`. Between two line ends every word opens where the pen stands, so it
+// is measured, checked against the room and recorded, with the same record as any other word.
+// A word that does not clearly fit goes back to the caller, which decides about the line's end.
+
+import type { FieldAwarePiece } from './field-pieces.ts';
+import { automaticTextSpan } from './cjk-automatic-spacing.ts';
+import { fitTextGroupOf } from './fit-text-groups.ts';
+import { isFormFieldPlaceholder } from './fixed-width-spaces.ts';
+import { isLayoutOwnedPiece } from './layout-owned-piece.ts';
+import { pairKern } from './line-end-whitespace.ts';
+import { growLineMetrics, runLineBox, type PendingLine } from './pending-line.ts';
+import { rememberLineEndHang } from './paragraph-hanging-punctuation.ts';
+import type { CjkParagraphTypography } from './cjk-typography.ts';
+import { isRunKerningEnabled } from './run-kerning.ts';
+import { displayText, type ResolvedRunStyle } from './run-style.ts';
+import type { TextMeasurer } from './semantic-records.ts';
+
+/** Latin text whose only break opportunities are its spaces and dashes. */
+const PLAIN_TEXT = /^[\u0020-\u007e\u00a1-\u00ac\u00ae-\u024f]+$/;
+/** Room that must stay free behind the word. A closer fit is a decision about the line's end. */
+const CLEAR_ROOM_PT = 0.01;
+
+const SPACE = 0x20;
+
+/** A character that opens a word after a space whatever stands before it. */
+const opensWord = (unit: number): boolean =>
+  (unit >= 0x61 && unit <= 0x7a) ||
+  (unit >= 0x41 && unit <= 0x5a) ||
+  (unit >= 0x30 && unit <= 0x39) ||
+  (unit >= 0xc0 && unit <= 0x24f && unit !== 0xd7 && unit !== 0xf7);
+
+/**
+ * Where the part of a piece ends that `placePlainWords` may place: behind its last word that
+ * other text of the piece follows. 0 when the piece has rules of its own.
+ */
+export function plainWordsEnd(piece: FieldAwarePiece): number {
+  const { text, style } = piece;
+  if (
+    text.length < 8 ||
+    isLayoutOwnedPiece(piece) ||
+    piece.measureText !== undefined ||
+    piece.fieldAtom ||
+    piece.noteSeparator ||
+    piece.noteAdvancePt !== undefined ||
+    piece.inlineWidget ||
+    piece.glyphOffsetPt !== undefined ||
+    style.border ||
+    fitTextGroupOf(piece) !== undefined ||
+    isFormFieldPlaceholder(piece) ||
+    !PLAIN_TEXT.test(text)
+  )
+    return 0;
+  return text.trimEnd().lastIndexOf(' ') + 1;
+}
+
+export interface PlainWordPlace {
+  readonly line: PendingLine;
+  readonly piece: FieldAwarePiece;
+  readonly paragraphId: string;
+  /** The style that the piece measures in. */
+  readonly face: ResolvedRunStyle;
+  /** Where the line's width starts. */
+  readonly origin: number;
+  /** The width that the line may take. */
+  readonly room: number;
+  readonly measurer: TextMeasurer;
+  readonly typography: CjkParagraphTypography;
+}
+
+export interface PlainWordStart {
+  readonly span: number;
+  readonly width: number;
+  readonly end: number;
+  readonly height: number;
+  readonly baseline: number;
+}
+
+/**
+ * Place the words between `boundaries[index]` and `end` that clearly fit on the line. Answers how
+ * many boundaries it consumed, and what the line held before the last word it placed.
+ */
+export function placePlainWords(
+  { line, piece, paragraphId, face, origin, room, measurer, typography }: PlainWordPlace,
+  boundaries: readonly number[],
+  index: number,
+  end: number
+): { readonly count: number; readonly start: PlainWordStart } | null {
+  const { text } = piece;
+  let consumed = boundaries[index - 1] ?? 0;
+  // A word of this piece and its space stand on the line before the first one.
+  if (consumed < 2 || line.spans.length === 0 || line.end !== piece.start + consumed) return null;
+  if (text.charCodeAt(consumed - 2) === SPACE) return null;
+  const kerns = isRunKerningEnabled(face);
+  const measure = (part: string): number => measurer.measure(displayText(part, face), face);
+  let start: PlainWordStart | null = null;
+  let count = 0;
+  for (; index + count < boundaries.length; count += 1) {
+    const boundary = boundaries[index + count]!;
+    if (
+      boundary > end ||
+      text.charCodeAt(consumed - 1) !== SPACE ||
+      text.charCodeAt(boundary - 1) !== SPACE ||
+      !opensWord(text.charCodeAt(consumed))
+    )
+      break;
+    const word = text.slice(consumed, boundary);
+    const shown = displayText(word, face);
+    const width = measurer.measure(shown, face);
+    if (line.width + width + CLEAR_ROOM_PT > room) break;
+    const { height, baseline, spans } = line;
+    start = { span: spans.length, width: line.width, end: line.end, height, baseline };
+    const metrics = measurer.lineMetrics(face, shown);
+    if (kerns) {
+      const before = text.slice(boundaries[index + count - 2] ?? 0, consumed);
+      line.width += pairKern(before, word, face, measure, piece);
+    }
+    const span = automaticTextSpan(
+      piece,
+      { paragraphId, start: piece.start + consumed, end: piece.start + boundary },
+      word,
+      piece.style,
+      origin + line.width,
+      width,
+      metrics.height,
+      0,
+      false
+    );
+    rememberLineEndHang(line, span, piece, measurer, false, room, undefined, typography);
+    spans.push(span);
+    line.width += width;
+    growLineMetrics(line, runLineBox(metrics, face));
+    line.end = piece.start + boundary;
+    consumed = boundary;
+  }
+  return start && { count, start };
+}
