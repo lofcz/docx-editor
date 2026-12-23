@@ -281,10 +281,11 @@ const MAX_PROJECTED_NOTE_SCANS_PER_NODE = 8;
 
 /**
  * After an edit in one paragraph, references in other paragraphs keep their offsets.
- * Only reuse a complete unfiltered scan if the changed paragraph still has no
- * w:footnoteReference or w:endnoteReference (CT_FtnEdnRef, ECMA-376 Part 1
- * §§17.11.14, 17.11.7). A split or a join replaces paragraphs of one parent: `removed` went and
- * `added` came. Charge the new paragraphs exactly as a fresh walk would.
+ * A complete unfiltered scan goes on with the references (CT_FtnEdnRef, ECMA-376 Part 1
+ * §§17.11.14, 17.11.7) of the changed paragraphs read again in their place. A split or a join
+ * replaces neighbours of one parent: `removed` went and `added` came. The first reference that
+ * an edit brings has no place among the old ones, so the next reader walks the part. Charge the
+ * new paragraphs exactly as a fresh walk would.
  */
 export function carryNoteReferencesAcrossTextEdit(
   before: OoxmlPart,
@@ -295,13 +296,10 @@ export function carryNoteReferencesAcrossTextEdit(
   const scan = budgetedNoteScanMemos.get(before.root);
   if (!scan || scan.depth !== 0 || scan.partName !== after.name) return;
   let visited = scan.visited;
-  if (visited === undefined) {
-    if (!removed.every((paragraph) => holdsNone(paragraph, NOTE))) return;
-  } else
+  if (visited !== undefined)
     for (const paragraph of removed) {
       const previous = budgetedNoteScanMemos.get(paragraph);
-      if (!previous || previous.hits.length || previous.partName !== after.name) return;
-      if (previous.visited === undefined) return;
+      if (previous?.visited === undefined || previous.partName !== after.name) return;
       visited -= previous.visited;
     }
   const now: OoxmlParagraphNode[] = [];
@@ -311,28 +309,47 @@ export function carryNoteReferencesAcrossTextEdit(
     now.push(next);
   }
   // A scan stops at the outermost paragraph, including for nested text boxes.
+  let depth = 0;
   let ancestor = now[0] ? parentNodeOf(after, now[0].id) : null;
-  for (let depth = 0; ancestor; depth++) {
+  for (; ancestor; depth++) {
     if (depth >= 64 || ancestor.kind === 'paragraph') return;
     ancestor = parentNodeOf(after, ancestor.id);
   }
-  if (visited === undefined) {
-    if (!now.every((paragraph) => holdsNone(paragraph, NOTE))) return;
-    budgetedNoteScanMemos.set(after.root, scan);
-    return;
-  }
-  const costs = now.map((paragraph) => {
-    const segments = segmentsOf(paragraph);
-    return segments.some((s) => s.node.kind === 'noteReference') ? null : 1 + segments.length;
-  });
-  if (costs.includes(null)) return;
-  const depth = budgetedNoteScanMemos.get(removed[0]!)!.depth;
-  now.forEach((paragraph, at) => {
-    visited! += costs[at]!;
-    const entry = { hits: NO_NOTE_HITS, visited: costs[at]!, depth, partName: after.name };
+  const gone = new Set(removed.map((paragraph) => paragraph.id));
+  const at = removed.every((paragraph) => holdsNone(paragraph, NOTE))
+    ? -1
+    : scan.hits.findIndex((hit) => gone.has(hit.paragraphId));
+  const found: NoteReferenceHit[] = [];
+  for (const paragraph of now) {
+    // The scan did not count its nodes, so it needs none here.
+    if (visited === undefined && holdsNone(paragraph, NOTE)) continue;
+    const budget = createNoteReferenceScanBudget(Number.POSITIVE_INFINITY);
+    charge(budget);
+    const own: NoteReferenceHit[] = [];
+    collectParagraphNoteReferences(
+      paragraph,
+      own,
+      budget,
+      Number.POSITIVE_INFINITY,
+      after.name,
+      []
+    );
+    if (at < 0 && own.length) return;
+    found.push(...own);
+    if (visited !== undefined) visited += budget.visited;
+    const hits = own.length ? Object.freeze(own) : NO_NOTE_HITS;
+    const entry = { hits, visited: budget.visited, depth, partName: after.name };
     budgetedNoteScanMemos.set(paragraph, entry);
-  });
-  budgetedNoteScanMemos.set(after.root, { ...scan, visited });
+  }
+  const hits =
+    at < 0
+      ? scan.hits
+      : Object.freeze([
+          ...scan.hits.slice(0, at),
+          ...found,
+          ...scan.hits.slice(at).filter((hit) => !gone.has(hit.paragraphId)),
+        ]);
+  budgetedNoteScanMemos.set(after.root, { ...scan, hits, visited });
 }
 
 function cacheProjectedNoteScan(node: OoxmlNode, key: string, entry: BudgetedNoteScanEntry): void {

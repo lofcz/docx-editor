@@ -93,8 +93,8 @@ export function createDocumentNotesInput(
   const endnotesPart = resolveNotesPart(pkg, 'endnote');
   if (!footnotesPart && !endnotesPart) return undefined;
   const body = options.view.part();
-  // Presence check only: stop at the first reference instead of scanning the entire body tree.
-  if (collectNoteReferences(body, { maxHits: 1 }).length === 0) return undefined;
+  // The whole scan, not a check for the first reference: an answer that stopped early is not kept.
+  if (collectNoteReferences(body).length === 0) return undefined;
 
   // settings.xml contributes the endnote position and the special footnote list; numbering
   // is per section.

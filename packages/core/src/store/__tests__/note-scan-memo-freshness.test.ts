@@ -23,7 +23,7 @@
 // shared with `derivation-memo-freshness.test.ts`.
 
 import { describe, expect, test } from 'bun:test';
-import { TreeDocumentStore, type OoxmlPart } from '../index.ts';
+import { TreeDocumentStore, type OoxmlPart, type TreeDocOp } from '../index.ts';
 import { collectNoteReferences, createNoteReferenceScanBudget } from '../package/index.ts';
 import { budgetedNoteScanMemoStats } from '../package/note-references.ts';
 import {
@@ -52,6 +52,10 @@ function fixturePart(): OoxmlPart {
   return loadPart(
     `<w:document xmlns:w="${W}"><w:body>${paragraphs}<w:sectPr/></w:body></w:document>`
   );
+}
+
+function collectedIn(part: OoxmlPart, paragraphId: string): boolean {
+  return collectNoteReferences(part).some((hit) => hit.paragraphId === paragraphId);
 }
 
 const OPS: readonly RandomOpKind[] = ['insert-text', 'insert-text', 'delete-text', 'split', 'join'];
@@ -171,7 +175,6 @@ describe('budgeted note-reference scan memos stay fresh across random op sequenc
       assertBudgetedScanFresh(store.part, seed, -1, []);
 
       const reusesBefore = budgetedNoteScanMemoStats.reuses;
-      const budgetFreeReusesBefore = budgetedNoteScanMemoStats.budgetFreeReuses;
       const rootReusesBefore = budgetedNoteScanMemoStats.budgetFreeRootReuses;
       const { applied, splitsApplied } = driveRandomEdits(store, {
         rand: mulberry32(seed),
@@ -185,14 +188,11 @@ describe('budgeted note-reference scan memos stay fresh across random op sequenc
       // floors prove memos actually served (equivalence alone would also pass for a
       // memo that never hits, which delivers correctness but none of the latency win).
       // The counters are per serve site, so a budgeted-walk regression cannot hide
-      // behind budget-free reuses, an in-walk regression cannot hide behind the root
-      // fast path, or the reverse.
+      // behind budget-free reuses. These edits hand the whole scan on, so the budget-free
+      // walk over reused subtrees has its own test below.
       expect(applied).toBeGreaterThanOrEqual(12);
       expect(splitsApplied).toBeGreaterThanOrEqual(2);
       expect(budgetedNoteScanMemoStats.reuses - reusesBefore).toBeGreaterThanOrEqual(applied);
-      expect(
-        budgetedNoteScanMemoStats.budgetFreeReuses - budgetFreeReusesBefore
-      ).toBeGreaterThanOrEqual(applied);
       expect(
         budgetedNoteScanMemoStats.budgetFreeRootReuses - rootReusesBefore
       ).toBeGreaterThanOrEqual(applied);
@@ -228,6 +228,53 @@ describe('memo reuse under a finite maxHits clip', () => {
     expect(memoBudget.truncated).toBe(false);
     expect(coldBudget.truncated).toBe(false);
   });
+});
+
+test('an edit that hands no scan on reads only its own paragraph again', () => {
+  const store = new TreeDocumentStore(fixturePart());
+  const body = store.part.root.children.find((node) => node.kind === 'body');
+  if (body?.kind !== 'body') throw new Error('Missing body');
+  collectNoteReferences(store.part);
+  const cited = body.children.filter((child) => collectedIn(store.part, child.id));
+  const op: TreeDocOp = {
+    op: 'setParagraphMarkRevision',
+    paragraphId: cited[0]!.id,
+    kind: 'ins',
+    revision: { author: 'Ada' },
+  };
+  expect(store.transact((tx) => void tx.apply(op)).ok).toBe(true);
+  const before = budgetedNoteScanMemoStats.budgetFreeReuses;
+  collectNoteReferences(store.part);
+  expect(budgetedNoteScanMemoStats.budgetFreeReuses - before).toBeGreaterThanOrEqual(
+    cited.length - 1
+  );
+  assertBudgetedScanFresh(store.part, 0, 0, [op]);
+});
+
+test('typing, Enter and Backspace in a paragraph with a reference read no other paragraph', () => {
+  const store = new TreeDocumentStore(fixturePart());
+  const body = store.part.root.children.find((node) => node.kind === 'body');
+  if (body?.kind !== 'body') throw new Error('Missing body');
+  const cited = body.children[3]!.id;
+  expect(collectNoteReferences(store.part).length).toBeGreaterThan(3);
+  const apply = (op: TreeDocOp): void => {
+    expect(store.transact((tx) => void tx.apply(op)).ok).toBe(true);
+    const walks = budgetedNoteScanMemoStats.budgetFreeReuses;
+    const roots = budgetedNoteScanMemoStats.budgetFreeRootReuses;
+    const hits = JSON.stringify(collectNoteReferences(store.part));
+    expect(budgetedNoteScanMemoStats.budgetFreeRootReuses).toBe(roots + 1);
+    expect(budgetedNoteScanMemoStats.budgetFreeReuses).toBe(walks);
+    expect(hits).toBe(JSON.stringify(collectNoteReferences(structuredClone(store.part))));
+    assertBudgetedScanFresh(store.part, 0, 0, [op]);
+  };
+  apply({ op: 'insertText', paragraphId: cited, offset: 1, text: 'xy' });
+  apply({ op: 'deleteText', paragraphId: cited, start: 0, end: 2 });
+  apply({ op: 'splitParagraph', paragraphId: cited, offset: 2 });
+  const after = store.part.root.children.find((node) => node.kind === 'body');
+  if (after?.kind !== 'body') throw new Error('Missing body');
+  apply({ op: 'joinParagraphs', firstId: cited, secondId: after.children[4]!.id });
+  // Two paragraphs with a reference each become one.
+  apply({ op: 'joinParagraphs', firstId: cited, secondId: after.children[5]!.id });
 });
 
 test('plain typing preserves a complete scan until a reference can move', () => {
