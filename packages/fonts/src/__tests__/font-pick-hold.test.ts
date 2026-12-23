@@ -14,6 +14,7 @@ const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const OD = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
+const TEXT = 'picked text stays';
 const assetsDir = new URL('../../assets/', import.meta.url);
 
 const bytes = zipSync({
@@ -29,7 +30,7 @@ const bytes = zipSync({
   'word/document.xml': strToU8(
     `<w:document xmlns:w="${W}"><w:body><w:p><w:r>` +
       '<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr>' +
-      '<w:t>picked text stays</w:t></w:r></w:p></w:body></w:document>'
+      `<w:t>${TEXT}</w:t></w:r></w:p></w:body></w:document>`
   ),
 });
 
@@ -47,14 +48,14 @@ async function until(condition: () => boolean, ms = 8_000): Promise<void> {
 }
 
 /**
- * The advance of the picked word and the space after it. Inside one run the caret position is
- * interpolated, so the measure ends at a run edge on both sides of the pick.
+ * The advance of the whole line, which only the picked word changes. Without a measurer a caret
+ * inside a span is interpolated, and the words of a run share one span until the pick parts them.
  */
-const pickedWidth = (editor: DocxEditorInstance): number => {
+const lineWidth = (editor: DocxEditorInstance): number => {
   const layout = editor.surface!.layout();
   const paragraphId = linesOf(layout)[0]!.spans[0]!.range.paragraphId;
   const x = (offset: number) => caretAt(layout, { paragraphId, offset })!.x;
-  return x(7) - x(0);
+  return x(TEXT.length) - x(0);
 };
 
 test('a picked family that is still loading keeps the face the text had', async () => {
@@ -81,18 +82,18 @@ test('a picked family that is still loading keeps the face the text had', async 
 
   const paragraphId = linesOf(editor.surface!.layout())[0]!.spans[0]!.range.paragraphId;
   const range = { anchor: { paragraphId, offset: 0 }, head: { paragraphId, offset: 6 } };
-  const before = pickedWidth(editor);
+  const before = lineWidth(editor);
   expect(editor.exec({ type: 'setSelection', range }).ok).toBe(true);
   expect(
     editor.exec({ type: 'setMarkAttr', mark: 'fontFamily', attr: 'family', value: 'Cambria' }).ok
   ).toBe(true);
-  expect(pickedWidth(editor)).toBeCloseTo(before, 3);
+  expect(lineWidth(editor)).toBeCloseTo(before, 3);
   expect(editor.snapshot().fontSubstitutions ?? []).toEqual([]);
   await new Promise((settle) => setTimeout(settle, 50));
-  expect(pickedWidth(editor)).toBeCloseTo(before, 3);
+  expect(lineWidth(editor)).toBeCloseTo(before, 3);
   expect(editor.snapshot().fontSubstitutions ?? []).toEqual([]);
 
   release();
-  await until(() => Math.abs(pickedWidth(editor) - before) > 0.5);
+  await until(() => Math.abs(lineWidth(editor) - before) > 0.5);
   expect(editor.snapshot().fontSubstitutions ?? []).toEqual([]);
 }, 20_000);
