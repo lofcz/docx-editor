@@ -1,4 +1,5 @@
-import { tableInlineEdit } from './table-text-change.ts';
+import { tableInlineEdit, tableTextStructureUnchanged } from './table-text-change.ts';
+import { updateCellParagraph } from './table-paragraph-update.ts';
 import { updateFixedCell } from './table-fixed-cell-update.ts';
 import { carryBlockMetadataIdentity } from './block-metadata-identity.ts';
 import { editableTableParagraph } from './table-ordinary-paragraph.ts';
@@ -57,7 +58,9 @@ export function updateTableText(
   textStructure?: SemanticTableStructure;
 } | null {
   const edit = tableInlineEdit(before, after);
-  if (!edit) return null;
+  // Text of a numbered paragraph changes nothing around it as long as its lines stay as high.
+  const isNumbered = !edit && tableTextStructureUnchanged(before, after);
+  if (!edit && !isNumbered) return null;
   const structureOf = (table: OoxmlElement) =>
     readTableStructure(
       table,
@@ -76,7 +79,7 @@ export function updateTableText(
   const widthsChanged =
     JSON.stringify(oldStructure.columnWidthsPt) !== JSON.stringify(structure.columnWidthsPt);
   const fixedCell = !!structure.float || edit !== 'text';
-  if ((keptOpening || fixedCell) && widthsChanged) return null;
+  if ((keptOpening || fixedCell || isNumbered) && widthsChanged) return null;
   if (widthsChanged) {
     const update = updateTableWidths(after, oldStructure, structure, pages, width, deps, pageBand);
     // Carry attribution metadata only when existing text values changed. New revision
@@ -111,6 +114,11 @@ export function updateTableText(
         if (fragment.rows[index]!.id === source.id) occurrences.push({ page, fragment, index });
     }
   if (occurrences.length === 0 || occurrences.length > 4096) return null;
+  if (edit === 'text' || isNumbered) {
+    const rows = { structure, previous: oldSource, row: source };
+    const update = updateCellParagraph(before, after, pages, deps, rows, occurrences);
+    if (update || isNumbered) return update;
+  }
   if (fixedCell) {
     if (occurrences.length !== 1) return null;
     return updateFixedCell(

@@ -942,6 +942,56 @@ function placeCellParagraph(
   };
 }
 
+/** One paragraph of a horizontal cell, apart from the rest of its row. */
+export interface CellParagraphPlace {
+  readonly row: SemanticTableRow;
+  readonly cell: SemanticTableCell;
+  /** The place of the paragraph among the blocks of its cell. */
+  readonly at: number;
+  /** The box of the cell. */
+  readonly box: { readonly x: number; readonly width: number };
+  readonly columns: number;
+  readonly cellSpacingPt: number;
+  readonly top: number;
+  /** The space that the paragraph above leaves. */
+  readonly spaceAbove: number;
+}
+
+/**
+ * Places a whole paragraph as the flow of its cell does (`flowBlocksInBoxBounded`), with no page
+ * end below it.
+ */
+export function placeParagraphOfCell(
+  { row, cell, at, box, columns, cellSpacingPt, top, spaceAbove }: CellParagraphPlace,
+  deps: TableFlowDeps
+): ParagraphFragmentRecord | null {
+  const { blocks, gridColumn, gridSpan, styleFormatting } = cell;
+  const insets = endRowInsets(cell, deps, 0, top, Number.POSITIVE_INFINITY, cellSpacingPt);
+  const { x, width } = box;
+  const { flowLeft, flowRight } = cellFlowBox('horizontal', x, width, top, Infinity, insets);
+  const isLast = at === blocks.length - 1;
+  const cellEdges = cellEdgeNeighbours(row, deps, deps.tableTopLeads?.get(row.id));
+  const placed = placeCellParagraph(
+    blocks[at]!,
+    flowLeft,
+    Math.max(1, flowRight - flowLeft),
+    top,
+    { ...deps, cellEdges },
+    spaceAbove,
+    {
+      inTableCell: true,
+      cellBounds: { left: x, right: x + width, sharedRight: gridColumn + gridSpan < columns },
+      firstInCell: at === 0,
+      lastInCell: isLast,
+      cellEndMark: isLast,
+      hideEndMark: isLast && cellHidesEndMark(cell, deps.documentFirstParagraphId),
+      ...(styleFormatting ? { tableCellStyle: styleFormatting } : {}),
+      borderNeighbours: { previous: blocks[at - 1], next: blocks[at + 1] },
+    }
+  );
+  return placed.complete ? placed.fragment : null;
+}
+
 /**
  * Flow blocks within [left, right] from `top`; returns the fragments and the bottom y.
  * No pagination — blocks stack. Used for table cells and for header/footer stories,

@@ -28,6 +28,27 @@ function layoutFilter(
   return resolved;
 }
 
+/**
+ * Whether two versions of a table differ only in the paragraphs of their cells. The style of a
+ * cell follows from its place and from the properties of the table, its rows and its cells.
+ */
+function sameCellPlan(before: OoxmlNode, after: OoxmlNode): boolean {
+  if (before === after) return true;
+  if (before.kind === 'textValue' || after.kind === 'textValue') return false;
+  const { children } = after;
+  if (before.kind !== after.kind || before.id !== after.id) return false;
+  if (before.children.length !== children.length) return false;
+  for (let at = 0; at < children.length; at += 1) {
+    const [was, now] = [before.children[at]!, children[at]!];
+    if (was === now) continue;
+    if (after.kind === 'tableCell') {
+      if (was.kind !== 'paragraph' || now.kind !== 'paragraph') return false;
+    } else if (after.kind !== 'table' && after.kind !== 'tableRow') return false;
+    else if (!sameCellPlan(was, now)) return false;
+  }
+  return true;
+}
+
 export function createFormattingCellStyles(cascade: StyleCascadeTable) {
   // Keyed by the table's `w:tblPr`, which survives edits, so only the latest table revision
   // keeps a map. Keyed by the table node, every revision the undo history holds kept one.
@@ -62,6 +83,8 @@ export function createFormattingCellStyles(cascade: StyleCascadeTable) {
         ? (table.children.find((child) => child.localName === 'tblPr') ?? table)
         : table;
     let indexed = tables.get(key);
+    if (indexed && indexed.table !== table && sameCellPlan(indexed.table, table))
+      indexed.table = table;
     if (
       !indexed ||
       indexed.table !== table ||

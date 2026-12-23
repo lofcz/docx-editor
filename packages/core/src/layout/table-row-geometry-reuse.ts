@@ -236,6 +236,15 @@ export function rememberCellLine(
   return true;
 }
 
+/** The name in the break cache of the lines that `fragment` was placed from, when it is known. */
+export function breakKeyOf(
+  { range }: ParagraphFragmentRecord,
+  paragraph: OoxmlElement
+): string | undefined {
+  const known = cellLines.get(range);
+  return known?.paragraph === paragraph ? known.key : undefined;
+}
+
 /** A complete line whose paragraph and measurement inputs have not changed. */
 export function matchingCellLine(
   block: ParagraphFragmentRecord,
