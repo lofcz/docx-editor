@@ -18,7 +18,8 @@ export function textBodyWarp(
   const name = preset ? schemaAttributeValue(preset.attributes, 'prst') : undefined;
   if (!name) return null;
   const adjust: (number | undefined)[] = [];
-  for (const guide of child(preset, 'avLst')?.children.filter(isElement) ?? []) {
+  for (const guide of child(preset, 'avLst')?.children ?? []) {
+    if (!isElement(guide)) continue;
     // The first value is `adj`, or `adj1` where there are two.
     const place = /^adj([12]?)$/.exec(schemaAttributeValue(guide.attributes, 'name') ?? '');
     const value = /^val (-?\d{1,9})$/.exec(schemaAttributeValue(guide.attributes, 'fmla') ?? '');
