@@ -1,4 +1,4 @@
-// Every text of the document stands on the pages, once, after every edit.
+// Every text, picture and note of the document stands on the pages, once, after every edit.
 //
 // A part of a story can come back empty from the filler: a table that moves on, a row that waits for
 // its note, a float that leaves with its anchor. It has to come again on a later page. Comparing
@@ -34,6 +34,7 @@ import {
   documentWithNotes,
   randomBody as tableBody,
 } from '../fill/floats/__tests__/positioned-stories.ts';
+import { document as noteDocument } from './document-stories.ts';
 import { randomFrom } from './toy-story.ts';
 
 setDefaultTimeout(120_000);
@@ -105,6 +106,11 @@ const STORIES: readonly (readonly [string, number, (seed: number, mode: number) 
     16,
     (seed, mode) => columnDocument(columnStory(seed, { emptyMarks: seed % 2 === 0 }), mode),
   ],
+  [
+    'footnotes and endnotes in sections',
+    24,
+    (seed) => noteDocument(seed, { notes: true, sections: true, columns: seed % 2 === 0 }),
+  ],
 ];
 
 const childrenOf = (node: OoxmlNode): readonly OoxmlNode[] =>
@@ -117,6 +123,9 @@ const attribute = (node: OoxmlElement | undefined, name: string): string | undef
   node?.attributes.find(({ localName }) => localName === name)?.value;
 
 interface Site {
+  readonly node: OoxmlElement;
+  /** A header row stands again on later pages, with its pictures. */
+  readonly repeats: boolean;
   readonly id: string;
   readonly parent: string;
   readonly at: number;
@@ -129,21 +138,21 @@ interface Site {
  * The paragraphs that the pages have to show. A cell that goes on with a merge shows none. A row of
  * exact height clips its text, and so does a merge whose last row has one: only that row grows.
  */
-function shownParagraphs(part: OoxmlPart): readonly Site[] {
+function shownParagraphs(part: OoxmlPart, root = named(part.root, 'body')!): readonly Site[] {
   const sites: Site[] = [];
-  const visit = (parent: OoxmlElement): void => {
+  const visit = (parent: OoxmlElement, repeats = false): void => {
     for (const [at, node] of parent.children.entries()) {
       if (node.kind === 'textValue') continue;
       if (node.localName === 'p') {
         const properties = named(node, 'pPr');
         const length = paragraphTextOf(part, node.id)?.length ?? 0;
         const closes = !!properties && !!named(properties, 'sectPr');
-        sites.push({ id: node.id, parent: parent.id, at, length, closes });
-      } else if (node.localName === 'tbl') visitTable(node);
-      else if (node.localName !== 'sectPr') visit(node);
+        sites.push({ node, repeats, id: node.id, parent: parent.id, at, length, closes });
+      } else if (node.localName === 'tbl') visitTable(node, repeats);
+      else if (node.localName !== 'sectPr') visit(node, repeats);
     }
   };
-  const visitTable = (table: OoxmlElement): void => {
+  const visitTable = (table: OoxmlElement, inHeader: boolean): void => {
     const rows = table.children.filter(
       (child): child is OoxmlElement => child.kind !== 'textValue' && child.localName === 'tr'
     );
@@ -170,47 +179,129 @@ function shownParagraphs(part: OoxmlPart): readonly Site[] {
           if (mergeOf(cellsOf(rows[last + 1]!)[column]) !== 'goes on') break;
           last += 1;
         }
-        if (!clips(rows[last]!)) visit(cell);
+        const properties = named(row, 'trPr');
+        const repeats = inHeader || !!(properties && named(properties, 'tblHeader'));
+        if (!clips(rows[last]!)) visit(cell, repeats);
       }
   };
-  visit(named(part.root, 'body')!);
+  visit(root);
   return sites;
 }
 
-/** The parts of each paragraph that the pages show. A repeated header row shows no new text. */
-function partsOnPages({ pages }: SemanticLayout): ReadonlyMap<string, readonly [number, number][]> {
-  const parts = new Map<string, [number, number][]>();
-  const read = (blocks: readonly BlockFragmentRecord[]): void => {
+type PartsOfText = ReadonlyMap<string, readonly (readonly [from: number, to: number])[]>;
+
+interface Shown {
+  /** The parts of each paragraph. A repeated header row shows no new text. */
+  readonly parts: PartsOfText;
+  /** The same for the paragraphs of the notes. */
+  readonly inNotes: PartsOfText;
+  /** How often each picture stands on a page. */
+  readonly pictures: ReadonlyMap<string, number>;
+  /**
+   * A line of the running text that stands below its sheet, where nobody sees it. A positioned
+   * table can reach there, and so can a row that no page holds.
+   */
+  readonly offSheet: string | null;
+}
+
+function shownOn({ pages }: SemanticLayout): Shown {
+  const [parts, inNotes] = [
+    new Map<string, [number, number][]>(),
+    new Map<string, [number, number][]>(),
+  ];
+  const pictures = new Map<string, number>();
+  let offSheet: string | null = null;
+  const read = (blocks: readonly BlockFragmentRecord[], into: typeof parts): void => {
     for (const block of blocks) {
       if (block.kind === 'table') {
         for (const row of block.rows)
-          if (!row.isHeaderRepeat) for (const cell of row.cells) read(cell.blocks);
+          if (!row.isHeaderRepeat) for (const cell of row.cells) read(cell.blocks, into);
         continue;
       }
       for (const { range } of block.lines) {
-        const own = parts.get(range.paragraphId) ?? [];
-        parts.set(range.paragraphId, [...own, [range.start, range.end]]);
+        const { paragraphId, start, end } = range;
+        into.set(paragraphId, [...(into.get(paragraphId) ?? []), [start, end]]);
       }
     }
   };
-  for (const { fragments } of pages) read(fragments);
-  return parts;
+  for (const page of pages) {
+    const { box, contentBox, fragments, footnotes, endnotes, anchoredDrawings = [] } = page;
+    read(fragments, parts);
+    for (const area of [footnotes, endnotes])
+      for (const { fragments: own } of area?.notes ?? []) read(own, inNotes);
+    for (const block of fragments) {
+      if (block.kind === 'table' || block.outOfFlow) continue;
+      for (const { box: line, range } of block.lines) {
+        const middle = contentBox.y - box.y + line.y + line.height / 2;
+        if (middle > box.height && range.end > range.start)
+          offSheet ??= `${range.paragraphId} stands ${middle} down page ${page.index} of ${box.height}`;
+      }
+    }
+    for (const { drawingNodeId: id } of anchoredDrawings)
+      pictures.set(id, (pictures.get(id) ?? 0) + 1);
+  }
+  return { parts, inNotes, pictures, offSheet };
 }
 
-/** What the pages miss or show twice, in words; null when they show every text once. */
-function faultOf(part: OoxmlPart, layout: SemanticLayout): string | null {
-  const parts = partsOnPages(layout);
-  for (const { id, length } of shownParagraphs(part)) {
-    if (length === 0) continue;
-    const own = [...(parts.get(id) ?? [])].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    let end = 0;
-    for (const [from, to] of own) {
-      if (from > end) return `${id} misses ${end} to ${from} of ${length}`;
-      if (from < end) return `${id} shows ${from} to ${Math.min(end, to)} twice`;
-      end = to;
-    }
-    if (end < length) return `${id} misses ${end} to ${length} of ${length}`;
+/** What the pages miss of a text of `length`, or show twice. */
+function faultInText(parts: PartsOfText, id: string, length: number): string | null {
+  const own = [...(parts.get(id) ?? [])].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let end = 0;
+  for (const [from, to] of own) {
+    if (from > end) return `${id} misses ${end} to ${from} of ${length}`;
+    if (from < end) return `${id} shows ${from} to ${Math.min(end, to)} twice`;
+    end = to;
   }
+  return end < length ? `${id} misses ${end} to ${length} of ${length}` : null;
+}
+
+function* within(node: OoxmlNode, name: string): Generator<OoxmlElement> {
+  if (node.kind === 'textValue') return;
+  if (node.localName === name) yield node;
+  else for (const child of node.children) yield* within(child, name);
+}
+
+/** The notes that the paragraphs refer to, each by its paragraphs. */
+function citedNotes(
+  sites: readonly Site[],
+  { notes }: SemanticLayoutOptions
+): readonly { readonly part: OoxmlPart; readonly note: OoxmlElement }[] {
+  return (['footnote', 'endnote'] as const).flatMap((kind) => {
+    const part = kind === 'footnote' ? notes?.footnotesPart : notes?.endnotesPart;
+    if (!part) return [];
+    const own = [...within(part.root, kind)];
+    const cited = sites.flatMap(({ node }) => [...within(node, `${kind}Reference`)]);
+    return cited.flatMap((reference) => {
+      const id = attribute(reference, 'id');
+      const note = own.find((candidate) => attribute(candidate, 'id') === id);
+      return note ? [{ part, note }] : [];
+    });
+  });
+}
+
+/** What is wrong with the pages, in words; null when they show everything once. */
+function faultOf(
+  part: OoxmlPart,
+  options: SemanticLayoutOptions,
+  layout: SemanticLayout
+): string | null {
+  const { parts, inNotes, pictures, offSheet } = shownOn(layout);
+  if (offSheet) return offSheet;
+  const sites = shownParagraphs(part);
+  for (const { id, length, node, repeats } of sites) {
+    const fault = faultInText(parts, id, length);
+    if (fault) return fault;
+    for (const drawing of within(node, 'drawing')) {
+      const count = pictures.get(drawing.id) ?? 0;
+      if (count === 0) return `no page has the picture ${drawing.id}`;
+      if (count > 1 && !repeats) return `the picture ${drawing.id} stands on ${count} pages`;
+    }
+  }
+  for (const { part: own, note } of citedNotes(sites, options))
+    for (const { id, length } of shownParagraphs(own, note)) {
+      const fault = faultInText(inNotes, id, length);
+      if (fault) return `note ${attribute(note, 'id')}: ${fault}`;
+    }
   return null;
 }
 
@@ -242,7 +333,7 @@ function edit(store: TreeDocumentStore, random: (below: number) => number): stri
   return store.transact((change) => void change.apply(op)).ok ? JSON.stringify(op) : null;
 }
 
-describe('every text stands on the pages once, after every edit', () => {
+describe('everything stands on the pages once, after every edit', () => {
   for (const [name, seeds, make] of STORIES)
     test(name, () => {
       let edits = 0;
@@ -265,9 +356,9 @@ describe('every text stands on the pages once, after every edit', () => {
                 ...(inlineDrawingLayout ? { inlineDrawingLayout } : {}),
                 ...(kept ? { session: kept } : {}),
               });
-            const fault = faultOf(store.part, laidOut(session));
+            const fault = faultOf(store.part, options, laidOut(session));
             if (fault) {
-              const fresh = faultOf(store.part, laidOut()) ? 'too' : 'does not';
+              const fresh = faultOf(store.part, options, laidOut()) ? 'too' : 'does not';
               throw new Error(
                 `seed ${seed}, mode ${mode}: ${fault}; a new layout ${fresh}\n${steps.join('\n')}`
               );
