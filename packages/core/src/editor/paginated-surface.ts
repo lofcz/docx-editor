@@ -143,7 +143,6 @@ import { snapshotLayoutSession, snapshotBodyPrefix } from '../layout/layout-sess
 import { furnitureLaterSteps } from './surface-furniture-later.ts';
 import { createDisclosureViewport } from './disclosure-viewport.ts';
 import { createSurfaceBlockView } from './surface-block-view.ts';
-import { SurfaceHistoryLayout } from './surface-history-layout.ts';
 import {
   createContentControlWidgetSessions,
   contentControlValueOps,
@@ -814,7 +813,7 @@ export function mountPaginatedSurface(
     }
     if (!typeBuffer.pending() && formatBatch.history(direction)) return;
     // Batched typing becomes its own undo step BEFORE the rewind: undo removes it first.
-    const step = () => historyLayout.step(() => moveDocumentHistory(direction));
+    const step = () => moveDocumentHistory(direction);
     const outerKeepsDomSelection = historyKeepsDomSelection;
     historyKeepsDomSelection = preserveDomSelection;
     try {
@@ -1276,11 +1275,6 @@ export function mountPaginatedSurface(
     : null;
   let currentLayout = layoutOnce();
   let publishedPackage = session.currentPackage();
-  const historyLayout = new SurfaceHistoryLayout(
-    layoutSession,
-    publishedPackage,
-    openingBlockLimit === null
-  );
   stablePositions.noteLayout(currentLayout, openingBlockLimit === null);
   // Declared before the first paint can run — `render` reads it.
   let revisionStyles = options.revisionStyles;
@@ -2039,7 +2033,6 @@ export function mountPaginatedSurface(
     // Use the same page geometry as the initial layout, including custom paper sizes.
     run: (scope: LayoutScope) => {
       const began = now();
-      const settled = openingBlockLimit === null && !deferredLayout.pending();
       const withText = layoutOfTextChange(keptPages, scope);
       if (withText) {
         bodySelection.beforeLayout(scope.revision);
@@ -2049,16 +2042,6 @@ export function mountPaginatedSurface(
       }
       finishOpeningPass('replace');
       deferredLayout.abandon();
-      historyLayout.beforeLayout(
-        layoutSession,
-        scope,
-        settled,
-        publishedPackage,
-        session.currentPackage(),
-        currentLayout.revision,
-        keptPages.pages.laggingIn(layoutSession) !== null
-      );
-      blockView.resumeDisclosureLayout(layoutSession, scope, settled);
       bodySelection.beforeLayout(scope.revision);
       const initial = formatBatch.interim(scope);
       const first =

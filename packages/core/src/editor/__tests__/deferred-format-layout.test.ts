@@ -111,13 +111,12 @@ describe('a whole-document format change', () => {
         cold.surface.destroy();
       }
 
-      // Undo and redo restore a package whose finished layout the surface still holds
-      // (`surface-history-layout.ts`), so no page is left for the background.
+      // Undo and redo are changes like others: the pages after the screen follow later.
       surface.undo();
-      expect(container.hasAttribute('data-docx-layout-pending')).toBe(false);
+      await settled(container);
       expect(pageTexts(surface)).toBe(original);
       surface.redo();
-      expect(container.hasAttribute('data-docx-layout-pending')).toBe(false);
+      await settled(container);
       expect(pageTexts(surface)).toBe(finished);
     } finally {
       dispose();
