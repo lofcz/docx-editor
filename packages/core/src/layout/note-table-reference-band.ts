@@ -50,6 +50,24 @@ export function rowKeepsWithNext(row: TableRowFragmentRecord): boolean {
   return false;
 }
 
+/** The line of a paragraph of `cell` that cites the note, or null inside a nested table. */
+export function referenceLine(
+  cell: TableCellFragmentRecord,
+  ref: NoteRefSite
+): { readonly top: number; readonly bottom: number } | null {
+  for (const block of cell.blocks) {
+    if (block.kind !== 'paragraph' || !fragmentOwnsPosition(block, ref.paragraphId, ref.atomOffset))
+      continue;
+    const line = block.lines.find((candidate) =>
+      lineSegments(candidate).some((segment) =>
+        segmentOwnsAtomOffset(segment, ref.paragraphId, ref.atomOffset)
+      )
+    );
+    return line ? { top: line.box.y, bottom: line.box.y + line.box.height } : null;
+  }
+  return null;
+}
+
 /**
  * The first provable boundary below the reference in page coordinates. Return
  * undefined for a row-only bound and null for a clipped reference line.

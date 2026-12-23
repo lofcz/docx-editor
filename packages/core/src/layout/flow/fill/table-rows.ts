@@ -42,7 +42,7 @@ import { contentInRun, type PositionedRun } from './floats/table-positioned.ts';
 import type { FlowRules } from './flow-rules.ts';
 import { PageFaultError } from './page-fault.ts';
 import type { TablePlaced, TableRoom, TableRules } from './table-parts.ts';
-import { citesNotes, noteReferencesOfRow } from './table-notes.ts';
+import { citesNotes, noteReferencesOfRow, type RowReference } from './table-notes.ts';
 import { rowCursors, rowPlaces, type NestedRows } from './table-places.ts';
 
 /** Two heights that differ by less are the same height. */
@@ -229,6 +229,7 @@ function limitOfNotes(
   if (!fragment || !notes) return null;
   const { rows, box } = fragment;
   const ownMarks = ownMarkReferences(table, deps.displayMode, deps.revisionAuthorFilter);
+  const repeats = rows.reduce((sum, row) => sum + (row.isHeaderRow ? row.box.height : 0), 0);
   let opensPart = true;
   let carried: TableRowFragmentRecord[] = [];
   for (const [at, row] of rows.entries()) {
@@ -245,7 +246,7 @@ function limitOfNotes(
     opensPart = false;
     const whole = withCarriedHeads(carried, row);
     carried = [];
-    for (const { references, place: at, endsAt } of noteReferencesOfRow(whole, {
+    const cited = noteReferencesOfRow(whole, {
       ...place,
       wholeHeight: () => {
         const own = structure?.rows.find(({ id }) => id === row.id);
@@ -255,11 +256,26 @@ function limitOfNotes(
       pageHeight: pageBottom,
       compatibilityMode,
       ownMarks,
-    }))
-      if (notes.admit(references, at) === 'move')
-        return endsAt === undefined
-          ? { ...limit, endsBefore: row.id }
-          : { ...limit, bottom: endsAt };
+      rowsEnd: { at: limit.bottom, repeats },
+    });
+    const leaves = (all: readonly RowReference[]): RowLimit | null => {
+      const last = all.find(({ references, place: at }) => notes.admit(references, at) === 'move');
+      if (!last) return null;
+      return last.endsAt === undefined
+        ? { ...limit, endsBefore: row.id }
+        : { ...limit, bottom: last.endsAt };
+    };
+    // The lines of all cells ask from the top down, so that a line far down in one cell does not
+    // take the room of a higher one beside it. The notes then stand in the order of the text.
+    const fromTop = [...cited].sort((one, other) => one.place.bottom - other.place.bottom);
+    if (fromTop.some((reference, at) => reference !== cited[at])) {
+      const mark = notes.mark();
+      const limited = leaves(fromTop);
+      if (limited) return limited;
+      notes.reset(mark);
+    }
+    const limited = leaves(cited);
+    if (limited) return limited;
     const { bottom } = notes;
     if (row.box.y + row.box.height > bottom + SAME_HEIGHT && bottom < limit.bottom - SAME_HEIGHT)
       return { ...limit, bottom };

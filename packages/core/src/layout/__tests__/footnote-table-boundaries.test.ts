@@ -71,14 +71,17 @@ describe('page breaks at table footnote references', () => {
     expect(noteLines(laid.layout, 1, 1)).toBe(2);
   });
 
-  test('the move needs a blank line, a kept start and room for the rest of the row', () => {
+  // Here the line used to stay behind and its note opened on the next page. Word's own page breaks
+  // in rows with footnotes stand above such a line, whatever stands around it
+  // (`flow/fill/__tests__/row-lines-with-notes.test.ts`).
+  test('the line goes on with its note below any text and with any rest of the row', () => {
     for (const body of [
       keptTable(cite('Content')),
       keptTable(cite(''), para('End', 16)),
       keptTable(cite(''), '', false),
     ]) {
       const laid = layoutProbe(body, notes, undefined, 1, 11);
-      expect(citedOn(laid.layout, 1)).toBe(0);
+      expect(citedOn(laid.layout, 1)).toBe(1);
       expect(noteLines(laid.layout, 1, 1)).toBe(2);
     }
   });

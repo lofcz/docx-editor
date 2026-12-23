@@ -300,11 +300,21 @@ test('the first part of a note is on the page of its line, and no note is lost',
 }, 120_000);
 
 /**
- * 'covers': a row that no page can hold ends below the note that went on from the page before. The
- * engine before printed the note over the row. The note waits for a page with room, and the row has
- * the whole page, so it is split where it can be and does not run off the page.
+ * - 'covers': a row that no page can hold ends below the note that went on from the page before. The
+ *   engine before printed the note over the row. The note waits for a page with room, and the row has
+ *   the whole page, so it is split where it can be and does not run off the page.
+ * - 'splits': a row ends above the line whose note has no room, as the rows that Word splits do. The
+ *   engine before kept the line, and its note stood on the next page.
  */
-const ROWS_DIFFER: Readonly<Record<string, 'covers'>> = { '3/12': 'covers', '13/12': 'covers' };
+const ROWS_DIFFER: Readonly<Record<string, 'covers' | 'splits'>> = {
+  '3/12': 'covers',
+  '3/15': 'splits',
+  '5/12': 'splits',
+  '7/12': 'splits',
+  '13/12': 'covers',
+  '14/12': 'splits',
+  '14/15': 'splits',
+};
 
 /** The notes that the rows of a page refer to, in order. */
 const citedByRows = ({ rows }: TableFragmentRecord, compatibilityMode: number): string[] =>
@@ -346,5 +356,5 @@ test('no note of a table row is lost, and few stand apart from their row', () =>
     }
   // What is left are rows that cannot move on: header rows, and rows that open their page. The
   // engine before had 62 notes apart from their row in these stories.
-  expect(apart).toBeLessThanOrEqual(36);
+  expect(apart).toBeLessThanOrEqual(30);
 }, 120_000);

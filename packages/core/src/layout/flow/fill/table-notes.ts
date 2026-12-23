@@ -11,12 +11,13 @@ import { NOTE, paragraphContentFlags } from '../../../store/package/paragraph-co
 import type { NoteReference } from '../../boxes/block-box.ts';
 import { withOwnMarks, type OwnMarkReferences } from '../../boxes/own-mark-references.ts';
 import {
+  referenceLine,
   referenceLineBottom,
   referencePairTop,
   rowKeepsWithNext,
 } from '../../note-table-reference-band.ts';
 import { noteInstance } from '../../note-projection.ts';
-import { referenceRowCut } from '../../note-table-row-cut.ts';
+import { referenceRowCut, rowEndsAbove } from '../../note-table-row-cut.ts';
 import type {
   BlockFragmentRecord,
   TableCellFragmentRecord,
@@ -28,13 +29,20 @@ import type { ReferencePlace } from './page-parts.ts';
 export interface RowReference {
   readonly references: readonly NoteReference[];
   readonly place: ReferencePlace;
-  /** Where a row that is split can end higher, when its note has no room here. */
+  /** Where the row can end higher, so that the line goes on with its note. */
   readonly endsAt?: number;
 }
 
 export interface PlacedRow {
   /** Repeated header rows move with the row, so they count in what the next page has to hold. */
   readonly blockTop: number;
+  /** Absent where no note can move a line of the rows, as beside the text. */
+  readonly rowsEnd?: {
+    /** Where they have to end already. */
+    readonly at: number;
+    /** The height of the header rows that the next page repeats above the rest of a row. */
+    readonly repeats: number;
+  };
   /** Content above the row stays on the page when the row leaves it. */
   readonly movable: boolean;
   /** The row above keeps with this one, but not with its last lines. */
@@ -108,11 +116,15 @@ export function citesNotes(table: OoxmlElement): boolean {
   return known;
 }
 
+/** A row ends above a line when its room is this much less than the line needs. */
+const LESS_THAN_LINE = 0.05;
+
 export function noteReferencesOfRow(
   row: TableRowFragmentRecord,
-  { blockTop, movable, keepsStart, wholeHeight, pageHeight, compatibilityMode, ownMarks }: PlacedRow
+  page: PlacedRow
 ): readonly RowReference[] {
   if (row.isHeaderRepeat) return [];
+  const { blockTop, movable, keepsStart, wholeHeight, pageHeight, compatibilityMode } = page;
   const rowBottom = row.box.y + row.box.height;
   const bottomOf = (cell: TableCellFragmentRecord, { paragraphId, reference }: Cited): number => {
     const site = { paragraphId, atomOffset: reference.offset };
@@ -122,11 +134,16 @@ export function noteReferencesOfRow(
     if (row.hasContinuation) return line;
     return referenceRowCut(row, cell, line, compatibilityMode) ?? rowBottom;
   };
+  const lineThatMoves = (cell: TableCellFragmentRecord, { paragraphId, reference }: Cited) => {
+    const line = referenceLine(cell, { paragraphId, atomOffset: reference.offset });
+    const isBelowEnd = !line || !page.rowsEnd || line.bottom - LESS_THAN_LINE >= page.rowsEnd.at;
+    return !isBelowEnd && rowEndsAbove(row, cell, line.top, compatibilityMode) ? line : null;
+  };
   // Header rows, the rest of a split row and rows that keep with the next one do not move alone.
   const isBound = row.isHeaderRow || row.isContinuation === true || rowKeepsWithNext(row);
   const whole = row.hasContinuation && !row.isContinuation ? wholeHeight?.() : undefined;
   return row.cells.flatMap((cell) =>
-    citedIn(cell.blocks, ownMarks).map((cited): RowReference => {
+    citedIn(cell.blocks, page.ownMarks).map((cited): RowReference => {
       const spans = row.isHeaderRow || (cell.rowSpan ?? 1) > 1;
       const bottom = spans ? rowBottom : bottomOf(cell, cited);
       const { paragraphId, reference } = cited;
@@ -134,13 +151,15 @@ export function noteReferencesOfRow(
       const pair = mayEnd
         ? referencePairTop(row, { paragraphId, atomOffset: reference.offset })
         : null;
-      const endsAt = pair !== null && pair > row.box.y + 0.001 ? pair : undefined;
-      const above = endsAt ?? blockTop;
+      const abovePair = pair !== null && pair > row.box.y + 0.001 ? pair : undefined;
+      const line = abovePair === undefined && !spans ? lineThatMoves(cell, cited) : null;
+      const endsAt = line ? line.bottom - LESS_THAN_LINE : abovePair;
+      const above = line ? line.top - page.rowsEnd!.repeats : (abovePair ?? blockTop);
       return {
         ...(endsAt === undefined ? {} : { endsAt }),
         references: [cited.reference],
         place: {
-          top: endsAt ?? row.box.y,
+          top: line?.top ?? abovePair ?? row.box.y,
           bottom,
           fit: bottom,
           opening: bottom,
@@ -148,7 +167,9 @@ export function noteReferencesOfRow(
           movable: endsAt !== undefined || (movable && !isBound && !spans),
           isPair: false,
           isRow: true,
-          ...(whole === undefined ? {} : { goesWith: row.box.y + whole - above }),
+          ...(whole === undefined || endsAt !== undefined
+            ? {}
+            : { goesWith: row.box.y + whole - above }),
           ...(row.box.height > pageHeight + 0.001 ? { overflows: true as const } : {}),
         },
       };

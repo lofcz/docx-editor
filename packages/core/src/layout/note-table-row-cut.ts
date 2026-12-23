@@ -10,6 +10,9 @@ import { adjustedBreakIndex, paragraphKeeps } from './pagination-keeps.ts';
 import type { TableCellFragmentRecord, TableRowFragmentRecord } from './semantic-records.ts';
 import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
 
+/** At least two: enough that no line of the part on this page is the first or the last one. */
+const LINES_ELSEWHERE = 2;
+
 /**
  * The lowest point the head of `row` must reach to keep the reference line of `owning` on this
  * page when the row splits there, or `null` when the row cannot continue below that line.
@@ -46,6 +49,28 @@ export function referenceRowCut(
 }
 
 /**
+ * Whether `row` can end above the line of `owning` that starts at `lineTop`: some of the cell
+ * stands above it as a whole, and every other cell opens above it too. The line then goes to the
+ * next page with its note, as a line of the body does (17.11.10).
+ */
+export function rowEndsAbove(
+  row: TableRowFragmentRecord,
+  owning: TableCellFragmentRecord,
+  lineTop: number,
+  compatibilityMode?: number
+): boolean {
+  if (row.isHeaderRow || (row.placesWhole === true && row.isContinuation !== true)) return false;
+  const cellKeeps = hasCompatibilityRule(compatibilityMode, 'noteTableCellKeeps');
+  return row.cells.every((cell) => {
+    if (cell.textDirection) return false;
+    const merges = cell.vMergeContinue === true || (cell.rowSpan ?? 1) > 1;
+    if (merges) return cell !== owning;
+    const [first] = legalCuts(cell, cellKeeps);
+    return first === undefined ? cell !== owning : first <= lineTop + 0.001;
+  });
+}
+
+/**
  * The bottoms (page-content pt) at which a cell's content may break, in order; the last is the
  * content's end. A paragraph breaks between lines only where widow control allows
  * ({@link adjustedBreakIndex}), never inside `w:keepLines`, and not after itself when it keeps
@@ -68,8 +93,13 @@ function legalCuts(cell: TableCellFragmentRecord, cellKeeps: boolean): number[] 
     };
     const count = block.lines.length;
     const followed = index < cell.blocks.length - 1;
+    // Lines of the paragraph on the page before and on the next one count for widow control.
+    const before = block.fragmentIndex > 0 ? LINES_ELSEWHERE : 0;
+    const all = before + count + (block.paragraphEnd ? 0 : LINES_ELSEWHERE);
+    const breaksAfter = (lines: number): boolean =>
+      adjustedBreakIndex(before + lines, 0, all, keeps, false) === before + lines;
     for (let lines = 1; lines <= count; lines += 1) {
-      if (lines < count && adjustedBreakIndex(lines, 0, count, keeps, false) !== lines) continue;
+      if (lines < count && !breaksAfter(lines)) continue;
       if (lines === count && followed && keeps.keepNext) continue;
       const line = block.lines[lines - 1]!;
       cuts.push(line.box.y + line.box.height);
