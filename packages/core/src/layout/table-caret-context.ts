@@ -1,3 +1,5 @@
+import type { SheetRecord } from './flow/layout-reader.ts';
+import { pageFold } from './flow/view/page-fold.ts';
 import { pagesOf } from './flow/view/pages-of-layout.ts';
 import { fragmentParagraphs } from './line-segments.ts';
 import type { AnchoredDrawingRecord, InlineDrawingRecord } from './drawing-layout.ts';
@@ -42,7 +44,7 @@ const uprightStory = (
  * Visits each story the page draws, in the order of the former page walk: body, header,
  * footer, notes, then the text boxes in uprightTextboxStoriesOnPage order.
  */
-function eachContribution(page: PageRecord, take: (part: Contribution) => void): void {
+function eachContribution(page: SheetRecord, take: (part: Contribution) => void): void {
   const body = contributionOf(page.fragments);
   take(body);
   const { header, footer } = page;
@@ -54,6 +56,19 @@ function eachContribution(page: PageRecord, take: (part: Contribution) => void):
   if (header) eachTextbox(header.anchoredDrawings, contributionOf(header.fragments), take);
   if (footer) eachTextbox(footer.anchoredDrawings, contributionOf(footer.fragments), take);
 }
+
+/** Whether any page draws a text box that takes a caret. */
+const drawsTextboxes = pageFold<boolean>({
+  empty: false,
+  of: (page) => {
+    let drawn = [page, page.header, page.footer].some((story) =>
+      story?.anchoredDrawings?.some((drawing) => uprightStory(drawing))
+    );
+    if (!drawn) eachContribution(page, ({ textboxes }) => void (drawn ||= textboxes.length > 0));
+    return drawn;
+  },
+  join: (left, right) => left || right,
+});
 
 function eachNote(area: NoteAreaRecord, take: (part: Contribution) => void): void {
   for (const note of area.notes) take(contributionOf(note.fragments));
@@ -258,9 +273,12 @@ function readTableCaretContext(
       location = candidate;
   };
   // A page names every paragraph of its stories. Only text boxes keep theirs to themselves.
-  const named = pagesOf(layout).indexesNaming(paragraphId);
+  // One that no page names is in a text box, or it is new and has no lines yet.
+  const pages = pagesOf(layout);
+  const named = pages.indexesNaming(paragraphId);
   for (const at of named) eachContribution(layout.pages[at]!, find);
-  if (named.length === 0) for (const page of layout.pages) eachContribution(page, find);
+  if (named.length === 0 && drawsTextboxes(pages))
+    for (const page of layout.pages) eachContribution(page, find);
   if (!location) return null;
   let summaries = layoutSummaries.get(layout);
   if (!summaries) layoutSummaries.set(layout, (summaries = new Map()));
