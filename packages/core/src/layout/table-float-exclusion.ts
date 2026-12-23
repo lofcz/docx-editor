@@ -36,7 +36,7 @@ import {
 } from './semantic-table.ts';
 import { positionedTableOriginX } from './table-origin.ts';
 import { pinnedTableBreak } from './table-pinned-break.ts';
-import { openingRowsBottom } from './table-text-float-break.ts';
+import { leavesFirstRowAlone, openingRowsBottom } from './table-text-float-break.ts';
 import {
   withoutFloatingTableZones,
   noOverlapShift,
@@ -377,8 +377,11 @@ function breaksAtPageBottom(
   // above the table keeps it whole too; space below it does not.
   if (!structure || float?.vertAnchor !== 'text' || float.ySpec || float.yPt < 0) return false;
   if ((float.distances?.top ?? 0) > 0) return false;
-  const opening = openingRowsBottom(table, structure, flow.width, flowTop(flow) + float.yPt, deps);
-  return opening !== undefined && opening <= flow.bottom + 0.001;
+  const place = [table, structure, flow.width, flowTop(flow) + float.yPt, deps] as const;
+  const opening = openingRowsBottom(...place);
+  if (opening === undefined || opening > flow.bottom + 0.001) return false;
+  // A table in a text frame (`w:framePr`) breaks below any row.
+  return tableTextFrame(table) !== undefined || !leavesFirstRowAlone(...place, flow.bottom);
 }
 
 /**

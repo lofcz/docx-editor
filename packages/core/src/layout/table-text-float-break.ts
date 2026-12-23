@@ -63,17 +63,20 @@ export function isInFlowTextTable(structure: SemanticTableStructure, outOfFlow: 
  * Bottom of a table's opening when it starts at `top`: the header prefix, which moves as one
  * group, and the first line of every cell of the first body row, or that row's authored minimum
  * height when it is larger. An exact-height row opens whole. `undefined` when the table has no
- * body row. `width` is the width the structure was read against.
+ * body row. `width` is the width the structure was read against. With `above`, that many body rows
+ * stand whole above the row that opens.
  */
 export function openingRowsBottom(
   table: OoxmlElement,
   structure: SemanticTableStructure,
   width: number,
   top: number,
-  deps: TableFlowDeps
+  deps: TableFlowDeps,
+  above = 0
 ): number | undefined {
-  const first = structure.rows.findIndex((row) => !row.isHeader);
-  if (first < 0) return undefined;
+  const body = structure.rows.findIndex((row) => !row.isHeader);
+  if (body < 0) return undefined;
+  const first = body + above;
   const probe = probeTable(table, structure, width, deps, first);
   const row = structure.rows[first]!;
   const rowDeps = first === 0 ? firstRowContentDeps(structure, row, deps) : deps;
@@ -81,7 +84,27 @@ export function openingRowsBottom(
   // An exact-height row never splits, so it opens whole.
   if (row.height.rule === 'exact' && placed) return top + placed.box.y + placed.box.height;
   const minimum = rowMinimumOpeningPt(row, rowDeps, structure.cellSpacingPt, Infinity) ?? 0;
-  return top + Math.max(openingHeight(probe), (placed?.box.y ?? 0) + minimum);
+  return top + Math.max(openingHeight(probe, above), (placed?.box.y ?? 0) + minimum);
+}
+
+/**
+ * Whether the whole first row of a table that starts at `top` stands above `bottom` and nothing
+ * below it does. Word does not break such a table there: of the tables with two rows in the
+ * documents that it saved, 45 moved to the next page as a whole and none was broken between them
+ * (`w:lastRenderedPageBreak`). A row that splits itself and header rows are no such row.
+ */
+export function leavesFirstRowAlone(
+  table: OoxmlElement,
+  structure: SemanticTableStructure,
+  width: number,
+  top: number,
+  deps: TableFlowDeps,
+  bottom: number
+): boolean {
+  if (structure.rows.length < 2 || structure.rows[0]!.isHeader) return false;
+  const { box } = probeTable(table, structure, width, deps, 1).rows[0]!;
+  if (top + box.y + box.height > bottom + EPSILON) return false;
+  return openingRowsBottom(table, structure, width, top, deps, 1)! > bottom + EPSILON;
 }
 
 /**

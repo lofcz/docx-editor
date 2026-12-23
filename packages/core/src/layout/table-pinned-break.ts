@@ -170,16 +170,17 @@ function lineBottoms(row: TableRowFragmentRecord, out: number[]): number[] {
 }
 
 /**
- * Height the first fragment needs to open: the header rows, which move as one group, and the
- * first line of the first body row.
+ * Height the first fragment needs to open: the header rows, which move as one group, `above` more
+ * rows, and the first line of the row below them.
  */
-export function openingHeight(fragment: TableBreakMeasure): number {
+export function openingHeight(fragment: TableBreakMeasure, above = 0): number {
   let bottom = 0;
   let index = 0;
   for (; index < fragment.rows.length && fragment.rows[index]!.isHeaderRow; index++) {
     const header = fragment.rows[index]!;
     bottom = header.box.y + header.box.height;
   }
+  index += above;
   const row = fragment.rows[index];
   if (!row) return bottom;
   const rowBottom = row.box.y + row.box.height;
