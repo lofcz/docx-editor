@@ -431,6 +431,11 @@ export class DocumentFlow {
     return this.flow instanceof PageCountFlow ? this.flow.shown : this.flow!;
   }
 
+  /** The names in the break cache of the lines in the cells of all tables. */
+  *cellBreakKeys(): Iterable<string> {
+    for (const part of this.parts.values()) yield* part.cellBreakKeys();
+  }
+
   /** Goes on with another version of the document. Its pages follow with `step`. */
   follow(document: FlowDocument): void {
     const { running, sections } = document;

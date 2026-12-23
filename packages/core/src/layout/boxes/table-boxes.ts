@@ -91,12 +91,14 @@ function contentOf(
   const { intervalsRemaining } = borderOwnershipBudget;
   const { cellsRemaining } = vMergeResolveBudget;
   let occurrence = '';
+  let rowBoxes: TableMemory['rowBoxes'] | null = null;
   // One object for the table's life: the row probes and the width measurements know it.
   const deps: TableFlowDeps = {
     ...inputs.deps,
     borderOwnershipBudget,
     vMergeResolveBudget,
     pageOccurrenceKey: () => occurrence,
+    onCellBreakKey: (key) => rowBoxes?.hear(key),
   };
   const structure = readTableStructure(
     table,
@@ -108,19 +110,15 @@ function contentOf(
     deps.compatibilityMode,
     autofitContextOf(deps)
   );
+  const memory =
+    before?.structure && structure
+      ? memoryAfter(before.structure, before.memory, structure, deps, ({ id }) => {
+          return before.shown.ofRow.get(id) === shown.ofRow.get(id);
+        })
+      : emptyMemory();
+  ({ rowBoxes } = memory);
   return {
-    table,
-    widthPt,
-    insetPt,
-    deps,
-    structure,
-    memory:
-      before?.structure && structure
-        ? memoryAfter(before.structure, before.memory, structure, deps, ({ id }) => {
-            return before.shown.ofRow.get(id) === shown.ofRow.get(id);
-          })
-        : emptyMemory(),
-    shown,
+    ...{ table, widthPt, insetPt, deps, structure, memory, shown },
     begin(part) {
       occurrence = part;
       borderOwnershipBudget.intervalsRemaining = intervalsRemaining;
@@ -170,6 +168,14 @@ export class TableBoxes {
   /** The last box of each table, whose rows and pages an edited table goes on with. */
   private readonly last = new Map<string, WeakRef<TableBox>>();
   private current: TableBoxInputs | null = null;
+
+  /** The names in the break cache of the lines in the cells of the last tables. */
+  *breakKeys(): Iterable<string> {
+    for (const box of this.last.values()) {
+      const profile = box.deref()?.profile;
+      if (profile) yield* tableContentOf(profile).memory.rowBoxes.breakKeys();
+    }
+  }
 
   /** A pass begins. Boxes from another environment are made again when somebody asks. */
   enter(inputs: TableBoxInputs): void {

@@ -37,6 +37,8 @@ interface RowBox extends RowGrid {
   readonly asRepeat: boolean;
   /** What the place of the row in its part of the table changes: the rules that it closes with. */
   readonly own: readonly (readonly [string, unknown])[];
+  /** The names in the break cache of the lines in its cells. */
+  readonly breakKeys: readonly string[];
   /** The row at 0, and where it was placed last. */
   readonly at0: PlacedRow;
   placed: PlacedRow;
@@ -121,6 +123,18 @@ export function rowBoxesTestRecorder(): { readonly rows: number; dispose(): void
 
 export class TableRowBoxes {
   private readonly boxes = new Map<string, RowBox[]>();
+  /** The names of the lines of the row that is laid out now. */
+  private heard: string[] | null = null;
+
+  /** Lines with this name go into a cell. Only those of a whole row are remembered. */
+  hear(breakKey: string): void {
+    this.heard?.push(breakKey);
+  }
+
+  /** The names of the lines in all kept rows. */
+  *breakKeys(): Iterable<string> {
+    for (const ways of this.boxes.values()) for (const box of ways) yield* box.breakKeys;
+  }
 
   /** The height of the whole row, or null for a row that has no box. */
   heightOf(row: SemanticTableRow, grid: RowGrid, deps: TableFlowDeps, base: TableFlowDeps) {
@@ -206,9 +220,11 @@ export class TableRowBoxes {
     if (known) return known;
     const { cols, left, cellSpacingPt } = grid;
     if (laidOut) laidOut.rows += 1;
+    const breakKeys: string[] = (this.heard = []);
     const at0 = layoutRowFragment(row, cols, left, 0, asRepeat, 0, deps, cellSpacingPt);
+    this.heard = null;
     if (at0.remainder) return null;
-    const box: RowBox = { ...grid, row, asRepeat, own, at0, placed: at0 };
+    const box: RowBox = { ...grid, row, asRepeat, own, breakKeys, at0, placed: at0 };
     // Another way of the same row stays; the same way of a row that changed goes.
     const others = ways.filter((way) => sameTableRow(way.row, row)).slice(1 - WAYS);
     this.boxes.set(row.id, [...others, box]);

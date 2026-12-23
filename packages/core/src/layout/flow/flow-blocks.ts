@@ -236,6 +236,11 @@ export class FlowBlocks {
     return blocks;
   }
 
+  /** The names in the break cache of the lines in the cells of its tables. */
+  cellBreakKeys(): Iterable<string> {
+    return this.tables.breakKeys();
+  }
+
   /** The one block of the section when it holds no text. */
   empty(width: number): FlowBlock {
     if (this.withoutText?.box.input.widthPt !== width)

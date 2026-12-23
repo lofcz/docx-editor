@@ -242,7 +242,10 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
   // The sweep comes after the pages: before them, the lines of the edit are not in the cache yet.
   const sweeps =
     cache !== undefined && options.retainKeys === undefined && (cache.retentionPassDue?.() ?? true);
-  if (options.retainKeys || sweeps) for (const name of nameLive) name();
+  if (options.retainKeys || sweeps) {
+    for (const name of nameLive) name();
+    for (const key of flow.cellBreakKeys()) live.add(key);
+  }
   if (sweeps) cache.retain(live);
   const layout = finalizePageFieldProjection(
     { revision, pages, ...(options.displayMode ? { displayMode: options.displayMode } : {}) },

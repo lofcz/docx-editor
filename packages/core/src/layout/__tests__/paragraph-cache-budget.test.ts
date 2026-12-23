@@ -370,20 +370,26 @@ describe('the cache inside layout', () => {
       { softBytes: 1024, hardBytes: 1 << 26 }
     );
     const part = load('first');
-    const options = (producer: string) => ({
-      measurer: createFixedMeasurer(6, 14),
-      geometry,
-      producer,
-      cache: cache as never,
-    });
+    // A paragraph asks for its lines without a count of its own, so the measurer tells.
+    const measured: string[] = [];
+    const options = (producer: string) => {
+      const fixed = createFixedMeasurer(6, 14);
+      const measure: typeof fixed.measure = (text, style) => {
+        measured.push(text);
+        return fixed.measure(text, style);
+      };
+      return { measurer: { ...fixed, measure }, geometry, producer, cache: cache as never };
+    };
     layoutSemanticDocument(part, 1, options('fallback'));
     const shaped = layoutSemanticDocument(part, 2, options('shaped'));
     const settled = diagnostics(cache);
     expect(settled.supersededEvictions).toBeGreaterThan(0);
     expect(settled.estimatedBytes).toBe(settled.namedBytes);
-    const misses = cache.stats.misses;
+    expect(measured.some((text) => text.includes('paragraph'))).toBe(true);
+    measured.length = 0;
     const edited = layoutSemanticDocument(load('first edited'), 3, options('shaped'));
-    expect(cache.stats.misses - misses).toBe(1);
+    expect(measured.some((text) => text.includes('edited'))).toBe(true);
+    expect(measured.filter((text) => /paragraph|word/.test(text))).toEqual([]);
     expect(geometryOf(shaped)).not.toBe(geometryOf(edited));
     expect(geometryOf(edited)).toBe(
       geometryOf(
