@@ -24,6 +24,7 @@ import {
 import { isOutOfFlowFragment } from '../../fragment-flow.ts';
 import type { TableFragmentRecord } from '../../semantic-records.ts';
 import { readTableStructure, type SemanticTableRow } from '../../semantic-table.ts';
+import { measureRowHeight } from '../../semantic-table-layout.ts';
 import { shiftBlocks } from '../../table-fragment-finalize.ts';
 import type { TablePageOpening } from '../../table-flow-cursor.ts';
 import { leadingHeaderRows, type HeaderGroupStart } from '../../table-header-group-start.ts';
@@ -210,7 +211,7 @@ interface RowLimit {
  */
 function limitOfNotes(
   fragment: TableFragmentRecord | null,
-  { table, deps }: TableContent,
+  { table, deps, structure }: TableContent,
   { notes, pageHoldsContent, pageBottom }: TableRoom,
   limit: RowLimit,
   { compatibilityMode }: FlowRules
@@ -223,16 +224,25 @@ function limitOfNotes(
     if (row.isHeaderRepeat) continue;
     const above = rows[at - 1];
     const movable = opensPart ? pageHoldsContent : !!above && !recordKeepsWithNext(above);
-    const place = { blockTop: opensPart ? box.y : row.box.y, movable };
+    const keepsStart = !opensPart && !!above && !above.isHeaderRow && recordKeepsWithNext(above);
+    const place = { blockTop: opensPart ? box.y : row.box.y, movable, keepsStart };
     // Text of a merge from the page before stands in a row of no height, with the row below it.
     opensPart &&= isCarriedHeadRow(row);
-    for (const { references, place: at } of noteReferencesOfRow(row, {
+    for (const { references, place: at, endsAt } of noteReferencesOfRow(row, {
       ...place,
+      wholeHeight: () => {
+        const own = structure?.rows.find(({ id }) => id === row.id);
+        const { columnWidthsPt, cellSpacingPt } = structure!;
+        return own && measureRowHeight(own, columnWidthsPt, 0, 0, deps, cellSpacingPt);
+      },
       pageHeight: pageBottom,
       compatibilityMode,
       ownMarks,
     }))
-      if (notes.admit(references, at) === 'move') return { ...limit, endsBefore: row.id };
+      if (notes.admit(references, at) === 'move')
+        return endsAt === undefined
+          ? { ...limit, endsBefore: row.id }
+          : { ...limit, bottom: endsAt };
     const { bottom } = notes;
     if (row.box.y + row.box.height > bottom + SAME_HEIGHT && bottom < limit.bottom - SAME_HEIGHT)
       return { ...limit, bottom };

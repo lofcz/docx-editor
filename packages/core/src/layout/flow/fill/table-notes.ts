@@ -10,7 +10,11 @@ import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { NOTE, paragraphContentFlags } from '../../../store/package/paragraph-content-flags.ts';
 import type { NoteReference } from '../../boxes/block-box.ts';
 import { withOwnMarks, type OwnMarkReferences } from '../../boxes/own-mark-references.ts';
-import { referenceLineBottom, rowKeepsWithNext } from '../../note-table-reference-band.ts';
+import {
+  referenceLineBottom,
+  referencePairTop,
+  rowKeepsWithNext,
+} from '../../note-table-reference-band.ts';
 import { referenceRowCut } from '../../note-table-row-cut.ts';
 import type {
   BlockFragmentRecord,
@@ -23,6 +27,8 @@ import type { ReferencePlace } from './page-parts.ts';
 export interface RowReference {
   readonly references: readonly NoteReference[];
   readonly place: ReferencePlace;
+  /** Where a row that is split can end higher, when its note has no room here. */
+  readonly endsAt?: number;
 }
 
 export interface PlacedRow {
@@ -30,6 +36,10 @@ export interface PlacedRow {
   readonly blockTop: number;
   /** Content above the row stays on the page when the row leaves it. */
   readonly movable: boolean;
+  /** The row above keeps with this one, but not with its last lines. */
+  readonly keepsStart?: boolean;
+  /** The height of a row that is split here, with what the next page holds of it. */
+  wholeHeight?(): number | undefined;
   /** The height of the page's text area. */
   readonly pageHeight: number;
   readonly compatibilityMode: number | undefined;
@@ -95,7 +105,7 @@ export function citesNotes(table: OoxmlElement): boolean {
 
 export function noteReferencesOfRow(
   row: TableRowFragmentRecord,
-  { blockTop, movable, pageHeight, compatibilityMode, ownMarks }: PlacedRow
+  { blockTop, movable, keepsStart, wholeHeight, pageHeight, compatibilityMode, ownMarks }: PlacedRow
 ): readonly RowReference[] {
   if (row.isHeaderRepeat) return [];
   const rowBottom = row.box.y + row.box.height;
@@ -109,21 +119,31 @@ export function noteReferencesOfRow(
   };
   // Header rows, the rest of a split row and rows that keep with the next one do not move alone.
   const isBound = row.isHeaderRow || row.isContinuation === true || rowKeepsWithNext(row);
+  const whole = row.hasContinuation && !row.isContinuation ? wholeHeight?.() : undefined;
   return row.cells.flatMap((cell) =>
     citedIn(cell.blocks, ownMarks).map((cited): RowReference => {
       const spans = row.isHeaderRow || (cell.rowSpan ?? 1) > 1;
       const bottom = spans ? rowBottom : bottomOf(cell, cited);
+      const { paragraphId, reference } = cited;
+      const mayEnd = keepsStart && row.hasContinuation && !row.isContinuation && !row.placesWhole;
+      const pair = mayEnd
+        ? referencePairTop(row, { paragraphId, atomOffset: reference.offset })
+        : null;
+      const endsAt = pair !== null && pair > row.box.y + 0.001 ? pair : undefined;
+      const above = endsAt ?? blockTop;
       return {
+        ...(endsAt === undefined ? {} : { endsAt }),
         references: [cited.reference],
         place: {
-          top: row.box.y,
+          top: endsAt ?? row.box.y,
           bottom,
           fit: bottom,
           opening: bottom,
-          blockTop,
-          movable: movable && !isBound && !spans,
+          blockTop: above,
+          movable: endsAt !== undefined || (movable && !isBound && !spans),
           isPair: false,
           isRow: true,
+          ...(whole === undefined ? {} : { goesWith: row.box.y + whole - above }),
           ...(row.box.height > pageHeight + 0.001 ? { overflows: true as const } : {}),
         },
       };

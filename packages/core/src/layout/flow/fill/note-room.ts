@@ -295,7 +295,9 @@ export class FootnoteRoom implements NoteRoom {
     const split = waits ? null : this.split(box, place, floor, state.fit, below);
     // A note that goes on from this line or one above it has ended the text of the page.
     const isLeast = holdingBack(state) > this.first.rest.length;
-    if (!isLeast && this.canMove(place)) {
+    const holds = ({ goesWith }: ReferencePlace): boolean =>
+      goesWith === undefined || box.height <= this.roomBelow(goesWith, separator + kept);
+    if (!isLeast && this.canMove(place) && holds(place)) {
       // The next page offers the first line of the note, if it holds the whole note or not.
       if (!split) return null;
       const enough = place.isRow
@@ -370,8 +372,12 @@ export class FootnoteRoom implements NoteRoom {
     { bottom, blockTop }: ReferencePlace,
     taken: number
   ): boolean {
-    const room = noteColumnBudgetPt(this.notes.height, taken) - (bottom - blockTop);
-    return notes <= room + SAME_HEIGHT;
+    return notes <= this.roomBelow(bottom - blockTop, taken);
+  }
+
+  /** The room for notes on a new page below `text`, beside what else they take. */
+  private roomBelow(text: number, taken: number): number {
+    return noteColumnBudgetPt(this.notes.height, taken) - text + SAME_HEIGHT;
   }
 }
 

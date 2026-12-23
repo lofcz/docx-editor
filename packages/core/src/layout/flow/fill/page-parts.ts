@@ -80,6 +80,11 @@ export interface ReferencePlace {
   readonly isPair: boolean;
   readonly isRow?: true;
   /**
+   * The height from `blockTop` to the end of a row that is split here. Such a row leaves the page
+   * only for one that holds all of it with the note.
+   */
+  readonly goesWith?: number;
+  /**
    * The row is taller than a page and stays whole (compatibility modes below 15): the first line
    * of its first note stands over it at the foot of the page, and the rest goes on.
    */
