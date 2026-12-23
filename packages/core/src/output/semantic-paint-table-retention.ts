@@ -13,6 +13,7 @@ import type {
   TableRowFragmentRecord,
 } from '../layout/semantic-records.ts';
 import type { ResolvedCellBorders, TableBorderStrokeRecord } from '../layout/table-borders.ts';
+import { sameRowContent } from '../layout/table-row-content.ts';
 import {
   moveRelativeBox,
   reflowParagraph,
@@ -20,21 +21,26 @@ import {
 } from './semantic-paint-paragraph-reflow.ts';
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
 
-const tables = new WeakMap<
-  HTMLElement,
-  {
-    fragment: TableFragmentRecord;
-    rows: ReadonlyMap<TableRowFragmentRecord, HTMLElement>;
-  }
->();
+/** What a painted table shows, and the elements of its rows in the order of the record. */
+interface PaintedTable {
+  readonly fragment: TableFragmentRecord;
+  readonly rows: readonly HTMLElement[];
+}
+
+const tables = new WeakMap<HTMLElement, PaintedTable>();
 
 /**
  * What one painted cell was built from, with direct handles to the elements a geometry
  * change can move: its published border strokes in record order (absent when it painted
  * none) and its block elements in record order, all children of `host`.
+ *
+ * All of it stands relative to the row, so a row that only moves leaves its cells as they are.
+ * `cell` and `row` can then be of an earlier place, with the same places inside the row.
  */
 interface PaintedCell {
   readonly cell: TableCellFragmentRecord;
+  /** The box of the row that `cell` is of. */
+  readonly row: CellOrigin;
   readonly host: HTMLElement;
   readonly strokes: readonly HTMLElement[] | undefined;
   readonly blocks: readonly HTMLElement[];
@@ -42,25 +48,42 @@ interface PaintedCell {
   readonly automaticText?: AutomaticTextCss;
 }
 
+type CellOrigin = Readonly<Pick<LayoutBox, 'x' | 'y'>>;
+
 const cells = new WeakMap<HTMLElement, PaintedCell>();
 
 export function rememberPaintedTable(
   element: HTMLElement,
   fragment: TableFragmentRecord,
-  rows: ReadonlyMap<TableRowFragmentRecord, HTMLElement>
+  rows: readonly HTMLElement[]
 ): void {
   tables.set(element, { fragment, rows });
+}
+
+/**
+ * The painted rows of `fragment` in its element, or undefined where these are not at hand: paint
+ * did not make the element, or a table on another page took rows out of it.
+ */
+function paintedRows(
+  element: HTMLElement,
+  fragment: TableFragmentRecord
+): readonly HTMLElement[] | undefined {
+  const painted = tables.get(element);
+  if (painted?.fragment.id !== fragment.id || painted.rows.length !== fragment.rows.length)
+    return undefined;
+  return painted.rows.every((row) => row.parentElement === element) ? painted.rows : undefined;
 }
 
 export function rememberPaintedCell(
   element: HTMLElement,
   cell: TableCellFragmentRecord,
+  row: CellOrigin,
   host: HTMLElement,
   strokes: readonly HTMLElement[] | undefined,
   blocks: readonly HTMLElement[],
   automaticText?: AutomaticTextCss
 ): void {
-  cells.set(element, { cell, host, strokes, blocks, automaticText });
+  cells.set(element, { cell, row, host, strokes, blocks, automaticText });
 }
 
 export function previousTableElement(
@@ -81,14 +104,21 @@ export function previousTableElement(
 export interface TableRepaint extends ParagraphReflowPaint {
   row(row: TableRowFragmentRecord): HTMLElement;
   cell(cell: TableCellFragmentRecord, rowBox: LayoutBox): HTMLElement;
-  /** A nested table receives its previous element, so it can be reused in turn. */
-  block(block: BlockFragmentRecord, previous?: HTMLElement): HTMLElement;
+  /**
+   * `automaticText` is the text color of the cell. A nested table receives its previous element,
+   * so it can be reused in turn.
+   */
+  block(
+    block: BlockFragmentRecord,
+    automaticText: AutomaticTextCss | undefined,
+    previous?: HTMLElement
+  ): HTMLElement;
   /**
    * Layers painted under the rows, such as gap shading; they replace the old ones. Called only
    * once reuse is accepted, so a refusal paints nothing and leaves the element as it was.
    */
   leading?(): readonly HTMLElement[];
-  /** Rows that left another page's fragment in this pass; absent for nested tables. */
+  /** What left another page in this pass; absent for nested tables. */
   moved?: PageMovedRows;
 }
 
@@ -248,8 +278,8 @@ function reflowBlocks(
     // positions it for the page; the cell then places it like a fresh block.
     const fresh =
       block.kind === 'table' && prior?.kind === 'table'
-        ? repaint.block(block, element)
-        : repaint.block(block);
+        ? repaint.block(block, painted.automaticText, element)
+        : repaint.block(block, painted.automaticText);
     fresh.style.left = `${(block.box.x - after.box.x) * scale}px`;
     fresh.style.top = `${(block.box.y - after.box.y) * scale}px`;
     blocks.push(
@@ -266,42 +296,17 @@ const NO_BLOCKS: ReadonlySet<string> = new Set(['blocks']);
 const NO_ROWS: ReadonlySet<string> = new Set(['rows']);
 
 /**
- * Takes `after` as the record of a table that only moved, or answers null when the painted cells
- * are not at hand. The inside of a table stands relative to it, so no element inside changes.
+ * Takes `after` as the record of a table that only moved, or answers null when the painted rows
+ * are not at hand. The inside of a table stands relative to it, so nothing inside changes.
  */
 export function planMovedTable(
   element: HTMLElement,
   before: TableFragmentRecord,
   after: TableFragmentRecord
 ): (() => void) | null {
-  const painted = tables.get(element);
-  if (painted?.fragment !== before || before.rows.length !== after.rows.length) return null;
-  const inside: (() => void)[] = [];
-  const rows = new Map<TableRowFragmentRecord, HTMLElement>();
-  for (const [at, next] of after.rows.entries()) {
-    const old = before.rows[at]!;
-    const row = painted.rows.get(old);
-    if (row?.children.length !== next.cells.length) return null;
-    rows.set(next, row);
-    for (const [index, cell] of next.cells.entries()) {
-      const owner = row.children[index] as HTMLElement;
-      const known = cells.get(owner);
-      if (known?.cell !== old.cells[index]) return null;
-      for (const [place, block] of cell.blocks.entries()) {
-        if (block.kind !== 'table') continue;
-        const from = known.cell.blocks[place];
-        const root = known.blocks[place];
-        const nested = root && from?.kind === 'table' && planMovedTable(root, from, block);
-        if (!nested) return null;
-        inside.push(nested);
-      }
-      inside.push(() => void cells.set(owner, { ...known, cell }));
-    }
-  }
-  return () => {
-    for (const take of inside) take();
-    tables.set(element, { fragment: after, rows });
-  };
+  const rows = paintedRows(element, before);
+  if (!rows || rows.length !== after.rows.length) return null;
+  return () => void tables.set(element, { fragment: after, rows });
 }
 
 /**
@@ -317,20 +322,17 @@ export function planTableTextPatch(
   changed: Set<string>,
   repaint: RepaintParagraph
 ): (() => void) | null {
-  const painted = tables.get(element);
+  const rows = paintedRows(element, before);
   if (
-    painted?.fragment !== before ||
+    !rows ||
     before.rows.length !== after.rows.length ||
     !sameRecordExcept(before, after, NO_ROWS)
   )
     return null;
   const writes: (() => void)[] = [];
-  const rows = new Map<TableRowFragmentRecord, HTMLElement>();
   for (let at = 0; at < after.rows.length; at += 1) {
     const [old, next] = [before.rows[at]!, after.rows[at]!];
-    const row = painted.rows.get(old);
-    if (!row) return null;
-    rows.set(next, row);
+    const row = rows[at]!;
     if (old === next) continue;
     if (
       row.children.length !== next.cells.length ||
@@ -345,6 +347,7 @@ export function planTableTextPatch(
         cell,
         old.cells[index]!,
         next.cells[index]!,
+        next.box,
         scale,
         changed,
         repaint
@@ -363,13 +366,14 @@ function planCellTextPatch(
   element: HTMLElement,
   before: TableCellFragmentRecord,
   after: TableCellFragmentRecord,
+  row: LayoutBox,
   scale: number,
   changed: Set<string>,
   repaint: RepaintParagraph
 ): (() => void) | null {
   const painted = cells.get(element);
   if (
-    painted?.cell !== before ||
+    painted?.cell.id !== before.id ||
     painted.blocks.length !== after.blocks.length ||
     before.blocks.length !== after.blocks.length ||
     !sameRecordExcept(before, after, NO_BLOCKS)
@@ -400,7 +404,7 @@ function planCellTextPatch(
   }
   return () => {
     for (const write of writes) write();
-    cells.set(element, { ...painted, cell: after });
+    cells.set(element, { ...painted, cell: after, row });
   };
 }
 const NOTHING: ReadonlySet<string> = new Set();
@@ -408,14 +412,14 @@ const NOTHING: ReadonlySet<string> = new Set();
 /** Reuse a painted cell for `after`, or refuse with nothing changed. */
 function reflowCell(
   element: HTMLElement,
-  before: TableCellFragmentRecord,
-  beforeRow: LayoutBox,
   after: TableCellFragmentRecord,
   afterRow: LayoutBox,
   repaint: TableRepaint
 ): HTMLElement | null {
   const painted = cells.get(element);
-  if (!painted || painted.cell !== before) return null;
+  if (painted?.cell.id !== after.id) return null;
+  const { cell: before, row: beforeRow } = painted;
+  let { blocks } = painted;
   if (before !== after) {
     if (!sameRecordExcept(before, after, CELL_GEOMETRY)) return null;
     const inert = after.paintInert || after.vMergeContinue;
@@ -428,22 +432,26 @@ function reflowCell(
       }
       if (!sameBorderPaint(before.borders, after.borders, painted.strokes)) return null;
       const host = painted.host;
-      const preserved = host.children.length - painted.blocks.length;
+      const preserved = host.children.length - blocks.length;
       if (preserved < 0) return null;
-      for (const block of painted.blocks) if (block.parentElement !== host) return null;
+      for (const block of blocks) if (block.parentElement !== host) return null;
       moveStrokes(painted.strokes, before.borders, after.borders, repaint.scale);
-      const blocks = reflowBlocks(painted, after, repaint);
+      blocks = reflowBlocks(painted, after, repaint);
       reconcileChildren(host, blocks, preserved);
-      cells.set(element, { cell: after, host, strokes: painted.strokes, blocks });
-    } else {
-      cells.set(element, { ...painted, cell: after });
     }
   }
   moveRelativeBox(element.style, before.box, beforeRow, after.box, afterRow, repaint.scale);
+  cells.set(element, { ...painted, cell: after, row: afterRow, blocks });
   return element;
 }
 
-/** Reuse a painted row for `after`, or refuse with nothing changed. */
+/** Far below what a screen shows, and above the rounding of two places on the page. */
+const SAME_PLACE_PT = 1e-6;
+
+/**
+ * Reuse a painted row for `after`, or refuse with nothing changed. A row that shows the same gets
+ * its place in the table and nothing else, whatever stands in its cells.
+ */
 function reflowRow(
   element: HTMLElement,
   before: TableRowFragmentRecord,
@@ -452,44 +460,40 @@ function reflowRow(
   afterTable: LayoutBox,
   repaint: TableRepaint
 ): HTMLElement | null {
-  if (before !== after) {
-    if (!sameRecordExcept(before, after, ROW_GEOMETRY)) return null;
-    const painted = element.children;
-    if (painted.length !== before.cells.length) return null;
-    const used = new Set<number>();
-    const cellElements: HTMLElement[] = [];
-    for (let index = 0; index < after.cells.length; index += 1) {
-      const cell = after.cells[index]!;
-      const found =
-        before.cells[index]?.id === cell.id
-          ? index
-          : before.cells.findIndex((candidate) => candidate.id === cell.id);
-      const reused =
-        found >= 0 && !used.has(found)
-          ? reflowCell(
-              painted[found] as HTMLElement,
-              before.cells[found]!,
-              before.box,
-              cell,
-              after.box,
-              repaint
-            )
-          : null;
-      if (reused) used.add(found);
-      cellElements.push(reused ?? repaint.cell(cell, after.box));
-    }
-    reconcileChildren(element, cellElements, 0);
+  if (sameRowContent(before, after)) {
+    const top = after.box.y - afterTable.y;
+    if (Math.abs(top - (before.box.y - beforeTable.y)) > SAME_PLACE_PT)
+      element.style.top = `${top * repaint.scale}px`;
+    return element;
   }
+  if (!sameRecordExcept(before, after, ROW_GEOMETRY)) return null;
+  const painted = element.children;
+  if (painted.length !== before.cells.length) return null;
+  const used = new Set<number>();
+  const cellElements: HTMLElement[] = [];
+  for (let index = 0; index < after.cells.length; index += 1) {
+    const cell = after.cells[index]!;
+    const found =
+      before.cells[index]?.id === cell.id
+        ? index
+        : before.cells.findIndex((candidate) => candidate.id === cell.id);
+    const reused =
+      found >= 0 && !used.has(found)
+        ? reflowCell(painted[found] as HTMLElement, cell, after.box, repaint)
+        : null;
+    if (reused) used.add(found);
+    cellElements.push(reused ?? repaint.cell(cell, after.box));
+  }
+  reconcileChildren(element, cellElements, 0);
   moveRelativeBox(element.style, before.box, beforeTable, after.box, afterTable, repaint.scale);
   return element;
 }
 
+/** Names a row in its table: a header repeats, and a split row goes on under the same id. */
 function rowKey(row: TableRowFragmentRecord): string {
-  return `${row.id}\u0000${row.isHeaderRepeat ? 1 : 0}${row.isContinuation ? 1 : 0}`;
-}
-
-function movedRowKey(tableId: string, row: TableRowFragmentRecord): string {
-  return `${tableId}\u0000${rowKey(row)}`;
+  return row.isHeaderRepeat || row.isContinuation
+    ? `${row.id}\u0000${row.isHeaderRepeat ? 1 : 0}${row.isContinuation ? 1 : 0}`
+    : row.id;
 }
 
 /** A painted row of a previous top-level fragment, and what its geometry is relative to. */
@@ -504,6 +508,8 @@ interface MovedRow {
 
 /** The pool of {@link createMovedTableRows}, seen from one page. */
 export interface PageMovedRows {
+  /** The element another page painted for `fragment`, with its rows as they are now, or null. */
+  adoptTable(fragment: TableFragmentRecord, repaint: TableRepaint): HTMLElement | null;
   /** The element another page painted for `row`, moved into `fragment`, or null. */
   adopt(
     row: TableRowFragmentRecord,
@@ -512,7 +518,7 @@ export interface PageMovedRows {
   ): HTMLElement | null;
 }
 
-/** Rows of the previous pass that a fragment on any page may take; see below. */
+/** Tables and rows of the previous pass that a fragment on any page may take; see below. */
 export interface MovedTableRows {
   page(tabLeaderOriginXPt: number): PageMovedRows;
 }
@@ -520,6 +526,7 @@ export interface MovedTableRows {
 /** A previous page, as the paint retention keeps it. */
 interface PreviousPage {
   readonly record: PageRecord;
+  readonly content?: HTMLElement;
   readonly blocks?: ReadonlyMap<BlockFragmentRecord, HTMLElement>;
 }
 
@@ -532,13 +539,14 @@ const DRAWING = '[data-drawing-node-id],[data-drawing-paragraph-id],img';
  *
  * A row inserted above a page break pushes one row across every later break, and a page
  * break above a table moves every row to the next page. Reuse inside one page's fragment
- * would paint each of those rows again.
+ * would paint each of those rows again. A fragment that stands on another page as a whole
+ * takes its element along.
  *
  * A row is offered only when its key (row identity plus the repeat and continuation flags)
  * names one row in the previous fragments and one row in the new layout. A header repeat on
  * every page, or a row split onto more pages than before, is not offered. So exactly one new
  * fragment can want an offered element, whether it takes it here or keeps it as its own old
- * row, and no element is placed twice.
+ * row, and no element is placed twice. A fragment has one id in the previous pass and in this one.
  *
  * Capture the w:tr (CT_Row, ECMA-376 Part 1 §17.4.78) sources before the first
  * top-level w:tbl (CT_Tbl, §17.4.37) repaint. Waiting until a row moves is too late.
@@ -558,64 +566,84 @@ export function createMovedTableRows(
   };
 }
 
+/** A painted fragment that its page shows no more. */
+interface MovedTable {
+  readonly fragment: TableFragmentRecord;
+  readonly element: HTMLElement;
+  readonly rows: readonly HTMLElement[];
+  readonly tabLeaderOriginXPt: number;
+  /** A host borrowed the element and has not returned it, so only its rows can go. */
+  readonly borrowed: boolean;
+}
+
 function collectTableRows(
   previous: readonly PreviousPage[],
   next: readonly PageRecord[]
 ): MovedTableRows {
-  const sources: {
-    readonly fragment: TableFragmentRecord;
-    readonly rows: ReadonlyMap<TableRowFragmentRecord, HTMLElement>;
-    readonly tabLeaderOriginXPt: number;
-  }[] = [];
-  const nextById = new Map(next.map((page) => [page.id, page]));
+  const live = new Set<BlockFragmentRecord>(next.flatMap((page) => page.fragments));
+  /** By fragment id. */
+  const sources = new Map<string, MovedTable>();
+  const taken = new Set<MovedTable>();
   for (const page of previous) {
-    // Every w:tr (CT_Row, ECMA-376 Part 1 §17.4.78) in a retained
-    // w:tbl (CT_Tbl, §17.4.37) is live. None can supply a moved row.
-    if (!page.blocks || nextById.get(page.record.id)?.fragments === page.record.fragments) continue;
     const tabLeaderOriginXPt = page.record.contentBox.x - page.record.box.x;
-    for (const [record, element] of page.blocks) {
-      if (record.kind !== 'table') continue;
-      const painted = tables.get(element);
-      if (painted?.fragment === record)
-        sources.push({ fragment: record, rows: painted.rows, tabLeaderOriginXPt });
+    for (const [fragment, element] of page.blocks ?? []) {
+      // Every w:tr (CT_Row, ECMA-376 Part 1 §17.4.78) in a retained
+      // w:tbl (CT_Tbl, §17.4.37) is live. None can supply a moved row.
+      if (fragment.kind !== 'table' || live.has(fragment)) continue;
+      const rows = paintedRows(element, fragment);
+      const parent = element.parentElement;
+      const borrowed = parent !== null && parent !== page.content;
+      if (rows) sources.set(fragment.id, { fragment, element, rows, tabLeaderOriginXPt, borrowed });
     }
   }
-  let index: Map<string, MovedRow | null> | undefined;
-  const build = (): Map<string, MovedRow | null> => {
-    const found = new Map<string, MovedRow | null>();
-    if (sources.length === 0) return found;
-    const tableIds = new Set(sources.map((source) => source.fragment.tableId));
-    const live = new Set<BlockFragmentRecord>();
-    const wanted = new Map<string, number>();
-    for (const page of next)
-      for (const fragment of page.fragments) {
-        live.add(fragment);
-        if (fragment.kind !== 'table' || !tableIds.has(fragment.tableId)) continue;
-        for (const row of fragment.rows) {
-          const key = movedRowKey(fragment.tableId, row);
-          wanted.set(key, (wanted.get(key) ?? 0) + 1);
-        }
+  /** By table, then by row. */
+  let index: Map<string, Map<string, MovedRow | null>> | undefined;
+  const build = (): Map<string, Map<string, MovedRow | null>> => {
+    const found = new Map<string, Map<string, MovedRow | null>>();
+    for (const { fragment, rows, tabLeaderOriginXPt } of sources.values()) {
+      let ofTable = found.get(fragment.tableId);
+      if (!ofTable) found.set(fragment.tableId, (ofTable = new Map()));
+      for (const [at, record] of fragment.rows.entries()) {
+        const key = rowKey(record);
+        const moved = { record, element: rows[at]!, table: fragment.box, tabLeaderOriginXPt };
+        ofTable.set(key, ofTable.has(key) ? null : moved);
       }
-    for (const { fragment, rows, tabLeaderOriginXPt } of sources) {
-      if (live.has(fragment)) continue;
-      for (const [record, element] of rows) {
-        const key = movedRowKey(fragment.tableId, record);
-        found.set(
-          key,
-          found.has(key) || wanted.get(key) !== 1
-            ? null
-            : { record, element, table: fragment.box, tabLeaderOriginXPt }
-        );
+    }
+    const wanted = new Set<string>();
+    for (const fragment of live) {
+      const ofTable = fragment.kind === 'table' ? found.get(fragment.tableId) : undefined;
+      if (fragment.kind !== 'table' || !ofTable) continue;
+      for (const row of fragment.rows) {
+        const key = rowKey(row);
+        if (!ofTable.has(key)) continue;
+        const wish = `${fragment.tableId}\u0000${key}`;
+        if (wanted.has(wish)) ofTable.set(key, null);
+        wanted.add(wish);
       }
     }
     return found;
   };
   return {
     page: (tabLeaderOriginXPt) => ({
+      adoptTable(fragment, repaint) {
+        const found = sources.get(fragment.id);
+        if (
+          !found ||
+          taken.has(found) ||
+          found.borrowed ||
+          found.tabLeaderOriginXPt !== tabLeaderOriginXPt ||
+          found.element.querySelector(DRAWING)
+        )
+          return null;
+        const reused = reflowTableFragment(found.element, fragment, repaint);
+        if (reused) taken.add(found);
+        return reused;
+      },
       adopt(row, fragment, repaint) {
         index ??= build();
-        const key = movedRowKey(fragment.tableId, row);
-        const found = index.get(key);
+        const ofTable = index.get(fragment.tableId);
+        const key = rowKey(row);
+        const found = ofTable?.get(key);
         if (
           !found ||
           found.tabLeaderOriginXPt !== tabLeaderOriginXPt ||
@@ -630,7 +658,7 @@ function collectTableRows(
           fragment.box,
           repaint
         );
-        if (reused) index.delete(key);
+        if (reused) ofTable!.delete(key);
         return reused;
       },
     }),
@@ -669,11 +697,12 @@ export function reflowTableFragment(
     element.dataset.fragmentIndex = String(fragment.fragmentIndex);
   // A key two old rows share names neither: both repaint rather than guess.
   const candidates = new Map<string, readonly [TableRowFragmentRecord, HTMLElement] | null>();
-  for (const [record, row] of previous.rows) {
+  for (const [at, row] of previous.rows.entries()) {
+    const record = before.rows[at]!;
     const key = rowKey(record);
     candidates.set(key, candidates.has(key) ? null : [record, row]);
   }
-  const rows = new Map<TableRowFragmentRecord, HTMLElement>();
+  const rows: HTMLElement[] = [];
   for (const row of fragment.rows) {
     const key = rowKey(row);
     const candidate = candidates.get(key);
@@ -681,7 +710,7 @@ export function reflowTableFragment(
     const reused = candidate
       ? reflowRow(candidate[1], candidate[0], before.box, row, fragment.box, repaint)
       : adoptMovedRow(row, fragment, repaint);
-    rows.set(row, reused ?? repaint.row(row));
+    rows.push(reused ?? repaint.row(row));
   }
   const scale = repaint.scale;
   const style = element.style;
@@ -689,7 +718,7 @@ export function reflowTableFragment(
   if (before.box.y !== fragment.box.y) style.top = `${fragment.box.y * scale}px`;
   if (before.box.width !== fragment.box.width) style.width = `${fragment.box.width * scale}px`;
   if (before.box.height !== fragment.box.height) style.height = `${fragment.box.height * scale}px`;
-  reconcileChildren(element, [...(repaint.leading?.() ?? []), ...rows.values()], 0);
+  reconcileChildren(element, [...(repaint.leading?.() ?? []), ...rows], 0);
   tables.set(element, { fragment, rows });
   return element;
 }

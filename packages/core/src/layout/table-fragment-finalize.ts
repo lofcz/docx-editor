@@ -33,6 +33,7 @@ import {
   type TableBorderOwnershipBudget,
 } from './table-borders.ts';
 import { copyWithProof } from './table-budget-proof.ts';
+import { rememberMovedRow } from './table-row-content.ts';
 import {
   resolveVMergeSpans,
   type TableVMergeResolveBudget,
@@ -84,15 +85,19 @@ export function shiftBlocks(
       return copyWithProof(block, {
         ...block,
         box: { ...block.box, y: block.box.y + dy },
-        rows: block.rows.map((row) => ({
-          ...row,
-          box: { ...row.box, y: row.box.y + dy },
-          cells: row.cells.map((cell) => ({
-            ...cell,
-            box: { ...cell.box, y: cell.box.y + dy },
-            blocks: shiftBlocks(cell.blocks, dy),
-          })),
-        })),
+        rows: block.rows.map((row) => {
+          const moved = {
+            ...row,
+            box: { ...row.box, y: row.box.y + dy },
+            cells: row.cells.map((cell) => ({
+              ...cell,
+              box: { ...cell.box, y: cell.box.y + dy },
+              blocks: shiftBlocks(cell.blocks, dy),
+            })),
+          };
+          rememberMovedRow(row, moved);
+          return moved;
+        }),
       });
     }
     return {

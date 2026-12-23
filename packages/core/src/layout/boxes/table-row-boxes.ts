@@ -18,6 +18,7 @@ import type {
 import { layoutRowFragment, type TableFlowDeps } from '../semantic-table-layout.ts';
 import type { SemanticTableRow } from '../semantic-table.ts';
 import { shiftBlocks } from '../table-fragment-finalize.ts';
+import { rememberMovedRow, rememberRow } from '../table-row-content.ts';
 import { sameTableRow } from '../table-row-changes.ts';
 import type { RowStartProbe } from '../table-row-probe-reuse.ts';
 
@@ -216,6 +217,7 @@ export class TableRowBoxes {
     if (known) return known;
     const { at0, breakKeys } = this.layOut(row, grid, deps, asRepeat);
     if (at0.remainder) return null;
+    rememberRow(at0.record);
     const box: RowBox = { ...grid, row, asRepeat, own, breakKeys, at0, placed: at0 };
     // Another way of the same row stays; the same way of a row that changed goes.
     const others = ways.filter((way) => sameTableRow(way.row, row)).slice(1 - WAYS);
@@ -260,6 +262,7 @@ export function movedTo<Row extends Pick<PlacedRow, 'record' | 'bottom'>>(
       blocks: shiftBlocks(cell.blocks, top),
     })),
   };
+  rememberMovedRow(record, moved);
   return { ...row, record: moved, bottom: row.bottom + top };
 }
 

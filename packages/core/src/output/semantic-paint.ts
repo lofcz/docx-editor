@@ -1546,7 +1546,7 @@ function paintTableCell(
   if (cell.paintInert || cell.vMergeContinue) {
     cellElement.dataset.vMergeContinue = 'true';
     cellElement.style.backgroundColor = 'transparent';
-    rememberPaintedCell(cellElement, cell, cellElement, undefined, []);
+    rememberPaintedCell(cellElement, cell, rowBox, cellElement, undefined, []);
     return cellElement;
   }
 
@@ -1569,7 +1569,15 @@ function paintTableCell(
     contentElement.append(painted);
     blocks.push(painted);
   }
-  rememberPaintedCell(cellElement, cell, contentElement, strokes, blocks, blockCtx.automaticText);
+  rememberPaintedCell(
+    cellElement,
+    cell,
+    rowBox,
+    contentElement,
+    strokes,
+    blocks,
+    blockCtx.automaticText
+  );
   return cellElement;
 }
 
@@ -1614,15 +1622,19 @@ function paintTableFragment(
     showParagraphMarks: ctx.showParagraphMarks === true,
     row: (row) => paintTableRow(document, row, fragment, ctx),
     cell: (cell, rowBox) => paintTableCell(document, cell, rowBox, ctx),
-    block: (block, prior) =>
-      block.kind === 'table'
-        ? paintTableFragment(document, block, ctx, prior)
-        : paintFragment(document, block, ctx),
+    block: (block, automaticText, prior) => {
+      const inCell = automaticText ? withAutomaticText(ctx, automaticText) : ctx;
+      return block.kind === 'table'
+        ? paintTableFragment(document, block, inCell, prior)
+        : paintFragment(document, block, inCell);
+    },
     // Reuse refuses lines with drawings, the only lines whose gaps depend on reading rank.
     gapOf: (line, index) => interSpanGapBefore(line, index, () => 0),
     ...(moved ? { moved } : {}),
   };
-  const retained = previous && reflowTableFragment(previous, fragment, repaint);
+  const retained = previous
+    ? reflowTableFragment(previous, fragment, repaint)
+    : moved?.adoptTable(fragment, repaint);
   if (retained) return retained;
   const scale = ctx.scale;
   const element = positioned(document, 'div', fragment.box, scale, origin);
@@ -1631,15 +1643,13 @@ function paintTableFragment(
   element.setAttribute('data-fragment-index', String(fragment.fragmentIndex));
   element.style.overflow = 'visible';
   element.append(...paintTableSpacingLayers(document, fragment, scale));
-  const rows = new Map<TableRowFragmentRecord, HTMLElement>();
-  for (const row of fragment.rows) {
-    // A fragment that is new on its page can still take the rows that moved to it.
-    const painted =
+  // A fragment that is new on its page can still take the rows that moved to it.
+  const rows = fragment.rows.map(
+    (row) =>
       (moved && adoptMovedRow(row, fragment, repaint)) ??
-      paintTableRow(document, row, fragment, ctx);
-    rows.set(row, painted);
-    element.append(painted);
-  }
+      paintTableRow(document, row, fragment, ctx)
+  );
+  element.append(...rows);
   rememberPaintedTable(element, fragment, rows);
   return element;
 }

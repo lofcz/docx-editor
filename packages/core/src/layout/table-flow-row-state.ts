@@ -3,6 +3,7 @@ import type { TableFlowCursor } from './table-flow-cursor.ts';
 import type { SemanticTableRow, SemanticTableStructure } from './semantic-table.ts';
 import type { TableRowFragmentRecord } from './semantic-records.ts';
 import type { CellContentInsets } from './table-cell-geometry.ts';
+import { rememberFinishedRow } from './table-row-content.ts';
 import type { RowBoxesOfTable } from './table-row-probe-reuse.ts';
 import { prepareTerminalBorderPlan, sameTerminalContent } from './table-terminal-border-plan.ts';
 import { closingRowDeps, exactTerminalBorderPt } from './table-exact-terminal-border.ts';
@@ -101,6 +102,7 @@ export function refreshTerminalRow(
       box: { ...cell.box, height: terminal.height - (cell.box.y - record.box.y) },
     })),
   };
+  rememberFinishedRow(record, corrected);
   rows[index] = corrected;
   occurrenceInsets.delete(record);
   if (terminal.deps.cellContentInsets)

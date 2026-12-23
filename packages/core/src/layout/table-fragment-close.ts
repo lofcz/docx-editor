@@ -11,6 +11,7 @@ import { fragmentCloseDeps, refreshTerminalRow } from './table-flow-row-state.ts
 import { annotateTableFragmentGeometry } from './semantic-table-interaction.ts';
 import { shiftTableFragment } from './table-fragment-finalize.ts';
 import { budgetsHaveHeadroom, withBudgetProof } from './table-budget-proof.ts';
+import { rememberFinishedRow } from './table-row-content.ts';
 import { tableFloatOriginY, type TableVerticalAnchorFrames } from './table-float-position.ts';
 import type { SemanticTableRow, SemanticTableStructure } from './semantic-table.ts';
 import type { TableFragmentRecord, TableRowFragmentRecord } from './semantic-records.ts';
@@ -123,6 +124,7 @@ export function closeTableFragmentRows(input: TableFragmentClose): {
     0,
     input.rowOrdinals
   );
+  for (const [at, row] of fragment.rows.entries()) rememberFinishedRow(rows[at]!, row);
   // A positioned table's alignment needs its final height, so it moves once complete.
   const positioned =
     input.outOfFlow && structure.float && input.verticalFrames && input.stackTop === undefined
