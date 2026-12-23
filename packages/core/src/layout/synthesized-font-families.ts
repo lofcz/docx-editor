@@ -329,7 +329,8 @@ export function sortedMarkerFaces(faces: readonly ReadonlyMap<string, string>[])
   const byFold = new Map<string, string>();
   for (const map of faces)
     for (const [fold, family] of map) if (!byFold.has(fold)) byFold.set(fold, family);
-  return [...byFold.values()].sort((left, right) => left.localeCompare(right));
+  // By code units. A comparison by language loads the collation tables of the browser first.
+  return [...byFold.values()].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
 /**

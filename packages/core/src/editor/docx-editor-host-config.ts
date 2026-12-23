@@ -22,6 +22,19 @@ export interface TocLabels {
   readonly title: string;
 }
 
+/**
+ * Some catalogues are named by region only (pt-BR, zh-CN). Fall back to a compatible
+ * language/script without mapping Traditional Chinese to Simplified.
+ */
+function relatedCatalogue(locale: string): string | undefined {
+  const wanted = new Intl.Locale(locale);
+  const kin = Object.keys(TOC_TITLE_LABELS).filter((name) =>
+    name.startsWith(`${wanted.language}-`)
+  );
+  // The likely script of a language comes from large tables of the browser.
+  return kin.find((name) => new Intl.Locale(name).maximize().script === wanted.maximize().script);
+}
+
 function localeState(value: string | undefined): { locale: string; labels: TocLabels } {
   const locale = resolveLocale(value);
   // Keep the full regional tag for input, while catalogues fall back by language.
@@ -31,16 +44,7 @@ function localeState(value: string | undefined): { locale: string; labels: TocLa
     const separator = candidate.lastIndexOf('-');
     candidate = separator < 0 ? '' : candidate.slice(0, separator);
   }
-  // Some catalogues are named by region only (pt-BR, zh-CN). Fall back to a
-  // compatible language/script without mapping Traditional Chinese to Simplified.
-  const requested = new Intl.Locale(locale).maximize();
-  const languageMatch = candidate
-    ? undefined
-    : Object.keys(TOC_TITLE_LABELS).find((name) => {
-        const available = new Intl.Locale(name).maximize();
-        return available.language === requested.language && available.script === requested.script;
-      });
-  const code = candidate || languageMatch || 'en';
+  const code = candidate || relatedCatalogue(locale) || 'en';
   return { locale, labels: { title: TOC_TITLE_LABELS[code] ?? DEFAULT_TOC_TITLE } };
 }
 
