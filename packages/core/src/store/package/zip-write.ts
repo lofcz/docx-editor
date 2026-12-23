@@ -8,6 +8,7 @@
 // different bytes than a one-shot deflate would; both inflate to the same content.
 
 import { Deflate, deflateSync } from 'fflate';
+import { crc32Update, joinedBytes, type DeflatedEntry } from './deflate-pieces.ts';
 
 /** Input bytes deflated and checksummed per step. */
 export const ZIP_WRITE_SLICE_BYTES = 256 * 1024;
@@ -15,50 +16,17 @@ export const ZIP_WRITE_SLICE_BYTES = 256 * 1024;
 /** One entry's compressed bytes, produced in steps. */
 export type ZipEntryCompressor = (data: Uint8Array) => Generator<void, Uint8Array>;
 
-const CRC_TABLE = (() => {
-  const table = new Int32Array(256);
-  for (let index = 0; index < 256; index += 1) {
-    let value = index;
-    for (let bit = 0; bit < 8; bit += 1)
-      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-    table[index] = value;
-  }
-  return table;
-})();
-
-function crc32Update(crc: number, data: Uint8Array): number {
-  let value = crc;
-  for (let index = 0; index < data.length; index += 1)
-    value = CRC_TABLE[(value ^ data[index]!) & 0xff]! ^ (value >>> 8);
-  return value;
-}
-
 /** Deflate one entry, a slice per step once it is longer than one slice. */
 export function* deflateInSlices(data: Uint8Array): Generator<void, Uint8Array> {
   if (data.length <= ZIP_WRITE_SLICE_BYTES) return deflateSync(data);
   const chunks: Uint8Array[] = [];
-  let length = 0;
-  const stream = new Deflate((chunk) => {
-    chunks.push(chunk);
-    length += chunk.length;
-  });
+  const stream = new Deflate((chunk) => chunks.push(chunk));
   for (let at = 0; at < data.length; at += ZIP_WRITE_SLICE_BYTES) {
     const end = Math.min(at + ZIP_WRITE_SLICE_BYTES, data.length);
     stream.push(data.subarray(at, end), end === data.length);
     yield;
   }
-  return concat(chunks, length);
-}
-
-function concat(chunks: readonly Uint8Array[], length: number): Uint8Array {
-  if (chunks.length === 1) return chunks[0]!;
-  const out = new Uint8Array(length);
-  let at = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, at);
-    at += chunk.length;
-  }
-  return out;
+  return joinedBytes(chunks);
 }
 
 function* checksumInSlices(data: Uint8Array): Generator<void, number> {
@@ -85,12 +53,11 @@ function dosDateTime(mtime: Date): number {
   );
 }
 
-interface WrittenEntry {
+interface WrittenEntry extends DeflatedEntry {
   readonly name: Uint8Array;
   readonly utf8: boolean;
-  readonly crc: number;
-  readonly size: number;
-  readonly compressed: Uint8Array;
+  /** The length of all compressed chunks. */
+  readonly length: number;
   readonly offset: number;
 }
 
@@ -101,18 +68,26 @@ function writeSharedFields(view: DataView, at: number, entry: WrittenEntry, time
   view.setUint16(at + 4, 8, true);
   view.setUint32(at + 6, time, true);
   view.setUint32(at + 10, entry.crc, true);
-  view.setUint32(at + 14, entry.compressed.length, true);
+  view.setUint32(at + 14, entry.length, true);
   view.setUint32(at + 18, entry.size, true);
   view.setUint16(at + 22, entry.name.length, true);
 }
 
+/** The content of an entry: bytes to deflate, or data that is compressed already. */
+export type ZipEntryContent = Uint8Array | DeflatedEntry;
+
+function* deflated(data: Uint8Array, compress: ZipEntryCompressor): Generator<void, DeflatedEntry> {
+  const crc = yield* checksumInSlices(data);
+  return { crc, size: data.length, compressed: [yield* compress(data)] };
+}
+
 /**
- * Write `entries` (ZIP entry name -> bytes) as a deflated archive, yielding between slices.
+ * Write `entries` (ZIP entry name -> content) as a deflated archive, yielding between slices.
  *
  * @internal `compress` is replaceable so tests can prove the layout against `zipSync`.
  */
 export function* writeZipEntriesSteps(
-  entries: ReadonlyMap<string, Uint8Array>,
+  entries: ReadonlyMap<string, ZipEntryContent>,
   mtime: Date,
   compress: ZipEntryCompressor = deflateInSlices
 ): Generator<void, Uint8Array> {
@@ -124,17 +99,10 @@ export function* writeZipEntriesSteps(
   for (const [entryName, data] of entries) {
     const name = encoder.encode(entryName);
     if (name.length > 0xffff) throw new Error(`ZIP entry name is too long: ${entryName}`);
-    const crc = yield* checksumInSlices(data);
-    const compressed = yield* compress(data);
-    written.push({
-      name,
-      utf8: name.length !== entryName.length,
-      crc,
-      size: data.length,
-      compressed,
-      offset,
-    });
-    offset += 30 + name.length + compressed.length;
+    const content = data instanceof Uint8Array ? yield* deflated(data, compress) : data;
+    const length = content.compressed.reduce((sum, chunk) => sum + chunk.length, 0);
+    written.push({ ...content, name, utf8: name.length !== entryName.length, length, offset });
+    offset += 30 + name.length + length;
     centralLength += 46 + name.length;
   }
   if (written.length > 0xffff || offset + centralLength > 0xffffffff)
@@ -147,7 +115,11 @@ export function* writeZipEntriesSteps(
     view.setUint32(entry.offset, 0x04034b50, true);
     writeSharedFields(view, entry.offset + 4, entry, time);
     out.set(entry.name, entry.offset + 30);
-    out.set(entry.compressed, entry.offset + 30 + entry.name.length);
+    let at = entry.offset + 30 + entry.name.length;
+    for (const chunk of entry.compressed) {
+      out.set(chunk, at);
+      at += chunk.length;
+    }
 
     view.setUint32(central, 0x02014b50, true);
     view.setUint16(central + 4, 20, true);

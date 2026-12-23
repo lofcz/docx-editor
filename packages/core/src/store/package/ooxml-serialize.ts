@@ -26,17 +26,12 @@ import {
   validateQNameAttributeValues,
   wmlTextValueOf,
 } from './ooxml-shared.ts';
+import { isMemoizedBlock, type MemoizedBlock } from './ooxml-serialize-cache.ts';
 import {
-  cacheMarkup,
-  cachedMarkup,
-  isMemoizedBlock,
-  serializationContext,
-} from './ooxml-serialize-cache.ts';
-import {
-  collectNamespacesAndAliases,
-  collectNonEmptyPrefixUris,
+  collectPrefixNeeds,
   isMcPrefixListAttribute,
   isQNameValuedAttribute,
+  type PrefixNeeds,
 } from './ooxml-serialize-namespaces.ts';
 import type { OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart } from './ooxml-tree.ts';
 import { serializedPropertyOrder } from './ooxml-property-order.ts';
@@ -78,11 +73,18 @@ function preferredAuthoredPrefix(
   return candidates[0];
 }
 
-/** @internal Shared with the sliced serializer. */
+/** The prefixes that the save chooses for a part. */
 export function controlledPrefixMap(root: OoxmlElement): ControlledPrefixes {
-  const namespaceUris = new Set<string>();
-  const aliasUris = new Map<string, Set<string>>();
-  collectNamespacesAndAliases(root, namespaceUris, aliasUris);
+  const steps = collectPrefixNeeds(root);
+  for (;;) {
+    const next = steps.next();
+    if (next.done) return controlledPrefixesFor(root, next.value);
+  }
+}
+
+/** @internal {@link controlledPrefixMap} for what a walk in steps collected. */
+export function controlledPrefixesFor(root: OoxmlElement, needs: PrefixNeeds): ControlledPrefixes {
+  const { namespaceUris, aliasUris, nonEmptyUris } = needs;
   namespaceUris.delete('');
   namespaceUris.delete(XML_NAMESPACE_URI);
   namespaceUris.delete(XMLNS_NAMESPACE_URI);
@@ -132,17 +134,8 @@ export function controlledPrefixMap(root: OoxmlElement): ControlledPrefixes {
     allocate(namespaceUri, preferred);
   }
 
-  const needsNonEmpty = new Set<string>();
-  collectNonEmptyPrefixUris(
-    root,
-    new Map([
-      ['xml', XML_NAMESPACE_URI],
-      ['xmlns', XMLNS_NAMESPACE_URI],
-    ]),
-    needsNonEmpty
-  );
   const attributeAliases = new Map<string, string>();
-  for (const namespaceUri of [...needsNonEmpty].sort()) {
+  for (const namespaceUri of [...nonEmptyUris].sort()) {
     if (byUri.get(namespaceUri) !== '') continue;
     let preferred = preferredAuthoredPrefix(namespaceUri, aliasUris, used);
     if (preferred === undefined) {
@@ -301,15 +294,14 @@ export function canonicalSerializeNodeVisits(): number {
   return serializeNodeVisits;
 }
 
-/** Nonzero while a memoized block serializes: its descendants are part of its markup. */
-let insideMemoizedBlock = 0;
+/** Takes a paragraph or table row out of a walk, with the scope to write it in. */
+export type BlockSink = (
+  block: MemoizedBlock,
+  bindings: ReadonlyMap<string, string>,
+  preserve: boolean
+) => void;
 
-/** Markup text, or the UTF-8 bytes of a memoized block. */
-export type MarkupChunk = string | Uint8Array;
-
-const utf8 = new TextEncoder();
-
-/** @internal Shared with the sliced serializer. */
+/** @internal Shared with the save, which writes each block by itself (`ooxml-serialize-steps.ts`). */
 export function serializeNode(
   node: OoxmlNode,
   prefixes: ControlledPrefixes,
@@ -317,35 +309,29 @@ export function serializeNode(
   inheritedPreserve: boolean,
   rootDeclarations: string,
   /** Output accumulator — one flat join at the end beats per-element string assembly. */
-  out: MarkupChunk[]
+  out: string[],
+  /** Gets the outermost blocks below `node` in place of `out`. */
+  blocks?: BlockSink
 ): void {
+  if (blocks && rootDeclarations === '' && isMemoizedBlock(node)) {
+    blocks(node, inheritedBindings, inheritedPreserve);
+    return;
+  }
   if (node.kind === 'paragraph') node = materializeTrackedSourceBindings(node);
   serializeNodeVisits += 1;
   if (node.kind === 'textValue') {
     out.push(escapeXmlChecked(node.value, 'OOXML text'));
     return;
   }
-  if (rootDeclarations === '' && insideMemoizedBlock === 0 && isMemoizedBlock(node)) {
-    const context = serializationContext(prefixes.key, inheritedBindings, inheritedPreserve);
-    const cached = cachedMarkup(node, context);
-    if (cached !== undefined) {
-      out.push(cached);
-      return;
-    }
-    // Nothing inside a memoized block is memoized, so its own output is all strings.
-    const own: string[] = [];
-    insideMemoizedBlock += 1;
-    try {
-      serializeElement(node, prefixes, inheritedBindings, inheritedPreserve, rootDeclarations, own);
-    } finally {
-      insideMemoizedBlock -= 1;
-    }
-    const markup = utf8.encode(own.join(''));
-    cacheMarkup(node, context, markup);
-    out.push(markup);
-    return;
-  }
-  serializeElement(node, prefixes, inheritedBindings, inheritedPreserve, rootDeclarations, out);
+  serializeElement(
+    node,
+    prefixes,
+    inheritedBindings,
+    inheritedPreserve,
+    rootDeclarations,
+    out,
+    blocks
+  );
 }
 
 function serializeElement(
@@ -354,7 +340,8 @@ function serializeElement(
   inheritedBindings: ReadonlyMap<string, string>,
   inheritedPreserve: boolean,
   rootDeclarations: string,
-  out: MarkupChunk[]
+  out: string[],
+  blocks: BlockSink | undefined
 ): void {
   // Copy-on-write: most nodes declare no namespaces, and copying the inherited map (plus the
   // sort/dedup scaffolding) per node dominated serialization cost on long documents.
@@ -414,7 +401,7 @@ function serializeElement(
     return;
   }
   out.push('>');
-  for (const child of children) serializeNode(child, prefixes, bindings, preserve, '', out);
+  for (const child of children) serializeNode(child, prefixes, bindings, preserve, '', out, blocks);
   out.push(`</${name}>`);
 }
 
@@ -429,27 +416,12 @@ function formatNamespaceDeclaration(namespaceUri: string, prefix: string): strin
  * writeDocx; package integration belongs to the subsequent migration pass.
  */
 export function serializeOoxmlPart(part: OoxmlPart): string {
-  const decoder = new TextDecoder();
-  return serializeOoxmlPartChunks(part)
-    .map((chunk) => (typeof chunk === 'string' ? chunk : decoder.decode(chunk)))
-    .join('');
-}
-
-/**
- * Serialized markup in document order: strings, and the UTF-8 bytes of memoized blocks.
- *
- * Blocks stay bytes so a package write can copy them into the part unchanged. Joining them
- * into one string first would build, and then encode, a string the size of the part.
- *
- * @internal
- */
-export function serializeOoxmlPartChunks(part: OoxmlPart): MarkupChunk[] {
   part = projectCompletedRunOrigins(part);
   const prefixes = controlledPrefixMap(part.root);
   const { rootBindings, declarations } = rootSerializationScope(prefixes);
-  const out: MarkupChunk[] = [];
+  const out: string[] = [];
   serializeNode(part.root, prefixes, rootBindings, false, declarations, out);
-  return out;
+  return out.join('');
 }
 
 /** @internal The bindings and declarations the root element serializes with. */

@@ -7,7 +7,11 @@
 import { unzipSync } from 'fflate';
 import { hasCompoundFileSignature } from './compound-file.ts';
 import { normalizePartName, normalizeZipItemName, partNameKey } from './opc-names.ts';
-import { writeZipEntriesSteps, type ZipEntryCompressor } from './zip-write.ts';
+import {
+  writeZipEntriesSteps,
+  type ZipEntryCompressor,
+  type ZipEntryContent,
+} from './zip-write.ts';
 
 /**
  * Why a zip was refused at the trust boundary.
@@ -227,10 +231,10 @@ export function writeZip(entries: ReadonlyMap<string, Uint8Array>): Uint8Array {
  * @internal
  */
 export function writeZipSteps(
-  entries: ReadonlyMap<string, Uint8Array>,
+  entries: ReadonlyMap<string, ZipEntryContent>,
   compress?: ZipEntryCompressor
 ): Generator<void, Uint8Array> {
-  const named = new Map<string, Uint8Array>();
+  const named = new Map<string, ZipEntryContent>();
   const seen = new Set<string>();
   for (const [partName, data] of entries) {
     const norm = normalizePartName(partName);

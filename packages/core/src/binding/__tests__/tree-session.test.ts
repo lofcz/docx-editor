@@ -417,10 +417,11 @@ describe('session save cache boundaries', () => {
     partBytes.set('/custom.bin', new Uint8Array([7, 8, 9]));
     const changed = Object.freeze({ ...pkg, partBytes });
     expect(unzipSync(write(changed))['custom.bin']).toEqual(new Uint8Array([7, 8, 9]));
-    const visits = canonicalSerializeNodeVisits();
+    // Only the most recent snapshot is cached, even if history retains the old one: a cached one
+    // comes in one step.
+    expect(write.steps(pkg).next().done).toBe(false);
     expect(write(pkg)).toEqual(original);
-    // Only the most recent snapshot is cached, even if history retains the old one.
-    expect(canonicalSerializeNodeVisits()).toBeGreaterThan(visits);
+    expect(write.steps(pkg).next().done).toBe(true);
   });
 
   test('large compressed outputs are not retained', () => {
@@ -438,8 +439,6 @@ describe('session save cache boundaries', () => {
     const large = Object.freeze({ ...pkg, partBytes });
     const write = createSessionPackageWriter();
     expect(write(large).byteLength).toBeGreaterThan(8 * 1024 * 1024);
-    const visits = canonicalSerializeNodeVisits();
-    write(large);
-    expect(canonicalSerializeNodeVisits()).toBeGreaterThan(visits);
+    expect(write.steps(large).next().done).toBe(false);
   }, 30_000);
 });

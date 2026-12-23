@@ -65,7 +65,8 @@ import {
   type OverrideRecord,
 } from './content-types.ts';
 import type { OoxmlPart, OoxmlReadRejection } from './ooxml-tree.ts';
-import { serializeOoxmlPartSteps } from './ooxml-serialize-steps.ts';
+import { deflateOoxmlPartSteps } from './ooxml-serialize-steps.ts';
+import type { ZipEntryContent } from './zip-write.ts';
 import { captureXmlPartRoot } from './canonical-primitive-lower.ts';
 import { commentExportPackage } from './comment-export-cleanup.ts';
 import { uniqueRevisionIdsExportPackageSteps } from './revision-id-export.ts';
@@ -479,11 +480,11 @@ const WORDPROCESSINGML_MAIN_NAMESPACES: ReadonlySet<string> = new Set([
 
 /** Entries renamed back to the names the file stored them under. */
 function withStoredNames(
-  entries: ReadonlyMap<string, Uint8Array>,
+  entries: ReadonlyMap<string, ZipEntryContent>,
   stored: ReadonlyMap<string, string> | undefined
-): ReadonlyMap<string, Uint8Array> {
+): ReadonlyMap<string, ZipEntryContent> {
   if (!stored || stored.size === 0) return entries;
-  const renamed = new Map<string, Uint8Array>();
+  const renamed = new Map<string, ZipEntryContent>();
   for (const [name, data] of entries) renamed.set(stored.get(name) ?? name, data);
   return renamed;
 }
@@ -854,8 +855,8 @@ function runSteps(steps: Generator<void, Uint8Array>): Uint8Array {
  * page responsive while a large document saves; the bytes are the same either way.
  *
  * The package is immutable, so the result describes `pkg` even when the caller's document
- * moves on between steps. Paragraphs serialized by an earlier save are reused, so a save
- * after a small edit does real work only for what the edit changed.
+ * moves on between steps. The compressed pieces of an earlier save are reused, so a save
+ * after a small edit writes and compresses only the pieces that the edit changed.
  *
  * @internal
  */
@@ -890,9 +891,9 @@ export function* writeOoxmlPackageSteps(
   const referenced = options.exportRevisionReferences?.(cleaned, numbered) ?? numbered;
   const exported = yield* textboxFallbackExportPackageSteps(referenced);
   yield;
-  const entries = new Map<string, Uint8Array>(exported.partBytes);
+  const entries = new Map<string, ZipEntryContent>(exported.partBytes);
   for (const [name, part] of exported.parts) {
-    entries.set(name, yield* serializeOoxmlPartSteps(part));
+    entries.set(name, yield* deflateOoxmlPartSteps(part));
     yield;
   }
   return yield* writeZipSteps(

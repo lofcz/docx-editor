@@ -1,10 +1,9 @@
-// Serialization reuses the markup of paragraphs and table rows an edit did not rebuild. These
-// tests hold the memo to one rule: the output is always what a cold serialization of the same
+// Serialization reuses what it read of paragraphs and table rows an edit did not rebuild. These
+// tests hold the memos to one rule: the output is always what a cold serialization of the same
 // tree produces. A cold serialization here is one of a structural clone, whose nodes no
 // earlier save has seen.
 import { describe, expect, test } from 'bun:test';
 import { replaceNode } from '../ooxml-edit.ts';
-import { canonicalSerializeNodeVisits } from '../ooxml-serialize.ts';
 import { serializeOoxmlPartSteps } from '../ooxml-serialize-steps.ts';
 import {
   readOoxmlPart,
@@ -99,22 +98,14 @@ function table(rows: number): string {
 }
 
 describe('serialization memo', () => {
-  test('a save after an edit equals a cold save, and re-serializes only the edited block', () => {
+  // `save-pieces.test.ts` holds what a later save writes and what it takes over.
+  test('markup after an edit equals the markup of nodes nobody serialized before', () => {
     const original = part(documentXml(paragraphs(200) + table(50)));
     serializeOoxmlPart(original);
-    const coldVisits = (() => {
-      const before = canonicalSerializeNodeVisits();
-      cold(original);
-      return canonicalSerializeNodeVisits() - before;
-    })();
-
     const editedParagraph = editText(original, 10, 'changed paragraph');
-    const before = canonicalSerializeNodeVisits();
     const warm = serializeOoxmlPart(editedParagraph);
-    const warmVisits = canonicalSerializeNodeVisits() - before;
     expect(warm).toBe(cold(editedParagraph));
     expect(warm).toContain('changed paragraph');
-    expect(warmVisits).toBeLessThan(coldVisits / 4);
 
     const editedCell = editText(editedParagraph, 220, 'changed cell');
     expect(serializeOoxmlPart(editedCell)).toBe(cold(editedCell));

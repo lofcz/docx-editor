@@ -12,7 +12,6 @@ import {
   serializeNode,
   serializeOoxmlPart,
 } from './ooxml-serialize.ts';
-import type { MarkupChunk } from './ooxml-serialize.ts';
 import {
   MC_NAMESPACE_URI,
   RELATIONSHIPS_NAMESPACE_URI,
@@ -146,10 +145,9 @@ function referencedIds(root: OoxmlElement, ids: Set<string>, attribute?: string)
 function serializeElement(element: OoxmlElement, partRoot: OoxmlElement): string {
   const prefixes = controlledPrefixMap(partRoot);
   const { rootBindings, declarations } = rootSerializationScope(prefixes);
-  const out: MarkupChunk[] = [];
+  const out: string[] = [];
   serializeNode(element, prefixes, rootBindings, false, declarations, out);
-  const decoder = new TextDecoder();
-  return out.map((chunk) => (typeof chunk === 'string' ? chunk : decoder.decode(chunk))).join('');
+  return out.join('');
 }
 
 const INLINE_CHILDREN = new Set(['extent', 'effectExtent', 'docPr', 'cNvGraphicFramePr']);

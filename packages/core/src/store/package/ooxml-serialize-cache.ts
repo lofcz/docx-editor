@@ -2,13 +2,10 @@
 //
 // Canonical trees are immutable, and an edit rebuilds only the nodes on the path to what it
 // changed. A paragraph object that survives an edit therefore says exactly what it said
-// before, so its serialized markup and its namespace summaries can be reused by identity.
-// A save after a one-character edit then re-emits one block instead of the whole part.
+// before, so what the save read of it can be used again by identity.
 //
 // The memoized blocks are paragraphs and table rows. A row carries cell properties that
-// would otherwise be walked on every save. A row's markup already contains its paragraphs,
-// so the serializer does not memoize the markup of paragraphs inside a row: the row is the
-// unit, and the document's text is held once.
+// would otherwise be walked on every save, and stands for the paragraphs inside it.
 //
 // What a block serializes to also depends on its surroundings: the controlled prefixes
 // chosen for the whole part, the namespace bindings in scope, and the inherited `xml:space`.
@@ -20,7 +17,7 @@
 
 import type { OoxmlNode, OoxmlParagraphNode, OoxmlTableRowNode } from './ooxml-tree.ts';
 
-/** A node whose output and namespace summaries are memoized. */
+/** A node that the save writes and remembers by itself. */
 export type MemoizedBlock = OoxmlParagraphNode | OoxmlTableRowNode;
 
 /** Whether `node` is a memoized block. */
@@ -28,86 +25,83 @@ export function isMemoizedBlock(node: OoxmlNode): node is MemoizedBlock {
   return node.kind === 'paragraph' || node.kind === 'tableRow';
 }
 
-const bindingKeys = new WeakMap<ReadonlyMap<string, string>, string>();
+/** Distinct values past this start a new table. A document has a few. */
+const MAX_SHARED = 4096;
+
+/** One object for equal keys, so that later comparisons take one step. */
+class Shared<T extends object> {
+  private values = new Map<string, T>();
+
+  of(key: string, make: () => T): T {
+    let value = this.values.get(key);
+    if (value === undefined) {
+      if (this.values.size >= MAX_SHARED) this.values = new Map();
+      this.values.set(key, (value = make()));
+    }
+    return value;
+  }
+}
+
+/** The surroundings a memo was made in. The same surroundings are the same object. */
+export type BlockContext = Readonly<Record<never, never>>;
+
+const contexts = new Shared<BlockContext>();
+const bindingContexts = new WeakMap<ReadonlyMap<string, string>, BlockContext>();
+
+const bindingsKey = (bindings: ReadonlyMap<string, string>): string =>
+  [...bindings]
+    .map(([prefix, uri]) => `${prefix}\u0001${uri}`)
+    .sort()
+    .join('\u0002');
 
 /**
- * A key that is equal for two binding maps with the same entries.
- *
- * The serializer builds a fresh map wherever an element declares namespaces, so two saves
- * hand the same block different map objects with the same content. Keying by content
- * keeps the memos valid across saves; memoizing the key per map keeps the cost to one sort
- * per map, and most blocks share their parent's map.
+ * The context of a block below `bindings`. The serializer builds a fresh map wherever an
+ * element declares namespaces, so two saves hand the same block different maps with the same
+ * content. The context follows from the content.
  */
-export function bindingsKey(bindings: ReadonlyMap<string, string>): string {
-  let key = bindingKeys.get(bindings);
-  if (key === undefined) {
-    key = [...bindings]
-      .map(([prefix, uri]) => `${prefix}\u0001${uri}`)
-      .sort()
-      .join('\u0002');
-    bindingKeys.set(bindings, key);
+function bindingsContext(bindings: ReadonlyMap<string, string>): BlockContext {
+  let context = bindingContexts.get(bindings);
+  if (!context) {
+    context = contexts.of(bindingsKey(bindings), () => Object.freeze({}));
+    bindingContexts.set(bindings, context);
   }
-  return key;
+  return context;
 }
-
-/** Namespaces and authored aliases a subtree uses. Context-free. */
-export interface NamespaceSummary {
-  readonly namespaceUris: readonly string[];
-  readonly aliases: readonly (readonly [prefix: string, namespaceUri: string])[];
-}
-
-const namespaceSummaries = new WeakMap<MemoizedBlock, NamespaceSummary>();
-
-export function memoizedNamespaceSummary(
-  node: MemoizedBlock,
-  compute: () => NamespaceSummary
-): NamespaceSummary {
-  let summary = namespaceSummaries.get(node);
-  if (!summary) {
-    summary = compute();
-    namespaceSummaries.set(node, summary);
-  }
-  return summary;
-}
-
-interface ContextualEntry<T> {
-  readonly context: string;
-  readonly value: T;
-}
-
-/** Namespaces that need a non-empty prefix, per block and binding context. */
-const nonEmptyPrefixUris = new WeakMap<MemoizedBlock, ContextualEntry<readonly string[]>>();
-
-export function memoizedNonEmptyPrefixUris(
-  node: MemoizedBlock,
-  bindings: ReadonlyMap<string, string>,
-  compute: () => readonly string[]
-): readonly string[] {
-  const context = bindingsKey(bindings);
-  const entry = nonEmptyPrefixUris.get(node);
-  if (entry && entry.context === context) return entry.value;
-  const value = compute();
-  nonEmptyPrefixUris.set(node, { context, value });
-  return value;
-}
-
-/** Serialized markup as UTF-8, per block and serialization context. */
-const serializedMarkup = new WeakMap<MemoizedBlock, ContextualEntry<Uint8Array>>();
 
 /** The context a block serializes in. `prefixesKey` identifies the part's prefix map. */
 export function serializationContext(
   prefixesKey: string,
   bindings: ReadonlyMap<string, string>,
   preserve: boolean
-): string {
-  return `${prefixesKey}\u0003${bindingsKey(bindings)}\u0003${preserve ? 1 : 0}`;
+): BlockContext {
+  return contexts.of(`${prefixesKey}\u0003${bindingsKey(bindings)}\u0003${preserve ? 1 : 0}`, () =>
+    Object.freeze({})
+  );
 }
 
-export function cachedMarkup(node: MemoizedBlock, context: string): Uint8Array | undefined {
-  const entry = serializedMarkup.get(node);
-  return entry && entry.context === context ? entry.value : undefined;
+/** What a block asks of the part's prefixes. Blocks with the same answer share it. */
+export interface BlockPrefixNeeds {
+  readonly namespaceUris: readonly string[];
+  readonly aliases: readonly (readonly [prefix: string, namespaceUri: string])[];
+  readonly nonEmptyUris: readonly string[];
 }
 
-export function cacheMarkup(node: MemoizedBlock, context: string, markup: Uint8Array): void {
-  serializedMarkup.set(node, { context, value: markup });
+const sharedNeeds = new Shared<BlockPrefixNeeds>();
+const prefixNeeds = new WeakMap<
+  MemoizedBlock,
+  { readonly context: BlockContext; readonly needs: BlockPrefixNeeds }
+>();
+
+export function memoizedPrefixNeeds(
+  block: MemoizedBlock,
+  bindings: ReadonlyMap<string, string>,
+  compute: () => BlockPrefixNeeds
+): BlockPrefixNeeds {
+  const context = bindingsContext(bindings);
+  const known = prefixNeeds.get(block);
+  if (known && known.context === context) return known.needs;
+  const read = compute();
+  const needs = sharedNeeds.of(JSON.stringify(read), () => read);
+  prefixNeeds.set(block, { context, needs });
+  return needs;
 }
