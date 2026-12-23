@@ -90,10 +90,7 @@ describe('only the pages on screen are built (task 9.4)', () => {
     document.body.append(scroller);
     scroller.append(container);
     // happy-dom reports zero layout, so the viewport is supplied directly.
-    Object.defineProperty(scroller, 'clientHeight', {
-      value: 800,
-      configurable: true,
-    });
+    Object.defineProperty(scroller, 'clientHeight', { value: 800, configurable: true });
     surface.type('x');
 
     const pages = [...container.querySelectorAll<HTMLElement>('.docx-page')];
@@ -147,10 +144,7 @@ describe('only the pages on screen are built (task 9.4)', () => {
     document.body.append(scroller);
     const host = document.createElement('div');
     scroller.append(host);
-    Object.defineProperty(scroller, 'clientHeight', {
-      value: 800,
-      configurable: true,
-    });
+    Object.defineProperty(scroller, 'clientHeight', { value: 800, configurable: true });
     const result = mountPaginatedSurface(host, docx(long), { scale: 1 });
     if (!result.ok) throw new Error(result.reason);
     const surface = result.surface;
@@ -263,10 +257,7 @@ describe('only the pages on screen are built (task 9.4)', () => {
     document.body.append(scroller);
     const host = document.createElement('div');
     scroller.append(host);
-    Object.defineProperty(scroller, 'clientHeight', {
-      value: 400,
-      configurable: true,
-    });
+    Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true });
     const result = mountPaginatedSurface(host, docx(many), { scale: 1 });
     if (!result.ok) throw new Error(result.reason);
     const surface = result.surface;
@@ -384,13 +375,8 @@ describe('mixed-width page centering', () => {
     document.body.append(scroller);
     const host = document.createElement('div');
     scroller.append(host);
-    Object.defineProperty(scroller, 'clientHeight', {
-      value: 800,
-      configurable: true,
-    });
-    const result = mountPaginatedSurface(host, docx(mixedOrientationBody()), {
-      scale: 1,
-    });
+    Object.defineProperty(scroller, 'clientHeight', { value: 800, configurable: true });
+    const result = mountPaginatedSurface(host, docx(mixedOrientationBody()), { scale: 1 });
     if (!result.ok) throw new Error(result.reason);
     const surface = result.surface;
     surface.type('x');
@@ -409,13 +395,8 @@ describe('mixed-width page centering', () => {
     document.body.append(scroller);
     const host = document.createElement('div');
     scroller.append(host);
-    Object.defineProperty(scroller, 'clientHeight', {
-      value: 800,
-      configurable: true,
-    });
-    const result = mountPaginatedSurface(host, docx(mixedOrientationBody()), {
-      scale: 1,
-    });
+    Object.defineProperty(scroller, 'clientHeight', { value: 800, configurable: true });
+    const result = mountPaginatedSurface(host, docx(mixedOrientationBody()), { scale: 1 });
     if (!result.ok) throw new Error(result.reason);
     const surface = result.surface;
     surface.type('x');
@@ -438,13 +419,8 @@ describe('mixed-width page centering', () => {
     document.body.append(scroller);
     const host = document.createElement('div');
     scroller.append(host);
-    Object.defineProperty(scroller, 'clientHeight', {
-      value: 1200,
-      configurable: true,
-    });
-    const result = mountPaginatedSurface(host, docx(mixedOrientationBody()), {
-      scale: 1,
-    });
+    Object.defineProperty(scroller, 'clientHeight', { value: 1200, configurable: true });
+    const result = mountPaginatedSurface(host, docx(mixedOrientationBody()), { scale: 1 });
     if (!result.ok) throw new Error(result.reason);
     const surface = result.surface;
     surface.type('x');
@@ -493,26 +469,11 @@ function mountInScroller(
   document.body.append(scroller);
   const host = document.createElement('div');
   scroller.append(host);
-  Object.defineProperty(host, 'offsetTop', {
-    value: options.offsetTop ?? 0,
-    configurable: true,
-  });
-  Object.defineProperty(scroller, 'clientWidth', {
-    value: 400,
-    configurable: true,
-  });
-  Object.defineProperty(scroller, 'clientHeight', {
-    value: 600,
-    configurable: true,
-  });
-  Object.defineProperty(scroller, 'scrollWidth', {
-    value: 10_000_000,
-    configurable: true,
-  });
-  Object.defineProperty(scroller, 'scrollHeight', {
-    value: 10_000_000,
-    configurable: true,
-  });
+  Object.defineProperty(host, 'offsetTop', { value: options.offsetTop ?? 0, configurable: true });
+  Object.defineProperty(scroller, 'clientWidth', { value: 400, configurable: true });
+  Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true });
+  Object.defineProperty(scroller, 'scrollWidth', { value: 10_000_000, configurable: true });
+  Object.defineProperty(scroller, 'scrollHeight', { value: 10_000_000, configurable: true });
   let scrollLeft = 0;
   let scrollTop = 0;
   Object.defineProperty(scroller, 'scrollLeft', {
@@ -590,9 +551,7 @@ describe('in-place scaling', () => {
     // document (toolbar, ruler) puts the surface at an `offsetTop`, and the page-visibility
     // code already subtracts it. An anchor that did not would rescale to a different page.
     const OFFSET_TOP = 400;
-    const { surface, scroller } = mountInScroller(LONG_BODY, {
-      offsetTop: OFFSET_TOP,
-    });
+    const { surface, scroller } = mountInScroller(LONG_BODY, { offsetTop: OFFSET_TOP });
     // A centre just inside the END of page 2, so an anchor that ignores `offsetTop` lands on
     // the following sheet rather than merely a few points off.
     const page = surface.layout().pages[1]!;
@@ -693,10 +652,7 @@ describe('in-place scaling', () => {
       },
     };
     const container = document.createElement('div');
-    const result = mountPaginatedSurface(container, docx(MANY_PARAGRAPHS), {
-      scale: 1,
-      measurer,
-    });
+    const result = mountPaginatedSurface(container, docx(MANY_PARAGRAPHS), { scale: 1, measurer });
     if (!result.ok) throw new Error(result.reason);
     const { surface } = result;
     surface.layout();
@@ -759,9 +715,7 @@ describe('default browser measurer for cover-title centering', () => {
       // Without a host measurer the surface must pick canvas over the fixed grid.
       expect(tryCreateCanvasMeasurer({ context: mockContext() })).not.toBeNull();
       const container = document.createElement('div');
-      const result = mountPaginatedSurface(container, docx(coverTitle), {
-        scale: 1,
-      });
+      const result = mountPaginatedSurface(container, docx(coverTitle), { scale: 1 });
       if (!result.ok) throw new Error(result.reason);
       const { surface } = result;
       const line = linesOf(surface.layout())[0]!;
@@ -828,9 +782,7 @@ describe('default browser measurer for cover-title centering', () => {
     try {
       const open = (zoom: number) => {
         const container = document.createElement('div');
-        const result = mountPaginatedSurface(container, docx(body), {
-          scale: zoom * (96 / 72),
-        });
+        const result = mountPaginatedSurface(container, docx(body), { scale: zoom * (96 / 72) });
         if (!result.ok) throw new Error(result.reason);
         return result.surface;
       };

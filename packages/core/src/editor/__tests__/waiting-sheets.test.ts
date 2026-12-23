@@ -43,10 +43,7 @@ function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
       configurable: true,
     },
   });
-  const editor = createDocxEditor({
-    container,
-    document: docx(body(paragraphs)),
-  });
+  const editor = createDocxEditor({ container, document: docx(body(paragraphs)) });
   const surface = editor.surface!;
   cleanups.push(() => {
     editor.destroy();

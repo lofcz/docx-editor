@@ -488,10 +488,7 @@ function resolvedDrawingPaint(ctx: ResolvedPaintContext): DrawingPaintContext {
     paintStoryFragment: (
       document: Document,
       fragment: ParagraphFragmentRecord | TableFragmentRecord,
-      options?: {
-        readonly readOnly?: boolean;
-        readonly automaticText?: AutomaticTextCss;
-      }
+      options?: { readonly readOnly?: boolean; readonly automaticText?: AutomaticTextCss }
     ) => {
       const own = options?.readOnly ? { ...storyCtx, unbound: true } : storyCtx;
       const paintCtx = withAutomaticText(own, options?.automaticText ?? '#000000');
@@ -1260,11 +1257,7 @@ function paintFragment(
       paintParagraphBorder(
         document,
         fragment,
-        {
-          side: 'bottom',
-          edge: fragment.bottomBorder.edge,
-          box: fragment.bottomBorder.box,
-        },
+        { side: 'bottom', edge: fragment.bottomBorder.edge, box: fragment.bottomBorder.box },
         scale,
         screenPixel
       )
@@ -1535,11 +1528,7 @@ function paintTableCell(
   const automatic = paintCellBackground(
     cellElement,
     cell,
-    {
-      markup: ctx.revisionMarkup,
-      styles: ctx.revisionStyles,
-      cellStyles: ctx.revisionCellStyles,
-    },
+    { markup: ctx.revisionMarkup, styles: ctx.revisionStyles, cellStyles: ctx.revisionCellStyles },
     ctx
   );
   const blockCtx = automatic ? withAutomaticText(ctx, automatic) : ctx;
@@ -1677,10 +1666,7 @@ function paintPage(
   },
   materialize: boolean,
   /** Filled with the body block elements, so the next pass can repaint one block in place. */
-  painted?: {
-    content?: HTMLElement;
-    blocks?: Map<BlockFragmentRecord, HTMLElement>;
-  },
+  painted?: { content?: HTMLElement; blocks?: Map<BlockFragmentRecord, HTMLElement> },
   /** Table rows of the previous pass that moved to this page. */
   movedRows?: MovedTableRows,
   incoming?: RetainedPage['blocks']
@@ -2203,10 +2189,7 @@ export function paintSemanticLayoutWithAuthorSlots(
         return adopted;
       }
     }
-    const painted: {
-      content?: HTMLElement;
-      blocks?: Map<BlockFragmentRecord, HTMLElement>;
-    } = {};
+    const painted: { content?: HTMLElement; blocks?: Map<BlockFragmentRecord, HTMLElement> } = {};
     const element = paintPage(
       document,
       view,
@@ -2247,10 +2230,7 @@ export function paintSemanticLayoutWithAuthorSlots(
   if (urlRegistry && !urlRegistry.empty) {
     // Reconcile w:drawing (CT_Drawing, ECMA-376 Part 1 §17.3.3.9) resources
     // after paint can add the first image. Include pages pinned by selection.
-    const paintedLayout = {
-      ...layout,
-      pages: visible.map((entry) => entry.record),
-    };
+    const paintedLayout = { ...layout, pages: visible.map((entry) => entry.record) };
     urlRegistry.reconcile(
       collectUsedDrawingResourceKeys(paintedLayout),
       collectUsedDrawingElementKeys(paintedLayout)
