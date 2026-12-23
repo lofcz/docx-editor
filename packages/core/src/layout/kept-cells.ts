@@ -74,7 +74,8 @@ export function pagesWithCellText(
   // The update asks what stands on the page before and after the row.
   const first = Math.max(0, from - 1);
   const near = pages.slice(first, to + 2);
-  const update = updateTableText(before, after, near, blocks.contentWidth, deps);
+  const width = blocks.contentWidth;
+  const update = updateTableText(before, after, near, width, deps, undefined, false, true);
   if (!update || update.lineDelta !== 0) return null;
   carryTableTextUpdate(near, after.id, update.replacements, update.textStructure, 0);
   const changed = new Map<number, PageRecord>();

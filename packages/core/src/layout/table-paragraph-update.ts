@@ -164,7 +164,10 @@ export function cellParagraphUpdateTestRecorder(): { readonly updates: number; d
   };
 }
 
-/** The pages with the new paragraph where the old one stood, or null. */
+/**
+ * The pages with the new paragraph where the old one stood. `other-lines`: it has more or fewer
+ * lines now. Null where the row or a pass has to decide.
+ */
 export function updateCellParagraph(
   before: OoxmlElement,
   after: OoxmlElement,
@@ -213,6 +216,7 @@ export function updateCellParagraph(
       { ...deps, nextLineId: bodyLineId, onCellBreakKey: (key) => keys.add(key) }
     );
   const placed = place(row, newKeys);
+  if (placed && placed.lines.length !== old.lines.length) return 'other-lines';
   const next = placed && inPlaceOf(old, placed);
   if (!next) return null;
   const oldKey = breakKeyOf(old, was);

@@ -48,7 +48,9 @@ export function updateTableText(
    * A keep chain before the table reads its opening, so the update must leave the column
    * widths and every row of that opening as they were.
    */
-  keptOpening = false
+  keptOpening = false,
+  /** The caller has no use for an update with more or fewer lines. */
+  sameLineCount = false
 ): {
   pages: readonly PageRecord[];
   lineDelta: number;
@@ -117,7 +119,9 @@ export function updateTableText(
   if (edit === 'text' || isNumbered) {
     const rows = { structure, previous: oldSource, row: source };
     const update = updateCellParagraph(before, after, pages, deps, rows, occurrences);
-    if (update || isNumbered) return update;
+    if (update === 'other-lines') {
+      if (sameLineCount || isNumbered) return null;
+    } else if (update || isNumbered) return update;
   }
   if (fixedCell) {
     if (occurrences.length !== 1) return null;
