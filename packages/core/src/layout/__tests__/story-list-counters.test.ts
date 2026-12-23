@@ -203,6 +203,9 @@ describe('random numberings and edits', () => {
       expect(walked(pkg).size).toBeGreaterThan(40);
       expect([...restartedNums(summary.listRestarts)].length).toBeGreaterThan(1);
       const history = [pkg];
+      // What a reader keeps that takes the later numbers a few at a time.
+      const kept = new Map(walked(pkg));
+      changes.renumbered(bodyOf(pkg));
       for (let step = 0; step < 40; step += 1) {
         const body = bodyOf(pkg);
         const at = next(body.children.length - 1);
@@ -241,10 +244,57 @@ describe('random numberings and edits', () => {
             pkg = withChildren(pkg, body.id, children);
         }
         record(changes, pkg);
-        expect(indexed(changes, pkg)).toEqual(walked(pkg));
+        const counted = walked(pkg);
+        expect(indexed(changes, pkg)).toEqual(counted);
+        const later = changes.renumbered(bodyOf(pkg));
+        for (let left = next(3) === 0 ? next(12) : Infinity; left > 0; left -= 1) {
+          const told = later.next();
+          if (!told) break;
+          kept.set(told.place.block.node.id, [...told.counters]);
+        }
+        if (later.finished) {
+          for (const [id, counters] of counted) {
+            // It reads the number of a paragraph that it has not seen when it comes to it.
+            if (!kept.has(id)) kept.set(id, counters);
+            expect(kept.get(id)).toEqual(counters);
+          }
+          for (const id of kept.keys()) if (!counted.has(id)) kept.delete(id);
+        }
         history.push(pkg);
       }
     });
+});
+
+test('later items are told until the list is again what it was', () => {
+  const numbering = numberingPart(abstract(0, [{ start: 1 }, { start: 1 }]) + num(1, 0));
+  const section = item(1, 0) + item(1, 1).repeat(1) + item(1, 1) + item(1, 1);
+  const pkg = open(plain() + section + section + section.repeat(300), numbering);
+  const changes = new DocumentChanges(pkg, createParagraphRoles());
+  const root = bodyOf(pkg);
+  const later = changes.renumbered(root);
+  expect(later.next()).toBeNull();
+  const insert = (at: number, xml: string, of: OoxmlPackage) => {
+    const added = JSON.parse(
+      JSON.stringify(bodyOf(open(xml, numbering)).children[0]).replaceAll('"id":"', '"id":"new-')
+    ) as OoxmlElement;
+    const next = withChildren(of, root.id, bodyOf(of).children.toSpliced(at, 0, added));
+    record(changes, next);
+    return next;
+  };
+  const told = () => {
+    const ids: string[] = [];
+    for (let next = changes.renumbered(root).next(); next; next = changes.renumbered(root).next())
+      ids.push(next.place.block.node.id);
+    return ids;
+  };
+  insert(3, plain(), pkg);
+  expect(told()).toEqual([]);
+  // One more item on level 1: itself, and the two after it. The next item of level 0 ends it.
+  const longer = insert(3, item(1, 1), pkg);
+  expect(told()).toEqual(idsOf(longer).slice(3, 6));
+  // One more on level 0 moves every later item of level 0 and nothing between them stops it.
+  const more = insert(1, item(1, 0), longer);
+  expect(told().length).toBe(bodyOf(more).children.length - 2);
 });
 
 test('a later item changes when the item that spent a restart goes', () => {

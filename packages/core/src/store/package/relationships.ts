@@ -81,6 +81,15 @@ export type ResolvedRelationship =
  * verbatim authored target.
  */
 export function resolveRelationship(rec: RelationshipRecord): ResolvedRelationship {
+  let resolved = resolvedRelationships.get(rec);
+  if (!resolved) resolvedRelationships.set(rec, (resolved = resolvedTarget(rec)));
+  return resolved;
+}
+
+/** Records do not change, and the editor asks for the styles part many times for each key. */
+const resolvedRelationships = new WeakMap<RelationshipRecord, ResolvedRelationship>();
+
+function resolvedTarget(rec: RelationshipRecord): ResolvedRelationship {
   if (rec.targetMode === 'External') {
     return {
       mode: 'External',

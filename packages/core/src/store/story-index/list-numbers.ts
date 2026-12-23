@@ -10,14 +10,12 @@ import {
   holdsRestart,
   LIST_LEVELS,
   restartedNums,
+  type ListCounters,
   type ListItem,
 } from './list-state.ts';
 import { joinFacts, type StoryFacts } from './story-facts.ts';
 import type { StoryIndex } from './story-index.ts';
 import { factsBefore, factsBetween, findPlace, type StoryPlace } from './story-places.ts';
-
-/** The nine counters after an item; null for a level that does not count. */
-export type ListCounters = readonly (number | null)[];
 
 /** Reads the counters of one story, version after version. */
 export class ListNumbers {
@@ -55,15 +53,26 @@ export class ListNumbers {
 
   /** The counters at `place`, with its own item counted. */
   at(place: StoryPlace, item: ListItem): ListCounters {
+    return this.through(item.list, place);
+  }
+
+  /** The counters of a list after everything up to a place, its block included. */
+  through(list: number, place: StoryPlace): ListCounters {
     const story = this.story!;
     const through = joinFacts(factsBefore(place), place.block.facts);
-    const whole = effectOf(through.lists, item.list);
+    const whole = effectOf(through.lists, list);
     return Array.from({ length: LIST_LEVELS }, (_, level) => {
-      const num = this.nearestRestart(item.list, level, through);
+      const num = this.nearestRestart(list, level, through);
       if (num === null) return whole?.[level]?.value ?? null;
       const from = findPlace(story, (facts) => holdsRestart(facts.listRestarts, num))!;
-      return effectOf(factsBetween(from, place).lists, item.list)?.[level]?.value ?? null;
+      return effectOf(factsBetween(from, place).lists, list)?.[level]?.value ?? null;
     });
+  }
+
+  /** The list in which a `w:num` restarts a level; undefined for one that restarts none. */
+  listOf(num: number): number | undefined {
+    const key = this.keyOf.get(num);
+    return key === undefined ? undefined : Number(key.slice(0, key.indexOf(':')));
   }
 
   /** The `w:num` whose restart of a level is the last one up to a place, by the sums up to it. */

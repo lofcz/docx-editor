@@ -33,16 +33,21 @@ export function factsBefore(place: StoryPlace): StoryFacts {
   return facts;
 }
 
-/** The facts from one place to a later one, both included. Containers around `from` are not. */
+/**
+ * The facts from one place to a later one, both included. Containers around `from` are not.
+ * `to` can be a container that holds `from`: then up to its end.
+ */
 export function factsBetween(from: StoryPlace, to: StoryPlace): StoryFacts {
   let depth = 0;
   while (from.path[depth] && from.path[depth]!.at === to.path[depth]?.at) depth += 1;
-  if (!from.path[depth] || !to.path[depth]) return from.block.facts;
+  if (!from.path[depth]) return from.block.facts;
+  const inside = !to.path[depth];
   let facts = from.block.facts;
-  for (let at = from.path.length - 1; at > depth; at -= 1) {
+  for (let at = from.path.length - 1; at > (inside ? depth - 1 : depth); at -= 1) {
     const { index, at: child } = from.path[at]!;
     facts = joinFacts(facts, index.blocks.sum(child + 1, index.blocks.size));
   }
+  if (inside) return facts;
   const shared = to.path[depth]!;
   facts = joinFacts(facts, shared.index.blocks.sum(from.path[depth]!.at + 1, shared.at));
   for (let at = depth; at < to.path.length - 1; at += 1) {

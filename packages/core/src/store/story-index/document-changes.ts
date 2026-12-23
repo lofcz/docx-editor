@@ -7,8 +7,9 @@ import { ORIGIN_IDS } from '../registry/frozen-ids.ts';
 import type { DocumentChange } from './story-change.ts';
 import { relateStories, storyChanges } from './story-changes.ts';
 import { PLAIN_ROLE, type ParagraphRoles } from './story-facts.ts';
-import type { ListItem } from './list-state.ts';
-import { ListNumbers, type ListCounters } from './list-numbers.ts';
+import type { ListCounters, ListItem } from './list-state.ts';
+import { ListNumbers } from './list-numbers.ts';
+import { ListRenumbering } from './list-renumbering.ts';
 import { StoryIndexer, type StoryIndex } from './story-index.ts';
 import { isContinued, type StoryPlace } from './story-places.ts';
 
@@ -61,12 +62,17 @@ export interface CountedItem {
   readonly counters: ListCounters;
 }
 
+interface StoryNumbers {
+  readonly numbers: ListNumbers;
+  readonly renumbering: ListRenumbering;
+}
+
 /** The change records and story indexes of one open document. */
 export class DocumentChanges {
   private indexer: StoryIndexer;
   /** By the id of the story root; only stories that a reader asked for. */
   private readonly indexes = new Map<string, StoryIndex>();
-  private readonly numbers = new Map<string, ListNumbers>();
+  private readonly numbers = new Map<string, StoryNumbers>();
 
   constructor(
     private pkg: OoxmlPackage,
@@ -107,17 +113,30 @@ export class DocumentChanges {
     const item = this.indexer.roles.of(node).list;
     if (item === undefined) void facts.lists.used;
     if (!item) return null;
-    let numbers = this.numbers.get(root.id);
-    if (!numbers) {
-      numbers = new ListNumbers((at) =>
-        at.block.node.kind === 'paragraph'
-          ? (this.indexer.roles.of(at.block.node).list ?? null)
-          : null
-      );
+    return { item, counters: this.numbersOf(root, story).numbers.at(place, item) };
+  }
+
+  /**
+   * The list items whose numbers can differ from those before the last changes, in the order of
+   * each list. A reader that keeps numbers calls `next` until it is null, at any pace: what it
+   * leaves waits here, also over further changes. The first call for a story starts with nothing
+   * to tell, because its reader has read no number yet.
+   */
+  renumbered(root: OoxmlElement): ListRenumbering {
+    return this.numbersOf(root, this.story(root)).renumbering;
+  }
+
+  private numbersOf(root: OoxmlElement, story: StoryIndex): StoryNumbers {
+    let known = this.numbers.get(root.id);
+    if (!known) {
+      const itemOf = ({ block: { node } }: StoryPlace): ListItem | null =>
+        node.kind === 'paragraph' ? (this.indexer.roles.of(node).list ?? null) : null;
+      const numbers = new ListNumbers(itemOf);
       numbers.follow(story);
-      this.numbers.set(root.id, numbers);
+      known = { numbers, renumbering: new ListRenumbering(story, numbers, itemOf) };
+      this.numbers.set(root.id, known);
     }
-    return { item, counters: numbers.at(place, item) };
+    return known;
   }
 
   /** Other styles or numbering: read the paragraphs again that use what really changed. */
@@ -126,11 +145,17 @@ export class DocumentChanges {
     const roles = this.rolesOf(pkg);
     const changed = roles.changedSince(this.indexer.roles);
     this.indexer = new StoryIndexer(roles);
-    // The items are other objects now, and a `w:num` can restart where it did not before.
-    if (changed?.size !== 0) this.numbers.clear();
     for (const [story, index] of this.indexes) {
       if (changed) this.indexes.set(story, this.indexer.adopt(index, changed));
       else this.indexes.delete(story);
+    }
+    // The items are other objects now, and a `w:num` can restart where it did not before.
+    if (changed?.size === 0) return;
+    const numbered = [...this.numbers.keys()];
+    this.numbers.clear();
+    for (const story of numbered) {
+      const index = this.indexes.get(story);
+      if (index) this.numbersOf(index.container, index).renumbering.restart();
     }
   }
 
@@ -171,7 +196,7 @@ export class DocumentChanges {
       }
       const next = this.indexer.of(root, index);
       this.indexes.set(change.story, next);
-      this.numbers.get(change.story)?.follow(next, restarts);
+      this.numbers.get(change.story)?.renumbering.follow(next, restarts);
     }
     if (commit.undoTo) relateToUndo(commit.undoTo, pkg);
     return {

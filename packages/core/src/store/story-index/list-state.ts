@@ -12,6 +12,9 @@
 
 import { NumberTrees, type NumberTree } from './number-tree.ts';
 
+/** The nine counters at a place; null for a level that does not count. */
+export type ListCounters = readonly (number | null)[];
+
 /** What a run of blocks does to one level of one list. */
 export interface LevelEffect {
   /** The run sets the level, whatever it held before. */
@@ -22,7 +25,7 @@ export interface LevelEffect {
   readonly value: number | null;
 }
 
-/** The nine levels of one list. */
+/** The nine levels of one list, and after them the number of its items ({@link itemCount}). */
 export type ListEffect = readonly LevelEffect[];
 
 /** The effects of a run on every list that has an item in it, by list number. */
@@ -74,6 +77,10 @@ export const joinRestarts = (left: NumberTree<number>, right: NumberTree<number>
 export const effectOf = (lists: ListEffects, list: number): ListEffect | undefined =>
   effects.get(lists, list);
 
+/** The items of a list in a run. */
+export const itemCount = (lists: ListEffects, list: number): number =>
+  effectOf(lists, list)?.[LIST_LEVELS]?.value ?? 0;
+
 /** The effects by list number. */
 export const listEffects = (lists: ListEffects): Iterable<readonly [number, ListEffect]> =>
   effects.entries(lists);
@@ -109,8 +116,23 @@ export interface ListItem {
   readonly restartCounts: NumberTree<number>;
 }
 
+/** The nine counters after `item`, from those before it. `restarted`: the item starts its level again. */
+export function countersAfter(
+  counters: ListCounters,
+  item: ListItem,
+  restarted: boolean
+): ListCounters {
+  const effect = effectOf(item.effects, item.list)!;
+  return counters.map((before, level) => {
+    if (restarted && level === item.level) return item.starts[level] ?? 1;
+    const { fixed, add, value } = effect[level]!;
+    return fixed || before === null ? value : before + add;
+  });
+}
+
 const UNTOUCHED: LevelEffect = Object.freeze({ fixed: false, add: 0, value: null });
 const STOPPED: LevelEffect = Object.freeze({ fixed: true, add: 0, value: null });
+const ONE_ITEM: LevelEffect = Object.freeze({ fixed: false, add: 1, value: 1 });
 
 export function listItem(options: {
   readonly list: number;
@@ -131,7 +153,7 @@ export function listItem(options: {
     list,
     level,
     starts,
-    effects: effects.of(list, effect),
+    effects: effects.of(list, [...effect, ONE_ITEM]),
     restarts,
     restartCounts: restarts === null ? counts.empty : counts.of(restarts, 1),
   };
