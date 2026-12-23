@@ -1,7 +1,6 @@
 // The rows of a table on ONE page, by the table paginator of the body flow
-// (`table-flow-pagination.ts`). It opens where the page starts and stops where the page ends.
+// (`table-flow-pagination.ts`). It opens where the page starts and pauses where the page ends.
 
-import { drainLayoutSteps } from '../layout-steps.ts';
 import type { BlockFragmentRecord, TableFragmentRecord } from '../semantic-records.ts';
 import type { TableFlowCursor, TablePageOpening } from '../table-flow-cursor.ts';
 import { paginateTableInFlowSteps } from '../table-flow-pagination.ts';
@@ -36,7 +35,7 @@ export interface TableRun {
   readonly next: 'table' | TablePageOpening | null;
 }
 
-/** Ends the pagination where the page ends. */
+/** Ends the pagination of a table that moves on before a row of it stands on the page. */
 class PageEnd extends Error {}
 
 const ordinals = new WeakMap<object, Map<string, number>>();
@@ -54,29 +53,34 @@ const noFrames = (): never => {
   throw new Error('A positioned table does not stand in the text run');
 };
 
-export function runTableOnPage(
-  content: TableContent,
-  start: TableRunStart | null,
-  room: TableRunRoom,
-  part: string
-): TableRun {
+/** The pagination of one table, page by page. `page` fills the next page, given its room. */
+export interface TablePages {
+  page(room: TableRunRoom, part: string): TableRun;
+}
+
+export function tablePages(content: TableContent, start: TableRunStart | null): TablePages {
   const { table, structure, deps, widthPt } = content;
-  if (!structure || structure.rows.length === 0) return { fragment: null, y: room.y, next: null };
-  content.begin(part);
+  if (!structure || structure.rows.length === 0)
+    return { page: ({ y }) => ({ fragment: null, y, next: null }) };
+  let room: TableRunRoom | null = null;
+  const here = (): TableRunRoom => room!;
   const end = new PageEnd();
-  const endPage = (): never => {
-    throw end;
-  };
-  const holdsContent = (top: number): boolean => room.pageHoldsContent || top > 0;
+  const holdsContent = (top: number): boolean => here().pageHoldsContent || top > 0;
   let fragment: BlockFragmentRecord | null = null;
   let next: TablePageOpening | null = null;
+  // The paginator advances after it paused, so the room is already that of the next page.
+  const advance = (): void => {
+    if (!next) throw end;
+    next = null;
+    flow.cursorY = here().y;
+  };
   const flow: TableFlowCursor = {
-    cursorY: room.y,
+    cursorY: 0,
     columnWidth: () => widthPt,
-    columnLeft: () => room.x,
-    contentHeight: () => room.bottom,
-    advanceColumn: endPage,
-    advancePage: endPage,
+    columnLeft: () => here().x,
+    contentHeight: () => here().bottom,
+    advanceColumn: advance,
+    advancePage: advance,
     pageHoldsContent: holdsContent,
     regionHoldsContent: holdsContent,
     anchorFrames: noFrames,
@@ -91,8 +95,10 @@ export function runTableOnPage(
     publishFragment: (published) => {
       fragment = published;
     },
-    followingKeepOpening: (height) => room.following(height),
-    endsBefore: room.endsBefore,
+    followingKeepOpening: (height) => here().following(height),
+    get endsBefore() {
+      return here().endsBefore;
+    },
     leavesPage: (opening) => {
       next = opening;
     },
@@ -107,12 +113,26 @@ export function runTableOnPage(
         }
       : {}),
   };
-  const placed = (): TableFragmentRecord | null => fragment as TableFragmentRecord | null;
-  try {
-    drainLayoutSteps(paginateTableInFlowSteps(table, flow));
-  } catch (error) {
-    if (error !== end) throw error;
-    return { fragment: placed(), y: flow.cursorY, next: next ?? 'table' };
-  }
-  return { fragment: placed(), y: flow.cursorY, next: null };
+  const steps = paginateTableInFlowSteps(table, flow);
+  const run = (): TableRun['next'] => {
+    try {
+      for (;;) {
+        if (steps.next().done) return null;
+        if (next) return next;
+      }
+    } catch (error) {
+      if (error !== end) throw error;
+      return 'table';
+    }
+  };
+  return {
+    page(given, part) {
+      if (!room) flow.cursorY = given.y;
+      room = given;
+      fragment = null;
+      content.begin(part);
+      const opens = run();
+      return { fragment: fragment as TableFragmentRecord | null, y: flow.cursorY, next: opens };
+    },
+  };
 }

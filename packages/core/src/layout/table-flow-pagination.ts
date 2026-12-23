@@ -374,13 +374,16 @@ export function* paginateTableInFlowSteps(
   };
 
   /** Start the next fragment; `repeat` false leaves out the header repeat on that page. */
-  const breakForContinuation = (
+  const breakForContinuation = function* (
     admitsBodyAfter?: RepeatAdmission,
     newPage = false,
     repeat = repeatsEnabled
-  ): void => {
+  ): Generator<void> {
     closeTableFragment();
-    flow.leavesPage?.(openingRow!(repeat));
+    if (flow.leavesPage) {
+      flow.leavesPage(openingRow!(repeat));
+      yield;
+    }
     if (newPage) flow.advancePage();
     else advanceColumn();
     openContinuation(admitsBodyAfter, repeat);
@@ -472,7 +475,6 @@ export function* paginateTableInFlowSteps(
     () => tableLeft,
     flow.cursorY
   );
-  // Read the current table origin after header placement and column transitions.
   const fragmentFirstRows = new Set<string>();
   const vMergePlan = vMergePlanFor(
     structure,
@@ -759,7 +761,7 @@ export function* paginateTableInFlowSteps(
         })) ||
       (!heldByOpenSpan && rules.movesWhole(closingEdge))
     ) {
-      breakForContinuation(admitsRepeatedHeaders, startsPage);
+      yield* breakForContinuation(admitsRepeatedHeaders, startsPage);
       movedToFreshPage = true;
       // A merge that did not fit the band it was offered in may fit this fresh page.
       admitSpans(bodyRowIndex, row);
@@ -778,7 +780,7 @@ export function* paginateTableInFlowSteps(
         if (movedToFreshPage) {
           throw overheightError(`Table row ${row.id} cannot fit after repeated header rows`);
         }
-        breakForContinuation(admitsRepeatedHeaders);
+        yield* breakForContinuation(admitsRepeatedHeaders);
         movedToFreshPage = true;
         admitSpans(bodyRowIndex, row, isContinuation);
         continue;
@@ -831,7 +833,7 @@ export function* paginateTableInFlowSteps(
         cursors = placed.remainder!;
         isContinuation = true;
         movedToFreshPage = false;
-        breakForContinuation(admitsRepeatedHeaders);
+        yield* breakForContinuation(admitsRepeatedHeaders);
         fragmentCarry.current.continuedAt(bodyRowIndex, flow.cursorY);
         continue;
       }
@@ -856,7 +858,7 @@ export function* paginateTableInFlowSteps(
         const belowRepeatsOnly = onlyRepeatedHeaderRows(rows);
         if (flow.cursorY > bandTop && !movedToFreshPage && !(tall && belowRepeatsOnly)) {
           const repeat = repeatsEnabled && !(splitsAnyway && laterLayout);
-          breakForContinuation(admitsRepeatedHeaders, false, repeat);
+          yield* breakForContinuation(admitsRepeatedHeaders, false, repeat);
           movedToFreshPage = true;
           // Re-offered like every other break that retries this row: a merge starting on a
           // `w:cantSplit` row that did not fit the band it was offered in may fit the fresh
@@ -929,7 +931,7 @@ export function* paginateTableInFlowSteps(
 
       // First attempt on a non-empty page placed nothing useful → move to next page.
       if (!placed.fitted && flow.cursorY > 0 && !movedToFreshPage) {
-        breakForContinuation(admitsRepeatedHeaders);
+        yield* breakForContinuation(admitsRepeatedHeaders);
         movedToFreshPage = true;
         admitSpans(bodyRowIndex, row, isContinuation);
         continue;
@@ -945,7 +947,7 @@ export function* paginateTableInFlowSteps(
         !movedToFreshPage &&
         fullBand > contentHeight() + 0.001
       ) {
-        breakForContinuation(admitsRepeatedHeaders);
+        yield* breakForContinuation(admitsRepeatedHeaders);
         movedToFreshPage = true;
         admitSpans(bodyRowIndex, row, isContinuation);
         continue;
@@ -979,7 +981,7 @@ export function* paginateTableInFlowSteps(
       cursors = placed.remainder!;
       isContinuation = true;
       movedToFreshPage = false;
-      breakForContinuation(admitsRepeatedHeaders);
+      yield* breakForContinuation(admitsRepeatedHeaders);
       fragmentCarry.current.continuedAt(bodyRowIndex, flow.cursorY);
     }
   }

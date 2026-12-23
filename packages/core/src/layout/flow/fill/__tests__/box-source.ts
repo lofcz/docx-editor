@@ -73,7 +73,11 @@ const factsOf = (width: number): FlowFacts => {
   };
 };
 
-export function cursorAt(blocks: readonly FlowBlock[], first: number, facts: FlowFacts): BlockCursor {
+export function cursorAt(
+  blocks: readonly FlowBlock[],
+  first: number,
+  facts: FlowFacts
+): BlockCursor {
   let current = first - 1;
   return {
     before: blocks[first - 1],
@@ -85,11 +89,16 @@ export function cursorAt(blocks: readonly FlowBlock[], first: number, facts: Flo
 
 export type FilledPage = PageFill<PageContent>;
 
-/** All pages from the start, each from the end of the one before. */
+/**
+ * All pages from the start, each from the end of the one before. With `alone`, every page gets
+ * a copy of its token and boxes that no other page has seen, so nothing but the token can carry
+ * anything over.
+ */
 export function fillStory(
   blocks: readonly FlowBlock[],
   rules: FlowRules,
-  geometry: PageGeometry
+  geometry: PageGeometry,
+  alone?: () => readonly FlowBlock[]
 ): readonly FilledPage[] {
   const fill = pageFiller(rules);
   const at = new Map(blocks.map(({ id }, place) => [id, place]));
@@ -103,7 +112,8 @@ export function fillStory(
     floats: [],
   };
   while (!endsFlow(start)) {
-    const page = fill(start, cursorAt(blocks, at.get(start.at!.block)!, facts), {
+    if (alone) start = structuredClone(start);
+    const page = fill(start, cursorAt(alone?.() ?? blocks, at.get(start.at!.block)!, facts), {
       key: 'page',
       section: 'section',
       geometry,

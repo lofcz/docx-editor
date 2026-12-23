@@ -97,8 +97,9 @@ export interface TableFlowCursor {
    */
   readonly resume?: TableResume;
   /**
-   * The rows of this page are placed and published, and `next` opens the page after it. A flow
-   * that fills one page stops the pagination in the advance that follows.
+   * The rows of this page are placed and published, and `next` opens the page after it. The
+   * paginator pauses here, before it advances: a flow that fills one page stops, or goes on with
+   * the room of the next page.
    */
   readonly leavesPage?: (next: TablePageOpening) => void;
   /** The row that opens the next page, where that is known: a page whose rows are placed again. */

@@ -8,6 +8,7 @@ import {
 } from '../../../index.ts';
 import { randomFrom } from '../../__tests__/toy-story.ts';
 import { tableFragment } from '../table-rows.ts';
+import type { FlowBlock } from '../../page-filler.ts';
 import { fillStory, flowBlocks } from './box-source.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -125,12 +126,18 @@ export function bothWays(body: string, compatibilityMode: number) {
     geometry,
     session,
     compatibilityMode,
+    // Without this the driver hands the section to the page flow, and the flow is compared with itself.
+    comparedDriver: true,
   });
   const rules = { compatibilityMode, spacesAddUp: false, markFollowsPageBreak: false };
   const blocks = flowBlocks(session, rules);
   const byId = new Map(blocks.map((block) => [block.id, block]));
   const pages = fillStory(blocks, rules, geometry);
+  const alone = (): readonly FlowBlock[] => flowBlocks(session, rules);
   return {
+    pages: plain(pages),
+    /** The same pages, each filled as the only one. */
+    alone: () => plain(fillStory(blocks, rules, geometry, alone)),
     old: layout.pages.map(({ fragments }) =>
       fragments.map((fragment) =>
         fragment.kind === 'table'

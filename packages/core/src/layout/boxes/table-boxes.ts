@@ -28,7 +28,7 @@ import type {
   TableProfile,
 } from './block-box.ts';
 import { tableSpacingFacts } from './neighbour-spacing.ts';
-import { runTableOnPage, type TableRun } from './table-run.ts';
+import { tablePages, type TableRun } from './table-run.ts';
 
 /** What the tables of a section are laid out with. */
 export interface TableBoxInputs {
@@ -101,7 +101,7 @@ function wholeOf(content: TableContent): TableRun | null {
     structure!.rows.some((_, at) => rowStartsPage(structure!, at, styleCascade, compatibilityMode))
   )
     return null;
-  const run = runTableOnPage(content, null, { ...UNBOUNDED, following: () => undefined }, '');
+  const run = tablePages(content, null).page({ ...UNBOUNDED, following: () => undefined }, '');
   return run.next ? null : run;
 }
 
