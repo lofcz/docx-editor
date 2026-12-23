@@ -13,6 +13,7 @@ import { paragraphTextFromLayout } from '../../layout/semantic-interaction.ts';
 import { wholeTableCellSelection } from '../../layout/semantic-cell-selection.ts';
 import { tableColumnDividerResizeTargetFrom } from '../../layout/table-interaction-targets.ts';
 import type { TableFragmentRecord } from '../../layout/semantic-records.ts';
+import { setDeferredLayoutForTest } from '../surface-deferred-layout.ts';
 import { bodyBlockBands } from '../surface-history-reveal.ts';
 
 const p = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
@@ -173,6 +174,41 @@ test('undo and redo of an edit on another page paint once, where the view ends',
     expect(paints[0]!.pages[0]).toBe('0');
     expect(paints[0]!.pages.length).toBeLessThan(4);
   }
+});
+
+test('a large paste paints no sheets where the view was once its caret has a page', async () => {
+  const { editor, scroller } = mount();
+  const surface = editor.surface!;
+  caretAt(editor, 'paragraph 0');
+  const before = surface.layout().pages.length;
+  const paints: { top: number; pages: number; built: number[] }[] = [];
+  surface.observePaint({
+    afterPaint: ({ pagesLayer, layout }) =>
+      void paints.push({
+        top: scroller.scrollTop,
+        pages: layout.pages.length,
+        built: [...pagesLayer.querySelectorAll<HTMLElement>('[data-materialized="true"]')].map(
+          (sheet) => Number(sheet.dataset.pageIndex)
+        ),
+      }),
+  });
+  const restore = setDeferredLayoutForTest(1, 0);
+  try {
+    const text = Array.from({ length: 900 }, (_, index) => `pasted ${index}`).join('\n');
+    expect(surface.pasteRich(text, null)).toBe(true);
+    // The pages in view stand first, and the caret is not on one of them.
+    expect(paints.at(-1)!.top).toBe(0);
+    for (let turn = 0; turn < 2000 && surface.layout().pages.length < before + 10; turn += 1)
+      await new Promise((resolve) => setTimeout(resolve, 1));
+  } finally {
+    restore();
+  }
+  const whole = surface.layout().pages.length;
+  expect(whole).toBeGreaterThan(before + 10);
+  expect(scroller.scrollTop).toBeGreaterThan(600);
+  const after = paints.filter(({ pages }) => pages === whole);
+  expect(after[0]!.top).toBe(scroller.scrollTop);
+  expect(Math.min(...after[0]!.built)).toBeGreaterThan(2);
 });
 
 test('undo of typing far down a long table follows the caret there', () => {

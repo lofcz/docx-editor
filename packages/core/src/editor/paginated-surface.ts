@@ -3329,8 +3329,9 @@ export function mountPaginatedSurface(
     // SPENT either way. Kept alive through a suppressed pass it would only wait for the next
     // repaint — the reader's own wheel scroll — and yank the view to a caret they had just
     // scrolled away from, and nothing on the press path consumes it in between. A paint owed
-    // to this one shows the caret of its own edit.
-    if (!paintTurn.owes()) caretFollowPending = false;
+    // to this one shows the caret of its own edit, and a caret that no page holds yet is
+    // followed by the paint that brings its page.
+    if (!paintTurn.owes() && !caretPageOpen()) caretFollowPending = false;
     // A scroll reports nothing — nothing about the document or the selection moved. Taking up
     // a pending gesture DID move the selection, so that pass has to report after all.
     return { painted: true, report: notifyChange || adopted };
@@ -3410,6 +3411,11 @@ export function mountPaginatedSurface(
     scale: () => scale,
     scheduleRematerialize: () => viewportBinding?.schedule(),
   });
+
+  /** Whether the caret stands on a page that the background pass still has to fill. */
+  function caretPageOpen(): boolean {
+    return deferredLayout.pending() && caretAt(editingLayout(), selection.head) === null;
+  }
 
   function followCaretIntoView(force = false, mode: CaretFollowMode = 'caret'): void {
     caretView.follow(force, mode);
