@@ -179,9 +179,24 @@ function scanDesktopClassAlignments(css: string): {
   readonly alignments: ReadonlyMap<string, HtmlParagraphAlign>;
 } {
   const out = new Map<string, HtmlParagraphAlign>();
-  const failed = () => ({ ok: false, alignments: new Map<string, HtmlParagraphAlign>() });
-  if (css.length === 0) return { ok: true, alignments: out };
-  if (css.length > DESKTOP_STYLE_TEXT_MAX) return failed();
+  const ok = readStyleRules(css, (selector, block) => {
+    const classes = allowlistedClassesOf(selector);
+    const jc = textAlignOf(block);
+    if (!classes || jc === undefined) return;
+    for (const className of classes) out.set(className, jc);
+  });
+  return { ok, alignments: ok ? out : new Map() };
+}
+
+/**
+ * Every rule of clipboard `<style>` text, in order, without the ones inside at-rules. False for
+ * oversized or malformed text: what was read before the fault then counts for nothing.
+ */
+export function readStyleRules(
+  css: string,
+  each: (selector: string, block: string) => void
+): boolean {
+  if (css.length > DESKTOP_STYLE_TEXT_MAX) return false;
   const text = stripHtmlCommentMarkers(css);
   let i = 0;
   let rules = 0;
@@ -190,30 +205,26 @@ function scanDesktopClassAlignments(css: string): {
     if (i >= text.length) break;
     if (text[i] === '@') {
       const next = skipAtRule(text, i);
-      if (next === null) return failed();
+      if (next === null) return false;
       i = next;
       continue;
     }
     const brace = text.indexOf('{', i);
-    if (brace < 0) return failed();
+    if (brace < 0) return false;
     const selector = text.slice(i, brace);
     const close = text.indexOf('}', brace + 1);
-    if (close < 0) return failed();
+    if (close < 0) return false;
     const block = text.slice(brace + 1, close);
     rules += 1;
     i = close + 1;
     if (selector.length > DESKTOP_STYLE_SELECTOR_MAX || block.length > DESKTOP_STYLE_BLOCK_MAX) {
-      return failed();
+      return false;
     }
-    if (block.includes('{')) return failed();
-    const classes = allowlistedClassesOf(selector);
-    const jc = textAlignOf(block);
-    if (!classes || jc === undefined) continue;
-    for (const className of classes) out.set(className, jc);
+    if (block.includes('{')) return false;
+    each(selector, block);
   }
   while (i < text.length && text.charCodeAt(i)! <= 32) i += 1;
-  if (i < text.length) return failed();
-  return { ok: true, alignments: out };
+  return i >= text.length;
 }
 
 export function desktopClassAlignmentsFromStyleText(

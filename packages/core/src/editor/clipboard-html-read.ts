@@ -21,6 +21,7 @@ import {
 } from './clipboard-html-numbering.ts';
 import { clipboardPictures } from './clipboard-rtf-pictures.ts';
 import { createGestureMemo } from './clipboard-html-memo.ts';
+import { inlineSheetClasses } from './clipboard-html-sheet-classes.ts';
 import {
   withCompleteFields,
   withCompleteNoteFields,
@@ -802,6 +803,7 @@ function projectBlocks(html: string, limits: HtmlProjectionLimits): ProjectedBlo
   }
   const body = parsed.body;
   if (!body) return { ok: false, reason: 'no-content' };
+  inlineSheetClasses(parsed);
   const maxNodes = limits.maxNodes ?? DEFAULT_MAX_NODES;
   // Before any other pass: it unwraps equation comments and drops fallback pictures.
   const equations = prepareDesktopEquations(html, parsed, maxNodes);

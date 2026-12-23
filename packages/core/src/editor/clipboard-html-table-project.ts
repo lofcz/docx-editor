@@ -15,7 +15,15 @@ import {
   tablePreferredWidth,
 } from './clipboard-html-table-styles.ts';
 import { tableSide } from './clipboard-table-direction.ts';
-import { parseInlineStyle, tagOf } from './clipboard-html-styles.ts';
+import {
+  applyDesktopParagraphAlignment,
+  applyElementRunProps,
+  applyParaCss,
+  parseInlineStyle,
+  tagOf,
+  type HtmlParaProps,
+  type HtmlRunProps,
+} from './clipboard-html-styles.ts';
 import { inheritedContext } from './clipboard-html-inline-context.ts';
 import type { FlowContext, Projection } from './clipboard-html-projection.ts';
 
@@ -223,6 +231,29 @@ export function projectHtmlTable(
   p.lastMarkCovered = false;
 }
 
+/**
+ * What a cell says about the text in it, its row first: a sheet makes a heading bold on the `td`
+ * itself. The fill is the cell's own (`w:shd` in `w:tcPr`), not one behind the text.
+ */
+function cellTextFormat(
+  cell: Element,
+  ctx: FlowContext,
+  classAlignments: Projection['classAlignments']
+): { readonly run: HtmlRunProps; readonly para: HtmlParaProps } {
+  const isHeader = tagOf(cell) === 'th';
+  let run: HtmlRunProps = isHeader ? { ...ctx.run, bold: true } : ctx.run;
+  const para: HtmlParaProps = isHeader ? { jc: 'center' } : {};
+  for (const element of [cell.parentElement, cell]) {
+    if (!element) continue;
+    run = applyElementRunProps(run, element);
+    applyDesktopParagraphAlignment(para, element, classAlignments);
+    const align = parseInlineStyle(element).get('text-align');
+    if (align) applyParaCss(para, new Map([['text-align', align]]));
+  }
+  const { shdFill: _, ...text } = run;
+  return { run: ctx.run.shdFill ? { ...text, shdFill: ctx.run.shdFill } : text, para };
+}
+
 function projectCell(
   cell: Element,
   span: number,
@@ -234,15 +265,13 @@ function projectCell(
   projectFlow: ProjectFlow,
   rtl: boolean
 ): string {
-  const isHeader = tagOf(cell) === 'th';
   let tcPr = `<w:tcW w:w="${width}" w:type="dxa"/>`;
   if (span > 1) tcPr += `<w:gridSpan w:val="${span}"/>`;
   if (vMergeRestart) tcPr += '<w:vMerge w:val="restart"/>';
   tcPr += cellCssPropertiesXml(cell, rtl);
 
   const cellCtx: FlowContext = {
-    run: isHeader ? { ...ctx.run, bold: true } : ctx.run,
-    para: isHeader ? { jc: 'center' } : {},
+    ...cellTextFormat(cell, ctx, p.classAlignments),
     paragraphMarkCovered: false,
     pre: false,
     list: null,
