@@ -552,7 +552,10 @@ class ColumnRun {
         rules.keepNext && !keepsWithNext(this.above)
           ? Math.max(
               own,
-              chainNeed(this.chains, { line: 0, lines: priced, y: this.y, lead, rule, bottom })
+              chainNeed(this.chains, {
+                ...{ line: 0, lines: priced, y: this.y, rule, bottom },
+                lead: lead + (beside?.tableSkip(top) ?? 0),
+              })
             )
           : own;
       const mayMove = this.y > 0 && !(this.region.arrivesMoved && this.placed.length === 0);

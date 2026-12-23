@@ -159,6 +159,8 @@ export interface ParagraphBeside extends Omit<LinesBeside, 'skips'> {
   skipBefore(line: number, y: number): number;
   /** What the first line needs from `y` on, with the floats that it has to clear. */
   openingExtent(y: number, tail: number): number;
+  /** How far a table over the whole width moves the first line down from `y`, for the keep rules. */
+  tableSkip(y: number): number;
   /** What of that skip counts when the line has to fit. */
   fitSkip(line: number, skip: number): number;
   /** A wrapping object of the line cannot end on this page, so the line goes on with it. */

@@ -71,6 +71,7 @@ import type {
 } from '../page-parts.ts';
 import { endAmong, lineFrom, withoutShown } from '../line-runs.ts';
 import type { FloatLayout } from './float-layout.ts';
+import { keptTableSkip } from '../../../table-float-exclusion.ts';
 import { PageFrames, type FramePictures } from './page-frames.ts';
 import { withSharedFrames } from './shared-frames.ts';
 import { PageTables, tableZoneName, type CellsOfTable } from './page-tables.ts';
@@ -654,6 +655,10 @@ class DrawingRoom implements FloatRoom {
         if (!opens) return extent;
         const tables = this.positioned.bandBeside(block.id, y, extent, region);
         return Math.max(extent, this.frames.bandBeside(lines), tables);
+      },
+      tableSkip: (y) => {
+        const above = placement.placementZonesForLine(entry, index, lines, 0, 0, y, new Map());
+        return keptTableSkip(above, y, lines[0]?.exclusionSkipBefore);
       },
       fitSkip: (line, skip) => lines[line]!.anchorClearanceBefore ?? skip,
       leaves: (line, y, skip) => {
