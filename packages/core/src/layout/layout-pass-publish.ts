@@ -3,6 +3,7 @@
 import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
 import { attachContentControlBoundaries } from './content-control-boundary-layout.ts';
 import { withoutContentControls, type PassControls } from './content-control-quiet-pass.ts';
+import { keepFrameInPlace } from './layout-frame.ts';
 import { withSectionBreakMarks } from './section-break-marks.ts';
 import type { DocumentSection } from './section-properties.ts';
 import { alignSectionPagesVertically, sectionsAlignVertically } from './section-vertical-align.ts';
@@ -56,6 +57,7 @@ export function publishLayoutPass(
   // again on a pass that changed nothing.
   const retained = onKnownList(publish(layout), known);
   const aligned = alignSectionPagesVertically(retained, sections, blocks);
+  if (known && aligned === retained) keepFrameInPlace(known, retained);
   return { published: aligned === retained ? retained : publish(aligned), retained };
 }
 

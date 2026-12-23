@@ -40,7 +40,12 @@ import type { NotesPage, NoteStories } from './note-stories.ts';
 import { PageCountFlow } from './page-count-flow.ts';
 import { isPlainBox } from './plain-block.ts';
 import type { PageCounts } from './page-entry.ts';
-import { environmentOf, PageEnvironments, type PageSection } from './page-environment.ts';
+import {
+  environmentOf,
+  PageEnvironments,
+  type PageFields,
+  type PageSection,
+} from './page-environment.ts';
 import type {
   FlowBlock,
   FlowFacts,
@@ -670,16 +675,22 @@ export class DocumentFlow {
         show(known.record);
         continue;
       }
+      // Other text at the same place leaves the header, the footer and the numbers as they are.
+      const before = last && this.published.get(last.pages[index]!);
+      const stands = before?.key.every((value, part) => value === key[part]) && before.record;
+      const fields = { ...fieldSource, pageCount: count, sheetNumber: index + 1 };
+      const sheet = stands ? null : source.sheetAt(index, content, fields);
       const record = remapPage(
-        source.surround(page, index, content, marks, {
-          ...fieldSource,
-          pageCount: count,
-          sheetNumber: index + 1,
-        }),
+        source.surround({ ...page, ...sheet }, index, content, marks),
         index,
         y
       );
-      const numbered = { ...record, pageFieldSource: fieldSource };
+      const numbered = {
+        ...record,
+        ...(stands && stands.header ? { header: stands.header } : {}),
+        ...(stands && stands.footer ? { footer: stands.footer } : {}),
+        pageFieldSource: stands ? stands.pageFieldSource! : fieldSource,
+      };
       this.published.set(page, { key, record: numbered });
       show(numbered);
     }
@@ -856,18 +867,28 @@ class Source implements RecordSource {
     };
   }
 
-  /** What stands around the text of a page: header, footer and notes. */
-  surround(
-    page: PageRecord,
-    index: number,
+  /** The header and the footer of a page. */
+  sheetAt(
+    page: number,
     content: PageContent,
-    marks: NoteMarks,
-    fields: Parameters<PageEnvironments['sheet']>[3]
-  ): PageRecord {
+    fields: PageFields
+  ): Pick<PageRecord, 'header' | 'footer'> {
+    const { section, opens } = this.startOf(page);
+    const { header, footer } = this.environments.sheet(
+      section,
+      this.counts(page),
+      opens,
+      fields,
+      content
+    );
+    return { ...(header ? { header } : {}), ...(footer ? { footer } : {}) };
+  }
+
+  /** The page with its notes. */
+  surround(page: PageRecord, index: number, content: PageContent, marks: NoteMarks): PageRecord {
     const { version, flow } = this;
     const { endNotes, footnotes, runs } = version;
     const { section, opens } = this.startOf(index);
-    const sheet = this.environments.sheet(section, this.counts(index), opens, fields, content);
     const notesPage = { ...version.notesPage(section), height: page.contentBox.height };
     const footer =
       content.notes && footnotes?.record(content.notes, notesPage, page.contentBox, marks);
@@ -887,8 +908,6 @@ class Source implements RecordSource {
     return {
       ...page,
       ...(marks.size > 0 ? { fragments: blocksWithNoteMarks(page.fragments, marks) } : {}),
-      ...(sheet.header ? { header: sheet.header } : {}),
-      ...(sheet.footer ? { footer: sheet.footer } : {}),
       ...(footer ? { footnotes: footer } : {}),
       ...(ends ? { endnotes: ends } : {}),
     };

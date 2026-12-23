@@ -16,7 +16,7 @@ import { limitFurnitureStory } from './furniture-story-limit.ts';
 import { type HeaderFooterVariantName, type PageFurniture } from './page-furniture-insets.ts';
 import { verticalMarginInsets } from './page-body-margins.ts';
 import {
-  enumerateDocumentSections,
+  enumerateDocumentSectionsFromBlocks,
   geometryOfSection,
   projectedSectionSourceIndexes,
 } from './section-properties.ts';
@@ -25,13 +25,18 @@ import type { NumberingIndex } from './numbering-index.ts';
 import type { ParagraphLayoutCache } from './layout-cache.ts';
 import { withHyphenationProducer } from './pass-producer.ts';
 import type { PendingLine } from './pending-line.ts';
-import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
+import {
+  DEFAULT_REVISION_DISPLAY_MODE,
+  revisionFilterSelects,
+  type RevisionAuthorFilter,
+  type RevisionDisplayMode,
+} from './revision-projection.ts';
+import { storyBlocks } from './story-roots.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 import type { TextMeasurer } from './semantic-records.ts';
 import { createBackgroundFurnitureProjection, hasPageBackground } from './background-furniture.ts';
 import { createFurnitureListSeeds } from './furniture-list-seeds.ts';
 import type { ListCounterSnapshot } from './list-counters.ts';
-import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
 
 /** Page furniture supplied to semantic layout. @public */
 export interface DocumentFurnitureSource {
@@ -406,8 +411,6 @@ export function createDocumentFurnitureSource(
     const packageOwner = view.currentPackage();
     const occurrenceOwner = headerFooterOccurrenceOwner(packageOwner);
     const part = view.part();
-    const sections = enumerateDocumentSections(part, displayMode, revisionAuthorFilter);
-    const sourceIndexes = projectedSectionSourceIndexes(part, displayMode, revisionAuthorFilter);
     const bySection = view.headerFooterPartsBySection();
     const marginSettings = pageMarginSettingsFrom(view.settingsRoot());
     const resolutionBySection =
@@ -418,6 +421,19 @@ export function createDocumentFurnitureSource(
       styles: styleCascade?.(),
       reserveBackground: hasPageBackground(part),
     };
+    // A view that leaves nothing out has the sections of the file, in the list that the pass reads.
+    const showsAll =
+      (displayMode ?? DEFAULT_REVISION_DISPLAY_MODE) === 'all-markup' &&
+      !revisionFilterSelects(revisionAuthorFilter);
+    const { sections } = enumerateDocumentSectionsFromBlocks(
+      part,
+      showsAll
+        ? storyBlocks(part, displayMode, revisionAuthorFilter, inputs.styles, inputs.numbering)
+        : storyBlocks(part, displayMode, revisionAuthorFilter)
+    );
+    const sourceIndexes = showsAll
+      ? []
+      : projectedSectionSourceIndexes(part, displayMode, revisionAuthorFilter);
     const seeds = listSeeds({
       resolution: resolutionBySection,
       numberingIndex: inputs.numbering,

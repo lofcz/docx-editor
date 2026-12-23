@@ -44,6 +44,9 @@ export function sectionMarginSettings(
   return { ...document, evenAndOddHeaders: true };
 }
 
+/** Properties give the same object with the same settings, and a page compares it by that. */
+const geometries = new WeakMap<SectionProperties, PageGeometry[]>();
+
 /**
  * A section's geometry under the layout options of a single-section pass. Without the
  * document's `evenAndOddHeaders` value the section's furniture carries the flag.
@@ -56,11 +59,15 @@ export function geometryForLayout(
   },
   furniture: { readonly evenAndOddHeaders: boolean } | undefined
 ): PageGeometry {
-  const evenAndOddHeaders = options.evenAndOddHeaders ?? furniture?.evenAndOddHeaders;
-  return geometryOfSection(
-    section,
-    sectionMarginSettings(options.pageMarginSettings, evenAndOddHeaders)
+  const settings = sectionMarginSettings(
+    options.pageMarginSettings,
+    options.evenAndOddHeaders ?? furniture?.evenAndOddHeaders
   );
+  const { mirrorMargins, gutterAtTop, evenAndOddHeaders } = settings ?? {};
+  const name = (mirrorMargins ? 1 : 0) + (gutterAtTop ? 2 : 0) + (evenAndOddHeaders ? 4 : 0);
+  let known = geometries.get(section);
+  if (!known) geometries.set(section, (known = []));
+  return (known[name] ??= geometryOfSection(section, settings));
 }
 
 /**
