@@ -1,6 +1,5 @@
-// An opening document is laid out in growing prefixes on one session. Each prefix pass sees
-// the whole story again, so work that reads every earlier block must be reused by node
-// identity. This test pins the list work and the anchored drawing queries on a generated
+// An opening document is laid out in growing prefixes on one session. A pass reads the blocks
+// that it adds: earlier ones must be reused by node identity, and later ones wait for their pass. This test pins the list work and the anchored drawing queries on a generated
 // multi-section document, and checks that the prefix passes end in the layout that one full
 // pass gives.
 
@@ -98,14 +97,14 @@ test('prefix passes of a multi-section document do not repeat work for earlier b
   const total = SECTIONS * PARAGRAPHS_PER_SECTION;
   const recorder = listResolveBlockVisitTestRecorder();
 
-  // The first prefix reads each block once.
+  // The first prefix reads its own blocks. The numbers in it follow from nothing below them.
   recorder.reset();
   layoutSemanticDocument(document, 1, { ...options, bodyBlockLimit: 20 });
-  expect(recorder.blockScans).toBe(total);
+  expect(recorder.blockScans).toBe(20);
   expect(recorder.paragraphCompares).toBe(0);
 
-  // Later prefixes cross each section break. None reads a block's numbered paragraphs again
-  // or compares a numbered paragraph with itself.
+  // Later prefixes cross each section break. Each reads the numbered paragraphs of its new blocks
+  // only, and none compares a numbered paragraph with itself.
   recorder.reset();
   const drawingQueries = anchoredDrawingQueryTestRecorder();
   const queriesPerPass: number[] = [];
@@ -122,12 +121,12 @@ test('prefix passes of a multi-section document do not repeat work for earlier b
   // those new blocks: they do not grow with the blocks that earlier passes placed.
   expect(Math.max(...queriesPerPass)).toBeLessThanOrEqual(queriesPerPass[0]!);
   expect(prefix!.pages.length).toBeGreaterThan(1);
-  expect(recorder.blockScans).toBe(0);
+  expect(recorder.blockScans).toBe(total - 40);
   expect(recorder.paragraphCompares).toBe(0);
 
   // The pass that ends the open gives the layout of one full pass on a new session.
   const opened = layoutSemanticDocument(document, 1, options);
-  expect(recorder.blockScans).toBe(0);
+  expect(recorder.blockScans).toBe(total - 20);
   expect(recorder.paragraphCompares).toBe(0);
   const fresh = layoutSemanticDocument(document, 1, {
     measurer,
@@ -139,4 +138,50 @@ test('prefix passes of a multi-section document do not repeat work for earlier b
   });
   expect(opened.pages.length).toBe(fresh.pages.length);
   expect(shapeOf(opened)).toEqual(shapeOf(fresh));
+});
+
+/** Every paragraph with its number and its text. */
+const readingOf = (layout: SemanticLayout): readonly string[] =>
+  layout.pages.flatMap((page) =>
+    paragraphFragmentsOf(page).map(
+      ({ marker, lines }) =>
+        `${marker?.text ?? ''} ${lines.flatMap(({ spans }) => spans.map(({ text }) => text)).join('')}`
+    )
+  );
+
+test('a prefix shows the numbers and the references of the whole document', () => {
+  const item = (text: string, mark = '') =>
+    '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr>' +
+    `${mark}</w:pPr>${text ? `<w:r><w:t>${text}</w:t></w:r>` : ''}</w:p>`;
+  const char = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  const reference =
+    '<w:p><w:r><w:t xml:space="preserve">see </w:t></w:r>' +
+    `${char('begin')}<w:r><w:instrText> REF target \\r </w:instrText></w:r>${char('separate')}` +
+    `<w:r><w:t>14</w:t></w:r>${char('end')}</w:p>`;
+  const items = Array.from({ length: 14 }, (_, at) => item(`item ${at}`));
+  // The third paragraph counts and takes no line: its mark is hidden (17.3.2.41).
+  items.splice(2, 0, item('', '<w:rPr><w:vanish/></w:rPr>'));
+  // The reference names the number of a later paragraph.
+  items.splice(9, 0, reference);
+  items[14] = items[14]!
+    .replace('<w:r>', '<w:bookmarkStart w:id="1" w:name="target"/><w:r>')
+    .replace('</w:r>', '</w:r><w:bookmarkEnd w:id="1"/>');
+  const document = part(
+    `<w:document xmlns:w="${W}"><w:body>${items.join('')}</w:body></w:document>`,
+    '/word/document.xml'
+  );
+  const inputs = { measurer: createFixedMeasurer(6, 14), numberingIndex, compatibilityMode: 15 };
+  const whole = readingOf(layoutSemanticDocument(document, 1, inputs));
+  expect(whole.slice(0, 3)).toEqual(['1. item 0', '2. item 1', '4. item 2']);
+  expect(whole).toContain(' see 14');
+  const options = {
+    ...inputs,
+    session: createLayoutSession(),
+    cache: createParagraphLayoutCache(),
+  };
+  // Before the reference, with it and before its target, and to the end.
+  for (const bodyBlockLimit of [2, 5, 10, undefined]) {
+    const shown = readingOf(layoutSemanticDocument(document, 1, { ...options, bodyBlockLimit }));
+    expect(shown).toEqual(whole.slice(0, bodyBlockLimit));
+  }
 });

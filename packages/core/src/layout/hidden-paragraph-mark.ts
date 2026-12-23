@@ -423,6 +423,20 @@ export function listCountingBlocks(blocks: readonly OoxmlElement[]): readonly Oo
 }
 
 /**
+ * {@link listCountingBlocks} up to the first `count` of `blocks`. A paragraph that a hidden mark
+ * removed counts with the block after it.
+ */
+export function firstCountingBlocks(
+  blocks: readonly OoxmlElement[],
+  count: number
+): readonly OoxmlElement[] {
+  const counting = listCountingBlocks(blocks);
+  if (count >= blocks.length) return blocks;
+  const end = counting === blocks ? count : counting.indexOf(blocks[count]!);
+  return end < 0 ? blocks : counting.slice(0, end);
+}
+
+/**
  * Give `to`, a copy of `from` with some blocks swapped (see `replaced`), the numbering list of
  * `from` with the same blocks swapped, so the paragraphs a hidden mark removed stay counted.
  */

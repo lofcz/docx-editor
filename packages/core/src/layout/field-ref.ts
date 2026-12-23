@@ -489,6 +489,10 @@ function scanBlockRefs(block: OoxmlElement): BlockRefScan {
   return scan;
 }
 
+/** Whether a field of the story shows a number or a text that can stand elsewhere. */
+export const holdsReferences = (blocks: readonly OoxmlElement[]): boolean =>
+  blocks.some((block) => scanBlockRefs(block).fieldsByParagraph !== null);
+
 /** The blocks of a story that hold a field or a bookmark. An edit asks only its own blocks. */
 const blocksWithRefs = new ChildFinder(
   (block) => block.kind !== 'textValue' && scanBlockRefs(block) !== EMPTY_BLOCK_SCAN

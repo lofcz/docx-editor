@@ -1,9 +1,23 @@
 import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
-import { resolveStoryRefFieldsWithNoteNumbers } from './field-ref.ts';
+import {
+  holdsReferences,
+  noteStoriesOfPart,
+  resolveStoryRefFieldsWithNoteNumbers,
+} from './field-ref.ts';
 import { noteRefNumberingFromNotes } from './field-noteref.ts';
 import { enumerateDocumentSectionsFromBlocks, type DocumentSection } from './section-properties.ts';
 import type { SemanticLayoutOptions } from './semantic-layout-options.ts';
 import { styleSeparatorSourceBlocks } from './style-separator-group.ts';
+
+/** Whether a note shows a number or a text of the body or of another note. */
+export const notesHoldReferences = ({
+  notes,
+  displayMode,
+  revisionAuthorFilter,
+}: SemanticLayoutOptions): boolean =>
+  [notes?.footnotesPart, notes?.endnotesPart].some((part) =>
+    noteStoriesOfPart(part ?? null, displayMode, revisionAuthorFilter).some(holdsReferences)
+  );
 
 /** Field lookup retains source paragraph ownership and uses the same section walk. */
 export function resolveBodyRefFields(

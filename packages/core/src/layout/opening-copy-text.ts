@@ -11,7 +11,7 @@ import { parseRefInstruction, plainRefSpec } from './field-ref-parse.ts';
 import { resolveStoryRefFields } from './field-ref.ts';
 import { modelTextOfRunChild } from './field-run-text.ts';
 import type { LayoutSession } from './layout-session.ts';
-import { sessionListItems } from './list-resolve.ts';
+import { wholeListItems } from './list-resolve.ts';
 import { walkStoryParagraphs } from './story-paragraph-walk.ts';
 import { storyBlocks } from './story-roots.ts';
 
@@ -98,7 +98,7 @@ export function openingCopyText(
     }
     if (field) {
       if (!plainReferences(paragraph)) return null;
-      if (refs === undefined) refs = resolveStoryRefFields(blocks, sessionListItems(session));
+      if (refs === undefined) refs = resolveStoryRefFields(blocks, wholeListItems(session, blocks));
       text = piecesOfParagraphForDisplay({
         paragraph,
         refFields: refs ?? undefined,

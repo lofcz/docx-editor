@@ -15,12 +15,14 @@ type Layout = typeof import('./semantic-layout.ts').layoutSemanticDocumentSteps;
 interface OpeningSource {
   readonly part: OoxmlPart;
   readonly revision: number;
-  readonly refs: NonNullable<ReturnType<typeof cachedPageRefsOf>>;
+  /** Not known until a pass reaches a block that holds a reference. */
+  refs: ReturnType<typeof cachedPageRefsOf>;
   needsCheck?: boolean;
 }
 const originals = new WeakMap<LayoutSession, OpeningSource>();
 
 function needsOriginalPages(source: OpeningSource, session: LayoutSession): boolean {
+  if (!source.refs) return true;
   const targets = new Set<string>();
   for (const { projection } of source.refs.values()) {
     if (!projection.cached) continue;
@@ -47,12 +49,14 @@ export function checkOpeningRefs(
   if (!session) return;
   const source = originals.get(session);
   if (!source) {
-    if (options.bodyBlockLimit === undefined || !fields) return;
-    const refs = cachedPageRefsOf(fields);
-    if (refs) originals.set(session, { part, revision, refs });
+    if (options.bodyBlockLimit === undefined) return;
+    originals.set(session, { part, revision, refs: fields ? cachedPageRefsOf(fields) : undefined });
     return;
   }
-  if (revision === source.revision) return;
+  if (revision === source.revision) {
+    source.refs ??= fields ? cachedPageRefsOf(fields) : undefined;
+    return;
+  }
   // Decide once, before the first edited prefix can change the verdicts.
   source.needsCheck ??= needsOriginalPages(source, session);
   if (!source.needsCheck || options.bodyBlockLimit !== undefined) return;

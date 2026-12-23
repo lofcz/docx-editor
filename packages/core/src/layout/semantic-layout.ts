@@ -1,5 +1,8 @@
 import { carryLayoutReadCaches } from './layout-read-caches.ts';
-import { resolveBodyRefFields } from './style-separator-ref.ts';
+import { notesHoldReferences, resolveBodyRefFields } from './style-separator-ref.ts';
+import { storyHasListNumFields } from './field-listnum-scan.ts';
+import { holdsReferences } from './field-ref.ts';
+import { firstCountingBlocks } from './hidden-paragraph-mark.ts';
 import { storyLayout } from './flow/story-layout.ts';
 // Semantic paragraph layout over the canonical tree (tasks 7.1, 7.3).
 // Produces the revision-tagged records in `semantic-records.ts`: pages, paragraph fragments,
@@ -96,9 +99,16 @@ function* layoutInModeSteps(
   const sections = enumerateDocumentSectionsFromBlocks(part, blocks).sections;
   if (blocks.length >= 512) yield;
   const projection = documentProjectionOptions(part, options, displayMode, allBlocks);
-  // Full-body list resolve so counters continue across sections and table cells.
   const drawingOptions = withDrawingSourceOrder(projection, part);
   if (blocks.length >= 512) yield;
+  // A number follows from the paragraphs before it, so an opening counts as far as its blocks.
+  // Only a field can show a number or a text from further down.
+  const readsStory =
+    blocks === allBlocks ||
+    holdsReferences(blocks) ||
+    storyHasListNumFields(blocks) ||
+    notesHoldReferences(options);
+  const countedBlocks = readsStory ? allBlocks : firstCountingBlocks(allBlocks, blocks.length);
   const before = options.session?.previous ?? undefined;
   type Lists = Pick<SemanticLayoutOptions, 'numberingIndex' | 'listItems'>;
   /** The body with the list items of `optionsWithLists`. The answer publishes its pages. */
@@ -109,14 +119,16 @@ function* layoutInModeSteps(
     // Share the bookmark and numbering context with sections and notes. It is null without REF.
     // NOTEREF uses the same section bounds and note properties as the note areas.
     if (blocks.length >= 512) yield;
-    const refFields = resolveBodyRefFields(
-      part,
-      allBlocks,
-      blocks === allBlocks
-        ? sections
-        : enumerateDocumentSectionsFromBlocks(part, allBlocks).sections,
-      optionsWithLists
-    );
+    const refFields = readsStory
+      ? resolveBodyRefFields(
+          part,
+          allBlocks,
+          blocks === allBlocks
+            ? sections
+            : enumerateDocumentSectionsFromBlocks(part, allBlocks).sections,
+          optionsWithLists
+        )
+      : null;
     const optionsForBody =
       refFields === null ? optionsWithLists : { ...optionsWithLists, refFields };
     const check = checkOpeningRefs(part, revision, options, refFields, layoutSemanticDocumentSteps);
@@ -156,19 +168,21 @@ function* layoutInModeSteps(
 
   // The pages in view need the numbers near the edit, and a page further down the numbers up to it.
   // A pass that goes on to the last page counts all of them.
-  const movesNumbers = displayMode === 'all-markup' && storyMovesListNumbers(allBlocks);
-  const isDeferrable = options.pageAfterView !== undefined && options.bodyBlockLimit === undefined;
-  for (let count = NEAR_ITEMS; options.session && isDeferrable && !movesNumbers; count *= 4) {
+  const isDeferrable =
+    options.pageAfterView !== undefined &&
+    options.bodyBlockLimit === undefined &&
+    !(displayMode === 'all-markup' && storyMovesListNumbers(allBlocks));
+  for (let count = NEAR_ITEMS; options.session && isDeferrable; count *= 4) {
     const near = nearListItems(drawingOptions, allBlocks, options.session, count);
     if (!near || !(yield* nearSteps(bodySteps(near), near.listItems, options.pageAfterView!)))
       break;
   }
   const optionsWithLists = withTrackedListNumbers(
     options.session
-      ? yield* sessionListItemSteps(drawingOptions, allBlocks, options.session)
-      : withResolvedListItems(drawingOptions, allBlocks),
+      ? yield* sessionListItemSteps(drawingOptions, countedBlocks, options.session)
+      : withResolvedListItems(drawingOptions, countedBlocks),
     drawingOptions,
-    { part, displayMode, authorFilter, blocks: allBlocks, session: options.session }
+    { part, displayMode, authorFilter, blocks: countedBlocks, session: options.session }
   );
   return (yield* bodySteps(optionsWithLists))();
 }

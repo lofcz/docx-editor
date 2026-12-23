@@ -770,6 +770,21 @@ export function sessionListItems(
 }
 
 /**
+ * The items of all of `blocks`, with the numbering and the styles of the last body layout of
+ * `session`. An opening has counted only its first blocks.
+ * @internal
+ */
+export function wholeListItems(
+  session: LayoutSession,
+  blocks: readonly OoxmlElement[]
+): ReadonlyMap<string, ResolvedListItem> | undefined {
+  const last = resolvedListItemsMemosBySession.get(session);
+  if (!last) return undefined;
+  const { rawIndex: numberingIndex, styleCascade, isFontAvailable } = last;
+  return withResolvedListItems({ numberingIndex, styleCascade, isFontAvailable }, blocks).listItems;
+}
+
+/**
  * The previous full-story resolve, for reuse BY IDENTITY across keystrokes.
  *
  * The resolved item map is a pure function of the SEQUENCE of numbered paragraph nodes
@@ -876,6 +891,8 @@ function* resolveStoryListItemsStable(
     evidence?.preservesNumberedSequence &&
     last &&
     !last.behind &&
+    // The last pass of an opening can have counted fewer blocks.
+    last.blocks.length === blocks.length &&
     // A text edit can change a LISTNUM field's instruction, or give a numbered section mark
     // content or take it away; compare the walked paragraphs.
     !last.walk?.resolve.usesListNum &&
@@ -965,7 +982,7 @@ function* resolveStoryListItemsStable(
   let from = 0;
   while (
     previous &&
-    from < paragraphs.length &&
+    from < Math.min(paragraphs.length, previous.paragraphs.length) &&
     sameNumberedParagraph(paragraphs[from]!, previous.paragraphs[from])
   )
     from += 1;
