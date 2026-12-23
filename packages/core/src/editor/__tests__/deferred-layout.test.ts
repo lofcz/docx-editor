@@ -254,21 +254,31 @@ describe('pages after the screen finish in the background', () => {
   test('the pages shown first are not made again, and count the pages as before', async () => {
     const { surface, container, dispose } = mount(docx());
     try {
-      // This one opens another page. Those below leave their number.
+      // This one opens another page. The next leaves their number.
       splitFirst(surface);
       expect(await settled(surface, coldLines(surface))).not.toEqual([]);
-      for (const step of [() => splitFirst(surface), () => surface.undo(), () => surface.redo()]) {
-        const before = surface.layout().pages.length;
+      const before = surface.publishedLayout().pages;
+      splitFirst(surface);
+      expect(container.hasAttribute('data-docx-layout-pending')).toBe(true);
+      const shown = surface.publishedLayout().pages;
+      expect(shown[0]!.pageFieldSource?.sectionPageCount).toBe(before.length);
+      const cold = coldLines(surface);
+      expect(await settled(surface, cold)).toEqual(cold);
+      const after = surface.publishedLayout().pages;
+      expect(after.length).toBe(before.length);
+      expect(after[0] === shown[0]).toBe(true);
+      expect(after.at(-1) === shown.at(-1)).toBe(false);
+      // The way back and forth has these pages already, so nothing is left for later.
+      for (const [step, pages] of [
+        [() => surface.undo(), before],
+        [() => surface.redo(), after],
+      ] as const) {
         step();
-        expect(container.hasAttribute('data-docx-layout-pending')).toBe(true);
-        const shown = surface.publishedLayout().pages;
-        expect(shown[0]!.pageFieldSource?.sectionPageCount).toBe(before);
-        const cold = coldLines(surface);
-        expect(await settled(surface, cold)).toEqual(cold);
-        const final = surface.layout().pages;
-        expect(final.length).toBe(before);
-        expect(final[0] === shown[0]).toBe(true);
-        expect(final.at(-1) === shown.at(-1)).toBe(false);
+        expect(container.hasAttribute('data-docx-layout-pending')).toBe(false);
+        const now = surface.publishedLayout().pages;
+        expect(now.length).toBe(pages.length);
+        expect(now.every((page, index) => page === pages[index])).toBe(true);
+        expect(linesOf(surface)).toEqual(coldLines(surface));
       }
     } finally {
       dispose();
