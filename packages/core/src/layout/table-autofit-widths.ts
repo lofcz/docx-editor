@@ -67,7 +67,7 @@ import { fitTextGroupOf, opensWithoutBreak } from './fit-text-groups.ts';
 import * as fixedSpaces from './fixed-width-spaces.ts';
 import { styleForFontSlot } from './script-itemization.ts';
 import type { TextMeasurer } from './semantic-records.ts';
-import type { SemanticTableStructure } from './semantic-table.ts';
+import type { SemanticTableCell, SemanticTableStructure } from './semantic-table.ts';
 import {
   cascadeRunProperties,
   resolveParagraphLayoutInputs,
