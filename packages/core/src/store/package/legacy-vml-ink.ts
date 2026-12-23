@@ -1,6 +1,7 @@
 // The fill, the outline and the shadow of a VML shape, read without refusing anything.
 
 import { legacyGradient } from './legacy-vml-gradient.ts';
+import { legacyLineEnds } from './legacy-vml-line-ends.ts';
 import { legacyShapeNumber, legacyTemplateOf } from './legacy-vml-outline.ts';
 import { legacyDashPattern, legacyTextboxShadow } from './legacy-vml-textbox-stroke.ts';
 import {
@@ -51,6 +52,7 @@ export function legacyInk(host: OoxmlElement, node: OoxmlElement) {
       (Number.isFinite(weight) && weight >= 0 ? Math.min(weight, 1000) : 0.75) * EMU_PER_POINT
     ),
     dash: legacyDashPattern(stroke),
+    ends: legacyLineEnds(stroke),
     shadow: legacyTextboxShadow(child('shadow')),
   };
 }

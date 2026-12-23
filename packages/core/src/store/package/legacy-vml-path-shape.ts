@@ -7,6 +7,7 @@
 import type { VectorShapeProjection } from './drawing-shape-projection.ts';
 import { freezeVectorShapeComponent } from './drawing-vector-freeze.ts';
 import { vmlPolygonPath } from './legacy-vml-formulas.ts';
+import { legacyLineEnds, withLegacyLineEnds } from './legacy-vml-line-ends.ts';
 import { inkComponents, legacyInk, type LegacyBox } from './legacy-vml-shapes.ts';
 import { attribute as a, children, named, pair, VML, coordOrigin } from './legacy-vml-values.ts';
 import type { OoxmlElement } from './ooxml-tree.ts';
@@ -56,7 +57,7 @@ export function legacyPathShape(
     ink.fill === 'none' || !closed.some(Boolean) ? null : ink.fill.slice(1).toUpperCase();
   const strokeHex = stroked ? ink.stroke.slice(1).toUpperCase() : null;
   if (fillHex === null && strokeHex === null) return null;
-  const component = freezeVectorShapeComponent({
+  const plain = {
     subpathsEmu: subpaths,
     subpathsClosed: closed,
     fillHex,
@@ -64,7 +65,10 @@ export function legacyPathShape(
     strokeHex,
     strokeAlpha: 1,
     strokeWidthEmu: stroked ? Math.round(ink.weight * EMU_PER_POINT) : 0,
-  });
+  };
+  const component = freezeVectorShapeComponent(
+    withLegacyLineEnds(plain, legacyLineEnds(ink.strokeNode))
+  );
   return Object.freeze({
     extentEmu: Object.freeze({
       cx: Math.round(outer.width * EMU_PER_POINT),

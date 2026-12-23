@@ -338,23 +338,20 @@ describe('VML lines and rectangles', () => {
     expect(projection.position?.vertical.offsetEmu).toBe(20 * EMU);
     expect(projection.legacyGraphic).toBeUndefined();
     const component = projection.vectorShape!.components[0]!;
-    expect(component.subpathsEmu).toEqual([
-      [
-        { x: 0, y: 0 },
-        { x: 0, y: 36 * EMU },
-      ],
-    ]);
+    // The line stops inside its arrowhead.
+    expect(component.subpathsEmu[0]![0]).toEqual({ x: 0, y: 0 });
+    expect(component.subpathsEmu[0]!.at(-1)!.y).toBeLessThan(36 * EMU);
     expect(component.subpathsClosed).toEqual([false]);
     expect(component.fillHex).toBeNull();
     expect(component.strokeHex).toBe('000000');
     expect(component.strokeWidthEmu).toBe(0.75 * EMU);
-    // The block arrowhead at the end: three stroke widths long and wide.
-    const length = 3 * 0.75 * EMU;
+    // The block arrowhead at the end: three line widths long and wide, counted from 2 pt.
+    const length = 3 * 2 * EMU;
     expect(component.arrowheadsEmu).toEqual([
       [
         { x: 0, y: 36 * EMU },
-        { x: length / 2, y: 36 * EMU - length },
         { x: -length / 2, y: 36 * EMU - length },
+        { x: length / 2, y: 36 * EMU - length },
       ],
     ]);
   });
@@ -368,14 +365,12 @@ describe('VML lines and rectangles', () => {
     );
     expect(projection.position?.horizontal.offsetEmu).toBe(20 * EMU);
     const component = projection.vectorShape!.components[0]!;
-    expect(component.subpathsEmu[0]).toEqual([
-      { x: 60 * EMU, y: 0 },
-      { x: 0, y: 0 },
-    ]);
-    expect(component.subpathsClosed).toEqual([false, false]);
-    expect(component.subpathsEmu[1]![1]).toEqual({ x: 60 * EMU, y: 0 });
+    expect(component.subpathsEmu).toHaveLength(1);
+    expect(component.subpathsEmu[0]!.at(-1)).toEqual({ x: 0, y: 0 });
     expect(component.strokeHex).toBe('FF0000');
-    expect(component.arrowheadsEmu).toBeUndefined();
+    // The open head is an outline of its own, with its tip on the first point.
+    expect(component.arrowheadsEmu).toHaveLength(1);
+    expect(component.arrowheadsEmu![0]![0]).toEqual({ x: 60 * EMU, y: 0 });
   });
 
   test('an inline line shows, and one without two points has nothing to show', () => {

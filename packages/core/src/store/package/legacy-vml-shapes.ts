@@ -5,6 +5,7 @@ import { legacyChromaKeyFilter } from './legacy-vml-chromakey.ts';
 import { LEGACY_IMAGE_EFFECT_ATTRIBUTES, legacyImageEffects } from './legacy-vml-image-effects.ts';
 import type { VectorShapeComponent, VectorShapeProjection } from './drawing-shape-projection.ts';
 import { compoundBands, type LineCompound } from './drawing-line-compound.ts';
+import { legacyLineEnds, withLegacyLineEnds } from './legacy-vml-line-ends.ts';
 import { legacyDashPattern } from './legacy-vml-textbox-stroke.ts';
 import { freezeVectorShapeComponent } from './drawing-vector-freeze.ts';
 import { evaluateGeometry, presetGeometryDefinition } from './drawing-geometry-engine.ts';
@@ -217,6 +218,9 @@ const ARROW_LENGTHS: ReadonlyMap<string, number> = new Map([
   ['long', 5],
 ]);
 
+/** Arrowheads never get smaller than those of a line of 2 points. */
+const arrowUnit = (weight: number): number => Math.max(weight, 2);
+
 function arrow(
   pointsList: readonly [number, number][],
   start: boolean,
@@ -240,8 +244,8 @@ function arrow(
   if (!distance) return '';
   const ux = dx / distance,
     uy = dy / distance,
-    len = h * weight,
-    half = (w * weight) / 2;
+    len = h * arrowUnit(weight),
+    half = (w * arrowUnit(weight)) / 2;
   const left = [tip[0] + ux * len - uy * half, tip[1] + uy * len + ux * half];
   const right = [tip[0] + ux * len + uy * half, tip[1] + uy * len - ux * half];
   const d = `M${left.join(',')} L${tip.join(',')} L${right.join(',')}`;
@@ -346,41 +350,11 @@ export function legacyLineReach(node: OoxmlElement, closed = false): number | nu
   const arrows =
     ink.strokeNode &&
     ['startarrow', 'endarrow'].some((key) => (a(ink.strokeNode!, key) ?? 'none') !== 'none');
-  return arrows ? ink.weight * 6 : ink.weight / 2;
+  return arrows ? arrowUnit(ink.weight) * 6 : ink.weight / 2;
 }
 
 const EMU_PER_POINT = 12_700;
 type Point = Readonly<{ x: number; y: number }>;
-
-/** The filled or open arrowhead of a line end, in EMU, as `arrow` draws it. */
-function arrowEmu(
-  tip: Point,
-  previous: Point,
-  stroke: OoxmlElement,
-  prefix: 'startarrow' | 'endarrow',
-  weight: number
-): { filled?: Point[]; open?: Point[] } | null {
-  const type = a(stroke, prefix) ?? 'none';
-  if (type === 'none') return {};
-  const w = ARROW_WIDTHS.get(a(stroke, prefix + 'width') ?? 'medium');
-  const h = ARROW_LENGTHS.get(a(stroke, prefix + 'length') ?? 'medium');
-  if (!['block', 'classic', 'open'].includes(type) || !w || !h) return null;
-  const dx = previous.x - tip.x,
-    dy = previous.y - tip.y,
-    distance = Math.hypot(dx, dy);
-  if (!distance || weight === 0) return {};
-  const ux = dx / distance,
-    uy = dy / distance,
-    len = h * weight,
-    half = (w * weight) / 2;
-  const left = { x: tip.x + ux * len - uy * half, y: tip.y + uy * len + ux * half };
-  const right = { x: tip.x + ux * len + uy * half, y: tip.y + uy * len - ux * half };
-  if (type === 'open') return { open: [left, tip, right] };
-  if (type === 'block') return { filled: [tip, left, right] };
-  return {
-    filled: [tip, left, { x: tip.x + ux * len * 0.75, y: tip.y + uy * len * 0.75 }, right],
-  };
-}
 
 /**
  * A `v:line` between `ends` as a vector shape in its own `width` by `height` points box. The
@@ -401,38 +375,18 @@ export function legacyLineShape(
   const stroked = ink.stroke !== 'none' && ink.weight > 0;
   const strokeHex = stroked ? ink.stroke.slice(1).toUpperCase() : null;
   const weight = stroked ? ink.weight : 0;
-  const subpaths: Point[][] = [];
-  const closed: boolean[] = [];
-  const arrowheads: Point[][] = [];
-  const from = emu(ends[0]),
-    to = emu(ends[1]);
-  subpaths.push([from, to]);
-  closed.push(false);
-  if (stroked && ink.strokeNode) {
-    const weightEmu = weight * EMU_PER_POINT;
-    for (const [tip, previous, prefix] of [
-      [from, to, 'startarrow'],
-      [to, from, 'endarrow'],
-    ] as const) {
-      const head = arrowEmu(tip, previous, ink.strokeNode, prefix, weightEmu);
-      if (!head) return null;
-      if (head.filled) arrowheads.push(head.filled);
-      if (head.open) {
-        subpaths.push(head.open);
-        closed.push(false);
-      }
-    }
-  }
-  const component = freezeVectorShapeComponent({
-    subpathsEmu: subpaths,
-    subpathsClosed: closed,
-    ...(arrowheads.length ? { arrowheadsEmu: arrowheads } : {}),
+  const plain = {
+    subpathsEmu: [[emu(ends[0]), emu(ends[1])]],
+    subpathsClosed: [false],
     fillHex: null,
     fillAlpha: 1,
     strokeHex,
     strokeAlpha: 1,
     strokeWidthEmu: Math.round(weight * EMU_PER_POINT),
-  });
+  };
+  const component = freezeVectorShapeComponent(
+    withLegacyLineEnds(plain, legacyLineEnds(ink.strokeNode))
+  );
   return Object.freeze({
     extentEmu: Object.freeze({
       cx: Math.round(width * EMU_PER_POINT),
@@ -742,7 +696,7 @@ export function legacyShapeFragment(
       if (
         a(ink.strokeNode, key) &&
         a(ink.strokeNode, key) !== 'none' &&
-        !inside(path[index]![0], path[index]![1], ink.weight * 6)
+        !inside(path[index]![0], path[index]![1], arrowUnit(ink.weight) * 6)
       )
         return null;
     }

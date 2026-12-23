@@ -9,8 +9,11 @@ import { DRAWINGML_MAIN_NAMESPACE_URI, type OoxmlElement } from './ooxml-tree.ts
 
 type Point = VectorShapePoint;
 type EndType = 'triangle' | 'stealth' | 'diamond' | 'oval' | 'arrow';
-type End = { type: EndType; width: Size; length: Size };
 type Size = 'sm' | 'med' | 'lg';
+export type LineEnd = { readonly type: EndType; readonly width: Size; readonly length: Size };
+type End = LineEnd;
+/** The decorations of the first and of the last point of a line. */
+export type LineEnds = { readonly head?: LineEnd; readonly tail?: LineEnd };
 
 const END_TYPES: ReadonlySet<string> = new Set(['triangle', 'stealth', 'diamond', 'oval', 'arrow']);
 /** Samples of an oval line end for bounds and hit testing. */
@@ -220,6 +223,17 @@ export function projectLineArrowheads(
       length,
     };
   }
+  return projectLineEnds(paths, closed, ends, strokeWidth, strokeOnly);
+}
+
+/** The same for line ends that are read already. */
+export function projectLineEnds(
+  paths: readonly (readonly Point[])[],
+  closed: readonly boolean[],
+  ends: LineEnds,
+  strokeWidth: number,
+  strokeOnly: boolean
+): LineEndProjection | null {
   const arrows: Point[][] = [];
   if (!(strokeWidth > 0) || (!ends.head && !ends.tail)) return { arrows, paths };
   const stroked: (readonly Point[])[] = [];

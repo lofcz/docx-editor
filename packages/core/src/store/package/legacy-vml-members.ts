@@ -25,6 +25,7 @@ import {
 } from './legacy-vml-text-art.ts';
 import { legacyTextbox, legacyTextboxStory } from './legacy-vml-textbox.ts';
 import { legacyInk, type LegacyInk } from './legacy-vml-ink.ts';
+import { withLegacyLineEnds } from './legacy-vml-line-ends.ts';
 import { gradientMeanColor, placeGradient, type AffineMatrix } from './drawing-gradient.ts';
 import {
   attribute as a,
@@ -150,13 +151,13 @@ export function legacyOutlineComponents(
   ink: LegacyInk,
   place: (point: VectorShapePoint) => VectorShapePoint
 ): VectorShapeComponent[] {
-  const { fillHex, fillAlpha, gradient, strokeHex, strokeWidthEmu, dash, shadow } = ink;
+  const { fillHex, fillAlpha, gradient, strokeHex, strokeWidthEmu, dash, ends, shadow } = ink;
   const shade = gradient && placeGradient(gradient, size.cx, size.cy, matrixOf(place));
   return legacyOutline(host, node, size.cx, size.cy).paths.flatMap((path, index) => {
     const fill = fillHex === null ? null : pathFillColor({ hex: fillHex, alpha: 1 }, path.fill);
     const stroke = path.stroke ? strokeHex : null;
     if (!fill && stroke === null) return [];
-    return freezeVectorShapeComponent({
+    const component: VectorShapeComponent = {
       subpathsEmu: path.subpaths.map(({ points: own }) =>
         transformPath(own, (point) => {
           const { x, y } = place(point);
@@ -183,7 +184,8 @@ export function legacyOutlineComponents(
             },
           }
         : {}),
-    });
+    };
+    return freezeVectorShapeComponent(withLegacyLineEnds(component, ends));
   });
 }
 
@@ -261,7 +263,7 @@ function addLine(
   const at = (point: VectorShapePoint) =>
     place.point({ x: point.x + emu(box.x), y: point.y + emu(box.y) });
   const shape = legacyLineShape(node, box.width, box.height, ends);
-  const { strokeHex, strokeWidthEmu, dash } = legacyInk(out.host, node);
+  const { strokeHex, strokeWidthEmu, dash, ends: decorations } = legacyInk(out.host, node);
   const plain: VectorShapeComponent = {
     subpathsEmu: [ends.map(([x, y]) => ({ x: emu(x), y: emu(y) }))],
     subpathsClosed: [false],
@@ -272,7 +274,7 @@ function addLine(
     strokeWidthEmu,
     ...(dash ? { strokeDash: dash } : {}),
   };
-  for (const component of shape?.components ?? [plain])
+  for (const component of shape?.components ?? [withLegacyLineEnds(plain, decorations)])
     out.components.push(
       freezeVectorShapeComponent({
         ...component,
@@ -316,19 +318,18 @@ function addPath(node: OoxmlElement, scale: Scale, place: Place, out: Output): v
     isClosed = path.length > 3 && first?.x === last?.x && first?.y === last?.y;
   }
   if (path.length < 2) return;
-  const { fillHex, fillAlpha, strokeHex, strokeWidthEmu, dash } = legacyInk(out.host, node);
-  out.components.push(
-    freezeVectorShapeComponent({
-      subpathsEmu: [transformPath(path, place.point)],
-      subpathsClosed: [isClosed],
-      fillHex,
-      fillAlpha,
-      strokeHex,
-      strokeAlpha: 1,
-      strokeWidthEmu,
-      ...(dash ? { strokeDash: dash } : {}),
-    })
-  );
+  const { fillHex, fillAlpha, strokeHex, strokeWidthEmu, dash, ends } = legacyInk(out.host, node);
+  const component: VectorShapeComponent = {
+    subpathsEmu: [transformPath(path, place.point)],
+    subpathsClosed: [isClosed],
+    fillHex,
+    fillAlpha,
+    strokeHex,
+    strokeAlpha: 1,
+    strokeWidthEmu,
+    ...(dash ? { strokeDash: dash } : {}),
+  };
+  out.components.push(freezeVectorShapeComponent(withLegacyLineEnds(component, ends)));
 }
 
 /** From the units of a group to points of the drawing, before turns and flips. */

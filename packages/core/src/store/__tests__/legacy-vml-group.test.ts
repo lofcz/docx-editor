@@ -58,7 +58,9 @@ describe('legacy VML groups as vector members', () => {
     // 5040 of 21600 across 432pt is 100.8pt; the connector runs to 8280 (165.6pt).
     const xs = connector.subpathsEmu[0]!.map((point) => point.x / EMU);
     expect(xs[0]).toBeCloseTo(100.8, 3);
-    expect(xs[1]).toBeCloseTo(165.6, 3);
+    // The line stops inside its arrowhead, whose tip is the end of the connector.
+    expect(xs[1]).toBeLessThan(165.6);
+    expect(connector.arrowheadsEmu![0]![0]!.x / EMU).toBeCloseTo(165.6, 3);
     const texts = projection!.groupTextboxes!;
     expect(texts.map((member) => member.frameEmu.x / EMU)).toEqual([0, 165.6]);
     // The vector member paints the fill and the outline. The story keeps the stroke, since
@@ -195,7 +197,9 @@ describe('floating straight connectors', () => {
       connector('width:100pt;height:0;flip:x', '<v:stroke endarrow="block"/>')
     );
     const component = projection!.vectorShape!.components[0]!;
-    expect(component.subpathsEmu[0]!.map((point) => point.x / EMU)).toEqual([100, 0]);
+    const [first, last] = component.subpathsEmu[0]!.map((point) => point.x / EMU);
+    expect(first).toBe(100);
+    expect(last).toBeLessThan(10);
     expect(component.arrowheadsEmu![0]![0]!.x).toBe(0);
   });
 

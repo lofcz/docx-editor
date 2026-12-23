@@ -182,3 +182,40 @@ describe('groups in groups', () => {
     expect(vectorShape!.components[0]!.picturesBelow).toBe(1);
   });
 });
+
+describe('arrowheads', () => {
+  const heads = (shapes: string) =>
+    all(shapes).flatMap(({ vectorShape }) =>
+      (vectorShape?.components ?? []).flatMap(({ arrowheadsEmu = [] }) =>
+        arrowheadsEmu.map(([tip]) => points(tip!))
+      )
+    );
+
+  test('each kind of head stands at its end of a line', () => {
+    for (const kind of ['block', 'classic', 'diamond', 'oval', 'open'])
+      expect(
+        heads(
+          `<v:line style="position:absolute" from="0,0" to="100pt,0"><v:stroke startarrow="${kind}" endarrow="${kind}"/></v:line>`
+        )
+      ).toHaveLength(2);
+    expect(
+      heads(
+        '<v:line style="position:absolute" from="0,0" to="100pt,0"><v:stroke endarrow="block"/></v:line>'
+      )
+    ).toEqual([[100, 0]]);
+  });
+
+  test('lines of a group and bent connectors have them too', () => {
+    const line =
+      '<v:line style="position:absolute" from="0,0" to="100,100"><v:stroke startarrow="block" endarrow="block"/></v:line>';
+    const bent =
+      '<v:shape type="#_x0000_t34" style="position:absolute;left:0;top:0;width:100;height:100" adj="10800"><v:stroke endarrow="block"/></v:shape>';
+    const group = (member: string) =>
+      `<v:group style="${FLOAT}" coordorigin="0,0" coordsize="200,100">${member}</v:group>`;
+    expect(heads(group(line))).toEqual([
+      [0, 0],
+      [50, 50],
+    ]);
+    expect(heads(group(bent))).toEqual([[50, 50]]);
+  });
+});
