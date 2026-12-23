@@ -13,6 +13,7 @@ import type { FlowPlace, FlowToken } from '../flow-token.ts';
 import type { FlowBlock, PageContent, PlacedBox, SectionFlow } from '../page-filler.ts';
 import { keepsWithNext, paragraphOf, type BlockReader } from './block-reader.ts';
 import { chainNeed, chainTailLines, openingAfter, type ChainSource } from './keep-chain.ts';
+import type { TableBeside } from './floats/table-beside.ts';
 import type { FlowRules } from './flow-rules.ts';
 import {
   breaksAfter,
@@ -249,8 +250,10 @@ class ColumnRun {
       return { end: token(startOf(block)), why: 'refill' };
     const { floats, notes } = this.room;
     const mark = notes?.mark();
-    const fill = () =>
-      this.tables!.fill(block, profile, from?.row ? from : null, {
+    let beside: TableBeside | null = null;
+    const fill = () => {
+      beside = floats?.tableBeside(block, this.region) ?? null;
+      return this.tables!.fill(block, profile, from?.row ? from : null, {
         y: this.y,
         bottom: this.bottom,
         x: this.region.x,
@@ -258,9 +261,10 @@ class ColumnRun {
         notes,
         pageHoldsContent: !this.atPageTop,
         spaceAfter: this.after,
-        beside: floats?.tableBeside(block, this.region) ?? null,
+        beside,
         following: (room) => openingAfter(this.chains, 1, room),
       });
+    };
     let table = fill();
     for (;;) {
       const answer = floats?.anchorTable(block, this.y, table.y, this.region) ?? 'stays';
@@ -276,6 +280,7 @@ class ColumnRun {
         block: block.id,
         column: this.region.column,
         y: this.y,
+        ...(beside ? { ownRows: true as const } : {}),
       });
     this.y = this.lowest = table.y;
     this.after = 0;

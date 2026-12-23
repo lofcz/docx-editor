@@ -65,6 +65,7 @@ function sameShape(left: PlacedBox, right: PlacedBox): boolean {
   if (left.from.row || right.from.row || left.to?.row || right.to?.row) return false;
   return (
     left.beside === right.beside &&
+    (!(left.ownRows || right.ownRows) || left.rows === right.rows) &&
     left.column === right.column &&
     left.keptBelow === right.keptBelow &&
     left.spaceBefore === right.spaceBefore &&

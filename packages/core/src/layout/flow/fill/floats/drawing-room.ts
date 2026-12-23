@@ -550,8 +550,13 @@ class DrawingRoom implements FloatRoom {
       clearsElsewhere: (line, y, skip) => {
         const tall = lines[line]!.height;
         const above = spaceBefore;
-        const standing = zones.filter((zone) => layout.standing.includes(zone));
-        if (skip <= 0 || y + topAndBottomSkipBeforeLine(y, tall, standing, above) + tall > height)
+        // Objects of the header are on every page, and the frames of the line go where it goes.
+        const everywhere = zones.filter(
+          (zone) =>
+            layout.standing.includes(zone) ||
+            (zone.sourceKind === 'frame' && zone.anchorParagraphId === id)
+        );
+        if (skip <= 0 || y + topAndBottomSkipBeforeLine(y, tall, everywhere, above) + tall > height)
           return false;
         const own = travellingTopAndBottomSkip(y, tall, above, {
           inherited: pageZones(),

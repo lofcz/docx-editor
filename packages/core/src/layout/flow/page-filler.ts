@@ -183,6 +183,8 @@ export interface PlacedBox extends BoxPart {
   readonly outOfFlow?: true;
   /** The page's own lines, where a float narrows them. They stay with the page, not the box. */
   readonly beside?: LinesBeside;
+  /** The rows of a table that stands beside floats or anchors some: they hold for this page only. */
+  readonly ownRows?: true;
 }
 
 /** A run of text on a page in the columns of one section. */
