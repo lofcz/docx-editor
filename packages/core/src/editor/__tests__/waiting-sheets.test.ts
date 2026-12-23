@@ -9,10 +9,13 @@ import { paintSemanticLayout } from '../../output/semantic-paint.ts';
 import type { SurfacePaintObserver } from '../surface-paint-observer.ts';
 import { docx } from './paginated-surface-fixtures.ts';
 
-const BODY = Array.from(
-  { length: 200 },
-  (_, index) => `<w:p><w:r><w:t>paragraph ${index}</w:t></w:r></w:p>`
-).join('');
+/** Paragraph 35 stands in a content control on the second sheet. */
+const BODY = Array.from({ length: 200 }, (_, index) => {
+  const paragraph = `<w:p><w:r><w:t>paragraph ${index}</w:t></w:r></w:p>`;
+  return index === 35
+    ? `<w:sdt><w:sdtPr><w:alias w:val="Box"/><w:id w:val="7"/></w:sdtPr><w:sdtContent>${paragraph}</w:sdtContent></w:sdt>`
+    : paragraph;
+}).join('');
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -110,6 +113,35 @@ test('a scroll and the caret bring a waiting sheet up to date at once', async ()
   expect(text(2)).not.toBe(fresh(2));
   surface.setSelection({ anchor: first(2), head: first(2) });
   expect(text(2)).toBe(fresh(2));
+});
+
+test('a paint that must repaint every sheet names none as waiting', async () => {
+  const frames: (ReadonlySet<number> | undefined)[] = [];
+  const kept: number[][] = [];
+  const { surface, text, fresh } = mount({
+    leavesWaitingPages: true,
+    beforePaint: (retained) => void kept.push([...(retained ?? [])]),
+    afterPaint: ({ waitingPages }) => void frames.push(waitingPages),
+  });
+  await frame();
+  surface.splitParagraph();
+  expect([...frames.at(-1)!]).toEqual([2]);
+  // The caret enters a control: the outlines of the controls change on every sheet.
+  const inside = surface
+    .layout()
+    .pages[1]!.fragments.flatMap((block) => (block.kind === 'paragraph' ? [block] : []))
+    .find((block) => block.lines[0]!.spans.some((span) => span.text.includes('35')))!;
+  const caret = { paragraphId: inside.paragraphId, offset: 1 };
+  const paints = frames.length;
+  surface.setSelection({ anchor: caret, head: caret });
+  expect(frames.length).toBeGreaterThan(paints);
+  // The host is told the same thing before and after the paint, and it is true.
+  const waiting = [...(frames.at(-1) ?? [])];
+  expect(kept.at(-1)!.includes(2)).toBe(waiting.includes(2));
+  expect(text(2) === fresh(2)).toBe(!waiting.includes(2));
+  await pause(500);
+  expect(text(2)).toBe(fresh(2));
+  expect(frames.at(-1)).toBeUndefined();
 });
 
 test('a host that borrows elements gets every sheet up to date until it says otherwise', async () => {

@@ -2185,6 +2185,7 @@ export function paintSemanticLayoutWithAuthorSlots(
     layoutPages,
     scale: resolved.scale,
     ariaHidden: resolved.ariaHidden,
+    waiting: new Set(left.values()),
   });
   container.dataset.revision = String(layout.revision);
 

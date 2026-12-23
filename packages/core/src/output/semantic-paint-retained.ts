@@ -69,9 +69,18 @@ interface RetainedPaint {
   readonly visible: readonly RetainedPage[] | undefined;
   readonly activeHeaderFooterRId: string | undefined;
   readonly activeHeaderFooterPageIndex: number | undefined;
+  /** The sheets that the last paint left with what they showed, by page index. */
+  readonly waiting: ReadonlySet<number>;
 }
 
 export const retainedPaints = new WeakMap<Element, RetainedPaint>();
+
+const NONE: ReadonlySet<number> = new Set();
+
+/** The sheets that the last paint really left for a later one. It can paint one that could wait. */
+export function waitingPagesOf(root: Element): ReadonlySet<number> {
+  return retainedPaints.get(root)?.waiting ?? NONE;
+}
 
 /** The sheet that stands at an index in the last paint, or undefined when it is not drawn. */
 export function retainedPageAt(root: Element, index: number): RetainedPage | undefined {

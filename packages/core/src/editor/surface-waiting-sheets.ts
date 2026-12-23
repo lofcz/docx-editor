@@ -32,6 +32,8 @@ export interface WaitingSheets {
     /** The sheets on the screen and those of the selection. Asked only when a sheet changed. */
     inView(): ReadonlySet<number> | undefined;
   }): SheetSplit;
+  /** What the paint after `split` really left. It paints a sheet that could wait when it must. */
+  left(pages: ReadonlySet<number>): void;
   /** Every sheet near the view is up to date again. */
   done(): void;
   destroy(): void;
@@ -94,6 +96,10 @@ export function createWaitingSheets(deps: {
       if (missing || left.size > 0) start();
       else stop();
       return { painted, waiting };
+    },
+    left(pages) {
+      waiting = pages;
+      if (!missing && pages.size === 0) stop();
     },
     done,
     destroy: done,

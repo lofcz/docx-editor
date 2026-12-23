@@ -52,6 +52,7 @@ import { applySurfaceStrings, createEditablePages } from './surface-accessibilit
 import { refreshWriteBlocked, registerRefreshComposition } from './refresh-write-guard.ts';
 import { queuedFlush } from './surface-queued-flush.ts';
 import { createWaitingSheets, type SheetSplit } from './surface-waiting-sheets.ts';
+import { waitingPagesOf } from '../output/semantic-paint-retained.ts';
 import { refreshMeasuredFaces } from '../layout/measured-face-refresh-port.ts';
 import { backspaceBoundary } from '../layout/grapheme.ts';
 import { UNEXPLAINED_WRITE_REFUSAL, writeBlockReason } from './refresh-write-guard.ts';
@@ -3280,6 +3281,16 @@ export function mountPaginatedSurface(
       paintObservers.preparePaint()
     );
     paintTurn.written();
+    let waitingPages: ReadonlySet<number> | undefined;
+    if (later) {
+      const left = waitingPagesOf(pagesLayer);
+      waitingSheets.left(left);
+      if (left.size > 0) waitingPages = left;
+      if (left.size < later.waiting.size)
+        materializedSet = new Set(
+          [...later.painted, ...later.waiting].filter((index) => !left.has(index))
+        );
+    }
     // Paint just rebuilt every span, so the caret's field lost its mark with the old DOM.
     textboxEditing?.syncDom();
     syncActiveFieldShading(pagesLayer, collapsedCaretPosition(), { domReplaced: true });
@@ -3309,7 +3320,6 @@ export function mountPaginatedSurface(
     // book the paint's own cost to the selection phase.
     lastPaintMs = now() - paintBegan;
     options.onTiming?.('paint', lastPaintMs);
-    const waitingPages = later?.waiting.size ? later.waiting : undefined;
     paintObservers.afterPaint({ pagesLayer, layout, part, scale, waitingPages }, written);
     renderOverlay();
     renderRemoteSelections();

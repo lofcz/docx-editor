@@ -114,6 +114,7 @@ export function paintTextOnly(
     pages,
     visible: retained.visible.map(now),
     byId: new Map(pages.map((page) => [page.view.id, page])),
+    waiting: new Set(drawn.flatMap(({ waits, view }) => (waits ? view.index : []))),
   });
   return changed;
 }
