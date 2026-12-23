@@ -3,6 +3,7 @@ import type { TableFlowCursor } from './table-flow-cursor.ts';
 import type { SemanticTableRow, SemanticTableStructure } from './semantic-table.ts';
 import type { TableRowFragmentRecord } from './semantic-records.ts';
 import type { CellContentInsets } from './table-cell-geometry.ts';
+import type { RowBoxesOfTable } from './table-row-probe-reuse.ts';
 import { prepareTerminalBorderPlan, sameTerminalContent } from './table-terminal-border-plan.ts';
 import { closingRowDeps, exactTerminalBorderPt } from './table-exact-terminal-border.ts';
 import { firstRowContentDeps } from './table-fragment-content-insets.ts';
@@ -71,7 +72,8 @@ export function refreshTerminalRow(
   occurrenceInsets: Map<TableRowFragmentRecord, ReadonlyMap<string, CellContentInsets>>,
   left: number,
   bottom: number,
-  currentDeps: TableFlowDeps
+  currentDeps: TableFlowDeps,
+  boxes?: RowBoxesOfTable
 ): number | undefined {
   const index = rows.length - 1;
   const record = rows[index]!;
@@ -92,7 +94,8 @@ export function refreshTerminalRow(
     left,
     record.box.y,
     bottom + (atPageTop ? exactTerminalBorderPt(source, deps) : 0),
-    deps
+    deps,
+    boxes
   );
   if (!terminal || !sameTerminalContent(record, terminal.probe)) return undefined;
   const corrected = {

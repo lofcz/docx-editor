@@ -267,7 +267,7 @@ export function* paginateTableInFlowSteps(
       return;
     }
     const closed = closeTableFragmentRows({
-      structure,
+      ...{ structure, boxes: flow.rowBoxes },
       tableId: table.id,
       fragmentIndex,
       rows,
@@ -627,8 +627,7 @@ export function* paginateTableInFlowSteps(
     }
 
     const terminalAt = (): TerminalRowAt => ({
-      structure,
-      row,
+      ...{ structure, row, boxes: flow.rowBoxes },
       left: tableLeft,
       top: flow.cursorY,
       bottom: contentHeight(),

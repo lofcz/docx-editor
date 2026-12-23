@@ -11,8 +11,10 @@ import { readOnlyBreakCache } from './paragraph-cache-peek.ts';
 import {
   layoutRowFragment,
   measureRowHeight,
+  type LayoutRowBoundedResult,
   type TableFlowDeps,
 } from './semantic-table-layout.ts';
+import type { RowBoxesOfTable } from './table-row-probe-reuse.ts';
 import { probeRowFragmentProgress } from './table-row-progress-probe.ts';
 import {
   MAX_TABLE_COLUMNS,
@@ -33,9 +35,11 @@ export function prepareTerminalBorderPlan(
   left: number,
   top: number,
   bottom: number,
-  deps: TableFlowDeps
+  deps: TableFlowDeps,
+  boxes?: RowBoxesOfTable
 ): TerminalBorderPlan | undefined {
-  const measured = measureTerminalRow(structure, row, left, top, bottom, deps);
+  const at = { structure, row, left, top, bottom, deps, boxes };
+  const measured = measureTerminalRow(at);
   return measured && !measured.overflows ? measured.plan : undefined;
 }
 
@@ -47,11 +51,14 @@ export interface TerminalRowAt {
   readonly top: number;
   readonly bottom: number;
   readonly deps: TableFlowDeps;
+  /** The rows apart from any page, for a flow that keeps them. */
+  readonly boxes?: RowBoxesOfTable | undefined;
 }
 
 /** {@link prepareTerminalBorderPlan} for a placement held as one value. */
 export function terminalBorderPlanAt(at: TerminalRowAt): TerminalBorderPlan | undefined {
-  return prepareTerminalBorderPlan(at.structure, at.row, at.left, at.top, at.bottom, at.deps);
+  const { structure, row, left, top, bottom, deps, boxes } = at;
+  return prepareTerminalBorderPlan(structure, row, left, top, bottom, deps, boxes);
 }
 
 /**
@@ -77,15 +84,7 @@ export function closingEdgePt(
   if (room < -0.001 || room > CLOSING_EDGE_BAND_PT) return 0;
   if (at.row.height.rule === 'exact')
     return exactClosingRulePt(at, naturalHeight, room, next, nextDeps, heightOf);
-  const measured = measureTerminalRow(
-    at.structure,
-    at.row,
-    at.left,
-    at.top,
-    at.bottom,
-    at.deps,
-    true
-  );
+  const measured = measureTerminalRow(at, true);
   if (!measured?.overflows) return 0;
   const below = at.top + naturalHeight;
   const follows = rowFollowsBelow(next, at.structure, at.left, below, at.bottom, nextDeps, (row) =>
@@ -149,12 +148,7 @@ export function repeatYieldsToClosingRule(
 }
 
 function measureTerminalRow(
-  structure: SemanticTableStructure,
-  row: SemanticTableRow,
-  left: number,
-  top: number,
-  bottom: number,
-  deps: TableFlowDeps,
+  { structure, row, left, top, bottom, deps, boxes }: TerminalRowAt,
   checkingBottom = false
 ): { readonly plan: TerminalBorderPlan; readonly overflows: boolean } | undefined {
   if (
@@ -173,6 +167,23 @@ function measureTerminalRow(
   const terminalDeps = lastRowContentDeps(structure, row, deps);
   if (terminalDeps === deps || !canProbeBorderRows([row], structure.columnWidthsPt.length))
     return undefined;
+  // The row that closes a page is placed with these same rules next, so its box serves both.
+  const placed =
+    boxes?.place(row, left, top, terminalDeps) ?? probeOf(row, structure, left, top, terminalDeps);
+  return {
+    plan: { height: placed.record.box.height, deps: terminalDeps, probe: placed.record },
+    overflows: placed.remainder !== null || placed.bottom > bottom + 0.001,
+  };
+}
+
+/** The row at its place, laid out for this question alone. */
+function probeOf(
+  row: SemanticTableRow,
+  { columnWidthsPt }: SemanticTableStructure,
+  left: number,
+  top: number,
+  terminalDeps: TableFlowDeps
+): LayoutRowBoundedResult {
   let line = 0;
   const probeDeps: TableFlowDeps = {
     ...stripAnchorSinksForProbe(terminalDeps),
@@ -183,11 +194,7 @@ function measureTerminalRow(
     onCellBreakKey: undefined,
     nextLineId: () => `probe-terminal-border-${line++}`,
   };
-  const placed = layoutRowFragment(row, structure.columnWidthsPt, left, top, false, 0, probeDeps);
-  return {
-    plan: { height: placed.record.box.height, deps: terminalDeps, probe: placed.record },
-    overflows: placed.remainder !== null || placed.bottom > bottom + 0.001,
-  };
+  return layoutRowFragment(row, columnWidthsPt, left, top, false, 0, probeDeps);
 }
 
 /** Changing vertical clearance must not silently add or remove already committed content. */

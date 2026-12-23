@@ -16,6 +16,7 @@ import { tableFloatOriginY, type TableVerticalAnchorFrames } from './table-float
 import type { SemanticTableRow, SemanticTableStructure } from './semantic-table.ts';
 import type { TableFragmentRecord, TableRowFragmentRecord } from './semantic-records.ts';
 import type { CellContentInsets } from './table-cell-geometry.ts';
+import type { RowBoxesOfTable } from './table-row-probe-reuse.ts';
 import type { MergedTextCarry } from './table-vmerge-boundary.ts';
 import type { VMergeFragmentCarry } from './table-vmerge-fragment-carry.ts';
 
@@ -34,6 +35,8 @@ export interface TableFragmentClose {
   /** The bottom of the frame this fragment fills: a page break closes its gap no lower. */
   readonly frameBottom: number;
   readonly deps: TableFlowDeps;
+  /** The rows apart from any page, for a flow that keeps them. */
+  readonly boxes?: RowBoxesOfTable | undefined;
   readonly carry: MergedTextCarry;
   readonly fragmentCarry: VMergeFragmentCarry | undefined;
   readonly rowOrdinals: Map<string, number>;
@@ -60,7 +63,8 @@ export function closeTableFragmentRows(input: TableFragmentClose): {
     occurrenceInsets,
     input.left,
     input.bottom,
-    closeDeps
+    closeDeps,
+    input.boxes
   );
   if (fragmentCarry)
     ({ rows, sources: sourceRows } = fragmentCarry.publish(
