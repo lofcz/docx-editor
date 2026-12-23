@@ -57,7 +57,9 @@ export interface ParagraphPart {
   readonly lines: readonly PendingLine[];
   readonly from: number;
   readonly to: number;
-  readonly placed: Pick<PlacedBox, 'y' | 'spaceBefore' | 'ruleRoom' | 'opensWith' | 'keptBelow'>;
+  readonly placed: Pick<PlacedBox, 'y' | 'spaceBefore' | 'ruleRoom' | 'opensWith' | 'keptBelow' | 'outOfFlow'>;
+  /** An empty section mark that takes no room. It has no rules and no fill. */
+  readonly isFlat?: boolean;
   /** Empty height above each line, where no text fits beside a float. */
   readonly skips?: ArrayLike<number> | null;
   readonly spaceAfter: number;
@@ -76,7 +78,7 @@ export function paragraphFragment(
   place: FragmentPlace,
   { options, measurer, styleCascade, displayMode, authorFilter }: ParagraphLinesContext
 ): ParagraphFragmentRecord {
-  const { entry, lines, from, to, placed, listItem } = part;
+  const { entry, lines, from, to, placed, listItem, isFlat = false } = part;
   const { paragraph, indent, alignment, borders, props, shading } = entry;
   const paragraphId = paragraph.id;
   const rtl = paragraphIsRtl(props);
@@ -195,10 +197,10 @@ export function paragraphFragment(
     alignment,
     spacing: { before: placed.spaceBefore, after },
     indent,
-    ...(bottomBorder ? { bottomBorder } : {}),
-    ...(strokes.length > 0 ? { borders: strokes } : {}),
-    ...(kept ? { outOfFlow: true as const } : {}),
-    ...(shading === undefined ? {} : { shading, shadingBox: atKeptBreakY(fillBox, kept) }),
+    ...(bottomBorder && !isFlat ? { bottomBorder } : {}),
+    ...(strokes.length > 0 && !isFlat ? { borders: strokes } : {}),
+    ...(kept || placed.outOfFlow ? { outOfFlow: true as const } : {}),
+    ...(shading === undefined || isFlat ? {} : { shading, shadingBox: atKeptBreakY(fillBox, kept) }),
     tabStops: entry.tabStops,
     ...(marker ? { marker } : {}),
     ...(isLast ? { paragraphEnd: true as const } : {}),

@@ -50,6 +50,9 @@ export function sectionFlow(
       samePageSize(before.geometry, geometry),
     balances: count > 1 && beforeContinuous && !noColumnBalance,
     markCollapses: beforeContinuous || endnotesFollowTable,
+    ...(properties.pageNumbering?.start === undefined
+      ? {}
+      : { restart: properties.pageNumbering.start }),
     markJoinsBreak: markJoinsBreak && !(count > 1 && beforeContinuous && !noColumnBalance),
   };
 }

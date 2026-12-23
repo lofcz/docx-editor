@@ -7,6 +7,7 @@ import { carryLayoutReadCaches } from './layout-read-caches.ts';
 import { resolveBodyRefFields } from './style-separator-ref.ts';
 import { bodyParagraphCacheKey } from './body-paragraph-flow.ts';
 import { flowSection } from './flow/flow-section.ts';
+import { storyLayout } from './flow/story-layout.ts';
 import { sectionPass } from './section-pass.ts';
 import { emptyParagraphStyleFields } from './empty-paragraph-style.ts';
 import { positionedTableDeps } from './table-pinned-break.ts';
@@ -367,6 +368,15 @@ function* layoutInModeSteps(
     options.notes &&
     inheritNotesLayoutInput(options.notes, refFields ? { ...options, refFields } : options);
   const controls = controlsForPass(part, options);
+  const flowed = yield* storyLayout({
+    part,
+    revision,
+    blocks,
+    sections,
+    options: optionsForBody,
+    notes: notesInput,
+  });
+  if (flowed) return finish(flowed);
   const steps = layoutWithCharacterHeadersSteps(part, optionsForBody, (opts) =>
     notesInput
       ? layoutSemanticDocumentWithNotesSteps(part, sections, opts, notesInput, runBodySteps, blocks)

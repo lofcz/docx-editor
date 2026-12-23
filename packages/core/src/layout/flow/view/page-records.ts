@@ -28,14 +28,15 @@ export interface PlacedPart {
 
 export interface RecordSource {
   neighboursOf(position: number): PartNeighbours;
-  fragment(part: PlacedPart): BlockFragmentRecord;
+  /** Null for a part that the page shows elsewhere, as endnotes in their area. */
+  fragment(part: PlacedPart): BlockFragmentRecord | null;
   /** The record of a page with its fragments. */
   page(index: number, fragments: readonly BlockFragmentRecord[], content: PageContent): PageRecord;
 }
 
 interface MadePart {
   readonly part: PlacedPart;
-  readonly fragment: BlockFragmentRecord;
+  readonly fragment: BlockFragmentRecord | null;
 }
 
 interface MadePage {
@@ -116,26 +117,33 @@ export class PageRecords {
         made.push(old);
         continue;
       }
-      const parts = content.placed.map((placed, at): MadePart => {
+      const parts: MadePart[] = [];
+      for (const [at, placed] of content.placed.entries()) {
         const position = flow.positionOf(placed.block);
         const part: PlacedPart = {
           block: flow.blockAt(position)!,
           placed,
-          index: at === 0 ? first : 0,
+          // A block that goes on in the next column has more than one part on the page.
+          index:
+            at === 0
+              ? first
+              : content.placed[at - 1]!.block === placed.block
+                ? parts[at - 1]!.part.index + 1
+                : 0,
           neighbours: source.neighboursOf(position),
           page: index,
           opensPage: at === 0,
         };
         const same = old?.parts[at] ?? known.get(`${placed.block} ${placed.from.offset}`);
-        if (same && samePart(same.part, part)) return { part, fragment: same.fragment };
+        if (same && samePart(same.part, part)) {
+          parts.push({ part, fragment: same.fragment });
+          continue;
+        }
         this.made += 1;
-        return { part, fragment: source.fragment(part) };
-      });
-      const fragments = parts.map(({ fragment }) => fragment);
-      const drawings = content.floats.flatMap(({ record }) => (record ? [record] : []));
-      const page = source.page(index, fragments, content);
-      const record = drawings.length > 0 ? { ...page, anchoredDrawings: drawings } : page;
-      made.push({ content, parts, record });
+        parts.push({ part, fragment: source.fragment(part) });
+      }
+      const fragments = parts.flatMap(({ fragment }) => fragment ?? []);
+      made.push({ content, parts, record: source.page(index, fragments, content) });
     }
     this.pages = made;
     return made.map(({ record }) => record);

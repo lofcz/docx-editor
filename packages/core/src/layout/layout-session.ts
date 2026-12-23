@@ -147,6 +147,8 @@ export interface LayoutSession {
   boxes?: import('./boxes/section-boxes.ts').SectionBoxes | null;
   /** The pages of this section in the new flow (`flow/section-flow.ts`). @internal */
   flow?: import('./flow/section-flow.ts').SectionFlow | null;
+  /** The pages of the whole body in the page flow (`flow/story-layout.ts`). @internal */
+  story?: import('./flow/story-layout.ts').StoryState | null;
   /**
    * The notes pass's memoized state (reference hits, mark contexts, per-page attach
    * results), reused while its inputs are unchanged. Opaque here: the shape is owned by
@@ -212,6 +214,7 @@ export function createLayoutSession(): LayoutSession {
     prepass: null,
     boxes: null,
     flow: null,
+    story: null,
     startLineCounter: 0,
     endLineCounter: 0,
     endCursorY: 0,
@@ -238,6 +241,7 @@ export function replaceLayoutSession(target: LayoutSession, source: LayoutSessio
     prepass: source.prepass,
     boxes: source.boxes,
     flow: source.flow,
+    story: source.story,
     notes: source.notes,
     startLineCounter: source.startLineCounter,
     endLineCounter: source.endLineCounter,

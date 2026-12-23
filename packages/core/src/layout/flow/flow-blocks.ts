@@ -1,0 +1,168 @@
+// The blocks of one section as the flow reads them, from the section's prepared blocks.
+//
+// A block that did not change, with neighbours that did not change, stays the same object. The
+// flow finds the changed run by that.
+
+import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import { insetTableColumn, paragraphRoom } from '../block-reservations.ts';
+import { changedRun } from '../block-run.ts';
+import type { BlockBox } from '../boxes/block-box.ts';
+import { spaceBeside } from '../boxes/neighbour-spacing.ts';
+import type { ParagraphBox } from '../boxes/paragraph-boxes.ts';
+import { TableBoxes } from '../boxes/table-boxes.ts';
+import { savedBreakAfterMark } from '../saved-page-boundary.ts';
+import type { PreparedBlock } from '../section-prepass-types.ts';
+import type { FlowBlock } from './page-filler.ts';
+import type { SectionPass } from './section-flow.ts';
+
+/** A section of the story: its blocks, and what each of them was prepared with. */
+export type PreparedSection = Pick<
+  SectionPass,
+  'prepared' | 'boxes' | 'context' | 'listItems' | 'tables' | 'column' | 'joins'
+>;
+
+/** The column that a table stands in: the view can keep room beside it. */
+export function tableColumn(
+  { context, column }: Pick<PreparedSection, 'context' | 'column'>,
+  table: string
+): { readonly left: number; readonly width: number } {
+  const { columnLeft, columnWidth } = insetTableColumn(
+    context.options,
+    table,
+    () => column.width,
+    () => column.left
+  );
+  return { left: columnLeft(), width: columnWidth() };
+}
+
+const sameRoom = (left: FlowBlock['room'], right: FlowBlock['room']): boolean =>
+  left === right ||
+  (left?.top === right?.top && left?.after === right?.after && left?.bottom === right?.bottom);
+
+interface Version {
+  readonly section: PreparedSection;
+  readonly environment: string;
+  readonly blocks: readonly FlowBlock[];
+}
+
+export class FlowBlocks {
+  private readonly tables = new TableBoxes();
+  private last: Version | null = null;
+
+  constructor(
+    private readonly id: string,
+    private readonly opensDocument: boolean
+  ) {}
+
+  /**
+   * The blocks of this version. `environment` names what pages read of the section beside its
+   * blocks: with another one every block is new, so the pages of the section are filled again.
+   */
+  update(
+    section: PreparedSection,
+    environment: string,
+    options: {
+      readonly spacesAddUp: boolean;
+      readonly pageHeight: number;
+      /** Notes with another text than in the last version: their pages have to be filled again. */
+      readonly changedNotes: ReadonlySet<string>;
+    }
+  ): readonly FlowBlock[] {
+    const { prepared, boxes, context, listItems } = section;
+    const own = `${boxes.inputs.environment}\0${environment}`;
+    this.tables.enter({ deps: section.tables, environment: boxes.inputs.environment });
+    const last = this.last?.environment === own ? this.last : null;
+    const [was, known] = [last?.section.prepared ?? [], last?.blocks ?? []];
+    const items = last?.section.listItems;
+    const sameItem = (entry: PreparedBlock): boolean =>
+      entry.kind === 'table' || items?.get(entry.paragraph.id) === listItems?.get(entry.paragraph.id);
+    const run = changedRun(was, prepared, items === listItems ? undefined : sameItem);
+    const reservations = context.options.blockReservations;
+    const viewStays = last?.section.context.options.blockReservations === reservations;
+    const { changedNotes } = options;
+    const refersToChange = ({ box: { profile } }: FlowBlock): boolean =>
+      profile.kind === 'table' || profile.notes.some(({ note }) => changedNotes.has(note));
+    if (last && viewStays && changedNotes.size === 0 && run.from === run.before && run.from === run.after) {
+      this.last = { section, environment: own, blocks: known };
+      return known;
+    }
+
+    const earlier = new Map(known.slice(run.from, run.before).map(({ id, box }) => [id, box]));
+    const boxesOf: BlockBox[] = [
+      ...known.slice(0, run.from).map(({ box }) => box),
+      ...prepared.slice(run.from, run.after).map((entry) =>
+        entry.kind === 'table'
+          ? this.tableBox(section, entry.table)
+          : boxes.boxOf(
+              entry,
+              undefined,
+              earlier.get(entry.paragraph.id) as ParagraphBox | undefined
+            )
+      ),
+      ...known.slice(run.before).map(({ box }) => box),
+    ];
+    const count = boxesOf.length;
+    const make = (at: number, old: FlowBlock | undefined): FlowBlock => {
+      const box = boxesOf[at]!;
+      const space = spaceBeside(
+        boxesOf[at - 1]?.profile.rules,
+        box.profile.rules,
+        boxesOf[at + 1]?.profile.rules,
+        { spacesAddUp: options.spacesAddUp, opensDocument: this.opensDocument && at === 0 }
+      );
+      const room = this.roomOf(section, prepared[at]!, box, options.pageHeight);
+      const [opensSection, closesSection] = [at === 0, at === count - 1];
+      const recorded = savedBreakAfterMark(prepared[at]!, prepared[at + 1], () => space.before);
+      return old?.box === box &&
+        old.space.before === space.before &&
+        old.space.after === space.after &&
+        sameRoom(old.room, room) &&
+        old.opensSection === opensSection &&
+        old.closesSection === closesSection &&
+        (old.beforeRecordedBreak ?? false) === recorded
+        ? old
+        : {
+            id: box.input.block,
+            box,
+            space,
+            ...(room ? { room } : {}),
+            section: this.id,
+            opensSection,
+            closesSection,
+            ...(recorded ? { beforeRecordedBreak: true as const } : {}),
+          };
+    };
+    const blocks = boxesOf.map((_, at) => {
+      const old =
+        at < run.from
+          ? known[at]
+          : at >= run.after
+            ? known[at - run.after + run.before]
+            : undefined;
+      // Only the blocks beside the changed run have new neighbours.
+      const block =
+        old && viewStays && at !== run.from - 1 && at !== run.after ? old : make(at, old);
+      return changedNotes.size > 0 && block === old && refersToChange(block) ? { ...block } : block;
+    });
+    this.last = { section, environment: own, blocks };
+    return blocks;
+  }
+
+  private tableBox(section: PreparedSection, table: OoxmlElement): BlockBox {
+    const { left, width } = tableColumn(section, table.id);
+    return this.tables.boxOf(table, width, left - section.column.left);
+  }
+
+  private roomOf(
+    { context }: PreparedSection,
+    entry: PreparedBlock,
+    { profile }: BlockBox,
+    pageHeight: number
+  ): FlowBlock['room'] {
+    if (!context.options.blockReservations) return undefined;
+    if (entry.kind === 'table' || profile.kind === 'table') return undefined;
+    const lines = Array.from(profile.lines.heights, (height) => ({ height }));
+    const room = paragraphRoom(context.options, entry, lines, () => pageHeight, false);
+    return room.top || room.after || room.bottom ? room : undefined;
+  }
+}

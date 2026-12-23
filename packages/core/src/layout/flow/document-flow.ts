@@ -1,0 +1,685 @@
+// The pages of a whole story: every section, its headers and notes, in one page tree.
+//
+// This is the way from the prepared sections to the published records. Each section brings its
+// blocks, the page filler decides where pages end, and the records are made from the placed
+// parts. Nothing is laid out twice, and nothing depends on an earlier result but by reuse.
+
+import { paragraphFragment } from '../boxes/paragraph-fragment.ts';
+import { fillGroupJoins } from '../cell-border-groups.ts';
+import { bodyAnchorFrameBase } from '../body-flow-helpers.ts';
+import {
+  clipInlineDrawingToBodyBand,
+  columnPaperClip,
+  pageClipRegion,
+} from '../drawing-layout.ts';
+import { sortDrawingsForPaint } from '../drawing-exclusion.ts';
+import { summarizeFlushedPage } from '../field-projection.ts';
+import { remapPage } from '../hf-layout.ts';
+import type { NoteMarks } from '../note-mark-projection.ts';
+import { blocksWithNoteMarks } from '../note-mark-projection.ts';
+import { pageBordersFingerprint } from '../page-borders.ts';
+import type { PageFurniture } from '../page-furniture-insets.ts';
+import { paritySheetAt } from '../page-parity-sheet.ts';
+import { copyWithProof } from '../table-budget-proof.ts';
+import { columnSeparatorBoxes, resolveSectionColumns } from '../section-columns.ts';
+import { SHEET_GUTTER_PT } from '../section-page-furniture.ts';
+import type { PreparedBlock } from '../section-prepass-types.ts';
+import type { BlockFragmentRecord, LayoutBox, PageRecord } from '../semantic-records.ts';
+import type { PreparedParagraph } from '../boxes/paragraph-lines.ts';
+import { sectionFlow } from './fill/columns/section-flow.ts';
+import { pageFiller } from './fill/fill-page.ts';
+import { collapses } from './fill/section-mark.ts';
+import { floatLayouts } from './fill/floats/float-layout.ts';
+import type { FlowRules } from './fill/flow-rules.ts';
+import { EndNotes, endNoteSection, isEndNoteRun, type EndNoteRun } from './end-notes.ts';
+import { FlowBlocks, type PreparedSection } from './flow-blocks.ts';
+import { Footnotes } from './footnotes.ts';
+import type { NotesPage, NoteStories } from './note-stories.ts';
+import { PageCountFlow } from './page-count-flow.ts';
+import type { PageCounts } from './page-entry.ts';
+import { environmentOf, PageEnvironments, type PageSection } from './page-environment.ts';
+import type {
+  FlowBlock,
+  FlowFacts,
+  PageContent,
+  PageEnvironment,
+  SectionFlow as SectionFacts,
+} from './page-filler.ts';
+import type { PageNoteMarks } from './page-note-marks.ts';
+import type { RunningHeaders, RunningStory } from './running-headers.ts';
+import { StoryFlow, type FlowStory } from './story-flow.ts';
+import {
+  PageRecords,
+  type PartNeighbours,
+  type PlacedPart,
+  type RecordSource,
+} from './view/page-records.ts';
+import { partLines } from './view/part-lines.ts';
+
+export interface DocumentSection extends PreparedSection {
+  readonly page: PageSection;
+  /** Its place among the sections of the document. */
+  readonly number: number;
+  /** `sectionMarksJoiningBreakSheet` and `endnotesFollowTable`, for the mark that ends it. */
+  readonly markJoinsBreak: boolean;
+  readonly endnotesFollowTable: boolean;
+  /** Something in the section takes room from other text, or its columns have other widths. */
+  readonly floats: boolean;
+  /** A block of the section for a column of another width than its first. */
+  prepare(block: PreparedBlock, width: number): PreparedBlock;
+}
+
+export interface FlowDocument {
+  readonly sections: readonly DocumentSection[];
+  readonly rules: FlowRules;
+  readonly facingPages: boolean;
+  readonly noColumnBalance: boolean;
+  readonly notes: {
+    readonly stories: NoteStories;
+    /** Notes that stand together at the end of a section or of the document. */
+    readonly runs: readonly EndNoteRun[];
+    /** Set when a section restarts its note numbers on every page. */
+    readonly onPage: PageNoteMarks | null;
+  } | null;
+  /** Set when a header shows text of its page. */
+  readonly running: RunningHeaders | null;
+}
+
+const identities = new WeakMap<object, number>();
+let lastIdentity = 0;
+/** A number that names an object for as long as it lives. */
+function identityOf(object: object): number {
+  let own = identities.get(object);
+  if (own === undefined) identities.set(object, (own = lastIdentity += 1));
+  return own;
+}
+const storiesOf = (furniture: PageFurniture | undefined): string =>
+  furniture
+    ? [furniture.headers, furniture.footers]
+        .map((stories) =>
+          [...stories].map(([variant, story]) => `${variant}${identityOf(story)}`).join()
+        )
+        .join('/')
+    : '';
+
+const at = (section: PageSection, firstOfSection: boolean, number: number) =>
+  environmentOf({ section, number, firstOfSection });
+
+const heightIn = ({ geometry, headerBottom, footerTop }: PageEnvironment): number => {
+  const { top, bottom } = geometry.margin;
+  return Math.max(1, geometry.height - top - bottom - headerBottom - footerTop);
+};
+
+/** One version of the story, with everything that its pages ask for. */
+class Version {
+  readonly blocks: readonly FlowBlock[];
+  readonly environments: PageEnvironments;
+  readonly facts: FlowFacts;
+  readonly footnotes: Footnotes | null;
+  readonly runs: ReadonlyMap<string, EndNoteRun>;
+  /** What the pages have around their text, as one value to compare. */
+  readonly rooms: string;
+  private readonly numbers: ReadonlyMap<string, number>;
+  /** The place of each section's first block in the story. */
+  private readonly starts: readonly number[];
+  private readonly flows = new Map<string, SectionFacts>();
+
+  constructor(
+    readonly document: FlowDocument,
+    parts: ReadonlyMap<string, FlowBlocks>,
+    readonly endNotes: EndNotes | null,
+    story: RunningStory,
+    changedNotes: ReadonlySet<string>
+  ) {
+    const { sections, notes, rules, facingPages, running } = document;
+    this.numbers = new Map(sections.map(({ page }, number) => [page.id, number]));
+    this.runs = new Map(notes?.runs.map((run) => [run.id, run]));
+    this.footnotes = notes && new Footnotes(notes.stories);
+    const blocks: FlowBlock[] = [];
+    const starts: number[] = [];
+    const add = (more: readonly FlowBlock[]): void => {
+      for (const block of more) blocks.push(block);
+    };
+    for (const section of sections) {
+      const { id, properties } = section.page;
+      starts.push(blocks.length);
+      const facts = JSON.stringify([
+        this.sectionFacts(id),
+        properties.breakType,
+        properties.pageNumbering?.start,
+      ]);
+      const pageHeight = this.notesPage(id).height;
+      const { spacesAddUp } = rules;
+      add(parts.get(id)!.update(section, facts, { spacesAddUp, pageHeight, changedNotes }));
+      for (const run of notes?.runs ?? [])
+        if (run.after === id) add(endNotes!.blocksOf(run, this.notesPage(id)));
+    }
+    this.blocks = blocks;
+    this.starts = starts;
+    this.rooms = JSON.stringify(
+      sections.map(({ page }) =>
+        [1, 2].flatMap((number) => [true, false].map((first) => at(page, first, number).key))
+      )
+    );
+    this.environments = new PageEnvironments(
+      new Map(sections.map(({ page }) => [page.id, page])),
+      new Map(
+        [...this.runs].map(([id, { after }]) => [
+          id,
+          { after, top: endNotes!.topOf(this.notesPage(after)) },
+        ])
+      ),
+      facingPages,
+      running && { headers: running, story }
+    );
+    this.facts = this.factsOf(new Map(blocks.map(({ id }, position) => [id, position])));
+  }
+
+  private factsOf(places: ReadonlyMap<string, number>): FlowFacts {
+    const { footnotes, blocks, document } = this;
+    const section = (id: string): SectionFacts => this.sectionFacts(id);
+    const facts: Partial<FlowFacts> = {
+      section,
+      ...(footnotes
+        ? {
+            footnotes: (environment: PageEnvironment, height: number) =>
+              footnotes.on({ ...this.notesPage(environment.section), height }),
+          }
+        : {}),
+      ...(document.sections.some(({ floats }) => floats)
+        ? {
+            floats: floatLayouts({
+              context: document.sections[0]!.context,
+              positionOf: (block) => places.get(block) ?? -1,
+              preparedAt: (position) => this.preparedAt(position),
+              prepare: (position, width) => {
+                const entry = this.preparedAt(position);
+                if (entry?.kind !== 'paragraph') return undefined;
+                return this.within(position).section.prepare(entry, width) as PreparedParagraph;
+              },
+              sectionAt: (position) => blocks[position]!.section,
+              facts: { section },
+            }),
+          }
+        : {}),
+    };
+    return facts as FlowFacts;
+  }
+
+  /** The section of an id; for a run of endnotes, the one whose sheets it goes on. */
+  sectionOf(id: string): DocumentSection {
+    return this.document.sections[this.numberOf(id)]!;
+  }
+
+  numberOf(id: string): number {
+    return this.numbers.get(this.runs.get(id)?.after ?? id)!;
+  }
+
+  /** The section that holds the block at a place of the story, and its place there. */
+  within(position: number): { readonly section: DocumentSection; readonly at: number } {
+    let [low, high] = [0, this.starts.length - 1];
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (this.starts[middle]! <= position) low = middle;
+      else high = middle - 1;
+    }
+    return { section: this.document.sections[low]!, at: position - this.starts[low]! };
+  }
+
+  preparedAt(position: number): PreparedBlock | undefined {
+    if (position < 0 || position >= this.blocks.length) return undefined;
+    const { section, at: own } = this.within(position);
+    return section.prepared[own];
+  }
+
+  sectionFacts(id: string): SectionFacts {
+    let facts = this.flows.get(id);
+    if (!facts) {
+      const { sections, noColumnBalance } = this.document;
+      const number = this.numberOf(id);
+      const { page, markJoinsBreak, endnotesFollowTable } = sections[number]!;
+      const { left, right } = page.geometry.margin;
+      facts = this.runs.has(id)
+        ? endNoteSection(page.geometry.width - left - right, left)
+        : sectionFlow(page, sections[number - 1]?.page, sections[number + 1]?.page, {
+            noColumnBalance,
+            markJoinsBreak,
+            endnotesFollowTable,
+          });
+      this.flows.set(id, facts);
+    }
+    return facts;
+  }
+
+  /** Whether the block at a place is a section mark that takes no room. */
+  collapses(position: number): boolean {
+    const [above, block] = [this.blocks[position - 1], this.blocks[position]];
+    if (!block?.closesSection) return false;
+    return collapses(block, above, this.sectionFacts(block.section), this.document.rules);
+  }
+
+  notesPage(id: string): NotesPage {
+    const { page, number } = this.sectionOf(id);
+    const { width, margin } = page.geometry;
+    return {
+      height: heightIn(at(page, false, 1)),
+      width: width - margin.left - margin.right,
+      section: number,
+      oneColumn: page.properties.columns.count === 1,
+    };
+  }
+}
+
+const NO_NEIGHBOURS: PartNeighbours = {
+  continuesAbove: false,
+  continuesBelow: false,
+  fillContinuesAbove: false,
+  fillContinuesBelow: false,
+};
+const NO_CHANGE: ReadonlySet<string> = new Set();
+const NO_MARKS: NoteMarks = new Map();
+
+/** A page as published, and what it was made of beside its own text. */
+interface PublishedPage {
+  readonly key: string;
+  readonly marks: NoteMarks;
+  readonly record: PageRecord;
+}
+
+export class DocumentFlow {
+  private parts = new Map<string, FlowBlocks>();
+  private version: Version | null = null;
+  private endNotes: { readonly stories: NoteStories; readonly notes: EndNotes } | null = null;
+  private flow: StoryFlow | PageCountFlow | null = null;
+  private rules = '';
+  private shell = '';
+  private records = new PageRecords();
+  private readonly published = new WeakMap<PageRecord, PublishedPage>();
+  /** Pages that the last version filled. */
+  filled = 0;
+
+  /** Of the last `pages()`: pages with the text they had, and parts that were made. */
+  get kept(): number {
+    return this.records.kept;
+  }
+  get made(): number {
+    return this.records.made;
+  }
+  get blocks(): number {
+    return this.version?.blocks.length ?? 0;
+  }
+
+  private get shown(): StoryFlow {
+    return this.flow instanceof PageCountFlow ? this.flow.shown : this.flow!;
+  }
+
+  /** Goes on with another version of the document. Its pages follow with `step`. */
+  follow(document: FlowDocument): void {
+    const rules = JSON.stringify([document.rules, document.facingPages, document.noColumnBalance]);
+    const parts = new Map<string, FlowBlocks>();
+    document.sections.forEach(({ page: { id } }, number) => {
+      parts.set(id, this.parts.get(id) ?? new FlowBlocks(id, number === 0));
+    });
+    this.parts = parts;
+    const stories = document.notes?.stories;
+    const before = this.endNotes?.stories;
+    const changedNotes =
+      stories && before && stories !== before ? stories.changedSince(before) : NO_CHANGE;
+    if (stories !== before)
+      this.endNotes = stories ? { stories, notes: new EndNotes(stories) } : null;
+    const listItems = document.sections[0]?.listItems;
+    const story: RunningStory = {
+      blockAt: (position) => this.version?.blocks[position],
+      positionOf: (block) => this.shown.positionOf(block),
+      ...(listItems ? { listItems } : {}),
+    };
+    const version = new Version(
+      document,
+      parts,
+      this.endNotes?.notes ?? null,
+      story,
+      changedNotes
+    );
+    const otherRooms = this.version?.rooms !== version.rooms;
+    // A header with text of its page can change on pages that hold no edited block.
+    const goesOn = this.flow !== null && this.rules === rules && !document.running;
+    this.version = version;
+    this.rules = rules;
+    this.filled = 0;
+    const { environments } = version;
+    const storyWith = (own: PageEnvironments): FlowStory => ({
+      blocks: version.blocks,
+      facts: version.facts,
+      environmentOf: (section, counts, opens) => own.of(section, counts, opens),
+      sizedByNumber: environments.sizedByNumber,
+    });
+    if (environments.sizedByCount) {
+      const counted = (count: number | undefined): FlowStory =>
+        storyWith(count === undefined ? environments : environments.counted(count));
+      if (goesOn && !otherRooms && this.flow instanceof PageCountFlow) this.flow.follow(counted);
+      else this.flow = new PageCountFlow(counted, pageFiller(document.rules));
+    } else if (goesOn && this.flow instanceof StoryFlow)
+      this.flow.follow(storyWith(environments), otherRooms);
+    else this.flow = new StoryFlow(storyWith(environments), pageFiller(document.rules));
+  }
+
+  /** Fill one page. False when all pages stand. */
+  step(): boolean {
+    if (this.flow!.step() < 0) return false;
+    this.filled += 1;
+    return true;
+  }
+
+  /** The records of the pages, up to the first one that is not filled yet. */
+  pages(): readonly PageRecord[] {
+    const { sections } = this.version!.document;
+    const shell = JSON.stringify(
+      sections.map(({ page: { geometry, properties } }) => [
+        geometry,
+        properties.pageBorders && pageBordersFingerprint(properties.pageBorders),
+      ])
+    );
+    const source = new Source(this.version!, this.shown, this.environments);
+    const pages = this.records.update(this.shown, source, this.shell === shell);
+    this.shell = shell;
+    return this.publish(pages, source);
+  }
+
+  private get environments(): PageEnvironments {
+    const { environments } = this.version!;
+    const count = this.flow instanceof PageCountFlow ? this.flow.pageCount : undefined;
+    return count === undefined ? environments : environments.counted(count);
+  }
+
+  /** The pages at their place on the stack of sheets, with their headers, footers and notes. */
+  private publish(pages: readonly PageRecord[], source: Source): readonly PageRecord[] {
+    const { document } = this.version!;
+    const flow = this.shown;
+    const entries = flow.pages();
+    // The endnotes after a section stand on its sheets, so those pages count for it.
+    const sizes = new Map<number, number>();
+    for (const { content } of entries)
+      for (const own of new Set(content.regions.map((r) => this.version!.numberOf(r.section))))
+        sizes.set(own, (sizes.get(own) ?? 0) + 1);
+    let marks = NO_MARKS;
+    return pages.map((page, index) => {
+      const { content, restart } = entries[index]!;
+      const y = flow.stackBefore(index).height + index * SHEET_GUTTER_PT;
+      const { section, opens } = source.startOf(index);
+      const own = this.version!.sectionOf(section).page;
+      if (page.parityBlank) return paritySheetAt(index, y, own.geometry, this.published.get(page)?.record);
+      const pageNumber = restart ?? flow.countsAt(index).number;
+      const format = own.properties.pageNumbering?.fmt;
+      const fieldSource = {
+        pageNumber,
+        sectionPageCount: sizes.get(this.version!.numberOf(section)) ?? 1,
+        ...(format ? { format } : {}),
+      };
+      const onPage = document.notes?.onPage;
+      if (onPage) marks = onPage.on(page.fragments, marks);
+      const values = document.running && source.running(content);
+      const key = JSON.stringify([
+        index,
+        y,
+        fieldSource,
+        opens,
+        storiesOf(own.furniture),
+        source.countsPages(own.furniture) ? pages.length : 0,
+        values && [...values],
+        onPage && [...marks],
+        document.notes && identityOf(document.notes.stories),
+      ]);
+      const known = this.published.get(page);
+      if (known?.key === key) return known.record;
+      const record = remapPage(
+        source.surround(page, index, content, marks, {
+          ...fieldSource,
+          pageCount: pages.length,
+          sheetNumber: index + 1,
+        }),
+        index,
+        y
+      );
+      const numbered = { ...record, pageFieldSource: fieldSource };
+      this.published.set(page, { key, marks, record: numbered });
+      return numbered;
+    });
+  }
+}
+
+/** What records are made from, for the pages of one version. */
+class Source implements RecordSource {
+  private readonly environmentsOf = new Map<number, PageEnvironment>();
+  private readonly entries;
+
+  constructor(
+    private readonly version: Version,
+    private readonly flow: StoryFlow,
+    private readonly environments: PageEnvironments
+  ) {
+    this.entries = flow.pages();
+  }
+
+  /** The section that a page starts in, and whether the page opens it. */
+  startOf(page: number): { readonly section: string; readonly opens: boolean } {
+    const { start } = this.entries[page]!;
+    const { blocks } = this.version;
+    const block = start.at
+      ? blocks[this.flow.positionOf(start.at.block)]!
+      : blocks[blocks.length - 1]!;
+    return { section: block.section, opens: this.flow.opensSection(start) };
+  }
+
+  running({ placed }: PageContent) {
+    const { running, sections } = this.version.document;
+    const { blocks } = this.version;
+    const listItems = sections[0]?.listItems;
+    return running!.valuesOn(placed, {
+      blockAt: (position) => blocks[position],
+      positionOf: (block) => this.flow.positionOf(block),
+      ...(listItems ? { listItems } : {}),
+    });
+  }
+
+  /** A header or footer shows the number of pages. */
+  countsPages(furniture: PageFurniture | undefined): boolean {
+    return [...(furniture?.headers.values() ?? []), ...(furniture?.footers.values() ?? [])].some(
+      ({ pageFieldNeeds }) => pageFieldNeeds.hasNumPages
+    );
+  }
+
+  private environmentOn(page: number): PageEnvironment {
+    let own = this.environmentsOf.get(page);
+    if (!own) {
+      const { section, opens } = this.startOf(page);
+      own = this.environments.of(section, this.counts(page), opens);
+      this.environmentsOf.set(page, own);
+    }
+    return own;
+  }
+
+  private counts(page: number): PageCounts {
+    return this.flow.countsAt(page);
+  }
+
+  private heightOn(page: number): number {
+    return this.entries[page]!.content.area?.height ?? heightIn(this.environmentOn(page));
+  }
+
+  private clipOn(page: number): LayoutBox {
+    const { geometry, headerBottom, footerTop, section } = this.environmentOn(page);
+    const { options } = this.version.sectionOf(section).context;
+    const { margin, width } = geometry;
+    const height = this.heightOn(page);
+    return pageClipRegion(
+      bodyAnchorFrameBase({
+        pageNumber: page + 1,
+        onPageParityRead: () => undefined,
+        geometry,
+        insets: { top: margin.top + headerBottom, bottom: margin.bottom + footerTop, height },
+        contentWidth: width - margin.left - margin.right,
+        contentHeight: height,
+        ownerPartName: options.inlineDrawingLayout?.ownerPartName ?? '',
+        compatibilityMode: options.compatibilityMode,
+      })
+    );
+  }
+
+  neighboursOf(position: number): PartNeighbours {
+    if (isEndNoteRun(this.version.blocks[position]!.section)) return NO_NEIGHBOURS;
+    const { section, at: own } = this.version.within(position);
+    const { prepared, joins } = section;
+    const [above, block, below] = [prepared[own - 1], prepared[own], prepared[own + 1]];
+    const continuesAbove = joins(above, block) && !this.version.collapses(position);
+    const continuesBelow = joins(block, below) && !this.version.collapses(position + 1);
+    return {
+      continuesAbove,
+      continuesBelow,
+      fillContinuesAbove: fillGroupJoins(above, block, continuesAbove),
+      fillContinuesBelow: fillGroupJoins(block, below, continuesBelow),
+    };
+  }
+
+  /** The page with its own text, with the corner of its sheet at the origin. */
+  page(index: number, fragments: readonly BlockFragmentRecord[], content: PageContent): PageRecord {
+    const { section, opens } = this.startOf(index);
+    const { geometry } = this.version.sectionOf(section).page;
+    if (content.regions.length === 0 && this.entries[index]!.end.blankBefore)
+      return paritySheetAt(index, 0, geometry, undefined);
+    const separators = content.regions.flatMap(({ section: own, separator, top, bottom }) =>
+      separator ? columnSeparatorBoxes(this.columnsOf(own), top, bottom) : []
+    );
+    const { start } = this.entries[index]!;
+    const stream: PageRecord['noteStream'] =
+      start.at === null
+        ? 'footnote-drain'
+        : fragments.length === 0 && isEndNoteRun(section)
+          ? 'endnote-overflow'
+          : undefined;
+    const drawings = content.floats.flatMap(({ record }) => record ?? []);
+    const { header: _header, footer: _footer, ...sheet } = this.environments.sheet(
+      section,
+      this.counts(index),
+      opens,
+      { pageNumber: 1, pageCount: 1, sheetNumber: index + 1 },
+      content
+    );
+    return {
+      id: `page-${index}`,
+      index,
+      ...sheet,
+      fragments,
+      hasBodyPageFields: summarizeFlushedPage(fragments, 0).hasBodyPageFields,
+      ...(stream ? { noteStream: stream } : {}),
+      ...(drawings.length > 0 ? { anchoredDrawings: sortDrawingsForPaint(drawings) } : {}),
+      ...(separators.length > 0 ? { columnSeparators: separators } : {}),
+    };
+  }
+
+  /** What stands around the text of a page: header, footer and notes. */
+  surround(
+    page: PageRecord,
+    index: number,
+    content: PageContent,
+    marks: NoteMarks,
+    fields: Parameters<PageEnvironments['sheet']>[3]
+  ): PageRecord {
+    const { version, flow } = this;
+    const { endNotes, footnotes, runs } = version;
+    const { section, opens } = this.startOf(index);
+    const sheet = this.environments.sheet(section, this.counts(index), opens, fields, content);
+    const notesPage = { ...version.notesPage(section), height: page.contentBox.height };
+    const footer =
+      content.notes && footnotes?.record(content.notes, notesPage, page.contentBox, marks);
+    const top =
+      isEndNoteRun(section) && !opens ? endNotes!.topOf(version.notesPage(section)) : 0;
+    const ends =
+      runs.size > 0
+        ? endNotes!.record(
+            content.placed,
+            (id) => version.blocks[flow.positionOf(id)]!,
+            runs,
+            notesPage,
+            page.contentBox,
+            top,
+            marks
+          )
+        : null;
+    return {
+      ...page,
+      ...(marks.size > 0 ? { fragments: blocksWithNoteMarks(page.fragments, marks) } : {}),
+      ...(sheet.header ? { header: sheet.header } : {}),
+      ...(sheet.footer ? { footer: sheet.footer } : {}),
+      ...(footer ? { footnotes: footer } : {}),
+      ...(ends ? { endnotes: ends } : {}),
+    };
+  }
+
+  private columnsOf(section: string) {
+    const { properties, geometry } = this.version.sectionOf(section).page;
+    const { left, right } = geometry.margin;
+    return resolveSectionColumns(properties.columns, geometry.width - left - right);
+  }
+
+  /** Null for endnotes: the note area of the page holds records of its own. */
+  fragment({
+    block,
+    placed,
+    index,
+    neighbours,
+    page,
+    opensPage,
+  }: PlacedPart): BlockFragmentRecord | null {
+    if (isEndNoteRun(block.section)) return null;
+    const position = this.flow.positionOf(block.id);
+    const { section, at: own } = this.version.within(position);
+    const isFlat = this.version.collapses(position);
+    const { profile } = block.box;
+    if (profile.kind === 'table') {
+      if (!placed.rows) throw new Error('A part of a table without rows');
+      return copyWithProof(placed.rows, {
+        ...placed.rows,
+        id: `${block.id}#f${index}`,
+        fragmentIndex: index,
+      });
+    }
+    const { boxes, context, listItems } = section;
+    const { regions } = this.entries[page]!.content;
+    const column = regions.find((region) => region.section === block.section)!.columns[
+      placed.column
+    ]!;
+    const first = section.prepared[own] as PreparedParagraph;
+    const entry =
+      column.width === section.column.width
+        ? first
+        : (section.prepare(first, column.width) as PreparedParagraph);
+    const bottom = this.heightOn(page);
+    return paragraphFragment(
+      {
+        entry,
+        ...partLines(placed, profile, () => boxes.linesOf(boxes.boxOf(first), first)),
+        placed,
+        spaceAfter: isFlat ? 0 : block.space.after,
+        isFlat,
+        listItem: listItems?.get(entry.paragraph.id) ?? entry.listItem,
+      },
+      {
+        index,
+        ...neighbours,
+        columnLeft: column.x,
+        columnWidth: column.width,
+        bottom,
+        opensPage,
+        roomBelow: isFlat ? 0 : (block.room?.bottom ?? 0),
+        clipDrawing: (drawing) =>
+          clipInlineDrawingToBodyBand(
+            drawing,
+            columnPaperClip(this.clipOn(page), this.columnsOf(block.section), placed.column),
+            bottom
+          ),
+        pageClip: () => this.clipOn(page),
+      },
+      context
+    );
+  }
+}

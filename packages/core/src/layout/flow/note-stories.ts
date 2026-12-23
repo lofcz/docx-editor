@@ -49,6 +49,14 @@ export class NoteStories {
         this.nodes.set(formatNoteScopeId(kind, noteIdOf(node)!), node);
   }
 
+  /** The notes whose text is another one than in `before`. */
+  changedSince(before: NoteStories): ReadonlySet<string> {
+    const scopes = new Set([...this.nodes.keys(), ...before.nodes.keys()]);
+    return new Set(
+      [...scopes].filter((scope) => this.nodes.get(scope) !== before.nodes.get(scope))
+    );
+  }
+
   markOf(scope: string): string | null {
     return this.marks.marks.get(scope) ?? null;
   }

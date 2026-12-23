@@ -29,7 +29,7 @@ export interface DrivenSection extends Omit<SectionPass, 'rules' | 'page' | 'dra
 
 /** Sections by the feature that kept them on today's driver, and those that the flow laid out. */
 export const flowRoutes = new Map<LegacyFlowFeature | 'flow', number>();
-const count = (route: LegacyFlowFeature | 'flow'): void =>
+export const countRoute = (route: LegacyFlowFeature | 'flow'): void =>
   void flowRoutes.set(route, (flowRoutes.get(route) ?? 0) + 1);
 
 /** The pages of a section from the page flow, or null when it needs today's driver. */
@@ -42,7 +42,7 @@ export function flowSection(
   if (options.comparedDriver) return null;
   const legacy = legacyFeatureOf(routed);
   if (legacy) {
-    count(legacy);
+    countRoute(legacy);
     if (session) session.flow = null;
     return null;
   }
@@ -78,7 +78,7 @@ export function flowSection(
     published && made === before && published.length === made.length
       ? published
       : made.map((page, at) => (page === before[at] && published?.[at]) || page);
-  count('flow');
+  countRoute('flow');
   markBodyOnlyPages(pages);
   const layout: SemanticLayout = {
     revision,
