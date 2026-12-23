@@ -13,6 +13,7 @@ import type { PaginatedSurface } from './paginated-surface-contract.ts';
 import {
   captureReadingAnchor,
   holdsReadingAnchor,
+  readingAnchorFor,
   scrollToReadingAnchor,
   type ReadingAnchor,
 } from './surface-reading-anchor.ts';
@@ -84,6 +85,7 @@ export function mountPaperView(
   );
   /** The place in the editor, and the offset that shows it here until the reader scrolls. */
   const left = anchor;
+  let leftLayout: SemanticLayout | null = surface.layout();
   let opened: number | null = null;
   const offset = () => container.closest('.docx-editor__scroll-container')?.scrollTop ?? 0;
   /** Moves the pages under a reader who stands still, who is still where they came from. */
@@ -143,8 +145,11 @@ export function mountPaperView(
   }
 
   function replace(next: PaperLayout, more: boolean): void {
-    const keep = shown ? captureReadingAnchor(container, shown.layout, scale) : anchor;
+    let keep = shown ? captureReadingAnchor(container, shown.layout, scale) : anchor;
+    const from = shown?.layout ?? leftLayout;
+    if (keep && from) keep = readingAnchorFor(next.layout, from, keep);
     anchor = null;
+    leftLayout = null;
     if (shown && shown.paint.imageUrlPort !== next.paint.imageUrlPort) {
       // The pictures of another layout session have their own object URLs.
       detachDrawingUrlRegistry(layer);
@@ -229,7 +234,7 @@ export function mountPaperView(
           editor,
           surface.layout(),
           surface.overlayCoordinates().paintScale,
-          place
+          still ? place : readingAnchorFor(surface.layout(), shown!.layout, place)
         );
       else if (shown && editorScroller) editorScroller.scrollTop = 0;
     },

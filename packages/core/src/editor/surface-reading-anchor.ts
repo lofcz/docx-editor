@@ -106,6 +106,42 @@ export function captureReadingAnchor(
   return lines.length > 0 ? { lines, scrollTop: scroller.scrollTop } : null;
 }
 
+/**
+ * The anchor for a view of the same document that can lack lines, or hold others. When `target`
+ * has none of the anchored lines, the nearest line of `source` that it has comes to the top.
+ */
+export function readingAnchorFor(
+  target: SemanticLayout,
+  source: SemanticLayout,
+  anchor: ReadingAnchor
+): ReadingAnchor {
+  if (anchor.lines.some(({ position }) => lineTop(target, position) !== null)) return anchor;
+  const first = anchor.lines[0];
+  const top = first && lineTop(source, first.position);
+  if (!first || top === null || top === undefined) return anchor;
+  const height = top - first.gap;
+  const pages = pagesOf(source);
+  const start = pages.pageAtHeight(height)?.index ?? pages.count - 1;
+  for (let away = 0; away < pages.count; away += 1) {
+    let nearest: { readonly position: SemanticPosition; readonly far: number } | null = null;
+    for (const at of new Set([start - away, start + away])) {
+      const page = pages.page(at);
+      if (!page) continue;
+      for (const fragment of paragraphFragmentsOf(page.record)) {
+        const line = fragment.lines[0];
+        if (fragment.outOfFlow || !line) continue;
+        const far = Math.abs(page.top + line.box.y - height);
+        if (nearest && far >= nearest.far) continue;
+        const position = { paragraphId: fragment.paragraphId, offset: line.range.start };
+        if (lineTop(target, position) !== null) nearest = { position, far };
+      }
+    }
+    if (nearest)
+      return { lines: [{ position: nearest.position, gap: 0 }], scrollTop: anchor.scrollTop };
+  }
+  return anchor;
+}
+
 /** Whether `layout` has the first line in view that the anchor names. */
 export function holdsReadingAnchor(layout: SemanticLayout, { lines }: ReadingAnchor): boolean {
   return lines[0] !== undefined && lineTop(layout, lines[0].position) !== null;

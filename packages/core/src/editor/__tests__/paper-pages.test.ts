@@ -4,7 +4,9 @@ import {
   withPart,
   readOoxmlPart,
   type OoxmlElement,
+  type OoxmlNode,
   type OoxmlPackage,
+  type OoxmlPart,
 } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer } from '../../layout/fixed-measurer.ts';
 import { measuredParagraphTestRecorder } from '../../layout/paragraph-break-request.ts';
@@ -366,15 +368,22 @@ function scrollerOf(content?: HTMLElement): HTMLElement {
 test('a reader who only looked at the paper is back at the same line in the editor', async () => {
   const { surface, pages, container } = open(LONG);
   // Paper has none of the lines that the reader sees in the editor.
+  const text = (node: OoxmlNode): string =>
+    node.kind === 'textValue' ? node.value : node.children.map(text).join('');
   pages.setProjection((pkg) => {
     const part = pkg.parts.get(pkg.mainDocumentPart)!;
-    const xml = serializeOoxmlPart(part).replace(
-      /<w:p\b(?:(?!<\/w:p>).)*?Paragraph [67]\d<.*?<\/w:p>/gs,
-      ''
+    const root = part.root as OoxmlElement;
+    const children = root.children.map((node) =>
+      node.kind === 'body'
+        ? {
+            ...node,
+            children: node.children.filter(
+              (one) => !/^Paragraph 6[5-9]$|^Paragraph 7\d$/.test(text(one))
+            ),
+          }
+        : node
     );
-    const read = readOoxmlPart(xml, { name: part.name, contentType: part.contentType });
-    if (!read.ok) throw new Error(read.reason);
-    return withPart(pkg, read.part);
+    return withPart(pkg, { ...part, root: { ...root, children } } as OoxmlPart);
   });
   const editor = scrollerOf(container);
   const { paintScale } = surface.overlayCoordinates();
@@ -393,6 +402,8 @@ test('a reader who only looked at the paper is back at the same line in the edit
   const view = mountPaperView(surface, pages, paper, { scale: 1 });
   closing.push(() => view.destroy());
   await view.ready;
+  // It opens at the nearest line that paper has.
+  expect(paper.scrollTop).toBeGreaterThan(1000);
   view.setScale(1.5);
   view.returnToEditor();
   expect(editor.scrollTop).toBe(start);
