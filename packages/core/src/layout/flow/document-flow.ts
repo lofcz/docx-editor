@@ -7,7 +7,7 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { paragraphFragment } from '../boxes/paragraph-fragment.ts';
 import { fillGroupJoins } from '../cell-border-groups.ts';
-import { changedRun, withRun } from '../block-run.ts';
+import { changedRun, comparedRun, withRun } from '../block-run.ts';
 import { bodyAnchorFrameBase } from '../body-flow-helpers.ts';
 import { clipInlineDrawingToBodyBand, columnPaperClip, pageClipRegion } from '../drawing-layout.ts';
 import { sortDrawingsForPaint } from '../drawing-exclusion.ts';
@@ -415,6 +415,32 @@ export class DocumentFlow {
   private readonly published = new WeakMap<PageRecord, PublishedPage>();
   /** Pages that the last version filled. */
   filled = 0;
+
+  /** The same pages, for a version to go on from while this flow stays with its own. */
+  copy(): DocumentFlow {
+    const copy = new DocumentFlow();
+    copy.parts = new Map([...this.parts].map(([id, part]) => [id, part.copy()]));
+    copy.version = this.version;
+    copy.endNotes = this.endNotes;
+    copy.flow = this.flow?.copy() ?? null;
+    copy.rules = this.rules;
+    copy.shell = this.shell;
+    copy.records = this.records.copy();
+    copy.last = this.last;
+    copy.counted = this.counted;
+    copy.countedAll = this.countedAll;
+    return copy;
+  }
+
+  /** The length of the runs of blocks that are not the same in `document`. */
+  changeTo({ sections }: FlowDocument): number {
+    const own = this.version?.document.sections;
+    if (own?.length !== sections.length) return Infinity;
+    return sections.reduce((size, { prepared }, at) => {
+      const { from, before, after } = comparedRun(own[at]!.prepared, prepared);
+      return size + Math.max(before, after) - from;
+    }, 0);
+  }
 
   /** Of the last `pages()`: pages with the text they had, and parts that were made. */
   get kept(): number {

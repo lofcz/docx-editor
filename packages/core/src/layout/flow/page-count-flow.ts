@@ -36,11 +36,23 @@ export class PageCountFlow {
   /** The pages of the current version were counted, and the second flow follows that count. */
   private isCounted = false;
 
+  /** `of`: the flow of the same story to go on from. It keeps its pages. */
   constructor(
     private story: CountedStory,
-    private readonly fillPage: FillPage
+    private readonly fillPage: FillPage,
+    of?: PageCountFlow
   ) {
-    this.saved = new StoryFlow(story(undefined), fillPage);
+    this.saved = of?.saved.copy() ?? new StoryFlow(story(undefined), fillPage);
+    if (!of) return;
+    this.counted = of.counted && { ...of.counted, flow: of.counted.flow.copy() };
+    this.holds = of.holds;
+    this.skipped = of.skipped;
+    this.isCounted = of.isCounted;
+  }
+
+  /** The same pages, for a version to go on from while this flow stays with its own. */
+  copy(): PageCountFlow {
+    return new PageCountFlow(this.story, this.fillPage, this);
   }
 
   /** The rooms of the headers in the file are those of the version before. */

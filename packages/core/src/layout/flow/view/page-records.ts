@@ -187,6 +187,11 @@ class KnownParts {
   /** The blocks with a new part since the last whole version. */
   private readonly renewed = new Set<string>();
 
+  constructor(pages: readonly MadePage[]) {
+    for (const { parts } of pages) for (const made of parts) this.add(made);
+    this.renewed.clear();
+  }
+
   /** The part that starts where `placed` does. */
   find(placed: PlacedBox): MadePart | undefined {
     return this.byBlock.get(placed.block)?.find(({ part }) => sameStart(part.placed, placed));
@@ -223,7 +228,8 @@ class KnownParts {
 export class PageRecords {
   /** Up to the count of the last update by their index, then those that can still stand. */
   private pages: readonly MadePage[] = [];
-  private readonly parts = new KnownParts();
+  /** Null in a copy until it goes on. */
+  private parts: KnownParts | null = null;
   private spans: Spans = { first: [], last: [] };
   private records: readonly PageRecord[] = [];
   /** The blocks of the last whole version. */
@@ -235,6 +241,17 @@ export class PageRecords {
   kept = 0;
   /** Fragments made since the owner set it to 0. */
   made = 0;
+
+  /** The same records, for a version to go on from while this object stays with its own. */
+  copy(): PageRecords {
+    const copy = new PageRecords();
+    copy.pages = this.pages;
+    copy.spans = this.spans;
+    copy.records = this.records;
+    copy.blocks = this.blocks;
+    copy.wasWhole = this.wasWhole;
+    return copy;
+  }
 
   /**
    * The records of the first `count` pages of `flow`, in order. Without `sameShell` every page is
@@ -249,6 +266,7 @@ export class PageRecords {
   ): readonly PageRecord[] {
     const pages = flow.pages();
     const before = this.pages;
+    const knownParts = (this.parts ??= new KnownParts(before));
     const { first: firsts, last: lasts } = this.spans;
     // A block outside the changed run is the same, and so are its neighbours beside that run.
     const run = changedRun(this.blocks, flow.blocks);
@@ -314,12 +332,12 @@ export class PageRecords {
       const parts: MadePart[] = [];
       const add = (own: MadePart): void => {
         parts.push(own);
-        this.parts.add(own);
+        knownParts.add(own);
       };
       for (const [at, placed] of places.entries()) {
         const position = nextPosition(flow, placed.block, parts[at - 1]?.part.position);
         const block = flow.blockAt(position)!;
-        const same = old?.parts[at] ?? this.parts.find(placed);
+        const same = old?.parts[at] ?? knownParts.find(placed);
         const isBesideRun = position >= run.from - 1 && position <= run.after;
         const part: PlacedPart = {
           block,
@@ -382,7 +400,7 @@ export class PageRecords {
     }
     this.pages = made;
     this.spans = spans;
-    if (isWhole) this.parts.settle(made, blocksGone(earlier, flow.blocks, run));
+    if (isWhole) knownParts.settle(made, blocksGone(earlier, flow.blocks, run));
     let isSame = records.length === this.records.length;
     for (let at = 0; isSame && at < records.length; at += 1)
       isSame = records[at] === this.records[at];

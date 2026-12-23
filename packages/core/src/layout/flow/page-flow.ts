@@ -54,11 +54,16 @@ let nextPage = 1;
 export class PageFlow<Content> {
   private sequence: PersistentSequence<FlowEntry<Content>, PageSums>;
 
-  constructor(private source: FlowSource<Content>) {
-    this.sequence = PersistentSequence.from(
-      PAGE_SUMS as unknown as Measure<FlowEntry<Content>, PageSums>,
-      [{ kind: 'gap', ...source.estimate(source.start, null) }]
-    );
+  /** `of`: goes on from the pages of another flow, which keeps them. */
+  constructor(
+    private source: FlowSource<Content>,
+    of?: PageFlow<Content>
+  ) {
+    this.sequence =
+      of?.sequence ??
+      PersistentSequence.from(PAGE_SUMS as unknown as Measure<FlowEntry<Content>, PageSums>, [
+        { kind: 'gap', ...source.estimate(source.start, null) },
+      ]);
   }
 
   /** The current version. A reader may keep it; later steps make new ones. */

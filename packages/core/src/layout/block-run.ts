@@ -68,12 +68,22 @@ export function changedRun<Block>(
   /** Whether a block that both lists hold is still the same to the reader. */
   stays?: (block: Block) => boolean
 ): BlockRun {
-  if (!stays) {
-    const end = after.length;
-    if (before === after) return { from: end, before: end, after: end };
-    const noted = known.get(after);
-    if (noted?.before.deref() === before) return noted.run;
-  }
+  if (stays) return comparedRun(before, after, stays);
+  const end = after.length;
+  if (before === after) return { from: end, before: end, after: end };
+  const noted = known.get(after);
+  if (noted?.before.deref() === before) return noted.run;
+  const run = comparedRun(before, after);
+  keep(before, after, run);
+  return run;
+}
+
+/** {@link changedRun} from a version that is not the last one: what is kept stays that of the last. */
+export function comparedRun<Block>(
+  before: readonly Block[],
+  after: readonly Block[],
+  stays?: (block: Block) => boolean
+): BlockRun {
   const least = Math.min(before.length, after.length);
   let from = 0;
   while (from < least && before[from] === after[from] && (!stays || stays(after[from]!))) from += 1;
@@ -87,9 +97,7 @@ export function changedRun<Block>(
     last -= 1;
     next -= 1;
   }
-  const run = { from, before: last, after: next };
-  if (!stays) keep(before, after, run);
-  return run;
+  return { from, before: last, after: next };
 }
 
 /** `list` with `[from, before)` replaced by `now`. One copy, also for a list that grows. */

@@ -121,10 +121,18 @@ interface PlacedGeometryIndex {
 const PAGE_LINE_ORDINAL_SPAN = 1 << 20;
 
 interface PageGeometryContribution {
-  /** The index of controls whose blocks these are (`ControlIndex.version`). */
-  version: number;
   readonly blocks: readonly PlacedBlockBox[];
   readonly spans: readonly PlacedSpanBox[];
+}
+
+interface KnownContribution {
+  /**
+   * The last index of controls that asks for these blocks of the page (`ControlIndex.version`).
+   * Pages can share a contribution, but each has its own version: an undo brings a page back, and
+   * the controls that came in between can stand on other blocks of it.
+   */
+  version: number;
+  readonly contribution: PageGeometryContribution;
 }
 
 /**
@@ -134,7 +142,7 @@ interface PageGeometryContribution {
  * the blocks that controls ask for. It stays for another index that asks for the same blocks of
  * this page.
  */
-const pageGeometryContributions = new WeakMap<PageRecord, PageGeometryContribution>();
+const pageGeometryContributions = new WeakMap<PageRecord, KnownContribution>();
 
 /** The lists of blocks on a page that controls can stand on: its text, its header, its footer. */
 const listsOn = ({ fragments, header, footer }: PageRecord): PageRecord['fragments'][] => [
@@ -204,10 +212,10 @@ function pageContribution(
   work?: ContentControlBoundaryWork
 ): PageGeometryContribution {
   const cached = pageGeometryContributions.get(page);
-  if (cached?.version === index.version) return cached;
+  if (cached?.version === index.version) return cached.contribution;
   if (cached && change && cached.version === last?.version && !pageShowsAny(page, change.come)) {
     cached.version = index.version;
-    return cached;
+    return cached.contribution;
   }
   const { blocks: blockIds, paragraphs: paragraphIds } = index.holders;
   const blocks: PlacedBlockBox[] = [];
@@ -348,12 +356,8 @@ function pageContribution(
     offsetY = story.box.y - page.contentBox.y;
     visitAll(story.fragments);
   }
-  const contribution: PageGeometryContribution = {
-    version: index.version,
-    blocks,
-    spans,
-  };
-  pageGeometryContributions.set(page, contribution);
+  const contribution: PageGeometryContribution = { blocks, spans };
+  pageGeometryContributions.set(page, { version: index.version, contribution });
   return contribution;
 }
 
@@ -399,8 +403,7 @@ function contributionsOf(
     const now = read(at);
     const old = last.pages[at];
     if (old && old !== now && sameContribution(old, now)) {
-      old.version = now.version;
-      pageGeometryContributions.set(pages[at]!, old);
+      pageGeometryContributions.set(pages[at]!, { version: index.version, contribution: old });
       found[at] = old;
     } else found[at] = now;
   }

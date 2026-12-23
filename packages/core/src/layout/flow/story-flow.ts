@@ -293,13 +293,20 @@ export class StoryFlow {
   private held:
     (Pick<ListedPages, 'pages' | 'counts'> & Required<Pick<FlowStory, 'rooms'>>) | null = null;
 
+  /** `of`: the flow of the same story to go on from. It keeps its pages. */
   constructor(
     story: FlowStory,
-    private readonly fillPage: FillPage
+    private readonly fillPage: FillPage,
+    of?: StoryFlow
   ) {
-    this.source = new StorySource(story, fillPage);
-    this.flow = new PageFlow<PageContent>(this.source);
-    this.checked = !story.sizedByNumber;
+    this.source = of?.source ?? new StorySource(story, fillPage);
+    this.flow = new PageFlow<PageContent>(this.source, of?.flow);
+    this.checked = of?.checked ?? !story.sizedByNumber;
+  }
+
+  /** The same pages, for a version to go on from while this flow stays with its own. */
+  copy(): StoryFlow {
+    return new StoryFlow(this.source.story, this.fillPage, this);
   }
 
   /**

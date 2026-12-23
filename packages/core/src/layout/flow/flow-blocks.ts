@@ -124,14 +124,25 @@ interface Version {
 }
 
 export class FlowBlocks {
-  private readonly tables = new TableBoxes();
-  private last: Version | null = null;
-  private withoutText: FlowBlock | null = null;
+  /** The box of a table follows from the table and the pass, so copies share them. */
+  private readonly tables: TableBoxes;
+  private last: Version | null;
+  private withoutText: FlowBlock | null;
 
   constructor(
     private readonly id: string,
-    private readonly opensDocument: boolean
-  ) {}
+    private readonly opensDocument: boolean,
+    of?: FlowBlocks
+  ) {
+    this.tables = of?.tables ?? new TableBoxes();
+    this.last = of?.last ?? null;
+    this.withoutText = of?.withoutText ?? null;
+  }
+
+  /** The same blocks, for a version to go on from while this object stays with its own. */
+  copy(): FlowBlocks {
+    return new FlowBlocks(this.id, this.opensDocument, this);
+  }
 
   /**
    * The blocks of this version. `environment` names what pages read of the section beside its

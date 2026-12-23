@@ -49,7 +49,11 @@ const PAGES_PER_REPORT = 8;
 
 /** What a session keeps of the story between two commits. */
 export interface StoryState {
-  readonly flow: DocumentFlow;
+  flow: DocumentFlow;
+  /** The pages before the last edit that filled more than one, for the way back. */
+  earlier: DocumentFlow | null;
+  /** The document of the last pass. */
+  part: OoxmlPart | null;
   readonly sections: LayoutSession[];
   /** What the pages have from each section, by its number. */
   readonly pages: PageSection[];
@@ -120,6 +124,23 @@ function marksOf(
   return sameMarks(known.marks, marks) ? known.marks : marks;
 }
 
+/**
+ * Go on to the pages of `document`. An undo of a large paste brings back the paragraphs of the
+ * version before it, and so do a redo and a paste that is deleted: such a version goes on from the
+ * pages that it had. Answers the pages before an edit that goes on from the last version.
+ */
+function follow(state: StoryState, part: OoxmlPart, document: FlowDocument): DocumentFlow | null {
+  const { flow: last, earlier } = state;
+  // A document can have more than one pass: with other fonts, or with more of its list numbers.
+  const change = state.part === part ? 0 : last.changeTo(document);
+  state.part = part;
+  const isWayBack = earlier !== null && change > 0 && earlier.changeTo(document) < change;
+  if (isWayBack) [state.flow, state.earlier] = [earlier, last];
+  const before = change > 0 && !isWayBack ? last.copy() : null;
+  state.flow.follow(document);
+  return before;
+}
+
 /** The layout of the body. */
 export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
   const { revision, options, notes } = input;
@@ -130,6 +151,8 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
 
   const state: StoryState = session?.story ?? {
     flow: new DocumentFlow(),
+    earlier: null,
+    part: null,
     sections: [],
     pages: [],
     notes: null,
@@ -214,7 +237,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
   state.sections.length = count;
   state.pages.length = count;
 
-  const { flow } = state;
   /** Pages after `completed` are those of the last layout, and keep its numbers until they stand. */
   const finalize = (pages: readonly PageRecord[], completed: number): SemanticLayout =>
     relabelListMarkers(
@@ -223,7 +245,9 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
       options.measurer,
       completed
     );
-  flow.follow(documentOf(input, state, prepared, cited, evenAndOddHeaders));
+  const document = documentOf(input, state, prepared, cited, evenAndOddHeaders);
+  const before = follow(state, input.part, document);
+  const { flow } = state;
   // A host with a frame to show takes the pages that stand and lets the pass go on after it.
   const { pageAfterView } = options;
   // Its pages are final once they stand. Notes and floats can wait for what comes below them.
@@ -233,6 +257,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
   let reported = 0;
   // An edit can leave the pages near the view as they stand. They show before the first step.
   for (let stood = true; stood || flow.step(); stood = false) {
+    if (before && flow.filled === 2) state.earlier = before;
     const { ready, settled } = flow;
     if (stood && (settled || ready === 0)) continue;
     const inTable = isPlain && flow.endsInLongTable;
