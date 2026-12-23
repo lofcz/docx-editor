@@ -88,7 +88,7 @@ export function changedRun<Block>(
 }
 
 /** `list` with `[from, before)` replaced by `now`. One copy, also for a list that grows. */
-export function withRun<Item>(
+export function spliced<Item>(
   list: readonly Item[],
   from: number,
   before: number,
@@ -99,6 +99,17 @@ export function withRun<Item>(
   next.copyWithin(from + now.length, before, list.length);
   for (let at = 0; at < now.length; at += 1) next[from + at] = now[at]!;
   next.length = list.length + now.length - (before - from);
+  return next;
+}
+
+/** The next version of `list`, as {@link spliced} makes it. The run is known to its readers. */
+export function withRun<Item>(
+  list: readonly Item[],
+  from: number,
+  before: number,
+  now: readonly Item[]
+): Item[] {
+  const next = spliced(list, from, before, now);
   keep(list, next, shortest(list, next, { from, before, after: from + now.length }));
   return next;
 }

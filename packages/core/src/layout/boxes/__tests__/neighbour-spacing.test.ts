@@ -223,7 +223,8 @@ describe('the space between neighbours', () => {
     const { prepared } = session.prepass as SectionPrepass;
     expect(prepared.length).toBeGreaterThan(10);
     const spaces = factSpaces(prepared, styles);
-    expect(spaces).toEqual(flowSpaces(prepared, styles));
+    // The pass keeps the blocks as they are on their own. The spacing of a list is their neighbours'.
+    expect(spaces).toEqual(flowSpaces(resolveListAutoSpacing(prepared, undefined, styles), styles));
     // The runs are not trivial: some spaces go and some stay.
     expect(spaces.some((space) => space?.before === 0)).toBe(true);
     expect(spaces.some((space) => (space?.before ?? 0) > 0)).toBe(true);

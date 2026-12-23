@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { changedRun, joinRuns, withRun, type BlockRun } from '../block-run.ts';
+import { changedRun, joinRuns, spliced, withRun, type BlockRun } from '../block-run.ts';
 
 test('a replaced run gives the list that slices give, and is found again', () => {
   const list = Array.from({ length: 9 }, (_, at) => at);
@@ -79,4 +79,11 @@ test('runs of changes in a row are those that a comparison finds, or hold them',
     if (least.from < last.length) expect(run.from).toBeLessThanOrEqual(least.from);
     expect(run.after - run.before).toBe(last.length - blocks.length);
   }
+});
+
+test('a copy that is still written to has no kept run', () => {
+  const blocks = blocksOf(100);
+  const next = spliced(blocks, 10, 11, [{ at: -1 }]);
+  next[50] = { at: -2 };
+  expect(changedRun(blocks, next)).toEqual({ from: 10, before: 51, after: 51 });
 });

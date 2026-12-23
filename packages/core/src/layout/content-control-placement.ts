@@ -5,7 +5,7 @@
 // another one makes the records again whose control changed or that stand on a changed page, and
 // takes the others from the last placement.
 
-import { withRun, type BlockRun } from './block-run.ts';
+import { spliced, type BlockRun } from './block-run.ts';
 import type { ControlChange, ControlIndex } from './content-control-boundary-parts.ts';
 import type { CollectedControl } from './content-control-collection.ts';
 import type { ContentControlBoundaryRecord } from './semantic-records.ts';
@@ -211,9 +211,9 @@ export function placeControls<Page extends PageShare, Geometry>(
     for (const { pageIndex } of fragments) listed.add(pageIndex);
   };
   for (let at = run.from; at < run.before; at += 1) list(last.contentControls[at]!);
-  // Every place of the run gets its record below.
+  // Every place of the run gets its record below, and some other places another one.
   const none = new Array<ContentControlBoundaryRecord>(run.after - run.from);
-  const records = withRun(last.contentControls, run.from, run.before, none);
+  const records = spliced(last.contentControls, run.from, run.before, none);
   if (open.length > 0) {
     const near = new Set(changed.pages);
     const isNear = (at: number): boolean =>
