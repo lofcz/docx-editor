@@ -1,5 +1,6 @@
 import { measureMinimumFont, paragraphPaintFactor } from './browser-font-size.ts';
 import {
+  finished,
   movedPageBodies,
   retainedPage,
   retainPageTargets,
@@ -119,7 +120,13 @@ import {
 import { paintPageChangeBars, type ChangeBarsMode } from './semantic-paint-change-bars.ts';
 import { applyHeaderFooterPaintChrome } from './semantic-paint-hf-chrome.ts';
 import { sheetPage } from '../layout/flow/view/page-place.ts';
-import { sheetContext, sheetsToDraw, type DrawnSheet } from './semantic-paint-sheets.ts';
+import {
+  grownPage,
+  sheetContext,
+  sheetsToDraw,
+  type DrawnSheet,
+  type GrowingSheet,
+} from './semantic-paint-sheets.ts';
 import { paragraphSetKey } from './paragraph-set-key.ts';
 import { paintTextOnly } from './semantic-paint-text-only.ts';
 import { characterFillLayer } from './semantic-paint-character-fill.ts';
@@ -272,6 +279,8 @@ function aliasIdentity(alias: (family: string) => unknown): string {
  * The painted pages ARE the editable surface, so everything here is presentation-only — nothing
  * set through these options is ever serialised back into the document.
  */
+const UNFINISHED = 'data-docx-unfinished';
+
 export interface PaintOptions {
   readonly unsupportedOwnerPartName?: (nodeId: string) => string;
   readonly includePartial?: boolean;
@@ -300,6 +309,8 @@ export interface PaintOptions {
    * painted with the others when something else than the text of the pages changed.
    */
   readonly waiting?: ReadonlySet<number>;
+  /** One more sheet, which takes on some of its blocks and stays unfinished until it has all. */
+  readonly growing?: GrowingSheet;
   /**
    * Family-alias lookup for fonts the host registered on behalf of THIS document (see
    * {@link PaintContext.fontAlias}). Painted runs emit the alias ahead of the declared
@@ -1869,7 +1880,7 @@ function adoptPageBlocks(
   // The margin rules are a page-level overlay over the adopted blocks, so they are the one
   // piece of the sheet a block change can move; left alone when it did not.
   reconcileSheetChangeBars(document, retained.element, page, options);
-  return retainedPage(view, { ...retained, content, blocks });
+  return retainedPage(view, { ...retained, content, blocks }, page);
 }
 
 /**
@@ -2019,7 +2030,7 @@ export function paintSemanticLayoutWithAuthorSlots(
   const chromeChanged = previous?.chromeKey !== chromeKey;
   // Without word from the surface, a layout follows the one that this container shows.
   const layoutPages = previous ? pagesAfter(previous.layoutPages, layout) : pagesOf(layout);
-  const drawn = sheetsToDraw(layoutPages, options.materialize, options.waiting);
+  const drawn = sheetsToDraw(layoutPages, options.materialize, options.waiting, options.growing);
   /** The sheet in the DOM that shows a page, wherever it stood. */
   const priorOf = (id: string): RetainedPage | undefined => previous?.byId.get(id);
   /** The sheet that stays as it is, for a page that waits. */
@@ -2051,8 +2062,17 @@ export function paintSemanticLayoutWithAuthorSlots(
   const left = new Map(
     drawn.flatMap((sheet) => (leftOf(sheet) ? [[leftOf(sheet)!, sheet.view.index]] : []))
   );
+  /** What this paint shows of a sheet. */
+  const shownOf = ({ view, grows }: DrawnSheet): PageRecord => {
+    const page = sheetPage(view);
+    if (grows === undefined) return page;
+    const prior = parametersUnchanged ? priorOf(view.id) : undefined;
+    if (!prior?.materialized) return grownPage(page, 0, grows);
+    // One that was finished before only changed. A host can have elements there, so it goes at once.
+    return finished(prior) ? page : grownPage(page, prior.record.fragments.length, grows);
+  };
   const filled = drawn.flatMap((sheet) =>
-    sheet.materialized && !leftOf(sheet) ? sheetPage(sheet.view) : []
+    sheet.materialized && !leftOf(sheet) ? shownOf(sheet) : []
   );
   // A sheet that waits gives no block away: it is compared with what it shows later.
   const sources = parametersUnchanged
@@ -2068,7 +2088,8 @@ export function paintSemanticLayoutWithAuthorSlots(
       filled,
       (page) => {
         const prior = parametersUnchanged ? priorOf(page.id) : undefined;
-        return prior?.view.index === page.index ? prior : undefined;
+        // A sheet that is painted in part holds nothing of a host.
+        return prior?.view.index === page.index && finished(prior) ? prior : undefined;
       },
       !chromeChanged,
       resolved.scale,
@@ -2096,11 +2117,18 @@ export function paintSemanticLayoutWithAuthorSlots(
       if (reusable && prior.view === view) return prior;
       return retainedPage(view, { materialized, element });
     }
-    const page = sheetPage(view);
-    if (parametersUnchanged && reusable && prior.view.record === view.record) {
+    const page = shownOf(sheet);
+    if (
+      parametersUnchanged &&
+      reusable &&
+      prior.view.record === view.record &&
+      prior.record.fragments === page.fragments
+    ) {
       if (prior.record === page && !chromeChanged)
-        return prior.view === view ? prior : retainPageTargets(prior, retainedPage(view, prior));
-      const placed = retainedPage(view, prior);
+        return prior.view === view
+          ? prior
+          : retainPageTargets(prior, retainedPage(view, prior, page));
+      const placed = retainedPage(view, prior, page);
       // Change bars stand on the outer side, which follows from the page's place.
       if (options.facingPages && (prior.view.index - view.index) % 2 !== 0)
         reconcileSheetChangeBars(document, prior.element, page, resolved);
@@ -2126,7 +2154,7 @@ export function paintSemanticLayoutWithAuthorSlots(
         !chromeChanged &&
         prior.content?.parentElement === prior.element
       ) {
-        return retainPageTargets(prior, retainedPage(view, prior));
+        return retainPageTargets(prior, retainedPage(view, prior, page));
       }
       const kept =
         retainedLayer ||
@@ -2139,7 +2167,7 @@ export function paintSemanticLayoutWithAuthorSlots(
         );
       const roots = reservedRoots?.pages.get(page.index);
       const adopted = roots
-        ? retainedPage(view, { ...prior, blocks: roots.apply() })
+        ? retainedPage(view, { ...prior, blocks: roots.apply() }, page)
         : kept
           ? adoptPageBlocks(
               document,
@@ -2171,9 +2199,14 @@ export function paintSemanticLayoutWithAuthorSlots(
       movedRows,
       incoming.get(view.id)
     );
-    return retainedPage(view, { materialized, element, ...painted });
+    return retainedPage(view, { materialized, element, ...painted }, page);
   });
   const visible = pages.filter((entry) => entry.materialized);
+  // For whoever reads the page: a built sheet with this mark does not show all of its blocks yet.
+  for (const page of visible) {
+    if (page.element.hasAttribute(UNFINISHED) === finished(page))
+      page.element.toggleAttribute(UNFINISHED);
+  }
   retainedPaints.set(container, {
     visible,
     activeHeaderFooterRId: resolved.activeHeaderFooterRId,
@@ -2185,7 +2218,10 @@ export function paintSemanticLayoutWithAuthorSlots(
     layoutPages,
     scale: resolved.scale,
     ariaHidden: resolved.ariaHidden,
-    waiting: new Set(left.values()),
+    waiting: new Set([
+      ...left.values(),
+      ...visible.flatMap((page) => (finished(page) ? [] : page.view.index)),
+    ]),
   });
   container.dataset.revision = String(layout.revision);
 

@@ -5,7 +5,11 @@
 
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import type { PageView } from '../layout/flow/layout-reader.ts';
-import type { PageRecord } from '../layout/semantic-records.ts';
+import {
+  paragraphFragmentsOfBlocks,
+  type BlockFragmentRecord,
+  type PageRecord,
+} from '../layout/semantic-records.ts';
 
 /** Empty sheets kept on each side of the painted ones, so a quick scroll meets paper. */
 const PAPER_AROUND = 8;
@@ -18,18 +22,55 @@ export interface DrawnSheet {
   readonly materialized: boolean;
   /** The sheet can stay as it was painted, whatever it shows now. */
   readonly waits: boolean;
+  /** How much a sheet out of view takes on in this paint, in the measure of `weightOf`. */
+  readonly grows?: number;
+}
+
+/** A sheet that is painted in steps, so that no step takes long. */
+export interface GrowingSheet {
+  readonly index: number;
+  readonly weight: number;
+}
+
+/** About how many elements a block paints: its lines, and the runs in them. */
+function weightOf(block: BlockFragmentRecord): number {
+  let weight = 1;
+  for (const { lines } of block.kind === 'paragraph'
+    ? [block]
+    : paragraphFragmentsOfBlocks([block], true))
+    for (const line of lines) weight += 1 + line.spans.length;
+  return weight;
+}
+
+const parts = new WeakMap<PageRecord, PageRecord>();
+
+/** The page with its first blocks: those it `shows` and the next ones up to a weight. */
+export function grownPage(page: PageRecord, shows: number, weight: number): PageRecord {
+  let count = Math.min(shows, page.fragments.length);
+  let taken = 0;
+  while (count < page.fragments.length && (taken === 0 || taken < weight)) {
+    taken += weightOf(page.fragments[count]!);
+    count += 1;
+  }
+  if (count === page.fragments.length) return page;
+  const last = parts.get(page);
+  if (last?.fragments.length === count) return last;
+  const part = { ...page, fragments: page.fragments.slice(0, count) };
+  parts.set(page, part);
+  return part;
 }
 
 /** The painted sheets with paper around them, in order. Without a viewport: every sheet. */
 export function sheetsToDraw(
   pages: LayoutPages,
   materialize: ReadonlySet<number> | undefined,
-  waiting: ReadonlySet<number> = NONE
+  waiting: ReadonlySet<number> = NONE,
+  growing?: GrowingSheet
 ): readonly DrawnSheet[] {
   const all = materialize
     ? new Set<number>()
     : new Set(Array.from({ length: pages.count }, (_, at) => at));
-  for (const index of [...(materialize ?? []), ...waiting]) {
+  for (const index of [...(materialize ?? []), ...waiting, ...(growing ? [growing.index] : [])]) {
     const from = Math.max(0, index - PAPER_AROUND);
     const to = Math.min(pages.count, index + PAPER_AROUND + 1);
     for (let at = from; at < to; at += 1) all.add(at);
@@ -38,8 +79,10 @@ export function sheetsToDraw(
     .sort((left, right) => left - right)
     .map((index) => ({
       view: pages.page(index)!,
-      materialized: (materialize?.has(index) ?? true) || waiting.has(index),
+      materialized:
+        (materialize?.has(index) ?? true) || waiting.has(index) || growing?.index === index,
       waits: waiting.has(index),
+      ...(growing?.index === index ? { grows: growing.weight } : {}),
     }));
 }
 

@@ -3060,11 +3060,16 @@ export function mountPaginatedSurface(
     timers,
     inputPending: () => hasPendingBrowserInput(false),
     paint: fieldScope.wrap(() => {
-      if (!destroyed) rematerialize();
+      if (!destroyed) followViewport(true);
     }),
+    now,
   });
-  /** The sheets that a paint after a key leaves for later, or null when it paints all of them. */
-  function sheetsForLater(anchoredTop?: number, caretPage?: number): SheetSplit | null {
+  /** The sheets that a paint leaves for later, or null when it paints all of them. */
+  function sheetsForLater(
+    scrolled: boolean,
+    anchoredTop?: number,
+    caretPage?: number
+  ): SheetSplit | null {
     if (
       !viewportSet ||
       !materializedSet ||
@@ -3082,6 +3087,7 @@ export function mountPaginatedSurface(
       now: pagesOf(currentLayout),
       near: viewportSet,
       inView: () => visiblePages(true, anchoredTop, caretPage, 0),
+      scrolled,
     });
   }
   /** An edit may move the caret within the same page without going through `setSelection`. */
@@ -3224,12 +3230,13 @@ export function mountPaginatedSurface(
         ? caretView.follow(true, 'caret', materializedSet)
         : undefined;
     viewportSet = visiblePages(true, disclosureScroll?.top, caretPage);
-    const later = viewportOnly ? null : sheetsForLater(disclosureScroll?.top, caretPage);
+    const later = sheetsForLater(viewportOnly, disclosureScroll?.top, caretPage);
     if (!later) waitingSheets.done();
+    const painted = later?.painted ?? viewportSet;
     materializedSet =
       viewportOnly && currentLayout === paintedLayout
-        ? retainAdjacentPages(currentLayout, viewportSet, materializedSet)
-        : (later?.painted ?? viewportSet);
+        ? retainAdjacentPages(currentLayout, painted, materializedSet)
+        : painted;
     // Shared furniture: keep the visual occurrence on a built page before paint marks
     // `data-docx-hf-active`, so scroll cannot leave the caret host on a dematerialized sheet.
     hfScope?.reconcileOccurrence();
@@ -3242,6 +3249,7 @@ export function mountPaginatedSurface(
     paintedLayout = layout;
     paintedScale = scale;
     paintedMinimumFontPx = viewportBinding?.minimumFontPx() ?? 0;
+    const buildBegan = now();
     const written = paintSemanticLayoutWithAuthorSlots(
       pagesLayer,
       layout,
@@ -3255,6 +3263,7 @@ export function mountPaginatedSurface(
         ...(options.defaultFontFamily ? { defaultFontFamily: options.defaultFontFamily } : {}),
         materialize: materializedSet,
         ...(later?.waiting.size ? { waiting: later.waiting } : {}),
+        ...(later?.growing ? { growing: later.growing } : {}),
         ariaHidden: false,
         drawingStrings,
         ...unsupportedElementPaintOptions(unsupportedProjection, session),
@@ -3280,16 +3289,17 @@ export function mountPaginatedSurface(
       'attribute',
       paintObservers.preparePaint()
     );
+    const builtMs = now() - buildBegan;
     paintTurn.written();
     let waitingPages: ReadonlySet<number> | undefined;
     if (later) {
       const left = waitingPagesOf(pagesLayer);
-      waitingSheets.left(left);
+      waitingSheets.left(left, builtMs);
       if (left.size > 0) waitingPages = left;
-      if (left.size < later.waiting.size)
-        materializedSet = new Set(
-          [...later.painted, ...later.waiting].filter((index) => !left.has(index))
-        );
+      const { waiting, growing } = later;
+      const asked = growing ? [...waiting, growing.index] : [...waiting];
+      const finished = asked.filter((index) => !left.has(index));
+      if (finished.length > 0) materializedSet = new Set([...materializedSet!, ...finished]);
     }
     // Paint just rebuilt every span, so the caret's field lost its mark with the old DOM.
     textboxEditing?.syncDom();
@@ -3357,6 +3367,11 @@ export function mountPaginatedSurface(
    * not report a state change: nothing about the document, selection or revision moved.
    */
   function rematerialize(): void {
+    followViewport(false);
+  }
+
+  /** `step` paints some more of the sheets near the view, also when the view did not move. */
+  function followViewport(step: boolean): void {
     // The scroll-driven repaint can adopt a pending DOM gesture (adoptBeforePaint),
     // which moves the selection without passing `setSelection`'s buffer guard;
     // landing queued typing here first closes that window. The layout flush rides
@@ -3379,12 +3394,17 @@ export function mountPaginatedSurface(
       return;
     const nextSet = visiblePages();
     if (
+      !step &&
       currentLayout === paintedLayout &&
       materializedExtent &&
-      !waitingSheets.any() &&
       !fontMinimumChanged()
     ) {
-      if (equalPageSets(nextSet, viewportSet)) return;
+      if (equalPageSets(nextSet, viewportSet)) {
+        if (!waitingSheets.any()) return;
+        const seen = visiblePages(true, undefined, undefined, 0);
+        if (seen && [...seen].every((index) => materializedSet?.has(index)))
+          return waitingSheets.hurry();
+      }
       const built = retainAdjacentPages(currentLayout, nextSet, materializedSet);
       if (
         equalPageSets(built, materializedSet) &&

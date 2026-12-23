@@ -6,6 +6,7 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
 import { expect, test } from 'bun:test';
 import { hitTestSheet } from '../../layout/semantic-hit-test.ts';
+import { waitingPagesOf } from '../../output/semantic-paint-retained.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
 import { continueProgressiveOpen, progressiveOpenPending } from '../surface-progressive-open.ts';
 import { docx } from './paginated-surface-fixtures.ts';
@@ -48,7 +49,10 @@ function open() {
       const check = checkPaintedText(surface, container, layout);
       expect(check.difference).toBe(null);
       expect(check.lines).toBeGreaterThan(0);
-      for (const content of pages.querySelectorAll<HTMLElement>('.docx-page-content'))
+      // The check above makes sure that a sheet which still waits is out of view.
+      const waiting = waitingPagesOf(pages);
+      for (const content of pages.querySelectorAll<HTMLElement>('.docx-page-content')) {
+        if (waiting.has(Number(content.parentElement!.dataset.pageIndex))) continue;
         for (const drawn of content.children as Iterable<HTMLElement>) {
           const { paragraphId } = drawn.dataset;
           if (!paragraphId) continue;
@@ -57,6 +61,7 @@ function open() {
           const x = parseFloat(content.style.left) + 2;
           expect(hitTestSheet(layout, { x, y })?.position.paragraphId).toBe(paragraphId);
         }
+      }
       for (const drawn of pages.querySelectorAll<HTMLElement>('.docx-paragraph-fragment'))
         seen.add(drawn.dataset.paragraphId!);
     }

@@ -3,6 +3,7 @@
 //
 // Sheets are found by `data-page-index` and lines by `data-line-id`, never by their place.
 
+import { waitingPagesOf } from '../../output/semantic-paint-retained.ts';
 import { paragraphFragmentsOfBlocks } from '../../layout/semantic-records.ts';
 import type { LineRecord, PageRecord, SemanticLayout } from '../../layout/semantic-records.ts';
 import { partOfNodeId } from '../surface-scope.ts';
@@ -53,10 +54,17 @@ export function checkPaintedText(
     return text;
   };
   const built = '[data-page-index][data-materialized="true"]';
+  const layer = container.querySelector('.docx-pages');
+  const waiting = layer ? waitingPagesOf(layer) : undefined;
   for (const sheet of container.querySelectorAll<HTMLElement>(built)) {
     const at = Number(sheet.dataset.pageIndex);
     const page = layout.pages[at];
     if (!page) return { difference: `page ${at} is painted and not in the layout`, lines };
+    // A sheet out of view can be built in steps, or wait for a pause of the keys. In view, never.
+    if (waiting?.has(at)) {
+      if (inView(sheet)) return { difference: `page ${at} is in view and not finished`, lines };
+      continue;
+    }
     for (const line of linesOf(page)) {
       const wanted = line.spans.filter(isStored);
       const where = `page ${at}, line ${line.id}`;
@@ -75,6 +83,14 @@ export function checkPaintedText(
     }
   }
   return { difference: null, lines };
+}
+
+/** Whether a part of the sheet stands on the screen, by the places that the surface wrote. */
+function inView(sheet: HTMLElement): boolean {
+  const scroller = sheet.closest<HTMLElement>('.docx-editor__scroll-container');
+  if (!scroller) return true;
+  const top = parseFloat(sheet.style.top) - scroller.scrollTop;
+  return top < scroller.clientHeight && top + parseFloat(sheet.style.height) > 0;
 }
 
 /** Whether `text` can be read in `shown` in order, with other characters between. */

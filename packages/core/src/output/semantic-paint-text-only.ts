@@ -10,6 +10,7 @@ import type { BlockFragmentRecord, PageRecord } from '../layout/semantic-records
 import { planParagraphPatch, type RepaintParagraph } from './semantic-paint-paragraph-children.ts';
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
 import {
+  finished,
   retainedPage,
   retainPageTargets,
   retainedPaints,
@@ -89,10 +90,13 @@ export function paintTextOnly(
   const changed = new Set<string>();
   const replaced = new Map<RetainedPage, RetainedPage>();
   for (let at = 0; at < drawn.length; at += 1) {
-    const { view, materialized, waits } = drawn[at]!;
+    const { view, materialized, waits, grows } = drawn[at]!;
     const prior = retained.pages[at]!;
     if (prior.view.id !== view.id || prior.materialized !== materialized) return null;
-    if (prior.view === view || (waits && materialized)) continue;
+    if (waits && materialized) continue;
+    // A sheet that is painted in part, or was until now, gets more blocks.
+    if (grows !== undefined || (prior.materialized && !finished(prior))) return null;
+    if (prior.view === view) continue;
     if (prior.view.index !== view.index || prior.view.top !== view.top) return null;
     if (!materialized || prior.view.record === view.record) {
       replaced.set(prior, retainPageTargets(prior, retainedPage(view, prior)));

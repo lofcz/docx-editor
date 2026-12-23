@@ -42,17 +42,22 @@ export interface RetainedPage {
  */
 export function retainedPage(
   view: PageView,
-  { materialized, element, content, blocks }: Omit<RetainedPage, 'view' | 'record'>
+  { materialized, element, content, blocks }: Omit<RetainedPage, 'view' | 'record'>,
+  /** Less than the page only while a sheet out of view is painted in steps. */
+  record = sheetPage(view)
 ): RetainedPage {
   return {
     view,
-    record: sheetPage(view),
+    record,
     materialized,
     element,
     ...(content ? { content } : {}),
     ...(blocks ? { blocks } : {}),
   };
 }
+
+/** Whether a sheet shows its whole page. A sheet that is painted in steps does not yet. */
+export const finished = ({ view, record }: RetainedPage): boolean => record === sheetPage(view);
 
 interface RetainedPaint {
   readonly scale: number;
@@ -69,7 +74,7 @@ interface RetainedPaint {
   readonly visible: readonly RetainedPage[] | undefined;
   readonly activeHeaderFooterRId: string | undefined;
   readonly activeHeaderFooterPageIndex: number | undefined;
-  /** The sheets that the last paint left with what they showed, by page index. */
+  /** By page index: sheets left with what they showed, and one that is painted in part. */
   readonly waiting: ReadonlySet<number>;
 }
 
