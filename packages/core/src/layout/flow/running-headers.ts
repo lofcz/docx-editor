@@ -2,11 +2,12 @@
 // the last text in a style that the page holds, else the nearest one before the page, else the
 // next one after it.
 //
-// The text is found from the page's own blocks outwards, so a page costs the way to the nearest
-// such paragraph and not a walk through the story. It decides the page only where the header
+// A page looks among its own blocks, then for the nearest place before or after it in a list that
+// each version of the story makes once. It decides the page only where the header
 // takes another height with it (`PageEnvironment.settle`).
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import { currentFieldResultsMode } from '../../store/package/field-result-mode.ts';
 import {
   occurrenceSettings,
   occurrenceValue,
@@ -19,9 +20,12 @@ import { characterStyleFields, type CharacterStyleField } from '../field-charact
 import type { FieldPageContext } from '../field-page-furniture.ts';
 import { formatRefText } from '../field-ref-format.ts';
 import type { ResolvedListItem } from '../list-resolve.ts';
+import { mergeBoundariesOf } from '../merged-paragraph-ranges.ts';
 import type { PageFurniture } from '../page-furniture-insets.ts';
 import { walkStoryParagraphs } from '../story-paragraph-walk.ts';
+import { paragraphMergeGroupOf } from '../story-roots.ts';
 import type { StyleCascadeTable } from '../style-cascade.ts';
+import { styleSeparatorMembersOf } from '../style-separator-group.ts';
 import type { FlowBlock, PlacedBox } from './page-filler.ts';
 import { isPlainBox } from './plain-block.ts';
 
@@ -40,10 +44,18 @@ interface Query {
   readonly style: string;
 }
 
+/** A text in the offsets of its block, where a page can hold a part of it. */
+type BlockText = Occurrence & { readonly block: string };
+
 /** Text longer than this keeps the result that the file holds. */
 const MAX_VALUE = 4096;
 
 export class RunningHeaders {
+  private readonly texts = new WeakMap<FlowBlock['box'], readonly BlockText[]>();
+  private readonly places = new WeakMap<RunningStory, ReadonlyMap<string, readonly number[]>>();
+
+  private readonly fieldResults = currentFieldResultsMode();
+
   private constructor(
     private readonly queries: readonly Query[],
     private readonly settings: OccurrenceSettings
@@ -72,7 +84,28 @@ export class RunningHeaders {
         .map(({ style }) => style)
         .filter((style) => styles.styles.get(style)?.type === 'paragraph')
     );
-    return new RunningHeaders(queries, occurrenceSettings(styles, options, paragraphStyles));
+    const settings = occurrenceSettings(styles, options, paragraphStyles);
+    // The same fields with the same settings keep what is known of the blocks.
+    const before = latest.get(styles);
+    if (before?.asksFor(queries, settings)) return before;
+    const own = new RunningHeaders(queries, settings);
+    latest.set(styles, own);
+    return own;
+  }
+
+  private asksFor(queries: readonly Query[], settings: OccurrenceSettings): boolean {
+    const { options, paragraphStylesKey } = this.settings;
+    return (
+      this.fieldResults === currentFieldResultsMode() &&
+      paragraphStylesKey === settings.paragraphStylesKey &&
+      options.displayMode === settings.options.displayMode &&
+      options.revisionAuthorFilter === settings.options.revisionAuthorFilter &&
+      this.queries.length === queries.length &&
+      this.queries.every(
+        ({ field, style }, at) =>
+          field.key === queries[at]!.field.key && style === queries[at]!.style
+      )
+    );
   }
 
   /** What the fields show on a page with these parts of blocks. */
@@ -87,7 +120,7 @@ export class RunningHeaders {
       [first.block, first],
     ]);
     const here = this.occurrencesBetween(story, from, to).filter((occurrence) =>
-      standsIn(occurrence, parts.get(occurrence.paragraphId), last)
+      standsIn(occurrence, parts.get(occurrence.block), last)
     );
     for (const { field, style } of this.queries) {
       const own = here.filter((occurrence) => occurrence.style === style);
@@ -139,8 +172,8 @@ export class RunningHeaders {
     return { ...furniture, headers };
   }
 
-  private occurrencesBetween(story: RunningStory, from: number, to: number): readonly Occurrence[] {
-    const found: Occurrence[] = [];
+  private occurrencesBetween(story: RunningStory, from: number, to: number): readonly BlockText[] {
+    const found: BlockText[] = [];
     for (let at = from; at <= to; at += 1) {
       const block = story.blockAt(at);
       if (block) found.push(...this.occurrencesOf(block));
@@ -153,27 +186,75 @@ export class RunningHeaders {
     style: string,
     from: number,
     step: 1 | -1,
-    counts: (occurrence: Occurrence) => boolean
-  ): Occurrence | undefined {
-    for (let at = from; ; at += step) {
-      const block = story.blockAt(at);
-      if (!block) return undefined;
-      const found = this.occurrencesOf(block).filter(
+    counts: (occurrence: BlockText) => boolean
+  ): BlockText | undefined {
+    const places = this.placesOf(story).get(style) ?? [];
+    let next = firstFrom(places, step > 0 ? from : from + 1) - (step > 0 ? 0 : 1);
+    for (; next >= 0 && next < places.length; next += step) {
+      const at = places[next]!;
+      const found = this.occurrencesOf(story.blockAt(at)!).filter(
         (occurrence) => occurrence.style === style && (at !== from || counts(occurrence))
       );
       if (found.length > 0) return step > 0 ? found[0] : found[found.length - 1];
     }
+    return undefined;
   }
 
-  private occurrencesOf({ box }: FlowBlock): readonly Occurrence[] {
+  /** The blocks that hold text in each style, in order. */
+  private placesOf(story: RunningStory): ReadonlyMap<string, readonly number[]> {
+    const known = this.places.get(story);
+    if (known) return known;
+    const places = new Map(this.queries.map(({ style }) => [style, [] as number[]]));
+    for (let at = 0, block = story.blockAt(0); block; block = story.blockAt((at += 1)))
+      for (const { style } of this.occurrencesOf(block)) {
+        const own = places.get(style);
+        if (own && own[own.length - 1] !== at) own.push(at);
+      }
+    this.places.set(story, places);
+    return places;
+  }
+
+  private occurrencesOf(block: FlowBlock): readonly BlockText[] {
+    let texts = this.texts.get(block.box);
+    if (!texts) this.texts.set(block.box, (texts = this.readOccurrences(block)));
+    return texts;
+  }
+
+  private readOccurrences({ id, box }: FlowBlock): readonly BlockText[] {
     if (isPlainBox(box)) return [];
     const content = box.input.content as OoxmlElement;
-    if (content.kind === 'paragraph') return paragraphOccurrences(content, this.settings);
+    if (content.kind === 'paragraph')
+      return joinedParagraphs(content).flatMap(({ paragraph, base }) =>
+        paragraphOccurrences(paragraph, this.settings).map((own) => ({
+          ...own,
+          block: id,
+          start: own.start + base,
+          end: own.end + base,
+        }))
+      );
     return [...walkStoryParagraphs([content])].flatMap((paragraph) =>
-      paragraphOccurrences(paragraph, this.settings)
+      paragraphOccurrences(paragraph, this.settings).map((own) => ({ ...own, block: '' }))
     );
   }
 }
+
+/**
+ * The paragraphs that stand as one, because a mark between them is hidden or removed. Each has a
+ * style and texts of its own. A field that goes over several paragraphs is read as a whole.
+ */
+function joinedParagraphs(
+  paragraph: OoxmlElement
+): readonly { readonly paragraph: OoxmlElement; readonly base: number }[] {
+  const separated = styleSeparatorMembersOf(paragraph);
+  if (separated) return separated;
+  const group = paragraphMergeGroupOf(paragraph);
+  if (!group || group.fieldCode) return [{ paragraph, base: 0 }];
+  const { members } = mergeBoundariesOf(group);
+  return group.members.map((member, at) => ({ paragraph: member, base: members[at]!.base }));
+}
+
+/** The last headers of a document, by its styles. */
+const latest = new WeakMap<StyleCascadeTable, RunningHeaders>();
 
 const fieldsByRoot = new WeakMap<object, readonly CharacterStyleField[]>();
 function fieldsOf(root: OoxmlElement): readonly CharacterStyleField[] {
@@ -182,9 +263,20 @@ function fieldsOf(root: OoxmlElement): readonly CharacterStyleField[] {
   return fields;
 }
 
+/** The index of the first place that is not before `at`. */
+function firstFrom(places: readonly number[], at: number): number {
+  let [low, high] = [0, places.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (places[middle]! < at) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 /** The first or the last paragraph of a page can stand on it in part. */
 function standsIn(
-  { start, end }: Occurrence,
+  { start, end }: BlockText,
   part: PlacedBox | undefined,
   last: PlacedBox
 ): boolean {
@@ -195,5 +287,5 @@ function standsIn(
 }
 
 /** Of the block that the page starts in: an earlier page holds all of it. */
-const endsBefore = ({ paragraphId, end }: Occurrence, first: PlacedBox): boolean =>
-  paragraphId === first.block && end <= first.from.offset;
+const endsBefore = ({ block, end }: BlockText, first: PlacedBox): boolean =>
+  block === first.block && end <= first.from.offset;
