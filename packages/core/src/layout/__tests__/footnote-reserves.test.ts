@@ -3,7 +3,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
 import { describe, expect, test } from 'bun:test';
-import { zipSync, strToU8 } from 'fflate';
+import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { readOoxmlPackage } from '../../store/package/ooxml-package.ts';
 import { resolveNotesPart } from '../../store/package/note-references.ts';
 import { TreePackageStore } from '../../store/store/tree-package-store.ts';
@@ -13,7 +13,7 @@ import {
   resolveFootnoteProperties,
 } from '../../store/package/note-properties.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
-import { createLayoutSession } from '../layout-session.ts';
+import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { enumerateDocumentSections } from '../section-properties.ts';
 import {
@@ -598,6 +598,50 @@ describe('incremental notes layout (reserve persistence)', () => {
         })),
       }))
     );
+
+  test('a reference that comes or goes lays out the sheet below it again', () => {
+    // The block with the reference keeps its height, so only the note tells the sheets apart.
+    const lines = (count: number, from: number) =>
+      Array.from(
+        { length: count },
+        (_, at) => `<w:p><w:r><w:t>Line ${from + at}</w:t></w:r></w:p>`
+      ).join('');
+    const block = (inTable: boolean, noted: boolean) => {
+      const text = `<w:p><w:r><w:t>Block</w:t>${noted ? '<w:footnoteReference w:id="1"/>' : ''}</w:r></w:p>`;
+      return inTable
+        ? `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${text}</w:tc></w:tr></w:tbl>`
+        : text;
+    };
+    const base = singleRefFootnoteDoc();
+    const document = (inTable: boolean, noted: boolean) => {
+      const files = unzipSync(base);
+      files['word/document.xml'] = strToU8(
+        `<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${lines(5, 0)}` +
+          block(inTable, noted) +
+          lines(120, 5) +
+          '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>' +
+          '</w:body></w:document>'
+      );
+      return loadNotesDoc(zipSync(files));
+    };
+    for (const inTable of [false, true]) {
+      const session = createLayoutSession();
+      const lay = (noted: boolean, revision: number, kept?: LayoutSession) => {
+        const { part, notes } = document(inTable, noted);
+        return layoutSemanticDocument(part, revision, {
+          measurer: notes.measurer,
+          notes,
+          producer: 'notes-reference-comes-and-goes',
+          ...(kept ? { session: kept } : {}),
+        });
+      };
+      for (const [step, noted] of [false, true, false, true].entries()) {
+        const kept = lay(noted, step + 1, session);
+        expect(kept.pages).toEqual(lay(noted, step + 1).pages);
+        expect(kept.pages[0]!.footnotes?.notes.length ?? 0).toBe(noted ? 1 : 0);
+      }
+    }
+  });
 
   test('unchanged footnote document reuses session without a second full body pass', () => {
     const { part, notes } = loadNotesDoc(multiPageFootnoteDoc(120, 20));

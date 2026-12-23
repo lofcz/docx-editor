@@ -181,6 +181,43 @@ describe('work is bounded, measured structurally (tasks 9.3, 9.6)', () => {
     }
   });
 
+  test('the sheet below a block does not read its lines', () => {
+    // Text that wraps leaves blanks at line ends, and an edit in the first line moves the start
+    // of every later one. A tab and a break are other content a line can hold. None of them
+    // moves what stands below.
+    const long = (word: string) => paragraph(`${word} ${'and so on '.repeat(14)}`);
+    const rich = (word: string) =>
+      `<w:p><w:r><w:t xml:space="preserve">${word} </w:t><w:tab/><w:t>tab</w:t><w:br/><w:t>end</w:t></w:r></w:p>`;
+    const cell = (word: string) => `<w:tc><w:p><w:r><w:t>${word}</w:t></w:r></w:p></w:tc>`;
+    const table = (word: string) =>
+      `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>` +
+      `<w:tr>${cell(word)}${cell('two')}</w:tr></w:tbl>`;
+    const lines = (count: number) =>
+      Array.from({ length: count }, (_, at) => paragraph(`line ${at}`)).join('');
+    const blocks = [long, rich, table] as const;
+    for (const block of blocks)
+      // The block on one sheet, and split over two.
+      for (const before of [1, 6]) {
+        const document = (word: string) => lines(before) + block(word) + lines(12);
+        const session = createLayoutSession();
+        lay(load(document('one')), 1, session);
+        for (const word of ['ones', 'onset', 'one']) {
+          const edited = load(document(word));
+          expect(lay(edited, 2, session).pages).toEqual(lay(edited, 2).pages);
+          expect(session.stats.placed).toBeLessThanOrEqual(2);
+        }
+      }
+  });
+
+  test('a page field that comes with the edit is still found', () => {
+    const field = `<w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>`;
+    const tail = Array.from({ length: 30 }, (_, at) => paragraph(`line ${at}`)).join('');
+    const session = createLayoutSession();
+    lay(load(paragraph('one') + tail), 1, session);
+    const edited = load(field + tail);
+    expect(lay(edited, 2, session).pages).toEqual(lay(edited, 2).pages);
+  });
+
   test('a line-count change reconverges after an explicit page break', () => {
     const pageBreak = `<w:p><w:r><w:br w:type="page"/></w:r></w:p>`;
     const withReset = DOCUMENT.replace(

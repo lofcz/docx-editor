@@ -7,13 +7,8 @@ import { tryUpdateTableSession, reuseUnchangedLayout } from './table-text-sessio
 import { carryLayoutReadCaches } from './layout-read-caches.ts';
 import { resolveBodyRefFields } from './style-separator-ref.ts';
 import { styleSeparatorToken } from './style-separator-group.ts';
-import {
-  bodyParagraphCacheKey,
-  bodyParagraphOptionFlow,
-  bodyParagraphPlacementFlow,
-  bodyContentBounds,
-  framedParagraphFlow,
-} from './body-paragraph-flow.ts';
+import { bodyParagraphCacheKey } from './body-paragraph-flow.ts';
+import { paragraphLinesRequest, type ParagraphLinesContext } from './boxes/paragraph-lines.ts';
 import { layoutWithCharacterHeadersSteps } from './character-header-layout.ts';
 import { contextualParagraphSpacing, flowNeighbourBeside } from './contextual-paragraph-spacing.ts';
 import { resolveParagraphFrame } from './paragraph-drop-cap.ts';
@@ -240,7 +235,6 @@ import {
 } from './layout-session.ts';
 import { furnitureForSection, layoutMultiSectionDocumentSteps } from './multi-section-layout.ts';
 import { hostedStoryFlowDeps, layoutTextboxStory } from './textbox-story-layout.ts';
-import { inlineDrawingFlow } from './inline-textbox-flow.ts';
 import { convergeExclusionLayout } from './exclusion-layout-steps.ts';
 import { withTablePageProgress } from './interim-layout.ts';
 import { withAlignedProgress, withInterimLayout, withRelabeledProgress } from './interim-layout.ts';
@@ -1461,7 +1455,18 @@ function* layoutBlocksPass(
 
   type PreparedParagraph = Extract<PreparedBlock, { kind: 'paragraph' }>;
 
-  const firstLineSlotOf = createListFirstLineMetrics(listItems, measurer);
+  const linesContext: ParagraphLinesContext = {
+    options,
+    measurer,
+    producer,
+    styleCascade,
+    displayMode,
+    authorFilter,
+    refFields,
+    bodyPageFields: bodyPageFieldContext,
+    hostedStory,
+    firstLineSlotOf: createListFirstLineMetrics(listItems, measurer),
+  };
 
   const { rememberBreakKey, releasePlacedBreaks } = createParagraphBreakRetention(cache, options);
 
@@ -1505,7 +1510,6 @@ function* layoutBlocksPass(
       (!keepEmptyTocPlaceholder &&
         ((tocChromeParagraphIds?.has(paragraphId) ?? false) ||
           (emptyTocSuppressedResultIds?.has(paragraphId) ?? false)));
-    const available = entry.available;
     const columnX = columnLeft();
     // Exclusions are in placed coordinates. The flow cursor still precedes paragraph
     // spacing and the opening border here; measuring at that cursor can wrap a line
@@ -1577,32 +1581,12 @@ function* layoutBlocksPass(
         : null;
     if (cacheKey !== null) rememberBreakKey(paragraphId, cacheKey);
     // The placement-dependent flow options are built only when the measured break is absent.
-    return breakPreparedParagraphLazily(cache, cacheKey, () => ({
-      bodyLineUnit: options.paragraphLineUnitPt ?? null,
-      compatibilityMode: options.compatibilityMode,
-      paragraph: entry.paragraph,
-      paragraphId,
-      indentLeft: entry.indent.left,
-      available,
-      measurer,
-      formatting: entry,
-      producer,
-      styleCascade,
-      tabStops: entry.tabStops,
-      flow: {
-        ...firstLineSlotOf(entry),
+    return breakPreparedParagraphLazily(cache, cacheKey, () =>
+      paragraphLinesRequest(
+        linesContext,
+        entry,
         startOffset,
-        marginExtent: { left: 0, right: entry.indent.left + available + entry.indent.right },
-        ...bodyParagraphOptionFlow(entry.paragraph, options),
-        // Body flow: an empty-cache page field paints a placeholder finalize substitutes per page.
-        bodyPageFields: bodyPageFieldContext,
-        ...(refFields ? { refFields } : {}),
-        displayMode,
-        ...(authorFilter ? { revisionAuthorFilter: authorFilter } : {}),
-        ...inlineDrawingFlow(options.inlineDrawingLayout, hostedStory),
-        ...framedParagraphFlow(entry.frame !== undefined),
-        ...bodyContentBounds(entry.indent, available, columnCount > 1 ? columnWidth() : undefined),
-        ...bodyParagraphPlacementFlow({
+        {
           paragraphStartY,
           anchorParagraphStartY,
           anchorFrameBase: anchorFrameBase(),
@@ -1610,9 +1594,10 @@ function* layoutBlocksPass(
           paragraphSpaceBefore,
           pageExclusionZones: localPageZones,
           suppressChrome,
-        }),
-      },
-    }));
+        },
+        columnCount > 1 ? columnWidth() : undefined
+      )
+    );
   };
 
   const pageExclusionZonesForEntry = (entry: PreparedParagraph, entryIndex: number) =>

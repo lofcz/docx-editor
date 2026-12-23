@@ -1,90 +1,49 @@
-// Reuse the rest of a sheet when a changed text paragraph occupies the same place.
-// Store the new paragraph in the page and in every checkpoint that can resume from it.
+// Reuse the rest of a sheet when a changed block occupies the same place.
+// Store the new block in the page and in every checkpoint that can resume from it.
+//
+// Content below a block reads two things of it: its outline (box, spacing, borders, indents) and
+// the flow state after it, which the checkpoints compare. It never reads the lines or the rows.
+// So their content does not take part here: a tab, a link, a blank that hangs at a line end, or
+// a line that now starts at another offset leaves the sheet below as it is.
 import type { FlowCheckpoint, LayoutSession } from './layout-session.ts';
 import type {
-  LineRecord,
-  ParagraphFragmentRecord,
+  BlockFragmentRecord,
   SemanticLayout,
-  StyleSpanRecord,
+  TableFragmentRecord,
 } from './semantic-records.ts';
+import { summarizeFlushedPage } from './field-page-furniture.ts';
 import { flowCheckpointsMatch } from './flow-checkpoint.ts';
 import { sameFragments } from './semantic-fragment-signature.ts';
+import { isOutOfFlowTableFragment } from './table-float-position.ts';
 
-const TEXT_FIELDS = new Set([
-  'id',
-  'range',
-  'text',
-  'props',
-  'style',
-  'fontSlot',
-  'syntheticBold',
-  'box',
-  'lineEndWhitespace',
-  'caretEdges',
-  'borderBaselinePt',
-]);
+/** A table that takes its height from the flow, and no more: text stands below it, not beside. */
+const inFlow = (table: TableFragmentRecord): boolean =>
+  !isOutOfFlowTableFragment(table) && !table.floatingWrap;
 
-function plain(span: StyleSpanRecord): boolean {
-  return Object.keys(span).every((key) => TEXT_FIELDS.has(key)) && !/[\t\r\n\v\f]/.test(span.text);
-}
-
-// New layout fields must opt into this fast path before a paragraph can carry them.
-const TEXT_LINE_FIELDS = new Set([
-  'id',
-  'range',
-  'spans',
-  'box',
-  'contentX',
-  'baseline',
-  'leading',
-  'trailingSpacing',
-]);
-
-function ordinaryTextLine(line: LineRecord): boolean {
+/** Whether the content below cannot tell the two fragments of one block apart. */
+function sameOutline(old: BlockFragmentRecord, next: BlockFragmentRecord): boolean {
+  if (old.kind === 'table')
+    return (
+      next.kind === 'table' &&
+      inFlow(old) &&
+      inFlow(next) &&
+      old.id === next.id &&
+      // The width of an autofit table follows its text, and nothing below it asks for it.
+      old.box.y === next.box.y &&
+      old.box.height === next.box.height
+    );
   return (
-    Object.keys(line).every((key) => TEXT_LINE_FIELDS.has(key)) &&
-    line.spans.length > 0 &&
-    line.spans.every(plain)
+    next.kind === 'paragraph' &&
+    !old.outOfFlow &&
+    !old.localPlaceholder &&
+    !old.positionedFrame &&
+    old.paragraphId === next.paragraphId &&
+    sameFragments([old], [{ ...next, lines: old.lines, range: old.range }])
   );
 }
 
-function sameTextFlow(old: ParagraphFragmentRecord, next: ParagraphFragmentRecord): boolean {
-  if (
-    !old.paragraphEnd ||
-    old.fragmentIndex ||
-    old.outOfFlow ||
-    old.localPlaceholder ||
-    old.positionedFrame ||
-    old.range.start !== 0 ||
-    next.range.start !== 0 ||
-    old.range.paragraphId !== next.range.paragraphId ||
-    old.lines.length !== next.lines.length
-  )
-    return false;
-  if (!sameFragments([old], [{ ...next, lines: old.lines, range: old.range }])) return false;
-  return old.lines.every((line, i) => {
-    const after = next.lines[i]!;
-    if (
-      line.id !== after.id ||
-      line.range.paragraphId !== after.range.paragraphId ||
-      !ordinaryTextLine(line) ||
-      !ordinaryTextLine(after)
-    )
-      return false;
-    return (
-      line.box.x === after.box.x &&
-      line.box.y === after.box.y &&
-      line.box.width === after.box.width &&
-      line.box.height === after.box.height &&
-      line.baseline === after.baseline &&
-      line.leading === after.leading &&
-      line.trailingSpacing === after.trailingSpacing
-    );
-  });
-}
-
 /**
- * The page and checkpoints to keep when only the text of the block before `index` changed, or
+ * The page and checkpoints to keep when only the content of the block before `index` changed, or
  * null. `settled` is the first equal block of the tail plus its length: it is the block count
  * exactly when `index` opens that tail.
  */
@@ -117,19 +76,14 @@ export function reuseAfterText(
     const before = old.pageFragments[i]!;
     const after = current.pageFragments[i]!;
     if (sameFragments([before], [after])) continue;
-    if (
-      changed >= 0 ||
-      before.kind !== 'paragraph' ||
-      after.kind !== 'paragraph' ||
-      !sameTextFlow(before, after) ||
-      page.fragments[i] !== before
-    )
-      return null;
+    if (changed >= 0 || !sameOutline(before, after) || page.fragments[i] !== before) return null;
     changed = i;
   }
   if (changed < 0) return null;
   const from = old.pageFragments[changed]!;
   const to = current.pageFragments[changed]!;
+  // The kept page says that it holds no page field, so the new content may not bring one.
+  if (summarizeFlushedPage([to], 0).hasBodyPageFields) return null;
   let end = index;
   while (end < prior.length && prior[end]!.pageCount === old.pageCount) {
     if (prior[end]!.pageFragments[changed] !== from) return null;
