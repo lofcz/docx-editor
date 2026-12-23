@@ -54,6 +54,10 @@ export interface ColumnFill {
 
 /** Where a line or a row with note references stands, relative to the page's content box. */
 export interface ReferencePlace {
+  /** A row of a table that stands beside the text. */
+  readonly isAside?: true;
+  /** The rule below the last row of such a table, where every cell of the row has it. */
+  readonly closingRule?: number;
   readonly top: number;
   /**
    * The whole line, with the spacing below it, and with the space after the paragraph when it is

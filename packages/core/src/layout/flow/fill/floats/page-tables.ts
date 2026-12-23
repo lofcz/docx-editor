@@ -28,7 +28,7 @@ import { bandRisesAboveText } from '../../../table-wrap-zone.ts';
 import type { CarriedFloat } from '../../flow-token.ts';
 import type { FlowBlock } from '../../page-filler.ts';
 import type { BottomWithNotes, ColumnRegion, LeftPlace } from '../page-parts.ts';
-import { citesNotes, noteReferencesOfRow, type RowReference } from '../table-notes.ts';
+import { citesNotes, noteReferencesBesideText, type RowReference } from '../table-notes.ts';
 import type { FloatLayout } from './float-layout.ts';
 import { contentBeside, type TableBeside } from './table-beside.ts';
 import type { PositionedRun } from './table-positioned.ts';
@@ -362,16 +362,8 @@ export class PageTables {
     const { compatibilityMode } = this.layout.context.options;
     if (!this.waitingFor(anchor).some(({ own }) => citesNotes(own.table))) return [];
     const height = this.layout.tableFrames(region, y).verticalFrames.margin.height;
-    // The anchor decides where such a table stands, so no note can move one of its rows.
     return this.standAt(anchor, y, region).flatMap(({ rows, box }) =>
-      rows.flatMap((row) =>
-        noteReferencesOfRow(row, {
-          blockTop: box.y,
-          movable: false,
-          pageHeight: height,
-          compatibilityMode,
-        })
-      )
+      noteReferencesBesideText(rows, { blockTop: box.y, pageHeight: height, compatibilityMode })
     );
   }
 

@@ -121,6 +121,11 @@ class ColumnRun {
       fitsColumn: this.flow.columns.length > 1,
       linesAhead: (block, left) =>
         room.floats?.linesAhead(block, Math.max(0, this.bottom - left), region) ?? null,
+      aboveNotes: (hang, after) =>
+        room.notes?.cites
+          ? (this.obeys('noteAreaHoldsLineSpacing') ? hang : 0) +
+            (this.obeys('noteAreaHoldsSpaceAfter') ? after : 0)
+          : 0,
     };
   }
 

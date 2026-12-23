@@ -111,3 +111,25 @@ export function noteReferencesOfRow(
     })
   );
 }
+
+/** The bottom rule that every cell of the row has (`w:bottom`, CT_Border, ECMA-376 Part 1, 17.4.3). */
+const ruleBelow = (row: TableRowFragmentRecord): number =>
+  Math.min(row.box.height, ...row.cells.map(({ borders }) => borders?.bottom?.widthPt ?? 0));
+
+/**
+ * The same for all rows of a table that stands beside the text (`w:tblpPr`, 17.4.57). Its anchor
+ * decides where it stands, so no note can move one of its rows.
+ */
+export function noteReferencesBesideText(
+  rows: readonly TableRowFragmentRecord[],
+  page: Omit<PlacedRow, 'movable'>
+): readonly RowReference[] {
+  return rows.flatMap((row, index) => {
+    const closes = index === rows.length - 1 && !row.hasContinuation;
+    const own = { isAside: true as const, ...(closes ? { closingRule: ruleBelow(row) } : {}) };
+    return noteReferencesOfRow(row, { ...page, movable: false }).map(({ references, place }) => ({
+      references,
+      place: { ...place, ...own },
+    }));
+  });
+}

@@ -25,6 +25,8 @@ export interface PageNotes {
   readonly beneathText: boolean;
   /** Heights with the spacing around the rule (`w:separator`, ECMA-376 Part 1, 17.11.23). */
   readonly separators: Readonly<Record<PlacedNotes['separator'], number>>;
+  /** What the separator needs below a table beside the text, which ends in a rule of this width. */
+  separatorBelowTable(kind: PlacedNotes['separator'], closingRule: number): number;
   /** The separator above notes that go on from an earlier page. It depends on the mode. */
   readonly carriedSeparator: PlacedNotes['separator'];
   /** The height of the continuation notice, or 0. In older modes every page keeps its room. */
@@ -48,8 +50,13 @@ interface NoteState {
   /** The height of the pieces. */
   readonly height: number;
   readonly notice: number;
-  /** Notes that go on or open on the next page, in order. No other note may pass them. */
+  /** Notes that go on or open on the next page, in order. */
   readonly rest: readonly CarriedNote[];
+  /**
+   * Those of `rest` that a later note may pass: a table beside the text cites them, in a row with
+   * no room below it for a line. Any other note keeps the ones after it waiting too.
+   */
+  readonly passed?: ReadonlySet<string>;
   readonly bottom: number;
   readonly cites: boolean;
   /** Where the text of the page ends, for the bottom margin and with the spacing below it. */
@@ -64,8 +71,10 @@ interface NoteState {
   readonly crossing?: { readonly note: string; readonly bottom: number };
 }
 
-const goesOn = (state: Pick<NoteState, 'pieces' | 'rest'>): boolean =>
-  state.rest.length > 0 && state.pieces.some(({ scope }) => scope === state.rest[0]!.scope);
+const goesOn = ({ pieces, rest }: Pick<NoteState, 'pieces' | 'rest'>): boolean =>
+  rest.some((note) => pieces.some(({ scope }) => scope === note.scope));
+const holdingBack = ({ rest, passed }: Pick<NoteState, 'rest' | 'passed'>): number =>
+  passed ? rest.filter(({ scope }) => !passed.has(scope)).length : rest.length;
 
 export class FootnoteRoom implements NoteRoom {
   private readonly first: NoteState;
@@ -256,12 +265,15 @@ export class FootnoteRoom implements NoteRoom {
   private add(state: NoteState, box: NoteBox, place: ReferencePlace): NoteState | null {
     const { height, oneColumn, separators, keepsNoticeRoom } = this.notes;
     if (place.overflows && this.notes.tallRowsStay) return this.overRow(state, box);
-    const separator = separators[state.separator];
+    const separator =
+      place.closingRule === undefined
+        ? separators[state.separator]
+        : this.notes.separatorBelowTable(state.separator, place.closingRule);
     const kept = keepsNoticeRoom ? this.notes.notice : state.notice;
     const floor = Math.max(MIN_FOOTNOTE_BODY_BAND_PT, Math.min(place.bottom, height));
     const below = (from: number, notice: number): number =>
       height - from - separator - notice - state.height;
-    const waits = state.rest.length > 0;
+    const waits = holdingBack(state) > 0;
     const added = (piece: NotePiece, notice: number): NoteState =>
       this.stateOf({
         ...state,
@@ -274,7 +286,7 @@ export class FootnoteRoom implements NoteRoom {
 
     const split = waits ? null : this.split(box, place, floor, state.fit, below);
     // A note that goes on from this line or one above it has ended the text of the page.
-    const isLeast = state.rest.length > this.first.rest.length;
+    const isLeast = holdingBack(state) > this.first.rest.length;
     if (!isLeast && this.canMove(place)) {
       // The next page offers the first line of the note, if it holds the whole note or not.
       if (!split) return null;
@@ -288,10 +300,17 @@ export class FootnoteRoom implements NoteRoom {
       if (!enough && this.fitsNextPage(box.height, place, separator + kept)) return null;
     }
     const next = { scope: box.scope, node: box.node };
-    if (!split) return { ...state, rest: [...state.rest, { ...next, at: null, opened: false }] };
+    if (!split) {
+      const rest = [...state.rest, { ...next, at: null, opened: false }];
+      const passed = place.isAside && !waits ? new Set(state.passed).add(box.scope) : state.passed;
+      return { ...state, rest, ...(passed ? { passed } : {}) };
+    }
     const { piece, notice, end } = split;
     if (piece.ends) return added(piece, notice);
-    const goes = { ...added(piece, notice), rest: [{ ...next, at: piece.to, opened: true }] };
+    const goes = {
+      ...added(piece, notice),
+      rest: [...state.rest, { ...next, at: piece.to, opened: true }],
+    };
     return oneColumn ? { ...goes, bottom: Math.min(state.bottom, end) } : goes;
   }
 

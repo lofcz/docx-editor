@@ -38,7 +38,14 @@ export interface ChainSource {
    * where `left` is the height left above the end of the text. Null when its box says it.
    */
   linesAhead(block: FlowBlock, left: number): LineProfile | null;
+  /**
+   * How much of the spacing below a last line and of the space after it has to fit above the notes
+   * that the page holds. 0 on a page without notes.
+   */
+  aboveNotes(hang: number, after: number): number;
 }
+
+const NO_NOTES = (): number => 0;
 
 /** A text frame is out of the text run, so a chain passes over it. */
 const isInFrame = (block: FlowBlock | undefined): boolean => !!paragraphOf(block)?.rules.frame;
@@ -95,7 +102,8 @@ function priced(
     }
     const { rules: own } = box.profile;
     // A forced new page drops the space after the paragraph above it.
-    if (at > first && breaksBefore(block)) return { height: total - after, splits };
+    if (at > first && breaksBefore(block))
+      return { height: total - after + source.aboveNotes(0, after), splits };
     if (at === first) total += lead;
     else if (rules.spacesAddUp) total += space.before;
     else total += Math.max(space.before, after) - after;
@@ -110,12 +118,17 @@ function priced(
     const breaks = end > from && breaksAfter(lines, end - 1);
     const opening = shortestOpeningLines(count, end - from, own);
     const closing = breaks ? 0 : below;
-    const shortest =
-      total + linesFit(lines, from, from + opening) + (opening === count ? closing : 0);
+    const fitsTo = (to: number): number => {
+      const isEnd = to === from + count;
+      const height = linesFit(lines, from, to);
+      const hang = linesHeight(lines, from, to) - height;
+      return total + height + source.aboveNotes(hang, isEnd ? space.after : 0);
+    };
+    const shortest = fitsTo(from + opening) + (opening === count ? closing : 0);
     // The last block of a section keeps with nothing, and with no empty mark below it.
     const next = reader.peekIn(section, pastFrames(source, at + 1));
     if (!own.keepNext || !next || sectionMarkOf(next)) return { height: shortest, splits };
-    const whole = total + linesFit(lines, from, end) + closing;
+    const whole = fitsTo(end) + closing;
     // A member that may split carries its last line to the page of the next one.
     if (!breaks && opening < count && whole > room) return { height: shortest, splits };
     // An authored break holds the opening before it, and ends the chain.
@@ -179,7 +192,8 @@ export function chainNeed(source: ChainSource, start: ChainStart): number {
   const need = chain.height + rule;
   if (y + need <= bottom) return need;
   if (source.fitsColumn) {
-    const alone = priced(source, 0, line, lead, column, Math.max(room, column), own);
+    const empty = { ...source, aboveNotes: NO_NOTES };
+    const alone = priced(empty, 0, line, lead, column, Math.max(room, column), own);
     if (!alone) return 0;
     if (alone.height > column) return alone.endsAtTable ? need : 0;
   }
@@ -204,7 +218,8 @@ export function chainTailLines(
   const chain = priced(source, 0, line, 0, room, Math.max(room, source.page), own);
   if (!chain || chain.height <= room || chain.splits !== 0) return 0;
   if (source.fitsColumn) {
-    const alone = priced(source, 0, line, 0, source.page, Math.max(room, source.page), own);
+    const empty = { ...source, aboveNotes: NO_NOTES };
+    const alone = priced(empty, 0, line, 0, source.page, Math.max(room, source.page), own);
     if (!alone || alone.height > source.page) return 0;
   }
   return widowControl ? WIDOW_LINES : 1;

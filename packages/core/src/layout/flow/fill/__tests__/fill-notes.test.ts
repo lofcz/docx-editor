@@ -231,8 +231,10 @@ export function fillStory({ body, notes }: NoteStory, compatibilityMode: number)
  *   the line and put the whole note on the next page.
  * - 'fills': its search ended with room that the text and its notes could use.
  * - 'chain': a chain of kept paragraphs above notes moves as it does on a page without notes.
+ * - 'after': the space after the last line of a chain has to fit above the notes, as that of any
+ *   last line. The engine before left the kept paragraph alone at the foot of the page.
  */
-const DIFFERS: Readonly<Record<string, 'opens' | 'fills' | 'chain'>> = {
+const DIFFERS: Readonly<Record<string, 'opens' | 'fills' | 'chain' | 'after'>> = {
   '5/12': 'chain',
   '11/12': 'opens',
   '11/15': 'opens',
@@ -240,6 +242,7 @@ const DIFFERS: Readonly<Record<string, 'opens' | 'fills' | 'chain'>> = {
   '16/12': 'fills',
   '21/12': 'fills',
   '22/12': 'opens',
+  '22/15': 'after',
   '23/12': 'fills',
   '38/12': 'fills',
   '38/15': 'fills',

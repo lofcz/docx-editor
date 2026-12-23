@@ -5,6 +5,7 @@ import { parseNoteScopeId } from '../../store/package/note-nodes.ts';
 import type { NoteReference } from '../boxes/block-box.ts';
 import { hasCompatibilityRule } from '../compatibility/compatibility-rules.ts';
 import { noteAreaKeepsNoticeRoom, placeContinuationNotice } from '../note-continuation-notice.ts';
+import { noteSeparatorClearancePt } from '../note-layout.ts';
 import { blocksWithNoteMarks, type NoteMarks } from '../note-mark-projection.ts';
 import type { LayoutBox, NoteAreaRecord } from '../semantic-records.ts';
 import type { EndNoteRun } from './end-notes.ts';
@@ -27,15 +28,21 @@ export class Footnotes {
     const { stories } = this;
     const { compatibilityMode } = stories.input;
     const { elsewhere } = this;
+    const isBeneath = this.positionIn(page.section) === 'beneathText';
     const heightOf = (kind: PlacedNotes['separator']) =>
       stories.separator(kind, 'footnote', page).flowHeight;
     return {
       height: page.height,
       oneColumn: page.oneColumn,
-      beneathText: this.positionIn(page.section) === 'beneathText',
+      beneathText: isBeneath,
       separators: {
         separator: heightOf('separator'),
         continuationSeparator: heightOf('continuationSeparator'),
+      },
+      separatorBelowTable: (kind, closingRule) => {
+        const separator = stories.separator(kind, 'footnote', page);
+        const rule = isBeneath ? undefined : closingRule;
+        return noteSeparatorClearancePt(separator, rule, compatibilityMode);
       },
       carriedSeparator: hasCompatibilityRule(compatibilityMode, 'noteContinuationKeepsSeparator')
         ? 'separator'
