@@ -11,6 +11,7 @@
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import type { ResolvedListItem } from './list-resolve.ts';
+import type { ParagraphKeeps } from './pagination-keeps.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
 import { resolveParagraphLayoutInputs, type StyleCascadeTable } from './style-cascade.ts';
 
@@ -41,6 +42,8 @@ export interface BlockReservations {
   extraAfter(paragraphId: string): number;
   /** Extra indents of a body paragraph or an in-flow table, keyed by node ID. */
   insetOf?(nodeId: string): BlockInset | undefined;
+  /** Where the paragraph stands in the group one widget covers, or undefined outside a group. */
+  groupPlaceOf?(paragraphId: string): 'inner' | 'last' | undefined;
 }
 
 /** Internal measurement of a single paragraph's inline widget before it mounts. */
@@ -72,7 +75,9 @@ export function blockReservationToken(
   const box = initialBlockBoxOf(reservations, nodeId);
   const extra = reservations?.extraAfter(nodeId) ?? 0;
   const inset = reservations?.insetOf?.(nodeId);
+  const place = reservations?.groupPlaceOf?.(nodeId);
   return (
+    (place ? `|group:${place}` : '') +
     (box ? `|initial:${box.key}` : '') +
     (extra > 0 ? `|reserve:${extra}` : '') +
     (inset ? `|inset:${inset.left},${inset.right},${inset.top ?? 0},${inset.bottom ?? 0}` : '')
@@ -196,15 +201,38 @@ export function paragraphReservation(
     : reservedAfterOf(reservations, id);
 }
 
-/** The insets of the prepared paragraphs, for the height a keep-with-next chain needs. */
+/**
+ * The host room of the prepared paragraphs, for the height a keep-with-next chain needs. A
+ * widget's own height counts as padding below the paragraph that reserves it, so what keeps
+ * with the widget moves on together with it.
+ */
 export function preparedInsetAt(
   reservations: BlockReservations | undefined,
   prepared: readonly PreparedBlock[]
-): (index: number) => BlockInset | undefined {
+): (index: number) => { readonly top?: number; readonly bottom?: number } | undefined {
   return (index) => {
     const block = prepared[index];
-    return block?.kind === 'paragraph' ? reservations?.insetOf?.(block.paragraph.id) : undefined;
+    if (block?.kind !== 'paragraph') return undefined;
+    const inset = reservations?.insetOf?.(block.paragraph.id);
+    const after = reservedAfterOf(reservations, block.paragraph.id);
+    return after > 0 ? { top: inset?.top, bottom: (inset?.bottom ?? 0) + after } : inset;
   };
+}
+
+/**
+ * The keeps of a paragraph in the live view. The paragraphs one widget covers stay on one page,
+ * as `w:keepLines` and `w:keepNext` (CT_OnOff, ECMA-376 Part 1 §17.3.1.14 and §17.3.1.15) would
+ * hold them: the widget is painted once, and a paragraph left behind would show its own text.
+ */
+export function groupedKeeps(
+  reservations: BlockReservations | undefined,
+  paragraphId: string,
+  keeps: ParagraphKeeps
+): ParagraphKeeps {
+  const place = reservations?.groupPlaceOf?.(paragraphId);
+  return place
+    ? { ...keeps, keepLines: true, keepNext: place === 'inner' || keeps.keepNext }
+    : keeps;
 }
 
 /** Host room around one placed paragraph, in points. */
@@ -278,7 +306,10 @@ export function createBlockReservationState(): {
     heights: ReadonlyMap<string, (widthPt: number) => number>,
     current: (paragraphId: string) => boolean
   ): void;
-  set(next: ReadonlyMap<string, number>): boolean;
+  set(
+    next: ReadonlyMap<string, number>,
+    groups?: readonly (readonly string[])[]
+  ): boolean;
   setInsets(next: ReadonlyMap<string, BlockInset>): boolean;
   option(): BlockReservations | undefined;
 } {
@@ -286,20 +317,23 @@ export function createBlockReservationState(): {
   let opening = new Map<string, InitialBlockBox>();
   const predicted = new Map<string, number>();
   let insets = new Map<string, BlockInset>();
+  let places = new Map<string, 'inner' | 'last'>();
   let generation = 0;
   let current: BlockReservations | undefined;
   const publish = () => {
     generation += 1;
     const frozen = values,
       frozenInsets = insets,
+      frozenPlaces = places,
       boxes = opening;
     current =
-      frozen.size === 0 && frozenInsets.size === 0 && boxes.size === 0
+      frozen.size === 0 && frozenInsets.size === 0 && frozenPlaces.size === 0 && boxes.size === 0
         ? undefined
         : Object.freeze({
             epoch: `reserve:${generation}`,
             extraAfter: (paragraphId: string) => frozen.get(paragraphId) ?? 0,
             insetOf: (nodeId: string) => frozenInsets.get(nodeId),
+            groupPlaceOf: (paragraphId: string) => frozenPlaces.get(paragraphId),
           });
     if (current && boxes.size) openingBoxes.set(current, boxes);
   };
@@ -322,7 +356,14 @@ export function createBlockReservationState(): {
       }
       publish();
     },
-    set(next) {
+    set(next, groups = []) {
+      const nextPlaces = new Map<string, 'inner' | 'last'>();
+      for (const group of groups)
+        if (group.length > 1)
+          group.forEach((id, at) => nextPlaces.set(id, at < group.length - 1 ? 'inner' : 'last'));
+      const regrouped =
+        nextPlaces.size !== places.size ||
+        [...nextPlaces].some(([id, place]) => places.get(id) !== place);
       const normalized = new Map<string, number>();
       for (const [id, points] of next) {
         const value = quantizeBlockReservation(points);
@@ -330,6 +371,7 @@ export function createBlockReservationState(): {
       }
       const measuredOpening = opening.size ? [...next.keys()].filter((id) => opening.has(id)) : [];
       if (
+        !regrouped &&
         !measuredOpening.length &&
         normalized.size === values.size &&
         [...normalized].every(([id, value]) => values.get(id) === value)
@@ -337,6 +379,7 @@ export function createBlockReservationState(): {
         return false;
       // The measured box takes ownership. Equal geometry leaves the painted pages intact.
       const changed =
+        regrouped ||
         [...values.keys()].some((id) => !normalized.has(id)) ||
         [...normalized].some(([id, height]) => (values.get(id) ?? predicted.get(id)) !== height) ||
         measuredOpening.some((id) => !normalized.has(id) && (predicted.get(id) ?? 0) > 0);
@@ -348,6 +391,7 @@ export function createBlockReservationState(): {
         }
       }
       values = normalized;
+      places = nextPlaces;
       publish();
       return changed;
     },

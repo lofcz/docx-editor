@@ -883,7 +883,7 @@ function* layoutBlocksPass(
         inheritedRunProperties,
         markRunProperties,
         tabStops,
-        keeps: paragraphKeeps(props),
+        keeps: blockSpace.groupedKeeps(options.blockReservations, block.id, paragraphKeeps(props)),
         ...(listItem ? { listItem } : {}),
         key: keyFor({
           paragraph: block,

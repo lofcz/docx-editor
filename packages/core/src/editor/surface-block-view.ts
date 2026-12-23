@@ -86,8 +86,9 @@ export function createSurfaceBlockView(
       }
       return { ok: true };
     },
-    setBlockReservations(next) {
-      if (!deps.destroyed() && reservations.set(next)) deps.invalidate('block-reservations');
+    setBlockReservations(next, groups) {
+      if (!deps.destroyed() && reservations.set(next, groups))
+        deps.invalidate('block-reservations');
     },
     setBlockInsets(next) {
       if (!deps.destroyed() && reservations.setInsets(next)) deps.invalidate('block-reservations');

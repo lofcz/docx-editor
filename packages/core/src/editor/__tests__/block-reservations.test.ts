@@ -191,6 +191,45 @@ test('a widget paragraph that fits an empty page with its reservation moves ther
   }
 });
 
+test('the paragraphs one widget covers stay on one page with its room', async () => {
+  const lines = Array.from({ length: 18 }, (_, index) => p(`Line ${index + 1}`)).join('');
+  const heading = '<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>';
+  const doc = open(docx(lines + heading + p('First') + p('Second') + p('Third') + p('Next')));
+  try {
+    const group = ['First', 'Second', 'Third'].map(doc.idOf);
+    const third = doc.caretOf('Third');
+    expect(third.pageIndex).toBe(0);
+    const pageHeight = doc.surface.layout().pages[0]!.contentBox.height;
+    const reserve = pageHeight - third.y - 10;
+    // Without the group only the paragraph that carries the room moves on.
+    doc.surface.setBlockReservations(new Map([[group[2]!, reserve + 40]]));
+    await settle();
+    expect(['First', 'Third'].map((text) => doc.caretOf(text).pageIndex)).toEqual([0, 1]);
+
+    doc.surface.setBlockReservations(new Map([[group[2]!, reserve + 40]]), [group]);
+    await settle();
+    // The heading before the widget keeps with it.
+    expect(
+      ['Line 18', 'Heading', 'First', 'Second', 'Third', 'Next'].map(
+        (text) => doc.caretOf(text).pageIndex
+      )
+    ).toEqual([0, 1, 1, 1, 1, 1]);
+    expect(doc.surface.state().canUndo).toBe(false);
+
+    // A widget no page can hold splits instead of moving on for ever.
+    doc.surface.setBlockReservations(new Map([[group[2]!, pageHeight + 40]]), [group]);
+    await settle();
+    expect(doc.caretOf('First').pageIndex).toBeLessThanOrEqual(1);
+    expect(doc.surface.layout().pages.length).toBeLessThanOrEqual(4);
+
+    doc.surface.setBlockReservations(new Map());
+    await settle();
+    expect(['First', 'Third'].map((text) => doc.caretOf(text).pageIndex)).toEqual([0, 0]);
+  } finally {
+    doc.close();
+  }
+});
+
 test('user history and saved files never see a reservation', async () => {
   const doc = open(docx(p('Alpha') + p('Beta') + p('Gamma')));
   try {
