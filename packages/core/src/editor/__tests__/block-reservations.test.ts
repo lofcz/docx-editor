@@ -26,17 +26,13 @@ function open(document: Uint8Array) {
     surface.flushPendingInput();
     return caretAt(surface.layout(), { paragraphId: idOf(text), offset: 0 })!;
   };
-  let frames = 0;
-  const stop = surface.observePaint({ afterPaint: () => (frames += 1) });
   return {
     editor,
     surface,
     idOf,
     caretOf,
     yOf: (text: string) => caretOf(text).y,
-    frames: () => frames,
     close: () => {
-      stop();
       editor.destroy();
       container.remove();
     },
@@ -137,10 +133,10 @@ test('a widget as high as its text keeps the lines together in a cell, and chang
     const cell = doc.surface.session
       .paragraphIds()
       .find((id) => paragraphTextOf(doc.surface.session.part(), id).startsWith('One'))!;
-    const frames = doc.frames();
+    const layout = doc.surface.layout();
     doc.surface.setBlockReservations(new Map([[doc.idOf('After'), 0]]));
     await settle();
-    expect(doc.frames()).toBe(frames);
+    expect(doc.surface.layout()).toBe(layout);
     doc.surface.setBlockReservations(
       new Map([
         [doc.idOf('After'), 0],
@@ -207,15 +203,16 @@ test('equal or noisy measurements never relayout, and values round up to a quart
     doc.surface.setBlockReservations(new Map([[doc.idOf('Alpha'), 20.1]]));
     await settle();
     expect(doc.yOf('Beta')).toBe(base + 20.25);
-    const frames = doc.frames();
+    const layout = doc.surface.layout();
     doc.surface.setBlockReservations(new Map([[doc.idOf('Alpha'), 20.2]]));
     doc.surface.setBlockReservations(new Map([[doc.idOf('Alpha'), 20.25]]));
     await settle();
-    expect(doc.frames()).toBe(frames);
     expect(doc.yOf('Beta')).toBe(base + 20.25);
+    expect(doc.surface.layout()).toBe(layout);
     // A reservation for an unknown paragraph is inert.
     doc.surface.setBlockReservations(new Map([['missing-paragraph', 40]]));
     await settle();
+    expect(doc.surface.layout()).not.toBe(layout);
     expect(doc.yOf('Beta')).toBe(base);
   } finally {
     doc.close();
