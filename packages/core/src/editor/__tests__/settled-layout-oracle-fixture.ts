@@ -200,8 +200,14 @@ function nextAction(
   return { kind: roll < 0.98 ? 'undo' : 'redo' };
 }
 
+/** Properties in name order: an engine may build equal records in another order. */
+const ordered = (_: string, value: unknown): unknown =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+    : value;
+
 const pageText = (reader: PublishedReader, position: number): string =>
-  JSON.stringify(reader.page(position));
+  JSON.stringify(reader.page(position), ordered);
 
 /** The first place where two texts differ, with what is around it. */
 function difference(live: string, fresh: string): string {
@@ -224,7 +230,9 @@ export function layoutDifference(
   if (live.pageCount !== fresh.pageCount)
     return `${live.pageCount} pages, and ${fresh.pageCount} from nothing`;
   for (const position of carets) {
-    const [a, b] = [live.caret(position), fresh.caret(position)].map((c) => JSON.stringify(c));
+    const [a, b] = [live.caret(position), fresh.caret(position)].map((c) =>
+      JSON.stringify(c, ordered)
+    );
     if (a !== b) return `the caret at ${JSON.stringify(position)}: ${a}, and ${b} from nothing`;
   }
   return null;
@@ -325,6 +333,11 @@ export async function runLayoutOracle(
           correctedPages += 1;
       if (step % compareEvery !== 0 && step !== steps - 1) continue;
 
+      // As a save does: a reference (REF, ECMA-376 Part 1, 17.16.5.51) follows its target only while
+      // the document is open, so its result has to be written before another surface reads it.
+      live.surface.refreshRefFieldResults();
+      await settle(live);
+      const saved = read(live);
       const copy = structuredClone(live.surface.session.currentPackage());
       const fresh = mounted(new Uint8Array(), {
         ...options(),
@@ -344,9 +357,9 @@ export async function runLayoutOracle(
             return { paragraphId, offset: Math.floor(random() * (length + 1)) };
           }),
         ];
-        failure = layoutDifference(final, reference, carets) ?? paintDifference(final, reference);
-        for (let page = 0; page < final.pageCount; page += 1)
-          if (final.paint(page) !== null && reference.paint(page) !== null) painted += 1;
+        failure = layoutDifference(saved, reference, carets) ?? paintDifference(saved, reference);
+        for (let page = 0; page < saved.pageCount; page += 1)
+          if (saved.paint(page) !== null && reference.paint(page) !== null) painted += 1;
         if (failure)
           failure = `seed ${seed}, step ${step}: ${failure}\nactions: ${JSON.stringify(script)}`;
       } finally {
