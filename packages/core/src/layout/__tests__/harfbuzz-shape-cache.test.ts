@@ -47,6 +47,33 @@ const input = (text: string, language = 'en'): ShapeInput => ({
   }),
 });
 
+describe('the advance of a run without its glyphs', () => {
+  test('is the sum of its glyphs, and unknown where the face lacks one', () => {
+    const shaper = createHarfBuzzTextShaper();
+    const kerning = input('');
+    const plain = {
+      ...kerning,
+      environment: createShapingEnvironment({ ...kerning.environment, features: { kern: 0 } }),
+    };
+    for (const own of [kerning, plain])
+      for (const text of ['AVATAR ', 'office ', '1024 ', 'Příliš žluťoučký ', ' ', '', 'e\u0301 ', 'アイ']) {
+        const run = shaper.shape({ ...own, text });
+        const missing = run.glyphs.some(({ id }) => id === 0);
+        const sum = run.glyphs.reduce((total, { advanceX }) => total + advanceX, 0);
+        expect(shaper.advance!({ ...own, text })).toBe(missing ? undefined : sum);
+      }
+    shaper.dispose();
+  });
+
+  test('leaves the runs that the shaper holds alone', () => {
+    const shaper = createHarfBuzzTextShaper({ maxCachedShapes: 2 });
+    const held = shaper.shape(input('held'));
+    for (let index = 0; index < 8; index += 1) shaper.advance!(input(`word ${index}`));
+    expect(shaper.shape(input('held'))).toBe(held);
+    shaper.dispose();
+  });
+});
+
 describe('HarfBuzz shape cache', () => {
   test('a recent hit survives older words when the cache fills again', () => {
     const shaper = createHarfBuzzTextShaper({ maxCachedShapes: 4 });

@@ -40,18 +40,24 @@ export function withFontShapingPolicy(
   ownsShaper = false
 ): TextShaper & { dispose(): void } {
   let disposed = false;
+  const admit = ({ environment: { font } }: ShapeInput): void => {
+    if (disposed) throw new HarfBuzzShapingError('disposed');
+    assertValidatedResolvedFont(font);
+    if (font.byteLength > policy.maxFontBytes) {
+      throw new HarfBuzzShapingError('fontOverLimit', {
+        limit: policy.maxFontBytes,
+        actual: font.byteLength,
+      });
+    }
+  };
   const wrapped = Object.freeze({
     shape(input: ShapeInput) {
-      if (disposed) throw new HarfBuzzShapingError('disposed');
-      const font = input.environment.font;
-      assertValidatedResolvedFont(font);
-      if (font.byteLength > policy.maxFontBytes) {
-        throw new HarfBuzzShapingError('fontOverLimit', {
-          limit: policy.maxFontBytes,
-          actual: font.byteLength,
-        });
-      }
+      admit(input);
       return shaper.shape(input);
+    },
+    advance(input: ShapeInput) {
+      admit(input);
+      return shaper.advance?.(input);
     },
     dispose() {
       if (disposed) return;

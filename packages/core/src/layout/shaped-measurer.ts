@@ -57,6 +57,7 @@ import {
   layoutFaceHasSmallCaps,
   layoutRunHalfPointsOf,
   layoutRunSizeFactorOf,
+  layoutStyleAdvance,
   shapeLayoutStyleRun,
   type LayoutShapingEnvironment,
 } from './layout-run-shape.ts';
@@ -511,16 +512,24 @@ export function createShapedMeasurer(
           ) {
             return unshapedWidth(text, style, syntheticBold);
           }
-          const shaped = shapeLayoutStyleRun(shaper, baseEnvironment, font, style, text);
-          if (needsFallbackAdvances(shaped, style))
-            return unshapedWidth(text, style, syntheticBold);
-          for (const glyph of shaped.glyphs) total += glyph.advanceX;
-          if (usesSyntheticBold(style, shaped))
-            total +=
-              syntheticBoldGlyphCount(shaped) *
-              (layoutRunHalfPointsOf(style) / 2) *
-              SYNTHETIC_BOLD_ADVANCE_EM *
-              baseEnvironment.fixedPointScale;
+          // The face draws every glyph itself, so no other face can stand in or add to them.
+          const known =
+            syntheticBold || isSymbolEncodedFamily(style.fontFamily)
+              ? undefined
+              : layoutStyleAdvance(shaper, baseEnvironment, font, style, text);
+          if (known !== undefined) total = known;
+          else {
+            const shaped = shapeLayoutStyleRun(shaper, baseEnvironment, font, style, text);
+            if (needsFallbackAdvances(shaped, style))
+              return unshapedWidth(text, style, syntheticBold);
+            for (const glyph of shaped.glyphs) total += glyph.advanceX;
+            if (usesSyntheticBold(style, shaped))
+              total +=
+                syntheticBoldGlyphCount(shaped) *
+                (layoutRunHalfPointsOf(style) / 2) *
+                SYNTHETIC_BOLD_ADVANCE_EM *
+                baseEnvironment.fixedPointScale;
+          }
         } catch {
           // Shaping refuses malformed or oversized input by design. Falling back keeps a
           // hostile font from taking the document down with it.

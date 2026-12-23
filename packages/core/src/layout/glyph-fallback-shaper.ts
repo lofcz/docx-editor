@@ -173,6 +173,11 @@ export function withGlyphFallbacks(
     if (options.onEmojiPresentation && selectsColorFace(input, run) && !holdsColorFace())
       options.onEmojiPresentation();
   };
+  // Latin text in its own case, with every glyph in the face, takes no step of the chain below.
+  const advance = (input: ShapeInput): number | undefined =>
+    LATIN_TEXT.test(input.text) && !input.environment.features.smcp
+      ? shaping.shaper.advance?.(input)
+      : undefined;
   // No fallback face resolved: every run keeps its own face. The shaper still substitutes
   // the hyphen and reports what the face lacks, and it stays face preserving, so a measurer
   // reads line metrics from the face alone.
@@ -183,6 +188,7 @@ export function withGlyphFallbacks(
         askForColorFace(input, run);
         return run.glyphs.some((glyph) => glyph.id === 0) ? report(input, run) : run;
       },
+      advance,
     };
     return {
       ...shaping,
@@ -216,6 +222,7 @@ export function withGlyphFallbacks(
       finished.set(base, { input, run });
       return run;
     },
+    advance,
   };
   const shapeWithFallbacks = (input: ShapeInput, compatibleRun: ShapedRun): ShapedRun => {
     const primary = smallCaps(compatible, input, compatibleRun);
@@ -286,6 +293,9 @@ export function withGlyphFallbacks(
     shaper: preservesShapingFace(shaping.shaper) ? markMissingGlyphFallbackShaper(shaper) : shaper,
   };
 }
+
+/** Text with no emoji, no joining script and no hyphen that another glyph stands in for. */
+const LATIN_TEXT = /^[\u0020-\u024f]*$/;
 
 /** Letters of the joining scripts, the tatweel, and the join controls: what a join passes through. */
 const JOINING = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mongolian}ـ‌‍]/u;

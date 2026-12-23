@@ -82,6 +82,28 @@ export function shapeLayoutStyleRun(
 }
 
 /**
+ * The summed advances of a run without a script item, in fixed point, when the shaper can tell
+ * them without its glyphs (`TextShaper.advance`).
+ *
+ * @internal
+ */
+export function layoutStyleAdvance(
+  shaper: TextShaper,
+  environment: LayoutShapingEnvironment,
+  font: ResolvedFont,
+  style: ResolvedRunStyle,
+  text: string
+): number | undefined {
+  if (!shaper.advance || style.shaping || complexScriptOfText(text)) return undefined;
+  return shaper.advance({
+    text,
+    fontSizeHalfPoints: layoutRunHalfPointsOf(style),
+    bidiLevel: 0,
+    environment: runShapingEnvironment(environment, font, style),
+  });
+}
+
+/**
  * The script the shaper takes for a run: its script item, or else the script of its own
  * complex-script text (see `shapeLayoutStyleRun`). The paint and measure font stacks use it.
  * The text scripts all fall back per cluster, so they keep the stack order; the helper keeps

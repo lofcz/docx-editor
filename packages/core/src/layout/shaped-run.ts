@@ -237,6 +237,12 @@ export interface ShapedRunComparatorInputs {
  */
 export interface TextShaper {
   shape(input: ShapeInput): ShapedRun;
+  /**
+   * The sum of the glyph advances of {@link shape}, for a caller that needs no glyphs. Undefined
+   * when it does not follow from the face alone, as for a glyph that the face lacks: shape the
+   * text then. Optional: without it every width is read from a run.
+   */
+  advance?(input: ShapeInput): number | undefined;
 }
 
 const facePreservingShapers = new WeakSet<TextShaper>();

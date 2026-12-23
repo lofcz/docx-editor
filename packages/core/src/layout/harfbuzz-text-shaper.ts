@@ -235,6 +235,8 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
       Object.freeze({ kind: 'cleared', retainedBytes: 0 })
     );
   });
+  /** Faces with outlines to measure and embed. */
+  readonly #drawable = new WeakSet<ResolvedFont>();
   #outlineBytes = 0;
   #buffer: HarfBuzzBuffer | undefined;
 
@@ -463,7 +465,11 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
     }
   }
 
-  shape(request: ShapeInput): ShapedRun {
+  /** The request as values that a callback cannot change while it is shaped. */
+  #admit(request: ShapeInput): {
+    readonly input: ShapeInput;
+    readonly environment: ShapingEnvironment;
+  } {
     if (!this.#buffer) throw new HarfBuzzShapingError('disposed');
     // Use the same values for validation, the cache key, and the frozen run even if an
     // instrumentation callback changes the caller's request during shaping.
@@ -490,18 +496,11 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
         actual: candidateBytes,
       });
     }
-    const environment = createShapingEnvironment(input.environment);
-    const cacheKey = this.#keys.keyOf(input, environment);
-    const cached = this.#shapeResults.get(cacheKey, true);
-    if (cached) {
-      this.#instrumentation?.onShapeCacheEvent?.(
-        Object.freeze({ kind: 'hit', retainedBytes: this.#shapeResults.bytes })
-      );
-      return cached;
-    }
-    this.#instrumentation?.onShapeCacheEvent?.(
-      Object.freeze({ kind: 'miss', retainedBytes: this.#shapeResults.bytes })
-    );
+    return { input, environment: createShapingEnvironment(input.environment) };
+  }
+
+  /** The bytes of a face that this shaper can shape with. */
+  #shapableBytes(input: ShapeInput, environment: ShapingEnvironment): Uint8Array {
     if (
       environment.shapingLibrary.name !== HARFBUZZ_SHAPING_LIBRARY.name ||
       environment.shapingLibrary.version !== HARFBUZZ_SHAPING_LIBRARY.version
@@ -525,15 +524,23 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
       throw new HarfBuzzShapingError('unsupportedFallback');
     }
     const bytes = trustedFontBytes(environment.font);
-    const tags = trustedFontTableTags(environment.font);
     // A color face shapes like any other when it also carries outlines: the export writer
     // paints its COLR layers itself, and a browser draws them from the same face. A face
     // whose color glyphs are bitmaps or SVG alone, with no outline table, has no ink this
     // engine can measure or embed, and stays refused.
-    if ([...COLOR_TABLES].some((tag) => tags.has(tag)) && !tags.has('glyf') && !tags.has('CFF ')) {
-      throw new HarfBuzzShapingError('unsupportedColorFont');
+    if (!this.#drawable.has(environment.font)) {
+      const tags = trustedFontTableTags(environment.font);
+      const inColor = [...COLOR_TABLES].some((tag) => tags.has(tag));
+      if (inColor && !tags.has('glyf') && !tags.has('CFF '))
+        throw new HarfBuzzShapingError('unsupportedColorFont');
+      this.#drawable.add(environment.font);
     }
+    return bytes;
+  }
 
+  /** Shape the text of a request. Positions are in font units. */
+  #glyphs(input: ShapeInput, environment: ShapingEnvironment, bytes: Uint8Array) {
+    const { text } = input;
     const before = input.context?.before ?? '';
     const after = input.context?.after ?? '';
     const limit = MAX_SHAPING_CONTEXT;
@@ -541,91 +548,150 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
     if (typeof before !== 'string' || typeof after !== 'string' || actual > limit)
       throw new HarfBuzzShapingError('textOverLimit', { limit, actual });
 
-    try {
-      const active = this.#loadFont(environment.font, bytes);
-      const { face, font } = active;
-      const buffer = this.#buffer;
-      buffer.reset();
-      // Context is read for contextual forms and never shaped. HarfBuzz reports clusters as
-      // offsets into the whole string, so they shift back by the leading context below.
-      // A symbol cmap face answers a plain byte at U+F000 plus the code (`symbol-cmap.ts`).
-      const symbolText = fontHasSymbolCmap(environment.font, bytes) ? toSymbolCmapText : String;
-      const shapedText = before + text + after;
-      // A face that draws a sound mark in its own cell shapes it as its spacing form.
-      const soundMarks = hasSoundMark(shapedText) ? spacedSoundMarks(active) : undefined;
-      const mapped = (value: string) =>
-        symbolText(soundMarks ? withSpacingSoundMarks(value, soundMarks) : value);
-      if (before || after)
-        buffer.addText(mapped(before + text + after), before.length, text.length);
-      else buffer.addText(mapped(text));
-      buffer.setDirection(
-        environment.direction === 'rtl'
-          ? this.#harfBuzz.Direction.RTL
-          : this.#harfBuzz.Direction.LTR
+    const active = this.#loadFont(environment.font, bytes);
+    const { face, font } = active;
+    const buffer = this.#buffer!;
+    buffer.reset();
+    // Context is read for contextual forms and never shaped. HarfBuzz reports clusters as
+    // offsets into the whole string, so they shift back by the leading context below.
+    // A symbol cmap face answers a plain byte at U+F000 plus the code (`symbol-cmap.ts`).
+    const symbolText = fontHasSymbolCmap(environment.font, bytes) ? toSymbolCmapText : String;
+    const shapedText = before + text + after;
+    // A face that draws a sound mark in its own cell shapes it as its spacing form.
+    const soundMarks = hasSoundMark(shapedText) ? spacedSoundMarks(active) : undefined;
+    const mapped = (value: string) =>
+      symbolText(soundMarks ? withSpacingSoundMarks(value, soundMarks) : value);
+    if (before || after)
+      buffer.addText(mapped(before + text + after), before.length, text.length);
+    else buffer.addText(mapped(text));
+    buffer.setDirection(
+      environment.direction === 'rtl'
+        ? this.#harfBuzz.Direction.RTL
+        : this.#harfBuzz.Direction.LTR
+    );
+    buffer.setScript(environment.script);
+    buffer.setLanguage(environment.language);
+    buffer.setClusterLevel(this.#harfBuzz.ClusterLevel.MONOTONE_CHARACTERS);
+    // Only the frozen feature settings can be shared. The w:kern exceptions
+    // (CT_HpsMeasure, ECMA-376 Part 1 §17.3.2.19) belong to this text alone.
+    let features = this.#features.get(environment.features);
+    if (!features) {
+      features = Object.entries(environment.features).map(
+        ([tag, value]) => new this.#harfBuzz.Feature(tag, value)
       );
-      buffer.setScript(environment.script);
-      buffer.setLanguage(environment.language);
-      buffer.setClusterLevel(this.#harfBuzz.ClusterLevel.MONOTONE_CHARACTERS);
-      // Only the frozen feature settings can be shared. The w:kern exceptions
-      // (CT_HpsMeasure, ECMA-376 Part 1 §17.3.2.19) belong to this text alone.
-      let features = this.#features.get(environment.features);
-      if (!features) {
-        features = Object.entries(environment.features).map(
-          ([tag, value]) => new this.#harfBuzz.Feature(tag, value)
-        );
-        this.#features.set(environment.features, features);
-      }
-      // Pair kerning leaves full-width East Asian text alone; Latin text in the run still kerns.
-      // Clusters count from the start of the shaped context, so the ranges do too.
-      if ((environment.features.kern ?? 1) !== 0) {
-        const ranges = unkernedTextRanges(shapedText);
-        if (ranges.length > 0) features = features.slice();
-        for (const [start, end] of ranges)
-          features.push(new this.#harfBuzz.Feature('kern', 0, start, end));
-      }
-      this.#instrumentation?.onShapeCall?.();
-      this.#harfBuzz.shape(font, buffer, features);
-      const glyphCount = buffer.getLength();
-      if (glyphCount > this.#maxGlyphs) {
-        throw new HarfBuzzShapingError('glyphOverLimit', {
-          limit: this.#maxGlyphs,
-          actual: glyphCount,
-        });
-      }
-      // The combined getter defines internal metadata properties on every glyph.
-      // Layout only needs glyph identities and positions, available without those properties.
-      const shaped = buffer.getGlyphInfos();
-      const positions = buffer.getGlyphPositions();
+      this.#features.set(environment.features, features);
+    }
+    // Pair kerning leaves full-width East Asian text alone; Latin text in the run still kerns.
+    // Clusters count from the start of the shaped context, so the ranges do too.
+    if ((environment.features.kern ?? 1) !== 0) {
+      const ranges = unkernedTextRanges(shapedText);
+      if (ranges.length > 0) features = features.slice();
+      for (const [start, end] of ranges)
+        features.push(new this.#harfBuzz.Feature('kern', 0, start, end));
+    }
+    this.#instrumentation?.onShapeCall?.();
+    this.#harfBuzz.shape(font, buffer, features);
+    const glyphCount = buffer.getLength();
+    if (glyphCount > this.#maxGlyphs) {
+      throw new HarfBuzzShapingError('glyphOverLimit', {
+        limit: this.#maxGlyphs,
+        actual: glyphCount,
+      });
+    }
+    // The combined getter defines internal metadata properties on every glyph.
+    // Layout only needs glyph identities and positions, available without those properties.
+    const infos = buffer.getGlyphInfos();
+    const positions = buffer.getGlyphPositions();
 
-      const convert = fontUnitsConverter(
-        face.upem,
-        input.fontSizeHalfPoints,
-        environment.fixedPointScale,
-        environment.roundingMode
+    const boxes = standInCheckboxMetrics(environment.font.substitution);
+    /** The advance of a glyph, and the mark that it stands for. */
+    const advanceOf = (glyph: { readonly cluster: number }, index: number) => {
+      const position = positions[index];
+      // The face's own mark glyph and advance replace the spacing form it was shaped as.
+      const soundMark = soundMarks?.get(shapedText.charCodeAt(glyph.cluster));
+      const native = soundMark?.advance ?? position?.xAdvance ?? 0;
+      // Keep w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) selection and wrap widths together.
+      const xAdvance =
+        boxes &&
+        face.upem === boxes.unitsPerEm &&
+        native === boxes.nativeAdvance &&
+        boxes.codePoints.includes(shapedText.charCodeAt(glyph.cluster))
+          ? boxes.advance
+          : native;
+      return { soundMark, xAdvance };
+    };
+    const convert = fontUnitsConverter(
+      face.upem,
+      input.fontSizeHalfPoints,
+      environment.fixedPointScale,
+      environment.roundingMode
+    );
+    return { active, before, infos, positions, advanceOf, convert };
+  }
+
+  #failure(error: unknown): HarfBuzzShapingError {
+    if (error instanceof HarfBuzzShapingError) return error;
+    return new HarfBuzzShapingError('malformedFont', {
+      diagnostic: error instanceof Error ? error.message : 'HarfBuzz shaping failed',
+    });
+  }
+
+  /**
+   * The sum of the advances of a run, without the run: line breaking asks for the width of every
+   * word. Undefined when the face lacks a glyph, since another face can draw it.
+   */
+  advance(request: ShapeInput): number | undefined {
+    const { input, environment } = this.#admit(request);
+    const bytes = this.#shapableBytes(input, environment);
+    try {
+      const { infos, advanceOf, convert } = this.#glyphs(input, environment, bytes);
+      let total = 0;
+      for (let index = 0; index < infos.length; index += 1) {
+        const glyph = infos[index]!;
+        const { soundMark, xAdvance } = advanceOf(glyph, index);
+        if ((soundMark?.glyph ?? glyph.codepoint) === 0) return undefined;
+        total += convert(xAdvance);
+      }
+      return total;
+    } catch (error) {
+      throw this.#failure(error);
+    }
+  }
+
+  shape(request: ShapeInput): ShapedRun {
+    const { input, environment } = this.#admit(request);
+    const { text } = input;
+    const cacheKey = this.#keys.keyOf(input, environment);
+    const cached = this.#shapeResults.get(cacheKey, true);
+    if (cached) {
+      this.#instrumentation?.onShapeCacheEvent?.(
+        Object.freeze({ kind: 'hit', retainedBytes: this.#shapeResults.bytes })
       );
+      return cached;
+    }
+    this.#instrumentation?.onShapeCacheEvent?.(
+      Object.freeze({ kind: 'miss', retainedBytes: this.#shapeResults.bytes })
+    );
+    const bytes = this.#shapableBytes(input, environment);
+    try {
+      const { active, before, infos, positions, advanceOf, convert } = this.#glyphs(
+        input,
+        environment,
+        bytes
+      );
+      const { face, font } = active;
       const exactAdvance = exactFontUnitsConverter(
         face.upem,
         input.fontSizeHalfPoints,
         environment.fixedPointScale
       );
-      const boxes = standInCheckboxMetrics(environment.font.substitution);
       const exactAdvancesX: number[] = [];
       let originX = fixedPoint(0);
       let originY = fixedPoint(0);
       const runOutlines = new Map<number, GlyphOutline>();
-      const glyphs: ShapedGlyph[] = shaped.map((glyph, index) => {
+      const glyphs: ShapedGlyph[] = infos.map((glyph, index) => {
         const position = positions[index];
-        // The face's own mark glyph and advance replace the spacing form it was shaped as.
-        const soundMark = soundMarks?.get(shapedText.charCodeAt(glyph.cluster));
-        const native = soundMark?.advance ?? position?.xAdvance ?? 0;
-        // Keep w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) selection and wrap widths together.
-        const xAdvance =
-          boxes &&
-          face.upem === boxes.unitsPerEm &&
-          native === boxes.nativeAdvance &&
-          boxes.codePoints.includes(shapedText.charCodeAt(glyph.cluster))
-            ? boxes.advance
-            : native;
+        const { soundMark, xAdvance } = advanceOf(glyph, index);
         exactAdvancesX.push(exactAdvance(xAdvance));
         const advanceX = convert(xAdvance);
         const advanceY = convert(position?.yAdvance ?? 0);
@@ -720,10 +786,7 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
       );
       return result;
     } catch (error) {
-      if (error instanceof HarfBuzzShapingError) throw error;
-      throw new HarfBuzzShapingError('malformedFont', {
-        diagnostic: error instanceof Error ? error.message : 'HarfBuzz shaping failed',
-      });
+      throw this.#failure(error);
     }
   }
 }
