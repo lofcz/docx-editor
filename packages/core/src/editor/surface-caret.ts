@@ -36,6 +36,7 @@
 //   range the browser shows with text             none            suppressed (it draws none)
 //   range the browser shows as a caret            none            handed back
 //   unfocused, composing, suppressed, unplaced    none            handed back
+//   its page is still being laid out              none            suppressed
 
 import {
   caretAt,
@@ -99,6 +100,8 @@ export interface SurfaceCaretInput {
   readonly preferredPageIndex?: number;
   /** The visual line chosen by the most recent pointer gesture. */
   readonly preferredLineId?: string;
+  /** Whether layout has still to bring the page of the selection head. Asked when nothing places it. */
+  readonly pageComes?: () => boolean;
   /** Host for an open header/footer or note whose caret geometry is story-relative. */
   readonly scopedHost?: HTMLElement | null;
   /** Distinguishes stable placement keys for the two scoped story kinds. */
@@ -458,7 +461,10 @@ export function createSurfaceCaret(
     nativeCaretOwed = false;
     const at = placement(input, true);
     if (!at) {
-      hide();
+      // The browser's own caret stands where the selection was before, and to show it for as long
+      // as the page takes restyles every painted sheet twice.
+      if (input.pageComes?.()) takeDown();
+      else hide();
       return;
     }
     const { host } = at;

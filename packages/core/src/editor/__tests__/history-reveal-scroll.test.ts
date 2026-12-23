@@ -212,6 +212,13 @@ test('a large paste paints no sheets where the view was once its caret has a pag
   const surface = editor.surface!;
   caretAt(editor, 'paragraph 0');
   const before = surface.layout().pages.length;
+  const pagesLayer = surface.hostElement().querySelector<HTMLElement>('.docx-pages')!;
+  const carets = () => pagesLayer.querySelectorAll('[data-docx-caret]').length;
+  expect([carets(), pagesLayer.style.caretColor]).toEqual([1, 'transparent']);
+  // `caret-color` is inherited: a change on the pages layer restyles every element below it.
+  const colours = new Set<string>();
+  const watch = new MutationObserver(() => colours.add(pagesLayer.style.caretColor));
+  watch.observe(pagesLayer, { attributes: true, attributeFilter: ['style'] });
   const paints: { top: number; pages: number; built: number[] }[] = [];
   surface.observePaint({
     afterPaint: ({ pagesLayer, layout }) =>
@@ -236,11 +243,16 @@ test('a large paste paints no sheets where the view was once its caret has a pag
     expect(paints.at(-1)!.top).toBe(0);
     // The view is about to leave, so the sheet below it is not built for it.
     expect(paints.at(-1)!.built).toEqual([0]);
+    // No caret at the old place, neither ours nor the browser's.
+    expect([carets(), pagesLayer.style.caretColor]).toEqual([0, 'transparent']);
     for (let turn = 0; turn < 2000 && surface.layout().pages.length < before + 10; turn += 1)
       await new Promise((resolve) => setTimeout(resolve, 1));
   } finally {
     restore();
   }
+  watch.disconnect();
+  expect([...colours].filter((colour) => colour !== 'transparent')).toEqual([]);
+  expect(carets()).toBe(1);
   const whole = surface.layout().pages.length;
   expect(whole).toBeGreaterThan(before + 10);
   expect(scroller.scrollTop).toBeGreaterThan(600);

@@ -676,6 +676,7 @@ export function mountPaginatedSurface(
         selection: hiddenMarks.shownSelection(selection),
         ...selectionSync.caretPreference(active?.pageIndex ?? notePageIndex ?? undefined),
         measurer,
+        pageComes: caretPageOpen,
         ...(armedAtCaret()
           ? {
               typingStyle: () => {
