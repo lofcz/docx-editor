@@ -191,7 +191,7 @@ export class FootnoteRoom implements NoteRoom {
     const { height, separators, beneathText } = this.notes;
     let { state } = this;
     const { fit, flow, rows } = state;
-    if (this.first.rest.length > 0) {
+    if (this.first.rest.length > 0 || this.textIsOverCarried()) {
       // The text took what it needs, and notes that wait take all that is left.
       const waiting = state.rest.slice(this.first.rest.length);
       const room = height - Math.max(fit, rows) - separators[state.separator];
@@ -212,6 +212,20 @@ export class FootnoteRoom implements NoteRoom {
       placed: { separator, top, height: total, notice: goesOn(state), pieces: placed },
       rest,
     };
+  }
+
+  /**
+   * Text that no page has more room for, a row that stays whole, runs over the notes from
+   * earlier pages. Those wait for the room below it, and so do the notes of the row.
+   */
+  private textIsOverCarried(): boolean {
+    const { pieces, fit, rows } = this.state;
+    const carried = this.first.pieces.length;
+    return (
+      carried > 0 &&
+      pieces.length === carried &&
+      Math.max(fit, rows) > this.first.bottom + SAME_HEIGHT
+    );
   }
 
   /** The notes that wait for this page, in order, in `room` below the separator. */

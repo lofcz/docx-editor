@@ -394,9 +394,7 @@ class ColumnRun {
   /** Below the rows of a table on this page. Null for rows that no page can hold. */
   private endOfRows(table: TablePlaced): number | null {
     const rows = rowsOf(table);
-    if (!rows || isOutOfFlowFragment(rows)) return null;
-    const bottom = rows.box.y + rows.box.height;
-    return bottom > this.region.bottom ? null : bottom;
+    return !rows || isOutOfFlowFragment(rows) ? null : rows.box.y + rows.box.height;
   }
 
   /**

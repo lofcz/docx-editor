@@ -700,14 +700,14 @@ describe('a whole row taller than the page before mode 15', () => {
   });
 
   test('a note carried from the page before keeps the row notes behind it', () => {
-    // Note 1 has 40 lines and continues for pages. The tall row opens page 2, where the
-    // carried rest of note 1 finds no room. Note 2 of the row must not start before note 1
+    // Note 1 has 36 lines and takes ten on each of the pages before the tall row. On the page
+    // of the row its last six find no room. Note 2 of the row must not start before note 1
     // ends: it keeps no line on the row page and opens after note 1's last line.
     const second = cite('R3b', 2) + para('R3c', 14);
     const laid = layoutProbe(
       cite('INTRO', 1) + tbl(tall(second)) + TAIL,
       new Map([
-        [1, 40],
+        [1, 36],
         [2, 3],
       ]),
       undefined,
