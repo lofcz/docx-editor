@@ -23,6 +23,12 @@ import type { PageFill } from './page-entry.ts';
 export interface FlowBlock {
   readonly id: string;
   readonly box: BlockBox;
+  /**
+   * Space before and after with what the neighbours in the flow take away: contextual spacing
+   * and automatic spacing in lists. It does not depend on the page. What a page top or bottom
+   * drops of it is the filler's decision.
+   */
+  readonly space: { readonly before: number; readonly after: number };
   readonly section: string;
   /** First and last block of its section: rules for section marks and closing tables ask. */
   readonly opensSection: boolean;
