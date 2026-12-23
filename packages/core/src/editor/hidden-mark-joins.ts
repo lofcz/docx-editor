@@ -41,6 +41,7 @@ import { paragraphLinesFor, positionPastDeletion } from '../layout/paragraph-lin
 import { joinStartShared } from '../layout/field-code-join-stop.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from '../layout/revision-projection.ts';
 import { containerFlow } from '../layout/container-flow.ts';
+import { mayRemoveParagraphs } from '../layout/flow-removals.ts';
 import { paragraphMergeGroupOf } from '../layout/story-roots.ts';
 import { mergedPredecessorsOf } from '../layout/line-segments.ts';
 import {
@@ -100,6 +101,7 @@ export function hiddenMarkRemovedIds(
   children: readonly OoxmlNode[],
   view: RevisionView
 ): ReadonlySet<string> {
+  if (!mayRemoveParagraphs(children, view.displayMode, view.authorFilter)) return NONE;
   const flow = containerFlow(children, view.displayMode, view.authorFilter);
   const all = numberingFlowBlocks(flow);
   if (all === flow) return NONE;
@@ -121,6 +123,7 @@ function joinTargetOf(
   paragraphId: string,
   view: RevisionView
 ): string | null {
+  if (!mayRemoveParagraphs(children, view.displayMode, view.authorFilter)) return null;
   const flow = containerFlow(children, view.displayMode, view.authorFilter);
   const all = numberingFlowBlocks(flow);
   if (all === flow) return null;

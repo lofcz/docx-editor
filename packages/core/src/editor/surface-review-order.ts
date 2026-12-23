@@ -24,6 +24,11 @@ import {
  */
 /** A paragraph this large is rebuilt from scratch rather than walked here. */
 const MAX_FLAT_CHECK_NODES = 10_000;
+/**
+ * From one paragraph to the next, so splits in between find a whole number that is free. When
+ * there is none left at a place, the positions are counted again.
+ */
+const STRIDE = 1024;
 
 export function createReviewOrderIndex(
   session: Pick<
@@ -66,6 +71,8 @@ export function createReviewOrderIndex(
     }
     return parts;
   };
+  /** The free room after a paragraph that a split put close to the next one. Else {@link STRIDE}. */
+  let gaps = new Map<string, number>();
   let preparedRevision: number | undefined;
   let preparedBody: object | undefined;
   const sameParts = (left: readonly OoxmlPart[], right: readonly OoxmlPart[]): boolean =>
@@ -86,9 +93,8 @@ export function createReviewOrderIndex(
     return true;
   };
   /**
-   * Move `index` across one body split or join, in place. A split's tail follows its first
-   * half directly, so every later position moves up by one; a join leaves a gap, which no
-   * comparison can see. A paragraph that holds a text box is not carried, because its
+   * Move `index` across one body split or join, in place. A split's tail takes a position in
+   * the gap after its first half; a join leaves a gap, which no comparison can see. A paragraph that holds a text box is not carried, because its
    * nested paragraphs sit between it and the next one.
    */
   const carryStructure = (change: TreeModelChange, index: Map<string, number>): boolean => {
@@ -109,8 +115,14 @@ export function createReviewOrderIndex(
       ) {
         return false;
       }
-      for (const [id, at] of index) if (at > position) index.set(id, at + 1);
-      index.set(tail, position + 1);
+      // Between the paragraph and the next one: every other position stays.
+      const gap = gaps.get(from) ?? STRIDE;
+      if (gap < 2) return false;
+      // The next Enter is likely in the new paragraph, so most of the room goes on after it.
+      const step = Math.max(1, Math.floor(gap / 8));
+      gaps.set(from, step);
+      gaps.set(tail, gap - step);
+      index.set(tail, position + step);
       return true;
     }
     const { kept, removed } = entry.join;
@@ -181,7 +193,7 @@ export function createReviewOrderIndex(
       const append = (order: ReadonlyMap<string, number>): void => {
         const base = index.size;
         for (const [id, position] of order) {
-          if (!index.has(id)) index.set(id, base + position);
+          if (!index.has(id)) index.set(id, (base + position) * STRIDE);
         }
       };
       append(deepParagraphOrderOfPart(session.part()));
@@ -191,6 +203,7 @@ export function createReviewOrderIndex(
       const otherParts = otherStoryParts();
       for (const part of otherParts) append(deepParagraphOrderOfPart(part));
       cache = { packageRevision, bodyRoot, index, otherParts };
+      gaps = new Map();
       return index;
     },
   };

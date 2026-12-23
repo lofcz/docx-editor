@@ -18,11 +18,11 @@
 import type { OoxmlElement, OoxmlNode } from './ooxml-tree.ts';
 import type { OoxmlPackage } from './ooxml-package.ts';
 import type { OoxmlPart } from './ooxml-tree.ts';
+import { ChildFinder } from './child-edits.ts';
 import { walkStoryBlocks } from './content-control-walk.ts';
 import { readOnOffChild } from './ooxml-shared.ts';
 import { resolveRelationship, type RelationshipRecord } from './relationships.ts';
 import { isSettingsElement, settingsOnOff } from './settings-onoff.ts';
-import { weakRefOf, type WeakRefOf } from './weak-ref.ts';
 
 const HEADER_REL_TYPE =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships/header';
@@ -168,18 +168,18 @@ function sectionPropertySummaryOf(node: OoxmlNode): SectionPropertySubtreeSummar
   return result;
 }
 
-interface LastSectionPropertyScan {
-  readonly children: WeakRefOf<readonly OoxmlNode[]>;
-  readonly bodySectPr: OoxmlElement | undefined;
-  readonly result: readonly (OoxmlElement | null)[];
-}
-const lastSectionPropertyScans = new Map<string, LastSectionPropertyScan>();
-const MAX_SECTION_PROPERTY_SCANS = 16;
+/** Block children that hold a section mark, and the marks that are children themselves. */
+const sectionHolders = new ChildFinder(
+  (child) => sectionPropertySummaryOf(child).sectionProperties.length > 0
+);
+const bodySectionMarks = new ChildFinder(
+  (child) => child.kind !== 'textValue' && child.localName === 'sectPr'
+);
 
-function sameSectPrList(a: readonly OoxmlElement[], b: readonly OoxmlElement[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
-  return true;
+/** The first `w:sectPr` child of a body (CT_Body, §17.2.2): the marks of its last section. */
+export function bodySectionPropertiesOf(body: OoxmlElement): OoxmlElement | undefined {
+  const at = bodySectionMarks.in(body.children)[0];
+  return at === undefined ? undefined : (body.children[at] as OoxmlElement);
 }
 
 /**
@@ -192,79 +192,31 @@ export function collectSectionPropertyNodes(root: OoxmlNode): Array<OoxmlElement
   const body = findBody(root);
   if (!body) return [];
   const children = body.children;
-  const bodySectPr = childNamed(body, 'sectPr');
-  const previous = lastSectionPropertyScans.get(body.id);
-  const previousChildren = previous?.children.deref();
-  if (
-    previous &&
-    previousChildren &&
-    previousChildren.length === children.length &&
-    previous.bodySectPr === bodySectPr &&
-    children.length >= 16
-  ) {
-    let changedCount = 0;
-    let canCarry = true;
-    for (let i = 0; i < children.length; i += 1) {
-      const child = children[i]!;
-      const before = previousChildren[i]!;
-      if (child === before) continue;
-      changedCount += 1;
-      if (changedCount > 4) {
-        canCarry = false;
-        break;
-      }
-      const nextSummary = sectionPropertySummaryOf(child);
-      const prevSummary = sectionPropertySummaryOf(before);
-      if (
-        (nextSummary.blockCount === 0) !== (prevSummary.blockCount === 0) ||
-        nextSummary.lastBlockEndsSection !== prevSummary.lastBlockEndsSection ||
-        !sameSectPrList(nextSummary.sectionProperties, prevSummary.sectionProperties)
-      ) {
-        canCarry = false;
-        break;
-      }
-    }
-    if (canCarry) {
-      lastSectionPropertyScans.delete(body.id);
-      lastSectionPropertyScans.set(body.id, {
-        children: weakRefOf(children),
-        bodySectPr,
-        result: previous.result,
-      });
-      return previous.result as Array<OoxmlElement | null>;
-    }
-  }
+  const bodySectPr = bodySectionPropertiesOf(body);
+  const holders = sectionHolders.in(children);
   const found: Array<OoxmlElement | null> = [];
-  let blockCount = 0;
-  let lastBlockEndsSection = false;
-  for (const child of children) {
-    const summary = sectionPropertySummaryOf(child);
-    if (summary.blockCount === 0) continue;
-    blockCount += summary.blockCount;
-    for (const sectPr of summary.sectionProperties) {
+  for (const at of holders)
+    for (const sectPr of sectionPropertySummaryOf(children[at]!).sectionProperties) {
       if (found.length >= MAX_SECTION_PROPERTY_NODES) return found;
       found.push(sectPr);
     }
-    lastBlockEndsSection = summary.lastBlockEndsSection;
-  }
   if (found.length >= MAX_SECTION_PROPERTY_NODES) return found;
-  if (blockCount === 0 || !lastBlockEndsSection) {
-    found.push(bodySectPr ?? null);
-  } else if (bodySectPr) {
-    found.push(bodySectPr);
-  }
-  if (children.length >= 16) {
-    lastSectionPropertyScans.delete(body.id);
-    lastSectionPropertyScans.set(body.id, {
-      children: weakRefOf(children),
-      bodySectPr,
-      result: found,
-    });
-    if (lastSectionPropertyScans.size > MAX_SECTION_PROPERTY_SCANS) {
-      lastSectionPropertyScans.delete(lastSectionPropertyScans.keys().next().value!);
-    }
-  }
+  // The last mark closes the story when no block comes after it.
+  const last = holders.at(-1);
+  const closed =
+    last !== undefined &&
+    sectionPropertySummaryOf(children[last]!).lastBlockEndsSection &&
+    !holdsBlockAfter(children, last);
+  if (!closed) found.push(bodySectPr ?? null);
+  else if (bodySectPr) found.push(bodySectPr);
   return found;
+}
+
+/** Ends at the first block, which is nearly always the next child. */
+function holdsBlockAfter(children: readonly OoxmlNode[], at: number): boolean {
+  for (let next = at + 1; next < children.length; next += 1)
+    if (sectionPropertySummaryOf(children[next]!).blockCount > 0) return true;
+  return false;
 }
 
 interface DeclaredSlot {

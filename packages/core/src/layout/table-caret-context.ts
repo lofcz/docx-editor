@@ -1,3 +1,4 @@
+import { pagesOf } from './flow/view/pages-of-layout.ts';
 import { fragmentParagraphs } from './line-segments.ts';
 import type { AnchoredDrawingRecord, InlineDrawingRecord } from './drawing-layout.ts';
 import type {
@@ -120,10 +121,12 @@ export function carryPageTableContributions(from: PageRecord, to: PageRecord): v
   carryNotes(from.footnotes, to.footnotes);
   carryNotes(from.endnotes, to.endnotes);
 }
-const layoutSummaries = new WeakMap<
-  SemanticLayout,
-  Map<string, { rows: Map<string, number>; columns: number }>
->();
+interface Summary {
+  readonly rows: Map<string, number>;
+  columns: number;
+}
+/** By table, for the tables that a read asked about. */
+const layoutSummaries = new WeakMap<SemanticLayout, Map<string, Summary>>();
 const answers = new WeakMap<SemanticLayout, Map<string, TableCellContext | null>>();
 
 /** Only for updates that preserve every paragraph's table, row, and column membership. */
@@ -199,6 +202,31 @@ function contributionOf(blocks: readonly BlockFragmentRecord[]): Contribution {
   storyContributions.set(blocks, result);
   return result;
 }
+/** The rows and columns of a table, from the pages that show a part of it. */
+function summaryOf(layout: SemanticLayout, tableId: string, near: number | undefined): Summary {
+  const { pages } = layout;
+  const summary: Summary = { rows: new Map(), columns: 0 };
+  const read = (page: PageRecord, add: boolean): boolean => {
+    let holds = false;
+    eachContribution(page, ({ tables }) => {
+      const piece = tables.get(tableId);
+      if (!piece) return;
+      holds = true;
+      if (!add) return;
+      summary.columns = Math.max(summary.columns, piece.columns);
+      for (const row of piece.rows)
+        if (!summary.rows.has(row)) summary.rows.set(row, summary.rows.size);
+    });
+    return holds;
+  };
+  // A table of the body goes on from page to page. One in a header, a note or a text box can
+  // come again on any page, but then each part that has it has the same rows.
+  let from = near ?? 0;
+  if (near !== undefined) while (from > 0 && read(pages[from - 1]!, false)) from -= 1;
+  for (let at = from; at < pages.length; at += 1)
+    if (!read(pages[at]!, true) && near !== undefined) break;
+  return summary;
+}
 const NO_TEXTBOXES: readonly TextboxStoryLayout[] = Object.freeze([]);
 
 /** Reused pages keep their caret lookup data without rebuilding every placed cell. */
@@ -229,28 +257,16 @@ function readTableCaretContext(
     if (candidate && (!location || location.tableId.length < candidate.tableId.length))
       location = candidate;
   };
-  for (const page of layout.pages) eachContribution(page, find);
+  // A page names every paragraph of its stories. Only text boxes keep theirs to themselves.
+  const named = pagesOf(layout).indexesNaming(paragraphId);
+  for (const at of named) eachContribution(layout.pages[at]!, find);
+  if (named.length === 0) for (const page of layout.pages) eachContribution(page, find);
   if (!location) return null;
-  let summary = layoutSummaries.get(layout);
-  if (!summary) {
-    const built: Map<string, { rows: Map<string, number>; columns: number }> = new Map();
-    summary = built;
-    const add = (part: Contribution): void => {
-      for (const [id, piece] of part.tables) {
-        let table = built.get(id);
-        if (!table) {
-          table = { rows: new Map(), columns: 0 };
-          built.set(id, table);
-        }
-        table.columns = Math.max(table.columns, piece.columns);
-        for (const row of piece.rows)
-          if (!table.rows.has(row)) table.rows.set(row, table.rows.size);
-      }
-    };
-    for (const page of layout.pages) eachContribution(page, add);
-    layoutSummaries.set(layout, summary);
-  }
-  const table = summary.get(location.tableId)!;
+  let summaries = layoutSummaries.get(layout);
+  if (!summaries) layoutSummaries.set(layout, (summaries = new Map()));
+  const { tableId } = location;
+  let table = summaries.get(tableId);
+  if (!table) summaries.set(tableId, (table = summaryOf(layout, tableId, named[0])));
   return {
     tableId: location.tableId,
     rows: table.rows.size,

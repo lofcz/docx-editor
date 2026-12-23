@@ -292,6 +292,53 @@ export class ChildCounter {
   }
 }
 
+/**
+ * Where the children stand that a test holds for, in order. Carried like {@link ChildCounter}, for
+ * tests that hold for few children of a long list.
+ */
+export class ChildFinder {
+  private readonly found = new WeakMap<Children, readonly number[]>();
+
+  constructor(private readonly test: (child: OoxmlNode) => boolean) {}
+
+  in(children: Children): readonly number[] {
+    let places = this.found.get(children);
+    if (!places) {
+      places = this.carried(children) ?? this.within(children, 0, children.length);
+      this.found.set(children, places);
+      if (children.length >= MIN_RECORDED_CHILDREN)
+        versionOf(children).list ??= weakRefOf(children);
+    }
+    return places;
+  }
+
+  private carried(children: Children): readonly number[] | undefined {
+    if (children.length < MIN_RECORDED_CHILDREN) return undefined;
+    for (const previous of earlierLists(children)) {
+      const known = this.found.get(previous);
+      if (!known) continue;
+      const places: number[] = [];
+      let at = 0;
+      let moved = 0;
+      for (const { from, to, nextFrom, nextTo } of childSplices(previous, children)) {
+        for (; at < known.length && known[at]! < from; at += 1) places.push(known[at]! + moved);
+        while (at < known.length && known[at]! < to) at += 1;
+        places.push(...this.within(children, nextFrom, nextTo));
+        moved = nextTo - to;
+      }
+      for (; at < known.length; at += 1) places.push(known[at]! + moved);
+      return places;
+    }
+    return undefined;
+  }
+
+  private within(children: Children, from: number, to: number): number[] {
+    const places: number[] = [];
+    for (let at = from; at < to; at += 1) if (this.test(children[at]!)) places.push(at);
+    return places;
+  }
+}
+
 /** Earlier versions of a list that still exist, the nearest first. */
 function* earlierLists(children: Children): Generator<Children, void> {
   const start = versions.get(children);

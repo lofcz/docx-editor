@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
   changedChildren,
+  ChildCounter,
+  ChildFinder,
   childSplices,
   commitChildSplices,
   comparedChildren,
@@ -200,6 +202,38 @@ describe('splices of a child list', () => {
       const a = blocksOf(committed[random(committed.length)]!);
       const b = blocksOf(committed[random(committed.length)]!);
       expect(applied(a, b, childSplices(a, b))).toEqual([...b]);
+    }
+  });
+
+  test('a finder and a counter follow the edits and read the changed children only', () => {
+    let reads = 0;
+    const rare = (node: OoxmlNode): boolean => {
+      reads += 1;
+      return Bun.hash(node.id) % 17n === 0n;
+    };
+    const finder = new ChildFinder(rare);
+    const counter = new ChildCounter(rare);
+    const committed = [document(400)];
+    finder.in(blocksOf(committed[0]!));
+    counter.count(blocksOf(committed[0]!));
+    for (let commit = 0; commit < 100; commit += 1) {
+      const base = committed[random(5) === 0 ? random(committed.length) : committed.length - 1]!;
+      const blocks = blocksOf(base);
+      const at = 1 + random(blocks.length - 2);
+      const defer = { deferValidation: true };
+      const part = taken(
+        commit % 3 === 0
+          ? removeNode(base, blocks[at]!.id, defer)
+          : insertChildren(base, base.root.children[0]!.id, at, [paragraph(blocks[0]!)], defer)
+      );
+      commitChildSplices(blocks, blocksOf(part));
+      reads = 0;
+      const found = finder.in(blocksOf(part));
+      const count = counter.count(blocksOf(part));
+      expect(reads).toBeLessThanOrEqual(4);
+      expect(found).toEqual(blocksOf(part).flatMap((node, index) => (rare(node) ? [index] : [])));
+      expect(count).toBe(found.length);
+      committed.push(part);
     }
   });
 

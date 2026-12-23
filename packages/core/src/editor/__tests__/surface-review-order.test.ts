@@ -122,6 +122,21 @@ describe('review order index across list edits', () => {
     expect(sequence(order.index())).toEqual(fresh());
   });
 
+  test('many splits in a row, each in the paragraph before, keep the order', () => {
+    const { session, order, fresh } = setup();
+    const before = order.index();
+    let kept = 0;
+    for (let at = 0; at < 60; at += 1) {
+      const ids = session.paragraphIds();
+      const paragraphId = ids[at % 7 === 0 ? 1 : at % ids.length]!;
+      session.applyTreeOps([{ op: 'splitParagraph', paragraphId, offset: 0 }]);
+      if (order.index() === before) kept += 1;
+      expect(sequence(order.index())).toEqual(fresh());
+      expect(new Set(order.index().values()).size).toBe(order.index().size);
+    }
+    expect(kept).toBeGreaterThan(5);
+  });
+
   test('a split of a paragraph holding a text box rebuilds the index', () => {
     const { session, order, fresh } = setup(TEXT_BOX_BODY);
     const before = order.index();

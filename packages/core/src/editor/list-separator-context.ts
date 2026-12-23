@@ -10,25 +10,41 @@ import {
   isContentControl,
   isContentControlContent,
 } from '../store/package/content-control-walk.ts';
+import { hiddenRetiredParagraphs } from '../store/package/retired-paragraph.ts';
 
 /** Flatten content controls within one flow; tables and story roots remain boundaries. */
 export function previousListParagraphs(
   part: OoxmlPart,
   paragraph: OoxmlElement
 ): readonly OoxmlElement[] {
-  let parent = parentNodeOf(part, paragraph.id);
-  for (let depth = 0; parent && depth < 64; depth += 1) {
+  const previous: OoxmlElement[] = [];
+  let from: OoxmlNode = paragraph;
+  let parent = parentNodeOf(part, from.id);
+  // The parent of a table cell or a story root is not in the flow, so the walk ends there.
+  for (let depth = 0; parent && depth <= 64; depth += 1) {
+    for (const block of flowBlocksBefore(parent.children, from.id))
+      if (previous.unshift(block) === 2) return previous;
     const transparent =
       (parent.namespaceUri === WML_NAMESPACE_URI && parent.localName === 'customXml') ||
       isContentControl(parent) ||
       isContentControlContent(parent);
     if (!transparent) break;
-    parent = parentNodeOf(part, parent.id);
+    from = parent;
+    parent = parentNodeOf(part, from.id);
   }
-  if (!parent) return [];
-  const blocks = collectFlowBlocks(parent.children);
-  const index = blocks.findIndex((node) => node.id === paragraph.id);
-  return index >= 2 ? blocks.slice(index - 2, index) : [];
+  return [];
+}
+
+/** The blocks of a flow before the child `id`, the nearest first. Reads no further than asked. */
+function* flowBlocksBefore(
+  children: readonly OoxmlNode[],
+  id: string
+): Generator<OoxmlElement, void> {
+  const hidden = hiddenRetiredParagraphs(children);
+  for (let at = children.findIndex((child) => child.id === id) - 1; at >= 0; at -= 1) {
+    const child = children[at]!;
+    if (!hidden.has(child.id)) yield* collectFlowBlocks([child]).reverse();
+  }
 }
 
 /** Text projection alone cannot distinguish an empty paragraph from an image or field. */

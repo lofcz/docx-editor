@@ -25,7 +25,7 @@ import {
   type OoxmlNode,
   type OoxmlPart,
 } from '@docx-editor.dev/core/store';
-import { ChildCounter } from '../store/package/child-edits.ts';
+import { bodySectionPropertiesOf } from '../store/package/hf-references.ts';
 import { createRecentRootCache } from '../store/store/recent-root-cache.ts';
 import { parsePageBorders, type SectionPageBorders } from './page-borders.ts';
 import { DEFAULT_PAGE_GEOMETRY, type PageGeometry } from './semantic-records.ts';
@@ -479,7 +479,7 @@ export function bodySectionNode(part: OoxmlPart): OoxmlNode | undefined {
   if (cached !== undefined) return cached ?? undefined;
   const find = (node: OoxmlNode): OoxmlNode | undefined => {
     if (node.kind === 'textValue') return undefined;
-    if (node.kind === 'body') return bodyChildSection(node);
+    if (node.kind === 'body') return bodySectionPropertiesOf(node);
     for (const child of node.children ?? []) {
       const found = find(child);
       if (found) return found;
@@ -492,21 +492,6 @@ export function bodySectionNode(part: OoxmlPart): OoxmlNode | undefined {
 }
 
 const bodySections = new WeakMap<OoxmlElement, OoxmlNode | null>();
-
-const isSectionNode = (node: OoxmlNode): boolean =>
-  node.kind !== 'textValue' && node.localName === 'sectPr';
-const bodySectionCount = new ChildCounter(isSectionNode);
-
-/** The first `w:sectPr` of the body. It is the last child (CT_Body, §17.2.2), so look there. */
-function bodyChildSection(body: OoxmlElement): OoxmlNode | undefined {
-  const { children } = body;
-  const count = bodySectionCount.count(children);
-  if (count === 0) return undefined;
-  if (count > 1) return childNamed(body, 'sectPr');
-  for (let at = children.length - 1; at >= 0; at -= 1)
-    if (isSectionNode(children[at]!)) return children[at];
-  return undefined;
-}
 
 /**
  * Each section's own `w:sectPr`: the one in the paragraph that closes it, or the body-level

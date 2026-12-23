@@ -23,6 +23,7 @@ import {
 } from '../store/package/content-control-walk.ts';
 import { blockStoryContainerChildren } from '../store/package/story-blocks.ts';
 import { scanFieldInstructionParagraphs } from './field-instruction-paragraphs.ts';
+import { mayHoldFieldCodeMarks } from './flow-removals.ts';
 
 /** The field-code paragraphs of one container, by id. */
 interface FieldCodeIds {
@@ -60,6 +61,7 @@ const idsByContainer = new WeakMap<OoxmlNode, FieldCodeIds>();
 function fieldCodeIdsOf(part: OoxmlPart, id: string): FieldCodeIds | null {
   const container = flowContainerOf(part, id);
   if (!container || container.kind === 'textValue') return null;
+  if (!mayHoldFieldCodeMarks(container.children)) return null;
   const cached = idsByContainer.get(container);
   if (cached) return cached;
   const blocks = collectFlowBlocks(container.children);
