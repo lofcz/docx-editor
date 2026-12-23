@@ -48,7 +48,7 @@ import type {
 } from './page-filler.ts';
 import type { PageNoteMarks } from './page-note-marks.ts';
 import type { RunningHeaders, RunningStory } from './running-headers.ts';
-import { StoryFlow, type FlowStory } from './story-flow.ts';
+import { sameList, StoryFlow, type FlowStory } from './story-flow.ts';
 import {
   PageRecords,
   type PartNeighbours,
@@ -122,8 +122,7 @@ class Version {
   readonly runs: ReadonlyMap<string, EndNoteRun>;
   /** The story as headers with text of their page read it. */
   readonly story: RunningStory;
-  /** What the pages have around their text, as one value to compare. */
-  readonly rooms: string;
+  private roomNames: string | null = null;
   readonly places: BlockPlaces;
   private readonly numbers: ReadonlyMap<string, number>;
   /** The place of each section's first block in the story. */
@@ -164,11 +163,6 @@ class Version {
     }
     this.blocks = blocks;
     this.starts = starts;
-    this.rooms = JSON.stringify(
-      sections.map(({ page }) =>
-        [1, 2].flatMap((number) => [true, false].map((first) => at(page, first, number).key))
-      )
-    );
     this.places = BlockPlaces.of(blocks, before?.places);
     const listItems = sections[0]?.listItems;
     this.story = {
@@ -188,6 +182,21 @@ class Version {
       running && { headers: running, story: this.story }
     );
     this.facts = this.factsOf();
+  }
+
+  /** Whether the pages have around their text what they had in `before`. */
+  hasRoomsOf(before: Version): boolean {
+    return (
+      sameList(before.environments.rooms, this.environments.rooms) || before.rooms === this.rooms
+    );
+  }
+
+  private get rooms(): string {
+    return (this.roomNames ??= JSON.stringify(
+      this.document.sections.map(({ page }) =>
+        [1, 2].flatMap((number) => [true, false].map((first) => at(page, first, number).key))
+      )
+    ));
   }
 
   private factsOf(): FlowFacts {
@@ -395,7 +404,7 @@ export class DocumentFlow {
       changedNotes,
       before
     );
-    const otherRooms = before?.rooms !== version.rooms;
+    const otherRooms = !before || !version.hasRoomsOf(before);
     const goesOn = this.flow !== null && this.rules === rules;
     this.version = version;
     this.rules = rules;

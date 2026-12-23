@@ -204,7 +204,10 @@ interface ListedPages {
   readonly tops: readonly number[];
 }
 
-const sameList = (left: readonly unknown[], right: readonly unknown[] | undefined): boolean =>
+export const sameList = (
+  left: readonly unknown[],
+  right: readonly unknown[] | undefined
+): boolean =>
   left.length === right?.length && left.every((value, at) => Object.is(value, right[at]));
 
 export class StoryFlow {

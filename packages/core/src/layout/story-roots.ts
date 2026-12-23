@@ -701,7 +701,8 @@ function splicedBlocks(
     const check = flow(run as OoxmlElement[]);
     if (check.length !== run.length || !check.every((block, i) => block === run[i])) return;
   }
-  const next = [...blocks.slice(0, at), ...now, ...blocks.slice(at + old.length)];
+  const next = blocks.slice();
+  next.splice(at, old.length, ...now);
   rememberChange(blocks, next, [
     { from: at, to: at + old.length, nextFrom: at, nextTo: at + now.length },
   ]);

@@ -210,9 +210,13 @@ const sameFurniture = (left: PageFurniture | undefined, right: PageFurniture | u
  */
 export function sameSection(before: PageSection | undefined, section: PageSection): PageSection {
   if (!before) return section;
-  const plain = ({ id, properties, geometry, notesRestart }: PageSection): string =>
-    JSON.stringify([id, properties, geometry, notesRestart]);
-  return sameFurniture(before.furniture, section.furniture) && plain(before) === plain(section)
+  const sameData = (left: unknown, right: unknown): boolean =>
+    left === right || JSON.stringify(left) === JSON.stringify(right);
+  return before.id === section.id &&
+    before.notesRestart === section.notesRestart &&
+    sameFurniture(before.furniture, section.furniture) &&
+    sameData(before.properties, section.properties) &&
+    sameData(before.geometry, section.geometry)
     ? before
     : section;
 }
@@ -316,7 +320,7 @@ export class PageEnvironments {
         const text = running.headers.furnitureWith(
           furniture,
           running.headers.valuesOn(placed, running.story),
-          { pageNumber: place.number, pageCount: count ?? place.number }
+          fieldsOn(place)
         );
         return settle(headerIn(saved, text)?.flowHeight ?? 0, text);
       },
@@ -360,10 +364,7 @@ export class PageEnvironments {
       const { variant } = environmentOf(place);
       const heightIn = (story: RunningStory): number | undefined =>
         headers
-          .furnitureWith(furniture, headers.valuesOn(placed, story), {
-            pageNumber: place.number,
-            pageCount: (furniture as CountedPageFurniture).pageCount ?? place.number,
-          })
+          .furnitureWith(furniture, headers.valuesOn(placed, story), fieldsOn(place))
           .headers.get(variant === 'odd' ? 'default' : variant)?.flowHeight;
       return heightIn(before.running!.story) === heightIn(running.story);
     };
@@ -423,6 +424,16 @@ function withHeaderHeight(
     evenAndOddHeaders,
     headers: sized(headers, () => headerHeight),
     footers: sized(footers, (story) => furnitureStoryHeight(story, pageNumber, pageCount)),
+  };
+}
+
+/** What the numbers in a header show at a place, to take its height. */
+function fieldsOn({ section, number }: PagePlace): FieldPageContext {
+  const format = section.properties.pageNumbering?.fmt;
+  return {
+    pageNumber: number,
+    pageCount: (section.furniture as CountedPageFurniture | undefined)?.pageCount ?? number,
+    ...(format ? { format } : {}),
   };
 }
 

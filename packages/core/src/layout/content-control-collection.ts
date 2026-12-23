@@ -4,6 +4,7 @@
 // block are read once for the block. A control that holds other controls keeps their list as well:
 // an edit inside one of many controls of a phase reads that control and those around it.
 
+import { ChildFinder } from '../store/package/child-edits.ts';
 import { FieldResultsModeMemo } from '../store/package/field-result-mode.ts';
 import type {
   OoxmlElement,
@@ -38,7 +39,7 @@ export interface CollectedControl {
   readonly blockIds: readonly string[];
 }
 
-/** The controls of one part: for each top-level block of its stories, and all of them. */
+/** The controls of one part: for each top-level block that holds some, and all of them. */
 export interface PartControls {
   readonly lists: readonly (readonly CollectedControl[])[];
   readonly controls: readonly CollectedControl[];
@@ -232,8 +233,9 @@ function collectControlLists(part: OoxmlPart): readonly (readonly CollectedContr
   const lists: (readonly CollectedControl[])[] = [];
   for (const story of storyRootsOf(part)) {
     if (story.root.kind === 'textValue') continue;
-    for (const child of story.root.children) {
-      if (child.kind === 'textValue') continue;
+    const { children } = story.root;
+    for (const at of blocksWithControls.in(children)) {
+      const child = children[at]!;
       const cached = topLevelBlockControls.get(child);
       if (cached !== undefined) {
         lists.push(cached);
@@ -249,4 +251,8 @@ function collectControlLists(part: OoxmlPart): readonly (readonly CollectedContr
   return lists;
 }
 
+/** The blocks of a story that hold a control. An edit asks only the blocks that it changed. */
+const blocksWithControls = new ChildFinder(
+  (child) => child.kind !== 'textValue' && contentControlSubtreeToken(child, 0) !== ''
+);
 const topLevelBlockControls = new FieldResultsModeMemo<OoxmlNode, readonly CollectedControl[]>();
