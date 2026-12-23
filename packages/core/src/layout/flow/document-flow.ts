@@ -365,6 +365,7 @@ export class DocumentFlow {
     this.version = version;
     this.rules = rules;
     this.filled = 0;
+    this.records.made = 0;
     const { environments } = version;
     const storyWith = (own: PageEnvironments): FlowStory => ({
       blocks: version.blocks,
@@ -397,8 +398,14 @@ export class DocumentFlow {
     return true;
   }
 
-  /** The records of the pages, up to the first one that is not filled yet. */
-  pages(): readonly PageRecord[] {
+  /** Pages from the first on that stand already, while later ones are still to be filled. */
+  get ready(): number {
+    // The headers of the pages can still get the room of another page count.
+    return this.flow instanceof StoryFlow ? this.flow.ready : 0;
+  }
+
+  /** The records of the first `count` pages, or of all of them. */
+  pages(count = Infinity): readonly PageRecord[] {
     const { sections } = this.version!.document;
     const shell = JSON.stringify(
       sections.map(({ page: { geometry, properties } }) => [
@@ -407,7 +414,7 @@ export class DocumentFlow {
       ])
     );
     const source = new Source(this.version!, this.shown, this.environments);
-    const pages = this.records.update(this.shown, source, this.shell === shell);
+    const pages = this.records.update(this.shown, source, this.shell === shell, count);
     this.shell = shell;
     return this.publish(pages, source);
   }
@@ -469,7 +476,7 @@ export class DocumentFlow {
         format,
         opens,
         furnitureOf(own),
-        source.countsPages(own.furniture) ? pages.length : 0,
+        source.countsPages(own.furniture) ? entries.length : 0,
         values && JSON.stringify([...values]),
         onPage && JSON.stringify([...marks]),
         document.notes?.stories,
@@ -479,7 +486,7 @@ export class DocumentFlow {
       const record = remapPage(
         source.surround(page, index, content, marks, {
           ...fieldSource,
-          pageCount: pages.length,
+          pageCount: entries.length,
           sheetNumber: index + 1,
         }),
         index,

@@ -44,7 +44,8 @@ export interface Wanted {
   readonly notes?: boolean;
 }
 
-export function document(seed: number, wanted: Wanted) {
+/** `length`: sections with that many times as many paragraphs. */
+export function document(seed: number, wanted: Wanted, length = 1) {
   const random = randomFrom(seed);
   const share = (percent: number): boolean => random(100) < percent;
   const count = wanted.sections ? 1 + random(4) : 1;
@@ -75,7 +76,7 @@ export function document(seed: number, wanted: Wanted) {
     const type = ['', 'nextPage', 'oddPage', 'evenPage', 'continuous', 'continuous'][random(6)]!;
     const columns = wanted.columns && share(50) ? `<w:cols w:num="${2 + random(2)}" w:space="200" w:sep="${random(2)}"/>` : '';
     const sectPr = `<w:sectPr>${type ? `<w:type w:val="${type}"/>` : ''}<w:pgSz w:w="6000" w:h="${share(80) ? 4400 : 4000}"/><w:pgMar w:top="300" w:right="200" w:bottom="300" w:left="200" w:header="100" w:footer="100" w:gutter="0"/>${share(25) ? `<w:pgNumType w:start="${1 + random(9)}"/>` : ''}${columns}${titlePage ? '<w:titlePg/>' : ''}</w:sectPr>`;
-    const paragraphs = 1 + random(18);
+    const paragraphs = (1 + random(18)) * length;
     for (let at = 0; at < paragraphs; at += 1) {
       const ends = at === paragraphs - 1 && section < count - 1;
       const properties = `${share(12) ? '<w:keepNext/>' : ''}<w:spacing w:before="${random(3) * 60}" w:after="${random(3) * 80}"/>${ends ? sectPr : ''}`;

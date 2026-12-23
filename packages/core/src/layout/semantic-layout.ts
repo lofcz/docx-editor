@@ -367,21 +367,17 @@ function* layoutInModeSteps(
     options.notes &&
     inheritNotesLayoutInput(options.notes, refFields ? { ...options, refFields } : options);
   const controls = controlsForPass(part, options);
-  const flowed = yield* storyLayout({
-    part,
-    revision,
-    blocks,
-    sections,
-    options: optionsForBody,
-    notes: notesInput,
-  });
+  const aligner = interimSectionAligner(part, controls.token, sections, blocks);
+  const flowed = yield* withAlignedProgress(
+    storyLayout({ part, revision, blocks, sections, options: optionsForBody, notes: notesInput }),
+    aligner
+  );
   if (flowed) return finish(flowed);
   const steps = layoutWithCharacterHeadersSteps(part, optionsForBody, (opts) =>
     notesInput
       ? layoutSemanticDocumentWithNotesSteps(part, sections, opts, notesInput, runBodySteps, blocks)
       : runBodySteps(opts)
   );
-  const aligner = interimSectionAligner(part, controls.token, sections, blocks);
   return finish(yield* withAlignedProgress(steps, aligner));
 }
 

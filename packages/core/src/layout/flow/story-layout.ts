@@ -8,6 +8,7 @@ import { finalizePageFieldProjection } from '../field-projection.ts';
 import { carryLayoutReadCaches } from '../layout-read-caches.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
 import type { LayoutSteps } from '../layout-steps.ts';
+import { relabelListMarkers } from '../list-marker-reuse.ts';
 import { furnitureForSection } from '../multi-section-layout.ts';
 import { buildPageRefHits, provisionalNoteMarks } from '../note-marks.ts';
 import type { NotesLayoutInput } from '../note-layout-input.ts';
@@ -20,10 +21,7 @@ import { markBodyOnlyPages } from '../previous-body-pages.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from '../revision-projection.ts';
 import { samePageSize } from '../continuous-section-sheet.ts';
 import { emptySectionNeedsBlankPage } from '../multi-section-layout.ts';
-import {
-  endnotesFollowTable,
-  sectionEndnoteContext,
-} from '../section-endnotes.ts';
+import { endnotesFollowTable, sectionEndnoteContext } from '../section-endnotes.ts';
 import { sectionMarksJoiningBreakSheet } from '../section-mark-break.ts';
 import { sectionPass, type PassedSection } from '../section-pass.ts';
 import {
@@ -32,13 +30,21 @@ import {
   type DocumentSection as SectionOfPart,
 } from '../section-properties.ts';
 import type { SemanticLayoutOptions } from '../semantic-layout-options.ts';
-import { DEFAULT_PAGE_GEOMETRY, type PageGeometry, type SemanticLayout } from '../semantic-records.ts';
+import {
+  DEFAULT_PAGE_GEOMETRY,
+  type PageGeometry,
+  type PageRecord,
+  type SemanticLayout,
+} from '../semantic-records.ts';
 import { DocumentFlow, type DocumentSection, type FlowDocument } from './document-flow.ts';
 import { endNoteRuns } from './end-notes.ts';
 import { countRoute, type LegacyFlowFeature } from './legacy-routes.ts';
 import { NoteStories } from './note-stories.ts';
 import { PageNoteMarks } from './page-note-marks.ts';
 import { RunningHeaders } from './running-headers.ts';
+
+/** Pages that are filled between two reports to the host. */
+const PAGES_PER_REPORT = 8;
 
 /** What a session keeps of the story between two commits. */
 export interface StoryState {
@@ -114,7 +120,11 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
   const count = Math.max(1, sections.length);
   const cited = notesOf(input);
 
-  const state: StoryState = session?.story ?? { flow: new DocumentFlow(), sections: [], notes: null };
+  const state: StoryState = session?.story ?? {
+    flow: new DocumentFlow(),
+    sections: [],
+    notes: null,
+  };
   const prepared: DocumentSection[] = [];
   const evenAndOddHeaders =
     options.evenAndOddHeaders ??
@@ -199,8 +209,23 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
   state.sections.length = count;
 
   const { flow } = state;
+  const finalize = (pages: readonly PageRecord[]): SemanticLayout =>
+    relabelListMarkers(
+      finalizePageFieldProjection({ revision, pages }),
+      options.listItems,
+      options.measurer
+    );
   flow.follow(documentOf(input, state, prepared, cited, evenAndOddHeaders));
-  while (flow.step()) yield;
+  // A host with a frame to show takes the pages that stand and lets the pass go on after it.
+  let reported = 0;
+  while (flow.step()) {
+    if (flow.filled - reported < PAGES_PER_REPORT || flow.ready === 0) {
+      yield;
+      continue;
+    }
+    reported = flow.filled;
+    yield { pages: flow.pages(flow.ready), finalize };
+  }
   const pages = flow.pages();
   const layout = finalizePageFieldProjection(
     { revision, pages, ...(options.displayMode ? { displayMode: options.displayMode } : {}) },

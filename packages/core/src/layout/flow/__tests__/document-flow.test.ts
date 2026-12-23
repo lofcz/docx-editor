@@ -4,7 +4,11 @@
 import { expect, setDefaultTimeout, test } from 'bun:test';
 import type { OoxmlPart } from '@docx-editor.dev/core/store';
 import { applyTreeOp } from '../../../store/store/tree-ops.ts';
-import { createLayoutSession, layoutSemanticDocument } from '../../index.ts';
+import {
+  createLayoutSession,
+  layoutSemanticDocument,
+  layoutSemanticDocumentSteps,
+} from '../../semantic-layout.ts';
 import { snapshotLayoutSession } from '../../layout-session-snapshot.ts';
 import { flowRoutes } from '../legacy-routes.ts';
 import { document, shown, type Wanted } from './document-stories.ts';
@@ -115,4 +119,48 @@ for (const [name, wanted] of KINDS)
         }).toEqual({ seed, pages: shown(layoutSemanticDocument(part, 1, options)) });
     }
     expect(taken).toBeGreaterThan(20);
+  });
+
+const rounded = (_key: string, value: unknown): unknown =>
+  typeof value === 'number' ? Math.round(value * 100) / 100 : value;
+
+// A host shows the pages that stand while the pass goes on, or drops the pass for a newer edit.
+for (const [name, wanted] of KINDS)
+  test(`${name}: pages that stand during a pass are those of its end`, () => {
+    let reports = 0;
+    for (let seed = 1; seed <= 15; seed += 1) {
+      const { part: first, options } = document(seed, wanted, 5);
+      const random = randomFrom(seed + 1300);
+      const session = createLayoutSession();
+      let part = first;
+      for (let step = 0; step < 4; step += 1) {
+        const steps = layoutSemanticDocumentSteps(part, 1, { ...options, session });
+        const end = pageOutline(layoutSemanticDocument(part, 1, options)) as readonly unknown[];
+        const dropsAt = random(6);
+        let taken = 0;
+        for (let next = steps.next(); ; next = steps.next()) {
+          if (next.done) {
+            expect({ seed, step, pages: shown(next.value) }).toEqual({
+              seed,
+              step,
+              pages: shown(layoutSemanticDocument(part, 1, options)),
+            });
+            break;
+          }
+          if (!next.value?.finalize) continue;
+          reports += 1;
+          const { pages } = next.value.finalize(next.value.pages);
+          const places = (own: readonly unknown[]): unknown =>
+            JSON.parse(
+              JSON.stringify(own.map((page) => (page as { readonly blocks: unknown }).blocks), rounded)
+            );
+          expect(places(pageOutline({ revision: 1, pages }) as readonly unknown[])).toEqual(
+            places(end.slice(0, pages.length))
+          );
+          if ((taken += 1) > dropsAt) break;
+        }
+        part = edit(part, random);
+      }
+    }
+    expect(reports).toBeGreaterThan(10);
   });

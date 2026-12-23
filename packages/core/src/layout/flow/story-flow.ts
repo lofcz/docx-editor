@@ -12,6 +12,7 @@ import {
   countsAfterPage,
   joinPageSums,
   NO_PAGES,
+  readsWrongParity,
   sumsOfEntry,
   type PageCounts,
   type PageEntry,
@@ -186,6 +187,8 @@ export function changedBlocks(
 
 interface ListedPages {
   readonly pages: readonly StoryPage[];
+  /** Pages before the first one that has to be filled again. */
+  readonly ready: number;
   readonly counts: readonly PageCounts[];
   readonly tops: readonly number[];
 }
@@ -267,6 +270,11 @@ export class StoryFlow {
     return this.list().pages;
   }
 
+  /** How many of the first pages stand, while others are still to be filled. */
+  get ready(): number {
+    return this.list().ready;
+  }
+
   /** What the pages before a page say about its place. */
   countsAt(index: number): PageCounts {
     return this.list().counts[index]!;
@@ -283,15 +291,18 @@ export class StoryFlow {
     const counts: PageCounts[] = [];
     const tops: number[] = [];
     let [place, top] = [FIRST_PAGE, 0];
+    let ready: number | null = null;
     for (const entry of this.flow.entries.iterate()) {
       if (entry.kind === 'gap') break;
+      // A page can also wait for another place among odd and even pages.
+      if (entry.dirty || readsWrongParity(entry, place)) ready ??= pages.length;
       pages.push(entry);
       counts.push(place);
       tops.push(top);
       place = countsAfterPage(entry, place);
       top += entry.height;
     }
-    this.listed = { pages, counts, tops };
+    this.listed = { pages, ready: ready ?? pages.length, counts, tops };
     return this.listed;
   }
 

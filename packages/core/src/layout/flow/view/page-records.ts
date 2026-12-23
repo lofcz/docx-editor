@@ -95,17 +95,28 @@ export class PageRecords {
   /** The blocks of the last update. */
   private blocks: readonly FlowBlock[] = [];
 
-  /** Of the last update: pages with the record they had, and fragments that were made. */
+  /** Pages of the last update with the record they had. */
   kept = 0;
+  /** Fragments made since the owner set it to 0. */
   made = 0;
 
-  /** The records of all pages of `flow`, in order. Without `sameShell` every page is new. */
-  update(flow: StoryFlow, source: RecordSource, sameShell: boolean): readonly PageRecord[] {
+  /**
+   * The records of the first `count` pages of `flow`, in order. Without `sameShell` every page is
+   * new. The records of the pages after them are kept for an update that asks for more.
+   */
+  update(
+    flow: StoryFlow,
+    source: RecordSource,
+    sameShell: boolean,
+    count: number
+  ): readonly PageRecord[] {
     const pages = flow.pages();
     const before = new Map(this.pages.map((page) => [page.content, page]));
     // A block outside the changed run is the same, and so are its neighbours beside that run.
     const run = changedRun(this.blocks, flow.blocks);
-    this.blocks = flow.blocks;
+    const isWhole = count >= pages.length;
+    // What stood in the last whole update can still stand behind a part of the pages.
+    if (isWhole) this.blocks = flow.blocks;
     const reached = ({ placed }: PageContent): boolean =>
       placed.length > 0 &&
       flow.positionOf(placed[0]!.block) <= run.after &&
@@ -113,8 +124,8 @@ export class PageRecords {
     const known = this.partsOfReplaced(pages);
     const made: MadePage[] = [];
     this.kept = 0;
-    this.made = 0;
-    for (const [index, { content }] of pages.entries()) {
+    for (let index = 0; index < Math.min(count, pages.length); index += 1) {
+      const { content } = pages[index]!;
       const first = this.firstIndex(content, made[index - 1]);
       const old = before.get(content);
       const stands =
@@ -169,7 +180,8 @@ export class PageRecords {
       const fragments = parts.flatMap(({ fragment }) => fragment ?? []);
       made.push({ content, parts, record: source.page(index, fragments, content) });
     }
-    this.pages = made;
+    const waiting = isWhole || !sameShell ? [] : pages.slice(count);
+    this.pages = made.concat(waiting.flatMap(({ content }) => before.get(content) ?? []));
     return made.map(({ record }) => record);
   }
 
