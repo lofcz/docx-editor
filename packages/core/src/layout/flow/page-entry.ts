@@ -23,9 +23,20 @@ export interface PageFill<Content> {
   readonly height: number;
   /** The number that this page restarts at (`w:pgNumType/@w:start`). */
   readonly restart?: number;
-  /** The page looks different on an even and on an odd number. Absent when it never asked. */
+  /**
+   * The number of the page after this one, where it does not count on: a section that restarts
+   * on a sheet it shares. The sheet keeps its own number, and only later sheets show the restart.
+   */
+  readonly continuesAt?: number;
+  /**
+   * What the page read of its place (`PageCounts`), as even (0) or odd (1). Absent when it never
+   * asked. A page whose place gives another answer is filled again. `parity` is of its number;
+   * a number that the page restarts at depends on no other page.
+   */
   readonly parity?: 0 | 1;
-  /** Sheets that belong to this page and carry no flow, such as a blank parity sheet. */
+  /** Of the sequence before a restart of the page itself. */
+  readonly sequenceParity?: 0 | 1;
+  readonly sheetParity?: 0 | 1;
   readonly content: Content;
 }
 
@@ -48,67 +59,124 @@ export type FlowEntry<Content> = PageEntry<Content> | GapEntry;
 
 /** What the sums need of an entry. */
 export type SummedEntry =
-  Pick<PageEntry<unknown>, 'kind' | 'height' | 'dirty' | 'restart' | 'parity'> | GapEntry;
+  | Pick<
+      PageEntry<unknown>,
+      | 'kind'
+      | 'height'
+      | 'dirty'
+      | 'restart'
+      | 'continuesAt'
+      | 'parity'
+      | 'sequenceParity'
+      | 'sheetParity'
+    >
+  | GapEntry;
+
+/** What the pages before a page say about its place, when it restarts nothing itself. */
+export interface PageCounts {
+  /** The displayed number. */
+  readonly number: number;
+  /** The same without `continuesAt`: the order of facing sheets does not follow those. */
+  readonly sequence: number;
+  /** Pages before it. */
+  readonly index: number;
+}
+
+/** One way to count a run of pages, and the pages that depend on whether the count is even. */
+export interface CountRun {
+  /** The count of the last page, when the run sets it itself. */
+  readonly last: number | null;
+  /**
+   * Pages before the run sets its count that depend on their parity, by the parity they need of
+   * the run's FIRST page. One of the two groups is wrong wherever the run stands.
+   */
+  readonly loose: readonly [number, number];
+  /** Pages after that with the wrong parity. */
+  readonly wrong: number;
+}
 
 export interface PageSums {
   readonly pages: number;
   readonly height: number;
   /** Dirty pages and gaps. */
   readonly open: number;
-  /** The number of the last page, when the run holds a restart. */
-  readonly number: number | null;
-  /**
-   * Pages before the first restart of the run that depend on their parity, by the parity they
-   * need of the run's FIRST page. One of the two groups is wrong wherever the run stands.
-   */
-  readonly loose: readonly [number, number];
-  /** Pages after a restart that have the wrong parity. */
-  readonly wrong: number;
+  readonly number: CountRun;
+  readonly sequence: CountRun;
+  /** Never set by a page, so `last` stays null. */
+  readonly sheet: CountRun;
 }
+
+const NO_COUNT: CountRun = Object.freeze({
+  last: null,
+  loose: Object.freeze([0, 0]) as readonly [number, number],
+  wrong: 0,
+});
 
 export const NO_PAGES: PageSums = Object.freeze({
   pages: 0,
   height: 0,
   open: 0,
-  number: null,
-  loose: Object.freeze([0, 0]) as readonly [number, number],
-  wrong: 0,
+  number: NO_COUNT,
+  sequence: NO_COUNT,
+  sheet: NO_COUNT,
 });
 
-/** The number of the first page of a story without a restart. */
-const FIRST_NUMBER = 1;
+/** The first page of a story without a restart. */
+const FIRST: PageCounts = Object.freeze({ number: 1, sequence: 1, index: 0 });
 const parityOf = (value: number): 0 | 1 => (value & 1 ? 1 : 0);
+
+function countOfPage(parity: 0 | 1 | undefined, last: number | undefined): CountRun {
+  if (parity === undefined && last === undefined) return NO_COUNT;
+  return {
+    last: last ?? null,
+    loose: parity === undefined ? NO_COUNT.loose : parity === 0 ? [1, 0] : [0, 1],
+    wrong: 0,
+  };
+}
 
 export function sumsOfEntry(entry: SummedEntry): PageSums {
   if (entry.kind === 'gap')
     return { ...NO_PAGES, pages: entry.pages, height: entry.height, open: 1 };
-  const { parity, restart } = entry;
-  const restarted = restart !== undefined;
+  const { restart, continuesAt } = entry;
   return {
     pages: 1,
     height: entry.height,
     open: entry.dirty ? 1 : 0,
-    number: restarted ? restart : null,
-    loose: parity === undefined || restarted ? NO_PAGES.loose : parity === 0 ? [1, 0] : [0, 1],
-    wrong: restarted && parity !== undefined && parity !== parityOf(restart) ? 1 : 0,
+    number: countOfPage(
+      restart === undefined ? entry.parity : undefined,
+      continuesAt === undefined ? restart : continuesAt - 1
+    ),
+    sequence: countOfPage(entry.sequenceParity, restart),
+    sheet: countOfPage(entry.sheetParity, undefined),
+  };
+}
+
+function joinCounts(left: CountRun, leftPages: number, right: CountRun, rightPages: number) {
+  if (left === NO_COUNT && right === NO_COUNT) return NO_COUNT;
+  let { loose, wrong } = left;
+  const [even, odd] = right.loose;
+  if (left.last === null) {
+    loose = leftPages & 1 ? [loose[0] + odd, loose[1] + even] : [loose[0] + even, loose[1] + odd];
+  } else wrong += parityOf(left.last + 1) === 1 ? even : odd;
+  return {
+    last: right.last ?? (left.last === null ? null : left.last + rightPages),
+    loose,
+    wrong: wrong + right.wrong,
   };
 }
 
 export function joinPageSums(left: PageSums, right: PageSums): PageSums {
   if (left.pages === 0 && left.open === 0) return right;
   if (right.pages === 0 && right.open === 0) return left;
-  let { loose, wrong } = left;
-  const [even, odd] = right.loose;
-  if (left.number === null) {
-    loose = left.pages & 1 ? [loose[0] + odd, loose[1] + even] : [loose[0] + even, loose[1] + odd];
-  } else wrong += parityOf(left.number + 1) === 1 ? even : odd;
+  const join = (count: 'number' | 'sequence' | 'sheet'): CountRun =>
+    joinCounts(left[count], left.pages, right[count], right.pages);
   return {
     pages: left.pages + right.pages,
     height: left.height + right.height,
     open: left.open + right.open,
-    number: right.number ?? (left.number === null ? null : left.number + right.pages),
-    loose,
-    wrong: wrong + right.wrong,
+    number: join('number'),
+    sequence: join('sequence'),
+    sheet: join('sheet'),
   };
 }
 
@@ -119,11 +187,41 @@ export const PAGE_SUMS: Measure<SummedEntry, PageSums> = {
 };
 
 /** Entries from the story's start that are not settled yet, wrong parity included. */
-export function unsettledIn(sums: PageSums): number {
-  return sums.open + sums.wrong + (parityOf(FIRST_NUMBER) === 1 ? sums.loose[0] : sums.loose[1]);
+export function unsettledIn({ open, number, sequence, sheet }: PageSums): number {
+  const wrongIn = ({ loose, wrong }: CountRun, first: number): number =>
+    wrong + loose[1 - parityOf(first)]!;
+  return (
+    open +
+    wrongIn(number, FIRST.number) +
+    wrongIn(sequence, FIRST.sequence) +
+    wrongIn(sheet, FIRST.index)
+  );
+}
+
+/** The place of the page that follows a run which starts the story. */
+export function countsAfter({ pages, number, sequence }: PageSums): PageCounts {
+  const after = ({ last }: CountRun, first: number): number =>
+    last === null ? first + pages : last + 1;
+  return {
+    number: after(number, FIRST.number),
+    sequence: after(sequence, FIRST.sequence),
+    index: pages,
+  };
 }
 
 /** The displayed number of the page that follows a run which starts the story. */
-export function numberAfter(sums: PageSums): number {
-  return sums.number === null ? FIRST_NUMBER + sums.pages : sums.number + 1;
+export const numberAfter = (sums: PageSums): number => countsAfter(sums).number;
+
+/** Whether a page was filled for another parity than its place has now. */
+export function readsWrongParity(
+  page: Pick<PageFill<unknown>, 'restart' | 'parity' | 'sequenceParity' | 'sheetParity'>,
+  counts: PageCounts
+): boolean {
+  const differs = (parity: 0 | 1 | undefined, count: number): boolean =>
+    parity !== undefined && parity !== parityOf(count);
+  return (
+    (page.restart === undefined && differs(page.parity, counts.number)) ||
+    differs(page.sequenceParity, counts.sequence) ||
+    differs(page.sheetParity, counts.index)
+  );
 }

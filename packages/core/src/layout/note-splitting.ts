@@ -51,7 +51,14 @@ function splitParagraphFragmentByBottom(
   if (canRetreat)
     cut = adjustedBreakIndex(cut, 0, fragment.lines.length, paragraphKeeps(fragment.props), false);
   if (cut === 0) return { head: null, tail: fragment };
+  return splitParagraphFragmentAt(fragment, cut);
+}
 
+/** Both parts of a paragraph fragment that ends a page before line `cut`, in place. */
+export function splitParagraphFragmentAt(
+  fragment: ParagraphFragmentRecord,
+  cut: number
+): { readonly head: ParagraphFragmentRecord; readonly tail: ParagraphFragmentRecord } {
   const headLines = fragment.lines.slice(0, cut);
   const tailLines = fragment.lines.slice(cut);
   const headLast = headLines[headLines.length - 1]!;

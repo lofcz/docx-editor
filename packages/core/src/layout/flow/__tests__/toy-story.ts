@@ -8,7 +8,7 @@ import {
 } from '../../../store/story-index/persistent-sequence.ts';
 import { SequenceLocator } from '../../../store/story-index/sequence-locator.ts';
 import type { FlowToken } from '../flow-token.ts';
-import type { PageFill } from '../page-entry.ts';
+import type { PageCounts, PageFill } from '../page-entry.ts';
 import type { FlowSource } from '../page-flow.ts';
 
 export interface ToyBlock {
@@ -20,6 +20,13 @@ export interface ToyBlock {
   readonly keepLines: boolean;
   readonly breakBefore: boolean;
   readonly restart?: number;
+  /** The page after the one with this block shows this number. */
+  readonly continuesAt?: number;
+  /**
+   * Starts on an odd page, by one way to count; a blank page fills the place before it. A block
+   * that restarts the number does not read it.
+   */
+  readonly startsOdd?: keyof PageCounts;
   /** Line, and height of the note that it refers to. */
   readonly notes: readonly (readonly [number, number])[];
 }
@@ -43,6 +50,8 @@ export function toyBlock(random: (limit: number) => number, hard: boolean): ToyB
   const count = 1 + random(random(10) === 0 ? 60 : 9);
   const share = (percent: number): boolean => random(100) < percent;
   const breakBefore = share(3);
+  const restarts = breakBefore && share(30);
+  const ways = restarts ? (['sequence', 'index'] as const) : (['number', 'sequence', 'index'] as const);
   return {
     id: `b${made++}`,
     lines: Array.from({ length: count }, () => (share(5) ? 28 : LINE)),
@@ -51,7 +60,9 @@ export function toyBlock(random: (limit: number) => number, hard: boolean): ToyB
     keepNext: share(hard ? 45 : 8),
     keepLines: share(hard ? 30 : 5),
     breakBefore,
-    ...(breakBefore && share(30) ? { restart: 1 + random(6) } : {}),
+    ...(restarts ? { restart: 1 + random(6) } : {}),
+    ...(share(2) ? { continuesAt: 1 + random(6) } : {}),
+    ...(breakBefore && share(50) ? { startsOdd: ways[random(2)]! } : {}),
     notes: share(hard ? 35 : 8) ? [[random(count), LINE * (1 + random(hard ? 70 : 6))]] : [],
   };
 }
@@ -114,13 +125,32 @@ export class ToySource implements FlowSource<ToyContent> {
     return { pages, height: pages * 700 };
   }
 
-  fill(start: FlowToken, number: number): PageFill<ToyContent> {
+  fill(start: FlowToken, counts: PageCounts): PageFill<ToyContent> {
     ToySource.fills += 1;
     let at = start.at ? this.positionOf(start.at.block) : this.blocks.size;
     let line = start.at?.offset ?? 0;
     const opening = start.at && line === 0 ? this.blocks.get(at)! : undefined;
     const restart = opening?.restart;
-    const parity: 0 | 1 = (restart ?? number) & 1 ? 1 : 0;
+    const parity: 0 | 1 = (restart ?? counts.number) & 1 ? 1 : 0;
+    const by = start.blankBefore ? undefined : opening?.startsOdd;
+    const odd: 0 | 1 = by && counts[by] & 1 ? 1 : 0;
+    const read =
+      by === 'number'
+        ? { parity: odd }
+        : by === 'sequence'
+          ? { sequenceParity: odd }
+          : { sheetParity: odd };
+    const before = at > 0 ? this.blocks.get(at - 1)!.id : null;
+    if (by && !odd && counts.index > 0)
+      return {
+        start,
+        end: { ...start, blankBefore: true },
+        environment: 'blank',
+        reads: { from: before, to: opening!.id },
+        height: 700,
+        ...read,
+        content: ['blank'],
+      };
     const height = parity ? 648 : this.evenHeight;
     const content: string[] = [];
     // Carried notes come first. While text is left they leave room for two lines of it.
@@ -135,7 +165,12 @@ export class ToySource implements FlowSource<ToyContent> {
         content.push(`note ${scope} ${done}-${done + take}`);
       }
       if (done + take < total)
-        owed.push({ scope, at: { block: scope, offset: done + take }, opened: done + take > 0 });
+        owed.push({
+          scope,
+          at: { block: scope, offset: done + take },
+          opened: done + take > 0,
+          node: ToySource,
+        });
     };
     for (const note of start.notes)
       placeNote(note.scope, Number(note.scope.split(':')[1]), note.at!.offset, start.at ? 28 : 0);
@@ -154,6 +189,8 @@ export class ToySource implements FlowSource<ToyContent> {
     let keptAbove = false;
     let last: string | null = null;
     let end: FlowToken | undefined;
+    /** Restarts on this page, with the length of the content that holds them. */
+    const turns: [number, number][] = [];
     const token = (place: FlowToken['at'], notes: FlowToken['notes']): FlowToken => ({
       at: place,
       spaceAfter: 0,
@@ -161,7 +198,6 @@ export class ToySource implements FlowSource<ToyContent> {
       notes,
       floats: [],
     });
-    const before = at > 0 ? this.blocks.get(at - 1)!.id : null;
     for (const block of this.blocks.iterate(Math.min(at, this.blocks.size))) {
       last = block.id;
       if (block.breakBefore && line === 0 && placed > 0) {
@@ -196,6 +232,8 @@ export class ToySource implements FlowSource<ToyContent> {
           break;
         }
         content.push(`${block.id}/${line}@${y}`);
+        if (line === 0 && block.continuesAt !== undefined)
+          turns.push([content.length, block.continuesAt]);
         placed += 1;
         y += tall;
         for (const [where, total] of refers)
@@ -208,6 +246,7 @@ export class ToySource implements FlowSource<ToyContent> {
       at += 1;
     }
     end ??= token(null, owed);
+    const continuesAt = turns.filter(([length]) => length <= content.length).at(-1)?.[1];
     return {
       start,
       end,
@@ -215,6 +254,8 @@ export class ToySource implements FlowSource<ToyContent> {
       reads: { from: before, to: end.at === null ? null : last },
       height: 700,
       ...(restart !== undefined ? { restart } : {}),
+      ...(continuesAt !== undefined ? { continuesAt } : {}),
+      ...(by ? read : {}),
       ...(this.evenHeight === 648 ? {} : { parity }),
       content,
     };

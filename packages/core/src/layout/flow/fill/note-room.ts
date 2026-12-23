@@ -1,0 +1,281 @@
+// The footnotes of the page being filled.
+//
+// A line with a reference stands on a page when the first part of each of its notes fits below
+// the text. The rest of a note goes on by the page's end token, and then the text ends at the
+// reference. The state only moves one way: notes are added, and the text ends higher up. So a
+// page needs no result of an earlier attempt, and the pages after it are not looked at.
+
+import type { NoteReference } from '../../boxes/block-box.ts';
+import type { NoteBox, NotePiece } from '../../boxes/note-boxes.ts';
+import { MIN_FOOTNOTE_BODY_BAND_PT, noteColumnBudgetPt } from '../../note-reserves.ts';
+import type { CarriedNote } from '../flow-token.ts';
+import type { PlacedNote, PlacedNotes } from '../page-filler.ts';
+import type { ColumnFill, NoteRoom, ReferencePlace } from './page-parts.ts';
+
+/** Least lines of a note below a table row, so that the row stays with its reference. */
+const ROW_NOTE_LINES = 2;
+const SAME_HEIGHT = 0.001;
+
+/** What the footnotes of one page are measured with. */
+export interface PageNotes {
+  /** The height of the page's text area. */
+  readonly height: number;
+  /** Text runs down one column, so a note that goes on can end the text at its reference. */
+  readonly oneColumn: boolean;
+  readonly beneathText: boolean;
+  /** Heights with the spacing around the rule (`w:separator`, ECMA-376 Part 1, 17.11.23). */
+  readonly separators: Readonly<Record<PlacedNotes['separator'], number>>;
+  /** The separator above notes that go on from an earlier page. It depends on the mode. */
+  readonly carriedSeparator: PlacedNotes['separator'];
+  /** The height of the continuation notice, or 0. In older modes every page keeps its room. */
+  readonly notice: number;
+  readonly keepsNoticeRoom: boolean;
+  /**
+   * The footnote of a reference that has `before` notes above it on the page. Null when the note
+   * stands elsewhere: an endnote, a footnote at the end of its section, or a missing one.
+   */
+  footnote(reference: NoteReference, before: number): NoteBox | null;
+  carried(note: CarriedNote): NoteBox;
+}
+
+type Piece = NotePiece & { readonly scope: string; readonly opened: boolean };
+
+interface NoteState {
+  readonly separator: PlacedNotes['separator'];
+  readonly pieces: readonly Piece[];
+  /** The height of the pieces. */
+  readonly height: number;
+  readonly notice: number;
+  /** Notes that go on or open on the next page, in order. No other note may pass them. */
+  readonly rest: readonly CarriedNote[];
+  readonly bottom: number;
+  readonly cites: boolean;
+  /** Where the text of the page ends, for the bottom margin and with the spacing below it. */
+  readonly fit: number;
+  readonly flow: number;
+}
+
+const goesOn = (state: Pick<NoteState, 'pieces' | 'rest'>): boolean =>
+  state.rest.length > 0 && state.pieces.some(({ scope }) => scope === state.rest[0]!.scope);
+
+export class FootnoteRoom implements NoteRoom {
+  private readonly first: NoteState;
+  private state: NoteState;
+  /** Set when the page has to be filled again with less text. */
+  refill: number | null = null;
+
+  constructor(
+    private readonly notes: PageNotes,
+    private readonly start: readonly CarriedNote[],
+    /** Where the text has to end, from an earlier attempt at the same page. */
+    private readonly limit: number
+  ) {
+    // While text is left, a page keeps a band for it beside notes that go on.
+    const separator = notes.separators[notes.carriedSeparator];
+    this.first = this.carry(start, noteColumnBudgetPt(notes.height, separator));
+    this.state = this.first;
+  }
+
+  get bottom(): number {
+    return this.state.bottom;
+  }
+
+  get cites(): boolean {
+    return this.state.cites;
+  }
+
+  admit(references: readonly NoteReference[], place: ReferencePlace): 'stay' | 'move' {
+    let next = this.state;
+    for (const reference of references) {
+      const before = next.pieces.length + next.rest.length - this.start.length;
+      const box = this.notes.footnote(reference, before);
+      if (!box) continue;
+      const added = this.add(next, box, place);
+      if (!added) return 'move';
+      next = { ...added, cites: true };
+    }
+    this.state = next;
+    return 'stay';
+  }
+
+  mark(): unknown {
+    return this.state;
+  }
+
+  reset(mark: unknown): void {
+    this.state = mark as NoteState;
+  }
+
+  textEnds(fit: number, flow: number): void {
+    const { state } = this;
+    this.state = { ...state, fit: Math.max(state.fit, fit), flow: Math.max(state.flow, flow) };
+  }
+
+  refillAbove(limit: number): void {
+    this.refill = limit;
+  }
+
+  close(): { readonly placed: PlacedNotes | null; readonly rest: readonly CarriedNote[] } {
+    const { height, separators, beneathText } = this.notes;
+    let { state } = this;
+    const { fit, flow } = state;
+    if (this.first.rest.length > 0) {
+      // The text took what it needs, and notes that wait take all that is left.
+      const waiting = state.rest.slice(this.first.rest.length);
+      const room = height - fit - separators[state.separator];
+      state = this.carry([...this.start, ...waiting], Math.max(0, room));
+    }
+    const { pieces, rest, separator } = state;
+    if (pieces.length === 0) return { placed: null, rest };
+    const total = separators[separator] + state.height + state.notice;
+    const top = beneathText
+      ? Math.max(fit, Math.min(flow, height - total))
+      : Math.max(fit, height - total);
+    let y = top + separators[separator];
+    const placed = pieces.map(({ scope, from, to, opened, height: own }): PlacedNote => {
+      const piece = { scope, from, to, opened, y, height: own };
+      y += own;
+      return piece;
+    });
+    return {
+      placed: { separator, top, height: total, notice: goesOn(state), pieces: placed },
+      rest,
+    };
+  }
+
+  /** The notes that wait for this page, in order, in `room` below the separator. */
+  private carry(notes: readonly CarriedNote[], room: number): NoteState {
+    const { height, carriedSeparator: kind, separators, notice, keepsNoticeRoom } = this.notes;
+    const separator = notes.length > 0 ? kind : 'separator';
+    const none: NoteState = {
+      separator,
+      pieces: [],
+      height: 0,
+      notice: 0,
+      rest: notes,
+      bottom: Math.min(height, this.limit),
+      cites: false,
+      fit: 0,
+      flow: 0,
+    };
+    if (notes.length === 0) return none;
+    const whole = height - separators[separator];
+    const attempt = (kept: number): NoteState => {
+      const pieces: Piece[] = [];
+      const rest: CarriedNote[] = [];
+      let used = 0;
+      for (const note of notes) {
+        if (rest.length > 0) {
+          rest.push(note);
+          continue;
+        }
+        const piece = this.notes.carried(note).take(note.at, room - kept - used, whole - kept);
+        if (piece.lines > 0) pieces.push({ ...piece, scope: note.scope, opened: note.opened });
+        used += piece.height;
+        if (!piece.ends)
+          rest.push({ ...note, at: piece.to, opened: note.opened || piece.lines > 0 });
+      }
+      return this.stateOf({ ...none, pieces, height: used, notice: kept, rest });
+    };
+    const plain = keepsNoticeRoom ? null : attempt(0);
+    if (notice === 0 || (plain && !goesOn(plain))) return plain ?? attempt(0);
+    // The room of the notice must not leave a page without any note.
+    const noticed = attempt(notice);
+    if (noticed.pieces.length > 0 || noticed.rest.length === 0) return noticed;
+    return plain ?? attempt(0);
+  }
+
+  /** The state with the notes' height taken from the text. */
+  private stateOf(state: NoteState): NoteState {
+    const { height, separators } = this.notes;
+    if (state.pieces.length === 0) return state;
+    const bottom = height - (separators[state.separator] + state.height + state.notice);
+    return { ...state, bottom: Math.min(state.bottom, bottom) };
+  }
+
+  /** One more note, below a line that stands at `place`. Null: the line opens the next page. */
+  private add(state: NoteState, box: NoteBox, place: ReferencePlace): NoteState | null {
+    const { height, oneColumn, separators, keepsNoticeRoom } = this.notes;
+    const separator = separators[state.separator];
+    const kept = keepsNoticeRoom ? this.notes.notice : state.notice;
+    const floor = Math.max(MIN_FOOTNOTE_BODY_BAND_PT, Math.min(place.bottom, height));
+    const below = (from: number, notice: number): number =>
+      height - from - separator - notice - state.height;
+    const waits = state.rest.length > 0;
+    const added = (piece: NotePiece, notice: number): NoteState =>
+      this.stateOf({
+        ...state,
+        pieces: [...state.pieces, { ...piece, scope: box.scope, opened: false }],
+        height: state.height + piece.height,
+        notice,
+      });
+    if (!waits && box.height <= below(floor, kept) + SAME_HEIGHT)
+      return added(box.take(null, box.height, box.height), kept);
+
+    const split = waits ? null : this.split(box, place, floor, below);
+    const enough = place.isRow
+      ? (split?.piece.lines ?? 0) >= ROW_NOTE_LINES
+      : split !== null && oneColumn && box.opensByLine;
+    if (!enough && this.opensNextPage(box, place, separator + kept)) return null;
+    const next = { scope: box.scope, node: box.node };
+    if (!split) return { ...state, rest: [...state.rest, { ...next, at: null, opened: false }] };
+    const { piece, notice } = split;
+    const goes = { ...added(piece, notice), rest: [{ ...next, at: piece.to, opened: true }] };
+    return oneColumn ? { ...goes, bottom: Math.min(state.bottom, place.opening) } : goes;
+  }
+
+  /** The lines that a note can open with below the text that has to stay, or null. */
+  private split(
+    box: NoteBox,
+    { opening, isRow }: ReferencePlace,
+    floor: number,
+    below: (from: number, notice: number) => number
+  ): { readonly piece: NotePiece; readonly notice: number } | null {
+    const { height, separators, notice, oneColumn } = this.notes;
+    const from = oneColumn && !isRow ? Math.max(floor, opening) : floor;
+    for (const kept of notice > 0 ? [notice, 0] : [0]) {
+      const whole = height - separators.separator - kept;
+      const piece = box.take(null, Math.max(0, below(from, kept)), whole);
+      if (piece.lines > 0) return { piece, notice: kept };
+    }
+    return null;
+  }
+
+  /**
+   * Whether a line moves on, so that its note stands whole on the next page. A note that no page
+   * holds beside the line goes on over the pages instead, and a pair of lines is not taken apart.
+   */
+  private opensNextPage(box: NoteBox, place: ReferencePlace, taken: number): boolean {
+    const { top, bottom, blockTop, movable, isPair } = place;
+    const room = noteColumnBudgetPt(this.notes.height, taken) - (bottom - blockTop);
+    return (
+      movable && !isPair && top >= MIN_FOOTNOTE_BODY_BAND_PT && box.height <= room + SAME_HEIGHT
+    );
+  }
+}
+
+/** Text of a page and its notes. */
+export interface PageWithNotes<Text> {
+  readonly text: Text;
+  readonly placed: PlacedNotes | null;
+  readonly rest: readonly CarriedNote[];
+}
+
+/**
+ * Fills a page whose text shares it with footnotes. `fill` runs the text; it runs again only when
+ * a note took the room of a block that keeps with a block above it, each time with less text.
+ */
+export function fillBesideNotes<Text extends { readonly why: ColumnFill['why'] }>(
+  notes: PageNotes,
+  start: readonly CarriedNote[],
+  fill: (room: NoteRoom) => Text
+): PageWithNotes<Text> {
+  for (let limit = notes.height; ;) {
+    const room = new FootnoteRoom(notes, start, limit);
+    const text = fill(room);
+    if (text.why !== 'refill') return { text, ...room.close() };
+    if (room.refill === null || room.refill >= limit)
+      throw new Error('A page is filled again only with less text.');
+    limit = room.refill;
+  }
+}

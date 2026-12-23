@@ -51,6 +51,11 @@ export interface CarriedNote {
   readonly at: FlowPlace | null;
   /** The text that opens the note is on an earlier page. */
   readonly opened: boolean;
+  /**
+   * The note in the package. An edit in the rest of a note moves no place, so a page that goes
+   * on with it knows by the node that the text is another one.
+   */
+  readonly node: object;
 }
 
 /** A float, a frame or a page-positioned table that an earlier page owes to this one. */
@@ -72,6 +77,8 @@ export interface FlowToken {
   readonly spaceAfter: number;
   /** The next paragraph opens its section, so it keeps its space before at the page top. */
   readonly opensSection: boolean;
+  /** A blank sheet stands in front, so that the section opens on an odd or an even page. */
+  readonly blankBefore?: true;
   readonly notes: readonly CarriedNote[];
   readonly floats: readonly CarriedFloat[];
 }
@@ -122,11 +129,13 @@ export function sameFlowToken(left: FlowToken, right: FlowToken): boolean {
     (sameFlowPlace(left.at, right.at) &&
       left.spaceAfter === right.spaceAfter &&
       left.opensSection === right.opensSection &&
+      left.blankBefore === right.blankBefore &&
       left.notes.length === right.notes.length &&
       left.notes.every((note, at) => {
         const other = right.notes[at]!;
         return (
           note.scope === other.scope &&
+          note.node === other.node &&
           note.opened === other.opened &&
           sameFlowPlace(note.at, other.at)
         );

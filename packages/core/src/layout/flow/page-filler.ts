@@ -139,14 +139,35 @@ export interface PageRegion {
   readonly separator: boolean;
 }
 
+/** A piece of a note on one page. */
+export interface PlacedNote {
+  readonly scope: string;
+  /** Null at the note's start. */
+  readonly from: FlowPlace | null;
+  /** Null when the note ends on this page. */
+  readonly to: FlowPlace | null;
+  /** An earlier page holds the text that opens the note. */
+  readonly opened: boolean;
+  /** Relative to the page's content box. */
+  readonly y: number;
+  readonly height: number;
+}
+
+export interface PlacedNotes {
+  readonly separator: 'separator' | 'continuationSeparator';
+  /** Relative to the page's content box. The separator stands here, the notes below it. */
+  readonly top: number;
+  readonly height: number;
+  /** A note goes on over the page, and the document has a notice for that. */
+  readonly notice: boolean;
+  readonly pieces: readonly PlacedNote[];
+}
+
 export interface PageContent {
   readonly placed: readonly PlacedBox[];
   readonly regions: readonly PageRegion[];
-  readonly notes: readonly {
-    readonly scope: string;
-    readonly from: FlowPlace;
-    readonly y: number;
-  }[];
+  /** The footnotes at the foot of the page, with their separator above. */
+  readonly notes: PlacedNotes | null;
   readonly floats: readonly { readonly id: string; readonly x: number; readonly y: number }[];
   /** Why the search moved the page's end back, for tests and for the routes report. */
   readonly retreats: readonly ('notes' | 'wrap' | 'keep' | 'widow' | 'anchor' | 'balance')[];

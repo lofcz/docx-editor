@@ -13,11 +13,13 @@
 import { PersistentSequence, type Measure } from '../../store/story-index/persistent-sequence.ts';
 import { endsFlow, sameFlowToken, type FlowToken } from './flow-token.ts';
 import {
-  numberAfter,
+  countsAfter,
   PAGE_SUMS,
+  readsWrongParity,
   unsettledIn,
   type FlowEntry,
   type GapEntry,
+  type PageCounts,
   type PageEntry,
   type PageFill,
   type PageSums,
@@ -33,8 +35,8 @@ export interface FlowSource<Content> {
   compare(left: FlowToken, right: FlowToken): number;
   /** A start at the first block at or after a position, for a place whose block went. */
   tokenAt(position: number): FlowToken;
-  /** One page. `number` is its displayed number unless the section restarts it. */
-  fill(start: FlowToken, number: number): PageFill<Content>;
+  /** One page at the place that the pages before it give it. */
+  fill(start: FlowToken, counts: PageCounts): PageFill<Content>;
   /** Pages and height between two places, from stored profiles or averages. Null: story end. */
   estimate(from: FlowToken, to: FlowToken | null): Omit<GapEntry, 'kind'>;
 }
@@ -112,7 +114,7 @@ export class PageFlow<Content> {
     let start = this.startOf(at);
     while (at > 0 && !this.exists(start)) start = this.startOf((at -= 1));
     const entry = this.sequence.get(at)!;
-    const page = this.source.fill(start, numberAfter(this.sequence.before(at)));
+    const page = this.source.fill(start, countsAfter(this.sequence.before(at)));
     if (sameFlowToken(page.start, page.end)) throw new Error('A page must place something.');
     const filled: PageEntry<Content> = {
       ...page,
@@ -133,7 +135,7 @@ export class PageFlow<Content> {
       const start = this.startOf(at);
       if (next?.kind === 'page' && this.source.compare(next.start, token) <= 0) continue;
       if (this.source.compare(token, start) <= 0) return at;
-      const page = this.source.fill(token, numberAfter(this.sequence.before(at + 1)));
+      const page = this.source.fill(token, countsAfter(this.sequence.before(at + 1)));
       const island: PageEntry<Content> = {
         ...page,
         kind: 'page',
@@ -180,10 +182,7 @@ export class PageFlow<Content> {
   private isOpen(at: number): boolean {
     const entry = this.sequence.get(at)!;
     if (entry.kind === 'gap' || entry.dirty) return true;
-    return (
-      entry.parity !== undefined &&
-      entry.parity !== ((entry.restart ?? numberAfter(this.sequence.before(at))) & 1)
-    );
+    return readsWrongParity(entry, countsAfter(this.sequence.before(at)));
   }
 
   private startOf(at: number): FlowToken {

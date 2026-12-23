@@ -1,0 +1,213 @@
+// What a page has from its place among the pages: the sheet and its margins, the room of its
+// header and footer, and the header and footer themselves.
+//
+// A place is a section, a displayed number, and whether the page is the first sheet of its
+// section. Nothing else decides, so one function answers for any page at any time. The body
+// reads only the environment. Page numbers and header text are read when the page is shown, and
+// a change of them fills no page again unless a header or footer gets another height.
+
+import { characterHeaderPageToken } from '../character-header-pages.ts';
+import type { FieldPageContext } from '../field-page-furniture.ts';
+import { furnitureHeightFollowsPage } from '../furniture-page-count.ts';
+import { geometryOnPage, type PageGeometry } from '../page-geometry.ts';
+import {
+  createPageContentInsets,
+  headerFooterVariantFor,
+  type PageContentInsets,
+  type PageFurniture,
+} from '../page-furniture-insets.ts';
+import { sectionNeedsParitySheet } from '../page-parity-sheet.ts';
+import { createSectionPageFurniture, type PageShell } from '../section-page-furniture.ts';
+import type { SectionProperties } from '../section-properties.ts';
+import type { HeaderFooterStoryRecord, LayoutBox } from '../semantic-records.ts';
+import { headerFooterVariantCanPaint } from '../../store/package/hf-references.ts';
+import type { PageCounts, PageFill } from './page-entry.ts';
+import type { PageEnvironment } from './page-filler.ts';
+
+/** One section as its pages see it. */
+export interface PageSection {
+  readonly id: string;
+  readonly properties: SectionProperties;
+  /** From `geometryOfSection` with the margin settings of the document. */
+  readonly geometry: PageGeometry;
+  /** Header and footer stories; with `withFurniturePageCount` once a page count is known. */
+  readonly furniture?: PageFurniture;
+  /** How footnotes count (`w:footnotePr/w:numRestart`, ECMA-376 Part 1, 17.11.19). */
+  readonly notesRestart: PageEnvironment['notesRestart'];
+}
+
+export interface PagePlace {
+  readonly section: PageSection;
+  /** The displayed number. */
+  readonly number: number;
+  /** The first sheet that the section has for itself. It shows the `first` variant. */
+  readonly firstOfSection: boolean;
+}
+
+/** Sheet edge to header or footer when the section says nothing: 720 twips (17.6.11). */
+const DEFAULT_FURNITURE_DISTANCE = 36;
+
+/**
+ * The rules count pages from the first sheet of a section. For them a page is number 0 of its
+ * section or number 1, because every later page of a section follows the same rules.
+ */
+const localIndex = ({ firstOfSection }: PagePlace): 0 | 1 => (firstOfSection ? 0 : 1);
+
+function insetsAt(place: PagePlace, sheetIndex = 0): PageContentInsets {
+  const { geometry, furniture } = place.section;
+  const index = localIndex(place);
+  return createPageContentInsets({
+    ...(furniture ? { furniture } : {}),
+    pageHeight: geometry.height,
+    marginTop: geometry.margin.top,
+    marginBottom: geometry.margin.bottom,
+    headerDistance: geometry.headerDistance ?? DEFAULT_FURNITURE_DISTANCE,
+    footerDistance: geometry.footerDistance ?? DEFAULT_FURNITURE_DISTANCE,
+    pageIndexStart: sheetIndex - index,
+    pageNumberStart: place.number - index,
+  })(index);
+}
+
+/**
+ * What an environment reads of the page number: nothing, whether it is even, or its value. The
+ * value counts only where a header is sized with the number that it shows.
+ */
+export function numberRead({ geometry, furniture }: PageSection): 'nothing' | 'parity' | 'value' {
+  if (furniture) {
+    const count = (furniture as { readonly pageCount?: number }).pageCount;
+    for (const stories of [furniture.headers, furniture.footers])
+      for (const story of stories.values())
+        if (furnitureHeightFollowsPage(story, count)) return 'value';
+    if (headerFooterVariantCanPaint(furniture, 'even')) return 'parity';
+  }
+  return geometry.evenPageMargin ? 'parity' : 'nothing';
+}
+
+/** Equal keys mean that the body of a page has the same room. */
+function environmentKey(environment: Omit<PageEnvironment, 'key'>): string {
+  const { geometry, variant, headerBottom, footerTop, notesRestart } = environment;
+  return JSON.stringify([geometry, variant, headerBottom, footerTop, notesRestart]);
+}
+
+export function environmentOf(place: PagePlace): PageEnvironment {
+  const { section, number } = place;
+  const geometry = geometryOnPage(section.geometry, number);
+  const { margin } = geometry;
+  const { furniture } = section;
+  const index = localIndex(place);
+  const variant = headerFooterVariantFor(furniture, number - index, index);
+  const insets = insetsAt(place);
+  const environment = {
+    section: section.id,
+    geometry,
+    // The variant of an odd page has no name of its own in the file (ST_HdrFtr, 17.18.36).
+    variant:
+      variant === 'default' && furniture && headerFooterVariantCanPaint(furniture, 'even')
+        ? ('odd' as const)
+        : variant,
+    headerBottom: insets.top - margin.top,
+    footerTop: insets.bottom - margin.bottom,
+    notesRestart: section.notesRestart,
+  };
+  return { key: environmentKey(environment), ...environment };
+}
+
+/** The values that the fields of a header or footer show on one page. */
+export type PageFields = FieldPageContext & { readonly sheetNumber: number };
+
+const shown = (
+  story: HeaderFooterStoryRecord | undefined,
+  fields: PageFields
+): HeaderFooterStoryRecord | undefined => {
+  if (!story?.pageFieldProjector) return story;
+  return story.pageFieldProjector(fields);
+};
+
+/** The sheet of a page without its body, with the corner of the sheet at the origin. */
+export function sheetOf(
+  place: PagePlace,
+  fields: PageFields
+): Pick<PageShell, 'box' | 'contentBox' | 'pageBorders' | 'header' | 'footer'> {
+  const { section, number } = place;
+  const { geometry, furniture, properties } = section;
+  const index = localIndex(place);
+  const sheetIndex = fields.sheetNumber - 1;
+  const box: LayoutBox = { x: 0, y: 0, width: geometry.width, height: geometry.height };
+  const width = geometry.width - geometry.margin.left - geometry.margin.right;
+  const { insets, contentLeft, pageBorders, ...stories } = createSectionPageFurniture({
+    ...(furniture ? { furniture } : {}),
+    geometry,
+    headerDistance: geometry.headerDistance ?? DEFAULT_FURNITURE_DISTANCE,
+    footerDistance: geometry.footerDistance ?? DEFAULT_FURNITURE_DISTANCE,
+    pageIndexStart: sheetIndex - index,
+    pageNumberStart: number - index,
+    contentWidth: width,
+    insetsFor: () => insetsAt(place, sheetIndex),
+    completedPages: [],
+    ...(properties.pageBorders ? { pageBorders: properties.pageBorders } : {}),
+  }).overflowShellAt(sheetIndex, box);
+  const header = shown(stories.header, fields);
+  const footer = shown(stories.footer, fields);
+  return {
+    box,
+    contentBox: {
+      x: contentLeft ?? geometry.margin.left,
+      y: insets.top,
+      width,
+      height: insets.height,
+    },
+    ...(pageBorders ? { pageBorders } : {}),
+    ...(header ? { header } : {}),
+    ...(footer ? { footer } : {}),
+  };
+}
+
+/** Whether the header of a section shows text of its pages (`w:fldSimple` STYLEREF, 17.16.5.59). */
+export const hasRunningHeader = ({ furniture }: PageSection): boolean =>
+  furniture !== undefined && characterHeaderPageToken(furniture) !== '';
+
+/** What the first page of a section says about the sheet before it. */
+export interface SectionStart {
+  /** The number that the section restarts at (`w:pgNumType/@w:start`, 17.6.12). */
+  readonly restart?: number;
+  /**
+   * A blank sheet stands before the section, so that it opens on an odd or an even page
+   * (`page-parity-sheet.ts`). It counts in the numbers and holds nothing.
+   */
+  readonly needsBlank: boolean;
+  /** What the answer read of the page's place, for the page and for the blank sheet. */
+  readonly read: Pick<PageFill<unknown>, 'parity' | 'sequenceParity' | 'sheetParity'>;
+}
+
+/** How a section opens a new sheet at a place, as if no blank sheet stood before it yet. */
+export function sectionStart(
+  { properties: { breakType, pageNumbering } }: PageSection,
+  counts: PageCounts,
+  facingPages: boolean
+): SectionStart {
+  const restart = pageNumbering?.start;
+  const isExplicit = breakType === 'oddPage' || breakType === 'evenPage';
+  const parity = (count: number): 0 | 1 => (count % 2 === 0 ? 0 : 1);
+  const read =
+    restart === undefined
+      ? isExplicit
+        ? { parity: parity(counts.number) }
+        : {}
+      : !facingPages
+        ? {}
+        : isExplicit
+          ? { sheetParity: parity(counts.index) }
+          : { sequenceParity: parity(counts.sequence) };
+  return {
+    ...(restart === undefined ? {} : { restart }),
+    needsBlank: sectionNeedsParitySheet({
+      breakType,
+      restart,
+      nextDisplayed: counts.number,
+      nextParity: counts.sequence,
+      sheetIndex: counts.index,
+      evenAndOddHeaders: facingPages,
+    }),
+    read,
+  };
+}

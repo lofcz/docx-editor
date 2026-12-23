@@ -2,7 +2,7 @@
 // these checks on its own source.
 
 import { sameFlowToken } from '../flow-token.ts';
-import { numberAfter, type PageEntry } from '../page-entry.ts';
+import { countsAfter, readsWrongParity, type PageEntry } from '../page-entry.ts';
 import { PageFlow, type FlowSource } from '../page-flow.ts';
 
 export function settle(flow: PageFlow<unknown>, limit = 100_000): number {
@@ -29,8 +29,7 @@ export function checkSettled<Content>(flow: PageFlow<Content>, source: FlowSourc
     const page = entry as PageEntry<Content>;
     if (page.kind !== 'page' || !sameFlowToken(page.start, end))
       throw new Error(`page ${index} does not start where the page before it ends`);
-    const number = page.restart ?? numberAfter(flow.entries.before(index));
-    if (page.parity !== undefined && page.parity !== (number & 1))
+    if (readsWrongParity(page, countsAfter(flow.entries.before(index))))
       throw new Error(`page ${index} was filled for another parity`);
     end = page.end;
     index += 1;
