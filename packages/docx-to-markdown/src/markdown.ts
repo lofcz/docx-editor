@@ -860,6 +860,7 @@ export function exportMarkdownLayout(
     tableSyntax: options.tableSyntax ?? 'gfm',
     ...(codeCharacterStyles ? { codeCharacterStyles } : {}),
     ...(inlineControlRanges.size ? { inlineControlRanges } : {}),
+    ...(options.underlineTags ? { underlineTags: true } : {}),
     ...(styledBoldParagraphs ? { styledBoldParagraphs } : {}),
     ...(styledItalicParagraphs ? { styledItalicParagraphs } : {}),
     ...(horizontalRuleParagraphStyles

@@ -358,6 +358,10 @@ The caller is responsible for validating that each opted-in style identifies aut
 
 Eligible paragraphs become `---`. With `sourceMap: true`, the generated syntax belongs to a paragraph extent with native start and end at zero, and has no editable text source slice. Ordinary borders keep their default projection when the option is absent.
 
+### Underline
+
+Markdown has no underline. `underlineTags?: boolean` writes text that its own run underlines as `<u>text</u>`. A link and an underline from a style stay plain. The default is `false`.
+
 ### Emphasis that a style gives
 
 `styledEmphasis?: { bold?: readonly string[]; italic?: readonly string[] }` names the paragraphs whose emphasis comes only from a style. `italic` applies to headings: `#### Heading` instead of `#### *Heading*`. `bold` applies to table cells, such as the header row of a table style. The emphasis is left out when the whole paragraph has it. Layout records hold only the resulting look, so the caller compares the runs with the style definitions and passes paragraph IDs. The default is no paragraphs.

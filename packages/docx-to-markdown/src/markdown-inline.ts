@@ -15,7 +15,7 @@ import {
 
 // `code` is always innermost and literal: its content is never escaped and it opens with a
 // content-dependent backtick fence rather than a fixed delimiter.
-type MarkdownInlineStyle = 'strike' | 'italic' | 'bold' | 'code' | 'codeHtml';
+type MarkdownInlineStyle = 'underline' | 'strike' | 'italic' | 'bold' | 'code' | 'codeHtml';
 
 export interface MarkdownTextToken {
   readonly span: StyleSpanRecord;
@@ -45,6 +45,8 @@ interface MarkdownInlineContext {
   readonly suppressBold?: boolean;
   /** The style of the heading is italic, so the emphasis is not part of its text. */
   readonly suppressItalic?: boolean;
+  /** Write a run's own underline as `<u>`. */
+  readonly underlineTags?: boolean;
   readonly displayMode: SemanticLayout['displayMode'];
   readonly sourceScope: string;
   readonly sourceCapture?: MarkdownSourceCapture;
@@ -433,11 +435,21 @@ function markdownInlineStyles(
   // Strike stays innermost. GFM refuses an intraword `~~` opener immediately before another
   // delimiter, while `*~~text~~*` and `**~~text~~**` remain valid in every transition direction.
   return [
+    ...(context.underlineTags && isUnderlinedByRun(span) ? (['underline'] as const) : []),
     ...(span.style.italic && !context.suppressItalic ? (['italic'] as const) : []),
     ...(span.style.bold && !context.suppressBold ? (['bold'] as const) : []),
     ...(span.style.strike || span.style.doubleStrike || deleted ? (['strike'] as const) : []),
     ...(isCodeSpan(span, context) ? (['code'] as const) : []),
   ];
+}
+
+/** The run underlines its text itself. The look of a link or of a style is not a mark. */
+function isUnderlinedByRun(span: StyleSpanRecord): boolean {
+  return (
+    span.style.underline !== null &&
+    span.link === undefined &&
+    span.props.some((property) => property.localName === 'u')
+  );
 }
 
 /** An explicit application code identity: the run's own `w:rStyle`, never its font. */
@@ -585,8 +597,10 @@ function bridgeMatchingStylesAcrossWhitespace(
   return bridged ?? chunks;
 }
 
-function markdownStyleDelimiter(style: MarkdownInlineStyle): string {
+function markdownStyleDelimiter(style: MarkdownInlineStyle, edge: 'open' | 'close'): string {
   switch (style) {
+    case 'underline':
+      return edge === 'open' ? '<u>' : '</u>';
     case 'strike':
       return '~~';
     case 'italic':
@@ -604,6 +618,8 @@ function markdownStyleDelimiter(style: MarkdownInlineStyle): string {
 
 function markdownStyleTag(style: MarkdownInlineStyle): string {
   switch (style) {
+    case 'underline':
+      return 'u';
     case 'strike':
       return 'del';
     case 'italic':
@@ -873,7 +889,9 @@ export class MarkdownInlineWriter {
       const retained = sharedStylePrefix(openStyles, nextStyles);
       for (let index = openStyles.length - 1; index >= retained; index -= 1) {
         const style = openStyles[index]!;
-        parts.push(literalMarkdown(style === 'code' ? codeClose : markdownStyleDelimiter(style)));
+        parts.push(
+          literalMarkdown(style === 'code' ? codeClose : markdownStyleDelimiter(style, 'close'))
+        );
       }
       for (let index = retained; index < nextStyles.length; index += 1) {
         const style = nextStyles[index]!;
@@ -881,7 +899,7 @@ export class MarkdownInlineWriter {
           const delimiters = codeSpanDelimiters(codeGroupContent(chunks, at));
           codeClose = delimiters.close;
           parts.push(literalMarkdown(delimiters.open));
-        } else parts.push(literalMarkdown(markdownStyleDelimiter(style)));
+        } else parts.push(literalMarkdown(markdownStyleDelimiter(style, 'open')));
       }
       openStyles = nextStyles;
     };

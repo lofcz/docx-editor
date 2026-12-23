@@ -770,6 +770,7 @@ export interface MarkdownLayoutOptions extends MarkdownSourceMapOptions {
         readonly italic?: readonly string[];
     };
     readonly tableSyntax?: 'gfm' | 'html' | 'auto';
+    readonly underlineTags?: boolean;
 }
 
 // @public

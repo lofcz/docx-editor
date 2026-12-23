@@ -42,6 +42,7 @@ export interface TranslationContext {
   readonly hardBreakHtml?: boolean;
   readonly suppressBold?: boolean;
   readonly suppressItalic?: boolean;
+  readonly underlineTags?: boolean;
   /** Table paragraphs and headings whose emphasis only their styles give. */
   readonly styledBoldParagraphs?: ReadonlySet<string>;
   readonly styledItalicParagraphs?: ReadonlySet<string>;

@@ -95,6 +95,8 @@ export interface MarkdownLayoutOptions extends MarkdownSourceMapOptions {
    * Callers must validate source identity/content; layout records cannot expose unknown OOXML.
    */
   readonly horizontalRuleParagraphStyles?: readonly string[];
+  /** Write text that its own run underlines as `<u>text</u>`. Links stay plain. Default: false. */
+  readonly underlineTags?: boolean;
   /**
    * Paragraph IDs whose emphasis comes only from a style: `bold` for table cells, such as the
    * header row of a table style, and `italic` for headings. When their whole text has it, it is
