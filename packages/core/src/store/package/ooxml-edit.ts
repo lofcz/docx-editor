@@ -11,7 +11,7 @@ import { derivedParentId, diffPatch, indexedNode, parentIdOf } from './ooxml-ind
 import { hasParsedPaths, namesParent } from './ooxml-read-metadata.ts';
 import { comparedByWriter, recordChildSplices, type ChildSplices } from './child-edits.ts';
 import { carryElementTreeKeys } from './subtree-memo-policy.ts';
-import { carryControlsAcrossTextEdit } from './content-control-nodes.ts';
+import { carryControlsAcrossSplice, carryControlsAcrossTextEdit } from './content-control-nodes.ts';
 import type { FieldResultsMode } from './field-result-mode.ts';
 import { bindConflictingPrefixes } from './edit-namespace-scope.ts';
 import { renewReassignedIds } from './reassigned-node-ids.ts';
@@ -504,7 +504,7 @@ function rebuildSpine(
   }
   const root = current as OoxmlElement;
   carryElementTreeKeys(path, rebuilt, replacement);
-  carryControlsAcrossTextEdit(path, replacement, root, undefined, rebuilt);
+  carryControlsAcrossTextEdit(path, replacement, root, rebuilt);
   stealSpinePatchedIndex(part.root, root, rebuilt, path[path.length - 1]!, replacement);
   return Object.freeze({ ...part, root });
 }
@@ -724,8 +724,11 @@ function replaceWindow(
     children = copy;
   }
   recordChildSplices(target.children, children, splicesOf(children));
+  const path = partIndexes.get(part.root)?.uniqueIds ? pathToNode(part.root, nodeId) : null;
   const result = finish(rebuild(part, nodeId, withChildren(target, children)), options);
   if (result.ok) {
+    const next = path && pathToNode(result.part.root, nodeId);
+    if (next) carryControlsAcrossSplice(path, next, [...kept, ...normalized]);
     captureReplaceChildren(target, children, knownIds);
     retireDropped(nodeId, target.children, children);
   }

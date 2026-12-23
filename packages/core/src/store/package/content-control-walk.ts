@@ -76,6 +76,8 @@ export function contentControlContentOf(node: OoxmlNode): readonly OoxmlNode[] |
   return null;
 }
 
+const NO_CHILDREN: readonly OoxmlNode[] = [];
+
 /**
  * Children of every `w:sdtContent` under a control, in document order.
  *
@@ -84,15 +86,15 @@ export function contentControlContentOf(node: OoxmlNode): readonly OoxmlNode[] |
  * {@link MAX_INLINE_CONTAINER_DEPTH} across all transparent containers.
  */
 export function contentControlContentChildren(control: OoxmlNode): readonly OoxmlNode[] {
-  if (control.kind === 'textValue' || !isContentControl(control)) return [];
-  const out: OoxmlNode[] = [];
+  if (control.kind === 'textValue' || !isContentControl(control)) return NO_CHILDREN;
+  // One content element is the rule (CT_SdtBlock, §17.5.2.29). Its own list, so an answer that a
+  // reader keeps for the list holds until an edit in it.
+  let only: readonly OoxmlNode[] | undefined;
   for (const child of control.children) {
-    if (child.kind === 'textValue') continue;
-    if (isContentControlContent(child)) {
-      for (const inner of child.children) out.push(inner);
-    }
+    if (child.kind === 'textValue' || !isContentControlContent(child)) continue;
+    only = only ? [...only, ...child.children] : child.children;
   }
-  return out;
+  return only ?? NO_CHILDREN;
 }
 
 /**

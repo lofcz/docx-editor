@@ -210,16 +210,19 @@ export function isContentControlWrapper(node: OoxmlNode): boolean {
  * resolution) ask the same question rather than each re-deriving it.
  */
 export function contentControlContentChildren(wrapper: OoxmlNode): readonly OoxmlNode[] {
-  if (wrapper.kind === 'textValue') return [];
-  const children: OoxmlNode[] = [];
+  if (wrapper.kind === 'textValue') return NO_CHILDREN;
+  // One content element is the rule (CT_SdtBlock, §17.5.2.29). Its own list, so an answer that a
+  // reader keeps for the list holds until an edit in it.
+  let only: readonly OoxmlNode[] | undefined;
   for (const child of wrapper.children) {
     if (child.kind === 'textValue') continue;
-    if (child.kind === 'contentControlContent' || child.localName === 'sdtContent') {
-      children.push(...child.children);
-    }
+    if (child.kind === 'contentControlContent' || child.localName === 'sdtContent')
+      only = only ? [...only, ...child.children] : child.children;
   }
-  return children;
+  return only ?? NO_CHILDREN;
 }
+
+const NO_CHILDREN: readonly OoxmlNode[] = [];
 
 /**
  * A container's children with every content-control wrapper flattened away, bounded in depth.
@@ -673,7 +676,7 @@ export function carryEmptyContentControlsAcrossRunPropertyEdit(
 }
 
 /**
- * Editing w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) or splitting a control-free
+ * Editing w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) or replacing a control-free
  * w:p (CT_P, §17.3.1.22) preserves sibling w:sdt nodes (CT_SdtBlock or
  * CT_SdtRun, §§17.5.2.29 and 17.5.2.31). A rebuilt ancestor control gets
  * a fresh entry in the same place. Use only on the unique-id path, where siblings keep identity.
@@ -683,9 +686,8 @@ export function carryControlsAcrossTextEdit(
   path: readonly OoxmlNode[],
   replacement: OoxmlNode | null,
   root: OoxmlElement,
-  tail?: OoxmlElement,
   /** The new ancestors of the edited node, from its parent to the root. */
-  rebuilt?: readonly OoxmlElement[]
+  rebuilt: readonly OoxmlElement[]
 ): void {
   const entries = defaultContentControlsInCache.get(path[0]!);
   if (!entries) return;
@@ -695,26 +697,52 @@ export function carryControlsAcrossTextEdit(
     (old.kind === 'paragraph' &&
       replacement?.kind === 'paragraph' &&
       defaultContentControlsInCache.get(old)?.length === 0 &&
-      contentControlsIn(replacement).length === 0 &&
-      (!tail || contentControlsIn(tail).length === 0))
+      contentControlsIn(replacement).length === 0)
   ) {
     const next = entriesAcrossPath(entries, path, rebuilt);
     if (next) defaultContentControlsInCache.set(root, next);
   }
 }
 
+/**
+ * The same for children that a node lost and got, such as the halves of a split paragraph.
+ * `path` and `next` lead from the old and the new root to that node.
+ * @internal
+ */
+export function carryControlsAcrossSplice(
+  path: readonly OoxmlNode[],
+  next: readonly OoxmlNode[],
+  changed: readonly OoxmlNode[]
+): void {
+  const entries = defaultContentControlsInCache.get(path[0]!);
+  if (
+    !entries ||
+    // Its children are its properties and its content.
+    path[path.length - 1]!.kind === 'contentControl' ||
+    !changed.every(
+      (node) =>
+        node.kind === 'textValue' ||
+        (node.localName !== 'sdt' && contentControlsIn(node).length === 0)
+    )
+  )
+    return;
+  const rebuilt = [...next].reverse() as OoxmlElement[];
+  const carried = entriesAcrossPath(entries, [...path, changed[0] ?? path[0]!], rebuilt);
+  if (carried) defaultContentControlsInCache.set(next[0]!, carried);
+}
+
 /** `entries` with the controls on `path` replaced by those that the edit rebuilt. */
 function entriesAcrossPath(
   entries: readonly ContentControlEntry[],
   path: readonly OoxmlNode[],
-  ancestors: readonly OoxmlElement[] | undefined
+  ancestors: readonly OoxmlElement[]
 ): readonly ContentControlEntry[] | null {
   const rebuilt = new Map<OoxmlNode, OoxmlContentControlNode>();
   for (let depth = 0; depth < path.length - 1; depth += 1) {
     const before = path[depth]!;
     if (before.kind === 'contentControlProperties') return null;
     if (before.kind !== 'contentControl') continue;
-    const after = ancestors?.[path.length - 2 - depth];
+    const after = ancestors[path.length - 2 - depth];
     if (after?.kind !== 'contentControl' || after.id !== before.id) return null;
     rebuilt.set(before, after);
   }

@@ -44,6 +44,8 @@ interface Step {
 
 /** Shorter lists are compared: that costs less than a record. */
 const MIN_RECORDED_CHILDREN = 64;
+/** The children of most table cells are tested again: that costs less than keeping the answer. */
+const MIN_KEPT_CHILDREN = 3;
 /** Edits of one transaction. A longer path is cut, and the two lists are compared once. */
 const MAX_PATH = 8192;
 /** The committed list before this one, and the state that an undo of a longer gesture restores. */
@@ -263,12 +265,14 @@ export class ChildCounter {
   constructor(private readonly test: (child: OoxmlNode) => boolean) {}
 
   count(children: Children): number {
-    if (children.length < MIN_RECORDED_CHILDREN) return this.within(children, 0, children.length);
+    if (children.length < MIN_KEPT_CHILDREN) return this.within(children, 0, children.length);
     let count = this.counts.get(children);
     if (count === undefined) {
-      count = this.carried(children) ?? this.within(children, 0, children.length);
+      const long = children.length >= MIN_RECORDED_CHILDREN;
+      count =
+        (long ? this.carried(children) : undefined) ?? this.within(children, 0, children.length);
       this.counts.set(children, count);
-      versionOf(children).list ??= weakRefOf(children);
+      if (long) versionOf(children).list ??= weakRefOf(children);
     }
     return count;
   }

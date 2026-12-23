@@ -16,11 +16,12 @@ import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-proje
 
 /** Counts children that are such a paragraph, or a control in the same flow that holds one. */
 const paragraphCounter = (test: (paragraph: OoxmlNode) => boolean): ChildCounter => {
-  const holds = (node: OoxmlNode): boolean =>
-    node.kind === 'paragraph'
-      ? test(node)
-      : (blockStoryContainerChildren(node)?.some(holds) ?? false);
-  return new ChildCounter(holds);
+  const counter: ChildCounter = new ChildCounter((node) => {
+    if (node.kind === 'paragraph') return test(node);
+    const inside = blockStoryContainerChildren(node);
+    return inside !== null && counter.count(inside) > 0;
+  });
+  return counter;
 };
 
 /** Whether the codes of a field that begins in the paragraph go on after its mark (17.16.18). */

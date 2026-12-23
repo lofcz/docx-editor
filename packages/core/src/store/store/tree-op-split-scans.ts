@@ -1,4 +1,3 @@
-import { carryControlsAcrossTextEdit } from '../package/content-control-nodes.ts';
 import { carryNoteReferencesAcrossTextEdit } from '../package/note-references.ts';
 import {
   cachedUniqueNode,
@@ -56,7 +55,6 @@ export function replaceSplitParagraph(
   const body = cachedUniqueNode(root, parent.id);
   if (body?.kind === 'body') carryTocsAcrossBodySplit(parent, body, original, first, second);
   carrySplitParaIds(part.root, root, original, first, second);
-  carryControlsAcrossTextEdit([part.root, parent, original], first, root, second);
   carryFieldDepthsAfterParagraphEdit(part, original, result.part, second);
   carryNoteReferencesAcrossTextEdit(part, original, result.part, second);
   return result;

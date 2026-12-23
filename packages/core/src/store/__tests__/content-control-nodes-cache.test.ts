@@ -127,6 +127,28 @@ describe('contentControlsIn default-option cache', () => {
       expect(scans).toBe(0);
       expect(contentControlsIn(part.root)).toEqual(contentControlsIn(part.root, {}));
     }
+    // Enter and Backspace change the children of a control, and none of its properties.
+    for (const paragraphId of paragraphs) {
+      const siblings = () => storyParagraphs(bodyStoryRoot(part)!).map(({ id }) => id);
+      const edits: (() => TreeDocOp)[] = [
+        () => ({ op: 'splitParagraph', paragraphId, offset: 1 }),
+        () => ({
+          op: 'joinParagraphs',
+          firstId: paragraphId,
+          secondId: siblings()[siblings().indexOf(paragraphId) + 1]!,
+        }),
+      ];
+      for (const edit of edits) {
+        const op = edit();
+        contentControlsIn(part.root);
+        part = apply(part, op);
+        const scans = countContentControlScansForTest(() => {
+          expect(contentControlSummary(part.root)).toEqual({ binds: false, locks: true });
+        });
+        expect(scans).toBe(0);
+        expect(contentControlsIn(part.root)).toEqual(contentControlsIn(part.root, {}));
+      }
+    }
   });
 
   test('same root returns the cached array on a second default call', () => {
