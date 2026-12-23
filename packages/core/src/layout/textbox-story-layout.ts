@@ -154,6 +154,8 @@ export interface TextboxStoryLayout {
    * describe it, and painters draw just the text.
    */
   readonly chromeByVector?: true;
+  /** The `w:txbxContent` whose text this box shows a part of, with the boxes linked to it. */
+  readonly linkedStoryId?: string;
   /**
    * Resource identities of the drawings the clip DROPPED, in flow order.
    *
@@ -667,6 +669,7 @@ export function layoutTextboxStory(
     ...(legacy?.rotationDegrees ? { chromeRotationDegrees: legacy.rotationDegrees } : {}),
     ...(story.strokeCentered ? { strokeCentered: true as const } : {}),
     ...(story.chromeByVector ? { chromeByVector: true as const } : {}),
+    ...(story.chain ? { linkedStoryId: story.contentNodeId } : {}),
     ...(story.strokeCap && story.strokeHex !== null ? { strokeCap: story.strokeCap } : {}),
     ...(story.strokeDash && story.strokeHex !== null
       ? { strokeDashPt: dashLengths(story.strokeDash, strokeWidthPt, story.strokeCap) }

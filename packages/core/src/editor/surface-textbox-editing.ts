@@ -1,4 +1,5 @@
 import { paintedTargets } from '../output/semantic-paint-retained.ts';
+import { FLAT_TEXT_PROPERTY } from '../output/semantic-paint-textbox.ts';
 import type { SurfaceCaretInput } from './surface-caret.ts';
 import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
 import type { TreeDocxSessionView } from '@docx-editor.dev/core/binding';
@@ -10,6 +11,7 @@ import { storyParagraphs } from '../store/package/story-blocks.ts';
 import { textboxStoriesInPart } from '../store/package/textbox-stories.ts';
 import {
   textboxDrawingOnPage,
+  textboxDrawingsOnPage,
   type TextboxDrawingRecord,
 } from '../layout/textbox-drawing-records.ts';
 import { furnitureTextboxDrawingsOnPage } from '../layout/furniture-textbox-records.ts';
@@ -63,6 +65,32 @@ function placementOf(
   }
   return null;
 }
+
+/**
+ * The body boxes that show the story of `scope`: its own, and those linked to it, where its text
+ * goes on. They are edited together.
+ */
+function boxesOf(layout: SemanticLayout, scope: FrameScope): readonly Placement[] {
+  const own = placementOf(layout, scope);
+  if (scope.owner || !own?.drawing.textboxStory.linkedStoryId) return own ? [own] : [];
+  return layout.pages.flatMap((page) =>
+    textboxDrawingsOnPage(page)
+      .filter(({ textboxStory }) => textboxStory.linkedStoryId === scope.id)
+      .map((drawing) => ({ pageIndex: page.index, drawing, origin: drawing }))
+  );
+}
+
+/** Whether a box shows the line that holds `position`. */
+const showsPosition = (
+  { drawing }: Placement,
+  { paragraphId, offset }: SemanticSelection['head']
+): boolean =>
+  paragraphFragmentsOfBlocks(drawing.textboxStory.fragments).some(
+    ({ lines }) =>
+      lines[0]?.range.paragraphId === paragraphId &&
+      offset >= lines[0].range.start &&
+      offset <= lines.at(-1)!.range.end
+  );
 
 /**
  * The text area of the header or footer box under a press on the pressed sheet, topmost
@@ -176,17 +204,24 @@ export function createTextboxEditing(deps: {
       activePage = open.pageIndex;
       cached = null;
     }
+    const shown = new Set(
+      active && !active.owner
+        ? boxesOf(deps.layout(), active).map(({ drawing }) => drawing.drawingNodeId)
+        : []
+    );
+    if (active) shown.add(active.drawingNodeId);
     for (const box of paintedTargets(deps.pagesLayer, 'textbox')) {
       // A header or footer box repeats on every page of its story; only the copy on the page
       // it is edited on binds, so the native selection and focus stay with the engine caret.
       const editing =
-        box.dataset.drawingNodeId === active?.drawingNodeId &&
+        shown.has(box.dataset.drawingNodeId ?? '') &&
         (activePage === undefined ||
           box.closest('[data-page-index]')?.getAttribute('data-page-index') === String(activePage));
       const was = box.dataset.docxTextboxActive;
       // Kept elements carry their last state; a repainted box comes with inert bindings.
       if (was === String(editing)) continue;
       box.dataset.docxTextboxActive = String(editing);
+      box.style.setProperty(FLAT_TEXT_PROPERTY, editing ? '1' : '0');
       box.contentEditable = editing ? 'true' : 'false';
       box.setAttribute('role', editing ? 'textbox' : 'img');
       if (editing) {
@@ -263,8 +298,13 @@ export function createTextboxEditing(deps: {
     deps.setSelection({ anchor: position, head: position });
     return true;
   };
-  const placement = (base: SemanticLayout) =>
-    active ? placementOf(base, active, activePage) : null;
+  const placement = (base: SemanticLayout): Placement | null => {
+    if (!active) return null;
+    if (active.owner) return placementOf(base, active, activePage);
+    const boxes = boxesOf(base, active);
+    const { head } = deps.selection();
+    return boxes.findLast((box) => showsPosition(box, head)) ?? boxes[0] ?? null;
+  };
   let refused: { readonly drawingNodeId: string; readonly hostParagraphId: string } | null = null;
   /**
    * The frame scope of the text box drawing `drawingNodeId`: a body box, or a header or footer
@@ -278,15 +318,20 @@ export function createTextboxEditing(deps: {
     readonly pageIndex?: number;
     readonly kind?: 'header' | 'footer';
   } | null => {
-    const body = textboxStoriesInPart(deps.session.part()).find(
-      (candidate) => candidate.drawingNodeId === drawingNodeId
+    // A box that shows more of the text of another opens the story of that one.
+    const linked = deps
+      .layout()
+      .pages.map((page) => textboxDrawingOnPage(page, drawingNodeId)?.textboxStory.linkedStoryId)
+      .find((id) => id !== undefined);
+    const body = textboxStoriesInPart(deps.session.part()).find((candidate) =>
+      linked ? candidate.root.id === linked : candidate.drawingNodeId === drawingNodeId
     );
     if (body)
       return {
         scope: {
           kind: 'frame',
           id: body.root.id,
-          drawingNodeId,
+          drawingNodeId: body.drawingNodeId,
           hostParagraphId: body.hostParagraphId,
         },
       };
@@ -358,19 +403,22 @@ export function createTextboxEditing(deps: {
     layout(base: SemanticLayout): SemanticLayout {
       if (!active) return base;
       if (cached?.base === base && cached.id === active.id) return cached.layout;
-      const placed = placement(base);
-      const story = placed?.drawing.textboxStory;
+      const boxes = active.owner
+        ? [placementOf(base, active, activePage)].filter((box) => box !== null)
+        : boxesOf(base, active);
       // Only the page being edited carries the story, so a header box shared by many pages
       // lays its blocks out once. Tables come along with their cells, so the cell index, Tab,
       // and the table-aware vertical motion find a table in a box as they do in the body.
-      const fragments =
-        placed && story
-          ? translateBlocks(
+      const fragmentsOn = (pageIndex: number) =>
+        boxes
+          .filter((box) => box.pageIndex === pageIndex)
+          .flatMap(({ origin, drawing: { textboxStory: story } }) =>
+            translateBlocks(
               story.fragments,
-              placed.origin.x + story.contentOffset.x,
-              placed.origin.y + story.contentOffset.y
+              origin.x + story.contentOffset.x,
+              origin.y + story.contentOffset.y
             )
-          : [];
+          );
       const layout: SemanticLayout = {
         ...base,
         pages: base.pages.map((page) => ({
@@ -380,13 +428,7 @@ export function createTextboxEditing(deps: {
           footnotes: undefined,
           endnotes: undefined,
           anchoredDrawings: [],
-          fragments: active!.owner
-            ? page.index === placed?.pageIndex
-              ? fragments
-              : []
-            : textboxDrawingOnPage(page, active!.drawingNodeId)
-              ? fragments
-              : [],
+          fragments: fragmentsOn(page.index),
         })),
       };
       cached = { base, id: active.id, layout };
