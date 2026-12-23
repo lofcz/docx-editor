@@ -4,37 +4,56 @@
 // need not compare the records to find out. Records with one content share a token: it holds for
 // any number of versions, and keeps no earlier record alive.
 
-import type { BlockFragmentRecord } from '../../semantic-records.ts';
+import type { BlockFragmentRecord, LayoutBox } from '../../semantic-records.ts';
 
 const contents = new WeakMap<BlockFragmentRecord, object>();
 
 /** Two heights that are sums over different blocks above differ by their rounding. */
 const SAME_HEIGHT_PT = 1e-6;
 
-function hasPicture(block: BlockFragmentRecord): boolean {
+const sameNumber = (left: number, right: number): boolean =>
+  Math.abs(left - right) <= SAME_HEIGHT_PT;
+
+/** The pictures on the lines of a block, each with the place of its line. */
+function* picturesOf(block: BlockFragmentRecord): Generator<readonly [LayoutBox, LayoutBox]> {
   if (block.kind === 'table') {
     for (const { cells } of block.rows)
-      for (const { blocks } of cells)
-        for (const inside of blocks) if (hasPicture(inside)) return true;
-    return false;
+      for (const { blocks } of cells) for (const inside of blocks) yield* picturesOf(inside);
+    return;
   }
-  if (block.marker?.picture) return true;
-  for (const { drawings } of block.lines) if (drawings?.length) return true;
-  return false;
+  const { marker } = block;
+  if (marker?.picture) yield [marker.picture.box, block.box];
+  for (const { drawings, box } of block.lines)
+    for (const { paintBounds } of drawings ?? []) yield [paintBounds, box];
+}
+
+/** The pictures of both stand at the same place on their lines, with the same size. */
+function samePictures(before: BlockFragmentRecord, after: BlockFragmentRecord): boolean {
+  const others = picturesOf(after);
+  for (const [old, line] of picturesOf(before)) {
+    const next = others.next();
+    if (next.done) return false;
+    const [now, nowLine] = next.value;
+    const stays =
+      sameNumber(old.x - line.x, now.x - nowLine.x) &&
+      sameNumber(old.y - line.y, now.y - nowLine.y) &&
+      sameNumber(old.width, now.width) &&
+      sameNumber(old.height, now.height);
+    if (!stays) return false;
+  }
+  return others.next().done === true;
 }
 
 /**
  * `after` was made of the same block, lines and neighbours as `before`, for another height on the
- * same page. A picture has places on the page of its own, and a block can lose height at the end
- * of the page: such a block has a content of its own.
+ * same page. A block and a picture in it can lose height at the end of the page: such a block has a
+ * content of its own.
  */
 export function rememberMoved(before: BlockFragmentRecord, after: BlockFragmentRecord): void {
-  if (before === after || Math.abs(before.box.height - after.box.height) > SAME_HEIGHT_PT) return;
+  if (before === after || !sameNumber(before.box.height, after.box.height)) return;
+  if (!samePictures(before, after)) return;
   let content = contents.get(before);
-  if (!content) {
-    if (hasPicture(before)) return;
-    contents.set(before, (content = {}));
-  }
+  if (!content) contents.set(before, (content = {}));
   contents.set(after, content);
 }
 

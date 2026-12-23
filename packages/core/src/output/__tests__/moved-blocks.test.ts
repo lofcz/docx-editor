@@ -22,11 +22,27 @@ const shown = (host: HTMLElement) =>
 const rules =
   '<w:pBdr><w:top w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/></w:pBdr>' +
   '<w:shd w:val="clear" w:fill="FFEEAA"/>';
+const DML = 'http://schemas.openxmlformats.org/drawingml/2006';
+/** A shape on a line of text. */
+const shape = (id: number) =>
+  `<w:p><w:r><w:t>Tvar </w:t></w:r><w:r><w:drawing><wp:inline xmlns:wp="${DML}/wordprocessingDrawing">` +
+  `<wp:extent cx="762000" cy="381000"/><wp:docPr id="${id}" name="Tvar"/><a:graphic xmlns:a="${DML}/main">` +
+  '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+  '<wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr/>' +
+  '<wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="762000" cy="381000"/></a:xfrm>' +
+  '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>' +
+  '</wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
 
 test('blocks below a split paragraph keep their elements and are not reported as changed', () => {
   const mounted = mountPaginatedSurface(
     document.createElement('div'),
-    docx(p('První odstavec') + p('S pravítky', rules) + table(table(p('Uvnitř'))) + p('Poslední')),
+    docx(
+      p('První odstavec') +
+        p('S pravítky', rules) +
+        shape(1) +
+        table(table(p('Uvnitř')) + shape(2)) +
+        p('Poslední')
+    ),
     { scale: 1.1 }
   );
   if (!mounted.ok) throw new Error(mounted.reason);
@@ -63,7 +79,8 @@ test('blocks below a split paragraph keep their elements and are not reported as
   };
   paint(before);
   const below = [...host.querySelectorAll('.docx-paragraph-fragment, .docx-table-cell')].slice(1);
-  expect(below.length).toBe(11);
+  expect(below.length).toBe(13);
+  expect(host.querySelectorAll('.docx-drawing').length).toBe(2);
   // The second split finds the records that the first move left behind.
   for (const layout of [split, twice]) {
     for (const text of paint(layout)) expect('První odstavec').toContain(text.trim());
