@@ -66,11 +66,10 @@ import {
   type OoxmlElement,
   type OoxmlPackage,
   type OoxmlPart,
-  type RelationshipRecord,
   type StoryScope,
   type TreeModelChange,
 } from '@docx-editor.dev/core/store';
-import { headerFooterPartsFromResolution } from '../store/package/hf-references.ts';
+import { resolveHeaderFooterPartsBySection } from '../store/package/hf-references.ts';
 import { ensureRestartedListInstance } from '../store/package/numbering-restart.ts';
 import {
   collectDocumentFonts,
@@ -199,10 +198,7 @@ export function openSession<Extension extends object>(
   );
 
   let headerFooterBySection: {
-    readonly packageRevision: number;
     readonly pkg: OoxmlPackage;
-    readonly mainRelationships: readonly RelationshipRecord[] | undefined;
-    readonly settingsPart: OoxmlPart | undefined;
     readonly parts: readonly HeaderFooterParts[];
     readonly resolution: readonly HeaderFooterSectionResolution[];
   } | null = null;
@@ -250,75 +246,14 @@ export function openSession<Extension extends object>(
   const writePackage = createSessionPackageWriter(options.reviewModel?.exportRevisionReferences);
   const BODY_SCOPE: StoryScope = Object.freeze({ kind: 'body' as const });
 
-  const headerFooterSettingsPart = (
-    pkg: OoxmlPackage,
-    relationships: readonly RelationshipRecord[] | undefined
-  ): OoxmlPart | undefined => {
-    const record = relationships?.find(
-      (relationship) =>
-        relationship.type ===
-        'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings'
-    );
-    if (!record) return undefined;
-    const resolved = resolveRelationship(record);
-    return resolved.mode === 'Internal' && resolved.target.ok
-      ? pkg.parts.get(resolved.target.partName)
-      : undefined;
-  };
-
-  const headerFooterReadSetMatches = (
-    cached: NonNullable<typeof headerFooterBySection>,
-    pkg: OoxmlPackage,
-    mainRelationships: readonly RelationshipRecord[] | undefined
-  ): boolean => {
-    if (cached.mainRelationships !== mainRelationships) return false;
-    if (cached.settingsPart !== headerFooterSettingsPart(pkg, mainRelationships)) return false;
-    for (const section of cached.resolution) {
-      for (const slots of [section.headers, section.footers]) {
-        for (const slot of slots.values()) {
-          if (pkg.parts.get(slot.partName) !== slot.part) return false;
-        }
-      }
-    }
-    return true;
-  };
-
-  const resolvedHeaderFooterBySection = (): {
-    readonly parts: readonly HeaderFooterParts[];
-    readonly resolution: readonly HeaderFooterSectionResolution[];
-  } => {
+  /** The memo of the resolution keeps both lists over every edit that changes no section. */
+  const resolvedHeaderFooterBySection = () => {
     const pkg = currentPackage();
-    const mainRelationships = pkg.relationships.get(pkg.mainDocumentPart);
-    if (
-      headerFooterBySection &&
-      lastChange &&
-      lastChangePackage === pkg &&
-      headerFooterBySection.packageRevision === lastChange.fromRevision &&
-      packageStore.packageRevision === lastChange.toRevision &&
-      lastChange.document?.stories.every(({ facts }) => !facts.has('sections')) &&
-      headerFooterReadSetMatches(headerFooterBySection, pkg, mainRelationships)
-    ) {
+    if (headerFooterBySection?.pkg !== pkg) {
       headerFooterBySection = {
-        ...headerFooterBySection,
-        packageRevision: packageStore.packageRevision,
         pkg,
-        mainRelationships,
-        settingsPart: headerFooterSettingsPart(pkg, mainRelationships),
-      };
-    }
-    if (
-      !headerFooterBySection ||
-      headerFooterBySection.packageRevision !== packageStore.packageRevision ||
-      headerFooterBySection.pkg !== pkg
-    ) {
-      const resolution = resolveHeaderFooterResolutionBySection(pkg);
-      headerFooterBySection = {
-        packageRevision: packageStore.packageRevision,
-        pkg,
-        mainRelationships,
-        settingsPart: headerFooterSettingsPart(pkg, mainRelationships),
-        resolution,
-        parts: headerFooterPartsFromResolution(resolution),
+        resolution: resolveHeaderFooterResolutionBySection(pkg),
+        parts: resolveHeaderFooterPartsBySection(pkg),
       };
     }
     return headerFooterBySection;
@@ -789,10 +724,6 @@ export function openSession<Extension extends object>(
       subscribe(onChange) {
         return packageStore.subscribe(onChange);
       },
-      readParagraphRoles: (rolesOf) => packageStore.readParagraphRoles(rolesOf),
-      storyIndex: (root) => packageStore.storyIndex(root),
-      listCounters: (root, place) => packageStore.changes.listCounters(root, place),
-      renumbered: (root) => packageStore.changes.renumbered(root),
 
       save(prepared) {
         return writePackage(preparedPackage(currentPackage(), prepared ?? null));

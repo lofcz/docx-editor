@@ -1,5 +1,5 @@
 // The change record against both versions of the document: on every fixture, for random edits,
-// undo and redo, applying the record to the old story must give the new one.
+// undo and redo. No commit compares a long list, because the edits say where they were.
 
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -20,28 +20,10 @@ import {
 import { childListComparisons } from '../../package/child-edits.ts';
 import { withPart } from '../../package/ooxml-package.ts';
 import { paragraphLength } from '../../store/tree-op-segments.ts';
-import type { DocumentChange, StoryChange } from '../story-change.ts';
-import { PLAIN_ROLE, type ParagraphRoles, type StoryFacts } from '../story-facts.ts';
-import { containerIn, StoryIndexer, type StoryIndex } from '../story-index.ts';
+import type { DocumentChange } from '../document-changes.ts';
 
 const FIXTURES = resolve(import.meta.dir, '../../../../../../e2e/fixtures');
 
-const child = (node: OoxmlNode | undefined, name: string): OoxmlElement | undefined =>
-  node && node.kind !== 'textValue'
-    ? (node.children.find((c) => c.kind !== 'textValue' && c.localName === name) as
-        OoxmlElement | undefined)
-    : undefined;
-const ROLES: ParagraphRoles = {
-  of: (paragraph) => ({
-    ...PLAIN_ROLE,
-    keepsNext: child(child(paragraph, 'pPr'), 'keepNext') !== undefined,
-  }),
-  changedSince: () => null,
-  continuedCells: () => new Set(),
-};
-
-const containerOf = (node: OoxmlNode): OoxmlElement | null =>
-  node.kind === 'textValue' ? null : containerIn(node);
 const storiesOf = (pkg: OoxmlPackage): Map<string, OoxmlElement> =>
   new Map(
     [...pkg.parts.values()].flatMap((part) =>
@@ -49,62 +31,47 @@ const storiesOf = (pkg: OoxmlPackage): Map<string, OoxmlElement> =>
     )
   );
 
-/** A reader that holds only its own old lists, the record, and lookups by id in the new tree. */
-function moved(old: OoxmlElement, now: OoxmlElement, change: StoryChange): readonly OoxmlNode[] {
-  const splices = change.splices.filter(({ container }) => container === now.id);
-  const children: OoxmlNode[] = [];
-  let at = 0;
-  for (const { from, to, nextFrom, nextTo } of splices) {
-    children.push(...old.children.slice(at, from));
-    expect(children.length).toBe(nextFrom);
-    for (const node of now.children.slice(nextFrom, nextTo)) {
-      const before = old.children.slice(from, to).find(({ id }) => id === node.id);
-      const [a, b] = [before && containerOf(before), containerOf(node)];
-      // Lists inside a kept block follow the record as well.
-      if (a && b && a.id === b.id) expect(moved(a, b, change)).toEqual(b.children);
-      children.push(node);
+/** A part without the characters of its texts, and those characters. */
+function shapeOf(root: OoxmlNode): { readonly shape: string; readonly texts: readonly string[] } {
+  const shape: string[] = [];
+  const texts: string[] = [];
+  const visit = (node: OoxmlNode): void => {
+    shape.push(node.kind, node.id);
+    if (node.kind === 'textValue') return void shape.push(node.value);
+    if (node.localName === 't') {
+      return void texts.push(
+        node.children.map((child) => (child.kind === 'textValue' ? child.value : '')).join('')
+      );
     }
-    at = to;
-  }
-  children.push(...old.children.slice(at));
-  return children;
+    shape.push(node.localName, ...node.attributes.map(({ localName, value }) => localName + value));
+    node.children.forEach(visit);
+    shape.push('/');
+  };
+  visit(root);
+  return { shape: shape.join('|'), texts };
 }
 
-const paragraphsOf = (root: OoxmlElement | undefined): Map<string, OoxmlNode> =>
-  new Map(root ? storyParagraphs(root).map((node) => [node.id, node] as const) : []);
-const propertiesOf = (node: OoxmlNode) => child(node, 'pPr');
-const plain = (index: StoryIndex): unknown[] =>
-  index.blocks
-    .toArray()
-    .map(({ node, facts, content }) => [node, facts, content && plain(content)]);
-
 function check(before: OoxmlPackage, after: OoxmlPackage, change: DocumentChange): void {
-  const [old, now] = [storiesOf(before), storiesOf(after)];
-  const named = new Map(change.stories.map((story) => [story.story, story]));
-  for (const id of new Set([...old.keys(), ...now.keys()])) {
-    const [from, to] = [old.get(id), now.get(id)];
-    const record = named.get(id);
-    if (from === to) {
-      expect(record).toBeUndefined();
+  const texts: { old: string; now: string }[] = [];
+  let sameShape = before.parts.size === after.parts.size;
+  for (const [name, { root }] of after.parts) {
+    const old = before.parts.get(name)?.root;
+    if (old === root) continue;
+    if (!old) {
+      sameShape = false;
       continue;
     }
-    if (from && to) expect(moved(from, to, record!)).toEqual(to.children);
-    const [a, b] = [paragraphsOf(from), paragraphsOf(to)];
-    for (const paragraph of new Set([...a.keys(), ...b.keys()])) {
-      const [x, y] = [a.get(paragraph), b.get(paragraph)];
-      const kind = record!.paragraphs.get(paragraph);
-      if (x === y) expect([undefined, 'structure']).toContain(kind);
-      else if (!x || !y) expect(kind).toBe('structure');
-      else if (propertiesOf(x) !== propertiesOf(y))
-        expect(['properties', 'structure']).toContain(kind!);
-      else expect(kind).toBeDefined();
-    }
-    if (!from || !to) continue;
-    const fresh = [from, to].map((root) => new StoryIndexer(ROLES).of(root).blocks.summary);
-    for (const fact of Object.keys(fresh[0]!) as (keyof StoryFacts)[])
-      if (typeof fresh[0]![fact] === 'number' && fresh[0]![fact] !== fresh[1]![fact])
-        expect([...record!.facts]).toContain(fact);
+    const [a, b] = [shapeOf(old), shapeOf(root)];
+    if (a.shape !== b.shape) sameShape = false;
+    a.texts.forEach((text, at) => {
+      if (text !== b.texts[at]) texts.push({ old: text, now: b.texts[at] ?? '' });
+    });
   }
+  if (change.characters) {
+    expect(sameShape).toBe(true);
+    expect(change.characters.filter(({ old, now }) => old !== now)).toEqual(texts);
+  } else if (sameShape && texts.length > 0)
+    expect(texts.some(({ old, now }) => old === '' || now === '')).toBe(true);
 }
 
 function random(seed: number): (below: number) => number {
@@ -117,22 +84,17 @@ function random(seed: number): (below: number) => number {
 
 /** A session of random edits in the body, checked at every event. */
 function session(pkg: OoxmlPackage, seed: number, steps: number) {
-  const store = new TreePackageStore(pkg, pkg.parts.get(pkg.mainDocumentPart)!, {
-    paragraphRoles: () => ROLES,
-  });
+  const store = new TreePackageStore(pkg, pkg.parts.get(pkg.mainDocumentPart)!);
   const next = random(seed);
   const body = () =>
     [...storiesOf(store.currentPackage()).values()].find(({ kind }) => kind === 'body')!;
-  store.storyIndex(body());
   let before = store.currentPackage();
-  const seen = { events: 0, derived: 0 };
+  const seen = { events: 0, typed: 0 };
   store.subscribe((event) => {
     const after = store.currentPackage();
     seen.events += 1;
-    if (event.document!.stories.some(({ derived }) => derived)) seen.derived += 1;
+    if (event.document!.characters) seen.typed += 1;
     check(before, after, event.document!);
-    const index = store.storyIndex(body());
-    expect(plain(index)).toEqual(plain(new StoryIndexer(ROLES).of(body())));
     before = after;
   });
   const group = {} as never;
@@ -214,9 +176,8 @@ describe('random edits on the fixture documents', () => {
     if (!loaded.ok) continue;
     test(name, () => {
       const compared = childListComparisons();
-      const { derived } = session(loaded.package, at + 1, 14);
+      session(loaded.package, at + 1, 14);
       expect(childListComparisons()).toEqual(compared);
-      expect(derived).toBe(0);
     });
   }
 });
@@ -247,23 +208,20 @@ describe('in lists that are too long to compare', () => {
   );
 
   for (const seed of [1, 2, 3])
-    test(`every record comes from the writers, seed ${seed}`, () => {
+    test(`every step comes from the writers, seed ${seed}`, () => {
       const compared = childListComparisons();
       const seen = session(pkg, seed, 30);
       expect(seen.events).toBeGreaterThan(40);
-      expect(seen.derived).toBe(0);
+      expect(seen.typed).toBeGreaterThan(0);
       expect(childListComparisons()).toEqual(compared);
     });
 
   test('a paste comes from the writers too', () => {
     const store = new TreePackageStore(pkg, pkg.parts.get(pkg.mainDocumentPart)!);
-    let before = store.currentPackage();
-    const derived: boolean[] = [];
-    store.subscribe((event) => {
-      check(before, store.currentPackage(), event.document!);
-      derived.push(event.document!.stories.some((story) => story.derived));
-      before = store.currentPackage();
-    });
+    const before = store.currentPackage();
+    const compared = childListComparisons();
+    const typed: boolean[] = [];
+    store.subscribe((event) => void typed.push(event.document!.characters !== null));
     const body = [...storiesOf(before).values()].find(({ kind }) => kind === 'body')!;
     const pasted = store.applyFragmentPaste(
       { kind: 'body' },
@@ -277,6 +235,7 @@ describe('in lists that are too long to compare', () => {
     expect(pasted.ok).toBe(true);
     store.undo();
     store.redo();
-    expect(derived).toEqual([false, false, false]);
+    expect(typed).toEqual([false, false, false]);
+    expect(childListComparisons()).toEqual(compared);
   });
 });

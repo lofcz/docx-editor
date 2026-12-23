@@ -55,7 +55,7 @@ export interface ListCounterState {
  * A `w:startOverride` names it. When the same `w:lvlOverride` also replaces the level, the
  * replacement's `w:start` wins over the `w:startOverride` value.
  */
-export function effectiveStartsForNum(index: NumberingIndex, numId: string): number[] {
+function effectiveStartsForNum(index: NumberingIndex, numId: string): number[] {
   const num = index.nums.get(numId);
   const starts: number[] = [];
   for (let ilvl = 0; ilvl <= 8; ilvl += 1) {
@@ -74,10 +74,7 @@ export function effectiveStartsForNum(index: NumberingIndex, numId: string): num
 }
 
 /** The levels of `numId` that carry a `w:startOverride`, or null when none does. */
-export function restartLevelsOfNum(
-  index: NumberingIndex,
-  numId: string
-): ReadonlySet<number> | null {
+function restartLevelsOfNum(index: NumberingIndex, numId: string): ReadonlySet<number> | null {
   const num = index.nums.get(numId);
   if (!num) return null;
   let levels: Set<number> | null = null;
@@ -204,32 +201,6 @@ function shownNumber(
   // looks exactly like one that never emitted.
   expandCountersByAdvance.set(advance, expandCounters);
   return advance;
-}
-
-/**
- * A list paragraph as {@link ListCounterState.advance} counts it, from counters that are known:
- * the nine values after the paragraph, null for a level that has not started.
- */
-export function countedListItem(
-  index: NumberingIndex,
-  numId: string,
-  ilvl: number,
-  counters: readonly (number | null)[]
-): ListCounterAdvance | null {
-  const resolved = resolveNumberingLevel(index, numId, ilvl);
-  if (!resolved) return null;
-  return shownNumber(
-    {
-      abstractNumId: resolved.abstractNumId,
-      numId,
-      ilvl,
-      level: resolved.level,
-      counters: counters.map((value) => value ?? 0),
-    },
-    counters.map((value) => value !== null),
-    effectiveStartsForNum(index, numId),
-    formatsOf(numberLevelsOf(index, numId))
-  );
 }
 
 /**

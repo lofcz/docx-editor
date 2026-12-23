@@ -324,7 +324,7 @@ function partsFromSlots(
 }
 
 /** Convert resolved metadata without repeating section discovery and relationship resolution. */
-export function headerFooterPartsFromResolution(
+function headerFooterPartsFromResolution(
   resolution: readonly HeaderFooterSectionResolution[]
 ): readonly HeaderFooterParts[] {
   return resolution.map((section) => ({

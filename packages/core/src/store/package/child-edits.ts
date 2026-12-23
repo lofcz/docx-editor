@@ -73,11 +73,6 @@ export function recordChildSplices(
   to.depth = cut ? 0 : from.depth + 1;
 }
 
-/** Splices that a comparison of two long lists found, and every step that was joined from them. */
-const compared = new WeakSet<ChildSplices>();
-/** Whether a long list was compared to find these splices, now or in an edit they cover. */
-export const wereCompared = (splices: ChildSplices): boolean => compared.has(splices);
-
 const comparisons = new Map<string, number>();
 /**
  * How often two long lists were compared, by who asked. The edit primitives that know the place
@@ -88,18 +83,9 @@ export const childListComparisons = (): ReadonlyMap<string, number> => new Map(c
 
 /** The splices of a writer that built its list itself and does not say what changed in it. */
 export function comparedByWriter(writer: string, previous: Children, next: Children): ChildSplices {
-  const splices = comparedChildren(previous, next);
-  if (Math.max(previous.length, next.length) >= MIN_RECORDED_CHILDREN) {
+  if (Math.max(previous.length, next.length) >= MIN_RECORDED_CHILDREN)
     comparisons.set(writer, (comparisons.get(writer) ?? 0) + 1);
-    compared.add(splices);
-  }
-  return splices;
-}
-
-/** `result` comes from `sources`, so it is compared when one of them is. */
-function carried(result: ChildSplices, ...sources: readonly ChildSplices[]): ChildSplices {
-  if (sources.some((source) => compared.has(source))) compared.add(result);
-  return result;
+  return comparedChildren(previous, next);
 }
 
 /** What changed from `previous` to `next`. Lists without a record are compared once. */
@@ -113,7 +99,7 @@ export function childSplices(previous: Children, next: Children): ChildSplices {
   if (direct) return direct;
   const found = pathBetween(to, from) ?? reversed(pathBetween(from, to));
   const splices = found
-    ? carried(exact(found, previous, next), found)
+    ? exact(found, previous, next)
     : comparedByWriter('without a record', previous, next);
   addStep(to, from, splices);
   return splices;
@@ -180,18 +166,14 @@ function joined(steps: readonly ChildSplices[]): ChildSplices {
   while (level.length > 1) {
     const pairs: ChildSplices[] = [];
     for (let at = 0; at < level.length; at += 2)
-      pairs.push(
-        at + 1 < level.length
-          ? carried(joinSplices(level[at]!, level[at + 1]!), level[at]!, level[at + 1]!)
-          : level[at]!
-      );
+      pairs.push(at + 1 < level.length ? joinSplices(level[at]!, level[at + 1]!) : level[at]!);
     level = pairs;
   }
   return level[0] ?? [];
 }
 
 function reversed(splices: ChildSplices | undefined): ChildSplices | undefined {
-  return splices && carried(reverseSplices(splices), splices);
+  return splices && reverseSplices(splices);
 }
 
 /** The same change, seen from the later list. */

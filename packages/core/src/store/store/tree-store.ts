@@ -61,7 +61,7 @@ import { applyTreeOp } from './tree-ops.ts';
 import { bodyBatchHandler, preparedBatch } from './prepared-body-ops.ts';
 import { contentLockPolicyOf } from './content-lock-policy.ts';
 import type { ImpactClass, TreeDocOp, TreeOpRejection } from './tree-op-types.ts';
-import type { DocumentChange } from '../story-index/story-change.ts';
+import type { DocumentChange } from '../story-index/document-changes.ts';
 
 /** A selection the caller wants restored when an entry is undone or redone. */
 /** A selection captured with a transaction, so undo restores where the caret was. */
@@ -132,7 +132,7 @@ export interface TreeModelChange {
    */
   readonly caret?: SelectionMark;
   /**
-   * The exact change of the document since the event before: lists, paragraphs and facts.
+   * The package revisions of the commit, and the texts it changed when it changed nothing else.
    * A `TreePackageStore` always sets it. @internal
    */
   readonly document?: DocumentChange;

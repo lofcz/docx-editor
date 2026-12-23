@@ -20,10 +20,9 @@ import { capturePackageSelections, selectionForHistory } from './package-history
 // Editing focus still uses `EditorScope { kind: 'note'; id: 'footnote:N' }`. Furniture and
 // note lifecycle ops commit through `applyLifecycleOp` with atomic package undo/redo.
 
-import type { OoxmlElement, OoxmlPart } from '../package/ooxml-tree.ts';
-import { DocumentChanges, type ParagraphRolesOf } from '../story-index/document-changes.ts';
+import type { OoxmlPart } from '../package/ooxml-tree.ts';
+import { DocumentChanges } from '../story-index/document-changes.ts';
 import { packageUndoTarget } from './package-undo-target.ts';
-import type { StoryIndex } from '../story-index/story-index.ts';
 import type { ContentLockPolicy } from '../package/ooxml-edit.ts';
 import { contentLockPolicyOf } from './content-lock-policy.ts';
 import { normalizeParagraphIdentity } from '../package/para-id.ts';
@@ -242,7 +241,7 @@ export class TreePackageStore {
         this.redoOrder.length = 0;
       },
     });
-    this.changes = new DocumentChanges(this.currentPackage(), options.paragraphRoles);
+    this.changes = new DocumentChanges(this.currentPackage());
     // Body is always open; HF stores are opened lazily and count against the cap.
     trackCommentIds(this); // Ids a new comment must not take: `comment-id-history.ts`.
   }
@@ -318,19 +317,6 @@ export class TreePackageStore {
       result: next,
     };
     return next;
-  }
-
-  /** Tell the story index how to read the styles. Without it {@link storyIndex} throws. @internal */
-  readParagraphRoles(rolesOf: ParagraphRolesOf): void {
-    this.changes.readRoles(rolesOf);
-  }
-
-  /**
-   * The index of a story root of the last published package: its blocks in order, with sums.
-   * @internal
-   */
-  storyIndex(root: OoxmlElement): StoryIndex {
-    return this.changes.story(root);
   }
 
   subscribe(listener: (change: TreeModelChange) => void): () => void {
@@ -1277,13 +1263,11 @@ export class TreePackageStore {
     this.shellHyperlinks = kept.shellHyperlinks;
   }
 
-  /** Tell every subscriber, with the exact change since the event before. */
+  /** Tell every subscriber, with the revisions and what the change can have moved. */
   private publish(commit: TreeModelChange): TreeModelChange {
     const document = this.changes.record(this.currentPackage(), {
       fromRevision: this.packageRev - 1,
       toRevision: this.packageRev,
-      origin: commit.origin,
-      composing: this.compositionSession !== null,
       undoTo: packageUndoTarget(this.compositionSession, this.undoOrder.at(-1), (name) =>
         name === this.body.part.name ? this.body : this.stories.get(name)
       ),

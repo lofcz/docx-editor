@@ -147,7 +147,7 @@ function elementNamed(nodes: readonly OoxmlNode[], localName: string): OoxmlElem
   return undefined;
 }
 
-export function rowMergePlan(row: OoxmlElement): RowMergePlan {
+function rowMergePlan(row: OoxmlElement): RowMergePlan {
   const known = rowMergePlans.get(row);
   if (known) return known;
   const children = flattenContentControls(row.children);

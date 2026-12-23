@@ -366,7 +366,7 @@ export function* resolveListSequenceSteps(
 }
 
 /** One counted paragraph with its marker, as layout and paint read it. `linked` has its style links followed. */
-export function resolvedListItem(
+function resolvedListItem(
   paragraph: OoxmlElement,
   prelude: ReturnType<typeof paragraphListPrelude>,
   advanced: ListCounterAdvance,
@@ -736,22 +736,7 @@ export function withResolvedListItems<
   return drainLayoutSteps(withResolvedListItemsInternal(options, blocks, undefined));
 }
 
-/**
- * Session-stable list resolve for semantic body layout.
- *
- * @internal
- */
-export function withResolvedListItemsForSession<T extends WithResolvedListItemsOptions>(
-  options: T,
-  blocks: readonly OoxmlElement[],
-  session: LayoutSession
-): T & {
-  readonly numberingIndex: NumberingIndex;
-  readonly listItems?: ReadonlyMap<string, ResolvedListItem>;
-} {
-  return drainLayoutSteps(sessionListItemSteps(options, blocks, session));
-}
-
+/** @internal The list items of the body, kept from pass to pass by the layout session. */
 export function* sessionListItemSteps<T extends WithResolvedListItemsOptions>(
   options: T,
   blocks: readonly OoxmlElement[],

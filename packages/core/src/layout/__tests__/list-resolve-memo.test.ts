@@ -11,8 +11,9 @@ import {
   listResolveBlockVisitTestRecorder,
   listResolveSessionMemoListItemsForTest,
   withResolvedListItems,
-  withResolvedListItemsForSession,
+  sessionListItemSteps,
 } from '../list-resolve.ts';
+import { drainLayoutSteps } from '../layout-steps.ts';
 import { createSurfaceStyleDeps } from '../../editor/surface-pages.ts';
 import { storyBlocks } from '../story-roots.ts';
 import { createLayoutSession } from '../layout-session.ts';
@@ -24,6 +25,9 @@ const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const OD = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
 const WARM_SIZES = [320, 2_560, 12_700] as const;
+
+const withResolvedListItemsForSession = (...input: Parameters<typeof sessionListItemSteps>) =>
+  drainLayoutSteps(sessionListItemSteps(...input));
 
 function loadNumbering(body: string) {
   const result = readOoxmlPart(`<w:numbering xmlns:w="${W}">${body}</w:numbering>`, {
