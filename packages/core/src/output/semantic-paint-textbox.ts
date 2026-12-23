@@ -11,11 +11,16 @@ import type { LayoutBox } from '../layout/semantic-records.ts';
 import type { TextboxStoryLayout } from '../layout/textbox-story-layout.ts';
 import type { DrawingPaintContext } from './semantic-paint-drawings.ts';
 import { applyAccessibility, positionStoryBox } from './semantic-paint-drawing-box.ts';
-import { applyVectorInkReach, vectorShapeFrame } from './semantic-paint-vector-shape.ts';
+import {
+  appendVectorComponent,
+  applyVectorInkReach,
+  vectorShapeFrame,
+} from './semantic-paint-vector-shape.ts';
 import { vectorShapeInkClip } from '../layout/vector-shape-ink.ts';
 import { storyTextCss } from './semantic-paint-automatic-text.ts';
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const EMU_PER_POINT = 12_700;
 const n = (value: number) => String(Math.round(value * 1000) / 1000);
 
 const SQUARE = Object.freeze({ kind: 'roundRect' as const, arc: 0 });
@@ -156,6 +161,43 @@ function shadowElement(
   return copy;
 }
 
+/** Set to 1 on the box that is being edited: its text shows flat. */
+export const FLAT_TEXT_PROPERTY = '--docx-textbox-flat';
+
+/**
+ * Bent text (`TextboxStoryLayout.warp`) over `content`, which holds the same text flat and hides it.
+ * The corner of the drawing stands at `left` and `top`, in pixels, and `pivot` in its points.
+ */
+export function appendWarpedText(
+  document: Document,
+  host: HTMLElement,
+  content: HTMLElement,
+  warp: TextboxStoryLayout['warp'],
+  { left, top, scale }: Readonly<{ left: number; top: number; scale: number }>,
+  turn?: TextboxStoryLayout['contentRotation']
+): void {
+  if (!warp) return;
+  content.style.opacity = `var(${FLAT_TEXT_PROPERTY}, 0)`;
+  const svg = document.createElementNS(SVG_NAMESPACE, 'svg');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('viewBox', `0 0 ${EMU_PER_POINT} ${EMU_PER_POINT}`);
+  svg.style.position = 'absolute';
+  svg.style.left = `${left}px`;
+  svg.style.top = `${top}px`;
+  // One point of the drawing. The glyphs stand outside it, where nothing clips them but the box.
+  svg.style.width = `${scale}px`;
+  svg.style.height = `${scale}px`;
+  svg.style.overflow = 'visible';
+  svg.style.pointerEvents = 'none';
+  svg.style.opacity = `calc(1 - var(${FLAT_TEXT_PROPERTY}, 0))`;
+  if (turn) {
+    svg.style.transformOrigin = `${turn.pivot.x * scale}px ${turn.pivot.y * scale}px`;
+    svg.style.transform = `rotate(${turn.degrees}deg)`;
+  }
+  for (const component of warp) appendVectorComponent(document, svg, component);
+  host.append(svg);
+}
+
 /**
  * Paint a textbox drawing's laid-out story: optional fill/outline box, then the story
  * fragments inside a clipped content container at the resolved anchor position. The
@@ -256,6 +298,8 @@ export function paintTextboxStory(
     delete bound.dataset.paragraphId;
   }
   host.append(content);
+  const corner = { left: extentLeft, top: extentTop, scale };
+  appendWarpedText(document, host, content, story.warp, corner, story.contentRotation);
   // The text of an unfilled shape casts a plain shadow too.
   const shadow = story.chromeByVector ? undefined : story.shadow;
   if (shadow && !shadow.obscured && story.fillHex === null) {

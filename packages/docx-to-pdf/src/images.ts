@@ -17,7 +17,7 @@ import {
 } from '@docx-editor.dev/core/layout';
 import { color, number as n, pageHeight, pdfLiteralUri, rect, Commands, Work } from './context.ts';
 import { pathWriter } from './vector-path.ts';
-import { paintVectorShape } from './vector-shapes.ts';
+import { paintVectorShape, warpedText } from './vector-shapes.ts';
 import { paintTextArt } from './text-art.ts';
 import { outlinePath, turnAbout } from './textbox-shape.ts';
 import { lumTransfer, type LumTransfer } from '@docx-editor.dev/core/output';
@@ -345,7 +345,12 @@ export class ImageWriter {
       out.push('Q');
     }
     if (vector === null) out.push(...chrome(story.fillHex, story.strokeHex));
-    out.push('q', ...contentTurn, `${rect(content, 0, 0, height)} W n`, ...body, 'Q', 'Q');
+    const { flat, bent } = story.warp
+      ? warpedText(this.doc, page, story.warp, body, { x, y }, this.work)
+      : { flat: body, bent: [] };
+    out.push('q', ...contentTurn, `${rect(content, 0, 0, height)} W n`, ...flat, 'Q');
+    if (bent.length > 0) out.push('q', ...contentTurn, ...bent, 'Q');
+    out.push('Q');
     return out.join('\n');
   }
 

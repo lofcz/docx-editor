@@ -29,6 +29,8 @@ import { pushDrawingRecordResourceTokens } from './drawing-resource-keys.ts';
 import { forEachStoryDrawing } from './semantic-record-queries.ts';
 import type { FieldPageContext } from './field-projection.ts';
 import { framedTokenJoin, type ParagraphLayoutCache } from './layout-cache.ts';
+import { warpTextbox, type TextboxWarp } from './textbox-warp.ts';
+import { storyTextColor } from './ooxml-shading.ts';
 import {
   resolveStoryListItems,
   withNumberingStyleLinks,
@@ -145,6 +147,11 @@ export interface TextboxStoryLayout {
     /** The solid silhouette, seen only outside the shape; no text shadow. */
     obscured: boolean;
   }>;
+  /**
+   * The glyphs of the text bent into a shape, in EMU from the corner of the drawing. They turn as
+   * the content does, and paint in place of its text unless the box is being edited.
+   */
+  readonly warp?: TextboxWarp;
   /** True when layout hit a named bound and returned a truncated / empty story. */
   readonly fallbackReason?: TextboxStoryFallbackReason;
   /** DrawingML shape text: lines past the box paint outside it, not clipped at the drawing. */
@@ -885,9 +892,21 @@ export function layoutTextboxStory(
         ? slack
         : 0;
 
+  // Bent text takes its whole area, so nothing of it is clipped or anchored.
+  const warp =
+    story.warp &&
+    warpTextbox(
+      flow.blocks,
+      story.warp,
+      fit?.frame ?? frame,
+      contentWidth,
+      storyTextColor(story, projection.vectorShape) ?? '000000',
+      options.measurer
+    );
   return {
     fragments,
     flowHeight,
+    ...(warp ? { warp } : {}),
     contentOffset: fit
       ? { x: fit.frame.x, y: fit.frame.y }
       : { x: frame.x, y: frame.y + anchorOffset },

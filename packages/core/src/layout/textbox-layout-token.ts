@@ -38,6 +38,7 @@ export function textboxLayoutToken(story: NonNullable<DrawingProjection['textbox
     ...(story.drawingText ? ['drawing-text'] : []),
     ...(story.unpaintedStrokeWidthEmu ? ['unpainted', String(story.unpaintedStrokeWidthEmu)] : []),
     ...(story.textHex ? ['text', story.textHex] : []),
+    ...(story.warp ? ['warp', JSON.stringify(story.warp)] : []),
     ...(story.chain
       ? [
           story.chain.isLast ? 'last' : 'chained',

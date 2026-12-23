@@ -63,7 +63,7 @@ import * as pane from './markup-pane.ts';
 import { ImageWriter } from './images.ts';
 import { paintEquation } from './equations.ts';
 import { HIGHLIGHTS } from './highlight-colors.ts';
-import { groupMemberStoryOf, openMemberClip } from './group-text.ts';
+import { groupMemberStoryOf, memberText } from './group-text.ts';
 
 /**
  * Span text for the PDF text layer, as drawn: an optional hyphen element extracts `-` only
@@ -845,7 +845,7 @@ export async function paint(
         ),
         ...(buffers?.get(story) ?? []),
       ];
-      if (text.length > 0) body.push(...openMemberClip(member, x, y, height), ...text, 'Q');
+      if (text.length > 0) body.push(...memberText(doc, page, member, text, { x, y }, work));
     }
     // As on screen: turned text, overflowing text, or text whose turned members or groups paint
     // past the frame goes past the group bounds, inside each member's own clip.

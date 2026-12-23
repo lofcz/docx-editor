@@ -13,15 +13,17 @@ import type { TextArtLayout, TextArtOutline } from '../store/package/text-art-la
 const EMU_PER_POINT = 12_700;
 /** The parts of a curve, and the longest straight part in shares of the width of the text. */
 const CURVE_STEPS = 8;
-const LONGEST_STEP = 1 / 40;
+export const LONGEST_STEP = 1 / 40;
 
-type Point = readonly [x: number, y: number];
+export type Point = readonly [x: number, y: number];
 type Placer = (point: Point) => Point;
-/** Ways of the pen that end where they start, in points of the unfitted text. */
-type Rings = readonly (readonly Point[])[];
+/** Ways of the pen that end where they start. */
+export type Rings = readonly (readonly Point[])[];
 
-interface Line {
-  readonly rings: Rings;
+/** A line of glyphs before it is bent, in points. */
+export interface ArtLine {
+  /** The glyphs of each look, on a baseline at 0. */
+  readonly parts: readonly Rings[];
   readonly ink: TextArtOutline['ink'];
   readonly baseline: number;
 }
@@ -32,7 +34,7 @@ const mix = ([ax, ay]: Point, [bx, by]: Point, share: number): Point => [
 ];
 
 /** The rings of path data with `M`, `L`, `Q`, `C` and `Z`. A long straight part gets points between. */
-function ringsOf(path: string, longest: number): Rings {
+export function ringsOf(path: string, longest: number): Rings {
   const rings: Point[][] = [];
   let ring: Point[] = [];
   const lineTo = (to: Point): void => {
@@ -93,22 +95,13 @@ class Track {
   }
 }
 
-/** How a line of its own width stands in the room of the widest one. */
-function across(line: Line, room: number, align: LegacyTextArtProjection['align']) {
-  const width = line.ink.right - line.ink.left;
-  if (align === 'stretch') return (x: number) => ((x - line.ink.left) * room) / width;
-  const start = align === 'left' ? 0 : align === 'right' ? room - width : (room - width) / 2;
-  return (x: number) => x - line.ink.left + start;
-}
-
-/** The lines of text share the bands between the first and the second track, and so on. */
+/** The lines share the bands between the first and the second track, and so on. */
 function between(
-  lines: readonly (Line | null)[],
-  tracks: readonly Track[],
-  align: LegacyTextArtProjection['align']
-): readonly (readonly [Line, Placer])[] {
+  lines: readonly (ArtLine | null)[],
+  tracks: readonly Track[]
+): readonly (readonly [ArtLine, Placer])[] {
   const bands = tracks.length / 2;
-  const groups = Array.from({ length: bands }, (): Line[] => []);
+  const groups = Array.from({ length: bands }, (): ArtLine[] => []);
   lines.forEach((line, at) => {
     const band = Math.floor((at * bands) / Math.max(bands, lines.length));
     if (line) groups[band]!.push(line);
@@ -116,49 +109,87 @@ function between(
   return groups.flatMap((group, band) => {
     const top = Math.min(...group.map(({ ink, baseline }) => baseline + ink.top));
     const height = Math.max(...group.map(({ ink, baseline }) => baseline + ink.bottom)) - top;
-    const width = Math.max(...group.map(({ ink }) => ink.right - ink.left));
+    const left = Math.min(...group.map(({ ink }) => ink.left));
+    const width = Math.max(...group.map(({ ink }) => ink.right)) - left;
     const [upper, lower] = [tracks[2 * band]!, tracks[2 * band + 1]!];
-    return group.map((line) => {
-      const place = across(line, width, align);
-      return [
-        line,
-        ([x, y]) => {
-          const share = place(x) / width;
-          return mix(
-            upper.at(share * upper.length).point,
-            lower.at(share * lower.length).point,
-            (line.baseline + y - top) / height
-          );
-        },
-      ] as const;
-    });
+    return group.map((line) => [
+      line,
+      ([x, y]) => {
+        const share = (x - left) / width;
+        return mix(
+          upper.at(share * upper.length).point,
+          lower.at(share * lower.length).point,
+          (line.baseline + y - top) / height
+        );
+      },
+    ]);
   });
 }
 
-/** Each line of text stands on a track of its own, and further ones below the last. */
+/**
+ * Each line stands on a track of its own, and further ones below the last. It takes the whole track,
+ * or in a `room` the place that it has there. A line that is longer than its track gets narrower.
+ */
 function along(
-  lines: readonly (Line | null)[],
+  lines: readonly (ArtLine | null)[],
   tracks: readonly Track[],
-  align: LegacyTextArtProjection['align'],
-  scale: number
-): readonly (readonly [Line, Placer])[] {
+  scale: number,
+  room: number | null
+): readonly (readonly [ArtLine, Placer])[] {
   return lines.flatMap((line, at) => {
     if (!line) return [];
     const track = tracks[Math.min(at, tracks.length - 1)]!;
     const last = lines[tracks.length - 1];
     const below = at < tracks.length ? 0 : line.baseline - (last?.baseline ?? 0);
-    const width = (line.ink.right - line.ink.left) * scale;
-    // Text that is longer than its track gets narrower.
-    const room = align === 'stretch' ? track.length : Math.max(track.length, width);
-    const place = across(line, room / scale, align);
-    const squeeze = track.length / room;
+    const { left, right } = line.ink;
+    const width = right - left;
+    const taken = room === null ? track.length : Math.min(track.length, width * scale);
+    const gaps = room === null ? 0 : Math.max(0, left) + Math.max(0, room - right);
+    const start = gaps > 0 ? ((track.length - taken) * Math.max(0, left)) / gaps : 0;
     const placer: Placer = ([x, y]) => {
-      const { point, direction } = track.at(place(x) * scale * squeeze);
+      const { point, direction } = track.at(start + ((x - left) * taken) / width);
       const drop = (y + below) * scale;
       return [point[0] - direction[1] * drop, point[1] + direction[0] * drop];
     };
     return [[line, placer] as const];
   });
+}
+
+/** Bends the glyphs of `lines` into the lines of a shape, given in points. */
+export function bendLines(
+  lines: readonly (ArtLine | null)[],
+  guides: readonly TextArtGuide[],
+  { scale = 1, room = null }: Readonly<{ scale?: number; room?: number | null }> = {}
+): readonly (readonly Rings[])[] {
+  const tracks = guides.map((guide) => new Track(guide));
+  const placed =
+    tracks.length % 2 === 0 ? between(lines, tracks) : along(lines, tracks, scale, room);
+  return placed.map(([{ parts }, place]) =>
+    parts.map((rings) => rings.map((ring) => ring.map(place)))
+  );
+}
+
+/** The guides of a box in points. */
+export const guidesInBox = (
+  guides: readonly TextArtGuide[],
+  { x, y, width, height }: Readonly<{ x: number; y: number; width: number; height: number }>
+): readonly TextArtGuide[] =>
+  guides.map((guide) => guide.map(([px, py]) => [x + px * width, y + py * height]));
+
+/** A line in the room of the widest one: in the middle, at a side, or as wide. */
+function inRoom(
+  { ink, rings }: Readonly<{ ink: TextArtOutline['ink']; rings: Rings }>,
+  room: number,
+  align: LegacyTextArtProjection['align']
+): Pick<ArtLine, 'ink' | 'parts'> {
+  const width = ink.right - ink.left;
+  const factor = align === 'stretch' ? room / width : 1;
+  const free = room - width * factor;
+  const start = align === 'left' ? 0 : align === 'right' ? free : free / 2;
+  return {
+    ink: { ...ink, left: start, right: start + width * factor },
+    parts: [rings.map((ring) => ring.map(([x, y]) => [start + (x - ink.left) * factor, y]))],
+  };
 }
 
 /**
@@ -183,28 +214,24 @@ export function shapeTextArt(
   if (texts.some((text, at) => text.trim() && !outlines[at])) return null;
   const widest = Math.max(...outlines.map((one) => (one ? one.ink.right - one.ink.left : 0)));
   const lines = outlines.map(
-    (one, at): Line | null =>
-      one && { ink: one.ink, rings: ringsOf(one.path, widest * LONGEST_STEP), baseline: at * pitch }
+    (one, at): ArtLine | null =>
+      one && {
+        ...inRoom({ ink: one.ink, rings: ringsOf(one.path, widest * LONGEST_STEP) }, widest, align),
+        baseline: at * pitch,
+      }
   );
-  const tracks = textArt.guides.map(
-    (guide) =>
-      new Track(
-        guide.map(([x, y]) => [
-          inset[0] + x * (width - 2 * inset[0]),
-          inset[1] + y * (height - 2 * inset[1]),
-        ])
-      )
-  );
-  const placed =
-    tracks.length % 2 === 0
-      ? between(lines, tracks, align)
-      : along(lines, tracks, align, (textArt.fontSizePt ?? fontSizePt) / fontSizePt);
+  const guides = guidesInBox(textArt.guides, {
+    x: inset[0],
+    y: inset[1],
+    width: width - 2 * inset[0],
+    height: height - 2 * inset[1],
+  });
+  const bent = bendLines(lines, guides, { scale: (textArt.fontSizePt ?? fontSizePt) / fontSizePt });
   const reach = textArt.strokeHex === null ? 0 : strokeWidthPt / 2;
   let [left, top, right, bottom] = [0, 0, width, height];
-  const subpathsEmu = placed.flatMap(([line, place]) =>
-    line.rings.map((ring) =>
-      ring.map((point) => {
-        const [px, py] = place(point);
+  const subpathsEmu = bent.flatMap((parts) =>
+    parts.flat().map((ring) =>
+      ring.map(([px, py]) => {
         const [x, y] = [flip?.x ? width - px : px, flip?.y ? height - py : py];
         left = Math.min(left, x - reach);
         top = Math.min(top, y - reach);

@@ -14,6 +14,8 @@ import { WML_NAMESPACE_URI } from './ooxml-shared.ts';
 import { projectLineArrowheads } from './drawing-line-arrowheads.ts';
 import { compoundBands } from './drawing-line-compound.ts';
 import { drawingTextboxFrame, stacksLinesLeftToRight } from './drawing-textbox-frame.ts';
+import { textBodyWarp } from './drawing-text-warp.ts';
+import type { TextArtGuide } from './text-art-guides.ts';
 import {
   authoredPatternFill,
   patternMeanColor,
@@ -281,6 +283,8 @@ export interface TextboxStoryProjection {
    * only its text. The fill and outline fields stay for the text insets they give.
    */
   readonly chromeByVector?: true;
+  /** The lines that the text is bent between or on (`a:prstTxWarp`). Absent for flat text. */
+  readonly warp?: readonly TextArtGuide[];
   /** The name of the box in its part, for a story that runs through several. */
   readonly link?: TextboxLink;
   /** What the box shows of a story that runs through several. */
@@ -910,6 +914,7 @@ export function projectWspTextboxStory(
   const noWrap = bodyPr ? schemaAttributeValue(bodyPr.attributes, 'wrap') === 'none' : false;
   const vert = bodyPr ? schemaAttributeValue(bodyPr.attributes, 'vert') : undefined;
   const autofit = textBodyAutofit(bodyPr);
+  const warp = textBodyWarp(bodyPr);
 
   const spPr = findDirectChild(wsp.children, {
     namespaceUri: WPS_NAMESPACE_URI,
@@ -973,6 +978,7 @@ export function projectWspTextboxStory(
     strokeWidthEmu,
     ...(unpaintedWidth !== null ? { unpaintedStrokeWidthEmu: unpaintedWidth } : {}),
     ...(outline?.dash ? { strokeDash: outline.dash } : {}),
+    ...(warp ? { warp } : {}),
     ...(link ? { link } : {}),
   };
 }

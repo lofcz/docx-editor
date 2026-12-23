@@ -11,6 +11,7 @@ import { regionCutClipBox } from '../layout/drawing-group-picture-layers.ts';
 import type { DrawingPaintContext } from './semantic-paint-drawings.ts';
 import { positionStoryBox } from './semantic-paint-drawing-box.ts';
 import { storyTextCss } from './semantic-paint-automatic-text.ts';
+import { appendWarpedText } from './semantic-paint-textbox.ts';
 
 /** A length, in points, past which no member of a drawing paints. */
 const FAR = 100_000;
@@ -96,6 +97,15 @@ export function paintGroupTextboxStories(
       nested.style.pointerEvents = 'none';
     }
     host.append(content);
+    const { x, y, width, height } = member.box;
+    appendWarpedText(
+      document,
+      host,
+      content,
+      story.warp,
+      { left: (extentLeft + x) * scale, top: (extentTop + y) * scale, scale },
+      turn ? { degrees: turn, pivot: { x: width / 2, y: height / 2 } } : undefined
+    );
   }
   return layer;
 }

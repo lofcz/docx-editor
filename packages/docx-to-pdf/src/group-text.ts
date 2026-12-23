@@ -9,8 +9,10 @@ import {
   type ParagraphFragmentRecord,
   type SemanticDrawingVisit,
 } from '@docx-editor.dev/core/layout';
-import { rect } from './context.ts';
+import type { PDFDocument, PDFPage } from 'pdf-lib';
+import { pageHeight, rect, type Work } from './context.ts';
 import { turnAbout } from './textbox-shape.ts';
+import { warpedText } from './vector-shapes.ts';
 
 type GroupOwner = SemanticDrawingVisit['drawing'];
 type MemberStory = GroupTextboxStoryRecord['story'];
@@ -43,20 +45,22 @@ export function groupMemberStoryOf(
 }
 
 /**
- * The commands that open one member's clip: its turn about the member box center, when it
- * has one, then its content box. `x`/`y` are the member box origin in page coordinates; the
- * caller closes the clip with `Q`.
+ * The text of one member, `text`, in its content box, turned about the center of the member box when
+ * it turns. `x`/`y` are the member box origin in page coordinates. Bent text stands over it.
  */
-export function openMemberClip(
+export function memberText(
+  doc: PDFDocument,
+  page: PDFPage,
   member: GroupTextboxStoryRecord,
-  x: number,
-  y: number,
-  pageHeight: number
+  text: readonly string[],
+  { x, y }: Readonly<{ x: number; y: number }>,
+  work: Work
 ): string[] {
+  const height = pageHeight(page);
   const out = ['q'];
   const turn = member.rotationDegrees;
   if (turn !== 0 && Number.isFinite(turn))
-    out.push(turnAbout(x + member.box.width / 2, y + member.box.height / 2, turn, pageHeight));
+    out.push(turnAbout(x + member.box.width / 2, y + member.box.height / 2, turn, height));
   const story = member.story;
   const content = {
     x: x + story.contentOffset.x,
@@ -64,6 +68,9 @@ export function openMemberClip(
     width: story.contentWidth,
     height: Math.max(0, story.contentHeight),
   };
-  out.push(`${rect(content, 0, 0, pageHeight)} W n`);
+  const { flat, bent } = story.warp
+    ? warpedText(doc, page, story.warp, text, { x, y }, work)
+    : { flat: text, bent: [] };
+  out.push('q', `${rect(content, 0, 0, height)} W n`, ...flat, 'Q', ...bent, 'Q');
   return out;
 }

@@ -25,6 +25,32 @@ import { gradientShading } from './vector-gradient.ts';
 import { shadowOps } from './vector-shadow.ts';
 import { patternFillOperator } from './vector-pattern.ts';
 
+const EMU_PER_POINT = 12_700;
+
+/**
+ * The bent glyphs of a text box (`TextboxStoryLayout.warp`), whose drawing has its corner at (`x`,
+ * `y`) on the page. The flat text of the box stays in the file for search and copy, without ink.
+ */
+export function warpedText(
+  doc: PDFDocument,
+  page: PDFPage,
+  warp: readonly VectorShapeComponent[],
+  flat: readonly string[],
+  { x, y }: Readonly<{ x: number; y: number }>,
+  work: Work
+): { readonly flat: readonly string[]; readonly bent: readonly string[] } {
+  const path = vectorPathWriter(work, EMU_PER_POINT);
+  const states = new Map<string, string>();
+  return {
+    flat: ['3 Tr', ...flat.map((line) => line.replace(/\b[0-2] Tr\b/g, '3 Tr')), '0 Tr'],
+    bent: [
+      `q 1 0 0 -1 ${n(x)} ${n(pageHeight(page) - y)} cm [] 0 d`,
+      ...warp.map((component) => vectorComponentOps(doc, page, component, path, states)),
+      'Q',
+    ],
+  };
+}
+
 /**
  * Paint supported vector geometry; unsupported shapes stay diagnostic.
  * `include` picks the components to paint, such as the part of a picture frame under the
