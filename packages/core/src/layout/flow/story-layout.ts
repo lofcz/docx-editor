@@ -217,7 +217,8 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
     const { ready, settled } = flow;
     const inTable = isPlain && flow.endsInLongTable;
     // A pause shows the pages twice, which costs as much as filling a few of them.
-    const isFar = flow.pageCount - ready >= PAGES_PER_REPORT;
+    const { open } = flow;
+    const isFar = open >= PAGES_PER_REPORT;
     const afterView = isFar || inTable ? pageAfterView?.() : undefined;
     const isAwaited = !pageAfterView || afterView !== undefined;
     const coversView = afterView !== undefined && ready > afterView;
@@ -232,6 +233,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
     yield {
       pages: flow.pages(ready),
       finalize,
+      open,
       ...(coversView ? { coversView } : {}),
       ...(inTable ? { inTable } : {}),
     };

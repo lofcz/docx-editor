@@ -47,9 +47,62 @@ export function tableColumn(
   return { left: columnLeft(), width: columnWidth() };
 }
 
+const idOf = (entry: PreparedBlock): string =>
+  entry.kind === 'table' ? entry.table.id : entry.paragraph.id;
+
 const sameRoom = (left: FlowBlock['room'], right: FlowBlock['room']): boolean =>
   left === right ||
   (left?.top === right?.top && left?.after === right?.after && left?.bottom === right?.bottom);
+
+/**
+ * A block that is new in the story. Its lines are broken when a page asks for it: after a large
+ * paste or at an opening, the pages in view stand before the paragraphs below them are measured.
+ */
+class LaterBlock implements FlowBlock {
+  private made: Pick<FlowBlock, 'box' | 'space'> | null = null;
+
+  constructor(
+    readonly id: string,
+    readonly section: string,
+    readonly opensSection: boolean,
+    readonly closesSection: boolean,
+    private make: (() => Pick<FlowBlock, 'box' | 'space'>) | null
+  ) {}
+
+  /** Its box, when somebody asked for it. */
+  static boxAtHand(block: FlowBlock | undefined): BlockBox | undefined {
+    return block instanceof LaterBlock ? block.made?.box : block?.box;
+  }
+
+  get box(): BlockBox {
+    return this.done().box;
+  }
+
+  get space(): FlowBlock['space'] {
+    return this.done().space;
+  }
+
+  private done(): Pick<FlowBlock, 'box' | 'space'> {
+    if (!this.made) {
+      this.made = this.make!();
+      // It holds the version that the block came with.
+      this.make = null;
+    }
+    return this.made;
+  }
+}
+
+/** The same block as another object: its pages are filled again. */
+const asNew = ({ id, box, space, room, section, ...rest }: FlowBlock): FlowBlock => ({
+  id,
+  box,
+  space,
+  ...(room ? { room } : {}),
+  section,
+  opensSection: rest.opensSection,
+  closesSection: rest.closesSection,
+  ...(rest.beforeRecordedBreak ? { beforeRecordedBreak: true as const } : {}),
+});
 
 interface Version {
   readonly section: PreparedSection;
@@ -109,37 +162,46 @@ export class FlowBlocks {
     }
 
     const earlier = new Map(known.slice(run.from, run.before).map((block) => [block.id, block]));
-    const made = prepared
-      .slice(run.from, run.after)
-      .map((entry) =>
-        entry.kind === 'table'
-          ? this.tableBox(section, entry.table)
-          : boxes.boxOf(
-              entry,
-              undefined,
-              earlier.get(entry.paragraph.id)?.box as ParagraphBox | undefined
-            )
-      );
+    const made: BlockBox[] = [];
+    /** The box of a block in the run. */
+    const madeAt = (at: number): BlockBox =>
+      (made[at - run.from] ??= this.boxOf(section, prepared[at]!, earlier));
     const count = prepared.length;
     const moved = run.after - run.before;
     const oldAt = (at: number): FlowBlock | undefined => {
       if (at < run.from) return known[at];
       // In the run a block can be the one that it was: a list item with another number.
-      return at < run.after ? earlier.get(made[at - run.from]!.input.block) : known[at - moved];
+      return at < run.after ? earlier.get(idOf(prepared[at]!)) : known[at - moved];
     };
-    const boxAt = (at: number): BlockBox | undefined => made[at - run.from] ?? oldAt(at)?.box;
-    const make = (at: number, old: FlowBlock | undefined): FlowBlock => {
-      const box = boxAt(at)!;
-      const space = spaceBeside(
+    const boxAt = (at: number): BlockBox | undefined =>
+      at >= run.from && at < run.after ? madeAt(at) : oldAt(at)?.box;
+    const spaceAt = (at: number, box: BlockBox): FlowBlock['space'] =>
+      spaceBeside(
         boxAt(at - 1)?.profile.rules,
         box.profile.rules,
         boxAt(at + 1)?.profile.rules,
         { spacesAddUp: options.spacesAddUp, opensDocument: this.opensDocument && at === 0 }
       );
+    /** The block at a place where no block of the last version stands. */
+    const later = (at: number): FlowBlock =>
+      new LaterBlock(idOf(prepared[at]!), this.id, at === 0, at === count - 1, () => {
+        const box = boxAt(at)!;
+        return { box, space: spaceAt(at, box) };
+      });
+    const isNew = (at: number): boolean =>
+      at >= run.from &&
+      at < run.after &&
+      !earlier.has(idOf(prepared[at]!)) &&
+      !reservations &&
+      !savedBreakAfterMark(prepared[at]!, prepared[at + 1], () => 0);
+    const make = (at: number, old: FlowBlock | undefined): FlowBlock => {
+      const box = boxAt(at)!;
+      const space = spaceAt(at, box);
       const room = this.roomOf(section, prepared[at]!, box, options.pageHeight);
       const [opensSection, closesSection] = [at === 0, at === count - 1];
       const recorded = savedBreakAfterMark(prepared[at]!, prepared[at + 1], () => space.before);
-      return old?.box === box &&
+      return LaterBlock.boxAtHand(old) === box &&
+        old !== undefined &&
         old.space.before === space.before &&
         old.space.after === space.after &&
         sameRoom(old.room, room) &&
@@ -164,9 +226,13 @@ export class FlowBlocks {
     const to = all ? count : Math.min(count, run.after + 1);
     const anew: FlowBlock[] = [];
     for (let at = from; at < to; at += 1) {
+      if (isNew(at)) {
+        anew.push(later(at));
+        continue;
+      }
       const old = oldAt(at);
       const block = make(at, old);
-      anew.push(block === old && refersToChange(block) ? { ...block } : block);
+      anew.push(block === old && refersToChange(block) ? asNew(block) : block);
     }
     const blocks = all ? anew : known.slice(0, from).concat(anew, known.slice(to - moved));
     this.last = { section, environment: own, blocks };
@@ -178,6 +244,16 @@ export class FlowBlocks {
     if (this.withoutText?.box.input.widthPt !== width)
       this.withoutText = emptySection(this.id, width);
     return this.withoutText;
+  }
+
+  private boxOf(
+    section: PreparedSection,
+    entry: PreparedBlock,
+    earlier: ReadonlyMap<string, FlowBlock>
+  ): BlockBox {
+    if (entry.kind === 'table') return this.tableBox(section, entry.table);
+    const before = LaterBlock.boxAtHand(earlier.get(entry.paragraph.id));
+    return section.boxes.boxOf(entry, undefined, before as ParagraphBox | undefined);
   }
 
   private tableBox(section: PreparedSection, table: OoxmlElement): BlockBox {

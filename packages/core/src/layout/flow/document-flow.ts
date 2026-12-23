@@ -480,9 +480,9 @@ export class DocumentFlow {
     return !!profile && profile.kind === 'table' && profile.rows.size >= LARGE_TABLE_CHILDREN;
   }
 
-  /** Pages of the document so far, also those that are still to be filled. */
-  get pageCount(): number {
-    return this.shown.size;
+  /** About how many pages are still to be filled. */
+  get open(): number {
+    return this.shown.open;
   }
 
   /** The records of the first `count` pages, or of all of them. */

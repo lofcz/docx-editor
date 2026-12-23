@@ -308,7 +308,20 @@ export class StoryFlow {
 
   /** Pages of this version and of the one before that no page has replaced yet. */
   get size(): number {
-    return this.flow.entries.size;
+    return this.flow.entries.summary.pages;
+  }
+
+  /**
+   * About how many pages follow those that stand. A new stretch holds as many blocks on a page as
+   * they do: long paragraphs take more pages than its first estimate says.
+   */
+  get open(): number {
+    const { pages, ready } = this.list();
+    const known = this.size - ready;
+    const end = pages[ready - 1]?.end.at;
+    const placed = end ? this.positionOf(end.block) : 0;
+    if (placed <= 0) return known;
+    return Math.max(known, Math.round(((this.blocks.length - placed) * ready) / placed));
   }
 
   /** How many of the first pages stand, while others are still to be filled. */

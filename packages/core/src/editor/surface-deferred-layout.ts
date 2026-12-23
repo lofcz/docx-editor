@@ -394,14 +394,17 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
           !previous ||
           (!partial &&
             !progress.settled &&
-            previous.pages.length - progress.pages.length < MIN_DEFERRED_PAGES) ||
+            // A paste adds pages that the layout on screen does not have.
+            (progress.open ?? previous.pages.length - progress.pages.length) <
+              MIN_DEFERRED_PAGES) ||
           host.now() <
             (openingTable || progress.settled || progress.coversView ? shortDeadline : deadline)
         )
           continue;
         // The view follows the caret, so its page is one of those that have to stand.
         const caret = progress.coversView ? host.caret?.() : null;
-        if (caret && !standsOnPage(caret, progress, revision) && host.now() < deadline) continue;
+        const caretStands = !caret || standsOnPage(caret, progress, revision);
+        if (!caretStands && host.now() < deadline) continue;
         const after = pageAfterView();
         if (after === undefined || (!openingTable && progress.pages.length <= after)) continue;
         // A synchronous format can precede a keyboard gesture. Preserve
@@ -421,7 +424,9 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
           restorable: progress.restorable !== false,
           wrapUp: progress.wrapUp,
           settled: progress.settled === true,
-          rests: progress.coversView === true && !partial && host.again !== undefined,
+          // Below the view, but the view goes to the caret: the rest does not wait for a pause.
+          rests:
+            caretStands && progress.coversView === true && !partial && host.again !== undefined,
           outdated: false,
           shown: progress.pages.length,
         });

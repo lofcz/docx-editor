@@ -51,6 +51,8 @@ export interface LayoutProgress {
    * still open. A pass that goes on after a pause fills none of the pages again.
    */
   readonly coversView?: boolean;
+  /** About how many pages are still open. Also pages that the last version did not have. */
+  readonly open?: number;
 }
 
 /** Steps that end with a `T`, reporting progress at some pause points. */
