@@ -14,7 +14,8 @@
 //
 // A finished sheet that the view leaves rests: it stays in the page, nobody paints it, and the
 // browser leaves out what is in it. A jump back finds it there. The sheets that were near the view
-// last rest, up to a bound.
+// last rest, up to a bound. The browser still carries them along for each frame, so they are for a
+// reader who looks around: a typed letter lets them go, one after each frame.
 
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import { sheetWeight, type GrowingSheet } from '../output/semantic-paint-sheets.ts';
@@ -68,6 +69,8 @@ export interface WaitingSheets {
   left(pages: ReadonlySet<number>, builtMs: number): void;
   /** The view moves over sheets that are built. */
   scrolled(by: ScrolledBy): void;
+  /** The paint wrote a typed letter: the sheets that rest go. */
+  typed(): void;
   /** Every sheet near the view is up to date again. */
   done(): void;
   destroy(): void;
@@ -98,6 +101,8 @@ export function createWaitingSheets(deps: {
   const unfinished = new Set<string>();
   /** The reader scrolled since the last key, so stale sheets are brought up to date as well. */
   let readerMoved = false;
+  /** Letters were typed since the reader scrolled, so the sheets that rest go. */
+  let lettingGo = false;
   let cancel: (() => void) | null = null;
   /** Set while the paint of a step runs. */
   let step = false;
@@ -110,9 +115,15 @@ export function createWaitingSheets(deps: {
     cancel?.();
     cancel = null;
   };
-  /** Goes on right after the next frame is drawn, while a sheet has to be built. */
+  const readerScrolled = (): void => {
+    readerMoved = true;
+    lettingGo = false;
+  };
+  /** Goes on right after the next frame is drawn, while a sheet has to be built, or to go. */
   function goOn(): void {
-    if (!missing && unfinished.size === 0 && !(readerMoved && owed.length > 0)) return stop();
+    const toGo = lettingGo && waiting.size > owed.length;
+    if (!missing && unfinished.size === 0 && !(readerMoved && owed.length > 0) && !toGo)
+      return stop();
     if (cancel) return;
     let timer: number | null = null;
     const frame = timers.requestAnimationFrame(() => {
@@ -180,12 +191,18 @@ export function createWaitingSheets(deps: {
         resting.add(page.index);
       else recent.delete(id);
     }
+    const oldest = [...resting].at(-1);
+    if (step && lettingGo && oldest !== undefined) {
+      resting.delete(oldest);
+      recent.delete(now.page(oldest)!.id);
+    }
     return resting;
   }
   function done(): void {
     waiting = NONE;
     owed = [];
     missing = false;
+    lettingGo = false;
     unfinished.clear();
     recent.clear();
     stop();
@@ -238,7 +255,8 @@ export function createWaitingSheets(deps: {
       owed = [...left];
       missing = absent.some((index) => index !== next);
       if (!step) {
-        readerMoved = scrolled === 'reader';
+        readerMoved = false;
+        if (scrolled === 'reader') readerScrolled();
         goOn();
       }
       return {
@@ -257,7 +275,11 @@ export function createWaitingSheets(deps: {
       else unfinished.delete(growing.id);
     },
     scrolled(by) {
-      if (by === 'reader') readerMoved = true;
+      if (by === 'reader') readerScrolled();
+      goOn();
+    },
+    typed() {
+      lettingGo = true;
       goOn();
     },
     done,

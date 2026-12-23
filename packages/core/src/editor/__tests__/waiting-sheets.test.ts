@@ -230,6 +230,35 @@ test('a finished sheet rests away from the view, and a jump back finds it', asyn
   expect(paragraph.isConnected).toBe(sheet(5).contains(paragraph));
 });
 
+test('typed letters let the resting sheets go, and an Enter alone does not', async () => {
+  const { surface, goTo, sheet, text, fresh } = mount(undefined, 170);
+  const count = surface.layout().pages.length;
+  const resting = () => {
+    const all = Array.from({ length: count }, (_, index) => sheet(index));
+    return all.filter((element) => element?.hasAttribute('data-docx-rests')).length;
+  };
+  for (const index of [6, 4, 1]) {
+    goTo(index);
+    await frame();
+    await frame();
+  }
+  const before = resting();
+  expect(before).toBeGreaterThan(1);
+  surface.splitParagraph();
+  await pause(100);
+  expect(resting()).toBe(before);
+  // The letter itself drops none. The frames after it do.
+  surface.type('a');
+  expect(resting()).toBe(before);
+  for (let step = 0; step < 200 && resting() > 0; step += 1) await pause(5);
+  expect(resting()).toBe(0);
+  expect(text(1)).toBe(fresh(1));
+  goTo(6);
+  await frame();
+  await frame();
+  expect(text(6)).toBe(fresh(6));
+});
+
 test('a long document keeps the sheets that were seen last, up to a bound', async () => {
   const { surface, goTo, sheet } = mount(undefined, 1500);
   const count = surface.layout().pages.length;
