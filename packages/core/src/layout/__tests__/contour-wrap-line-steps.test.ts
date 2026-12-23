@@ -134,6 +134,19 @@ describe('lines blocked by a contour wrap', () => {
       for (const effect of [0, 2]) expectTops(markBeside(mode, effect), [2 * LINE, 3 * LINE]);
   });
 
+  test('text stops at a contour that runs around the shadow of a picture', () => {
+    // The contour stands 10pt out of a picture 100pt wide, over a shadow of 12pt.
+    const around = '0,0 0,21600 23760,21600 23760,0 0,0';
+    for (const mode of ['tight', 'through'] as const) {
+      const [line] = fragments(
+        render(
+          `<w:p>${anchor({ mode, y: 0, width: 100, height: 40, effect: 12, polygon: around })}<w:r><w:t>Beside</w:t></w:r></w:p>`
+        )
+      )[0]!.lines;
+      expect(line!.spans[0]!.box.x).toBeCloseTo(110, 6);
+    }
+  });
+
   test('no glyph goes into a passage narrower than the glyph beside a contour', () => {
     for (const polygon of [RECTANGLE, LEANING]) {
       for (const mode of ['tight', 'through'] as const) {

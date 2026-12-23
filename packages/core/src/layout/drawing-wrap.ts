@@ -402,6 +402,8 @@ export function normalizeWrapPolygonToPage(options: {
   readonly anchorY: number;
   readonly crop: SourceCrop;
   readonly transform: DrawingTransform;
+  /** The contour can leave the extent, as around a shadow. Otherwise the extent cuts it. */
+  readonly runsAround?: boolean;
 }): readonly DrawingPoint[] | null {
   const layoutWidth = Math.max(0, finite(options.extentWidthPt));
   const layoutHeight = Math.max(0, finite(options.extentHeightPt));
@@ -440,7 +442,7 @@ export function normalizeWrapPolygonToPage(options: {
     sourceHeight: frame.height,
     offsetX: frame.offsetX,
     offsetY: frame.offsetY,
-    crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    crop: options.runsAround ? null : { left: 0, top: 0, right: 0, bottom: 0 },
     transform: options.transform,
     layoutWidth,
     layoutHeight,
@@ -793,6 +795,8 @@ export function wrapExclusionFromProjection(options: {
   readonly geometry: import('./drawing-geometry.ts').DrawingGeometry;
   readonly wrapDistancesEmu: Readonly<{ top: number; right: number; bottom: number; left: number }>;
   readonly polygonEmu: readonly Readonly<{ x: number; y: number }>[];
+  /** The contour runs around the effects of the picture. Neither its extent nor its outline cuts it. */
+  readonly runsAround?: boolean;
   /**
    * A turned float draws its polygon on its unturned extent `box`, which then turns with the
    * float about the extent centre. Without it the polygon spans `contentBounds`. Unless
@@ -818,6 +822,7 @@ export function wrapExclusionFromProjection(options: {
           anchorY: frame?.box.y ?? options.contentBounds.y,
           crop: options.crop,
           transform: options.transform,
+          runsAround: options.runsAround,
         })
       : null;
   const polygon = drawn && frame ? turnPolygonWithFloat(drawn, frame.box, frame.turn) : drawn;
@@ -839,7 +844,8 @@ export function wrapExclusionFromProjection(options: {
     mode: options.mode,
     contentBounds: options.contentBounds,
     polygon,
-    clipPolygon: frame && !frame.keepsClip ? null : options.geometry.clipPolygon,
+    clipPolygon:
+      options.runsAround || (frame && !frame.keepsClip) ? null : options.geometry.clipPolygon,
     wrapDistances,
     effectInsets: options.geometry.effectInsets,
     textSide: options.textSide,
