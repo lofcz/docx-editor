@@ -472,17 +472,25 @@ function withMultiSettingsKept(
     Array.isArray(incoming) ? (incoming as readonly OoxmlProperty[]) : [incoming as OoxmlProperty]
   );
   const mapped = additions.map((property) => mergedMultiSettingProperty(authored, property));
-  // A background picker must override Word's higher-priority fixed highlight too.
-  // Clearing the picker removes both direct background representations.
-  const shading =
-    !Array.isArray(incoming) && additions.find((property) => property.localName === 'shd');
-  if (shading && !additions.some((property) => property.localName === 'highlight'))
-    mapped.push(
-      clearsRunValue(shading)
-        ? { localName: 'highlight' }
-        : { localName: 'highlight', attributes: { val: 'none' } }
-    );
+  // One property is a pick. A list may be formatting that text carries along, which leaves the
+  // highlight alone.
+  if (!Array.isArray(incoming)) mapped.push(...highlightUnderBackground(additions));
   return mapped;
+}
+
+/**
+ * What a picked background does to the highlight. Word paints a highlight over shading, so a
+ * background that left it would change nothing on the page. A cleared background clears both.
+ * Empty when the pick has no background, or names the highlight itself.
+ */
+export function highlightUnderBackground(picked: readonly OoxmlProperty[]): OoxmlProperty[] {
+  const shading = picked.find((property) => property.localName === 'shd');
+  if (!shading || picked.some((property) => property.localName === 'highlight')) return [];
+  return [
+    clearsRunValue(shading)
+      ? { localName: 'highlight' }
+      : { localName: 'highlight', attributes: { val: 'none' } },
+  ];
 }
 
 const mathEdits = new WeakSet<RunPropertyEdit>();

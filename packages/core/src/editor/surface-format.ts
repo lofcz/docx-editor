@@ -44,7 +44,10 @@ import {
 } from '../store/package/font-size-steps.ts';
 import { findNode } from '../store/package/ooxml-edit.ts';
 import { isEastAsianFontFamily } from '../store/package/default-font-faces.ts';
-import { formattingRangeBesideRestrictedControl } from '../store/store/direct-properties.ts';
+import {
+  formattingRangeBesideRestrictedControl,
+  highlightUnderBackground,
+} from '../store/store/direct-properties.ts';
 import { armedWith, armedOverMarkFace, fontsBehindClears } from './surface-armed-format.ts';
 import {
   noteReferenceEndingAt,
@@ -560,6 +563,8 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
         entry.localName === 'rFonts' ? withEastAsianSlot(entry.attributes) : entry.attributes;
       return { localName: entry.localName, ...(widened ? { attributes: widened } : {}) };
     });
+    const highlight = highlightUnderBackground(incoming);
+    const written = [...incoming, ...highlight];
     const cells = deps.selectedCells?.();
     const style = incoming.find((entry) => entry.localName === 'rStyle');
     const { from, to } = orderedRange('run');
@@ -571,9 +576,9 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       incoming.forEach(armPending);
       return null;
     }
-    if (cells && cells.length > 0) return writeRunPropertyOverCells(cells, incoming);
+    if (cells && cells.length > 0) return writeRunPropertyOverCells(cells, written);
     const empty = emptyParagraphAtCaret(from, to);
-    if (empty) return writeEmptyParagraphMark(empty, incoming);
+    if (empty) return writeEmptyParagraphMark(empty, written);
     // A highlight is a pen, not a word format: with nothing selected it marks what is typed
     // next and leaves the word under the caret alone.
     const pens = incoming.filter((entry) => entry.localName === 'highlight');
@@ -581,7 +586,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
     const word = formats.length > 0 ? caretWordAt(from, to) : null;
     if (word) {
       pens.forEach(armPending);
-      return writeRunProperty(word.from, word.to, formats);
+      return writeRunProperty(word.from, word.to, [...formats, ...highlight]);
     }
     if (from.paragraphId === to.paragraphId && from.offset === to.offset) {
       // A collapsed caret arms the value for the NEXT characters typed — picking a font
@@ -589,7 +594,7 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
       incoming.forEach(armPending);
       return null;
     }
-    return writeRunProperty(from, to, incoming);
+    return writeRunProperty(from, to, written);
   };
 
   /**

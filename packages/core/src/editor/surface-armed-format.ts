@@ -11,6 +11,7 @@ import { findNode } from '@docx-editor.dev/core/store';
 import {
   clearsRunValue,
   formattingRunAt,
+  highlightUnderBackground,
   mergedProperties,
   propertyContainer,
 } from '../store/store/direct-properties.ts';
@@ -26,12 +27,10 @@ export function armedWith(
   const next = clears
     ? [...pending.filter((entry) => entry.localName !== incoming.localName), incoming]
     : mergedProperties(pending, incoming);
-  if (incoming.localName !== 'shd') return next;
-  // Shading replaces the highlight that would paint over it.
-  const highlight: SurfaceProperty = clears
-    ? { localName: 'highlight' }
-    : { localName: 'highlight', attributes: { val: 'none' } };
-  return [...next.filter((entry) => entry.localName !== 'highlight'), highlight];
+  const [highlight] = highlightUnderBackground([incoming]);
+  return highlight
+    ? [...next.filter((entry) => entry.localName !== 'highlight'), highlight]
+    : next;
 }
 
 /** The mark's face first, so an armed format still answers over it, its clears included. */
