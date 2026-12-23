@@ -3,9 +3,14 @@
 import { describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { remapPage } from '../../hf-layout.ts';
 import { reindexAndRestackPages } from '../../page-restacking.ts';
-import type { PageRecord, ParagraphFragmentRecord } from '../../semantic-records.ts';
+import type {
+  PageRecord,
+  ParagraphFragmentRecord,
+  SemanticLayout,
+} from '../../semantic-records.ts';
 import { sequenceChanges } from '../../../store/story-index/sequence-diff.ts';
 import { followPages, pagesFrom, type LayoutPages } from '../view/layout-pages.ts';
+import { carryPages, pagesOf } from '../view/pages-of-layout.ts';
 
 function randomNumbers(seed: number): () => number {
   let state = seed;
@@ -180,6 +185,30 @@ describe('the pages of a layout', () => {
     const named = followPages(before, edited, 2, true, [1, 3]);
     expect(answers(named)).toEqual(answers(followPages(before, edited, 2)));
     expect(sequenceChanges(before.sheets, named.sheets).length).toBe(2);
+  });
+
+  test('layouts on the way to the next one, and new lists of the same controls, change no page', () => {
+    const control = { id: 'c1' } as unknown as NonNullable<PageRecord['contentControls']>[number];
+    const bare = reindexAndRestackPages([pageOf(['a']), pageOf(['b']), pageOf(['c'])]);
+    const layoutOf = (revision: number, pages: readonly PageRecord[]) =>
+      ({ revision, pages }) as SemanticLayout;
+    const withControls = (pages: readonly PageRecord[]) =>
+      pages.map((page) => ({ ...page, contentControls: [control] }));
+    const first = layoutOf(1, withControls(bare));
+    const before = pagesOf(first);
+    // The pass changes one page, makes the pages without controls, and wraps them again.
+    const passed = layoutOf(2, [
+      bare[0]!,
+      { ...bare[1]!, fragments: pageOf(['d']).fragments },
+      bare[2]!,
+    ]);
+    const next = layoutOf(2, withControls(passed.pages));
+    carryPages(first, passed);
+    carryPages(passed, next);
+    const after = pagesOf(next);
+    expect(after.sharesWith(before)).toBe(true);
+    expect(after.changesFrom(before)).toEqual([{ from: 1, to: 2, nextFrom: 1, nextTo: 2 }]);
+    expect(answers(after)).toEqual(answers(pagesFrom(next.pages, 2)));
   });
 
   test('the lines of a split paragraph are found by their offset', () => {

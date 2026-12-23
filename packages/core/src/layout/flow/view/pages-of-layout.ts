@@ -3,14 +3,25 @@
 // Readers still get a `SemanticLayout`. This gives them its pages as a tree. A layout that was
 // made from another one is announced with `followLayout`, so its tree shares all that stayed.
 
+import { weakRefOf, type WeakRefOf } from '../../../store/package/weak-ref.ts';
 import type { SemanticLayout } from '../../semantic-records.ts';
 import { followPages, pagesFrom, type LayoutPages } from './layout-pages.ts';
 
 const known = new WeakMap<SemanticLayout, LayoutPages>();
 
+/** The layout that a layout without a tree was made from. */
+const madeFrom = new WeakMap<SemanticLayout, WeakRefOf<SemanticLayout>>();
+
 export function pagesOf(layout: SemanticLayout): LayoutPages {
   let pages = known.get(layout);
-  if (!pages) known.set(layout, (pages = pagesFrom(layout.pages, layout.revision)));
+  if (pages) return pages;
+  let origin = madeFrom.get(layout)?.deref();
+  while (origin && !known.has(origin)) origin = madeFrom.get(origin)?.deref();
+  pages = origin
+    ? followPages(known.get(origin)!, layout.pages, layout.revision)
+    : pagesFrom(layout.pages, layout.revision);
+  known.set(layout, pages);
+  madeFrom.delete(layout);
   return pages;
 }
 
@@ -41,7 +52,10 @@ export function pagesAfter(previous: LayoutPages, layout: SemanticLayout): Layou
   return followed;
 }
 
-/** The same for a layout that only wraps another one: the tree goes on if anybody read it. */
+/**
+ * The same for a layout on the way to a published one. A pass makes several, and most are never
+ * read: the tree of the first one that is read follows the last tree there is.
+ */
 export function carryPages(previous: SemanticLayout, next: SemanticLayout): void {
-  if (previous !== next && known.has(previous) && !known.has(next)) followLayout(previous, next);
+  if (previous !== next && !known.has(next)) madeFrom.set(next, weakRefOf(previous));
 }

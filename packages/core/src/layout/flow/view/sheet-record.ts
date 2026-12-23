@@ -114,7 +114,8 @@ function fieldsOn(before: PageRecord, after: PageRecord) {
     noteStream: no,
     parityBlank: no,
     hasBodyPageFields: no,
-    contentControls: no,
+    // Layout can put the same boundaries of an unchanged page in a new list.
+    contentControls: sameList((left, right) => left === right),
   } satisfies { readonly [Key in keyof Required<SheetRecord>]: Same<never> };
 }
 
