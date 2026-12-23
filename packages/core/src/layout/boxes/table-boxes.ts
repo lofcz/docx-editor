@@ -5,7 +5,6 @@
 // table node; the resolved rows that it did not touch stay the same objects.
 
 import { flattenContentControls, type OoxmlElement } from '@docx-editor.dev/core/store';
-import { PersistentSequence, type Measure } from '../../store/story-index/persistent-sequence.ts';
 import { numberedParagraphsOfBlock } from '../list-block-paragraphs.ts';
 import { tableListItemToken } from '../list-marker-reuse.ts';
 import type { ExclusionZone } from '../drawing-exclusion.ts';
@@ -16,7 +15,7 @@ import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { tableOpening } from '../table-opening.ts';
 import { rowKeepsWithNext } from '../table-row-keeps.ts';
 import { createTableVMergeResolveBudget } from '../table-vmerge.ts';
-import type { BlockBox, BoxInput, BoxRead, RowProfile, TableProfile } from './block-box.ts';
+import type { BlockBox, BoxInput, BoxRead, TableProfile } from './block-box.ts';
 import { tableSpacingFacts } from './neighbour-spacing.ts';
 import { emptyMemory, memoryAfter, type TableMemory } from './table-memory.ts';
 
@@ -72,12 +71,6 @@ export function tableContentOf(profile: TableProfile): TableContent {
   return content;
 }
 
-const ROW_COUNT: Measure<RowProfile, number> = {
-  empty: 0,
-  measure: () => 1,
-  combine: (left, right) => left + right,
-};
-
 function contentOf(
   table: OoxmlElement,
   widthPt: number,
@@ -130,15 +123,9 @@ function contentOf(
 function profileOf(content: TableContent): TableProfile {
   const { table, structure, deps } = content;
   const { styleCascade } = deps;
-  const rows = (structure?.rows ?? []).map((row): RowProfile => ({
-    row: row.id,
-    repeatsAsHeader: row.isHeader,
-    cantSplit: row.cantSplit,
-    keepNext: rowKeepsWithNext(row, styleCascade),
-  }));
+  const last = structure?.rows.at(-1);
   const profile: TableProfile = {
     kind: 'table',
-    rows: PersistentSequence.from(ROW_COUNT, rows),
     rules: {
       spaceBefore: 0,
       spaceAfter: 0,
@@ -147,7 +134,7 @@ function profileOf(content: TableContent): TableProfile {
         structure?.float !== undefined,
         styleCascade
       ),
-      keepNext: false,
+      keepNext: last !== undefined && rowKeepsWithNext(last, styleCascade),
       keepLines: false,
       widowControl: false,
       breakBefore: false,

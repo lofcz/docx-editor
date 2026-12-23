@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { PersistentSequence } from '../../../store/story-index/persistent-sequence.ts';
 import type { BlockRules, ParagraphProfile, TableProfile } from '../block-box.ts';
 import { paragraphOwnSpacing } from '../neighbour-spacing.ts';
 import { profileChange } from '../profile-change.ts';
@@ -70,13 +69,7 @@ describe('profile change', () => {
   });
 
   test('another box of a table asks for its pages again', () => {
-    const table = (): TableProfile => ({
-      kind: 'table',
-      rows: PersistentSequence.from({ empty: 0, measure: () => 1, combine: (a, b) => a + b }, [
-        { row: 'r', repeatsAsHeader: false, cantSplit: false, keepNext: false },
-      ]),
-      rules: RULES,
-    });
+    const table = (): TableProfile => ({ kind: 'table', rules: RULES });
     const before = table();
     expect(profileChange(before, before)).toBe('same');
     expect(profileChange(before, table())).toBe('different');

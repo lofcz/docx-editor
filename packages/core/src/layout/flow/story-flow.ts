@@ -144,10 +144,10 @@ class StorySource implements FlowSource<PageContent> {
     const { profile } = this.story.blocks[at]!.box;
     if (profile.kind !== 'table') return 0;
     if (left.row !== right.row) {
-      const first = [...profile.rows.iterate()].find(
-        ({ row }) => row === left.row || row === right.row
+      const first = tableContentOf(profile).structure?.rows.find(
+        ({ id }) => id === left.row || id === right.row
       );
-      return first?.row === left.row ? -1 : 1;
+      return first?.id === left.row ? -1 : 1;
     }
     for (const { cell, at: mine } of left.cells) {
       const other = right.cells.find((candidate) => candidate.cell === cell)?.at;

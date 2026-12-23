@@ -11,7 +11,6 @@
 // keep the box, and paint gets one changed box. That is the path of a plain key, and it is
 // not a special case.
 
-import type { PersistentSequence } from '../../store/story-index/persistent-sequence.ts';
 import type { FlowPlace } from '../flow/flow-token.ts';
 import type { TableFragmentRecord } from '../semantic-records.ts';
 
@@ -157,20 +156,9 @@ export interface ParagraphProfile {
   readonly anchors: readonly string[];
 }
 
-/**
- * What the text beside a table asks of its rows. Where a page ends in the table is decided from
- * the rows themselves (`table-run.ts`), so no height stands here.
- */
-export interface RowProfile {
-  readonly row: string;
-  readonly repeatsAsHeader: boolean;
-  readonly cantSplit: boolean;
-  readonly keepNext: boolean;
-}
-
+/** What the text beside a table asks of it. Its rows stand behind it (`tableContentOf`). */
 export interface TableProfile {
   readonly kind: 'table';
-  readonly rows: PersistentSequence<RowProfile, number>;
   readonly rules: BlockRules;
 }
 

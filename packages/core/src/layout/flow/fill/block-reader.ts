@@ -93,8 +93,5 @@ export const paragraphOf = (block: FlowBlock | undefined): ParagraphProfile | un
   block?.box.profile.kind === 'paragraph' ? block.box.profile : undefined;
 
 /** Whether the end of the block stays on the page where the next one starts. */
-export function keepsWithNext(block: FlowBlock | undefined): boolean {
-  const profile = block?.box.profile;
-  if (profile?.kind !== 'table') return profile?.rules.keepNext ?? false;
-  return profile.rows.get(profile.rows.size - 1)?.keepNext ?? false;
-}
+export const keepsWithNext = (block: FlowBlock | undefined): boolean =>
+  block?.box.profile.rules.keepNext ?? false;

@@ -25,6 +25,7 @@ import { LARGE_TABLE_CHILDREN } from '../semantic-table.ts';
 import type { PreparedBlock } from '../section-prepass-types.ts';
 import type { BlockFragmentRecord, LayoutBox, PageRecord } from '../semantic-records.ts';
 import type { ParagraphBox } from '../boxes/paragraph-boxes.ts';
+import { tableContentOf } from '../boxes/table-boxes.ts';
 import type { PreparedParagraph } from '../boxes/paragraph-lines.ts';
 import { sectionFlow } from './fill/columns/section-flow.ts';
 import { pageFiller } from './fill/fill-page.ts';
@@ -554,7 +555,8 @@ export class DocumentFlow {
     const flow = this.shown;
     const place = flow.pageAt(this.ready - 1)?.end.at;
     const profile = place?.row && flow.blockAt(flow.positionOf(place.block))?.box.profile;
-    return !!profile && profile.kind === 'table' && profile.rows.size >= LARGE_TABLE_CHILDREN;
+    if (!profile || profile.kind !== 'table') return false;
+    return (tableContentOf(profile).structure?.rows.length ?? 0) >= LARGE_TABLE_CHILDREN;
   }
 
   /** About how many pages are still to be filled. */
