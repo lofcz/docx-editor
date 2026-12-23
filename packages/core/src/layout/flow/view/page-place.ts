@@ -6,13 +6,20 @@
 import type { LayoutBox, PageRecord } from '../../semantic-records.ts';
 import type { PageView } from '../layout-reader.ts';
 
+const pageRecords = new WeakMap<PageView['record'], PageRecord>();
+
 /**
- * The record of a page with its id and index, for code that takes a whole `PageRecord`. The id
+ * The record of a page with its id and index, for code that takes a whole `PageRecord`: the same
+ * object while the sheet shows the same and keeps its number in the document. The id
  * stays while the content changes or the place moves, so what belongs to one sheet is named by
  * it. The boxes stay relative to the corner of the sheet.
  */
 export function sheetPage({ record, id, index }: PageView): PageRecord {
-  return { ...record, id, index };
+  const last = pageRecords.get(record);
+  if (last?.id === id && last.index === index) return last;
+  const page = { ...record, id, index };
+  pageRecords.set(record, page);
+  return page;
 }
 
 /** The left edge of the text area on its sheet. */

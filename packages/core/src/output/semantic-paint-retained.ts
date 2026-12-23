@@ -1,5 +1,6 @@
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import type { PageView } from '../layout/flow/layout-reader.ts';
+import { sheetPage } from '../layout/flow/view/page-place.ts';
 import {
   paragraphFragmentsOfBlocks,
   type BlockFragmentRecord,
@@ -33,6 +34,24 @@ export interface RetainedPage {
    */
   readonly content?: HTMLElement;
   readonly blocks?: ReadonlyMap<BlockFragmentRecord, HTMLElement>;
+}
+
+/**
+ * The entry of a sheet. Its record is always that of its view: an entry that kept an older record
+ * would paint old text once the sheet comes into view.
+ */
+export function retainedPage(
+  view: PageView,
+  { materialized, element, content, blocks }: Omit<RetainedPage, 'view' | 'record'>
+): RetainedPage {
+  return {
+    view,
+    record: sheetPage(view),
+    materialized,
+    element,
+    ...(content ? { content } : {}),
+    ...(blocks ? { blocks } : {}),
+  };
 }
 
 interface RetainedPaint {

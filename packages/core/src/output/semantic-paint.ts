@@ -1,6 +1,7 @@
 import { measureMinimumFont, paragraphPaintFactor } from './browser-font-size.ts';
 import {
   movedPageBodies,
+  retainedPage,
   retainPageTargets,
   retainedPaints,
   type RetainedPage,
@@ -1862,7 +1863,7 @@ function adoptPageBlocks(
   // The margin rules are a page-level overlay over the adopted blocks, so they are the one
   // piece of the sheet a block change can move; left alone when it did not.
   reconcileSheetChangeBars(document, retained.element, page, options);
-  return { view, record: page, materialized: true, element: retained.element, content, blocks };
+  return retainedPage(view, { ...retained, content, blocks });
 }
 
 /**
@@ -2028,13 +2029,7 @@ export function paintSemanticLayoutWithAuthorSlots(
     notifyUnsupportedElementsPaint(container);
     return written;
   }
-  const records = new Map<string, PageRecord>();
-  for (const { view, materialized } of drawn) {
-    const prior = materialized && priorOf(view.id);
-    const same = prior && prior.view.record === view.record && prior.view.index === view.index;
-    if (materialized) records.set(view.id, same ? prior.record : sheetPage(view));
-  }
-  const filled = [...records.values()];
+  const filled = drawn.flatMap(({ view, materialized }) => (materialized ? sheetPage(view) : []));
   const sources = parametersUnchanged ? (previous!.visible ?? previous!.pages) : [];
   const movedRows = createMovedTableRows(sources, filled);
   // A host can keep the roots it borrowed on pages it accepts. It returns every other loan
@@ -2067,13 +2062,13 @@ export function paintSemanticLayoutWithAuthorSlots(
     if (!materialized) {
       const element = reusable ? prior.element : pageFrame(document, view, resolved, false);
       if (reusable && prior.view === view) return prior;
-      return { view, record: prior?.record ?? sheetPage(view), materialized, element };
+      return retainedPage(view, { materialized, element });
     }
-    const page = records.get(view.id)!;
+    const page = sheetPage(view);
     if (parametersUnchanged && reusable && prior.view.record === view.record) {
       if (prior.record === page && !chromeChanged)
-        return prior.view === view ? prior : retainPageTargets(prior, { ...prior, view });
-      const placed = { ...prior, view, record: page };
+        return prior.view === view ? prior : retainPageTargets(prior, retainedPage(view, prior));
+      const placed = retainedPage(view, prior);
       // Change bars stand on the outer side, which follows from the page's place.
       if (options.facingPages && (prior.view.index - view.index) % 2 !== 0)
         reconcileSheetChangeBars(document, prior.element, page, resolved);
@@ -2099,7 +2094,7 @@ export function paintSemanticLayoutWithAuthorSlots(
         !chromeChanged &&
         prior.content?.parentElement === prior.element
       ) {
-        return retainPageTargets(prior, { ...prior, view, record: page });
+        return retainPageTargets(prior, retainedPage(view, prior));
       }
       const kept =
         retainedLayer ||
@@ -2112,7 +2107,7 @@ export function paintSemanticLayoutWithAuthorSlots(
         );
       const roots = reservedRoots?.pages.get(page.index);
       const adopted = roots
-        ? { ...prior, view, record: page, blocks: roots.apply() }
+        ? retainedPage(view, { ...prior, blocks: roots.apply() })
         : kept
           ? adoptPageBlocks(
               document,
@@ -2144,14 +2139,7 @@ export function paintSemanticLayoutWithAuthorSlots(
       movedRows,
       incoming.get(view.id)
     );
-    return {
-      view,
-      record: page,
-      materialized,
-      element,
-      ...(painted.content ? { content: painted.content } : {}),
-      ...(painted.blocks ? { blocks: painted.blocks } : {}),
-    };
+    return retainedPage(view, { materialized, element, ...painted });
   });
   const visible = pages.filter((entry) => entry.materialized);
   retainedPaints.set(container, {
