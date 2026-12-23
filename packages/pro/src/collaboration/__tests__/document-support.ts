@@ -152,7 +152,11 @@ export async function seedReplica(
   };
 }
 
-export function joinReplica(source: Replica, clientID = 2, replicaId?: string): Replica {
+export function joinReplica(
+  source: Pick<Replica, 'doc' | 'blobs'>,
+  clientID = 2,
+  replicaId?: string
+): Replica {
   const doc = new Y.Doc();
   doc.clientID = clientID;
   const registry = new DocumentRegistry(doc);
