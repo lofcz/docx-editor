@@ -1,5 +1,6 @@
+import { emptySectionNeedsBlankPage, furnitureForSection } from './section-furniture.ts';
 import { sectionProgress } from './section-progress.ts';
-import { pageCountToken, withFurniturePageCount } from './furniture-page-count.ts';
+import { pageCountToken } from './furniture-page-count.ts';
 import { characterHeaderPageToken } from './character-header-pages.ts';
 import { sectionBlockSlice } from './section-prepass-inputs.ts';
 // A single LayoutSession cannot resume across section boundaries: each section has its own
@@ -164,18 +165,6 @@ export function furnitureFingerprint(furniture: PageFurniture | undefined): stri
   return `${pageCountToken(furniture)}hf:${furniture.titlePage ? 1 : 0}${furniture.evenAndOddHeaders ? 1 : 0};h:${furnitureStoryEntries(furniture.headers, true, 'h')};f:${furnitureStoryEntries(furniture.footers, true, 'f')};cs:${characterHeaderPageToken(furniture)}`;
 }
 
-export function furnitureForSection(
-  options: SemanticLayoutOptions,
-  sectionIndex: number,
-  sectionCount: number
-): PageFurniture | undefined {
-  const count = options.furniturePageCount;
-  if (options.sectionFurniture)
-    return withFurniturePageCount(options.sectionFurniture[sectionIndex], count);
-  if (sectionIndex === sectionCount - 1) return withFurniturePageCount(options.furniture, count);
-  return undefined;
-}
-
 /**
  * Stable key for section page geometry + furniture geometry (not story text).
  *
@@ -292,20 +281,6 @@ function carriedSectionSession(
     fresh.multi = null;
   }
   return fresh;
-}
-
-/**
- * Whether an empty section still needs its own sheet.
- *
- * Default/`nextPage`/`evenPage`/`oddPage` start on a new page even with no body blocks: that
- * sheet carries the section's geometry and furniture, after any parity sheet in front of it.
- * `continuous` shares the previous sheet, so an empty continuous section must not manufacture
- * a page.
- */
-export function emptySectionNeedsBlankPage(
-  breakType: DocumentSection['properties']['breakType']
-): boolean {
-  return breakType !== 'continuous';
 }
 
 /**

@@ -196,7 +196,7 @@ export interface SemanticLayoutOptions {
    * Footnote/endnote layout input. When present, body layout projects note marks and a
    * post-pass attaches note areas (with bounded reflow for pageBottom reservation).
    */
-  readonly notes?: import('./note-pagination.ts').NotesLayoutInput;
+  readonly notes?: import('./note-layout-input.ts').NotesLayoutInput;
   /**
    * Per-page bottom reserves (points) subtracted from content height before line placement,
    * keyed by DOCUMENT page index. A section's pass reads its own slice through

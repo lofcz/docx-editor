@@ -8,7 +8,7 @@ import { finalizePageFieldProjection } from '../field-projection.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
 import type { LayoutSteps } from '../layout-steps.ts';
 import { relabelListMarkers } from '../list-marker-reuse.ts';
-import { furnitureForSection } from '../multi-section-layout.ts';
+import { emptySectionNeedsBlankPage, furnitureForSection } from '../section-furniture.ts';
 import { buildPageRefHits, provisionalNoteMarks } from '../note-marks.ts';
 import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { paragraphSectionIndexOf, referenceScope } from '../note-paragraph-section-index.ts';
@@ -19,7 +19,6 @@ import { documentHasFacingPages, geometryForLayout } from '../page-margin-settin
 import { markBodyOnlyPages } from '../previous-body-pages.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from '../revision-projection.ts';
 import { samePageSize } from '../continuous-section-sheet.ts';
-import { emptySectionNeedsBlankPage } from '../multi-section-layout.ts';
 import { endnotesFollowTable, sectionEndnoteContext } from '../section-endnotes.ts';
 import { sectionMarksJoiningBreakSheet } from '../section-mark-break.ts';
 import { sectionPass, type PassedSection } from '../section-pass.ts';

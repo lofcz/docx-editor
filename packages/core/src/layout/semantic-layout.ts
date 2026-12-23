@@ -196,7 +196,8 @@ import {
   nextParityDependent,
   type FlowCheckpoint,
 } from './layout-session.ts';
-import { furnitureForSection, layoutMultiSectionDocumentSteps } from './multi-section-layout.ts';
+import { layoutMultiSectionDocumentSteps } from './multi-section-layout.ts';
+import { furnitureForSection } from './section-furniture.ts';
 import { convergeExclusionLayout } from './exclusion-layout-steps.ts';
 import { withTablePageProgress } from './interim-layout.ts';
 import { withAlignedProgress, withInterimLayout, withRelabeledProgress } from './interim-layout.ts';
