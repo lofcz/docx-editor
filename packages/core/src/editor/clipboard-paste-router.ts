@@ -33,6 +33,8 @@ export interface PasteRouteTarget {
 export interface PasteRouteInput {
   readonly html: string | null;
   readonly text: string;
+  /** The `text/rtf` of the paste, when the HTML shows pictures it does not carry. */
+  readonly rtf?: string;
   /** Cmd+Shift+V or the pasteWithoutFormatting command: plain lane, no questions. */
   readonly forcePlain: boolean;
 }
@@ -69,7 +71,7 @@ export function routePaste(target: PasteRouteTarget, input: PasteRouteInput): Pa
     if (result) return 'fragment';
   }
 
-  const projected = projectExternalHtml(html);
+  const projected = projectExternalHtml(html, input.rtf === undefined ? {} : { rtf: input.rtf });
   if (projected.ok && projected.truncated && input.text.length > 0) return plain();
   if (projected.ok) {
     const result = target.pasteFragment(

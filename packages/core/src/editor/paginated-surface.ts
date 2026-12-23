@@ -5704,7 +5704,7 @@ export function mountPaginatedSurface(
 
     copyFlavours: () => copyFlavoursNow(),
     ...createFragmentMove({ ...clipboardDeps, moveCut, copyFlavoursNow }),
-    pasteRich: (text: string, html: string | null) => pasteRichNow(text, html),
+    pasteRich: (text: string, html: string | null, rtf?: string) => pasteRichNow(text, html, rtf),
     ...refusalLog.reads,
     armForcePlainPaste,
 

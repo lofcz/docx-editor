@@ -76,13 +76,17 @@ export const IGNORED_TAGS: ReadonlySet<string> = new Set(
 );
 
 export const PARAGRAPH_TAGS: ReadonlySet<string> = new Set(
-  'p div h1 h2 h3 h4 h5 h6 li blockquote pre'.split(' ')
+  (
+    'p div h1 h2 h3 h4 h5 h6 li blockquote pre address center dd details dt figcaption ' +
+    'legend summary'
+  ).split(' ')
 );
 
 export const CONTAINER_TAGS: ReadonlySet<string> = new Set(
-  'thead tbody tfoot tr section article main header footer aside nav figure form body html'.split(
-    ' '
-  )
+  (
+    'thead tbody tfoot tr section article main header footer aside nav figure form body html ' +
+    'dl fieldset hgroup search'
+  ).split(' ')
 );
 
 const BLOCK_CHILD_TAGS: ReadonlySet<string> = new Set([
@@ -100,6 +104,17 @@ export function hasBlockChild(element: Element): boolean {
     if (BLOCK_CHILD_TAGS.has(tagOf(element.children[index]!))) return true;
   }
   return false;
+}
+
+const BLOCK_SELECTOR = [...BLOCK_CHILD_TAGS].filter((tag) => !tag.includes(':')).join(',');
+
+/**
+ * True when an inline element holds block flow at any depth. HTML lets `<b>`, `<a>` or
+ * `<span>` wrap whole paragraphs, lists and tables, and a browser then splits the inline
+ * element around each block. Google Docs wraps every copied selection in one `<b>`.
+ */
+export function wrapsBlocks(element: Element): boolean {
+  return hasBlockChild(element) || element.querySelector(BLOCK_SELECTOR) !== null;
 }
 
 const SDT_BLOCK_TAGS = new Set([

@@ -5,6 +5,7 @@ import type {
 } from './clipboard-html-numbering.ts';
 import type { HtmlFragmentRel as RelEntry } from './clipboard-html-package.ts';
 import type { ClipboardNoteKind } from './clipboard-html-notes.ts';
+import type { ClipboardPictures } from './clipboard-rtf-pictures.ts';
 import type { HtmlRevision, HtmlRevisionAttribution } from './clipboard-html-revisions.ts';
 import type { HtmlParagraphAlign, HtmlParaProps, HtmlRunProps } from './clipboard-html-styles.ts';
 
@@ -28,6 +29,11 @@ export interface FlowContext {
   readonly runChange?: HtmlRevisionAttribution;
   /** Previous run property values (`!msorm` declarations) open around this content. */
   readonly originalRunStyle?: ReadonlyMap<string, string>;
+  /**
+   * What the inline elements that hold these blocks put around the content of each paragraph:
+   * their hyperlink and tracked change, outermost first.
+   */
+  readonly around?: readonly ((pieces: readonly string[]) => readonly string[])[];
 }
 
 export interface Projection {
@@ -36,6 +42,9 @@ export interface Projection {
   truncated: boolean;
   readonly maxDepth: number;
   readonly maxImageBytes: number;
+  mediaBytesLeft: number;
+  /** The pictures the clipboard holds beside the HTML, or null. */
+  readonly pictures: ClipboardPictures | null;
   readonly desktopHtml: boolean;
   lastMarkCovered: boolean;
   /** Mark revisions an `<o:p>` recorded for the paragraph being walked. */

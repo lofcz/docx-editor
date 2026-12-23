@@ -44,10 +44,7 @@ export function isDesktopClipboardHtml(html: string): boolean {
 }
 
 /** A built-in style named by a desktop clipboard HTML class. */
-export function desktopParagraphStyleId(
-  element: Element,
-  desktopHtml: boolean
-): string | undefined {
+export function desktopParagraphStyleId(element: Element): string | undefined {
   for (const className of element.classList) {
     const heading = /^MsoHeading([1-9])$/.exec(className);
     if (heading) return `Heading${heading[1]}`;
@@ -57,14 +54,12 @@ export function desktopParagraphStyleId(
     const paired = DESKTOP_CLASS_PARAGRAPH_STYLES.get(className);
     if (paired !== undefined) return paired;
   }
-  // Heading TAGS map to styles only in word-processor HTML, where the target
-  // document defines the Heading styles. A plain web <h1> keeps the direct
-  // bold+size fallback instead of referencing a style the host may not carry;
-  // the engine's own writer marks headings with a `Heading<N>` CLASS, which the
-  // loop above maps in every dialect — and marks a DIRECT `w:outlineLvl` heading
-  // `docx-outline`, which must NOT gain a Heading style on the round trip.
+  // A heading keeps its role: the paste resolves the style in the document it lands in, and
+  // adds the built-in definition where the document has none. The engine's own writer marks
+  // a DIRECT `w:outlineLvl` heading `docx-outline`, which must NOT gain a Heading style on
+  // the round trip.
   if (element.classList.contains('docx-outline')) return undefined;
-  const headingTag = desktopHtml ? /^h([1-6])$/.exec(tagOf(element)) : null;
+  const headingTag = /^h([1-6])$/.exec(tagOf(element));
   return headingTag ? `Heading${headingTag[1]}` : undefined;
 }
 
@@ -463,9 +458,32 @@ export function parseInlineStyle(element: Element): ReadonlyMap<string, string> 
     if (name.length > 0 && value.length > 0 && !isOriginalValue(value)) {
       out.delete(name);
       out.set(name, value);
+      if (name === 'font') expandFont(value, out);
     }
   }
   return out;
+}
+
+const FONT_SHORTHAND =
+  /^((?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]\d{0,2})\s+)*)(\d*\.?\d+[a-z%]+)(?:\s*\/\s*([^\s,]+))?\s+(\S.*)$/i;
+
+/** The longhands of the `font` shorthand, which resets the ones it does not name. */
+function expandFont(value: string, out: Map<string, string>): void {
+  const match = value.length > 512 ? null : FONT_SHORTHAND.exec(value);
+  if (match === null) return;
+  const words = match[1]!.toLowerCase().split(/\s+/);
+  const longhands: [string, string | undefined][] = [
+    ['font-style', words.find((word) => word === 'italic' || word === 'oblique') ?? 'normal'],
+    ['font-weight', words.find((word) => /^(?:bold|\d+)/.test(word)) ?? 'normal'],
+    ['font-variant', words.includes('small-caps') ? 'small-caps' : undefined],
+    ['font-size', match[2]],
+    ['line-height', match[3]],
+    ['font-family', match[4]],
+  ];
+  for (const [name, longhand] of longhands) {
+    out.delete(name);
+    if (longhand !== undefined) out.set(name, longhand);
+  }
 }
 
 /** Normalize a CSS color to RRGGBB uppercase hex, or null when it does not parse. */

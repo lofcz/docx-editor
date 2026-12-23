@@ -4485,7 +4485,7 @@ export interface PaginatedSurface extends SurfaceBlockReservations, SurfaceConte
     overlayCoordinates(): SurfaceOverlayCoordinates;
     park(): void;
     parked(): boolean;
-    pasteRich(text: string, html: string | null): boolean;
+    pasteRich(text: string, html: string | null, rtf?: string): boolean;
     planRangeDeletion(range: SemanticSelection): {
         readonly ops: readonly TreeDocOp[];
         readonly replaceAt: SemanticPosition;
@@ -7083,6 +7083,8 @@ export interface TextMeasurer {
         height: number;
     };
     measure(text: string, style: ResolvedRunStyle): number;
+    // @internal
+    measureParts?(text: string, start: number, ends: readonly number[], style: ResolvedRunStyle): ArrayLike<number>;
     // @internal
     scriptMetrics?(style: ResolvedRunStyle): ResolvedRunStyle['scriptMetrics'];
     strikeoutMetrics?(style: ResolvedRunStyle): StrikeoutStrokePt | undefined;

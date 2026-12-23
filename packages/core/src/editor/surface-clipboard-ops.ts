@@ -231,7 +231,7 @@ export interface SurfaceClipboardOps {
     options?: { readonly requireFullFragment?: boolean; readonly fragmentOnly?: boolean }
   ): CopyFlavours;
   /** The paste router entry — fidelity order with continuous degrade to plain. */
-  pasteRichNow(text: string, html: string | null): boolean;
+  pasteRichNow(text: string, html: string | null, rtf?: string): boolean;
   /** Arm Cmd+Shift+V: the next paste inside the deadline routes plain. */
   armForcePlainPaste(): void;
 }
@@ -848,7 +848,7 @@ export function createSurfaceClipboardOps(
   }
 
   /** The paste router entry — fidelity order with continuous degrade to plain. */
-  function pasteRichNow(text: string, html: string | null): boolean {
+  function pasteRichNow(text: string, html: string | null, rtf?: string): boolean {
     const forcePlain =
       forcePlainPasteArmedAt !== null &&
       deps.now() - forcePlainPasteArmedAt < FORCE_PLAIN_PASTE_WINDOW_MS;
@@ -886,7 +886,7 @@ export function createSurfaceClipboardOps(
     // A text box takes the plain lane: an HTML-only payload brings its visible text there.
     const typed =
       placed && !forcePlain && html && text.trim() === '' ? plainTextFromHtml(html) || text : text;
-    const landed = routeRichPaste(typed, html, forcePlain);
+    const landed = routeRichPaste(typed, html, forcePlain, rtf);
     // A paste into a text box that lands nothing leaves the box, so the next key does not
     // replace the text the paste selected, and reports that it landed nothing: the store's
     // refusal, such as a locked content control, stays the published reason.
@@ -897,13 +897,18 @@ export function createSurfaceClipboardOps(
     return landed;
   }
 
-  function routeRichPaste(text: string, html: string | null, forcePlain: boolean): boolean {
+  function routeRichPaste(
+    text: string,
+    html: string | null,
+    forcePlain: boolean,
+    rtf?: string
+  ): boolean {
     // Read again: a paste into a text box takes the text box's plain lane.
     const richStory = (deps.richPasteAllowed?.() ?? true) && deps.storyScope().kind === 'body';
     if (
       richStory &&
       deps.pendingPaste?.(text, forcePlain ? null : html, () =>
-        routeRichPaste(text, html, forcePlain)
+        routeRichPaste(text, html, forcePlain, rtf)
       )
     )
       return true;
@@ -928,7 +933,7 @@ export function createSurfaceClipboardOps(
         },
         insertPlainText,
       },
-      { html, text, forcePlain }
+      { html, text, forcePlain, ...(rtf === undefined ? {} : { rtf }) }
     );
     if (lane === 'unsupported-content') {
       // Read again only on refusal: a chart refuses with the sentence hosts translate.

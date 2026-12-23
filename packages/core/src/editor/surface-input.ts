@@ -14,6 +14,7 @@ import type { PaginatedSurface } from './paginated-surface-contract.ts';
 
 import type { CopyFlavours } from './clipboard-copy-payload.ts';
 import { plainTextFromTransfer } from './clipboard-plain-text.ts';
+import { rtfForPictures } from './clipboard-rtf-pictures.ts';
 import { rememberEditorCopy } from './clipboard-editor-copy.ts';
 import {
   copyFlavoursForClipboard,
@@ -620,7 +621,11 @@ export function createClipboardHandlers(
     event.preventDefault();
     if (!text && !html) return;
     if (sync && !sync.adoptBeforeInput('insertFromPaste')) return;
-    surface.pasteRich(text, html.length > 0 ? html : null);
+    surface.pasteRich(
+      text,
+      html.length > 0 ? html : null,
+      rtfForPictures(html, event.clipboardData)
+    );
   };
 
   return {

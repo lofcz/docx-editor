@@ -838,8 +838,11 @@ export interface PaginatedSurface
    * or apply failures can degrade. Suggesting mode, non-body
    * stories and an armed force-plain all land on the plain lane. False when the payload
    * landed on no lane at all (nothing to insert).
+   *
+   * `rtf` is the `text/rtf` of the same clipboard. A word processor's HTML only names its
+   * pictures, and their bytes are in the RTF.
    */
-  pasteRich(text: string, html: string | null): boolean;
+  pasteRich(text: string, html: string | null, rtf?: string): boolean;
   /**
    * How many refusals the surface has published. Read it before a call, and pass it to
    * {@link PaginatedSurface.refusalSince} after: the call's own refusal, whatever else

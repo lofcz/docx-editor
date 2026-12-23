@@ -169,15 +169,16 @@ export function paragraphXml(para: HtmlParaProps, runs: readonly string[]): stri
   return `<w:p>${pPrXml(para)}${runs.join('')}</w:p>`;
 }
 
-/** Heading direct formatting: bold plus these sizes in half-points (h1=32pt … h6=14pt). */
-export const HEADING_SZ: Record<string, number> = {
-  h1: 64,
-  h2: 52,
-  h3: 44,
-  h4: 36,
-  h5: 32,
-  h6: 28,
-};
+const LINE_BREAK_ONLY = /^<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:br\/><\/w:r>$/;
+
+/**
+ * The pieces of a block without its last line break. HTML shows no line after a `<br>` that
+ * ends a block: `<div><br></div>` is one empty line, and `text<br>` is one line.
+ */
+export function withoutLastLineBreak(pieces: readonly string[]): readonly string[] {
+  const last = pieces[pieces.length - 1];
+  return last !== undefined && LINE_BREAK_ONLY.test(last) ? pieces.slice(0, -1) : pieces;
+}
 
 /** Append a page break: fold it into the previous paragraph when one exists. */
 export function appendPageBreak(out: string[]): void {

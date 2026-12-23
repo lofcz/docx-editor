@@ -2,16 +2,25 @@
 // HTML is size-capped before `DOMParser` creates an inert, detached document.
 // The allowlist walker has fixed node and depth limits.
 // It never attaches parsed nodes, executes markup, or fetches remote resources.
-// Hyperlinks pass `sanitizeHref`, and images accept bounded `data:` URIs only.
+// Hyperlinks pass `sanitizeHref`, and images accept only bounded bytes of the clipboard.
 // XML emission escapes all file-derived text and attributes.
-import { sanitizeHref, escapeXmlAttribute } from '../store/package/sinks.ts';
+import { escapeXmlAttribute } from '../store/package/sinks.ts';
+import { MAX_FRAGMENT_DECODED_BYTES } from '../store/store/tree-package-fragment.ts';
 import { projectHtmlImage } from './clipboard-html-images.ts';
+import {
+  blockContextInInline,
+  hyperlinkStartTag,
+  inlineContextOf,
+  openInlineContext,
+  piecesInContext,
+} from './clipboard-html-inline-context.ts';
 import {
   semanticHtmlListKind,
   semanticHtmlListStart,
   desktopListDefinitionsFromStyleText,
 } from './clipboard-html-numbering.ts';
-import { clipboardBookmarkName, isClipboardHyperlink } from './clipboard-html-links.ts';
+import { clipboardBookmarkName } from './clipboard-html-links.ts';
+import { clipboardPictures } from './clipboard-rtf-pictures.ts';
 import { createGestureMemo } from './clipboard-html-memo.ts';
 import {
   withCompleteFields,
@@ -30,8 +39,8 @@ import {
   type ClipboardNoteKind,
 } from './clipboard-html-notes.ts';
 import {
-  HEADING_SZ,
   appendPageBreak,
+  withoutLastLineBreak,
   isFurnitureOnly,
   paragraphXml,
   rPrXml,
@@ -57,7 +66,6 @@ import {
 import { isEquationPiece, prepareDesktopEquations } from './clipboard-html-equations.ts';
 import type { FlowContext, ListState, Projection } from './clipboard-html-projection.ts';
 import {
-  htmlRevisionOf,
   paragraphMarkRevisionXml,
   wrapInRevisions,
   wrapRevisionPieces,
@@ -65,7 +73,6 @@ import {
 import {
   applyParagraphPropertyChange,
   numberProjectedRevisionIds,
-  revisionContextOf,
   withMarkRevision,
 } from './clipboard-html-revision-context.ts';
 import { projectHtmlTable } from './clipboard-html-table-project.ts';
@@ -79,9 +86,16 @@ import {
   isDesktopPageBreakBlock,
   isDesktopPageBreakSpacer,
   desktopBlockSdtNodes,
+  wrapsBlocks,
 } from './clipboard-html-desktop-structure.ts';
 
-export interface HtmlProjectionLimits {
+/** What the clipboard holds beside the HTML. */
+export interface HtmlProjectionSources {
+  /** The `text/rtf` of a word processor, for the pictures that its HTML only names. */
+  readonly rtf?: string;
+}
+
+export interface HtmlProjectionLimits extends HtmlProjectionSources {
   /** UTF-8 size cap applied BEFORE parse. Default 4 MiB. */
   readonly maxHtmlBytes?: number;
   /** Walk cap: nodes visited past this stop contributing. Default 100,000. */
@@ -111,6 +125,8 @@ const DEFAULT_MAX_HTML_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_NODES = 100_000;
 const DEFAULT_MAX_DEPTH = 64;
 const DEFAULT_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+/** All pictures of one paste. A larger fragment is refused whole, and the text would land plain. */
+const MAX_MEDIA_BYTES = MAX_FRAGMENT_DECODED_BYTES * 0.75;
 
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
@@ -129,6 +145,21 @@ function allocateRel(
   const id = `rId${rels.length + 1}`;
   rels.push({ id, type, target, external });
   return id;
+}
+
+function allocateLink(p: Projection, ctx: FlowContext, target: string): string {
+  return allocateRel(p, `${R_NS}/hyperlink`, target, true, ctx.rels ?? p.rels);
+}
+
+/** The content with the bookmark that an `<a name>` or `<a id>` sets around it. */
+function bookmarked(anchor: Element, content: string, p: Projection): string {
+  const name = clipboardBookmarkName(anchor.getAttribute('name') || anchor.getAttribute('id'));
+  if (name === null) return content;
+  const id = String(p.nextBookmarkId++);
+  return (
+    `<w:bookmarkStart w:id="${id}" w:name="${escapeXmlAttribute(name)}"/>` +
+    `${content}<w:bookmarkEnd w:id="${id}"/>`
+  );
 }
 
 // --- Walk
@@ -237,6 +268,8 @@ function collectInline(
     if ((node.textContent ?? '').trim().length === 0 && node.children.length === 0) return;
   }
   if (tag === 'br') {
+    // A browser marks the end of a copied block with it. It shows no line.
+    if (node.classList.contains('Apple-interchange-newline')) return;
     const pageBreak =
       style.get('page-break-before')?.trim().toLowerCase() === 'always' ||
       style.get('break-before')?.trim().toLowerCase() === 'page';
@@ -249,27 +282,8 @@ function collectInline(
     );
     return;
   }
-  // A tracked `<ins>` / `<del>` is a revision, not underline or strike formatting.
-  const found = htmlRevisionOf(node, tag, p.desktopHtml);
-  // `w:del` cannot hold `w:ins`: an insertion inside a deletion is struck along with it.
-  const nested = found?.kind === 'ins' && ctx.revisions?.some((open) => open.kind === 'del');
-  const revision = nested ? null : found;
-  let taggedRun = found === null ? applyInlineTag(ctx.run, tag) : ctx.run;
-  const linkHref = tag === 'a' ? node.getAttribute('href') : null;
   const noteReference = tag === 'a' ? clipboardNoteReference(style) : null;
-  if (noteReference === null && isClipboardHyperlink(linkHref)) {
-    // The Hyperlink CHARACTER STYLE, not frozen direct formatting: the host's
-    // theme and style definitions then control the link's look.
-    taggedRun = { ...taggedRun, rStyle: 'Hyperlink' };
-  }
-  // Never mutate the shared context run: helpers return `base` by identity when idle.
-  const nextRun = applyElementRunProps(taggedRun, node);
-  const nextCtx: FlowContext = revisionContextOf(
-    { ...ctx, run: nextRun, pre: ctx.pre || tag === 'pre' },
-    node,
-    style,
-    revision
-  );
+  const { ctx: nextCtx, revision } = inlineContextOf(node, style, ctx, p.desktopHtml);
   if (revision !== null) {
     const inner: string[] = [];
     for (const child of Array.from(node.childNodes)) {
@@ -325,37 +339,21 @@ function collectInline(
     return;
   }
   if (tag === 'a') {
-    const href = node.getAttribute('href');
-    const bookmarkName = clipboardBookmarkName(
-      node.getAttribute('name') || node.getAttribute('id')
-    );
     const inner: string[] = [];
     for (const child of Array.from(node.childNodes)) {
       collectInline(child, depth + 1, nextCtx, inner, p);
     }
-    const anchor = href?.startsWith('#') ? clipboardBookmarkName(href.slice(1)) : null;
     let content = inner.join('');
-    // A hyperlink cannot sit inside `w:ins` / `w:del`; the revisions go inside it instead.
-    const linked = (): string =>
-      nextCtx.revisions === undefined ? content : wrapInRevisions(nextCtx.revisions, content);
-    if (anchor !== null) {
-      content = `<w:hyperlink w:anchor="${escapeXmlAttribute(anchor)}">${linked()}</w:hyperlink>`;
-    } else if (href !== null && !href.startsWith('#')) {
-      // A fragment-only href never becomes an EXTERNAL relationship: receivers treat
-      // that target as a URI and the click errors. Unstorable fragment names are
-      // mangled into bookmark names upstream, so this branch is URL-only.
-      const sanitized = sanitizeHref(href);
-      if (sanitized.ok && sanitized.href.length > 0) {
-        const relId = allocateRel(p, `${R_NS}/hyperlink`, sanitized.href, true, ctx.rels ?? p.rels);
-        content = `<w:hyperlink r:id="${relId}">${linked()}</w:hyperlink>`;
-      }
+    const link = hyperlinkStartTag(node.getAttribute('href'), (target) =>
+      allocateLink(p, ctx, target)
+    );
+    if (link !== null) {
+      // A hyperlink cannot sit inside `w:ins` / `w:del`; the revisions go inside it instead.
+      const linked =
+        nextCtx.revisions === undefined ? content : wrapInRevisions(nextCtx.revisions, content);
+      content = `${link}${linked}</w:hyperlink>`;
     }
-    if (bookmarkName !== null) {
-      const id = String(p.nextBookmarkId++);
-      content =
-        `<w:bookmarkStart w:id="${id}" w:name="${escapeXmlAttribute(bookmarkName)}"/>` +
-        `${content}<w:bookmarkEnd w:id="${id}"/>`;
-    }
+    content = bookmarked(node, content, p);
     if (content.length > 0) runs.push(content);
     return;
   }
@@ -379,24 +377,12 @@ function paragraphContextOf(
   const style = parseInlineStyle(element);
   const para: ParaProps = {};
   if (pageBreakBefore) para.pageBreakBefore = true;
-  const styleId = desktopParagraphStyleId(element, p.desktopHtml);
+  const styleId = desktopParagraphStyleId(element);
   if (styleId !== undefined) para.styleId = styleId;
   if (ctx.para.numPr) para.numPr = ctx.para.numPr;
   if (ctx.para.jc) para.jc = ctx.para.jc;
   if (ctx.para.bidi) para.bidi = true;
   let run = { ...ctx.run };
-  const heading = HEADING_SZ[tag];
-  // `docx-outline` marks a DIRECT w:outlineLvl on otherwise plain text: the
-  // writer's inline CSS already carries its real formatting, and the bold+size
-  // heading fallback would mint bold the source never had.
-  if (
-    heading !== undefined &&
-    styleId === undefined &&
-    !element.classList.contains('docx-outline')
-  ) {
-    run.bold = true;
-    run.szHalfPoints = heading;
-  }
   const pre = ctx.pre || tag === 'pre';
   if (tag === 'pre') run.font = 'Courier New';
   const mso = msoListNumPr(element, style, p, ctx.noteBody);
@@ -422,6 +408,7 @@ function paragraphContextOf(
     list: ctx.list,
     ...(ctx.noteBody ? { noteBody: ctx.noteBody } : {}),
     ...(ctx.rels ? { rels: ctx.rels } : {}),
+    ...openInlineContext(ctx),
   };
 }
 
@@ -438,7 +425,8 @@ function projectParagraph(
     return;
   }
   if (depth > p.maxDepth) return;
-  p.markRevision = null;
+  // Inside an open revision the whole paragraph changed, its mark included.
+  p.markRevision = ctx.revisions === undefined ? null : paragraphMarkRevisionXml(ctx.revisions);
   const next = paragraphContextOf(element, ctx, p, pageBreakBefore);
   projectFlow(Array.from(element.childNodes), depth + 1, next, p, out, true, undefined, false);
 }
@@ -560,7 +548,8 @@ function projectFlow(
     // Bare inline text consumes a pending clipboard page break like a block would,
     // so the break lands BEFORE the text, not appended after it.
     const para = pageBreak.pending ? { ...flushPara, pageBreakBefore: true } : flushPara;
-    out.push(paragraphXml(withMarkRevision(para, p), pending));
+    const pieces = piecesInContext(ctx, withoutLastLineBreak(pending));
+    out.push(paragraphXml(withMarkRevision(para, p), pieces));
     if (flushPara.pageBreakBefore) flushPara = { ...flushPara, pageBreakBefore: undefined };
     pageBreak.pending = false;
     pageBreak.skipSpacer = false;
@@ -619,29 +608,32 @@ function projectFlow(
         p.nodesLeft -= 1;
         continue;
       }
+      if (CONTAINER_TAGS.has(tag) || (tag === 'div' && hasBlockChild(node))) {
+        flush();
+        p.nodesLeft -= 1;
+        // A wrapper (`WordSection1`, a `<section>` of a web page): block flow continues
+        // through it, so page-break extraction and the spacer state must survive the descent.
+        // Its text formatting goes on in the blocks inside, as CSS inherits it. A break
+        // declared ON the wrapper carries to its first child paragraph.
+        const wrapperCtx = paragraphContextOf(node, ctx, p, false);
+        if (wrapperCtx.para.pageBreakBefore) pageBreak.pending = true;
+        projectFlow(
+          Array.from(node.childNodes),
+          depth + 1,
+          wrapperCtx,
+          p,
+          out,
+          false,
+          pageBreak,
+          extractPageBreakBlocks
+        );
+        continue;
+      }
       if (PARAGRAPH_TAGS.has(tag)) {
         flush();
         p.nodesLeft -= 1;
         if (pageBreak.pending && pageBreak.skipSpacer && isDesktopPageBreakSpacer(node)) {
           pageBreak.skipSpacer = false;
-          continue;
-        }
-        if (tag === 'div' && hasBlockChild(node)) {
-          // The section wrapper (`WordSection1`): block flow continues through it,
-          // so page-break extraction and the spacer state must survive the descent.
-          // A break declared ON the wrapper carries to its first child paragraph.
-          const wrapperCtx = paragraphContextOf(node, ctx, p, false);
-          if (wrapperCtx.para.pageBreakBefore) pageBreak.pending = true;
-          projectFlow(
-            Array.from(node.childNodes),
-            depth + 1,
-            wrapperCtx,
-            p,
-            out,
-            false,
-            pageBreak,
-            extractPageBreakBlocks
-          );
           continue;
         }
         const beforeParagraph = out.length;
@@ -672,19 +664,24 @@ function projectFlow(
         pageBreak.skipSpacer = false;
         continue;
       }
-      // A span wrapping block children behaves as a block container (browsers do the
-      // same for block-in-inline); flattened SDT wrappers rely on this transparency.
-      if (
-        CONTAINER_TAGS.has(tag) ||
-        blockSdtNodes !== null ||
-        (tag === 'span' && hasBlockChild(node))
-      ) {
+      // An inline element around blocks splits around each of them, as in a browser. Its
+      // formatting, link and tracked change go on in every paragraph inside.
+      const splits = blockSdtNodes === null && !p.equations.has(node) && wrapsBlocks(node);
+      if (splits || blockSdtNodes !== null) {
+        if (splits && tag === 'a') {
+          const bookmark = bookmarked(node, '', p);
+          if (bookmark.length > 0) pending.push(bookmark);
+        }
         flush();
         p.nodesLeft -= 1;
         projectFlow(
           blockSdtNodes ?? Array.from(node.childNodes),
           depth + 1,
-          ctx,
+          splits
+            ? blockContextInInline(node, elementStyle, ctx, p.desktopHtml, (target) =>
+                allocateLink(p, ctx, target)
+              )
+            : ctx,
           p,
           out,
           false,
@@ -833,6 +830,8 @@ function projectBlocks(html: string, limits: HtmlProjectionLimits): ProjectedBlo
     nodesLeft: maxNodes - equations.visited,
     maxDepth: limits.maxDepth ?? DEFAULT_MAX_DEPTH,
     maxImageBytes: limits.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES,
+    mediaBytesLeft: MAX_MEDIA_BYTES,
+    pictures: limits.rtf === undefined ? null : clipboardPictures(html, limits.rtf, body),
     desktopHtml: isDesktopClipboardHtml(html),
     truncated: false,
     lastMarkCovered: false,
@@ -961,7 +960,7 @@ function projectBlocks(html: string, limits: HtmlProjectionLimits): ProjectedBlo
 const projectionMemo = createGestureMemo<ProjectedBlocks>();
 
 function projectBlocksMemoized(html: string, limits: HtmlProjectionLimits): ProjectedBlocks {
-  const limitsKey = `${limits.maxHtmlBytes ?? ''}:${limits.maxNodes ?? ''}:${limits.maxDepth ?? ''}:${limits.maxImageBytes ?? ''}`;
+  const limitsKey = `${limits.maxHtmlBytes ?? ''}:${limits.maxNodes ?? ''}:${limits.maxDepth ?? ''}:${limits.maxImageBytes ?? ''}:${limits.rtf?.length ?? ''}`;
   return projectionMemo(html, limitsKey, () => projectBlocks(html, limits));
 }
 

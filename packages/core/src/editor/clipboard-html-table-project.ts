@@ -15,6 +15,7 @@ import {
 } from './clipboard-html-table-styles.ts';
 import { tableSide } from './clipboard-table-direction.ts';
 import { parseInlineStyle, tagOf } from './clipboard-html-styles.ts';
+import { openInlineContext } from './clipboard-html-inline-context.ts';
 import type { FlowContext, Projection } from './clipboard-html-projection.ts';
 
 const TABLE_TOTAL_TWIPS = 9360; // 6.5 inches, the default content width.
@@ -241,6 +242,7 @@ function projectCell(
     list: null,
     ...(ctx.noteBody ? { noteBody: ctx.noteBody } : {}),
     ...(ctx.rels ? { rels: ctx.rels } : {}),
+    ...openInlineContext(ctx),
   };
   const blocks: string[] = [];
   projectFlow(Array.from(cell.childNodes), depth + 2, cellCtx, p, blocks, true);

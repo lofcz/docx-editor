@@ -57,6 +57,7 @@ import {
   walkAll,
 } from './clipboard-fragment-defaults.ts';
 import { withParentBindings, withRequiredNamespaceBindings } from './tree-op-fragment.ts';
+import { planBuiltInStyles } from './clipboard-builtin-styles.ts';
 import { sanitizeFragmentBlocks } from './clipboard-fragment-sanitize.ts';
 import {
   carriesPastedRevisionId,
@@ -384,6 +385,17 @@ export function mergePasteResources(
     stylesToImport.push(
       withoutDefaultFlag(withRewrittenAttribute(style, WML_NAMESPACE_URI, 'styleId', fresh))
     );
+  }
+  // A fragment without a styles part names built-in styles only: the document resolves them.
+  if (!fragmentStyles.part) {
+    const plan = planBuiltInStyles(blocks, pkg, targetStyles);
+    for (const [id, own] of plan.ids) styleIdMap.set(id, own);
+    stylesToImport.push(...plan.definitions);
+    if (plan.hyperlink) {
+      pkg = plan.hyperlink(pkg);
+      targetStylesPart = relatedPart(pkg, pkg.mainDocumentPart, STYLES_REL, '/word/styles.xml');
+      targetStyles = stylesInfoOf(targetStylesPart);
+    }
   }
   // Unique names for every imported style whose name collides with a different target style.
   // A target without a `w:default` paragraph style takes its last paragraph style named

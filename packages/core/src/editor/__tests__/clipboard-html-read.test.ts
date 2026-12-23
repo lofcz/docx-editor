@@ -65,15 +65,18 @@ function openFragment(html: string): OpenedFragment {
 }
 
 describe('run and paragraph mapping', () => {
-  test('headings become bold direct formatting at built-in heading sizes', () => {
-    const { docXml, lastMarkCovered } = openFragment('<h1>Alpha</h1><h3>Beta</h3>');
-    expect(docXml).toContain('w:sz w:val="64"');
-    expect(docXml).toContain('w:sz w:val="44"');
-    expect(docXml).toContain('<w:b/>');
-    expect(docXml).toContain('Alpha');
-    expect(docXml).toContain('Beta');
-    expect(docXml).not.toContain('<w:pStyle');
-    expect(lastMarkCovered).toBe(false);
+  test('a heading of any page keeps its role and only the formatting it states', () => {
+    const { docXml, lastMarkCovered } = openFragment(
+      '<h1>Alpha</h1><h3 style="font: 700 24px / 1.5 &quot;Open Sans&quot;, Arial">Beta</h3>'
+    );
+    expect(docXml).toContain(
+      '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Alpha</w:t></w:r></w:p>'
+    );
+    expect(docXml).toContain('<w:pStyle w:val="Heading3"/>');
+    expect(docXml).toContain('<w:rFonts w:ascii="Open Sans" w:hAnsi="Open Sans"/><w:b/>');
+    expect(docXml).toContain('<w:sz w:val="36"/>');
+    expect(docXml).toContain('w:line="360" w:lineRule="auto"');
+    expect(lastMarkCovered).toBe(true);
   });
 
   test('a Heading class on a heading tag maps to the style in every dialect', () => {

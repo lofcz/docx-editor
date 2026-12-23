@@ -197,6 +197,18 @@ const STYLES =
   `</w:style>` +
   `</w:styles>`;
 
+let builtIn: ReadonlyMap<string, string> | null = null;
+
+/** The `w:style` XML of one style of the built-in gallery, or null for another id. */
+export function builtInStyleXml(styleId: string): string | null {
+  builtIn ??= new Map(
+    [...STYLES.matchAll(/<w:style [^>]*w:styleId="([^"]+)">.*?<\/w:style>/g)].map(
+      (match) => [match[1]!, match[0]] as const
+    )
+  );
+  return builtIn.get(styleId) ?? null;
+}
+
 // US Letter with one-inch margins — the geometry of the standard blank template.
 const DOCUMENT =
   `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +

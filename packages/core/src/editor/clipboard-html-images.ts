@@ -4,6 +4,7 @@
 
 import { sniffImageMime, validateRasterHeader } from '../store/package/image-resources.ts';
 import { clipboardDecodeBase64 } from './clipboard-html-base64.ts';
+import { isFileSource, type ClipboardPictures } from './clipboard-rtf-pictures.ts';
 import { imageDimensionPx, parseInlineStyle } from './clipboard-html-styles.ts';
 
 const PIC_NS = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
@@ -30,6 +31,9 @@ function clamp(value: number, low: number, high: number): number {
 /** The projection state slice the image lane reads and advances. */
 export interface HtmlImageProjectionState {
   readonly maxImageBytes: number;
+  /** What all pictures together may still take: the fragment they travel in is bounded. */
+  mediaBytesLeft: number;
+  readonly pictures: ClipboardPictures | null;
   readonly desktopHtml: boolean;
   imageCount: number;
   docPrId: number;
@@ -39,7 +43,18 @@ export interface HtmlImageProjectionState {
   readonly mediaBySrc: Map<string, string>;
 }
 
-/** Project a `data:` image into a media part + rel + inline `w:drawing` run. */
+/** The bytes the clipboard holds for a picture. Never fetches. */
+function sourceBytes(
+  element: Element,
+  src: string,
+  p: HtmlImageProjectionState
+): Uint8Array | null {
+  const match = DATA_IMAGE_RE.exec(src);
+  if (match) return clipboardDecodeBase64(match[1]!, p.maxImageBytes);
+  return isFileSource(src) ? (p.pictures?.bytesOf(element, p.mediaBytesLeft) ?? null) : null;
+}
+
+/** Project an image that the clipboard carries into a media part + rel + inline `w:drawing` run. */
 export function projectHtmlImage(
   element: Element,
   runs: string[],
@@ -48,13 +63,12 @@ export function projectHtmlImage(
 ): void {
   const src = element.getAttribute('src');
   if (src === null || src.length > p.maxImageBytes * 2) return;
-  const match = DATA_IMAGE_RE.exec(src);
-  if (!match) return; // External/blob/http sources drop with no fetch.
   // A repeated src reuses its media part: one decode, one part, one rel per use.
   const cachedPart = p.mediaBySrc.get(src);
   const cachedBytes = cachedPart === undefined ? undefined : p.media.get(cachedPart);
-  const bytes = cachedBytes ?? clipboardDecodeBase64(match[1]!, p.maxImageBytes);
+  const bytes = cachedBytes ?? sourceBytes(element, src, p);
   if (bytes === null || bytes === undefined) return;
+  if (cachedBytes === undefined && bytes.length > p.mediaBytesLeft) return;
   const sniffed = sniffImageMime(bytes);
   const extension = IMAGE_EXTENSIONS.get(sniffed);
   if (extension === undefined) return;
@@ -68,8 +82,15 @@ export function projectHtmlImage(
       : null;
 
   const style = parseInlineStyle(element);
-  let widthPx = imageDimensionPx(element, style, 'width', p.desktopHtml);
-  let heightPx = imageDimensionPx(element, style, 'height', p.desktopHtml);
+  // The attributes of a word processor's `<img>` count points or pixels, by the system it runs
+  // on. The shape beside the picture states points.
+  const shape = p.pictures?.sizeOf(element);
+  let widthPx = shape?.widthPt
+    ? shape.widthPt / 0.75
+    : imageDimensionPx(element, style, 'width', p.desktopHtml);
+  let heightPx = shape?.heightPt
+    ? shape.heightPt / 0.75
+    : imageDimensionPx(element, style, 'height', p.desktopHtml);
   // A sniffed image whose header does not parse keeps its declared CSS extents,
   // completing a missing axis at the 3:2 fallback ratio.
   if (header !== null) {
@@ -95,6 +116,7 @@ export function projectHtmlImage(
     p.imageCount += 1;
     partName = `word/media/image${p.imageCount}.${extension}`;
     p.media.set(partName, bytes);
+    p.mediaBytesLeft -= bytes.length;
     p.mediaBySrc.set(src, partName);
     if (!p.mediaExtensions.has(extension)) p.mediaExtensions.set(extension, sniffed);
   }
