@@ -83,8 +83,8 @@ function mount(observer?: SurfacePaintObserver) {
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
-test('an Enter leaves the sheet out of view for the pause after the keys', async () => {
-  const { surface, sheet, text, fresh, built } = mount();
+test('an Enter leaves the sheet out of view until the reader scrolls', async () => {
+  const { surface, scroller, sheet, text, fresh, built } = mount();
   await built(2);
   const before = text(2);
   const element = sheet(2);
@@ -98,8 +98,11 @@ test('an Enter leaves the sheet out of view for the pause after the keys', async
   surface.splitParagraph();
   expect(text(1)).toBe(fresh(1));
   expect(text(2)).toBe(before);
-  await pause(2300);
-  expect(text(2)).toBe(fresh(2));
+  // No clock paints it. The first bit of a scroll does, before the sheet comes into view.
+  await pause(400);
+  expect(text(2)).toBe(before);
+  scroller.scrollTop += 1;
+  await built(2);
   expect(sheet(2)).toBe(element);
 });
 
@@ -123,12 +126,12 @@ test('a scroll and the caret bring a waiting sheet up to date at once', async ()
 
 test('a scroll paints what is in view, and the next sheet grows after each frame', async () => {
   const frames: (ReadonlySet<number> | undefined)[] = [];
-  const { surface, goTo, sheet, text, fresh } = mount({
+  const { surface, goTo, sheet, text, fresh, built } = mount({
     leavesWaitingPages: true,
     beforePaint() {},
     afterPaint: ({ waitingPages }) => void frames.push(waitingPages),
   });
-  await frame();
+  // At once, while a step still has its first size. A later one can hold a whole sheet of short lines.
   goTo(3);
   await frame();
   const seen: string[] = [];
@@ -161,8 +164,7 @@ test('a scroll paints what is in view, and the next sheet grows after each frame
   surface.setSelection({ anchor: caret, head: caret });
   surface.splitParagraph();
   expect(text(5)).toBe(fresh(5));
-  await pause(2500);
-  expect(text(6)).toBe(fresh(6));
+  await built(6);
 });
 
 test('a view that follows the caret wakes no waiting sheet, and a reader who scrolls does', async () => {
@@ -199,7 +201,7 @@ test('a view that follows the caret wakes no waiting sheet, and a reader who scr
 test('a paint that must repaint every sheet names none as waiting', async () => {
   const frames: (ReadonlySet<number> | undefined)[] = [];
   const kept: number[][] = [];
-  const { surface, text, fresh, built } = mount({
+  const { surface, scroller, text, fresh, built } = mount({
     leavesWaitingPages: true,
     beforePaint: (retained) => void kept.push([...(retained ?? [])]),
     afterPaint: ({ waitingPages }) => void frames.push(waitingPages),
@@ -220,8 +222,9 @@ test('a paint that must repaint every sheet names none as waiting', async () => 
   const waiting = [...(frames.at(-1) ?? [])];
   expect(kept.at(-1)!.includes(2)).toBe(waiting.includes(2));
   expect(text(2) === fresh(2)).toBe(!waiting.includes(2));
-  await pause(2300);
-  expect(text(2)).toBe(fresh(2));
+  scroller.scrollTop += 1;
+  await built(2);
+  await pause(50);
   expect(frames.at(-1)).toBeUndefined();
 });
 
@@ -229,7 +232,7 @@ test('a host that borrows elements gets every sheet up to date until it says oth
   for (const leavesWaitingPages of [undefined, true]) {
     const frames: (ReadonlySet<number> | undefined)[] = [];
     const kept: number[][] = [];
-    const { surface, text, fresh, built } = mount({
+    const { surface, scroller, text, fresh, built } = mount({
       ...(leavesWaitingPages ? { leavesWaitingPages } : {}),
       beforePaint: (retained) => void kept.push([...(retained ?? [])]),
       afterPaint: ({ waitingPages }) => void frames.push(waitingPages),
@@ -239,8 +242,9 @@ test('a host that borrows elements gets every sheet up to date until it says oth
     expect(text(2) === fresh(2)).toBe(!leavesWaitingPages);
     expect([...(frames.at(-1) ?? [])]).toEqual(leavesWaitingPages ? [2] : []);
     expect(kept.at(-1)!.includes(2)).toBe(!!leavesWaitingPages);
-    await pause(2300);
-    expect(text(2)).toBe(fresh(2));
+    scroller.scrollTop += 1;
+    await built(2);
+    await pause(50);
     expect(frames.at(-1)).toBeUndefined();
   }
 });

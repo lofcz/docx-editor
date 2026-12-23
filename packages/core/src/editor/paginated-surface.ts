@@ -3070,10 +3070,14 @@ export function mountPaginatedSurface(
     }),
     now,
   });
+  let seenTop = 0;
+  let scrolledDown = true;
   /** Who moved the view to where it stands: the surface itself, to show the caret, or the reader. */
   function scrolledBy(): ScrolledBy {
-    const top = surfaceScroller(container)?.scrollTop;
-    return top !== undefined && caretView.placed(top) ? 'caret' : 'reader';
+    const top = surfaceScroller(container)?.scrollTop ?? 0;
+    if (top !== seenTop) scrolledDown = top > seenTop;
+    seenTop = top;
+    return caretView.placed(top) ? 'caret' : 'reader';
   }
   /** The sheets that a paint leaves for later, or null when it paints all of them. */
   function sheetsForLater(
@@ -3099,6 +3103,7 @@ export function mountPaginatedSurface(
       near: viewportSet,
       inView: () => visiblePages(true, anchoredTop, caretPage, 0),
       scrolled,
+      down: scrolledDown,
     });
   }
   /** An edit may move the caret within the same page without going through `setSelection`. */
