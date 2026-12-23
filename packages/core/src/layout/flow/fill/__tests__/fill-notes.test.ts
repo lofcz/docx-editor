@@ -190,6 +190,7 @@ export function fillStory({ body, notes }: NoteStory, compatibilityMode: number)
           width,
           top: 0,
           bottom: height,
+          edge: height,
           opensPage: true,
           arrivesMoved: false,
         },
@@ -291,7 +292,9 @@ test('the first part of a note is on the page of its line, and no note is lost',
       opened.push(...here);
     }
     expect(opened).toEqual(
-      blocks.flatMap(({ box: { profile } }) => profile.notes?.map(({ note }) => note) ?? [])
+      blocks.flatMap(({ box: { profile } }) =>
+        profile.kind === 'paragraph' ? profile.notes.map(({ note }) => note) : []
+      )
     );
   }
 }, 120_000);

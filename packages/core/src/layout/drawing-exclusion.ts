@@ -24,7 +24,7 @@ import {
 } from './cell-anchor-layout.ts';
 import { followsParagraphTop } from './following-anchor-tops.ts';
 import { drawingGeometryFromProjection } from './drawing-geometry.ts';
-import { paintLayerOf, sortDrawingsForPaint, type DrawingPaintLayer } from './drawing-overlap.ts';
+import { paintLayerOf, type DrawingPaintLayer } from './drawing-overlap.ts';
 import { paragraphBandTop, topAndBottomBandAnchorY } from './top-and-bottom-clearance.ts';
 import {
   DEFAULT_REVISION_DISPLAY_MODE,

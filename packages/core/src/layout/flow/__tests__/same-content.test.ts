@@ -8,7 +8,7 @@ import {
   createFixedMeasurer,
   createLayoutSession,
   layoutSemanticDocument,
-  type BlockLayoutOptions,
+  type SemanticLayoutOptions,
 } from '../../index.ts';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { story } from '../fill/__tests__/table-stories.ts';
@@ -21,7 +21,7 @@ setDefaultTimeout(60_000);
 
 interface Story {
   readonly part: OoxmlPart;
-  readonly options: Pick<BlockLayoutOptions, 'measurer' | 'geometry'>;
+  readonly options: Pick<SemanticLayoutOptions, 'measurer' | 'geometry'>;
 }
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';

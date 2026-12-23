@@ -401,7 +401,7 @@ export function startOpeningSlices(
     if (intent && rollback) {
       rollback();
       // The text is the same: the replacement goes as far as this pass would have gone.
-      if (intent === 'same-text') host.setLimit(cut);
+      if (intent === 'same-text' && cut !== null) host.setLimit(cut);
     } else drainLayoutSteps(paused);
     rollback = null;
   };

@@ -1143,8 +1143,8 @@ class DrawingRoom implements FloatRoom {
   ): void {
     const { context } = this.layout;
     const columns = this.layout.columnsOf(region.section);
-    const { options, measurer } = context;
-    const { paragraph, indent, available, props, alignment } = entry;
+    const { options } = context;
+    const { paragraph, indent, available } = entry;
     const { to } = part;
     const end = endAmong(broken, part.from, to);
     const range = {

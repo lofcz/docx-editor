@@ -105,7 +105,6 @@ export function* paginateTableInFlowSteps(
     anchorFrames,
     verticalAnchorFrames,
     styleCascade,
-    deps: flowDeps,
     shiftAnchor,
     publishFragment,
   } = flow;

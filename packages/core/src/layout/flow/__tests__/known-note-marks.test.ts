@@ -2,7 +2,7 @@
 // are asked by it, and each new object is read whole.
 
 import { expect, test } from 'bun:test';
-import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
+import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { applyTreeOp, type TreeDocOp } from '../../../store/store/tree-ops.ts';
 import { createLayoutSession, layoutSemanticDocument } from '../../index.ts';
 import { document } from './document-stories.ts';
@@ -28,10 +28,10 @@ test('an Enter, a letter and a join without a reference leave the marks as they 
       layoutSemanticDocument(part, (revision += 1), { ...options, session });
       return session.story!.notes?.marks;
     };
-    const paragraphs = (own: OoxmlPart) =>
-      (own.root.children[0] as OoxmlElement).children.filter(
-        (child): child is OoxmlElement => child.kind === 'paragraph'
-      );
+    const paragraphs = (own: OoxmlPart) => {
+      const blocks: readonly OoxmlNode[] = (own.root.children[0] as OoxmlElement).children;
+      return blocks.filter((child): child is OoxmlElement => child.kind === 'paragraph');
+    };
     const marks = marksAfter();
     if (!marks) continue;
     cases += 1;

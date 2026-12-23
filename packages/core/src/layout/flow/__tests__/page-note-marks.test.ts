@@ -86,7 +86,12 @@ function pagesOf(seed: number) {
     compatibilityMode: 15,
     notes: input,
   });
-  const sections = paragraphSectionIndexOf(document, enumerateDocumentSections(document));
+  const sections = paragraphSectionIndexOf(
+    document,
+    enumerateDocumentSections(document),
+    'all-markup',
+    undefined
+  );
   const hits = buildPageRefHits(collectBodyNoteReferences(document, 'all-markup'), sections);
   return { pages, hits, input };
 }

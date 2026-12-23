@@ -81,7 +81,7 @@ describe('an authored header picture watermark', () => {
     for (const { drawing, box } of pictures(layout)) {
       expectCentered(box);
       expect(drawing.resource.kind).toBe('ready');
-      expect(JSON.stringify([drawing.groupPicture, drawing.name])).not.toContain('C:/images');
+      expect(JSON.stringify({ ...drawing, resource: null })).not.toContain('C:/images');
     }
   });
 

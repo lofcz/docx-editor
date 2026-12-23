@@ -21,7 +21,13 @@ import { columnFiller } from './fill-column.ts';
 import { fillBesideDrawings } from './floats/drawing-room.ts';
 import type { FlowRules } from './flow-rules.ts';
 import { fillBesideNotes, notesFillPage } from './note-room.ts';
-import { faultKindOf, PageFaultError, WaitingNotes, type PageFaultRemedy } from './page-fault.ts';
+import {
+  faultKindOf,
+  PageFaultError,
+  WaitingNotes,
+  type PageFault,
+  type PageFaultRemedy,
+} from './page-fault.ts';
 import type { FloatRoom, NoteRoom } from './page-parts.ts';
 import { tableRules } from './table-rows.ts';
 
@@ -205,7 +211,12 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
     const first = start.at ? blockAt(reader, start.at.block) : undefined;
     const block = first?.box.profile.kind ?? 'carried';
     const tell = (remedy: PageFaultRemedy): void => {
-      const fault = { kind, block, remedy, ...(kind === 'exception' ? { error } : {}) };
+      const fault: PageFault = {
+        kind,
+        block,
+        remedy,
+        ...(kind === 'exception' ? { error } : {}),
+      };
       if (rules.onFault?.(fault) === false) throw error;
     };
     const nearest = error instanceof PageFaultError ? error.nearest : undefined;

@@ -4,7 +4,7 @@
 // insertion site and calls in here.
 
 import { isFldChar } from '../package/field-nodes.ts';
-import type { OoxmlElement, OoxmlNode, OoxmlParagraphNode } from '../package/ooxml-tree.ts';
+import type { OoxmlNode, OoxmlParagraphNode } from '../package/ooxml-tree.ts';
 import { directParentOf } from './paragraph-holders.ts';
 import { inlineContainersOf } from './tree-op-nodes.ts';
 import {

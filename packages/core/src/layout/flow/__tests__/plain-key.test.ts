@@ -2,7 +2,7 @@
 // take the new lines where the old ones stood.
 
 import { expect, setDefaultTimeout, test } from 'bun:test';
-import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
+import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { applyTreeOp } from '../../../store/store/tree-ops.ts';
 import { createLayoutSession, layoutSemanticDocument, type SemanticLayout } from '../../index.ts';
 import { layoutFrame } from '../../layout-frame.ts';
@@ -19,6 +19,10 @@ const KINDS: readonly (readonly [string, Wanted])[] = [
   ['columns', { columns: true }],
 ];
 
+/** The blocks of the body. */
+const bodyOf = (part: OoxmlPart): readonly OoxmlNode[] =>
+  (part.root.children[0] as OoxmlElement).children;
+
 const lengthOf = (node: OoxmlElement): number =>
   node.children.reduce(
     (sum, child) => sum + (child.kind === 'textValue' ? child.value.length : lengthOf(child)),
@@ -26,8 +30,7 @@ const lengthOf = (node: OoxmlElement): number =>
   );
 
 function typed(part: OoxmlPart, random: ReturnType<typeof randomFrom>): OoxmlPart {
-  const body = part.root.children[0] as OoxmlElement;
-  const texts = body.children.filter(
+  const texts = bodyOf(part).filter(
     (child): child is OoxmlElement => child.kind === 'paragraph' && lengthOf(child) > 3
   );
   if (texts.length === 0) return part;
@@ -84,8 +87,6 @@ for (const [name, wanted] of KINDS)
     expect(still).toBeGreaterThan(0);
     expect(framed).toBeGreaterThan(keys / 2);
   });
-
-const bodyOf = (part: OoxmlPart) => (part.root.children[0] as OoxmlElement).children;
 
 for (const [name, wanted] of KINDS)
   test(`${name}: the first letter after an Enter, and its deletion, stand as on fresh pages`, () => {

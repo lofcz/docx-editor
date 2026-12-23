@@ -38,7 +38,11 @@ function withReferences(body: string, random: Random): string {
 const TWO_COLUMNS =
   '<w:p><w:pPr><w:sectPr><w:pgSz w:w="6400" w:h="4400"/><w:pgMar w:top="200" w:right="200" w:bottom="200" w:left="200" w:header="0" w:footer="0" w:gutter="0"/><w:cols w:num="2" w:space="200"/></w:sectPr></w:pPr></w:p><w:p/>';
 
-const elementsIn = ({ children }: OoxmlElement): readonly OoxmlElement[] =>
+const elementsIn = ({
+  children,
+}: {
+  readonly children: readonly OoxmlNode[];
+}): readonly OoxmlElement[] =>
   children.filter((child): child is OoxmlElement => child.kind !== 'textValue');
 const textIn = (node: OoxmlNode): string =>
   node.kind === 'textValue' ? node.value : node.children.map(textIn).join('');

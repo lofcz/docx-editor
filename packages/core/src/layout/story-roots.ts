@@ -715,8 +715,6 @@ function blockSplice(
 
 /** The list with every run of changed children put in, or undefined when one reaches further. */
 function splicedBlocks(
-  previous: readonly OoxmlNode[],
-  children: readonly OoxmlNode[],
   splices: ChildSplices,
   blocks: OoxmlElement[],
   spliceOf: (splice: ChildSplice) => BlockSplice | undefined
@@ -813,7 +811,7 @@ function carriedBlocks(
   const blocks =
     replaced ??
     (allowSplices
-      ? splicedBlocks(previous, children, childSplices(previous, children), lastList, (splice) =>
+      ? splicedBlocks(childSplices(previous, children), lastList, (splice) =>
           blockSplice(previous, children, splice, lastList, flow, reachesFields, styles)
         )
       : undefined);

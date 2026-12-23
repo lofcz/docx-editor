@@ -747,7 +747,7 @@ export function attachContentControlBoundaries(
     same: sameBoundaryRecord,
     ...(work ? { onPage: () => void (work.pageFragments += 1) } : {}),
   });
-  const { contentControls, byPage } = placement;
+  const { contentControls } = placement;
 
   const { given, shown } = withLists(layout.pages, placement, known, anew);
   let samePages = true;
