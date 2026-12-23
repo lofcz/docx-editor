@@ -41,6 +41,7 @@ import { tableStepPlan } from './surface-table-keyboard-move.ts';
 import { createTableColumnHandle } from './surface-table-column-handle.ts';
 import { createTableRowHandle } from './surface-table-row-handle.ts';
 import { icon } from './surface-table-handle-menu.ts';
+import { watchSize } from './surface-watched-size.ts';
 import { createTableGripMenu } from './surface-table-grip-menu.ts';
 import type { TableMenuRequests } from './table-menu-chrome.ts';
 import { partOfTableIn } from './surface-table-story.ts';
@@ -154,8 +155,10 @@ export function createSurfaceTableSelectHandle(
     applyTableCommandPlan: (plan) => host.applyTableCommandPlan(plan),
   });
   // The row controls share this sheet: they also have to outlive the furniture's hover repaints.
-  const rowHandle = createTableRowHandle({ ...host, frames: timers });
-  const columnHandle = createTableColumnHandle({ ...host, frames: timers });
+  const controls = { ...host, frames: timers, resized: () => update() };
+  const rowHandle = createTableRowHandle(controls);
+  const columnHandle = createTableColumnHandle(controls);
+  const unwatchLayer = watchSize(layer, controls.resized);
 
   const button = layer.ownerDocument.createElement('button');
   button.type = 'button';
@@ -389,6 +392,7 @@ export function createSurfaceTableSelectHandle(
       drag.destroy();
       rowHandle.destroy();
       columnHandle.destroy();
+      unwatchLayer();
       unlisten();
       layer.removeEventListener('keydown', onLayerKeyDown);
       layer.remove();

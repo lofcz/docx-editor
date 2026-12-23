@@ -43,6 +43,7 @@ import { paragraphMaybeInTableCell } from './caret-table-candidate.ts';
 import type { HostTimers } from './host-realm.ts';
 import type { SurfaceEditingMode } from './paginated-surface-contract.ts';
 import type { SurfaceHostListeners } from './surface-host-listeners.ts';
+import { sizeOf, watchSize } from './surface-watched-size.ts';
 import { markTableChromeControl } from './surface-table-chrome-refusal.ts';
 import { icon, type HandleMenuRow } from './surface-table-handle-menu.ts';
 import { createTableGripMenu } from './surface-table-grip-menu.ts';
@@ -82,6 +83,8 @@ const PILL_GAP_PX = 2;
 const refusedMove = (reason: string): MovePlan => ({ ok: false, code: 'unsupported', reason });
 
 export interface TableColumnHandleHost {
+  /** A control changed its size: every control beside the table finds its place again. */
+  resized(): void;
   readonly pagesLayer: HTMLElement;
   readonly layer: HTMLElement;
   readonly listeners: SurfaceHostListeners;
@@ -730,8 +733,8 @@ export function createTableColumnHandle(host: TableColumnHandleHost): TableColum
     // The part's node index answers for body text without the layout's table index.
     if (!paragraphMaybeInTableCell(host.session().part(), id)) return null;
     if (!tableContextAt(layout, id)) return null;
-    for (let i = 0; i < layout.pages.length; i++) {
-      const rows = tableOccurrencesOnPage(layout, i);
+    for (const index of pagesOf(layout).indexesNaming(id)) {
+      const rows = tableOccurrencesOnPage(layout, index);
       if (!rows.length) continue;
       let known = caretColumns.get(rows);
       if (known?.id !== id) {
@@ -816,12 +819,13 @@ export function createTableColumnHandle(host: TableColumnHandleHost): TableColum
     // Centered on the column, but inside the table's side edges: the row pill hangs outside
     // one side edge and the table grip outside the other top corner, so a narrow edge column
     // moves the pill inward and it never meets either.
-    const half = pill.offsetWidth / 2;
+    const { width: pillWidth, height } = sizeOf(pill);
+    const half = pillWidth / 2;
     // A row pill moved inward at a narrow page margin reaches past the table edge: keep clear
     // of its inner side too.
     const rowPill = rowPillIn(layer);
     const rowPillX = rowPill
-      ? rowPillInnerX(tableLeft, tableRight, shown!.rtl, rowPill.offsetWidth, layer.clientWidth)
+      ? rowPillInnerX(tableLeft, tableRight, shown!.rtl, sizeOf(rowPill).width, sizeOf(layer).width)
       : null;
     const [rowSide, gripSide] = shown!.rtl
       ? [Math.min(tableRight, rowPillX ?? tableRight), tableLeft - TABLE_GRIP_GAP_PX]
@@ -833,7 +837,7 @@ export function createTableColumnHandle(host: TableColumnHandleHost): TableColum
     const tableTop = (placed.origin.y + table.box.y) * scale;
     const pageTop = (pagesOf(host.read().layout).page(placed.occ.pageIndex)?.top ?? 0) * scale;
     pill.style.left = `${centerX}px`;
-    pillHeight = pill.offsetHeight;
+    pillHeight = height;
     const bottomY = columnPillBottomY(tableTop, pageTop, pillHeight);
     pillOverlap = Math.max(0, bottomY - tableTop);
     pill.style.top = `${bottomY}px`;
@@ -947,6 +951,7 @@ export function createTableColumnHandle(host: TableColumnHandleHost): TableColum
   }
 
   const unlistenMove = host.listeners.onDocument('pointermove', onPointerMove);
+  const unwatch = watchSize(pill, () => host.resized());
 
   return {
     update,
@@ -956,6 +961,7 @@ export function createTableColumnHandle(host: TableColumnHandleHost): TableColum
       clearHideTimer();
       finish();
       unlistenMove();
+      unwatch();
       pill.remove();
     },
   };

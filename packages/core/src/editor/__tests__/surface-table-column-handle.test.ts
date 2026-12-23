@@ -40,7 +40,10 @@ const SPANNED =
   `${row(2)}</w:tbl>`;
 
 const containers: HTMLElement[] = [];
+let restore: (() => void) | undefined;
 afterEach(() => {
+  restore?.();
+  restore = undefined;
   document.getSelection()?.removeAllRanges();
   for (const container of containers.splice(0)) container.remove();
 });
@@ -238,12 +241,19 @@ describe('the column controls', () => {
   });
 
   test('move down onto the first row at a narrow page top, and let presses on its text through', () => {
+    // A pill taller than the room above the table: it must move down to stay on the page.
+    const height = 300;
+    const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!;
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.matches('.docx-table-column-controls') ? height : own.get!.call(this);
+      },
+    });
+    restore = () => Object.defineProperty(HTMLElement.prototype, 'offsetHeight', own);
     const mounted = mount();
     mounted.caretIn('B2');
     const pill = mounted.pill()!;
-    // A pill taller than the room above the table: it must move down to stay on the page.
-    const height = 300;
-    Object.defineProperty(pill, 'offsetHeight', { configurable: true, get: () => height });
     Object.defineProperty(pill, 'getBoundingClientRect', {
       configurable: true,
       value: () => {

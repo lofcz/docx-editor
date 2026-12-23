@@ -41,6 +41,7 @@ import type { HostTimers } from './host-realm.ts';
 import type { SurfaceEditingMode } from './paginated-surface-contract.ts';
 import { createDragAutoScroll } from './surface-drag-autoscroll.ts';
 import type { SurfaceHostListeners } from './surface-host-listeners.ts';
+import { sizeOf, watchSize } from './surface-watched-size.ts';
 import { partOfTableIn } from './surface-table-story.ts';
 import { markTableChromeControl } from './surface-table-chrome-refusal.ts';
 import type { TableHandleCommand, TableInsertHit } from './surface-table-hover-plans.ts';
@@ -87,6 +88,8 @@ const ROW_REACH_PX = 72;
 const HOVER_HIDE_MS = 120;
 
 export interface TableRowHandleHost {
+  /** A control changed its size: every control beside the table finds its place again. */
+  resized(): void;
   readonly pagesLayer: HTMLElement;
   readonly layer: HTMLElement;
   readonly listeners: SurfaceHostListeners;
@@ -761,7 +764,13 @@ export function createTableRowHandle(host: TableRowHandleHost): TableRowHandle {
     bar.dataset.side = rtl ? 'right' : 'left';
     // Attached before it is measured, so the first paint already stays inside the layer.
     if (bar.parentNode !== layer) layer.append(bar);
-    const innerX = rowPillInnerX(tableLeft, tableRight, rtl, bar.offsetWidth, layer.clientWidth);
+    const innerX = rowPillInnerX(
+      tableLeft,
+      tableRight,
+      rtl,
+      sizeOf(bar).width,
+      sizeOf(layer).width
+    );
     bar.style.left = `${innerX}px`;
     bar.style.top = `${rowTop + rowHeight / 2}px`;
   }
@@ -822,6 +831,7 @@ export function createTableRowHandle(host: TableRowHandleHost): TableRowHandle {
   }
 
   const unlistenMove = host.listeners.onDocument('pointermove', onPointerMove);
+  const unwatch = watchSize(bar, () => host.resized());
 
   return {
     update,
@@ -830,6 +840,7 @@ export function createTableRowHandle(host: TableRowHandleHost): TableRowHandle {
       finish();
       menu.destroy();
       unlistenMove();
+      unwatch();
       bar.remove();
     },
   };
