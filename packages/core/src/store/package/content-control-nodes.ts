@@ -23,6 +23,7 @@
 // zero-click load of a target an untrusted file chose.
 
 import { isAtomicContentControl } from './atomic-content-control.ts';
+import { childSplices } from './child-edits.ts';
 import { CONTROL, paragraphContentFlags } from './paragraph-content-flags.ts';
 import { inlineCharacterTextOf } from './hyphen-text.ts';
 import { hardBreakKind } from './hard-break.ts';
@@ -685,14 +686,13 @@ export function carryEmptyContentControlsAcrossRunPropertyEdit(
 }
 
 /**
- * Editing w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) or replacing a node without controls, such as
- * a w:p (CT_P, §17.3.1.22) or the w:pPr that an Enter writes (CT_PPr, §17.3.1.26), preserves
- * sibling w:sdt nodes (CT_SdtBlock or CT_SdtRun, §§17.5.2.29 and 17.5.2.31). A rebuilt ancestor
- * control gets a fresh entry in the same place. Use only on the unique-id path, where siblings
- * keep identity.
+ * An edit that brings and takes no control, such as typing in w:t (CT_Text, ECMA-376 Part 1
+ * §17.3.3.31), an Enter or a join of w:p (CT_P, §17.3.1.22), preserves the w:sdt nodes beside it
+ * (CT_SdtBlock or CT_SdtRun, §§17.5.2.29 and 17.5.2.31). A rebuilt ancestor control gets a fresh
+ * entry in the same place. Use only on the unique-id path, where siblings keep identity.
  * @internal
  */
-export function carryControlsAcrossTextEdit(
+export function carryControlsAcrossEdit(
   path: readonly OoxmlNode[],
   replacement: OoxmlNode | null,
   root: OoxmlElement,
@@ -702,44 +702,40 @@ export function carryControlsAcrossTextEdit(
   const entries = defaultContentControlsInCache.get(path[0]!);
   if (!entries) return;
   const old = path[path.length - 1]!;
-  if (
-    (old.kind === 'textValue' && replacement?.kind === 'textValue') ||
-    (replacement &&
-      // The children of a control are its properties and its content.
-      path[path.length - 2]?.kind !== 'contentControl' &&
-      holdsNoControl(old) &&
-      holdsNoControl(replacement))
-  ) {
-    const next = entriesAcrossPath(entries, path, rebuilt);
-    if (next) defaultContentControlsInCache.set(root, next);
+  if (old.kind !== 'textValue' || replacement?.kind !== 'textValue') {
+    // The children of a control are its properties and its content.
+    const isPartOfControl =
+      path[path.length - 2]?.kind === 'contentControl' && old.kind !== 'contentControlContent';
+    if (isPartOfControl || !movesNoControl(old, replacement)) return;
   }
+  const next = entriesAcrossPath(entries, path, rebuilt);
+  if (next) defaultContentControlsInCache.set(root, next);
 }
 
-/**
- * The same for children that a node lost and got, such as the halves of a split paragraph.
- * `path` and `next` lead from the old and the new root to that node.
- * @internal
- */
-export function carryControlsAcrossSplice(
-  path: readonly OoxmlNode[],
-  next: readonly OoxmlNode[],
-  changed: readonly OoxmlNode[]
-): void {
-  const entries = defaultContentControlsInCache.get(path[0]!);
+/** Whether a node and its replacement hold the same controls. Reads only the changed children. */
+function movesNoControl(old: OoxmlNode, now: OoxmlNode | null): boolean {
   if (
-    !entries ||
-    // Its children are its properties and its content.
-    path[path.length - 1]!.kind === 'contentControl' ||
-    !changed.every((node) => node.kind === 'textValue' || holdsNoControl(node))
+    now === null ||
+    old.kind === 'textValue' ||
+    now.kind === 'textValue' ||
+    old.kind === 'paragraph' ||
+    old.kind === 'run' ||
+    old.kind === 'contentControl' ||
+    now.kind !== old.kind
   )
-    return;
-  const rebuilt = [...next].reverse() as OoxmlElement[];
-  const carried = entriesAcrossPath(entries, [...path, changed[0] ?? path[0]!], rebuilt);
-  if (carried) defaultContentControlsInCache.set(next[0]!, carried);
+    return holdsNoControl(old) && (now === null || holdsNoControl(now));
+  return childSplices(old.children, now.children).every(({ from, to, nextFrom, nextTo }) => {
+    for (let at = from; at < to; at += 1) if (!holdsNoControl(old.children[at]!)) return false;
+    for (let at = nextFrom; at < nextTo; at += 1)
+      if (!holdsNoControl(now.children[at]!)) return false;
+    return true;
+  });
 }
 
 const holdsNoControl = (node: OoxmlNode): boolean =>
-  node.kind !== 'textValue' && node.localName !== 'sdt' && contentControlsIn(node).length === 0;
+  node.kind === 'textValue' ||
+  (node.kind === 'paragraph' && !(paragraphContentFlags(node) & CONTROL)) ||
+  (node.localName !== 'sdt' && contentControlsIn(node).length === 0);
 
 /** `entries` with the controls on `path` replaced by those that the edit rebuilt. */
 function entriesAcrossPath(

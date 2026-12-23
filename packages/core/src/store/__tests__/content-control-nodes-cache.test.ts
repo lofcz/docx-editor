@@ -162,6 +162,28 @@ describe('contentControlsIn default-option cache', () => {
     }
   });
 
+  test('an Enter and a join in a long body read no paragraph beside them', () => {
+    const text = '<w:p><w:r><w:t>text</w:t></w:r></w:p>';
+    const control = `<w:sdt><w:sdtPr/><w:sdtContent>${text}</w:sdtContent></w:sdt>`;
+    let part = parseDoc(text.repeat(150) + control + text.repeat(150));
+    const [, paragraphId] = storyParagraphs(bodyStoryRoot(part)!).map(({ id }) => id);
+    const next = () => storyParagraphs(bodyStoryRoot(part)!)[2]!.id;
+    const edits: (() => TreeDocOp)[] = [
+      () => ({ op: 'splitParagraph', paragraphId: paragraphId!, offset: 1 }),
+      () => ({ op: 'joinParagraphs', firstId: paragraphId!, secondId: next() }),
+      () => ({ op: 'deleteBlock', blockId: next() }),
+    ];
+    contentControlsIn(part.root);
+    for (const edit of edits) {
+      part = apply(part, edit());
+      const scans = countContentControlScansForTest(() => {
+        expect(contentControlsIn(part.root)).toHaveLength(1);
+      });
+      expect(scans).toBe(0);
+      expect(contentControlsIn(part.root)).toEqual(contentControlsIn(part.root, {}));
+    }
+  });
+
   test('same root returns the cached array on a second default call', () => {
     const part = nestedDoc();
     const first = contentControlsIn(part.root);

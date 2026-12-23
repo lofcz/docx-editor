@@ -17,7 +17,7 @@ import {
 } from './child-edits.ts';
 import { carryParaIds } from './para-id.ts';
 import { carryElementTreeKeys } from './subtree-memo-policy.ts';
-import { carryControlsAcrossSplice, carryControlsAcrossTextEdit } from './content-control-nodes.ts';
+import { carryControlsAcrossEdit } from './content-control-nodes.ts';
 import type { FieldResultsMode } from './field-result-mode.ts';
 import { bindConflictingPrefixes } from './edit-namespace-scope.ts';
 import { renewReassignedIds } from './reassigned-node-ids.ts';
@@ -515,7 +515,7 @@ function rebuildSpine(
   }
   const root = current as OoxmlElement;
   carryElementTreeKeys(path, rebuilt, replacement);
-  carryControlsAcrossTextEdit(path, replacement, root, rebuilt);
+  carryControlsAcrossEdit(path, replacement, root, rebuilt);
   // The children of a container say for themselves what changed among them (`replaceWindow`).
   if (path.some(({ kind }) => kind === 'paragraph'))
     carryParaIds(part.root, root, path.slice(-1), replacement ? [replacement] : []);
@@ -735,14 +735,10 @@ function replaceWindow(
     children = copy;
   }
   recordChildSplices(target.children, children, splicesOf(children));
-  const path = partIndexes.get(part.root)?.uniqueIds ? pathToNode(part.root, nodeId) : null;
+  const uniqueIds = partIndexes.get(part.root)?.uniqueIds === true;
   const result = finish(rebuild(part, nodeId, withChildren(target, children)), options);
   if (result.ok) {
-    const next = path && pathToNode(result.part.root, nodeId);
-    if (next) {
-      carryControlsAcrossSplice(path, next, [...kept, ...normalized]);
-      carryParaIds(part.root, result.part.root, kept, normalized);
-    }
+    if (uniqueIds) carryParaIds(part.root, result.part.root, kept, normalized);
     captureReplaceChildren(target, children, knownIds);
     retireDropped(nodeId, target.children, children);
   }
