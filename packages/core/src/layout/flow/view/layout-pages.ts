@@ -196,6 +196,14 @@ export class LayoutPages implements LayoutReader {
     return this.indexesWith(paragraphId, (page) => pageNamedParagraphs(page).has(paragraphId));
   }
 
+  /**
+   * {@link indexesNaming} when the names of the pages are indexed already, else null: a reader
+   * that can stop at an early page does not read the later ones to build the index.
+   */
+  knownIndexesNaming(paragraphId: string): readonly number[] | null {
+    return this.lineage.names ? this.names().indexesOf(paragraphId) : null;
+  }
+
   /** The pages with a part of a content control, in order. */
   indexesOfControl(controlId: string): readonly number[] {
     return this.indexesWith(

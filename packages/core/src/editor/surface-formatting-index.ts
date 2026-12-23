@@ -2,6 +2,7 @@ import { fragmentParagraphs, lineSegments, segmentOverlap } from '../layout/line
 import { documentOrder, documentOrderIndex } from '../layout/document-order.ts';
 import { pagesHoldingRange } from '../layout/selection-rects.ts';
 import type { SemanticSelection } from '../layout/semantic-interaction.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { pageMayNameParagraph } from '../layout/story-fragments.ts';
 import { tableFormattingMembers } from '../layout/table-fragment-facts.ts';
 import type {
@@ -233,10 +234,24 @@ function promote(layout: SemanticLayout, state: LayoutIndex, progress: Map<strin
 
 /** Merge pages `next..frontier - 1` into `id`'s entry: what the complete index already holds. */
 function catchUp(layout: SemanticLayout, state: LayoutIndex, id: string, next: number): void {
-  for (let at = next; at < state.frontier; at += 1) {
+  for (const at of pagesToRead(layout, id, next, state.frontier)) {
     const entry = pageEntry(layout.pages[at]!, id);
     if (entry) mergeEntry(state.entries, id, entry);
   }
+}
+
+/** The pages `[from, to)` that can draw `id`: every one until the page names are indexed. */
+function* pagesToRead(
+  layout: SemanticLayout,
+  id: string,
+  from: number,
+  to: number
+): Generator<number, void> {
+  if (from >= to) return;
+  const named = pagesOf(layout).knownIndexesNaming(id);
+  if (named) {
+    for (const at of named) if (at >= from && at < to) yield at;
+  } else for (let at = from; at < to; at += 1) yield at;
 }
 
 /** Share one immutable paragraph index across all formatting reads and editable stories. */
@@ -262,10 +277,15 @@ export function paragraphFormattingEntry(
     let entry = ready();
     // Load each page at most once, stopping when this read has its answer. A caret read
     // must not build formatting entries for every later page in a long document.
-    while (!entry && state.frontier < layout.pages.length) {
-      const page = pageEntry(layout.pages[state.frontier++]!, id);
-      if (page) mergeEntry(state.entries, id, page);
-      entry = ready();
+    if (!entry) {
+      for (const at of pagesToRead(layout, id, state.frontier, layout.pages.length)) {
+        const page = pageEntry(layout.pages[at]!, id);
+        if (page) mergeEntry(state.entries, id, page);
+        entry = ready();
+        state.frontier = at + 1;
+        if (entry) break;
+      }
+      if (!entry) state.frontier = layout.pages.length;
     }
     state.progress.set(id, state.frontier);
     return entry ?? state.entries.get(id);

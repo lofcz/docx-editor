@@ -38,6 +38,18 @@ const withSection = (sectPr: string) =>
   load(`<w:p><w:r><w:t>x</w:t></w:r></w:p><w:sectPr>${sectPr}</w:sectPr>`);
 
 describe('a section is read from the document (task 11.1)', () => {
+  test('the body section is found wherever a long body has it, and the first one counts', () => {
+    const size = (width: number) => `<w:sectPr><w:pgSz w:w="${width}" w:h="15000"/></w:sectPr>`;
+    const text = '<w:p/>'.repeat(100);
+    for (const [body, width] of [
+      [text + size(9000), 9000],
+      [text + size(9000) + text, 9000],
+      [size(9000) + text + size(8000), 9000],
+    ] as const)
+      expect(readSectionProperties(load(body)).pageSize.widthTwips).toBe(width);
+    expect(readSectionProperties(load(text))).toEqual(DEFAULT_SECTION_PROPERTIES);
+  });
+
   test('a document with no sectPr gets the standard defaults, not zero', () => {
     expect(readSectionProperties(load('<w:p/>'))).toEqual(DEFAULT_SECTION_PROPERTIES);
   });

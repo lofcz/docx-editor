@@ -8,6 +8,7 @@ import {
   formattingIndexTestRecorder,
   paragraphFormattingEntry,
 } from '../surface-formatting-index.ts';
+import { pagesOf } from '../../layout/flow/view/pages-of-layout.ts';
 import { fragmentParagraphs } from '../../layout/line-segments.ts';
 import {
   shareTableFragmentFacts,
@@ -351,6 +352,18 @@ test('a read builds entries only for its paragraph and enters only tables that d
   } finally {
     facts.dispose();
   }
+});
+
+test('a read goes straight to the pages of its paragraph once their names are indexed', () => {
+  const pages = fixturePages();
+  const layout = layoutOf(pages);
+  const reference = oracle();
+  for (let lookup = 0; lookup < 8; lookup += 1) pagesOf(layout).indexesNaming('last');
+  recorder = formattingIndexTestRecorder();
+  same(paragraphFormattingEntry(layout, 'last'), reference(layout, 'last'));
+  expect(recorder.pageReads).toBe(1);
+  // The pages before it count as loaded for every other paragraph, as after any read.
+  for (const id of IDS) same(paragraphFormattingEntry(layout, id), reference(layout, id));
 });
 
 test('table membership never hides a paragraph a merged fragment absorbed', () => {
