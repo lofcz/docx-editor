@@ -443,6 +443,7 @@ import {
   furnitureCaretHost,
   noteCaretHost,
   pointerHeaderFooterState,
+  paragraphBeside,
   scopedDocumentOrder,
   setEditingModeChrome,
   setStoryEditingChrome,
@@ -959,6 +960,8 @@ export function mountPaginatedSurface(
 
   const hfOutsideBox = () => storyOutsideTextbox(textboxEditing, hfScope);
   const paragraphOrder = () => scopedDocumentOrder(editingLayout(), hfOutsideBox(), noteScopeId());
+  const beside = (id: string, step: -1 | 1) =>
+    paragraphBeside(editingLayout(), hfOutsideBox(), noteScopeId(), id, step);
   const bodyStory = () => storyScope().kind === 'body' && !textboxEditing?.active();
   const bodySelection = createBodySelection({
     session,
@@ -4904,9 +4907,7 @@ export function mountPaginatedSurface(
           (id) => tableControlRefusal(surface, id)
         );
         if (emptyRow) return void surface.applyTableCommandPlan(emptyRow);
-        const order = withinOpenNote(editingLayout(), noteScopeId(), paragraphOrder()); // Not past it.
-        const index = order.indexOf(position.paragraphId);
-        const previous = order[index - 1];
+        const previous = beside(position.paragraphId, -1);
         if (!previous) return;
         if (sectionBreakBackspace(surface, previous, textOf(previous).length)) return;
         // ONLY A SIBLING CAN BE JOINED. Document order walks straight into the last cell of a
@@ -5064,8 +5065,7 @@ export function mountPaginatedSurface(
       // At the end of a paragraph, Delete pulls the NEXT one up — the mirror of Backspace at
       // offset zero, and the reason a document can be flattened without reaching for a mouse.
       bodySelection.settleCaretEdge(position.paragraphId); // Its successor needs the layout.
-      const order = withinOpenNote(editingLayout(), noteScopeId(), paragraphOrder()); // Not past it.
-      const next = order[order.indexOf(position.paragraphId) + 1];
+      const next = beside(position.paragraphId, 1);
       if (!next) return;
       // Unless the break is one a resolved view already merged away. The reader sees one
       // paragraph, so Delete takes the next CHARACTER, exactly as Backspace does at the other

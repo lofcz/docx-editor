@@ -6,6 +6,7 @@
 // a selection anchored in it at the top of the document.
 
 import { fragmentParagraphs, logicalLineSegments } from './line-segments.ts';
+import { pagesOf } from './flow/view/pages-of-layout.ts';
 import { paragraphLinesFor } from './paragraph-lines.ts';
 import { noteAreaSeparators } from './note-area-boxes.ts';
 import { paragraphFragmentsOf, paragraphFragmentsOfBlocks } from './semantic-records.ts';
@@ -173,6 +174,34 @@ export function documentOrder(layout: SemanticLayout): string[] {
 /** Document-order position by paragraph id, for O(1) ordering checks. */
 export function documentOrderIndex(layout: SemanticLayout): Map<string, number> {
   return bodyOrder(layout).index;
+}
+
+/**
+ * The paragraph next to `id` in {@link documentOrder}: `step` -1 before it, 1 after it. It reads
+ * the pages around the paragraph, so its cost does not grow with the document.
+ */
+export function bodyParagraphBeside(
+  layout: SemanticLayout,
+  id: string,
+  step: -1 | 1
+): string | undefined {
+  const pages = pagesOf(layout);
+  // A paragraph is ordered where it starts, and it is met again on each page it goes on to.
+  const startsOn = (paragraphId: string): number | undefined => pages.indexesNaming(paragraphId)[0];
+  const first = startsOn(id);
+  if (first === undefined) return undefined;
+  const orderOn = (index: number): readonly string[] => pageOrder(pages.sheets.get(index)!.content);
+  const at = orderOn(first).indexOf(id);
+  if (at < 0) return undefined;
+  for (let index = first; index >= 0 && index < pages.count; index += step) {
+    const order = orderOn(index);
+    for (let next = index === first ? at + step : step > 0 ? 0 : order.length - 1; ; next += step) {
+      const found = order[next];
+      if (found === undefined) break;
+      if (startsOn(found) === index) return found;
+    }
+  }
+  return undefined;
 }
 
 /** An already located w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) may belong

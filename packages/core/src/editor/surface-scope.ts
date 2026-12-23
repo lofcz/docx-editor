@@ -24,6 +24,7 @@ import type {
   SemanticSelection,
   TextMeasurer,
 } from '@docx-editor.dev/core/layout';
+import { bodyParagraphBeside } from '../layout/document-order.ts';
 import type { EditorScope, ViewScope } from '../contracts/editor.ts';
 import type { SurfaceEditingMode } from './paginated-surface-contract.ts';
 import type { OoxmlPart, StoryScope } from '@docx-editor.dev/core/store';
@@ -45,7 +46,7 @@ import {
   type SemanticHit,
 } from '../layout/semantic-hit-test.ts';
 import { parseNoteScopeId } from '../store/package/note-nodes.ts';
-import { sameNoteStory } from './surface-note-story.ts';
+import { sameNoteStory, withinOpenNote } from './surface-note-story.ts';
 import { createRecentRootCache } from '../store/store/recent-root-cache.ts';
 import { noteScopeIndexOf } from './layout-paragraph-indexes.ts';
 import { locateHeaderFooterPart } from '../store/store/tree-package-gates.ts';
@@ -887,6 +888,20 @@ export function storyHitYieldsToBody(
     (note?.pageIndex === page.index &&
       hitTestFragments(layout, page.index, note.fragments, note.local, options)?.onGlyphs === true);
   return storyIsActive ? onBody : onBody || !onStory;
+}
+
+/** The paragraph before or after `id` in the open story. A note ends at its own edges. */
+export function paragraphBeside(
+  layout: SemanticLayout,
+  active: HeaderFooterScopeBinding | null,
+  noteScopeId: string | null | undefined,
+  id: string,
+  step: -1 | 1
+): string | undefined {
+  if (!active && !noteScopeId) return bodyParagraphBeside(layout, id, step);
+  const story = scopedDocumentOrder(layout, active, noteScopeId);
+  const order = withinOpenNote(layout, noteScopeId ?? null, story);
+  return order[order.indexOf(id) + step];
 }
 
 /**
