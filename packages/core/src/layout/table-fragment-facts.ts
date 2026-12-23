@@ -132,6 +132,55 @@ export function shareTableFragmentFacts(
   if (members && !members.drawsOthers) formattingMembers.set(next, members);
 }
 
+/** Whether two fragments hold the same rows with the same paragraphs, tables and line counts. */
+function holdsTheSame(previous: TableFragmentRecord, next: TableFragmentRecord): boolean {
+  const sameBlocks = (
+    left: readonly BlockFragmentRecord[],
+    right: readonly BlockFragmentRecord[]
+  ): boolean =>
+    left === right ||
+    (left.length === right.length &&
+      left.every((block, at) => {
+        const other = right[at]!;
+        if (block === other) return true;
+        if (block.kind === 'table')
+          return (
+            other.kind === 'table' && block.tableId === other.tableId && holdsTheSame(block, other)
+          );
+        return (
+          other.kind === 'paragraph' &&
+          block.paragraphId === other.paragraphId &&
+          block.lines.length === other.lines.length &&
+          !namesOtherParagraphs(other)
+        );
+      }));
+  return (
+    previous.rows.length === next.rows.length &&
+    previous.rows.every((row, at) => {
+      const other = next.rows[at]!;
+      return (
+        row === other ||
+        (row.id === other.id &&
+          !!row.isHeaderRepeat === !!other.isHeaderRepeat &&
+          row.cells.length === other.cells.length &&
+          row.cells.every(({ blocks }, cell) => sameBlocks(blocks, other.cells[cell]!.blocks)))
+      );
+    })
+  );
+}
+
+/**
+ * {@link shareTableFragmentFacts} for a page that was filled again: `next` takes over what is
+ * known of the part that it replaces, when its rows hold the same.
+ */
+export function carryTableFragmentFacts(
+  previous: TableFragmentRecord,
+  next: TableFragmentRecord
+): void {
+  if (known.has(next) || (!known.has(previous) && !formattingMembers.has(previous))) return;
+  if (holdsTheSame(previous, next)) shareTableFragmentFacts(previous, next);
+}
+
 interface FormattingMembers {
   readonly ids: ReadonlySet<string>;
   /** Some paragraph fragment names another paragraph in a line, span or drawing. */

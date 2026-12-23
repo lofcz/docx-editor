@@ -5,6 +5,7 @@
 
 import { changedRun } from '../../block-run.ts';
 import type { BlockFragmentRecord, PageRecord } from '../../semantic-records.ts';
+import { carryTableFragmentFacts } from '../../table-fragment-facts.ts';
 import type { FlowBlock, PageContent, PlacedBox } from '../page-filler.ts';
 import type { StoryFlow, StoryPage } from '../story-flow.ts';
 
@@ -76,6 +77,10 @@ function samePlaced(left: PlacedBox, right: PlacedBox): boolean {
   );
 }
 
+/** The name of a part by its block and the place where it starts. */
+const startOf = ({ block, from }: PlacedBox): string =>
+  `${block} ${from.offset}${from.row ? ` ${from.row.row}` : ''}`;
+
 const samePart = (left: PlacedPart, right: PlacedPart): boolean =>
   left.block === right.block &&
   left.index === right.index &&
@@ -145,13 +150,16 @@ export class PageRecords {
           page: index,
           opensPage: at === 0,
         };
-        const same = old?.parts[at] ?? known.get(`${placed.block} ${placed.from.offset}`);
+        const same = old?.parts[at] ?? known.get(startOf(placed));
         if (same && samePart(same.part, part)) {
           parts.push({ part, fragment: same.fragment });
           continue;
         }
         this.made += 1;
-        parts.push({ part, fragment: source.fragment(part) });
+        const fragment = source.fragment(part);
+        if (same?.fragment?.kind === 'table' && fragment?.kind === 'table')
+          carryTableFragmentFacts(same.fragment, fragment);
+        parts.push({ part, fragment });
       }
       const fragments = parts.flatMap(({ fragment }) => fragment ?? []);
       made.push({ content, parts, record: source.page(index, fragments, content) });
@@ -166,8 +174,7 @@ export class PageRecords {
     const parts = new Map<string, MadePart>();
     for (const page of this.pages)
       if (!stays.has(page.content))
-        for (const made of page.parts)
-          parts.set(`${made.part.placed.block} ${made.part.placed.from.offset}`, made);
+        for (const made of page.parts) parts.set(startOf(made.part.placed), made);
     return parts;
   }
 
