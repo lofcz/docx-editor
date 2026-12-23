@@ -24,16 +24,7 @@ export interface SectionBlocks extends SectionPrepassInputs {
   readonly prepared: readonly PreparedBlock[];
   /** Bare marks in front of text that a recorded page break opens (`saved-page-boundary.ts`). */
   readonly savedMarks: number;
-  /** The run that differs from an earlier version of `prepared` (see {@link preparedRun}). */
-  readonly change: { readonly from: readonly PreparedBlock[]; readonly run: BlockRun } | null;
 }
-
-/** The run in which the blocks differ from those that a reader took before. */
-export const preparedRun = (
-  before: readonly PreparedBlock[],
-  { change, prepared }: SectionBlocks
-): BlockRun =>
-  before !== prepared && change?.from === before ? change.run : changedRun(before, prepared);
 
 /** What a pass prepares the blocks of its section from. */
 export interface SectionSource {
@@ -115,7 +106,6 @@ export function* sectionBlocks(
       listItems,
       prepared: known.prepared,
       savedMarks: known.savedMarks,
-      change: null,
     };
 
   yield* source.open(bodies.slice(run.from, run.after));
@@ -131,6 +121,5 @@ export function* sectionBlocks(
     savedMarksIn(blocks, run.from - 1, end + 1, source);
   const savedMarks =
     (known ? known.savedMarks - marksOf(old, run.before) : 0) + marksOf(prepared, run.after);
-  const change = known ? { from: old, run } : null;
-  return { ...inputs, bodies, listItems, prepared, savedMarks, change };
+  return { ...inputs, bodies, listItems, prepared, savedMarks };
 }

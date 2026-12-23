@@ -4,7 +4,7 @@
 // story. This keeps the places of one version and says of a later one only which run of blocks
 // is another.
 
-import { changedRun, type BlockRun } from '../block-run.ts';
+import { changedRun, joinRuns, type BlockRun } from '../block-run.ts';
 import type { FlowBlock } from './page-filler.ts';
 
 type Blocks = readonly FlowBlock[];
@@ -20,6 +20,7 @@ const placesIn = (blocks: Blocks, from: number, to: number): ReadonlyMap<string,
 
 export class BlockPlaces {
   private constructor(
+    private readonly blocks: Blocks,
     /** The version whose places are known, and its places. */
     private readonly base: Blocks,
     private readonly known: ReadonlyMap<string, number>,
@@ -30,9 +31,12 @@ export class BlockPlaces {
   /** The places in `blocks`. `earlier` are those of any version before. */
   static of(blocks: Blocks, earlier?: BlockPlaces): BlockPlaces {
     if (earlier) {
-      const run = changedRun(earlier.base, blocks);
+      let run = joinRuns(earlier.run, changedRun(earlier.blocks, blocks));
+      // Edits far from each other, one after the other, can leave a shorter run than theirs.
+      if (run.after - run.from > MOST_CHANGED) run = changedRun(earlier.base, blocks);
       if (run.after - run.from <= MOST_CHANGED)
         return new BlockPlaces(
+          blocks,
           earlier.base,
           earlier.known,
           run,
@@ -41,6 +45,7 @@ export class BlockPlaces {
     }
     const end = blocks.length;
     return new BlockPlaces(
+      blocks,
       blocks,
       placesIn(blocks, 0, end),
       { from: end, before: end, after: end },

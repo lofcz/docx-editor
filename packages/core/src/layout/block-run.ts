@@ -3,12 +3,57 @@
 // Blocks are immutable and an edit shares every block that it does not touch, so a version is the
 // one before it with one run replaced. A reader that keeps something for each block, or a count
 // over them, reads the blocks of that run and keeps the rest.
+//
+// Finding the run costs the length of the lists, and a pass has many readers of the same two
+// versions. So the run is kept with the later version: the one that made it from the earlier one
+// ({@link withRun}) names the run, and otherwise the first reader finds it.
+
+import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 
 /** `[from, before)` of the earlier list became `[from, after)`. */
 export interface BlockRun {
   readonly from: number;
   readonly before: number;
   readonly after: number;
+}
+
+type List = readonly unknown[];
+
+/**
+ * The run from one earlier version, by the later one. The earlier one is not kept alive. A list
+ * that a reader compared does not change any more.
+ */
+const known = new WeakMap<List, { readonly before: WeakRefOf<List>; readonly run: BlockRun }>();
+/** Shorter lists are compared: that costs less than a record. */
+const MIN_KEPT = 64;
+
+const keep = (before: List, after: List, run: BlockRun): void => {
+  if (after.length >= MIN_KEPT) known.set(after, { before: weakRefOf(before), run });
+};
+
+/** `run` without the blocks at its ends that both lists hold. */
+function shortest(before: List, after: List, run: BlockRun): BlockRun {
+  let { from, before: last, after: next } = run;
+  while (from < last && from < next && before[from] === after[from]) from += 1;
+  while (last > from && next > from && before[last - 1] === after[next - 1]) {
+    last -= 1;
+    next -= 1;
+  }
+  const end = after.length;
+  const isEmpty = from === last && from === next;
+  return isEmpty ? { from: end, before: end, after: end } : { from, before: last, after: next };
+}
+
+/** The run of two changes in a row: `first` made the list that `second` changed. */
+export function joinRuns(first: BlockRun, second: BlockRun): BlockRun {
+  if (first.from === first.before && first.from === first.after) return second;
+  if (second.from === second.before && second.from === second.after) return first;
+  const end = Math.max(first.after, second.before);
+  return {
+    from: Math.min(first.from, second.from),
+    before: first.before + end - first.after,
+    after: second.after + end - second.before,
+  };
 }
 
 /** The shortest run that holds every difference. It is empty for lists with the same blocks. */
@@ -18,6 +63,12 @@ export function changedRun<Block>(
   /** Whether a block that both lists hold is still the same to the reader. */
   stays?: (block: Block) => boolean
 ): BlockRun {
+  if (!stays) {
+    const end = after.length;
+    if (before === after) return { from: end, before: end, after: end };
+    const noted = known.get(after);
+    if (noted?.before.deref() === before) return noted.run;
+  }
   const least = Math.min(before.length, after.length);
   let from = 0;
   while (from < least && before[from] === after[from] && (!stays || stays(after[from]!))) from += 1;
@@ -31,7 +82,9 @@ export function changedRun<Block>(
     last -= 1;
     next -= 1;
   }
-  return { from, before: last, after: next };
+  const run = { from, before: last, after: next };
+  if (!stays) keep(before, after, run);
+  return run;
 }
 
 /** `list` with `[from, before)` replaced by `now`. One copy, also for a list that grows. */
@@ -46,5 +99,6 @@ export function withRun<Item>(
   next.copyWithin(from + now.length, before, list.length);
   for (let at = 0; at < now.length; at += 1) next[from + at] = now[at]!;
   next.length = list.length + now.length - (before - from);
+  keep(list, next, shortest(list, next, { from, before, after: from + now.length }));
   return next;
 }
