@@ -5,7 +5,7 @@
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { insetTableColumn, paragraphRoom } from '../block-reservations.ts';
-import { changedRun } from '../block-run.ts';
+import { changedRun, withRun } from '../block-run.ts';
 import type { BlockBox } from '../boxes/block-box.ts';
 import { blockTokens } from '../boxes/block-tokens.ts';
 import { spaceBeside } from '../boxes/neighbour-spacing.ts';
@@ -176,12 +176,10 @@ export class FlowBlocks {
     const boxAt = (at: number): BlockBox | undefined =>
       at >= run.from && at < run.after ? madeAt(at) : oldAt(at)?.box;
     const spaceAt = (at: number, box: BlockBox): FlowBlock['space'] =>
-      spaceBeside(
-        boxAt(at - 1)?.profile.rules,
-        box.profile.rules,
-        boxAt(at + 1)?.profile.rules,
-        { spacesAddUp: options.spacesAddUp, opensDocument: this.opensDocument && at === 0 }
-      );
+      spaceBeside(boxAt(at - 1)?.profile.rules, box.profile.rules, boxAt(at + 1)?.profile.rules, {
+        spacesAddUp: options.spacesAddUp,
+        opensDocument: this.opensDocument && at === 0,
+      });
     /** The block at a place where no block of the last version stands. */
     const later = (at: number): FlowBlock =>
       new LaterBlock(idOf(prepared[at]!), this.id, at === 0, at === count - 1, () => {
@@ -234,7 +232,7 @@ export class FlowBlocks {
       const block = make(at, old);
       anew.push(block === old && refersToChange(block) ? asNew(block) : block);
     }
-    const blocks = all ? anew : known.slice(0, from).concat(anew, known.slice(to - moved));
+    const blocks = all ? anew : withRun(known, from, to - moved, anew);
     this.last = { section, environment: own, blocks };
     return blocks;
   }

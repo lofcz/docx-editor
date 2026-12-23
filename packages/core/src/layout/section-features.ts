@@ -8,7 +8,7 @@
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { DRAWING, NOTE, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
-import { changedRun } from './block-run.ts';
+import { changedRun, withRun } from './block-run.ts';
 import { anchoredDrawingAtomsInParagraph } from './drawing-atom-walk.ts';
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
 import type { LayoutSession } from './layout-session.ts';
@@ -207,7 +207,7 @@ export function* sectionFeatures(
   let features = known?.features ?? NO_FEATURES;
   features = add(features, old.slice(run.from, run.before), -1);
   features = add(features, changed, 1);
-  const sets = [...old.slice(0, run.from), ...changed, ...old.slice(run.before)];
+  const sets = withRun(old, run.from, run.before, changed);
   if (options.session) counted.set(options.session, { bodies, sets, inputs, features });
   return features;
 }

@@ -7,7 +7,7 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { paragraphFragment } from '../boxes/paragraph-fragment.ts';
 import { fillGroupJoins } from '../cell-border-groups.ts';
-import { changedRun } from '../block-run.ts';
+import { changedRun, withRun } from '../block-run.ts';
 import { bodyAnchorFrameBase } from '../body-flow-helpers.ts';
 import { clipInlineDrawingToBodyBand, columnPaperClip, pageClipRegion } from '../drawing-layout.ts';
 import { sortDrawingsForPaint } from '../drawing-exclusion.ts';
@@ -50,7 +50,13 @@ import type {
 } from './page-filler.ts';
 import type { PageNoteMarks } from './page-note-marks.ts';
 import type { RunningHeaders, RunningStory } from './running-headers.ts';
-import { sameList, StoryFlow, type FlowStory, type PageHolds, type StoryPage } from './story-flow.ts';
+import {
+  sameList,
+  StoryFlow,
+  type FlowStory,
+  type PageHolds,
+  type StoryPage,
+} from './story-flow.ts';
 import {
   PageRecords,
   type PartNeighbours,
@@ -143,14 +149,16 @@ class Version {
     this.numbers = new Map(sections.map(({ page }, number) => [page.id, number]));
     this.runs = new Map(notes?.runs.map((run) => [run.id, run]));
     this.footnotes = notes && new Footnotes(notes.stories, notes.runs);
-    const blocks: FlowBlock[] = [];
+    const lists: (readonly FlowBlock[])[] = [];
     const starts: number[] = [];
+    let count = 0;
     const add = (more: readonly FlowBlock[]): void => {
-      for (const block of more) blocks.push(block);
+      lists.push(more);
+      count += more.length;
     };
     for (const section of sections) {
       const { id, properties } = section.page;
-      starts.push(blocks.length);
+      starts.push(count);
       const facts = JSON.stringify([
         this.sectionFacts(id),
         properties.breakType,
@@ -163,6 +171,8 @@ class Version {
       for (const run of notes?.runs ?? [])
         if (run.after === id) add(endNotes!.blocksOf(run, this.notesPage(id)));
     }
+    const [first = [], ...others] = lists;
+    const blocks = others.length > 0 ? first.concat(...others) : first;
     this.blocks = blocks;
     this.starts = starts;
     this.places = BlockPlaces.of(blocks, before?.places);
@@ -353,7 +363,37 @@ interface PublishedPage {
 interface PageCount {
   readonly count: number;
   readonly sizes: ReadonlyMap<number, number>;
+  /** The pages that were counted, and the sections that they were counted for. */
+  readonly entries: readonly StoryPage[];
+  readonly sections: readonly DocumentSection[];
 }
+
+/** What was published last, each list by the index of the page. */
+interface PublishedPages {
+  readonly pages: readonly PageRecord[];
+  readonly entries: readonly StoryPage[];
+  readonly shown: readonly PageRecord[];
+  /** The top of each sheet, and the number that the pages before it give it. */
+  readonly tops: readonly number[];
+  readonly numbers: readonly number[];
+  /** Pages at which a list goes on with what an earlier version had. */
+  readonly seams: readonly number[];
+  readonly sections: readonly DocumentSection[];
+  readonly count: PageCount;
+  readonly stories: NoteStories | undefined;
+}
+
+const samePages = (
+  left: readonly DocumentSection[] | undefined,
+  right: readonly DocumentSection[]
+): boolean =>
+  left?.length === right.length && left.every(({ page }, at) => page === right[at]!.page);
+
+const sameCount = (left: PageCount, right: PageCount): boolean =>
+  left === right ||
+  (left.count === right.count &&
+    left.sizes.size === right.sizes.size &&
+    [...left.sizes].every(([section, size]) => right.sizes.get(section) === size));
 
 export class DocumentFlow {
   private parts = new Map<string, FlowBlocks>();
@@ -363,7 +403,7 @@ export class DocumentFlow {
   private rules = '';
   private shell = '';
   private records = new PageRecords();
-  private shownPages: readonly PageRecord[] = [];
+  private last: PublishedPages | null = null;
   /** Of the last version whose pages all stood. */
   private counted: PageCount | null = null;
   private readonly published = new WeakMap<PageRecord, PublishedPage>();
@@ -543,36 +583,69 @@ export class DocumentFlow {
     const { document } = this.version!;
     const flow = this.shown;
     const entries = flow.pages();
+    const { sections } = document;
+    const { last } = this;
     // While pages are open the document keeps the count it had. The open ones are not all here,
     // and pages that stay as they are would show another count for a moment.
-    const counted = this.settled ? null : this.counted;
-    const { count, sizes } = counted ?? this.countPages(entries);
-    if (this.settled) this.counted = { count, sizes };
+    if (this.settled || !this.counted) this.counted = this.countPages(entries);
+    const { count, sizes } = this.counted;
     const furnitures = new Map<string, string>();
     const furnitureOf = ({ id, furniture }: PageSection): string => {
       let stories = furnitures.get(id);
       if (stories === undefined) furnitures.set(id, (stories = storiesOf(furniture)));
       return stories;
     };
-    const before = this.shownPages;
+    const { onPage, stories } = document.notes ?? {};
+    // Marks and texts from the pages before can change on a page that did not.
+    const keeps =
+      last !== null &&
+      samePages(last.sections, sections) &&
+      !document.running &&
+      !onPage &&
+      last.stories === stories &&
+      sameCount(last.count, this.counted);
+    const end = pages.length;
+    const shown = last?.shown.slice(0, keeps ? undefined : end) ?? [];
+    const tops = last?.tops.slice(0, keeps ? undefined : end) ?? [];
+    const numbers = last?.numbers.slice(0, keeps ? undefined : end) ?? [];
     let marks = NO_MARKS;
-    this.shownPages = pages.map((page, index) => {
+    let changed = last?.shown.length !== end;
+    /** The place and the number of the page before were those of the last time. */
+    let inStep = true;
+    for (let index = 0; index < end; index += 1) {
+      const page = pages[index]!;
+      if (last?.seams.includes(index)) inStep = false;
+      if (keeps && page === last.pages[index] && entries[index] === last.entries[index]) {
+        // The same pages in a row follow each other as they did, so one of them answers for all.
+        inStep ||=
+          last.tops[index] === flow.heightBefore(index) + index * SHEET_GUTTER_PT &&
+          last.numbers[index] === flow.countsAt(index).number;
+        if (inStep) continue;
+      }
+      inStep = false;
       const { content, restart } = entries[index]!;
       const y = flow.heightBefore(index) + index * SHEET_GUTTER_PT;
+      const { number } = flow.countsAt(index);
+      tops[index] = y;
+      numbers[index] = number;
       const { section, opens } = source.startOf(index);
       const own = this.version!.sectionOf(section).page;
+      const show = (record: PageRecord): void => {
+        changed ||= record !== shown[index];
+        shown[index] = record;
+      };
       if (page.parityBlank) {
-        const stood = before[index];
-        return paritySheetAt(index, y, own.geometry, stood?.parityBlank ? stood : undefined);
+        const stood = last?.shown[index];
+        show(paritySheetAt(index, y, own.geometry, stood?.parityBlank ? stood : undefined));
+        continue;
       }
-      const pageNumber = restart ?? flow.countsAt(index).number;
+      const pageNumber = restart ?? number;
       const format = own.properties.pageNumbering?.fmt;
       const fieldSource = {
         pageNumber,
         sectionPageCount: sizes.get(this.version!.numberOf(section)) ?? 1,
         ...(format ? { format } : {}),
       };
-      const onPage = document.notes?.onPage;
       if (onPage) marks = onPage.on(page.fragments, marks);
       const values = document.running && source.running(content);
       const key: readonly unknown[] = [
@@ -586,10 +659,13 @@ export class DocumentFlow {
         source.countsPages(own.furniture) ? count : 0,
         values && JSON.stringify([...values]),
         onPage && JSON.stringify([...marks]),
-        document.notes?.stories,
+        stories,
       ];
       const known = this.published.get(page);
-      if (known && known.key.every((value, part) => value === key[part])) return known.record;
+      if (known && known.key.every((value, part) => value === key[part])) {
+        show(known.record);
+        continue;
+      }
       const record = remapPage(
         source.surround(page, index, content, marks, {
           ...fieldSource,
@@ -601,24 +677,48 @@ export class DocumentFlow {
       );
       const numbered = { ...record, pageFieldSource: fieldSource };
       this.published.set(page, { key, record: numbered });
-      return numbered;
-    });
-    return this.shownPages;
+      show(numbered);
+    }
+    // Pages after the first ones of a pass keep what they had, for the rest of that pass.
+    const rest = keeps && last.shown.length > end;
+    this.last = {
+      pages: rest ? withRun(last.pages, 0, end, pages) : pages,
+      entries: rest ? withRun(last.entries, 0, end, entries.slice(0, end)) : entries,
+      shown: changed ? shown : last!.shown,
+      tops,
+      numbers,
+      seams: rest ? [end, ...last.seams.filter((seam) => seam > end)] : [],
+      sections,
+      count: this.counted,
+      stories,
+    };
+    return rest ? shown.slice(0, end) : this.last.shown;
   }
 
   /** The endnotes after a section stand on its sheets, so those pages count for it. */
   private countPages(entries: readonly StoryPage[]): PageCount {
-    const sizes = new Map<number, number>();
-    for (const { content } of entries) {
+    const { sections, notes } = this.version!.document;
+    // The count goes on from an earlier version while its pages name the same sections.
+    const known = !notes && samePages(this.counted?.sections, sections) ? this.counted : null;
+    const before = known?.entries ?? [];
+    const sizes = new Map(known?.sizes);
+    const add = (entry: StoryPage | undefined, by: 1 | -1): void => {
       let last = -1;
       // The regions of a page stand in the order of their sections.
-      for (const { section } of content.regions) {
+      for (const { section } of entry?.content.regions ?? []) {
         const own = this.version!.numberOf(section);
-        if (own !== last) sizes.set(own, (sizes.get(own) ?? 0) + 1);
+        if (own !== last) sizes.set(own, (sizes.get(own) ?? 0) + by);
         last = own;
       }
+    };
+    const most = Math.max(before.length, entries.length);
+    for (let at = 0; at < most; at += 1) {
+      if (before[at] === entries[at]) continue;
+      add(before[at], -1);
+      add(entries[at], 1);
     }
-    return { count: entries.length, sizes };
+    for (const [section, size] of sizes) if (size === 0) sizes.delete(section);
+    return { count: entries.length, sizes, entries, sections };
   }
 }
 
@@ -721,14 +821,16 @@ class Source implements RecordSource {
     const { geometry } = this.version.sectionOf(section).page;
     if (content.regions.length === 0 && this.entries[index]!.end.blankBefore)
       return paritySheetAt(index, 0, geometry, undefined);
-    const separators = content.regions.flatMap(({ section: own, separator, columns, top, bottom }) => {
-      if (!separator) return [];
-      const placed = this.columnsOf(own);
-      // On a page that another section opened, the columns stand off its margin.
-      const shift = columns[0]!.x - placed.lefts[0]!;
-      const boxes = columnSeparatorBoxes(placed, top, bottom);
-      return shift === 0 ? boxes : boxes.map((box) => ({ ...box, x: box.x + shift }));
-    });
+    const separators = content.regions.flatMap(
+      ({ section: own, separator, columns, top, bottom }) => {
+        if (!separator) return [];
+        const placed = this.columnsOf(own);
+        // On a page that another section opened, the columns stand off its margin.
+        const shift = columns[0]!.x - placed.lefts[0]!;
+        const boxes = columnSeparatorBoxes(placed, top, bottom);
+        return shift === 0 ? boxes : boxes.map((box) => ({ ...box, x: box.x + shift }));
+      }
+    );
     const { start } = this.entries[index]!;
     const stream: PageRecord['noteStream'] =
       start.at === null || (content.placed.length === 0 && content.notes)

@@ -3,6 +3,7 @@
 
 import { expect, setDefaultTimeout, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlElement, type OoxmlPart } from '@docx-editor.dev/core/store';
+import { applyTreeOp } from '../../../store/store/tree-ops.ts';
 import { createFixedMeasurer, createLayoutSession, layoutSemanticDocument } from '../../index.ts';
 import { layoutSemanticDocumentSteps } from '../../semantic-layout.ts';
 import { randomFrom } from './toy-story.ts';
@@ -75,4 +76,31 @@ test('edits anywhere leave the pages with the records of a fresh layout', () => 
     }
   }
   expect(kept).toBeGreaterThan(pagesOfAll * 0.5);
+});
+
+test('a page that only looked at the line of a letter keeps its record', () => {
+  const lines = Array.from(
+    { length: 30 },
+    (_, at) => `<w:p><w:r><w:t>line ${at}</w:t></w:r></w:p>`
+  );
+  const read = readOoxmlPart(
+    `<w:document xmlns:w="${W}"><w:body>${lines.join('')}</w:body></w:document>`,
+    { name: '/word/document.xml', contentType: 'application/xml' }
+  );
+  if (!read.ok) throw new Error(read.reason);
+  const session = createLayoutSession();
+  const before = layoutSemanticDocument(read.part, 1, { ...options, session });
+  const first = before.pages[1]!.fragments[0]!;
+  if (first.kind !== 'paragraph') throw new Error('not text');
+  const typed = applyTreeOp(read.part, {
+    op: 'insertText',
+    paragraphId: first.paragraphId,
+    offset: 0,
+    text: 'x',
+  });
+  if (!typed.ok) throw new Error(typed.reason);
+  const after = layoutSemanticDocument(typed.part, 2, { ...options, session });
+  expect(after.pages.map((page, at) => page === before.pages[at])).toEqual(
+    before.pages.map((_, at) => at !== 1)
+  );
 });

@@ -123,6 +123,24 @@ interface Spans {
 /** The place of a page made after the last whole version: the flow is asked for it. */
 const UNKNOWN = -1;
 
+const sameEach = (left: readonly unknown[], right: readonly unknown[]): boolean =>
+  left.length === right.length && left.every((item, at) => item === right[at]);
+
+/**
+ * Two versions of a page with the same fragments and drawings, and the same boxes around them.
+ * Notes are laid beside the record: a page has to hold the same footnotes, and no endnotes.
+ */
+function samePage(old: MadePage, content: PageContent, right: PageRecord): boolean {
+  const { record: left } = old;
+  if (old.content.notes !== content.notes) return false;
+  if (JSON.stringify(old.content.area) !== JSON.stringify(content.area)) return false;
+  if (!sameEach(left.fragments, right.fragments)) return false;
+  if (!sameEach(left.anchoredDrawings ?? [], right.anchoredDrawings ?? [])) return false;
+  const rest = ({ fragments: _text, anchoredDrawings: _drawings, ...own }: PageRecord): string =>
+    JSON.stringify(own);
+  return rest(left) === rest(right);
+}
+
 export class PageRecords {
   /** Up to the count of the last update by their index, then those that can still stand. */
   private pages: readonly MadePage[] = [];
@@ -203,6 +221,8 @@ export class PageRecords {
           const by = isWhole && known && from >= run.before && from !== UNKNOWN ? moved : 0;
           spans.first[index] = known ? from + by : UNKNOWN;
           spans.last[index] = known ? to + by : UNKNOWN;
+          if (isWhole && (spans.first[index] === UNKNOWN || spans.last[index] === UNKNOWN))
+            this.locate(flow, content, spans, index);
           continue;
         }
       }
@@ -244,7 +264,11 @@ export class PageRecords {
         parts.push({ part, fragment });
       }
       const fragments = parts.flatMap(({ fragment }) => fragment ?? []);
-      const record = source.page(index, fragments, content);
+      const filled = source.page(index, fragments, content);
+      // A page is filled again also for a line below it that it only looked at.
+      const stood = sameShell ? before[index] : undefined;
+      const inText = fragments.length === parts.length;
+      const record = stood && inText && samePage(stood, content, filled) ? stood.record : filled;
       made[index] = { content, parts, record };
       records[index] = record;
       const [opening, closing] = [parts[0]?.part, parts[parts.length - 1]?.part];
@@ -270,6 +294,13 @@ export class PageRecords {
       isSame = records[at] === this.records[at];
     if (!isSame) this.records = records;
     return this.records;
+  }
+
+  /** Write down where a page stands that was made or changed before all pages stood. */
+  private locate(flow: StoryFlow, { placed }: PageContent, spans: Spans, index: number): void {
+    const [first, last] = [placed[0], placed[placed.length - 1]];
+    spans.first[index] = first ? flow.positionOf(first.block) : Infinity;
+    spans.last[index] = last ? flow.positionOf(last.block) : -Infinity;
   }
 
   /** A block of the changed run, or one beside it, stands on the page. */
