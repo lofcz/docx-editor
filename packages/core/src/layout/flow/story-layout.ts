@@ -57,8 +57,11 @@ export interface StoryInput {
 }
 
 /** The first thing in the section that the page flow does not place yet, or null. */
-function legacyFeatureOf({ features, wrapsFurniture }: PassedSection) {
+function legacyFeatureOf({ features, wrapsFurniture, prepared }: PassedSection) {
   if (features.floatingTables > 0) return 'positioned-tables';
+  // Tables do not make room for the floats of their page yet, nor place those of their cells.
+  if (features.wraps > 0 && prepared.some(({ kind }) => kind === 'table'))
+    return 'anchored-drawings';
   if (wrapsFurniture) return 'anchored-drawings';
   return null;
 }
