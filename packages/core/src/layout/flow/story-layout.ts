@@ -125,10 +125,8 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
       (furniture) => furniture?.evenAndOddHeaders === true
     );
   const { cache } = options;
-  const sweeps = cache !== undefined && options.retainKeys !== false;
-  const retained =
-    options.retainKeys ||
-    (sweeps && (cache.retentionPassDue?.() ?? true) ? new Set<string>() : false);
+  const live = options.retainKeys || new Set<string>();
+  const nameLive: (() => void)[] = [];
 
   const context = cited ? sectionEndnoteContext(cited.hits, notes!) : {};
   const geometryIn = (at: number): PageGeometry => {
@@ -160,7 +158,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
       session: (state.sections[at] ??= count === 1 && session ? session : createLayoutSession()),
       geometry,
       furniture,
-      retainKeys: retained,
+      retainKeys: live,
       noteMarks: cited?.marks,
       pageBottomReserves: undefined,
       sectionColumns: properties.columns,
@@ -175,7 +173,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
     });
     const legacy = legacyFeatureOf(pass.section);
     if (legacy) return refuse(legacy);
-    pass.driver.publishRetainedKeys();
+    nameLive.push(pass.driver.publishRetainedKeys);
     const { widths } = pass.section.columns;
     prepared.push({
       ...pass.section,
@@ -201,7 +199,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
         ),
     });
   }
-  if (retained && !options.retainKeys) cache!.retain(retained);
   state.sections.length = count;
 
   const { flow } = state;
@@ -223,6 +220,13 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
     yield { pages: flow.pages(flow.ready), finalize };
   }
   const pages = flow.pages();
+  // The sweep comes after the pages: before them, the lines of the edit are not in the cache yet.
+  const sweeps =
+    cache !== undefined &&
+    options.retainKeys === undefined &&
+    (cache.retentionPassDue?.() ?? true);
+  if (options.retainKeys || sweeps) for (const name of nameLive) name();
+  if (sweeps) cache.retain(live);
   const layout = finalizePageFieldProjection(
     { revision, pages, ...(options.displayMode ? { displayMode: options.displayMode } : {}) },
     { provisional: options.bodyBlockLimit !== undefined }
