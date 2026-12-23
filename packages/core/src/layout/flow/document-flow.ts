@@ -407,6 +407,7 @@ export class DocumentFlow {
       places: version.places,
       facts: version.facts,
       environmentOf: (section, counts, opens) => own.of(section, counts, opens),
+      rooms: own.rooms,
       sizedByNumber: environments.sizedByNumber,
     });
     if (environments.sizedByCount) {

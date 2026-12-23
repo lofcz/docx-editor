@@ -84,7 +84,15 @@ function insetsAt(place: PagePlace, sheetIndex = 0): PageContentInsets {
  * What an environment reads of the page number: nothing, whether it is even, or its value. The
  * value counts only where a header is sized with the number that it shows.
  */
-export function numberRead({ geometry, furniture }: PageSection): 'nothing' | 'parity' | 'value' {
+export function numberRead(section: PageSection): NumberRead {
+  let read = numbersRead.get(section);
+  if (!read) numbersRead.set(section, (read = readOfNumber(section)));
+  return read;
+}
+type NumberRead = 'nothing' | 'parity' | 'value';
+const numbersRead = new WeakMap<PageSection, NumberRead>();
+
+function readOfNumber({ geometry, furniture }: PageSection): NumberRead {
   if (furniture) {
     const count = (furniture as CountedPageFurniture).pageCount;
     for (const stories of [furniture.headers, furniture.footers])
@@ -121,8 +129,27 @@ const sidesOf = ({ number, sheetNumber = 1 }: PagePlace): Sides => ({
   sheet: odd(sheetNumber),
 });
 
+const environments = new WeakMap<PageSection, Map<string, PageEnvironment>>();
+/** Numbers that size a header give a section one environment for each page. */
+const MAX_ENVIRONMENTS = 64;
+
 /** `below`: room that the page keeps between its header and its text. */
 export function environmentOf(place: PagePlace, below = 0): PageEnvironment {
+  const { section, number, firstOfSection } = place;
+  const sides = sidesOf(place);
+  const read = numberRead(section) === 'value' ? number : sides.number;
+  const name = `${firstOfSection} ${read} ${sides.sheet} ${below}`;
+  let known = environments.get(section);
+  if (!known) environments.set(section, (known = new Map()));
+  let environment = known.get(name);
+  if (!environment) {
+    if (known.size >= MAX_ENVIRONMENTS) known.clear();
+    known.set(name, (environment = environmentAt(place, below)));
+  }
+  return environment;
+}
+
+function environmentAt(place: PagePlace, below: number): PageEnvironment {
   const { section, number } = place;
   const geometry = geometryOnPage(section.geometry, number);
   const { margin } = geometry;
@@ -149,6 +176,47 @@ export function environmentOf(place: PagePlace, below = 0): PageEnvironment {
   return { key: environmentKey(environment), ...environment };
 }
 
+const countedSections = new WeakMap<
+  PageSection,
+  { readonly pageCount: number; readonly section: PageSection }
+>();
+function countedSection(section: PageSection, pageCount: number): PageSection {
+  if (!section.furniture) return section;
+  let known = countedSections.get(section);
+  if (known?.pageCount !== pageCount) {
+    const furniture = withFurniturePageCount(section.furniture, pageCount);
+    known = { pageCount, section: furniture ? { ...section, furniture } : section };
+    countedSections.set(section, known);
+  }
+  return known.section;
+}
+
+const sameFurniture = (left: PageFurniture | undefined, right: PageFurniture | undefined) => {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const sameStories = (one: PageFurniture['headers'], other: PageFurniture['headers']): boolean =>
+    one.size === other.size && [...one].every(([variant, story]) => other.get(variant) === story);
+  return (
+    left.titlePage === right.titlePage &&
+    left.evenAndOddHeaders === right.evenAndOddHeaders &&
+    sameStories(left.headers, right.headers) &&
+    sameStories(left.footers, right.footers)
+  );
+};
+
+/**
+ * `section`, or the one of the version before when it says the same. What pages have from their
+ * section is kept with the object, so a section that did not change is not asked again.
+ */
+export function sameSection(before: PageSection | undefined, section: PageSection): PageSection {
+  if (!before) return section;
+  const plain = ({ id, properties, geometry, notesRestart }: PageSection): string =>
+    JSON.stringify([id, properties, geometry, notesRestart]);
+  return sameFurniture(before.furniture, section.furniture) && plain(before) === plain(section)
+    ? before
+    : section;
+}
+
 /** The pages of a document from their places. */
 export class PageEnvironments {
   constructor(
@@ -173,12 +241,19 @@ export class PageEnvironments {
    */
   counted(pageCount: number): PageEnvironments {
     const sections = new Map(
-      [...this.sections].map(([id, section]) => {
-        const furniture = withFurniturePageCount(section.furniture, pageCount);
-        return [id, furniture ? { ...section, furniture } : section] as const;
-      })
+      [...this.sections].map(([id, section]) => [id, countedSection(section, pageCount)] as const)
     );
     return new PageEnvironments(sections, this.runs, this.facingPages, this.running);
+  }
+
+  /** What the environments follow from. The same list gives each place the same environment. */
+  get rooms(): readonly unknown[] {
+    return [
+      this.facingPages,
+      this.running,
+      ...this.sections.values(),
+      ...[...this.runs].flatMap(([id, { after, top }]) => [id, after, top]),
+    ];
   }
 
   /** The page count can give a header or a footer another height (`page-count-flow.ts`). */

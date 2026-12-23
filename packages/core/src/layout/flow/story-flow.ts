@@ -26,6 +26,8 @@ export interface FlowStory {
   readonly facts: FlowFacts;
   /** What a page has from its place: its section, its number, and whether it opens the section. */
   environmentOf(section: string, counts: PageCounts, opensSection: boolean): PageEnvironment;
+  /** What the environments follow from: with the same values, they are the same. */
+  readonly rooms?: readonly unknown[];
   /** The room of a page depends on the value of its number, and not only on odd or even. */
   readonly sizedByNumber?: boolean;
 }
@@ -202,6 +204,9 @@ interface ListedPages {
   readonly tops: readonly number[];
 }
 
+const sameList = (left: readonly unknown[], right: readonly unknown[] | undefined): boolean =>
+  left.length === right?.length && left.every((value, at) => Object.is(value, right[at]));
+
 export class StoryFlow {
   private source: StorySource;
   private readonly flow: PageFlow<PageContent>;
@@ -209,6 +214,9 @@ export class StoryFlow {
   private checked: boolean;
   /** The pages and the place of each, until the next change. */
   private listed: ListedPages | null = null;
+  /** The pages for which `holdsIn` last said yes. */
+  private held:
+    (Pick<ListedPages, 'pages' | 'counts'> & Required<Pick<FlowStory, 'rooms'>>) | null = null;
 
   constructor(
     story: FlowStory,
@@ -257,13 +265,15 @@ export class StoryFlow {
 
   /** Whether every page keeps its room when the story is `story`, with the same blocks. */
   holdsIn(story: FlowStory): boolean {
-    const source = new StorySource(story, this.fillPage);
     const { pages, counts } = this.list();
+    const last = this.held && sameList(this.held.rooms, story.rooms) ? this.held : null;
     // Pages of a section differ by the side of their number and of their sheet, and by the number
     // itself only where it sizes a header. One of each kind answers for the others.
     const keys = new Map<string, string>();
-    return pages.every(({ start, environment }, at) => {
-      const { section, opensSection } = source.placeOf(start);
+    const holds = pages.every((page, at) => {
+      if (last?.pages[at] === page && last.counts[at]!.number === counts[at]!.number) return true;
+      const { start, environment } = page;
+      const { section, opensSection } = this.source.placeOf(start);
       const { index, number } = counts[at]!;
       const kind = `${opensSection} ${index % 2} ${story.sizedByNumber ? number : number % 2} ${section}`;
       let key = keys.get(kind);
@@ -271,6 +281,8 @@ export class StoryFlow {
         keys.set(kind, (key = story.environmentOf(section, counts[at]!, opensSection).key));
       return key === environment;
     });
+    this.held = holds && story.rooms ? { pages, counts, rooms: story.rooms } : null;
+    return holds;
   }
 
   private recheck(): boolean {

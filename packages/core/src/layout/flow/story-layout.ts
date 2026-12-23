@@ -39,16 +39,22 @@ import { DocumentFlow, type DocumentSection, type FlowDocument } from './documen
 import { endNoteRuns } from './end-notes.ts';
 import { countRoute, type LegacyFlowFeature } from './legacy-routes.ts';
 import { NoteStories } from './note-stories.ts';
+import { sameSection, type PageSection } from './page-environment.ts';
 import { PageNoteMarks } from './page-note-marks.ts';
 import { RunningHeaders } from './running-headers.ts';
 
-/** Pages that are filled before the first report to the host; each later one waits for twice as many. */
+/**
+ * Pages that are filled before the first report to a host that names no page of its view; each
+ * later one waits for twice as many.
+ */
 const PAGES_PER_REPORT = 8;
 
 /** What a session keeps of the story between two commits. */
 export interface StoryState {
   readonly flow: DocumentFlow;
   readonly sections: LayoutSession[];
+  /** What the pages have from each section, by its number. */
+  readonly pages: PageSection[];
   notes: { readonly input: NotesLayoutInput; readonly hits: string; stories: NoteStories } | null;
 }
 
@@ -140,6 +146,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
   const state: StoryState = session?.story ?? {
     flow: new DocumentFlow(),
     sections: [],
+    pages: [],
     notes: null,
   };
   const prepared: DocumentSection[] = [];
@@ -204,13 +211,13 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
       number: at,
       markJoinsBreak: marksJoinBreak[at] === true,
       endnotesFollowTable: followsTable,
-      page: {
+      page: (state.pages[at] = sameSection(state.pages[at], {
         id: `section-${at}`,
         properties,
         geometry,
         ...(furniture ? { furniture } : {}),
         notesRestart: 'continuous',
-      },
+      })),
       floats:
         pass.section.wrapsFurniture ||
         pass.section.features.wraps > 0 ||
@@ -224,6 +231,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
     });
   }
   state.sections.length = count;
+  state.pages.length = count;
 
   const { flow } = state;
   const finalize = (pages: readonly PageRecord[]): SemanticLayout =>
@@ -235,14 +243,19 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
   flow.follow(documentOf(input, state, prepared, cited, evenAndOddHeaders));
   // A host with a frame to show takes the pages that stand and lets the pass go on after it.
   let reported = 0;
+  let afterView: number | undefined;
   while (flow.step()) {
+    if (flow.filled === 1) afterView = options.pageAfterView?.();
+    const { ready, settled } = flow;
+    const coversView = afterView !== undefined && ready > afterView;
     // A report lists every page that stands, so the pages between two of them grow as well.
-    if (flow.filled - reported < Math.max(PAGES_PER_REPORT, reported) || flow.ready === 0) {
+    const enough = Math.max(coversView ? 1 : PAGES_PER_REPORT, reported);
+    if (settled || ready === 0 || flow.filled - reported < enough) {
       yield;
       continue;
     }
     reported = flow.filled;
-    yield { pages: flow.pages(flow.ready), finalize };
+    yield { pages: flow.pages(ready), finalize, ...(coversView ? { coversView } : {}) };
   }
   const pages = flow.pages();
   // The sweep comes after the pages: before them, the lines of the edit are not in the cache yet.
