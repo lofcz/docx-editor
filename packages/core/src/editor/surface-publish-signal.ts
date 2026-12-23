@@ -73,6 +73,8 @@ interface PublishKeys {
    * caret, so a page counter kept the partial total until something else moved.
    */
   pageCount: number;
+  /** The last pages of an opening can come without another count. */
+  hasAllPages: boolean;
   layout: ReturnType<typeof publishedLayoutKey> | null;
   /**
    * The mark the pages show for the open note, or null when no note is open.
@@ -94,6 +96,7 @@ const EMPTY: PublishKeys = {
   formatPainter: 'off/none',
   collaborationStatus: 'inactive',
   pageCount: 0,
+  hasAllPages: false,
   layout: null,
   noteMark: null,
 };
@@ -122,6 +125,7 @@ function keysOf(state: PaginatedSurfaceState, surface: PaginatedSurface): Publis
     formatPainter: `${state.formatPainter.mode}/${state.formatPainter.level}`,
     collaborationStatus: state.collaborationStatus,
     pageCount: state.pageCount,
+    hasAllPages: state.hasAllPages,
     layout: publishedLayoutKey(layout),
     noteMark: openNoteMarkOf(surface),
   };
@@ -175,7 +179,11 @@ export function createPublishSignal(): PublishSignal {
         next.layout !== last.layout &&
         next.layout?.revision === last.layout.revision;
       const layout =
-        reflow || settled || next.pageCount !== last.pageCount || next.noteMark !== last.noteMark;
+        reflow ||
+        settled ||
+        next.pageCount !== last.pageCount ||
+        next.hasAllPages !== last.hasAllPages ||
+        next.noteMark !== last.noteMark;
       last = next;
       return !quiet ? 'state' : layout ? 'layout' : 'nothing';
     },

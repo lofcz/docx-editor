@@ -49,11 +49,7 @@ import { createCaretComplexScriptResolver } from './surface-complex-script.ts';
 import { applySurfaceStrings, createEditablePages } from './surface-accessibility.ts';
 import { refreshWriteBlocked, registerRefreshComposition } from './refresh-write-guard.ts';
 import { queuedFlush } from './surface-queued-flush.ts';
-import {
-  createWaitingSheets,
-  type ScrolledBy,
-  type SheetSplit,
-} from './surface-waiting-sheets.ts';
+import { createWaitingSheets, type ScrolledBy, type SheetSplit } from './surface-waiting-sheets.ts';
 import { waitingPagesOf } from '../output/semantic-paint-retained.ts';
 import { refreshMeasuredFaces } from '../layout/measured-face-refresh-port.ts';
 import { backspaceBoundary } from '../layout/grapheme.ts';
@@ -1283,7 +1279,9 @@ export function mountPaginatedSurface(
     ? firstOpeningLimit(session)
     : null;
   let currentLayout = layoutOnce();
-  stablePositions.noteLayout(currentLayout, openingBlockLimit === null);
+  /** The document was laid out to its last page once. An edit can leave pages to a later task. */
+  let hasAllPages = openingBlockLimit === null;
+  stablePositions.noteLayout(currentLayout, hasAllPages);
   // Declared before the first paint can run — `render` reads it.
   let revisionStyles = options.revisionStyles;
   const paragraphMarks = createParagraphMarkVisibility(
@@ -2072,6 +2070,7 @@ export function mountPaginatedSurface(
     // a 200-page graph beside the live one. The map stays, so the next read sees a new author.
     reviewAuthors.releaseLayout();
     const settled = !deferredLayout.pending() && openingBlockLimit === null;
+    hasAllPages ||= settled;
     followLayout(currentLayout, layout, settled);
     currentLayout = layout;
     formatBatch.resume();
@@ -2968,7 +2967,8 @@ export function mountPaginatedSurface(
       known.selection === selection &&
       known.cellSelection === cellSelection &&
       known.lastRejection === lastRejection &&
-      known.revision === session.packageRevision()
+      known.revision === session.packageRevision() &&
+      known.hasAllPages === hasAllPages
     )
       return known;
     const state = readState();
@@ -2980,6 +2980,7 @@ export function mountPaginatedSurface(
     return {
       revision: session.packageRevision(),
       pageCount: formatBatch.pageCount() ?? currentLayout.pages.length,
+      hasAllPages,
       selection,
       cellSelection,
       canUndo:
@@ -3372,12 +3373,7 @@ export function mountPaginatedSurface(
     )
       return;
     const nextSet = visiblePages();
-    if (
-      !step &&
-      currentLayout === paintedLayout &&
-      materializedExtent &&
-      !fontMinimumChanged()
-    ) {
+    if (!step && currentLayout === paintedLayout && materializedExtent && !fontMinimumChanged()) {
       if (equalPageSets(nextSet, viewportSet)) {
         if (!waitingSheets.any()) return;
         const seen = visiblePages(true, undefined, undefined, 0);

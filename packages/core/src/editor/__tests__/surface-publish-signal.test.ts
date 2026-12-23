@@ -44,6 +44,12 @@ describe('publish signal', () => {
     expect(signal.moved(state(30), surface)).toBe('layout');
   });
 
+  test('a publish that only makes the page count a total is reported', () => {
+    const signal = createPublishSignal();
+    signal.moved({ ...state(3), hasAllPages: false }, surface);
+    expect(signal.moved({ ...state(3), hasAllPages: true }, surface)).toBe('layout');
+  });
+
   test('a publish with the same page count stays quiet', () => {
     const signal = createPublishSignal();
     signal.moved(state(30), surface);

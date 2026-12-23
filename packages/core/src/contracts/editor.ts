@@ -1549,7 +1549,15 @@ export interface EditorSnapshot {
   readonly chart: Chart.SelectedChartState | null;
   /** The selected embedded object, while one is selected; else null. Optional and additive. */
   readonly embeddedObject?: Embedded.EmbeddedObjectInfo | null;
-  readonly page: { readonly current: number; readonly total: number };
+  readonly page: {
+    readonly current: number;
+    readonly total: number;
+    /**
+     * False while the document opens: `total` then counts the pages laid out so far, and is no
+     * number to show. Optional and additive: absent reads as true.
+     */
+    readonly complete?: boolean;
+  };
   /**
    * Whether undo/redo have anything to apply, derived from the session's history.
    * Optional and additive: an implementation that has not derived them omits them,

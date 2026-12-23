@@ -126,10 +126,7 @@ import {
   fontRequestKey,
   type TextMeasurer,
 } from '@docx-editor.dev/core/layout';
-import {
-  createAnchorIndex,
-  selectionReviewAnchor,
-} from './docx-editor-anchors.ts';
+import { createAnchorIndex, selectionReviewAnchor } from './docx-editor-anchors.ts';
 import type { PendingTextFormInput } from './surface-text-form-fields.ts';
 import { registerFinalLayout, saveEditorDocument } from './docx-editor-save.ts';
 import {
@@ -1480,7 +1477,11 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
       image: selectedImageStateOf(surface),
       chart: objects.chart(surface),
       embeddedObject: objects.embeddedObject(surface),
-      page: { current: currentPageOf(surface), total: totalPagesOf(surface) },
+      page: {
+        current: currentPageOf(surface),
+        total: totalPagesOf(surface),
+        complete: state?.hasAllPages ?? false,
+      },
       canUndo: state?.canUndo ?? false,
       canRedo: state?.canRedo ?? false,
       pageSetup: pageSetupWhileOpening(openScheduler, surface),

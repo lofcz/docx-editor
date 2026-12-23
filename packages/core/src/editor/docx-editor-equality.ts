@@ -140,7 +140,7 @@ export function formattingEqual(a: RunFormatting | null, b: RunFormatting | null
 
 /** Value equality for the snapshot's `page` sub-object. */
 export function pageEqual(a: EditorSnapshot['page'], b: EditorSnapshot['page']): boolean {
-  return a.current === b.current && a.total === b.total;
+  return a.current === b.current && a.total === b.total && a.complete === b.complete;
 }
 
 /**

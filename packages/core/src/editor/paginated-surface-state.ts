@@ -127,6 +127,8 @@ export type DrawingSelectionIntent =
 export interface PaginatedSurfaceState {
   readonly revision: number;
   readonly pageCount: number;
+  /** False while the document opens: `pageCount` then counts the pages laid out so far. */
+  readonly hasAllPages: boolean;
   readonly selection: SemanticSelection;
   /**
    * The rectangle of table cells a drag across cells selected, or null.
