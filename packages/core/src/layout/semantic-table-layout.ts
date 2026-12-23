@@ -1317,7 +1317,8 @@ export function layoutRowFragmentBounded(
   // cells, and a cell and the table edge, sit twice that apart. The gaps come out of the
   // table's own width, and every column gives up its share in proportion to its width.
   const gap = cellSpacingGeometry(cols, cellSpacingPt, row.spacingFrame);
-  const defaultLineHeight = deps.measurer.lineMetrics(DEFAULT_RUN_STYLE).height;
+  // Measured for a row without content alone: it asks for a font that the document may not use.
+  const defaultLineHeight = () => deps.measurer.lineMetrics(DEFAULT_RUN_STYLE).height;
   const heightRule = row.height;
   const exactHeightPt =
     heightRule.rule === 'exact'
@@ -1522,7 +1523,7 @@ export function layoutRowFragmentBounded(
             ? contentBottom + insets.bottom
             : // A cell that ended on an earlier page holds no line in the rest of its split row
               // (`w:cantSplit` absent, 17.4.6): only its padding counts.
-              rowTop + topInset + (spent ? 0 : defaultLineHeight) + insets.bottom
+              rowTop + topInset + (spent ? 0 : defaultLineHeight()) + insets.bottom
       )
     );
     if (cellBottom > rowBottom && !isDetached) rowBottom = cellBottom;

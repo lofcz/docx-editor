@@ -97,7 +97,7 @@ export interface UnsizedRowInput {
   readonly waits: (cell: SemanticTableCell) => boolean;
   readonly atLeastHeightPt: number | undefined;
   readonly rowGapPt: number;
-  readonly defaultLineHeight: number;
+  readonly defaultLineHeight: () => number;
   readonly minimumInsets: RowMinimumInsetMap | undefined;
   readonly deps: TableFlowDeps;
 }
@@ -149,7 +149,7 @@ export function unsizedRowFloorPt(input: UnsizedRowInput): number {
   let line = 0;
   for (const entry of flowed) {
     if (hides(entry.cell)) continue;
-    line = Math.max(line, entry.insets.top + input.defaultLineHeight + entry.insets.bottom);
+    line = Math.max(line, entry.insets.top + input.defaultLineHeight() + entry.insets.bottom);
   }
   return line;
 }

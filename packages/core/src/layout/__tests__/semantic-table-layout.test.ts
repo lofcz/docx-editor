@@ -67,6 +67,27 @@ function allTableFragments(result: SemanticLayout): TableFragmentRecord[] {
 }
 
 describe('semantic table layout', () => {
+  test('rows with text measure no font that the document does not name', () => {
+    // A measured face is a face the editor then downloads.
+    const styleCascade = loadStyles(
+      '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Inter" w:hAnsi="Inter"/></w:rPr></w:rPrDefault></w:docDefaults>'
+    );
+    const cell = tc(p('Text'));
+    const measurer = createFixedMeasurer();
+    const lineMetrics = measurer.lineMetrics.bind(measurer);
+    const families = new Set<string | null>();
+    measurer.lineMetrics = (style, text) => {
+      families.add(style.fontFamily);
+      return lineMetrics(style, text);
+    };
+    const table = `<w:tbl>${tr(cell + cell)}${tr(cell + cell)}</w:tbl>`;
+    layoutSemanticDocument(loadPart(`${p('Above')}${table}${p('Below')}<w:sectPr/>`), 0, {
+      measurer,
+      styleCascade,
+    });
+    expect([...families]).toEqual(['Inter']);
+  });
+
   test('a real table document lays out with typed rows, cells and reachable text', () => {
     const part = fixturePart('with-tables.docx');
     const result = layout(part);
