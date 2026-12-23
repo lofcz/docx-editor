@@ -11,8 +11,12 @@ import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import type { GrowingSheet } from '../output/semantic-paint-sheets.ts';
 import type { HostTimers } from './host-realm.ts';
 
-/** How long after the last key the sheets out of view are painted. */
-const PAUSE_MS = 300;
+/**
+ * How long after the last key the sheets out of view are painted. Nobody sees them, and a scroll
+ * paints them at once, so the wait is longer than the pauses between words and thoughts: a painted
+ * sheet is changed again by the next Enter.
+ */
+const PAUSE_MS = 2000;
 /** How long a step builds. The browser then needs about as long to show it. */
 const BUILD_MS = 4;
 /** Blocks of a step, by the weight that paint gives them: at first, at least and at most. */

@@ -98,7 +98,7 @@ test('an Enter leaves the sheet out of view for the pause after the keys', async
   surface.splitParagraph();
   expect(text(1)).toBe(fresh(1));
   expect(text(2)).toBe(before);
-  await pause(500);
+  await pause(2300);
   expect(text(2)).toBe(fresh(2));
   expect(sheet(2)).toBe(element);
 });
@@ -161,7 +161,7 @@ test('a scroll paints what is in view, and the next sheet grows after each frame
   surface.setSelection({ anchor: caret, head: caret });
   surface.splitParagraph();
   expect(text(5)).toBe(fresh(5));
-  await pause(700);
+  await pause(2500);
   expect(text(6)).toBe(fresh(6));
 });
 
@@ -189,7 +189,7 @@ test('a paint that must repaint every sheet names none as waiting', async () => 
   const waiting = [...(frames.at(-1) ?? [])];
   expect(kept.at(-1)!.includes(2)).toBe(waiting.includes(2));
   expect(text(2) === fresh(2)).toBe(!waiting.includes(2));
-  await pause(500);
+  await pause(2300);
   expect(text(2)).toBe(fresh(2));
   expect(frames.at(-1)).toBeUndefined();
 });
@@ -208,7 +208,7 @@ test('a host that borrows elements gets every sheet up to date until it says oth
     expect(text(2) === fresh(2)).toBe(!leavesWaitingPages);
     expect([...(frames.at(-1) ?? [])]).toEqual(leavesWaitingPages ? [2] : []);
     expect(kept.at(-1)!.includes(2)).toBe(!!leavesWaitingPages);
-    await pause(500);
+    await pause(2300);
     expect(text(2)).toBe(fresh(2));
     expect(frames.at(-1)).toBeUndefined();
   }
