@@ -504,7 +504,8 @@ export function withSourceParagraphs(
 }
 
 export function preserveLeadingWhitespace(value: MappedMarkdown): MappedMarkdown {
-  const leadingLength = /^[ \t]+/.exec(value.markdown)?.[0].length ?? 0;
+  // The two spaces of a line break are Markdown's own, not text.
+  const leadingLength = /^[ \t]+(?=[^ \t\n]|$)/.exec(value.markdown)?.[0].length ?? 0;
   if (leadingLength === 0) return value;
   return transformMarkdown(value, (input) => {
     let markdown = '';

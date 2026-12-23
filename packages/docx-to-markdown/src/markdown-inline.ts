@@ -90,10 +90,53 @@ for (const ch of '\\`*{}[]()#+-.!_|~=&<>\r\n\f\t') {
 const MARKDOWN_UNICODE_PUNCTUATION = /[\p{P}\p{S}]/u;
 const WORD_CHARACTER = /[\p{L}\p{N}]/u;
 
+/** What stands beside a run in its paragraph. */
+interface Adjacent {
+  readonly before?: string;
+  readonly after?: string;
+  /** The spaces and breaks before the run, or after it, up to the text of another run. */
+  readonly lead?: string;
+  readonly trail?: string;
+}
+
+const LINE_BREAK = /[\r\n\f]/;
+const SPACE = /[ \t\r\n\f]/;
+
+/** Whether a blank line stands on that side of a break, with text of the paragraph beyond it. */
+function besideBreak(value: string, at: number, step: 1 | -1, beyond = ''): 'blank' | 'text' | 'end' {
+  let blank = false;
+  for (const [text, from] of [
+    [value, step > 0 ? at : at - 1],
+    [beyond, step > 0 ? 0 : beyond.length - 1],
+  ] as const)
+    for (let index = from; index >= 0 && index < text.length; index += step) {
+      const character = text[index]!;
+      if (LINE_BREAK.test(character)) blank = true;
+      else if (!SPACE.test(character)) return blank ? 'blank' : 'text';
+    }
+  return 'end';
+}
+
+/** A blank line between two texts would end the paragraph in Markdown, so its breaks are tags. */
+function lineBreak(
+  value: string,
+  start: number,
+  end: number,
+  tableCell: boolean,
+  adjacent: Adjacent
+): string {
+  if (tableCell) return '<br>';
+  const before = besideBreak(value, start, -1, adjacent.lead),
+    after = besideBreak(value, end, 1, adjacent.trail);
+  return before !== 'end' && after !== 'end' && (before === 'blank' || after === 'blank')
+    ? '<br>'
+    : '  \n';
+}
+
 function isInWordHyphen(
   value: string,
   index: number,
-  adjacent: { readonly before?: string; readonly after?: string }
+  adjacent: Adjacent
 ): boolean {
   if (value[index] !== '-') return false;
   const before = index > 0 ? sourceEdge(value.slice(0, index), 'last') : adjacent.before;
@@ -120,7 +163,7 @@ function escapedText(
   value: string,
   tableCell: boolean,
   requestedBoundaries: ReadonlySet<number> = EMPTY_REQUESTED_BOUNDARIES,
-  adjacent: { readonly before?: string; readonly after?: string } = {},
+  adjacent: Adjacent = {},
   complete = false,
   literal = false
 ): { readonly markdown: string; readonly boundaries: ReadonlyMap<number, number> } {
@@ -189,7 +232,7 @@ function escapedText(
     const character = value[index]!;
     if (character === '\r' && value[index + 1] === '\n') {
       if (complete) boundaries.set(index, markdown.length);
-      markdown += tableCell ? '<br>' : '  \n';
+      markdown += lineBreak(value, index, index + 2, tableCell, adjacent);
       index += 1;
       if (complete) boundaries.set(index, markdown.length);
       record(index);
@@ -199,7 +242,7 @@ function escapedText(
       continue;
     }
     if (character === '\r' || character === '\n' || character === '\f') {
-      markdown += tableCell ? '<br>' : '  \n';
+      markdown += lineBreak(value, index, index + 1, tableCell, adjacent);
     } else if (character === '&') {
       markdown += '&amp;';
     } else if (character === '<') {
@@ -227,7 +270,7 @@ function escapedText(
 function escapedTextDirectBoundaries(
   value: string,
   tableCell: boolean,
-  adjacent: { readonly before?: string; readonly after?: string },
+  adjacent: Adjacent,
   sourceStartOffset: number,
   emitComplete: boolean,
   exact: boolean,
@@ -309,7 +352,7 @@ function escapedTextDirectBoundaries(
     const character = value[index]!;
     if (character === '\r' && value[index + 1] === '\n') {
       if (emitComplete) pushBoundary(index, markdown.length);
-      markdown += tableCell ? '<br>' : '  \n';
+      markdown += lineBreak(value, index, index + 2, tableCell, adjacent);
       index += 1;
       if (emitComplete) pushBoundary(index, markdown.length);
       index += 1;
@@ -317,7 +360,7 @@ function escapedTextDirectBoundaries(
       continue;
     }
     if (character === '\r' || character === '\n' || character === '\f') {
-      markdown += tableCell ? '<br>' : '  \n';
+      markdown += lineBreak(value, index, index + 1, tableCell, adjacent);
     } else if (character === '&') {
       markdown += '&amp;';
     } else if (character === '<') {
@@ -349,7 +392,7 @@ function mappedTextChunk(
   tableCell: boolean,
   capture: MarkdownSourceCapture | undefined,
   sourceScope: string,
-  adjacent: { readonly before?: string; readonly after?: string } = {}
+  adjacent: Adjacent = {}
 ): MappedMarkdown {
   const requested = capture?.offsetsBySource.get(
     markdownSourceCaptureKey(sourceScope, chunk.paragraphId)
@@ -687,17 +730,31 @@ function sourceEdge(value: string, edge: 'first' | 'last'): string | undefined {
   return value.slice(startsSurrogatePair ? last - 1 : last);
 }
 
-const EMPTY_ADJACENT: { readonly before?: string; readonly after?: string } = Object.freeze({});
+const EMPTY_ADJACENT: Adjacent = Object.freeze({});
 
 function chunkAdjacency(
   chunks: readonly MarkdownInlineChunk[],
   index: number
-): { readonly before?: string; readonly after?: string } {
+): Adjacent {
   const current = chunks[index];
-  if (current?.kind !== 'text' || current.sourceText.indexOf('-') < 0) return EMPTY_ADJACENT;
+  if (current?.kind !== 'text') return EMPTY_ADJACENT;
+  const breaks = LINE_BREAK.test(current.sourceText);
+  if (!breaks && current.sourceText.indexOf('-') < 0) return EMPTY_ADJACENT;
   const previous = chunks[index - 1];
   const next = chunks[index + 1];
+  const spaces = (step: 1 | -1): string => {
+    let text = '';
+    for (let at = index + step; ; at += step) {
+      const chunk = chunks[at];
+      if (!chunk) return text;
+      // Anything but text, such as an equation, stands in the line like a word.
+      const own = chunk.kind === 'text' ? chunk.sourceText : '\ufffc';
+      text = step > 0 ? text + own : own + text;
+      if (/[^ \t\r\n\f]/.test(own)) return text;
+    }
+  };
   return {
+    ...(breaks ? { lead: spaces(-1), trail: spaces(1) } : {}),
     ...(previous?.kind === 'text' && previous.paragraphId === current.paragraphId
       ? { before: sourceEdge(previous.sourceText, 'last') }
       : {}),
