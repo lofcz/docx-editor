@@ -1527,7 +1527,7 @@ function paintTableCell(
     contentElement.append(painted);
     blocks.push(painted);
   }
-  rememberPaintedCell(cellElement, cell, contentElement, strokes, blocks);
+  rememberPaintedCell(cellElement, cell, contentElement, strokes, blocks, blockCtx.automaticText);
   return cellElement;
 }
 
@@ -2022,7 +2022,15 @@ export function paintSemanticLayoutWithAuthorSlots(
     previous.activeHeaderFooterPageIndex === resolved.activeHeaderFooterPageIndex;
   const written =
     sameFurniture && !chromeChanged && (!beforePaint || beforePaint.keepsText)
-      ? paintTextOnly(container, layoutPages, drawn, resolved.scale)
+      ? paintTextOnly(container, layoutPages, drawn, resolved.scale, (view) => {
+          const context = sheetContext(resolved, sheetPage(view));
+          return (fragment, automaticText) =>
+            paintFragment(
+              document,
+              fragment,
+              automaticText ? withAutomaticText(context, automaticText) : context
+            );
+        })
       : null;
   if (written) {
     container.dataset.revision = String(layout.revision);

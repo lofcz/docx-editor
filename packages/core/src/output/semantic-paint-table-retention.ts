@@ -1,6 +1,8 @@
+import type { AutomaticTextCss } from './semantic-paint-automatic-text.ts';
 import {
-  planPlainParagraphTextPatch,
+  planParagraphPatch,
   retainPaintedParagraph,
+  type RepaintParagraph,
 } from './semantic-paint-paragraph-children.ts';
 import type {
   BlockFragmentRecord,
@@ -36,6 +38,8 @@ interface PaintedCell {
   readonly host: HTMLElement;
   readonly strokes: readonly HTMLElement[] | undefined;
   readonly blocks: readonly HTMLElement[];
+  /** The automatic text color inside the cell, when its background or an outer cell sets one. */
+  readonly automaticText?: AutomaticTextCss;
 }
 
 const cells = new WeakMap<HTMLElement, PaintedCell>();
@@ -53,9 +57,10 @@ export function rememberPaintedCell(
   cell: TableCellFragmentRecord,
   host: HTMLElement,
   strokes: readonly HTMLElement[] | undefined,
-  blocks: readonly HTMLElement[]
+  blocks: readonly HTMLElement[],
+  automaticText?: AutomaticTextCss
 ): void {
-  cells.set(element, { cell, host, strokes, blocks });
+  cells.set(element, { cell, host, strokes, blocks, automaticText });
 }
 
 export function previousTableElement(
@@ -309,7 +314,8 @@ export function planTableTextPatch(
   after: TableFragmentRecord,
   scale: number,
   /** Gets the paragraphs that the writes change. */
-  changed: Set<string>
+  changed: Set<string>,
+  repaint: RepaintParagraph
 ): (() => void) | null {
   const painted = tables.get(element);
   if (
@@ -335,7 +341,14 @@ export function planTableTextPatch(
     for (let index = 0; index < next.cells.length; index += 1) {
       if (old.cells[index] === next.cells[index]) continue;
       const cell = row.children[index] as HTMLElement;
-      const write = planCellTextPatch(cell, old.cells[index]!, next.cells[index]!, scale, changed);
+      const write = planCellTextPatch(
+        cell,
+        old.cells[index]!,
+        next.cells[index]!,
+        scale,
+        changed,
+        repaint
+      );
       if (!write) return null;
       writes.push(write);
     }
@@ -351,7 +364,8 @@ function planCellTextPatch(
   before: TableCellFragmentRecord,
   after: TableCellFragmentRecord,
   scale: number,
-  changed: Set<string>
+  changed: Set<string>,
+  repaint: RepaintParagraph
 ): (() => void) | null {
   const painted = cells.get(element);
   if (
@@ -368,14 +382,15 @@ function planCellTextPatch(
     const block = painted.blocks[index]!;
     const write =
       old.kind === 'paragraph' && next.kind === 'paragraph'
-        ? planPlainParagraphTextPatch(
+        ? planParagraphPatch(
             block,
             old,
             next,
-            scale * (Number(block.dataset.docxScaled) || 1)
+            scale * (Number(block.dataset.docxScaled) || 1),
+            (fragment) => repaint(fragment, painted.automaticText)
           )
         : old.kind === 'table' && next.kind === 'table'
-          ? planTableTextPatch(block, old, next, scale, changed)
+          ? planTableTextPatch(block, old, next, scale, changed, repaint)
           : null;
     // Layout may place a row anew with equal text in its other cells.
     if (!write && !sameRecordExcept(old, next, NOTHING)) return null;

@@ -4,6 +4,7 @@ import type {
   ParagraphFragmentRecord,
   StyleSpanRecord,
 } from '../layout/semantic-records.ts';
+import type { AutomaticTextCss } from './semantic-paint-automatic-text.ts';
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
 import { interSpanGapBefore } from './semantic-paint-letter-gap.ts';
 import { plainLineForPaint } from './plain-line-paint.ts';
@@ -178,6 +179,66 @@ export function planPlainParagraphTextPatch(
     : () => {
         for (const write of writes) write();
       };
+}
+
+/** Paints a paragraph of the page anew. In a cell, `automaticText` is the text color of the cell. */
+export type RepaintParagraph = (
+  fragment: ParagraphFragmentRecord,
+  automaticText?: AutomaticTextCss
+) => HTMLElement;
+
+const NOTHING_EDITED: ReadonlySet<string> = new Set();
+
+/** Whether all that the lines show stands inside the paragraph, and none of it on the sheet. */
+function linesStandAlone(fragment: ParagraphFragmentRecord): boolean {
+  return fragment.lines.every(
+    (line) =>
+      !line.drawings?.length &&
+      !line.deletedRanges?.length &&
+      !line.anchorRevisions?.length &&
+      !line.changeSites?.length &&
+      !line.characterFillBand &&
+      line.spans.every(
+        (span) =>
+          !span.projected &&
+          !span.unsupported &&
+          !span.noteSeparator &&
+          !span.equation &&
+          !span.inlineWidget &&
+          !span.fieldAtom &&
+          !span.tabLeader &&
+          !span.revisions?.length &&
+          !span.changeSites?.length
+      )
+  );
+}
+
+/**
+ * Plan the update of a paragraph that kept its box and its number of lines: the changed text, or
+ * else its new runs inside the element that stands. A space at the end of a line is a run of its
+ * own, so each new word at the end of a paragraph changes the runs.
+ */
+export function planParagraphPatch(
+  root: HTMLElement,
+  from: ParagraphFragmentRecord,
+  to: ParagraphFragmentRecord,
+  scale: number,
+  repaint: (fragment: ParagraphFragmentRecord) => HTMLElement
+): (() => void) | null {
+  const text = planPlainParagraphTextPatch(root, from, to, scale);
+  if (text) return text;
+  if (
+    from.lines.length !== to.lines.length ||
+    !sameRecordExcept(from, to, EDITED_FRAGMENT) ||
+    sameRecordExcept(from, to, NOTHING_EDITED) ||
+    !linesStandAlone(from) ||
+    !linesStandAlone(to)
+  )
+    return null;
+  const fresh = repaint(to);
+  return canRetainPaintedParagraph(root, fresh)
+    ? () => reconcileParagraphChildren(root, fresh)
+    : null;
 }
 
 export function recordParagraphChildren(root: HTMLElement): HTMLElement {

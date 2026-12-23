@@ -184,3 +184,44 @@ test('the caret of the browser follows typed text without a selection write', ()
     container.remove();
   }
 });
+
+test('a word at the end of a paragraph or a cell keeps every element but the runs', () => {
+  // Body text, bold text, and the plain, dark and centered cells of a table.
+  const cell = (props: string, paragraph: string) =>
+    `<w:tc><w:tcPr>${props}</w:tcPr><w:p>${paragraph}</w:p></w:tc>`;
+  const story =
+    `<w:p>${run('Slovo')}</w:p><w:p>${run('Tučně', true)}</w:p>` +
+    '<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>' +
+    cell('', run('Buňka')) +
+    cell('<w:shd w:val="clear" w:color="auto" w:fill="1F2937"/>', run('Tmavá')) +
+    cell('', `<w:pPr><w:jc w:val="center"/></w:pPr>${run('Střed')}`) +
+    '</w:tr></w:tbl><w:p/>';
+  for (const paragraph of [0, 1, 2, 3, 4]) {
+    const mounted = mountPaginatedSurface(document.createElement('div'), docx(story), { scale: 1 });
+    if (!mounted.ok) throw new Error(mounted.reason);
+    const { surface } = mounted;
+    const at = { paragraphId: surface.session.paragraphIds()[paragraph]!, offset: 5 };
+    surface.setSelection({ anchor: at, head: at });
+    const host = document.createElement('div');
+    const paint = () =>
+      paintSemanticLayoutWithAuthorSlots(
+        host,
+        surface.layout(),
+        { scale: 1 },
+        undefined,
+        'attribute',
+        Object.assign(() => {}, { keepsText: true })
+      );
+    paint();
+    const kept = [...host.querySelectorAll('.docx-paragraph-fragment, .docx-table-cell')];
+    for (const letter of [' ', 'n', ' ', ' ', '„', 'x']) {
+      surface.type(letter);
+      expect([...(paint() ?? [])], `paragraph ${paragraph}, "${letter}"`).toEqual([at.paragraphId]);
+      const fresh = document.createElement('div');
+      paintSemanticLayout(fresh, surface.layout(), { scale: 1 });
+      expect(host.innerHTML).toBe(fresh.innerHTML);
+    }
+    expect([...host.querySelectorAll('.docx-paragraph-fragment, .docx-table-cell')]).toEqual(kept);
+    surface.destroy();
+  }
+});

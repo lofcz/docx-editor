@@ -6,7 +6,7 @@
 
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import type { BlockFragmentRecord, PageRecord } from '../layout/semantic-records.ts';
-import { planPlainParagraphTextPatch } from './semantic-paint-paragraph-children.ts';
+import { planParagraphPatch, type RepaintParagraph } from './semantic-paint-paragraph-children.ts';
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
 import {
   retainedPage,
@@ -27,7 +27,8 @@ function planPage(
   after: PageRecord,
   scale: number,
   writes: (() => void)[],
-  changed: Set<string>
+  changed: Set<string>,
+  repaint: RepaintParagraph
 ): ReadonlyMap<BlockFragmentRecord, HTMLElement> | null {
   const parts = changedPageParts(before, after);
   if (
@@ -48,9 +49,9 @@ function planPage(
     if (old === next) continue;
     const write =
       old.kind === 'paragraph' && next.kind === 'paragraph'
-        ? planPlainParagraphTextPatch(root, old, next, scale)
+        ? planParagraphPatch(root, old, next, scale, repaint)
         : old.kind === 'table' && next.kind === 'table'
-          ? planTableTextPatch(root, old, next, scale, changed)
+          ? planTableTextPatch(root, old, next, scale, changed, repaint)
           : null;
     // Layout may place a block anew where nothing about it changed.
     if (!write && !sameRecordExcept(old, next, NOTHING)) return null;
@@ -70,7 +71,8 @@ export function paintTextOnly(
   container: HTMLElement,
   layout: LayoutPages,
   drawn: readonly DrawnSheet[],
-  scale: number
+  scale: number,
+  repaintOn: (page: DrawnSheet['view']) => RepaintParagraph
 ): ReadonlySet<string> | null {
   const retained = retainedPaints.get(container);
   if (
@@ -98,7 +100,7 @@ export function paintTextOnly(
     const before = retained.layoutPages.sheets.get(prior.view.index)!.content;
     const after = layout.sheets.get(view.index)!.content;
     if (prior.view.number.value !== view.number.value) return null;
-    const blocks = planPage(prior, before, after, scale, writes, changed);
+    const blocks = planPage(prior, before, after, scale, writes, changed, repaintOn(view));
     if (!blocks) return null;
     replaced.set(prior, retainPageTargets(prior, retainedPage(view, { ...prior, blocks })));
   }
