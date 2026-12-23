@@ -615,6 +615,7 @@ export function frozenLine(line: PendingLine): PendingLine {
       ...lineEffectRoom(line),
       ...(line.hangingMarkBlank ? { hangingMarkBlank: line.hangingMarkBlank } : {}),
       ...(line.characterFillBand ? { characterFillBand: line.characterFillBand } : {}),
+      ...(line.sectionMarkOnly ? { sectionMarkOnly: true as const } : {}),
       ...(line.pageBreakAfter ? { pageBreakAfter: true } : {}),
       ...(line.columnBreakAfter ? { columnBreakAfter: true } : {}),
       ...(line.manualBreakAfter ? { manualBreakAfter: true } : {}),
