@@ -2,6 +2,8 @@
 
 import { expect, setDefaultTimeout, test } from 'bun:test';
 import { layoutSemanticDocument } from '../../../../index.ts';
+import { storedPages } from '../../../__tests__/stored-pages.ts';
+import { outlineWithFloats, shown } from './float-outline.ts';
 import { document, randomBody, type Wanted } from './frame-stories.ts';
 
 setDefaultTimeout(120_000);
@@ -26,6 +28,13 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
   sections: ['30/15', '30/12'],
 };
 
+const REASONS: Readonly<Record<string, string>> = {
+  text: 'the frame stood over text that wraps around it',
+  page: 'a page stayed empty for a frame of the next one, or a chain was sent on for a frame',
+  caps: 'the frame stood over text, or a chain that fits was split',
+  sections: 'the frame stood over text that wraps around it',
+};
+
 const KINDS: Readonly<Record<string, Wanted>> = {
   text: { from: 'text' },
   page: { from: 'page' },
@@ -33,21 +42,7 @@ const KINDS: Readonly<Record<string, Wanted>> = {
   sections: { from: 'both', caps: true, sections: true },
 };
 
-/**
- * All of a page, rounded. Two names are left out: the old driver counts the lines of a paragraph
- * anew where it breaks them again, and the order of frames from the start of their section.
- */
-function shown(value: unknown): unknown {
-  if (typeof value === 'number') return Math.round(value * 1000) / 1000;
-  if (Array.isArray(value)) return value.map(shown);
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.entries(value).flatMap(([key, own]) => {
-      const isName = key === 'sourceOrder' || (key === 'id' && String(own).startsWith('line:'));
-      return own === undefined || isName ? [] : [[key, shown(own)]];
-    })
-  );
-}
+const stored = storedPages(import.meta.dir, 'frames');
 
 for (const [name, wanted] of Object.entries(KINDS))
   test(`frames, ${name}: the pages of the old driver`, () => {
@@ -56,12 +51,17 @@ for (const [name, wanted] of Object.entries(KINDS))
     for (let seed = 1; seed <= 40; seed += 1)
       for (const mode of [15, 12]) {
         const { part, options } = document(randomBody(seed, wanted), mode);
-        const { pages } = layoutSemanticDocument(part, 1, options);
+        const layout = layoutSemanticDocument(part, 1, options);
+        const { pages } = layout;
+        const id = `${seed}/${mode}`;
+        const isDifferent = DIFFERENT[name]!.includes(id);
+        const reason = isDifferent ? REASONS[name]! : undefined;
+        stored.expect(`${name} ${id}`, outlineWithFloats(layout), reason);
         const old = layoutSemanticDocument(part, 1, { ...options, comparedDriver: true });
         frames += pages
           .flatMap(({ fragments }) => fragments)
           .filter((fragment) => fragment.kind === 'paragraph' && fragment.positionedFrame).length;
-        if (!Bun.deepEquals(shown(pages), shown(old.pages))) different.push(`${seed}/${mode}`);
+        if (!Bun.deepEquals(shown(pages), shown(old.pages))) different.push(id);
       }
     expect(different).toEqual([...DIFFERENT[name]!]);
     expect(frames).toBeGreaterThan(150);

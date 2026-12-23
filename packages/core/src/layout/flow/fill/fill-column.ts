@@ -110,6 +110,8 @@ class ColumnRun {
       tables,
       page: region.opensPage ? bottom - top : bottom,
       fitsColumn: this.flow.columns.length > 1,
+      linesAhead: (block, left) =>
+        room.floats?.linesAhead(block, Math.max(0, this.bottom - left), region) ?? null,
     };
   }
 
@@ -407,6 +409,8 @@ class ColumnRun {
         this.region
       ) ?? null;
     const lines = beside?.lines ?? clear;
+    /** The same for the keep rules. */
+    const priced = (rules.keepNext && beside?.priced()) || lines;
     const from = beside ? 0 : start;
     const count = lineCount(lines);
     const placeAt = (line: number): FlowPlace => ({
@@ -459,7 +463,10 @@ class ColumnRun {
       );
       const need =
         rules.keepNext && !keepsWithNext(this.above)
-          ? Math.max(own, chainNeed(this.chains, { line: 0, lines, y: this.y, lead, rule, bottom }))
+          ? Math.max(
+              own,
+              chainNeed(this.chains, { line: 0, lines: priced, y: this.y, lead, rule, bottom })
+            )
           : own;
       const mayMove = this.y > 0 && !(this.region.arrivesMoved && this.placed.length === 0);
       const leaves = beside?.leaves(0, top, skip) ?? false;
@@ -479,7 +486,8 @@ class ColumnRun {
     this.opensSection = false;
     this.after = 0;
 
-    const tail = count - chainTailLines(this.chains, { line: from, lines, y: this.y, bottom });
+    const tail =
+      count - chainTailLines(this.chains, { line: from, lines: priced, y: this.y, bottom });
     const alone = this.atPageTop;
     /** A line that is too tall for any page stands on an empty one. */
     const forced = this.pageIsEmpty;

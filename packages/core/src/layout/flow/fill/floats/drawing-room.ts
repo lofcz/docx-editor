@@ -14,8 +14,12 @@
 
 import { paragraphAnchorPublishers, fragmentAnchorFrame } from '../../../anchor-frame-lines.ts';
 import { collectAnchoredDrawings } from '../../../anchored-drawing-collect.ts';
-import { holdsDrawingIn } from '../../../body-flow-helpers.ts';
-import type { BodyAnchorFrameBase } from '../../../body-flow-helpers.ts';
+import {
+  holdsDrawingIn,
+  openingAbove,
+  type BodyAnchorFrameBase,
+} from '../../../body-flow-helpers.ts';
+import type { LineProfile } from '../../../boxes/block-box.ts';
 import { placeBodyLine } from '../../../body-line-placement.ts';
 import { paragraphLinesRequest, type PreparedParagraph } from '../../../boxes/paragraph-lines.ts';
 import { paragraphProfile } from '../../../boxes/paragraph-profile.ts';
@@ -39,7 +43,9 @@ import { exclusionColumnLayoutOf } from '../../../exclusion-collection-inputs.ts
 import { pendingLineFlowExtentAtPlacement } from '../../../paragraph-flow.ts';
 import { breakPreparedParagraph } from '../../../paragraph-break-request.ts';
 import { createParagraphDrawingWrap } from '../../../paragraph-drawing-wrap.ts';
-import { createOwnAnchorPageFit } from '../../../paragraph-own-anchors.ts';
+import { createOwnAnchorPageFit, linesWithOwnAnchorNeeds } from '../../../paragraph-own-anchors.ts';
+import { groupOpeningExtentPt } from '../../../paragraph-fragment-borders.ts';
+import type { PendingLine } from '../../../pending-line.ts';
 import { paragraphIsRtl } from '../../../rtl-paragraph.ts';
 import type { LineRecord } from '../../../semantic-records.ts';
 import type { OoxmlElement } from '../../../../store/package/ooxml-tree.ts';
@@ -69,6 +75,22 @@ const TOUCH = 0.01;
 const MAX_BREAKS = 8;
 /** The page being filled is the only one that a room knows. */
 const PAGE = 0;
+
+/** The first paragraph that keeps with the next one, and so on up to `anchor`, or `anchor`. */
+function chainHead(layout: FloatLayout, anchor: string): string {
+  let head = layout.positionOf(anchor);
+  if (head < 0) return anchor;
+  const section = layout.sectionAt(head);
+  for (let at = head - 1; at >= 0 && layout.sectionAt(at) === section; at -= 1) {
+    const block = layout.blockAt(at);
+    if (block?.kind !== 'paragraph') break;
+    if (block.frame) continue;
+    if (!block.keeps.keepNext) break;
+    head = at;
+  }
+  const first = layout.blockAt(head);
+  return first?.kind === 'paragraph' ? first.paragraph.id : anchor;
+}
 
 /** What one filling of a page tells the next one about its drawings. */
 interface Known {
@@ -159,6 +181,11 @@ class DrawingRoom implements FloatRoom {
   private readonly frames: PageFrames;
   /** Where the drawings of a paragraph stood when it was broken last, and how often it was. */
   private readonly own = new Map<string, { zones: readonly ExclusionZone[]; rounds: number }>();
+  /** The lines of paragraphs ahead, where the keep rules asked for them last. */
+  private readonly ahead = new Map<
+    string,
+    { readonly y: number; readonly zones: readonly ExclusionZone[]; readonly lines: LineProfile }
+  >();
   /** The page has to be filled again, because of a drawing. */
   asksAgain = false;
 
@@ -309,6 +336,113 @@ class DrawingRoom implements FloatRoom {
     return (this.open = this.opened(block, entry, index, place, region, zones));
   }
 
+  /** Breaks a paragraph around `zones` and its own drawings, or without one of those. */
+  private breaker(
+    entry: PreparedParagraph,
+    index: number,
+    {
+      opens,
+      offset,
+      top,
+      spaceBefore,
+    }: Pick<BesidePlace, 'opens' | 'offset' | 'top' | 'spaceBefore'>,
+    region: ColumnRegion,
+    zones: readonly ExclusionZone[]
+  ): (omitted?: string) => readonly PendingLine[] {
+    const { layout, frame } = this;
+    const wrap = this.wrapIn(region.section);
+    const [left, right] = [region.x, region.x + region.width];
+    const startOffset = opens ? 0 : offset;
+    return (omitted) => {
+      const reached = wrap.breakZones(
+        entry,
+        index,
+        region.column,
+        zones,
+        frame,
+        top,
+        left,
+        right,
+        startOffset,
+        spaceBefore,
+        omitted
+      );
+      const request = paragraphLinesRequest(
+        layout.context,
+        entry,
+        startOffset,
+        {
+          paragraphStartY: top,
+          anchorParagraphStartY: top - wrap.displacement(PAGE, entry.paragraph.id),
+          anchorFrameBase: frame(),
+          regionBottomY: region.bottom,
+          paragraphSpaceBefore: spaceBefore,
+          pageExclusionZones: reached,
+          suppressChrome: false,
+        },
+        layout.columnsOf(region.section).count > 1 ? region.width : undefined
+      );
+      return breakPreparedParagraph({ ...request, cache: undefined, cacheKey: null });
+    };
+  }
+
+  private profileOf(
+    block: FlowBlock,
+    entry: PreparedParagraph,
+    lines: readonly PendingLine[]
+  ): ReturnType<typeof paragraphProfile> {
+    const { options, styleCascade } = this.layout.context;
+    const { profile } = block.box;
+    return paragraphProfile(lines, {
+      entry,
+      styleCascade,
+      listItem: entry.listItem,
+      lineUnitPt: options.paragraphLineUnitPt,
+      anchors: profile.kind === 'paragraph' ? profile.anchors : [],
+    });
+  }
+
+  /** `lines`, with each line as tall as the drawings that it anchors ask. */
+  private withNeeds(
+    entry: PreparedParagraph,
+    index: number,
+    broken: readonly PendingLine[],
+    lines: LineProfile
+  ): LineProfile {
+    const { layout, frame } = this;
+    const { options, displayMode, authorFilter, hostedStory, styleCascade } = layout.context;
+    const raised = linesWithOwnAnchorNeeds(entry.paragraph, broken, {
+      drawingLayout: options.inlineDrawingLayout,
+      displayMode,
+      revisionAuthorFilter: authorFilter,
+      layoutTextboxStory: hostedStory?.layoutTextboxStoryFor,
+      modern: () => frame().wrappedParagraphAnchorBottom === 'margin',
+      opening: () =>
+        openingAbove(entry, layout.blockAt(index - 1), styleCascade?.fixedParagraphSpacing),
+    });
+    if (raised === broken) return lines;
+    return { ...lines, heights: Float64Array.from(raised, ({ height }) => height) };
+  }
+
+  linesAhead(block: FlowBlock, y: number, region: ColumnRegion): LineProfile | null {
+    const { layout, ahead } = this;
+    const { profile } = block.box;
+    if (profile.kind !== 'paragraph') return null;
+    const zones = this.zones();
+    if (zones.length === 0 && profile.anchors.length === 0) return null;
+    const known = ahead.get(block.id);
+    if (known?.y === y && known.zones === zones) return known.lines;
+    const index = layout.positionOf(block.id);
+    const entry = layout.paragraphAt(index, region.width);
+    if (!entry || entry.frame) return null;
+    const top = y + groupOpeningExtentPt(false, entry.borders);
+    const place = { opens: true, offset: 0, top, spaceBefore: 0 };
+    const broken = this.breaker(entry, index, place, region, zones)();
+    const lines = this.withNeeds(entry, index, broken, this.profileOf(block, entry, broken).lines);
+    ahead.set(block.id, { y, zones, lines });
+    return lines;
+  }
+
   private opened(
     block: FlowBlock,
     entry: PreparedParagraph,
@@ -321,56 +455,18 @@ class DrawingRoom implements FloatRoom {
     const { context } = layout;
     const columns = layout.columnsOf(region.section);
     const wrap = this.wrapIn(region.section);
-    const { options, displayMode, authorFilter, hostedStory, styleCascade } = context;
+    const { options, displayMode, authorFilter, hostedStory } = context;
     const { opens, spaceBefore, ruleRoom } = place;
-    const startOffset = opens ? 0 : place.offset;
     const story = hostedStory ? { layoutTextboxStory: hostedStory.layoutTextboxStoryFor } : {};
     const author = authorFilter ? { revisionAuthorFilter: authorFilter } : {};
     const [left, right] = [region.x, region.x + region.width];
     const { id } = entry.paragraph;
 
-    const broken = (omitted?: string) => {
-      const reached = wrap.breakZones(
-        entry,
-        index,
-        region.column,
-        zones,
-        frame,
-        place.top,
-        left,
-        right,
-        startOffset,
-        spaceBefore,
-        omitted
-      );
-      const request = paragraphLinesRequest(
-        context,
-        entry,
-        startOffset,
-        {
-          paragraphStartY: place.top,
-          anchorParagraphStartY: place.top - wrap.displacement(PAGE, id),
-          anchorFrameBase: frame(),
-          regionBottomY: region.bottom,
-          paragraphSpaceBefore: spaceBefore,
-          pageExclusionZones: reached,
-          suppressChrome: false,
-        },
-        columns.count > 1 ? region.width : undefined
-      );
-      return breakPreparedParagraph({ ...request, cache: undefined, cacheKey: null });
-    };
+    const broken = this.breaker(entry, index, place, region, zones);
     const lines = broken();
     wrap.measure(PAGE, index, zones, lines, broken);
 
-    const { profile } = block.box;
-    const { lines: profileLines, notes } = paragraphProfile(lines, {
-      entry,
-      styleCascade,
-      listItem: entry.listItem,
-      lineUnitPt: options.paragraphLineUnitPt,
-      anchors: profile.kind === 'paragraph' ? profile.anchors : [],
-    });
+    const { lines: profileLines, notes } = this.profileOf(block, entry, lines);
     const skips = new Map<number, number>();
     let cursor = place.top;
     let first = place.top;
@@ -417,6 +513,7 @@ class DrawingRoom implements FloatRoom {
       lines: profileLines,
       notes,
       broken: lines,
+      priced: () => (opens ? this.withNeeds(entry, index, lines, profileLines) : profileLines),
       skipBefore: (line, y) => {
         cursor = y;
         if (line === 0) first = y;
@@ -508,8 +605,8 @@ class DrawingRoom implements FloatRoom {
     const own = this.own.get(block.id)?.zones ?? [];
     const zones = [...own, ...this.zones()];
     const drawings = options.inlineDrawingLayout;
-    if (entry?.kind !== 'table' || !drawings) return null;
-    if (zones.length === 0 && !anchorsDrawings(entry.table, drawings)) return null;
+    if (entry?.kind !== 'table') return null;
+    if (zones.length === 0 && !(drawings && anchorsDrawings(entry.table, drawings))) return null;
     const within = paragraphDocumentOrderOf(
       [entry],
       region.width,
@@ -845,6 +942,7 @@ export function fillBesideDrawings<Text extends { readonly why: ColumnFill['why'
       known.zones.delete(id);
       known.gone.add(id);
       known.barred.add(zone.anchorParagraphId);
+      known.barred.add(chainHead(layout, zone.anchorParagraphId));
     }
     if (!room.asksAgain && gone.length === 0) return result();
     notes?.reset(mark);

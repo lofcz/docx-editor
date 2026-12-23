@@ -33,6 +33,11 @@ export interface ChainSource {
    * stays where it is, and no member gives lines for it.
    */
   readonly fitsColumn: boolean;
+  /**
+   * The lines of a paragraph ahead beside floats, each as tall as the floats that it anchors ask,
+   * where `left` is the height left above the end of the text. Null when its box says it.
+   */
+  linesAhead(block: FlowBlock, left: number): LineProfile | null;
 }
 
 /** A text frame is out of the text run, so a chain passes over it. */
@@ -89,8 +94,6 @@ function priced(
       };
     }
     const { rules: own } = box.profile;
-    // Where the members after it will stand beside floats is not known yet.
-    const lines = (at === first && linesHere) || box.profile.lines;
     // A forced new page drops the space after the paragraph above it.
     if (at > first && breaksBefore(block)) return { height: total - after, splits };
     if (at === first) total += lead;
@@ -99,6 +102,8 @@ function priced(
     // A widget of the host counts below the paragraph that it stands in for.
     const below = host ? host.bottom + host.after : 0;
     if (host && at !== first) total += host.top;
+    const lines =
+      (at === first ? linesHere : source.linesAhead(block, room - total)) ?? box.profile.lines;
     const from = at === first ? line : 0;
     const end = openingEnd(lines, from);
     const count = lineCount(lines) - from;
@@ -145,7 +150,10 @@ export function openingAfter(
 export interface ChainStart {
   /** The first line that earlier pages do not hold. */
   readonly line: number;
-  /** The block's lines beside floats of the page, where they are not those of its box. */
+  /**
+   * The block's lines beside floats of the page, where they are not those of its box, each as
+   * tall as the floats that it anchors ask.
+   */
   readonly lines?: LineProfile;
   /** Where the block above ends. */
   readonly y: number;

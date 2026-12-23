@@ -13,7 +13,7 @@ import type {
   PageContent,
   PlacedBox,
 } from '../page-filler.ts';
-import type { NoteReference } from '../../boxes/block-box.ts';
+import type { LineProfile, NoteReference } from '../../boxes/block-box.ts';
 import type { TableBeside } from './floats/table-beside.ts';
 import type { PendingLine } from '../../pending-line.ts';
 
@@ -130,6 +130,8 @@ export interface BesidePlace {
 export interface ParagraphBeside extends Omit<LinesBeside, 'skips'> {
   readonly broken: readonly PendingLine[];
   readonly notes: readonly NoteReference[];
+  /** The lines as the keep rules count them: each as tall as the floats that it anchors ask. */
+  priced(): LineProfile;
   /** The empty height above a line whose top would be `y`, in the order that lines are placed. */
   skipBefore(line: number, y: number): number;
   /** What the first line needs from `y` on, with the floats that it has to clear. */
@@ -155,6 +157,8 @@ export interface FloatRoom {
   settle(anchor: string, y: number, region: ColumnRegion): 'stays' | 'refill';
   /** The lines beside the floats of the page, or null where the box's own lines hold. */
   beside(block: FlowBlock, place: BesidePlace, region: ColumnRegion): ParagraphBeside | null;
+  /** The same lines as `priced`, of a paragraph ahead whose text would start at `y`. */
+  linesAhead(block: FlowBlock, y: number, region: ColumnRegion): LineProfile | null;
   /** The paragraph left this page with its float once, so it does not come back. */
   bars(block: FlowBlock): boolean;
   /**
