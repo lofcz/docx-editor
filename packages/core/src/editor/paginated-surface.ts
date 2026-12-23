@@ -501,7 +501,11 @@ import { forwardJoinAt } from './surface-table-join.ts';
 import { cutControlRemovalOps, deletesLockedControl } from './cut-control-removal.ts';
 import { createSurfaceOverlaySheets, sizeOverlaySheets } from './surface-overlay-sheet.ts';
 import type { SurfaceOverlayFrame, SurfaceOverlayPainter } from './surface-overlay-sheet.ts';
-import { createPaintObservers } from './surface-paint-observer.ts';
+import { createPaintObservers, type SurfacePaintFrame } from './surface-paint-observer.ts';
+import {
+  paintedFontFamily,
+  type PaintedFontContext,
+} from '../output/semantic-paint-font-family.ts';
 import { createHostOverlays } from './surface-host-overlays.ts';
 
 export type * from './paginated-surface-contract.ts';
@@ -563,6 +567,14 @@ export function mountPaginatedSurface(
   let formattingOutsideToc = false;
   // The glyphs a serif Korean face lacks fall back to serif faces, in paint and measurement.
   const serifHangulFace = fontTableSerifHangulFace(session.currentPackage());
+  /** What the painter reads to name the face of a run. A host widget in the text asks for the same. */
+  const paintedFaces = (): PaintedFontContext => ({
+    ...(options.fontAlias ? { fontAlias: options.fontAlias } : {}),
+    serifHangulFace,
+    ...(options.defaultFontFamily ? { defaultFontFamily: options.defaultFontFamily } : {}),
+  });
+  const fontFamily: SurfacePaintFrame['fontFamily'] = (style, text) =>
+    paintedFontFamily(style, text, paintedFaces());
   // Measure at MEASUREMENT_SCALE. Only a font or alias change resets the width caches.
   const defaultMeasurer = () =>
     options.measurer ? null : browserDefaultMeasurer(container, options.fontAlias, serifHangulFace);
@@ -3256,9 +3268,7 @@ export function mountPaginatedSurface(
         minimumFontPx: paintedMinimumFontPx,
         readOnlyParagraphIds: protectedTocIdsOfBody(),
         ...(emptyTocIds.size > 0 ? { emptyTocPlaceholderIds: emptyTocIds } : {}),
-        ...(options.fontAlias ? { fontAlias: options.fontAlias } : {}),
-        serifHangulFace,
-        ...(options.defaultFontFamily ? { defaultFontFamily: options.defaultFontFamily } : {}),
+        ...paintedFaces(),
         materialize: materializedSet,
         ...(later?.waiting.size ? { waiting: later.waiting } : {}),
         ...(later?.resting.size ? { resting: later.resting } : {}),
@@ -3333,7 +3343,10 @@ export function mountPaginatedSurface(
     // book the paint's own cost to the selection phase.
     lastPaintMs = now() - paintBegan;
     options.onTiming?.('paint', lastPaintMs);
-    paintObservers.afterPaint({ pagesLayer, layout, part, scale, waitingPages }, written);
+    paintObservers.afterPaint(
+      { pagesLayer, layout, part, scale, waitingPages, fontFamily },
+      written
+    );
     renderOverlay();
     renderRemoteSelections();
     renderCommentHighlights(true);
@@ -6635,6 +6648,7 @@ export function mountPaginatedSurface(
   hostListeners.onHyphenationPatterns(() => queueRelayout('hyphenation'));
   registerSurfaceInlineWidgetMetrics(surface, (next) => {
     if (destroyed || !inlineWidgets.set(next)) return;
+    readingAnchor.hold();
     measurer = surfaceMeasurer();
     relayoutMeasured('inline-widgets');
   });

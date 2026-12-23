@@ -3,6 +3,7 @@ import type {
   PreserveParagraphRoots,
 } from '../output/semantic-paint-paragraph-roots.ts';
 export type { PreserveParagraphRoots } from '../output/semantic-paint-paragraph-roots.ts';
+import type { ResolvedRunStyle } from '../layout/run-style.ts';
 import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
 import type { SemanticLayout } from '../layout/semantic-records.ts';
 
@@ -17,6 +18,11 @@ export interface SurfacePaintFrame {
    * when the keys pause, or when they come near the view. Leave what you placed there.
    */
   readonly waitingPages?: ReadonlySet<number>;
+  /**
+   * The CSS font-family that a run with this text gets on a page, also on one that is not built.
+   * A host sets text of its own in it, where it stands for that run.
+   */
+  readonly fontFamily: (style: ResolvedRunStyle, text: string) => string | null;
 }
 
 /**

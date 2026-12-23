@@ -3,6 +3,7 @@ import { createDocxEditor } from '../docx-editor.ts';
 import { docx, p } from '../../automation/__tests__/support/protocol.ts';
 import { paragraphTextOf } from '../../store/store/tree-op-apply.ts';
 import { destroyPaintObservers } from '../surface-paint-observer.ts';
+import { linesOf } from '../../layout/semantic-records.ts';
 
 test('a new host can borrow from the last frame and restore its nodes on the next paint', () => {
   const container = document.createElement('div');
@@ -430,6 +431,37 @@ test('a host that gives a new paragraph its room before the layout needs one pai
     surface.setBlockInsets(new Map());
     surface.flushPendingInput();
     expect(lefts()).toEqual([0, 0]);
+  } finally {
+    stop();
+    editor.destroy();
+    container.remove();
+  }
+});
+
+test('a frame names the face of a run as the painter does, before the sheet is built', () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const georgia =
+    '<w:p><w:r><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/></w:rPr><w:t>Beta</w:t></w:r></w:p>';
+  const editor = createDocxEditor({ container, document: docx(p('Alpha') + georgia) });
+  const faces = new Map<string, string | null>();
+  const stop = editor.surface!.observePaint({
+    afterPaint({ layout, fontFamily }) {
+      for (const line of linesOf(layout))
+        for (const { style, text } of line.spans) faces.set(text, fontFamily(style, text));
+    },
+  });
+  try {
+    expect([...faces.keys()]).toEqual(['Alpha', 'Beta']);
+    for (const [text, face] of faces) {
+      const run = [...container.querySelectorAll<HTMLElement>('.layout-run-text')].find(
+        (element) => element.textContent === text
+      )!;
+      const probe = document.createElement('span');
+      probe.style.fontFamily = face ?? '';
+      expect(run.style.fontFamily).toBe(probe.style.fontFamily);
+    }
+    expect(faces.get('Beta')).toContain('Georgia');
   } finally {
     stop();
     editor.destroy();
