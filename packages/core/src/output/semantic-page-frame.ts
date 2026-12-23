@@ -1,3 +1,4 @@
+import type { PageView } from '../layout/flow/layout-reader.ts';
 import type { PageRecord } from '../layout/semantic-records.ts';
 import { isolatePageFromHost } from './page-host-isolation.ts';
 
@@ -12,7 +13,7 @@ const templates = new WeakMap<Document, HTMLElement>();
 
 export function pageFrame(
   document: Document,
-  page: PageRecord,
+  view: PageView,
   options: FrameOptions,
   materialized: boolean
 ): HTMLElement {
@@ -25,9 +26,8 @@ export function pageFrame(
     templates.set(document, template);
   }
   const element = template.cloneNode(false) as HTMLElement;
-  element.dataset.pageIndex = String(page.index);
   element.dataset.materialized = String(materialized);
-  updatePageFrame(element, page, options);
+  updatePageFrame(element, view, options);
   return element;
 }
 
@@ -38,18 +38,21 @@ export function pageFrame(
  */
 export function updatePageFrame(
   element: HTMLElement,
-  page: PageRecord,
+  view: PageView,
   options: FrameOptions,
   previous?: FrameOptions,
-  oldBox?: PageRecord['box']
+  was?: PageView
 ): void {
   const { scale, ariaHidden } = options;
-  const box = page.box;
+  const { width, height } = view.record.box;
+  const old = was?.record.box;
   const resized = previous?.scale !== scale;
-  if (resized || oldBox?.x !== box.x) element.style.left = `${box.x * scale}px`;
-  if (resized || oldBox?.y !== box.y) element.style.top = `${box.y * scale}px`;
-  if (resized || oldBox?.width !== box.width) element.style.width = `${box.width * scale}px`;
-  if (resized || oldBox?.height !== box.height) element.style.height = `${box.height * scale}px`;
+  if (was?.index !== view.index) element.dataset.pageIndex = String(view.index);
+  // Every sheet starts at the left edge. The surface centres sheets of mixed widths.
+  if (!was) element.style.left = '0px';
+  if (resized || was?.top !== view.top) element.style.top = `${view.top * scale}px`;
+  if (resized || old?.width !== width) element.style.width = `${width * scale}px`;
+  if (resized || old?.height !== height) element.style.height = `${height * scale}px`;
   if (ariaHidden === previous?.ariaHidden) return;
   if (ariaHidden) {
     element.setAttribute('aria-hidden', 'true');

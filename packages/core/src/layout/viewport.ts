@@ -15,6 +15,8 @@
 //
 // Geometry only. Nothing here reads the DOM; a viewport is two numbers the host supplies.
 
+import type { LayoutPages } from './flow/view/layout-pages.ts';
+import { pagesOf } from './flow/view/pages-of-layout.ts';
 import type { SemanticLayout } from './semantic-records.ts';
 
 /** The visible band of the document, in layout units. */
@@ -47,69 +49,46 @@ export interface MaterializationInput {
  * already has mounted, and so the decision can be made without touching the layout.
  */
 export function pagesToMaterialize(input: MaterializationInput): Set<number> {
-  const { layout, viewport } = input;
+  const { viewport } = input;
+  const pages = pagesOf(input.layout);
   const selected = new Set<number>();
 
   // No viewport means the caller has not said what it can see. Materializing everything is
   // the safe reading: a wrong guess here silently drops content from print or export.
   if (!viewport) {
-    for (const page of layout.pages) selected.add(page.index);
+    for (let index = 0; index < pages.count; index += 1) selected.add(index);
     return selected;
   }
 
-  const overscan = Math.max(0, Math.trunc(input.overscanPages ?? 1));
-  const bottom = viewport.top + viewport.height;
-
-  let first = -1;
-  let last = -1;
-  for (const page of layout.pages) {
-    const pageTop = page.box.y;
-    const pageBottom = pageTop + page.box.height;
-    // Intersects the visible band, boundaries included: a page whose last pixel touches the
-    // top of the viewport is on screen.
-    if (pageBottom >= viewport.top && pageTop <= bottom) {
-      if (first === -1) first = page.index;
-      last = page.index;
-    }
-  }
-
-  if (first === -1) {
-    // Scrolled past the end, or into a gap. The nearest page is still the one the user is
-    // looking at the edge of, so something is always materialized.
-    const nearest = nearestPage(layout, viewport.top);
-    if (nearest !== null) {
-      first = nearest;
-      last = nearest;
-    }
-  }
-
-  if (first !== -1) {
-    const from = Math.max(0, first - overscan);
-    const to = Math.min(layout.pages.length - 1, last + overscan);
-    for (let index = from; index <= to; index += 1) selected.add(index);
+  const band = pagesInBand(pages, viewport);
+  if (band) {
+    const overscan = Math.max(0, Math.trunc(input.overscanPages ?? 1));
+    const to = Math.min(pages.count - 1, band.last + overscan);
+    for (let index = Math.max(0, band.first - overscan); index <= to; index += 1)
+      selected.add(index);
   }
 
   for (const pinned of input.pinnedPages ?? []) {
-    if (pinned >= 0 && pinned < layout.pages.length) selected.add(pinned);
+    if (pinned >= 0 && pinned < pages.count) selected.add(pinned);
   }
   return selected;
 }
 
-/** The page whose box is closest to a vertical position. */
-function nearestPage(layout: SemanticLayout, y: number): number | null {
-  let best: number | null = null;
-  let bestDistance = Number.POSITIVE_INFINITY;
-  for (const page of layout.pages) {
-    const distance =
-      y < page.box.y
-        ? page.box.y - y
-        : y > page.box.y + page.box.height
-          ? y - (page.box.y + page.box.height)
-          : 0;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = page.index;
-    }
-  }
-  return best;
+/**
+ * The pages on screen. A page whose last pixel touches the edge of the band counts. In a gap or
+ * past the end it is the page nearest to the top of the band: something is always built.
+ */
+function pagesInBand(
+  pages: LayoutPages,
+  { top, height }: ViewportWindow
+): { readonly first: number; readonly last: number } | null {
+  const above = pages.pageAtHeight(top);
+  const last = pages.pageAtHeight(top + height);
+  if (!above || !last) return null;
+  if (above.top + above.height >= top) return { first: above.index, last: last.index };
+  const below = pages.page(above.index + 1);
+  if (!below) return { first: above.index, last: above.index };
+  if (below.index <= last.index) return { first: below.index, last: last.index };
+  const nearest = top - (above.top + above.height) <= below.top - top ? above : below;
+  return { first: nearest.index, last: nearest.index };
 }

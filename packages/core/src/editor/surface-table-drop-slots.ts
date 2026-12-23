@@ -6,6 +6,8 @@
 import type { OoxmlPart } from '../store/package/ooxml-tree.ts';
 import type { BlockFragmentRecord, LayoutBox, SemanticLayout } from '../layout/semantic-records.ts';
 import { tableMoveGaps } from './surface-table-move-gaps.ts';
+import { onStack } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 
 /** A slot in sheet space: `origin` (the content box of the page or story) plus `x`/`y`. */
 export interface TableDropSlot {
@@ -64,12 +66,15 @@ export function tableDropSlots(
       }
     }
   };
-  layout.pages.forEach((page, pageIndex) => {
-    visit(page.fragments, pageIndex, page.contentBox);
-    for (const story of [page.header, page.footer]) {
-      if (story) visit(story.fragments, pageIndex, story.box);
+  const pages = pagesOf(layout);
+  for (let index = 0; index < pages.count; index += 1) {
+    const page = pages.page(index)!;
+    const { fragments, contentBox, header, footer } = page.record;
+    visit(fragments, index, onStack(page, contentBox));
+    for (const story of [header, footer]) {
+      if (story) visit(story.fragments, index, onStack(page, story.box));
     }
-  });
+  }
   return slots;
 }
 

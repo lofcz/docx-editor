@@ -20,6 +20,8 @@ import type {
   HighlightResult,
 } from '../contracts/editor-highlights.ts';
 import type { PageRecord, SemanticLayout } from '../layout/semantic-records.ts';
+import { contentLeftOf, contentTopOf } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import {
   paragraphRangeRects,
   placedParagraphIds,
@@ -462,6 +464,7 @@ export function createTextHighlights(deps: {
     lastPaint = key;
     lastLayout = layout;
     const document = frame.layer.ownerDocument;
+    const pages = pagesOf(layout);
     const sheets: HTMLElement[] = [];
     const marks: PaintedMark[] = [];
     for (const set of list) {
@@ -469,14 +472,14 @@ export function createTextHighlights(deps: {
       const sheet = sheetFor(document, set);
       let used = 0;
       for (const rect of rects) {
-        const page = layout.pages[rect.pageIndex];
+        const page = pages.page(rect.pageIndex);
         if (!page) continue;
         const offsetX = frame.pageOffsetX?.get(rect.pageIndex) ?? 0;
         const mark: PaintedMark = {
           set,
           index: rect.key,
-          left: (page.contentBox.x + rect.x + offsetX) * frame.scale,
-          top: (page.contentBox.y + rect.y) * frame.scale,
+          left: (contentLeftOf(page) + rect.x + offsetX) * frame.scale,
+          top: (contentTopOf(page) + rect.y) * frame.scale,
           width: rect.width * frame.scale,
           height: rect.height * frame.scale,
         };
@@ -516,10 +519,13 @@ export function createTextHighlights(deps: {
       number,
       { readonly page: PageRecord; readonly rects: KeyedParagraphRect[] }
     >();
-    for (const page of layout.pages) {
-      if (frame.pages && !frame.pages.has(page.index)) continue;
+    const { pages } = layout;
+    const visible = frame.pages ? [...frame.pages].sort((a, b) => a - b) : pages.keys();
+    for (const index of visible) {
+      const page = pages[index];
+      if (!page) continue;
       visiblePages.push(page);
-      if (!byPage.has(page)) missingPages.set(page.index, { page, rects: [] });
+      if (!byPage.has(page)) missingPages.set(index, { page, rects: [] });
     }
     if (missingPages.size > 0) {
       const missingRects = paragraphRangeRects(

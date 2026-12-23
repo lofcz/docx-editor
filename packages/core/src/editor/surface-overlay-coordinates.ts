@@ -8,6 +8,8 @@ import type {
   DrawingTransform,
 } from '../store/package/drawing-projection.ts';
 import type { SemanticLayout } from '../layout/semantic-records.ts';
+import { contentLeftOf, contentTopOf } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import type { OverlayFrameTurn } from './shape-drawings.ts';
 import type { ImageInteractionSession, ImageResizeHandle } from './docx-editor-images.ts';
 import { EMU_PER_POINT, pointsToEmu, computeMovedImagePosition } from './docx-editor-images.ts';
@@ -59,14 +61,13 @@ export function overlayFrameToSheetCssPixels(
   readonly width: number;
   readonly height: number;
 } {
-  const page =
-    layout.pages.find((entry) => entry.index === frame.pageIndex) ?? layout.pages[frame.pageIndex];
+  const page = pagesOf(layout).page(frame.pageIndex);
   if (!page) return { left: 0, top: 0, width: 0, height: 0 };
   const offsetX = coordinates.pageOffsetX.get(page.index) ?? 0;
   const scale = coordinates.paintScale;
   return Object.freeze({
-    left: (page.contentBox.x + frame.x + offsetX) * scale,
-    top: (page.contentBox.y + frame.y) * scale,
+    left: (contentLeftOf(page) + frame.x + offsetX) * scale,
+    top: (contentTopOf(page) + frame.y) * scale,
     width: frame.width * scale,
     height: frame.height * scale,
   });

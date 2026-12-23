@@ -87,7 +87,7 @@ export function mountPaperView(
 
   function size(layout: SemanticLayout, visible: ReadonlySet<number> | undefined): void {
     const extent = surfaceExtent(layout, visible);
-    applyPageOffsets(layer, layout, extent, scale);
+    applyPageOffsets(layer, extent, scale);
     for (const element of [layer, container]) {
       element.style.width = `${extent.width * scale}px`;
       element.style.height = `${extent.height * scale}px`;

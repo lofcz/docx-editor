@@ -25,6 +25,7 @@ import { isUnsupportedComponentTarget } from '../output/unsupported-elements.ts'
 import { bookmarkNameLookup } from '../store/package/bookmark-names.ts';
 import { caretAt, type SemanticLayout } from '@docx-editor.dev/core/layout';
 import { focusedElement } from './surface-selection-owner.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { storyContentBox } from './surface-story-geometry.ts';
 import { sanitizeHref } from '../store/package/sinks.ts';
 import type { BookmarkIndex } from '@docx-editor.dev/core/store';
@@ -133,8 +134,11 @@ function pageInView(
 ): number {
   if (!element) return 0;
   const top = element.scrollTop - surfaceTopInScroller(container, element);
-  const page = layout.pages.find((entry) => (entry.box.y + entry.box.height) * scale > top);
-  return page?.index ?? 0;
+  const pages = pagesOf(layout);
+  const page = pages.pageAtHeight(top / scale);
+  if (!page) return 0;
+  const below = (page.top + page.height) * scale <= top;
+  return below ? (pages.page(page.index + 1)?.index ?? 0) : page.index;
 }
 
 /** How much room to leave above a jump target, so it does not land flush against the edge. */
@@ -223,7 +227,7 @@ export function createSurfaceNavigation(deps: NavigationDeps): SurfaceNavigation
       deps.setSelection(position);
       return true;
     }
-    const page = layout.pages[caret.pageIndex];
+    const page = pagesOf(layout).page(caret.pageIndex);
     if (!page) return false;
 
     // The caret is published relative to its story's box: the content box for the body, the

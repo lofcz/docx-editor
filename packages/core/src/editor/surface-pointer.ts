@@ -29,7 +29,6 @@ import { createPressCounter } from './surface-multi-click.ts';
 import {
   hitTestFragments,
   hitTestPage,
-  pageAtY,
   type SemanticHit,
   type TableCellAddress,
 } from '../layout/semantic-hit-test.ts';
@@ -49,6 +48,8 @@ import {
   type PositionRange,
 } from './surface-atomic-controls.ts';
 import type { SemanticLayout, TextMeasurer } from '../layout/semantic-records.ts';
+import { inContent } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { hostTimers, isHTMLElementNode } from './host-realm.ts';
 import type { SurfaceHostListeners } from './surface-host-listeners.ts';
 import {
@@ -315,19 +316,11 @@ export function createPointerController(
   function resolveBody(clientX: number, clientY: number): SemanticHit | null {
     const layout = host.layout();
     const sheet = sheetPoint(clientX, clientY);
-    const pageIndex = pageAtY(layout, sheet.y);
-    const page = layout.pages[pageIndex];
+    const page = pagesOf(layout).pageAtHeight(sheet.y);
     if (!page) return null;
     const measurer = host.measurer();
-    return hitTestPage(
-      layout,
-      pageIndex,
-      {
-        x: sheet.x - page.contentBox.x - host.pageOffsetX(pageIndex),
-        y: sheet.y - page.contentBox.y,
-      },
-      measurer ? { measurer } : {}
-    );
+    const point = inContent(page, { x: sheet.x - host.pageOffsetX(page.index), y: sheet.y });
+    return hitTestPage(layout, page.index, point, measurer ? { measurer } : {});
   }
 
   function resolve(clientX: number, clientY: number): SemanticHit | null {

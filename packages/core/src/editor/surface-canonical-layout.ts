@@ -24,7 +24,6 @@ import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import type { SheetRecord } from '../layout/flow/layout-reader.ts';
 import type { SemanticLayout } from '../layout/semantic-records.ts';
-import { sequenceChanges } from '../store/story-index/sequence-diff.ts';
 
 /** Idle time after the last published layout before the background pass starts. */
 const START_DELAY_MS = 1000;
@@ -82,17 +81,15 @@ interface Verified {
 /** Whether the search would read the same from both. Reads the pages that differ. */
 function readsTheSame(before: Verified, after: Verified): boolean {
   if (before.reserves !== after.reserves || before.pages.count !== after.pages.count) return false;
-  return sequenceChanges(before.pages.sheets, after.pages.sheets).every(
-    ({ from, to, nextFrom, nextTo }) => {
-      const was = [...before.pages.sheets.iterate(from, to)];
-      const now = [...after.pages.sheets.iterate(nextFrom, nextTo)];
-      return (
-        from === nextFrom &&
-        was.length === now.length &&
-        was.every((sheet, at) => pageSignature(sheet.content) === pageSignature(now[at]!.content))
-      );
-    }
-  );
+  return after.pages.changesFrom(before.pages).every(({ from, to, nextFrom, nextTo }) => {
+    const was = [...before.pages.sheets.iterate(from, to)];
+    const now = [...after.pages.sheets.iterate(nextFrom, nextTo)];
+    return (
+      from === nextFrom &&
+      was.length === now.length &&
+      was.every((sheet, at) => pageSignature(sheet.content) === pageSignature(now[at]!.content))
+    );
+  });
 }
 
 const readingOf = (layout: SemanticLayout, reserves: ReadonlyMap<number, number>): Verified => ({

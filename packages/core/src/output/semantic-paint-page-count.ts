@@ -1,4 +1,5 @@
 import type { HeaderFooterStoryRecord, PageRecord } from '../layout/semantic-records.ts';
+import { sameOnSheet } from '../layout/flow/view/sheet-record.ts';
 import { sameDataWithin } from './semantic-paint-record-equality.ts';
 
 interface Update {
@@ -96,7 +97,7 @@ export function updatePageCountText(
   for (const kind of ['header', 'footer'] as const) {
     const a = before[kind];
     const b = after[kind];
-    if (a === b || sameDataWithin(a, b, 2000)) continue;
+    if (sameOnSheet(before, after, kind) || sameDataWithin(a, b, 2000)) continue;
     if (!a || !b || !collectUpdates(sheet, a, b, updates)) return false;
   }
   for (const { node, value } of updates) node.data = value;

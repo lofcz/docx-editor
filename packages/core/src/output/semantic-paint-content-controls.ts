@@ -61,11 +61,31 @@ const paintedControls = new WeakMap<
   HTMLElement,
   {
     readonly control: ContentControlBoundaryRecord;
+    /** The page whose part of the control is painted. */
+    readonly pageIndex: number;
     readonly isToc: boolean;
     readonly readOnly: boolean;
     readonly checked: boolean;
   }
 >();
+
+/** Two controls look the same on their pages, whatever the indexes of the pages are. */
+function samePart(
+  before: ContentControlBoundaryRecord,
+  beforeIndex: number,
+  after: ContentControlBoundaryRecord,
+  afterIndex: number
+): boolean {
+  const part = (control: ContentControlBoundaryRecord, index: number) =>
+    control.fragments
+      .filter((fragment) => fragment.pageIndex === index)
+      .map(({ pageIndex: _index, ...fragment }) => fragment);
+  return (
+    sameRecordExcept(before, after, FRAGMENTS) &&
+    sameDataWithin(part(before, beforeIndex), part(after, afterIndex), 128)
+  );
+}
+const FRAGMENTS: ReadonlySet<string> = new Set(['fragments']);
 
 /** What can change on a control while its frame, label and widget only move. */
 const CONTROL_GEOMETRY: ReadonlySet<string> = new Set(['fragments', 'firstFragmentIndex', 'range']);
@@ -151,7 +171,8 @@ export function paintContentControlChrome(
       prior.isToc === isToc &&
       prior.checked === checked &&
       prior.readOnly === readOnly &&
-      (prior.control === control || sameDataWithin(prior.control, control, 128))
+      ((prior.control === control && prior.pageIndex === page.index) ||
+        samePart(prior.control, prior.pageIndex, control, page.index))
     ) {
       old.toggleAttribute('data-active', active);
       old.toggleAttribute('data-hover', hovered);
@@ -183,10 +204,10 @@ export function paintContentControlChrome(
       old.toggleAttribute('data-active', active);
       old.toggleAttribute('data-hover', hovered);
       old.toggleAttribute('data-boundary-visible', visible);
-      paintedControls.set(old, { control, isToc, checked, readOnly });
+      paintedControls.set(old, { control, pageIndex: page.index, isToc, checked, readOnly });
       continue;
     }
-    paintedControls.set(element, { control, isToc, checked, readOnly });
+    paintedControls.set(element, { control, pageIndex: page.index, isToc, checked, readOnly });
     if (old) old.replaceWith(element);
     else pageElement.insertBefore(element, bars);
   }

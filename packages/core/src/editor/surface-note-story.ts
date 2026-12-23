@@ -12,7 +12,9 @@ import type {
   SemanticSelection,
 } from '@docx-editor.dev/core/layout';
 import type { TextMeasurer } from '@docx-editor.dev/core/layout';
-import { hitTestFragments, pageAtY, type SemanticHit } from '../layout/semantic-hit-test.ts';
+import { hitTestFragments, type SemanticHit } from '../layout/semantic-hit-test.ts';
+import { onRecord } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import type { TreeDocOp } from '@docx-editor.dev/core/store';
 import { parseNoteScopeId } from '../store/package/note-nodes.ts';
 import type { NoteOps } from './surface-note-ops.ts';
@@ -52,16 +54,17 @@ export function noteStoryHitAtSheetPoint(
   pageOffsetX: (pageIndex: number) => number,
   scopeId: string
 ): NoteStoryHit | null {
-  const page = layout.pages[pageAtY(layout, sheet.y)];
-  if (!page) return null;
-  const ox = pageOffsetX(page.index);
+  const view = pagesOf(layout).pageAtHeight(sheet.y);
+  if (!view) return null;
+  const page = view.record;
+  const point = onRecord(view, { x: sheet.x - pageOffsetX(view.index), y: sheet.y });
   let best: { note: NoteRecord; distance: number } | null = null;
   for (const area of [page.footnotes, page.endnotes]) {
     for (const note of area?.notes ?? []) {
       if (!sameNoteStory(note.scopeId, scopeId)) continue;
       const top = note.box.y;
       const bottom = top + note.box.height;
-      const distance = sheet.y < top ? top - sheet.y : sheet.y >= bottom ? sheet.y - bottom : 0;
+      const distance = point.y < top ? top - point.y : point.y >= bottom ? point.y - bottom : 0;
       if (!best || distance < best.distance) best = { note, distance };
     }
   }
@@ -69,9 +72,9 @@ export function noteStoryHitAtSheetPoint(
   const { box } = best.note;
   const clamp = (value: number, size: number): number => Math.min(Math.max(value, 0), size);
   return {
-    pageIndex: page.index,
+    pageIndex: view.index,
     scopeId: best.note.scopeId,
-    local: { x: clamp(sheet.x - box.x - ox, box.width), y: clamp(sheet.y - box.y, box.height) },
+    local: { x: clamp(point.x - box.x, box.width), y: clamp(point.y - box.y, box.height) },
     fragments: best.note.fragments,
   };
 }

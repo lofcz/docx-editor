@@ -9,6 +9,8 @@
 // the page painter: geometry in, elements out, nothing measured back.
 
 import type { SemanticLayout } from '../layout/semantic-records.ts';
+import { contentLeftOf, contentTopOf } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { REVIEW_AUTHOR_SLOTS, type ReviewAuthorInfo } from './revision-presentation.ts';
 
 /** A rectangle in page-content coordinates, on a named page. */
@@ -213,14 +215,15 @@ function paintBands(
   let cursor = layer.firstChild;
   let available: Map<string, ChildNode[]> | undefined;
   const painted: ChildNode[] = [];
+  const pages = pagesOf(layout);
   for (const rect of rects) {
-    const page = layout.pages[rect.pageIndex];
+    const page = pages.page(rect.pageIndex);
     if (!page) continue;
     const className = rect.className ?? options.className ?? 'docx-cell-selection-rect';
     // Page-content coordinates to the sheet space the layer is laid out in.
     const offsetX = options.pageOffsetX?.get(rect.pageIndex) ?? 0;
-    const left = (page.contentBox.x + rect.x + offsetX) * scale;
-    const top = (page.contentBox.y + rect.y) * scale;
+    const left = (contentLeftOf(page) + rect.x + offsetX) * scale;
+    const top = (contentTopOf(page) + rect.y) * scale;
     const width = rect.width * scale;
     const height = rect.height * scale;
     const author = rect.reviewAuthor;

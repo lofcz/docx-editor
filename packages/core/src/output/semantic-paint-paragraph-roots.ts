@@ -94,10 +94,10 @@ function planParagraphRootPaint(
 /** Offer whole pages to every observer. Only a host that requests roots pays for a partial-page plan. */
 export function prepareParagraphRootPaint(
   container: HTMLElement,
+  /** The sheets that this paint fills. */
   pages: readonly PageRecord[],
-  materialize: ReadonlySet<number> | undefined,
-  /** The pages of the last paint, or none when its paint parameters changed. */
-  previous: readonly RetainedPage[],
+  /** The last paint of a sheet at the same place, or undefined to paint it anew. */
+  priorOf: (page: PageRecord) => RetainedPage | undefined,
   /** False when the control layer changed: a page then keeps its blocks, but not its sheet. */
   keepsSheets: boolean,
   scale: number,
@@ -113,11 +113,10 @@ export function prepareParagraphRootPaint(
   const structuralPages = new Set<number>();
   const declinedPages = new Set<number>();
   const retained = new Set<number>();
-  const previousByIndex = new Map(previous.map((entry) => [entry.record.index, entry]));
+  const byIndex = new Map(pages.map((page) => [page.index, page]));
   for (const page of keepsSheets ? pages : []) {
-    const prior = previousByIndex.get(page.index);
-    if (prior?.record === page && prior.materialized && (materialize?.has(page.index) ?? true))
-      retained.add(page.index);
+    const prior = priorOf(page);
+    if (prior?.record === page && prior.materialized) retained.add(page.index);
   }
   const plans = new Map<number, Plan | null>();
   let accepting = true;
@@ -133,15 +132,9 @@ export function prepareParagraphRootPaint(
         return accepts(granted.changedRoots, structural);
       }
       let plan = plans.get(index);
-      const prior = previousByIndex.get(index),
-        page = pages[index];
-      if (
-        page?.index !== index ||
-        !prior?.materialized ||
-        prior.element.parentElement !== container ||
-        !(materialize?.has(index) ?? true)
-      )
-        return false;
+      const page = byIndex.get(index);
+      const prior = page && priorOf(page);
+      if (!page || !prior?.materialized || prior.element.parentElement !== container) return false;
       // Chrome can change while the sheet keeps every body block.
       if (prior.record === page) return accepts(new Set());
       const delta = changedPageParts(prior.record, page);

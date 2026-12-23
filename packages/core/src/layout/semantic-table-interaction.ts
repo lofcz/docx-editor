@@ -13,6 +13,8 @@ import type {
   TableRowFragmentRecord,
 } from './semantic-records.ts';
 import { pageAtY } from './semantic-hit-test.ts';
+import { contentLeftOf, contentTopOf, inContent, onStack } from './flow/view/page-place.ts';
+import { pagesOf } from './flow/view/pages-of-layout.ts';
 import { isCarriedHeadRow } from './table-carried-head-row.ts';
 import { dividerStrokeReach, hasDividerStroke } from './table-divider-strokes.ts';
 
@@ -252,7 +254,7 @@ function visitTableBlocks(
 // the same position. The layout still supplies the current revision.
 const pageOccurrences = new WeakMap<
   PageRecord,
-  { index: number; rows: readonly TableInteractionOccurrence[] }
+  { index: number; top: number; rows: readonly TableInteractionOccurrence[] }
 >();
 
 export function tableOccurrencesOnPage(
@@ -262,26 +264,28 @@ export function tableOccurrencesOnPage(
   const page = layout.pages[pageIndex];
   if (!page) return [];
   const cached = pageOccurrences.get(page);
-  if (cached?.index === pageIndex) return cached.rows;
+  const view = pagesOf(layout).page(pageIndex)!;
+  const { record, top } = view;
+  if (cached?.index === pageIndex && cached.top === top) return cached.rows;
   const occurrences: TableInteractionOccurrence[] = [];
   const take = (occ: TableInteractionOccurrence): void => {
     // A carried head row has zero height: no band to resize or insert beside.
     if (isCarriedHeadRow(occ.row)) return;
     occurrences.push(occ);
   };
-  visitTableBlocks(page.fragments, pageIndex, page.contentBox, 0, take);
+  visitTableBlocks(record.fragments, pageIndex, onStack(view, record.contentBox), 0, take);
   // The HEADER and FOOTER stories. A table in one was never indexed, so hovering it
   // offered no row or column handles at all — the table was there and inert.
   //
   // Each story carries its OWN origin. A story's fragments are laid out relative to its own
   // box, not the page content box, so indexing them against the body's origin would place
   // every handle at the wrong point on the page rather than fixing anything.
-  for (const story of [page.header, page.footer]) {
+  for (const story of [record.header, record.footer]) {
     if (!story) continue;
-    visitTableBlocks(story.fragments, pageIndex, story.box, 0, take);
+    visitTableBlocks(story.fragments, pageIndex, onStack(view, story.box), 0, take);
   }
 
-  pageOccurrences.set(page, { index: pageIndex, rows: occurrences });
+  pageOccurrences.set(page, { index: pageIndex, top, rows: occurrences });
   return occurrences;
 }
 
@@ -311,19 +315,15 @@ export function isInteractionIndexFresh(
   return index.sourceRevision === layout.revision;
 }
 
-/** Page-content coordinates to sheet-space points (contentBox is already sheet-relative). */
+/** Page-content coordinates to a point on the sheet stack. */
 export function pageContentToSheet(
   pageIndex: number,
   x: number,
   y: number,
   layout: SemanticLayout
 ): { readonly x: number; readonly y: number } {
-  const page = layout.pages[pageIndex];
-  if (!page) return { x, y };
-  return {
-    x: page.contentBox.x + x,
-    y: page.contentBox.y + y,
-  };
+  const page = pagesOf(layout).page(pageIndex);
+  return page ? { x: contentLeftOf(page) + x, y: contentTopOf(page) + y } : { x, y };
 }
 
 /** Sheet-space points to page-content coordinates (semantic, without paint offset). */
@@ -334,16 +334,11 @@ export function sheetToPageContent(
   pageOffsetX: (pageIndex: number) => number = () => 0,
   scale = 1
 ): { readonly pageIndex: number; readonly x: number; readonly y: number } | null {
-  const scaledX = sheetX / scale;
-  const scaledY = sheetY / scale;
-  const pageIndex = pageAtY(layout, scaledY);
-  if (pageIndex < 0) return null;
-  const page = layout.pages[pageIndex]!;
-  return {
-    pageIndex,
-    x: scaledX - page.contentBox.x - pageOffsetX(pageIndex),
-    y: scaledY - page.contentBox.y,
-  };
+  const y = sheetY / scale;
+  const page = pagesOf(layout).pageAtHeight(y);
+  if (!page) return null;
+  const x = sheetX / scale - pageOffsetX(page.index);
+  return { pageIndex: page.index, ...inContent(page, { x, y }) };
 }
 
 /** Stable identity for hover furniture refresh within one table. */

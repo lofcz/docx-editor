@@ -17,6 +17,8 @@ import {
   type CellSelection,
 } from '../layout/semantic-cell-selection.ts';
 import { pageAtY } from '../layout/semantic-hit-test.ts';
+import { onStack } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import type {
   BlockFragmentRecord,
   LayoutBox,
@@ -111,18 +113,19 @@ function outermostTableOnPage(
   tableId: string,
   pageIndex: number
 ): OutermostTable | null {
-  const page = layout.pages[pageIndex];
-  if (!page) return null;
+  const view = pagesOf(layout).page(pageIndex);
+  if (!view) return null;
+  const page = view.record;
   const find = (blocks: readonly BlockFragmentRecord[]): TableFragmentRecord | null =>
     blocks.find(
       (block): block is TableFragmentRecord =>
         block.kind === 'table' && containsTable(block, tableId)
     ) ?? null;
   const inBody = find(page.fragments);
-  if (inBody) return { table: inBody, origin: page.contentBox };
+  if (inBody) return { table: inBody, origin: onStack(view, page.contentBox) };
   for (const story of [page.header, page.footer]) {
     const found = story ? find(story.fragments) : null;
-    if (found && story) return { table: found, origin: story.box };
+    if (found && story) return { table: found, origin: onStack(view, story.box) };
   }
   return null;
 }

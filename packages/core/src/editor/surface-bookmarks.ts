@@ -39,6 +39,8 @@ import type {
 import type { BookmarkMarkInfo, BookmarkMarkOptions } from './docx-editor-types.ts';
 import type { PaginatedSurfaceOptions } from './paginated-surface-options.ts';
 import { paragraphIndexIn } from '../layout/document-order.ts';
+import { onStack } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { createNestedFieldResultsScope, type FieldResultsScope } from './field-results-scope.ts';
 import { currentFieldResultsMode } from '../store/package/field-result-mode.ts';
 import {
@@ -524,6 +526,7 @@ export function paintBookmarkMarks(
     layer.style.setProperty('--docx-bookmark-scale', nextScale);
   }
   const painted: HTMLElement[] = [];
+  const pages = pagesOf(layout);
   const pageIndexes = frame.pages ? [...frame.pages] : layout.pages.map((_page, index) => index);
   let placements = placementCache.get(layout);
   if (!placements) placementCache.set(layout, (placements = new Map()));
@@ -554,8 +557,9 @@ export function paintBookmarkMarks(
     for (const geometry of sites) {
       if (!geometry || !(geometry.height > 0) || placed.has(geometry.pageIndex)) continue;
       if (frame.pages && !frame.pages.has(geometry.pageIndex)) continue;
-      const page = layout.pages[geometry.pageIndex];
-      if (!page) continue;
+      const view = pages.page(geometry.pageIndex);
+      if (!view) continue;
+      const page = view.record;
       const offsetX = frame.pageOffsetX?.get(geometry.pageIndex) ?? 0;
       // Body lines measure from the content box. Header, footer and note lines measure from
       // their own story's box on this page; a note that continues measures from this page's
@@ -566,7 +570,7 @@ export function paintBookmarkMarks(
           ? noteOnPage(page, mark.paragraphId)
           : undefined;
       if ((mark.repeats || mark.story === 'note') && !story) continue;
-      const origin = story?.box ?? page.contentBox;
+      const origin = onStack(view, story?.box ?? page.contentBox);
       placed.add(geometry.pageIndex);
       let element: HTMLElement = document.createElement('div');
       element.className = `docx-bookmark-mark docx-bookmark-mark--${mark.edge}`;

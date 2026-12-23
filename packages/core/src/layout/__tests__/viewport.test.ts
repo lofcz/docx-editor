@@ -3,13 +3,13 @@
 import { describe, expect, test } from 'bun:test';
 import { pagesToMaterialize, type SemanticLayout } from '../index.ts';
 
-/** Ten pages of 100 units each, stacked without gaps. */
+/** Ten pages, 100 points from top to top: each 76 high, with the gap of 24 between sheets. */
 const layout = {
   revision: 1,
   pages: Array.from({ length: 10 }, (_, index) => ({
     index,
-    box: { x: 0, y: index * 100, width: 200, height: 100 },
-    contentBox: { x: 10, y: index * 100 + 10, width: 180, height: 80 },
+    box: { x: 0, y: index * 100, width: 200, height: 76 },
+    contentBox: { x: 10, y: index * 100 + 10, width: 180, height: 56 },
     fragments: [],
   })),
 } as unknown as SemanticLayout;
@@ -35,7 +35,7 @@ describe('the visible band, plus what must be ready around it (task 9.4)', () =>
   test('a viewport straddling two pages takes both', () => {
     const pages = pagesToMaterialize({
       layout,
-      viewport: { top: 290, height: 40 },
+      viewport: { top: 270, height: 40 },
       overscanPages: 0,
     });
     expect(sorted(pages)).toEqual([2, 3]);
@@ -104,8 +104,8 @@ describe('the visible band, plus what must be ready around it (task 9.4)', () =>
       revision: 1,
       pages: Array.from({ length: 500 }, (_, index) => ({
         index,
-        box: { x: 0, y: index * 100, width: 200, height: 100 },
-        contentBox: { x: 10, y: index * 100 + 10, width: 180, height: 80 },
+        box: { x: 0, y: index * 100, width: 200, height: 76 },
+        contentBox: { x: 10, y: index * 100 + 10, width: 180, height: 56 },
         fragments: [],
       })),
     } as unknown as SemanticLayout;
@@ -114,9 +114,9 @@ describe('the visible band, plus what must be ready around it (task 9.4)', () =>
       viewport: { top: 20_000, height: 200 },
       overscanPages: 2,
     });
-    // Bounded by the window, not by the document: four pages touch a 200-unit viewport once
+    // Bounded by the window, not by the document: three pages touch a 200-unit viewport once
     // both boundaries count, plus two of overscan either side.
-    expect(pages.size).toBe(8);
+    expect(pages.size).toBe(7);
     expect(pages.has(200)).toBe(true);
     expect(pages.size).toBeLessThan(big.pages.length / 10);
   });

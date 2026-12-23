@@ -42,7 +42,7 @@ export function surfacePointAt(
   const { page } = onSheet;
   const index = page.index;
   const options = host.measurer() ? { measurer: host.measurer()! } : {};
-  let origin = { x: page.contentBox.x + onSheet.offsetX, y: page.contentBox.y };
+  let origin = onSheet.contentOrigin;
   let hit: SemanticHit | null;
   const activeNote = host.activeNote?.();
   const activeStory = host.activeHeaderFooter?.();
@@ -143,7 +143,7 @@ export function behindDrawingAt(
     (hits.bandHit && !storyHitYieldsToBody(layout, hits, false, options.measurer))
   )
     return null;
-  const point = { x: onSheet.x - page.contentBox.x, y: sheet.y - page.contentBox.y };
+  const point = { x: onSheet.x - page.contentBox.x, y: onSheet.y - page.contentBox.y };
   const hit = hitTestPage(layout, index, point, options);
   const drawing = hit?.drawing;
   if (!drawing || host.isReadOnlyPosition?.(hit.position)) return null;

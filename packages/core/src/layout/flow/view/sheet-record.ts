@@ -9,24 +9,50 @@ import type {
   NoteAreaRecord,
   PageRecord,
 } from '../../semantic-records.ts';
+import { mapNoteAreaBoxes } from '../../note-area-boxes.ts';
 import type { SheetRecord } from '../layout-reader.ts';
 
-/** Moved boxes carry the rounding of two sums; layout works in twentieths of a point. */
-const ROUNDING = 1e-6;
-
-const near = (left: number, right: number): boolean => Math.abs(left - right) <= ROUNDING;
+/** A moved box carries the rounding of two sums. Layout works in twentieths of a point. */
+const tidy = (points: number): number => Math.round(points * 1e6) / 1e6;
 
 type Same<Value> = (left: Value, right: Value) => boolean;
 
+/** A box of a page as it stands on the sheet, whatever place the driver gave the sheet. */
+function onSheet({ box }: PageRecord): (own: LayoutBox) => LayoutBox {
+  return ({ x, y, width, height }) => ({ x: tidy(x - box.x), y: tidy(y - box.y), width, height });
+}
+
 /** Same size, and the same place on the two sheets. */
-function boxOn(before: SheetRecord, after: SheetRecord): Same<LayoutBox> {
-  const dx = after.box.x - before.box.x;
-  const dy = after.box.y - before.box.y;
-  return (left, right) =>
-    left.width === right.width &&
-    left.height === right.height &&
-    near(left.x + dx, right.x) &&
-    near(left.y + dy, right.y);
+function boxOn(before: PageRecord, after: PageRecord): Same<LayoutBox> {
+  const [left, right] = [onSheet(before), onSheet(after)];
+  return (a, b) => {
+    const [was, now] = [left(a), right(b)];
+    return (
+      was.x === now.x && was.y === now.y && was.width === now.width && was.height === now.height
+    );
+  };
+}
+
+const placedRecords = new WeakMap<PageRecord, SheetRecord>();
+
+/** What a page shows, with its sheet at the origin. The same object for the same page. */
+export function sheetOf(page: PageRecord): SheetRecord {
+  let sheet = placedRecords.get(page);
+  if (sheet) return sheet;
+  const place = onSheet(page);
+  const { id: _id, index: _index, pageFieldSource: _number, header, footer, ...rest } = page;
+  const { footnotes, endnotes } = page;
+  sheet = {
+    ...rest,
+    box: place(page.box),
+    contentBox: place(page.contentBox),
+    ...(header ? { header: { ...header, box: place(header.box) } } : {}),
+    ...(footer ? { footer: { ...footer, box: place(footer.box) } } : {}),
+    ...(footnotes ? { footnotes: mapNoteAreaBoxes(footnotes, place) } : {}),
+    ...(endnotes ? { endnotes: mapNoteAreaBoxes(endnotes, place) } : {}),
+  };
+  placedRecords.set(page, sheet);
+  return sheet;
 }
 
 /** Equal in every own field: `box` by its place on the sheet, the rest by `same` or identity. */
@@ -69,7 +95,7 @@ function sameNotes(box: Same<LayoutBox>): Same<NoteAreaRecord | undefined> {
 }
 
 /** How two sheets are compared, field by field. A new field is a type error until it is here. */
-function fieldsOn(before: SheetRecord, after: SheetRecord) {
+function fieldsOn(before: PageRecord, after: PageRecord) {
   const box = boxOn(before, after);
   const no = (): false => false;
   return {
@@ -88,7 +114,6 @@ function fieldsOn(before: SheetRecord, after: SheetRecord) {
     noteStream: no,
     parityBlank: no,
     hasBodyPageFields: no,
-    // A boundary lists the pages of its control by index, so it is another one on a moved sheet.
     contentControls: no,
   } satisfies { readonly [Key in keyof Required<SheetRecord>]: Same<never> };
 }
@@ -99,10 +124,24 @@ const PLACE: ReadonlySet<string> = new Set([
   'pageFieldSource',
 ] satisfies (keyof PageRecord)[]);
 
+/** Whether one field of two sheets shows the same, wherever the sheets stand. */
+export function sameOnSheet(
+  before: PageRecord,
+  after: PageRecord,
+  key: keyof SheetRecord
+): boolean {
+  const [a, b] = [before[key], after[key]];
+  if (a === b) return true;
+  const same = fieldsOn(before, after) as Readonly<Record<string, Same<never> | undefined>>;
+  return a != null && b != null && same[key]?.(a as never, b as never) === true;
+}
+
 /** Whether both records show the same sheet. Costs the notes of the page, not its text. */
 export function sameSheet(before: PageRecord, after: PageRecord): boolean {
   if (before === after) return true;
   if (before.fragments !== after.fragments) return false;
+  // A boundary of a control names the pages of the control by index.
+  if (before.index !== after.index && before.contentControls?.length) return false;
   const same = fieldsOn(before, after) as Readonly<Record<string, Same<never> | undefined>>;
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
     if (PLACE.has(key)) continue;

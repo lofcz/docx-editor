@@ -1,5 +1,7 @@
 import type { CollapsedContentControl } from '../contracts/content-control-collapse.ts';
 import type { SemanticLayout } from '../layout/semantic-records.ts';
+import { contentTopOf } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { surfaceScroller, viewportInLayout } from './surface-pages.ts';
 
 /** Only one explicitly changed disclosure can own a visible position. */
@@ -27,8 +29,8 @@ export function changedDisclosure(
 
 function headerTop(layout: SemanticLayout, id: string): number | undefined {
   const fragment = layout.contentControls?.find((control) => control.id === id)?.fragments[0];
-  const page = fragment && layout.pages[fragment.pageIndex];
-  if (page && fragment) return page.contentBox.y + fragment.box.y;
+  const page = fragment && pagesOf(layout).page(fragment.pageIndex);
+  if (page) return contentTopOf(page) + fragment.box.y;
 }
 
 /** Keep a locally toggled header visible through pagination and later widget measurements. */

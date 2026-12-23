@@ -28,6 +28,7 @@ import {
   type CellSelection,
 } from '../layout/semantic-cell-selection.ts';
 import { pageAtY } from '../layout/semantic-hit-test.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import type {
   LayoutBox,
   TableCellFragmentRecord,
@@ -830,7 +831,7 @@ export function createTableColumnHandle(host: TableColumnHandleHost): TableColum
     const center = tableLeft + ((left + right) / 2) * scale;
     const centerX = high >= low ? Math.min(Math.max(center, low), high) : center;
     const tableTop = (placed.origin.y + table.box.y) * scale;
-    const pageTop = (host.read().layout.pages[placed.occ.pageIndex]?.box.y ?? 0) * scale;
+    const pageTop = (pagesOf(host.read().layout).page(placed.occ.pageIndex)?.top ?? 0) * scale;
     pill.style.left = `${centerX}px`;
     pillHeight = pill.offsetHeight;
     const bottomY = columnPillBottomY(tableTop, pageTop, pillHeight);

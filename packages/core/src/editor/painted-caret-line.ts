@@ -1,5 +1,5 @@
 import type { CaretGeometry, SemanticPosition } from '@docx-editor.dev/core/layout';
-import { retainedPaints } from '../output/semantic-paint-retained.ts';
+import { retainedPageAt, retainedPaints } from '../output/semantic-paint-retained.ts';
 
 // A w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) can span several sheets.
 // Use only the body fragment that owns this line in the current paint.
@@ -9,14 +9,8 @@ export function paintedCaretLine(root: Element, position: SemanticPosition, care
   if (caret.position.paragraphId !== paragraphId || caret.position.offset !== offset) return;
   const paint = retainedPaints.get(root);
   if (!paint?.visible || paint.activeHeaderFooterRId) return;
-  const page = paint.pages[caret.pageIndex];
-  if (
-    !page?.materialized ||
-    page.record.index !== caret.pageIndex ||
-    page.element.parentElement !== root ||
-    page.content?.parentElement !== page.element
-  )
-    return;
+  const page = retainedPageAt(root, caret.pageIndex);
+  if (!page?.materialized || page.content?.parentElement !== page.element) return;
 
   for (const fragment of page.record.fragments) {
     if (fragment.kind !== 'paragraph' || fragment.paragraphId !== paragraphId) continue;

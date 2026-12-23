@@ -19,6 +19,8 @@ import type {
   TableFragmentRecord,
 } from '../layout/semantic-records.ts';
 import { partOfNodeId } from './surface-scope.ts';
+import { onStack } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 
 /** The session reads that find the story part of a node id. */
 type StoryPartLookup = Pick<TreeDocxSessionView, 'currentPackage' | 'part' | 'storyParts'>;
@@ -69,16 +71,17 @@ export function findTableOnPage(
     }
     return null;
   };
-  const page = layout.pages[pageIndex];
-  if (!page) return null;
+  const view = pagesOf(layout).page(pageIndex);
+  if (!view) return null;
+  const page = view.record;
   const inBody = visit(page.fragments);
-  if (inBody) return { table: inBody, origin: page.contentBox };
+  if (inBody) return { table: inBody, origin: onStack(view, page.contentBox) };
   // The header and footer stories. A table in one was never found here, so the drag preview
   // bailed even once the hit test resolved it. Each carries its OWN box as the origin.
   for (const story of [page.header, page.footer]) {
     if (!story) continue;
     const found = visit(story.fragments);
-    if (found) return { table: found, origin: story.box };
+    if (found) return { table: found, origin: onStack(view, story.box) };
   }
   return null;
 }

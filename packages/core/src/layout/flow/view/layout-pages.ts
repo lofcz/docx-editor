@@ -18,7 +18,7 @@ import { pageNamedParagraphs, paragraphFragmentsOnPage } from '../../story-fragm
 import { numberAfter, PAGE_SUMS, type PageEntry, type PageSums } from '../page-entry.ts';
 import type { LayoutReader, PageView, SettleScope, Settling } from '../layout-reader.ts';
 import type { FlowPlace } from '../flow-token.ts';
-import { sameSheet } from './sheet-record.ts';
+import { sameSheet, sheetOf } from './sheet-record.ts';
 
 /** A finished page. Its start and end tokens come with the page filler. */
 export type SheetEntry = Pick<
@@ -71,20 +71,19 @@ function namesOn(page: PageRecord): Iterable<string> {
  * a time and goes to another, later or earlier, for the price of the pages that differ.
  */
 class PageNames {
-  private at: Sheets;
+  private at: LayoutPages | null = null;
   private readonly locator = new SequenceLocator<SheetEntry, PageSums>((entry) => entry.id);
   private readonly sheets = new Map<string, Set<string>>();
 
-  constructor(sheets: Sheets) {
-    this.at = PersistentSequence.from(SHEET_SUMS, []);
-    this.go(sheets);
-  }
-
-  go(sheets: Sheets): void {
-    if (sheets === this.at) return;
-    const changes = sequenceChanges(this.at, sheets);
+  go(pages: LayoutPages): void {
+    const { at } = this;
+    if (at === pages) return;
+    const { sheets } = pages;
+    const changes = at
+      ? pages.changesFrom(at)
+      : [{ from: 0, to: 0, nextFrom: 0, nextTo: sheets.size }];
     for (const { from, to } of changes)
-      for (const { id, content } of this.at.iterate(from, to))
+      for (const { id, content } of at?.sheets.iterate(from, to) ?? [])
         for (const name of namesOn(content)) {
           const ids = this.sheets.get(name);
           if (ids?.delete(id) && ids.size === 0) this.sheets.delete(name);
@@ -97,7 +96,7 @@ class PageNames {
           else this.sheets.set(name, new Set([id]));
         }
     this.locator.adopt(sheets);
-    this.at = sheets;
+    this.at = pages;
   }
 
   indexOf(id: string): number {
@@ -116,6 +115,14 @@ interface Lineage {
   names: PageNames | null;
   /** Name lookups so far that read the pages, because there is no index yet. */
   scans: number;
+  /** Counts the versions of the document. */
+  versions: number;
+}
+
+/** How a version came from another one, so nobody has to compare the two again. */
+interface Origin {
+  readonly version: number;
+  readonly changes: readonly SequenceChange[];
 }
 
 /** A layout made for one question gets its answer from its pages, without an index of them. */
@@ -123,6 +130,8 @@ const SCANS = 4;
 
 /** The pages of one published layout. Never changes. */
 export class LayoutPages implements LayoutReader {
+  /** @internal */
+  readonly version: number;
   private readonly views = new Map<number, PageView>();
 
   /** @internal Use {@link pagesFrom} or {@link followPages}. */
@@ -133,8 +142,11 @@ export class LayoutPages implements LayoutReader {
     readonly driver: readonly PageRecord[],
     readonly settled: boolean,
     /** @internal */
-    readonly lineage: Lineage
-  ) {}
+    readonly lineage: Lineage,
+    private readonly origin: Origin | null = null
+  ) {
+    this.version = lineage.versions += 1;
+  }
 
   get count(): number {
     return this.sheets.size;
@@ -207,9 +219,17 @@ export class LayoutPages implements LayoutReader {
 
   /** The pages `[from, to)` are the same pages, at the same places, in `before`. */
   keeps(before: LayoutPages, from: number, to: number): boolean {
-    return sequenceChanges(before.sheets, this.sheets).every(
+    return this.changesFrom(before).every(
       (change) => change.from >= to || (change.to <= from && change.to === change.nextTo)
     );
+  }
+
+  /** The pages that differ from another version: `from` and `to` are places in `before`. */
+  changesFrom(before: LayoutPages): readonly SequenceChange[] {
+    if (before === this) return [];
+    return this.sharesWith(before) && this.origin?.version === before.version
+      ? this.origin.changes
+      : sequenceChanges(before.sheets, this.sheets);
   }
 
   /** Both are versions of one document, so lookups go from one to the other. */
@@ -222,21 +242,24 @@ export class LayoutPages implements LayoutReader {
   }
 
   private names(): PageNames {
-    const names = (this.lineage.names ??= new PageNames(this.sheets));
-    names.go(this.sheets);
+    const names = (this.lineage.names ??= new PageNames());
+    names.go(this);
     return names;
   }
 
   private view({ index, item, before }: SequencePosition<SheetEntry, PageSums>): PageView {
     const known = this.views.get(index);
     if (known) return known;
+    const { content } = item;
     const view: PageView = {
       id: item.id,
       index,
       top: before.height,
-      height: item.content.box.height,
+      height: content.box.height,
       number: { value: item.restart ?? numberAfter(before), settled: this.settled },
-      record: item.content,
+      get record() {
+        return sheetOf(content);
+      },
     };
     this.views.set(index, view);
     return view;
@@ -266,6 +289,7 @@ export function pagesFrom(
   return new LayoutPages(revision, PersistentSequence.from(SHEET_SUMS, entries), driver, settled, {
     names: null,
     scans: 0,
+    versions: 0,
   });
 }
 
@@ -277,11 +301,15 @@ function changedRuns(
   const stays = (was: number, now: number): boolean =>
     sameSheet(before[was]!, after[now]!) &&
     restartOf(before[was]!, before[was - 1]) === restartOf(after[now]!, after[now - 1]);
+  // Later pages of a plain edit are the same objects, and so are the pages before them.
+  let end = 0;
   const least = Math.min(before.length, after.length);
   let start = 0;
   while (start < least && before[start] === after[start]) start += 1;
   if (start === before.length && start === after.length) return [];
-  let end = 0;
+  const grown = after.length - before.length;
+  for (let at = before.length - 1; at > start && end < least - start; at -= 1, end += 1)
+    if (before[at] !== after[at + grown] || before[at - 1] !== after[at + grown - 1]) break;
   while (end < least - start && stays(before.length - 1 - end, after.length - 1 - end)) end += 1;
   const [to, nextTo] = [before.length - end, after.length - end];
   // Between the ends, a sheet is found again by its text: an edit in several places leaves most
@@ -302,6 +330,22 @@ function changedRuns(
   return runs;
 }
 
+/** A page goes on as the sheet that held its text, else as the next sheet that nobody took. */
+function sheetIds(
+  before: readonly SheetEntry[],
+  after: readonly PageRecord[]
+): readonly (string | undefined)[] {
+  const holding = new Map(before.map(({ id, content }) => [content.fragments, id]));
+  const ids = after.map(({ fragments }) => {
+    const id = holding.get(fragments);
+    holding.delete(fragments);
+    return id;
+  });
+  const taken = new Set(ids);
+  const free = before.map(({ id }) => id).filter((id) => !taken.has(id));
+  return ids.map((id) => id ?? free.shift());
+}
+
 /**
  * The pages of the next layout. A page that shows the same sheet stays the same entry, also when
  * it moved. A page with another content keeps the id of the page it replaces.
@@ -310,17 +354,25 @@ export function followPages(
   previous: LayoutPages,
   driver: readonly PageRecord[],
   revision: number,
-  settled = true
+  settled = true,
+  changed?: readonly number[]
 ): LayoutPages {
   let { sheets } = previous;
-  const runs = driver === previous.driver ? [] : changedRuns(previous.driver, driver);
+  let runs: readonly SequenceChange[] = [];
+  if (changed && driver.length === previous.driver.length)
+    runs = changed.map((at) => ({ from: at, to: at + 1, nextFrom: at, nextTo: at + 1 }));
+  else if (driver !== previous.driver) runs = changedRuns(previous.driver, driver);
   // From the end, so the places of the earlier runs stay valid.
-  for (const { from, to, nextFrom, nextTo } of runs.reverse()) {
-    const ids = [...sheets.iterate(from, to)].map((entry) => entry.id);
-    const fresh = driver
-      .slice(nextFrom, nextTo)
-      .map((page, index) => entryOf(page, driver[nextFrom + index - 1], ids[index]));
+  for (const { from, to, nextFrom, nextTo } of [...runs].reverse()) {
+    const pages = driver.slice(nextFrom, nextTo);
+    const ids = sheetIds([...sheets.iterate(from, to)], pages);
+    const fresh = pages.map((page, index) =>
+      entryOf(page, driver[nextFrom + index - 1], ids[index])
+    );
     sheets = sheets.splice(from, to, fresh);
   }
-  return new LayoutPages(revision, sheets, driver, settled, previous.lineage);
+  return new LayoutPages(revision, sheets, driver, settled, previous.lineage, {
+    version: previous.version,
+    changes: runs,
+  });
 }

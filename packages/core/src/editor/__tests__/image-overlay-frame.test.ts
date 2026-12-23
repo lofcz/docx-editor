@@ -73,14 +73,15 @@ test('overlay sheet box matches the painted wrap-square drawing', async () => {
   container.remove();
 });
 
-test('overlay sheet mapping finds a page by its index, not its array slot', () => {
+test('overlay sheet mapping adds the place of the page to the place on the page', () => {
+  const page = (index: number) => ({
+    index,
+    box: { x: 0, y: index * 816, width: 612, height: 792 },
+    contentBox: { x: 72, y: index * 816 + 96, width: 468, height: 600 },
+    fragments: [],
+  });
   const layout = {
-    pages: [
-      {
-        index: 12,
-        contentBox: { x: 72, y: 96, width: 468, height: 700 },
-      },
-    ],
+    pages: Array.from({ length: 13 }, (_, index) => page(index)),
   } as unknown as import('../../layout/semantic-records.ts').SemanticLayout;
   const sheet = overlayFrameToSheetCssPixels(
     layout,
@@ -88,7 +89,7 @@ test('overlay sheet mapping finds a page by its index, not its array slot', () =
     { paintScale: 1, pageOffsetX: new Map([[12, 5]]) }
   );
   expect(sheet.left).toBe(87);
-  expect(sheet.top).toBe(116);
+  expect(sheet.top).toBe(12 * 816 + 116);
   expect(sheet.width).toBe(30);
   expect(sheet.height).toBe(40);
 });

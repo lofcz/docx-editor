@@ -9,6 +9,8 @@ import { surfaceTopInScroller } from './surface-pages.ts';
 import type { TextMeasurer } from '@docx-editor.dev/core/layout';
 import { caretAt, type SemanticLayout, type SemanticSelection } from '@docx-editor.dev/core/layout';
 import { isInHostUi } from './surface-host-ui.ts';
+import { contentTopOf } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 
 /**
  * Whether the viewport may move to the selection this write leaves behind.
@@ -126,15 +128,14 @@ export function createCaretViewFollower(deps: {
       // move can still reveal its destination when the control requests navigation.
       if (mode === 'none' || (!force && (!changedPage || isInHostUi(active)))) return;
 
-      const page = layout.pages[geometry.pageIndex];
+      const pages = pagesOf(layout);
+      const page = pages.page(geometry.pageIndex);
       const scroller = deps.scroller();
       if (!page || !scroller || scroller.clientHeight <= 0) return;
 
       const scale = deps.scale();
-      const contentTop = page.contentBox.y - page.box.y;
       const top =
-        (page.box.y + contentTop + geometry.y) * scale +
-        surfaceTopInScroller(deps.container, scroller);
+        (contentTopOf(page) + geometry.y) * scale + surfaceTopInScroller(deps.container, scroller);
       const bottom = top + geometry.height * scale;
       const viewportTop = scroller.scrollTop;
       const viewportBottom = viewportTop + scroller.clientHeight;
@@ -149,8 +150,8 @@ export function createCaretViewFollower(deps: {
 
       // A paste can put the caret beyond the old document's scroll limit.
       if (builtBeforePaint) {
-        const last = layout.pages.at(-1)!;
-        const height = `${(last.box.y + last.box.height) * scale}px`;
+        const last = pages.page(pages.count - 1)!;
+        const height = `${(last.top + last.height) * scale}px`;
         deps.container.style.height = height;
         deps.pagesLayer.style.height = height;
       }

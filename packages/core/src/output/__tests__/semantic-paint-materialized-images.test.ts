@@ -16,7 +16,8 @@ import {
   type ImageResourceState,
 } from '../../store/package/image-resources.ts';
 import { reindexAndRestackPages } from '../../layout/page-restacking.ts';
-import { pageMoves } from '../semantic-paint-moved-sheets.ts';
+import { pagesOf } from '../../layout/flow/view/pages-of-layout.ts';
+import { sheetPage } from '../../layout/flow/view/page-place.ts';
 import { paintSemanticLayout } from '../semantic-paint.ts';
 import {
   collectUsedDrawingElementKeys,
@@ -103,7 +104,12 @@ function fixture(shared = false, firstResource?: ImageResourceState) {
   const image = (index: number) =>
     host.querySelector<HTMLImageElement>(`[data-page-index="${index}"] img`);
   const key = (index: number) =>
-    [...collectUsedDrawingElementKeys({ ...layout, pages: [layout.pages[index]!] })][0]!;
+    [
+      ...collectUsedDrawingElementKeys({
+        ...layout,
+        pages: [sheetPage(pagesOf(layout).page(index)!)],
+      }),
+    ][0]!;
   return { host, registry, layout, resources, created, revoked, port, paint, image, key, xml };
 }
 
@@ -147,24 +153,20 @@ function packageFor(xml: string) {
 
 describe('materialized drawing resource lifecycle', () => {
   // w:drawing (CT_Drawing, ECMA-376 Part 1 §17.3.3.9) holds a wp:inline
-  // (CT_Inline, §20.4.2.8). Its painted image key includes the page index.
-  test('a moved page with a picture gets the image key of its new page', () => {
+  // (CT_Inline, §20.4.2.8). Its painted image key names the sheet, which keeps its name.
+  test('a moved page keeps its picture', () => {
     const f = fixture();
     try {
       f.paint(0, 1, 2);
-      const record = f.layout.pages[1]!;
-      const element = f.host.children[1] as HTMLElement;
-      const source = { record, materialized: true, element, content: element };
-      const previous = { pages: [source], visible: [source] };
+      const [image, key, sheet] = [f.image(1)!, f.key(1), f.host.children[1]!];
+      const url = image.getAttribute('src');
+      expect(url).toBeTruthy();
       const next = { ...f.layout, pages: reindexAndRestackPages(f.layout.pages.slice(1)) };
-      expect(next.pages[0]!.fragments === record.fragments).toBe(true);
-      expect(f.image(1)).not.toBeNull();
-      expect(
-        pageMoves(previous, next, { materialize: new Set([0]) }, false).sheets
-      ).toBeUndefined();
       paintSemanticLayout(f.host, next, { scale: 1, imageUrlPort: f.port });
-      expect(f.image(0)?.getAttribute('src')).toBeTruthy();
-      expect(collectUsedDrawingElementKeys(next).has(f.key(1))).toBe(false);
+      expect(f.host.children[0]).toBe(sheet);
+      expect(f.image(0)).toBe(image);
+      expect(image.getAttribute('src')).toBe(url);
+      expect(f.registry.imageForPending!(key)).toBe(image);
     } finally {
       detachDrawingUrlRegistry(f.host);
     }

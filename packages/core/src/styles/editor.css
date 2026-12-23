@@ -4074,8 +4074,9 @@ a.docx-hyperlink:focus-visible,
   }
 }
 :is(.docx-paginated-surface, .docx-preview-surface) .docx-page {
-  /* A rebuilt sheet must not invalidate style/layout/paint across hundreds of sibling pages. */
-  contain: layout style paint;
+  /* A rebuilt sheet must not invalidate style/layout/paint across hundreds of sibling pages.
+     Paint sets its size, so its text can not change the layout of the stack either. */
+  contain: strict;
   /* The TOKEN, not a literal. Dark mode sets `--doc-page-bg` to #ccc precisely so the
      page inversion lands on a dark grey canvas; a hardcoded #fff inverts to pure black
      and takes the text down to unreadable with it. */
@@ -4092,7 +4093,7 @@ a.docx-hyperlink:focus-visible,
 }
 @media screen {
   .docx-paginated-surface .docx-page[data-table-overflow] {
-    contain: layout style;
+    contain: size layout style;
     clip-path: inset(0 var(--docx-table-clip-right) 0 var(--docx-table-clip-left));
   }
 }

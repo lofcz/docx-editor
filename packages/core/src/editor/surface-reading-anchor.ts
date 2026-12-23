@@ -16,6 +16,7 @@ import {
   type SemanticPosition,
 } from '@docx-editor.dev/core/layout';
 import { surfaceScroller, viewportInLayout } from './surface-pages.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 
 /** One line in view, and where it was in the viewport. */
 interface AnchorLine {
@@ -38,8 +39,8 @@ const MAX_ANCHOR_LINES = 8;
 /** The top of the line that holds `position`, in layout points from the first page top. */
 function lineTop(layout: SemanticLayout, position: SemanticPosition): number | null {
   const caret = caretAt(layout, position);
-  const page = caret ? layout.pages[caret.pageIndex] : undefined;
-  return caret && page ? page.box.y + caret.y : null;
+  const page = caret ? pagesOf(layout).page(caret.pageIndex) : undefined;
+  return caret && page ? page.top + caret.y : null;
 }
 
 /**
@@ -59,13 +60,15 @@ export function captureReadingAnchor(
   const bottom = viewport.top + viewport.height;
   const lines: AnchorLine[] = [];
   const paragraphs = new Set<string>();
-  for (const page of layout.pages) {
-    if (page.box.y + page.box.height <= viewport.top) continue;
-    if (page.box.y >= bottom || lines.length >= MAX_ANCHOR_LINES) break;
-    for (const fragment of paragraphFragmentsOf(page)) {
+  const pages = pagesOf(layout);
+  for (let at = pages.pageAtHeight(viewport.top)?.index ?? 0; at < pages.count; at += 1) {
+    const page = pages.page(at)!;
+    if (page.top + page.height <= viewport.top) continue;
+    if (page.top >= bottom || lines.length >= MAX_ANCHOR_LINES) break;
+    for (const fragment of paragraphFragmentsOf(page.record)) {
       if (fragment.outOfFlow || paragraphs.has(fragment.paragraphId)) continue;
       const line = fragment.lines.find((candidate) => {
-        const top = page.box.y + candidate.box.y;
+        const top = page.top + candidate.box.y;
         return top + candidate.box.height > viewport.top && top < bottom;
       });
       if (!line) continue;

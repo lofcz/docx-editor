@@ -3,7 +3,8 @@ import { withParagraphAppearance } from '../layout/paragraph-appearance.ts';
 import { KeptPages } from '../layout/kept-pages.ts';
 import { layoutOfTextChange, type KeptPagesHost } from './surface-kept-pages.ts';
 import { createPaintTurn } from './surface-paint-turn.ts';
-import { followLayout } from '../layout/flow/view/pages-of-layout.ts';
+import { followLayout, pagesOf } from '../layout/flow/view/pages-of-layout.ts';
+import { contentTopOf, onStack } from '../layout/flow/view/page-place.ts';
 import {
   SurfaceInlineWidgetMetrics,
   registerSurfaceInlineWidgetMetrics,
@@ -3241,7 +3242,7 @@ export function mountPaginatedSurface(
     // surface would collapse to zero — pages then escape whatever centres or scrolls it.
     // Size it from the records, which is the only place the extent is known.
     materializedExtent = surfaceExtent(layout, viewportSet);
-    applyPageOffsets(pagesLayer, layout, materializedExtent, scale);
+    applyPageOffsets(pagesLayer, materializedExtent, scale);
     const { width, height } = materializedExtent;
     const widthCss = `${width * scale}px`;
     const heightCss = `${height * scale}px`;
@@ -5126,10 +5127,10 @@ export function mountPaginatedSurface(
       // Flushed like its siblings below: a page the deferred pass creates is not findable
       // in the superseded layout, and "false" must mean "no such page", not "not yet".
       beginReveal();
-      const page = currentLayout.pages.find((entry) => entry.index === pageIndex);
+      const page = pagesOf(currentLayout).page(pageIndex);
       if (!page && laterOnOpening(pageIndex, () => surface.revealPage(pageIndex, options)))
         return true;
-      return page ? scrollToContentY(page.box.y, page.box.height, options) : false;
+      return page ? scrollToContentY(page.top, page.height, options) : false;
     },
 
     revealParagraph(paragraphId, options) {
@@ -5143,14 +5144,9 @@ export function mountPaginatedSurface(
       if (!caret && laterOnOpening(start, () => surface.revealParagraph(paragraphId, options)))
         return true;
       if (!caret) return false;
-      const page = currentLayout.pages.find((entry) => entry.index === caret.pageIndex);
+      const page = pagesOf(currentLayout).page(caret.pageIndex);
       if (!page) return false;
-      // `contentBox`, not `box`: caret geometry is CONTENT-BOX relative — the painter parents
-      // the caret into `.docx-page-content`, which starts one top margin down the sheet.
-      // Against `box.y` every reveal undershot by exactly that margin (72pt on a 1" page), so
-      // the target landed just under the fold and the reader had to scroll to see what they
-      // had just jumped to.
-      return scrollToContentY(page.contentBox.y + caret.y, caret.height, options);
+      return scrollToContentY(contentTopOf(page) + caret.y, caret.height, options);
     },
 
     revealPosition(position, options) {
@@ -5160,7 +5156,7 @@ export function mountPaginatedSurface(
       if (!caret && laterOnOpening(position, () => surface.revealPosition(position, options)))
         return true;
       if (!caret) return false;
-      const page = currentLayout.pages.find((entry) => entry.index === caret.pageIndex);
+      const page = pagesOf(currentLayout).page(caret.pageIndex);
       if (!page) return false;
       // 'nearest' by default; a header, footer or note line measures from its own story box.
       const y = storyContentBox(page, position.paragraphId).y + caret.y;
@@ -5759,12 +5755,11 @@ export function mountPaginatedSurface(
       // the pointer path enters from a double-click that is by definition already on
       // screen. 'nearest' makes this a no-op in that already-visible case.
       const active = hfScope!.getActive();
-      const page = active ? currentLayout.pages[active.pageIndex] : undefined;
+      const page = active ? pagesOf(currentLayout).page(active.pageIndex) : undefined;
       if (active && page) {
-        const story = active.kind === 'header' ? page.header : page.footer;
-        const bandY =
-          story?.box.y ??
-          (active.kind === 'header' ? page.box.y : page.box.y + page.box.height - 1);
+        const story = page.record[active.kind];
+        const edge = active.kind === 'header' ? page.top : page.top + page.height - 1;
+        const bandY = story ? onStack(page, story.box).y : edge;
         const bandHeight = story?.box.height ?? 1;
         scrollToContentY(bandY, bandHeight, { block: 'nearest' });
       }

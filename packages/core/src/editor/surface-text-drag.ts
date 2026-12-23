@@ -15,6 +15,8 @@
 import { isApplePlatform } from '@docx-editor.dev/i18n/runtime';
 import type { SemanticHit } from '../layout/semantic-hit-test.ts';
 import { paragraphIndexIn } from '../layout/document-order.ts';
+import { contentLeftOf, contentTopOf } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import {
   caretAt,
   type SemanticPosition,
@@ -234,12 +236,13 @@ export function createTextDrag(host: TextDragHost) {
     if (drop.paragraphId === position.paragraphId && drop.offset === position.offset) return point;
     const layout = surface.layout();
     const caret = caretAt(layout, drop);
-    const from = layout.pages[point.hit.caret.pageIndex];
-    const to = caret ? layout.pages[caret.pageIndex] : undefined;
+    const pages = pagesOf(layout);
+    const from = pages.page(point.hit.caret.pageIndex);
+    const to = caret ? pages.page(caret.pageIndex) : undefined;
     if (!caret || !from || !to) return point;
     // The caret is relative to its page's content box; the point read gives the sheet origin.
-    const x = point.x - point.hit.caret.x - from.contentBox.x + to.contentBox.x + caret.x;
-    const y = point.y - point.hit.caret.y - from.contentBox.y + to.contentBox.y + caret.y;
+    const x = point.x - point.hit.caret.x - contentLeftOf(from) + contentLeftOf(to) + caret.x;
+    const y = point.y - point.hit.caret.y - contentTopOf(from) + contentTopOf(to) + caret.y;
     return { hit: { ...point.hit, position: drop, caret }, x, y };
   }
 

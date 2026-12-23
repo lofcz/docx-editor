@@ -1,5 +1,13 @@
 import { measureMinimumFont, paragraphPaintFactor } from './browser-font-size.ts';
-import { retainPageTargets, retainedPaints, type RetainedPage } from './semantic-paint-retained.ts';
+import {
+  movedPageBodies,
+  retainPageTargets,
+  retainedPaints,
+  type RetainedPage,
+} from './semantic-paint-retained.ts';
+export { discardRetainedPaint, discardRetainedPaintOf } from './semantic-paint-retained.ts';
+import { pagesAfter, pagesOf } from '../layout/flow/view/pages-of-layout.ts';
+import type { PageView } from '../layout/flow/layout-reader.ts';
 import { applyRunFaceStyle, textRunBox } from './semantic-paint-run-face.ts';
 import {
   applySyntheticBoldSpacing,
@@ -109,7 +117,8 @@ import {
 } from './semantic-paint-content-controls.ts';
 import { paintPageChangeBars, type ChangeBarsMode } from './semantic-paint-change-bars.ts';
 import { applyHeaderFooterPaintChrome } from './semantic-paint-hf-chrome.ts';
-import { pageMoves, sheetContext } from './semantic-paint-moved-sheets.ts';
+import { sheetPage } from '../layout/flow/view/page-place.ts';
+import { sheetContext, sheetsToDraw } from './semantic-paint-sheets.ts';
 import { characterFillLayer } from './semantic-paint-character-fill.ts';
 import {
   paintHeaderFooterLayer,
@@ -1629,6 +1638,7 @@ function furniturePainter(
 
 function paintPage(
   document: Document,
+  view: PageView,
   page: PageRecord,
   baseOptions: ResolvedPaintContext & {
     readonly ariaHidden: boolean;
@@ -1643,7 +1653,7 @@ function paintPage(
   movedRows?: MovedTableRows,
   incoming?: RetainedPage['blocks']
 ): HTMLElement {
-  const element = pageFrame(document, page, baseOptions, materialize);
+  const element = pageFrame(document, view, baseOptions, materialize);
   if (!materialize) return element;
   // The page key lets a repaint reuse decoded images without moving a repeated header image.
   const options = sheetContext(baseOptions, page);
@@ -1788,29 +1798,6 @@ const PLACEHOLDER_BAND_PT = 30;
 const PLACEHOLDER_DISTANCE_PT = 36;
 
 /**
- * Forget what a container currently shows, so the next paint rebuilds it from records.
- *
- * Paint reuse assumes the DOM still holds what this module last put there — it keeps a page
- * whose record is identical, and an unchanged layout therefore repaints nothing at all. An
- * IME breaks that assumption: composed text lands in the painted DOM whatever the model
- * does, so a composition that ends up changing nothing (it was cancelled, or its edit was
- * refused) leaves the browser's characters on screen with no later pass that would remove
- * them. In a read-only document nothing ever heals it.
- */
-export function discardRetainedPaint(container: HTMLElement): void {
-  retainedPaints.delete(container);
-}
-
-/** Forget only the pages holding `nodes` (all of them when no page does): see above. */
-export function discardRetainedPaintOf(container: HTMLElement, nodes: readonly Node[]): void {
-  const retained = retainedPaints.get(container);
-  if (!retained) return;
-  const pages = retained.pages.filter((page) => !nodes.some((node) => page.element.contains(node)));
-  if (pages.length === retained.pages.length) retainedPaints.delete(container);
-  else retainedPaints.set(container, { ...retained, pages, visible: undefined });
-}
-
-/**
  * Repaint one page's changed blocks IN PLACE, keeping the sheet and every block that did
  * not move.
  *
@@ -1823,6 +1810,7 @@ export function discardRetainedPaintOf(container: HTMLElement, nodes: readonly N
 function adoptPageBlocks(
   document: Document,
   retained: RetainedPage,
+  view: PageView,
   page: PageRecord,
   options: ResolvedPaintContext & {
     readonly ariaHidden: boolean;
@@ -1872,7 +1860,7 @@ function adoptPageBlocks(
   // The margin rules are a page-level overlay over the adopted blocks, so they are the one
   // piece of the sheet a block change can move; left alone when it did not.
   reconcileSheetChangeBars(document, retained.element, page, options);
-  return { record: page, materialized: true, element: retained.element, content, blocks };
+  return { view, record: page, materialized: true, element: retained.element, content, blocks };
 }
 
 /**
@@ -2024,22 +2012,31 @@ export function paintSemanticLayoutWithAuthorSlots(
   const previous = retainedPaints.get(container);
   const parametersUnchanged = previous?.parameters === parameters;
   const chromeChanged = previous?.chromeKey !== chromeKey;
-  // Most passes keep the page order. Only a sparse list (for example after
-  // discarding a browser mutation) needs a lookup by page index.
-  let byIndex: Map<number, RetainedPage> | undefined;
-  const movedRows =
-    parametersUnchanged && previous.records !== layout.pages
-      ? createMovedTableRows(previous.visible ?? previous.pages, layout.pages)
-      : undefined;
+  // Without word from the surface, a layout follows the one that this container shows.
+  const layoutPages = previous ? pagesAfter(previous.layoutPages, layout) : pagesOf(layout);
+  const drawn = sheetsToDraw(layoutPages, options.materialize);
+  /** The sheet in the DOM that shows a page, wherever it stood. */
+  const priorOf = (id: string): RetainedPage | undefined => previous?.byId.get(id);
+  const records = new Map<string, PageRecord>();
+  for (const { view, materialized } of drawn) {
+    const prior = materialized && priorOf(view.id);
+    const same = prior && prior.view.record === view.record && prior.view.index === view.index;
+    if (materialized) records.set(view.id, same ? prior.record : sheetPage(view));
+  }
+  const filled = [...records.values()];
+  const sources = parametersUnchanged ? (previous!.visible ?? previous!.pages) : [];
+  const movedRows = createMovedTableRows(sources, filled);
   // A host can keep the roots it borrowed on pages it accepts. It returns every other loan
   // here, so the passes below own all the other elements.
   const reservedRoots =
     beforePaint &&
     prepareParagraphRootPaint(
       container,
-      layout.pages,
-      options.materialize,
-      parametersUnchanged ? previous.pages : [],
+      filled,
+      (page) => {
+        const prior = parametersUnchanged ? priorOf(page.id) : undefined;
+        return prior?.view.index === page.index ? prior : undefined;
+      },
       !chromeChanged,
       resolved.scale,
       beforePaint,
@@ -2048,48 +2045,39 @@ export function paintSemanticLayoutWithAuthorSlots(
           ? paintFragment(document, fragment, sheetContext(resolved, page))
           : paintTableFragment(document, fragment, sheetContext(resolved, page), previousTable)
     );
-  // A sheet that only moved keeps its element. No other page takes it or its blocks.
-  const moves =
-    parametersUnchanged &&
-    previous.records.length !== layout.pages.length &&
-    !reservedRoots?.pages.size
-      ? pageMoves(previous, layout, options, chromeChanged)
-      : undefined;
-  const sheets = moves?.sheets;
-  const bodies = moves?.bodies;
-  const pages: RetainedPage[] = layout.pages.map((page, index) => {
-    const materialized = options.materialize?.has(page.index) ?? true;
-    let prior = previous?.pages[index];
-    if (previous && prior?.record.index !== page.index && (prior || byIndex)) {
-      byIndex ??= new Map(previous.pages.map((entry) => [entry.record.index, entry]));
-      prior = byIndex.get(page.index);
+  // Text that moved over a page break moves with its elements.
+  const { incoming, remaining } = movedPageBodies(reservedRoots?.pages.size ? [] : sources, filled);
+  const countChanged = previous?.layoutPages.count !== layoutPages.count;
+  const pages: RetainedPage[] = drawn.map(({ view, materialized }) => {
+    const prior = priorOf(view.id);
+    const reusable = prior?.materialized === materialized;
+    if (prior && reusable && (parametersUnchanged || !materialized))
+      updatePageFrame(prior.element, view, resolved, previous, prior.view);
+    if (!materialized) {
+      const element = reusable ? prior.element : pageFrame(document, view, resolved, false);
+      if (reusable && prior.view === view) return prior;
+      return { view, record: prior?.record ?? sheetPage(view), materialized, element };
     }
-    const taken = sheets?.take(page, resolved, (at) => furniturePainter(document, at));
-    if (taken) return taken;
-    if (prior && sheets?.claimed.has(prior)) prior = undefined;
-    if (parametersUnchanged && prior?.record === page && prior.materialized === materialized) {
-      if (materialized && chromeChanged) {
-        paintContentControlChrome(document, prior.element, page, resolved, true);
-        // Keep the sheet, but release any queries for its previous controls.
-        return { ...prior };
-      }
-      return prior;
-    }
-    if (!materialized && prior && !prior.materialized) {
-      updatePageFrame(prior.element, page, resolved, previous, prior.record.box);
-      return { record: page, materialized: false, element: prior.element };
+    const page = records.get(view.id)!;
+    if (parametersUnchanged && reusable && prior.view.record === view.record) {
+      if (prior.record === page && !chromeChanged)
+        return prior.view === view ? prior : retainPageTargets(prior, { ...prior, view });
+      const placed = { ...prior, view, record: page };
+      // Change bars stand on the outer side, which follows from the page's place.
+      if (options.facingPages && (prior.view.index - view.index) % 2 !== 0)
+        reconcileSheetChangeBars(document, prior.element, page, resolved);
+      if (!chromeChanged) return retainPageTargets(prior, placed);
+      // Keep the sheet, but release any queries for its previous controls.
+      paintContentControlChrome(document, prior.element, page, resolved, true);
+      return placed;
     }
     // Same sheet, different text: keep the page and repaint only the blocks, or the header and
     // footer layer, that moved. Only ever from an unchanged parameter set, so an adopted part
     // is one this pass would have built identically.
-    const moved =
-      parametersUnchanged && materialized && prior?.materialized
-        ? changedPageParts(prior.record, page)
-        : null;
+    const moved = parametersUnchanged && reusable ? changedPageParts(prior.record, page) : null;
     if (moved && prior) {
       // The same context `paintPage` hands the layer.
       const furniture = sheetContext(resolved, page);
-      const countChanged = previous?.records.length !== layout.pages.length;
       const retainedLayer =
         !moved.furniture ||
         (countChanged && updatePageCountText(prior.element, prior.record, page));
@@ -2100,7 +2088,7 @@ export function paintSemanticLayoutWithAuthorSlots(
         !chromeChanged &&
         prior.content?.parentElement === prior.element
       ) {
-        return retainPageTargets(prior, { ...prior, record: page });
+        return retainPageTargets(prior, { ...prior, view, record: page });
       }
       const kept =
         retainedLayer ||
@@ -2113,16 +2101,17 @@ export function paintSemanticLayoutWithAuthorSlots(
         );
       const roots = reservedRoots?.pages.get(page.index);
       const adopted = roots
-        ? { ...prior, record: page, blocks: roots.apply() }
+        ? { ...prior, view, record: page, blocks: roots.apply() }
         : kept
           ? adoptPageBlocks(
               document,
               prior,
+              view,
               page,
               resolved,
               movedRows,
-              bodies?.remaining.get(page.index),
-              bodies?.incoming.get(page.index),
+              remaining.get(view.id),
+              incoming.get(view.id),
               !reservedRoots?.declined.has(page.index)
             )
           : null;
@@ -2136,14 +2125,16 @@ export function paintSemanticLayoutWithAuthorSlots(
     const painted: { content?: HTMLElement; blocks?: Map<BlockFragmentRecord, HTMLElement> } = {};
     const element = paintPage(
       document,
+      view,
       page,
       resolved,
       materialized,
       painted,
       movedRows,
-      bodies?.incoming.get(page.index)
+      incoming.get(view.id)
     );
     return {
+      view,
       record: page,
       materialized,
       element,
@@ -2159,7 +2150,8 @@ export function paintSemanticLayoutWithAuthorSlots(
     parameters,
     chromeKey,
     pages,
-    records: layout.pages,
+    byId: new Map(pages.map((page) => [page.view.id, page])),
+    layoutPages,
     scale: resolved.scale,
     ariaHidden: resolved.ariaHidden,
   });

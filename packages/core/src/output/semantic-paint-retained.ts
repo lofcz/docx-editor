@@ -1,4 +1,5 @@
-import type { MovedSheets } from './semantic-paint-moved-sheets.ts';
+import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
+import type { PageView } from '../layout/flow/layout-reader.ts';
 import {
   paragraphFragmentsOfBlocks,
   type BlockFragmentRecord,
@@ -19,6 +20,9 @@ import { controlLayers } from './semantic-paint-content-controls.ts';
  * and paint together.
  */
 export interface RetainedPage {
+  /** The sheet and its place when it was painted. */
+  readonly view: PageView;
+  /** The same sheet as the painters read it (`sheetPage`). */
   readonly record: PageRecord;
   readonly materialized: boolean;
   readonly element: HTMLElement;
@@ -34,11 +38,14 @@ export interface RetainedPage {
 interface RetainedPaint {
   readonly scale: number;
   readonly ariaHidden: boolean;
-  readonly records: readonly PageRecord[];
+  /** The layout that was painted. */
+  readonly layoutPages: LayoutPages;
   /** A zoom or accessibility change rebuilds the materialized pages. */
   readonly parameters: string;
   readonly chromeKey: string;
+  /** The sheets in the DOM, in order: painted ones, and empty paper around them. */
   readonly pages: readonly RetainedPage[];
+  readonly byId: ReadonlyMap<string, RetainedPage>;
   /** A partial discard invalidates lookups until the next complete paint. */
   readonly visible: readonly RetainedPage[] | undefined;
   readonly activeHeaderFooterRId: string | undefined;
@@ -46,6 +53,14 @@ interface RetainedPaint {
 }
 
 export const retainedPaints = new WeakMap<Element, RetainedPaint>();
+
+/** The sheet that stands at an index in the last paint, or undefined when it is not drawn. */
+export function retainedPageAt(root: Element, index: number): RetainedPage | undefined {
+  const paint = retainedPaints.get(root);
+  const view = paint?.layoutPages.page(index);
+  const page = view && paint!.byId.get(view.id);
+  return page?.view.index === index && page.element.parentElement === root ? page : undefined;
+}
 
 type BlockElements = ReadonlyMap<BlockFragmentRecord, HTMLElement>;
 
@@ -60,15 +75,27 @@ export function hasPicture(block: BlockFragmentRecord): boolean {
     : paragraphFragmentsOfBlocks([block], true).some(paragraphHasPicture);
 }
 
-function uniqueTargets(pages: readonly PageRecord[], visit?: (page: PageRecord) => void) {
+function uniqueTargets(pages: readonly PageRecord[]) {
   const targets = new Map<string, { page: PageRecord; block: BlockFragmentRecord } | null>();
   for (const page of pages) {
-    visit?.(page);
     for (const block of page.fragments) {
       targets.set(block.id, targets.has(block.id) ? null : { page, block });
     }
   }
   return targets;
+}
+
+/** A sheet that opens and ends with the same blocks gave none to another sheet. */
+function keepsEnds(
+  before: readonly BlockFragmentRecord[],
+  after: readonly BlockFragmentRecord[] | undefined
+): boolean {
+  return (
+    before === after ||
+    (before.length === after?.length &&
+      before[0]?.id === after[0]?.id &&
+      before.at(-1)?.id === after.at(-1)?.id)
+  );
 }
 
 /**
@@ -85,42 +112,34 @@ function uniqueTargets(pages: readonly PageRecord[], visit?: (page: PageRecord) 
  */
 export function movedPageBodies(
   previous: readonly RetainedPage[],
-  next: readonly PageRecord[],
-  materialize?: ReadonlySet<number>,
-  /** Sheets that move whole keep their blocks. */
-  sheets?: MovedSheets
+  /** The sheets that this paint fills. */
+  next: readonly PageRecord[]
 ): {
-  incoming: ReadonlyMap<number, BlockElements>;
-  remaining: ReadonlyMap<number, BlockElements>;
+  /** By sheet id. */
+  incoming: ReadonlyMap<string, BlockElements>;
+  remaining: ReadonlyMap<string, BlockElements>;
 } {
-  // In a viewport the visible sheets already have their matches. Skip the block
-  // index if they all move whole. A full paint shares the block index walk:
-  // visit every target before the first block moves, including note-only pages.
+  const incoming = new Map<string, Map<BlockFragmentRecord, HTMLElement>>();
+  const remaining = new Map<string, Map<BlockFragmentRecord, HTMLElement>>();
+  const fragmentsOf = new Map(next.map((page) => [page.id, page.fragments]));
+  // A plain key changes no sheet's list of blocks but its own. Index the targets only when a
+  // sheet that lost blocks or went away can give some.
   let targets: ReturnType<typeof uniqueTargets> | undefined;
-  const incoming = new Map<number, Map<BlockFragmentRecord, HTMLElement>>();
-  const remaining = new Map<number, Map<BlockFragmentRecord, HTMLElement>>();
-  for (const entry of previous) {
-    const { record, blocks, content, element } = entry;
+  for (const { record, blocks, content, element } of previous) {
     if (
-      sheets?.claimed.has(entry) ||
-      !blocks ||
+      !blocks?.size ||
       blocks.size !== record.fragments.length ||
       content?.parentElement !== element ||
-      next[record.index]?.fragments === record.fragments
+      keepsEnds(record.fragments, fragmentsOf.get(record.id))
     )
       continue;
-    if (!targets && (blocks.size || sheets?.visit)) {
-      targets = uniqueTargets(next, sheets?.visit);
-      if (sheets?.claimed.has(entry)) continue;
-    }
-    if (!targets) continue;
+    targets ??= uniqueTargets(next);
     for (const [source, node] of blocks) {
       const match = targets.get(source.id);
       if (!match) continue;
       const { page, block } = match;
       if (
-        page.index === record.index ||
-        (materialize && !materialize.has(page.index)) ||
+        page.id === record.id ||
         record.contentBox.x - record.box.x !== page.contentBox.x - page.box.x ||
         (source !== block &&
           (source.kind !== 'paragraph' || !sameDataWithin(source, block, 2000))) ||
@@ -128,11 +147,11 @@ export function movedPageBodies(
       )
         continue;
       targets.delete(source.id);
-      let kept = remaining.get(record.index);
-      if (!kept) remaining.set(record.index, (kept = new Map(blocks)));
+      let kept = remaining.get(record.id);
+      if (!kept) remaining.set(record.id, (kept = new Map(blocks)));
       kept.delete(source);
-      let received = incoming.get(page.index);
-      if (!received) incoming.set(page.index, (received = new Map()));
+      let received = incoming.get(page.id);
+      if (!received) incoming.set(page.id, (received = new Map()));
       received.set(block, node);
     }
   }
@@ -218,4 +237,30 @@ export function paintedTargets(
     for (const element of elements) found.push(element);
   }
   return found;
+}
+
+/**
+ * Forget what a container currently shows, so the next paint rebuilds it from records.
+ *
+ * Paint reuse assumes the DOM still holds what this module last put there — it keeps a page
+ * whose record is identical, and an unchanged layout therefore repaints nothing at all. An
+ * IME breaks that assumption: composed text lands in the painted DOM whatever the model
+ * does, so a composition that ends up changing nothing (it was cancelled, or its edit was
+ * refused) leaves the browser's characters on screen with no later pass that would remove
+ * them. In a read-only document nothing ever heals it.
+ */
+export function discardRetainedPaint(container: HTMLElement): void {
+  retainedPaints.delete(container);
+}
+
+/** Forget only the pages holding `nodes` (all of them when no page does): see above. */
+export function discardRetainedPaintOf(container: HTMLElement, nodes: readonly Node[]): void {
+  const retained = retainedPaints.get(container);
+  if (!retained) return;
+  const pages = retained.pages.filter((page) => !nodes.some((node) => page.element.contains(node)));
+  if (pages.length === retained.pages.length) retainedPaints.delete(container);
+  else {
+    const byId = new Map(pages.map((page) => [page.view.id, page]));
+    retainedPaints.set(container, { ...retained, pages, byId, visible: undefined });
+  }
 }

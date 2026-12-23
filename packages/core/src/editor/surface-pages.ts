@@ -13,7 +13,10 @@ import {
   type SemanticSelection,
 } from '@docx-editor.dev/core/layout';
 import type { HeadlessDocumentView } from '@docx-editor.dev/core/store';
-import { retainedPaints, type RetainedPage } from '../output/semantic-paint-retained.ts';
+import type { PageView, SheetRecord } from '../layout/flow/layout-reader.ts';
+import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
+import { retainedPaints } from '../output/semantic-paint-retained.ts';
 import { hostWindowOf } from './host-realm.ts';
 
 export const createSurfaceStyleDeps = createDocumentStyleDependencies;
@@ -228,15 +231,14 @@ export function viewportPage(
 ): number | null {
   const scroller = surfaceScroller(container);
   const height = scroller?.clientHeight ?? 0;
-  if (!scroller || height <= 0 || layout.pages.length === 0 || scale <= 0) {
-    return null;
-  }
+  if (!scroller || height <= 0 || scale <= 0) return null;
   const viewport = viewportInLayout(container, scroller, scale, height);
   const centerY = viewport.top + viewport.height / 2;
-  for (const page of layout.pages) {
-    if (centerY < page.box.y + page.box.height) return page.index + 1;
-  }
-  return layout.pages.length;
+  const pages = pagesOf(layout);
+  const page = pages.pageAtHeight(centerY);
+  if (!page) return null;
+  // The gap below a sheet belongs to the next one here.
+  return centerY < page.top + page.height ? page.index + 1 : Math.min(page.index + 2, pages.count);
 }
 
 const overscanPages = 1;
@@ -291,19 +293,18 @@ export function retainAdjacentPages(
   previouslyBuilt: ReadonlySet<number> | undefined
 ): ReadonlySet<number> | undefined {
   if (!required || !previouslyBuilt) return required;
+  const pages = pagesOf(layout);
   let available = 0;
-  for (const index of required) {
-    const page = layout.pages[index]!;
-    available = Math.max(available, page.box.x + page.box.width);
-  }
+  for (const index of required)
+    available = Math.max(available, pages.page(index)!.record.box.width);
   const result = new Set(required);
   for (let distance = 1; distance <= retainedNeighbors; distance++) {
     for (const index of required) {
       for (const neighbor of [index - distance, index + distance]) {
         if (!previouslyBuilt.has(neighbor) || result.has(neighbor)) continue;
-        const page = layout.pages[neighbor];
+        const page = pages.page(neighbor);
         // A retained landscape sheet must not widen a portrait viewport.
-        if (page && page.box.x + page.box.width <= available) result.add(neighbor);
+        if (page && page.record.box.width <= available) result.add(neighbor);
         if (result.size === required.size + retainedNeighbors) return result;
       }
     }
@@ -321,22 +322,55 @@ export function equalPageSets(
   return true;
 }
 
+/** Sheets start at the left edge; a narrower one stands in the middle of the widest. */
+interface SheetPlacement {
+  /** The width that sheets are centred in, or null when they all have the same width. */
+  readonly centredIn: number | null;
+  /** Room at the left for a table that reaches over the edge of its paper. */
+  readonly spill: number;
+}
+
+/** Offsets by page index. Filled for the measured pages and computed for the others. */
+class PageOffsets extends Map<number, number> {
+  constructor(
+    private readonly pages: LayoutPages,
+    readonly placement: SheetPlacement,
+    measured: Iterable<number>
+  ) {
+    super();
+    const { centredIn, spill } = placement;
+    if (centredIn !== null || spill !== 0)
+      for (const index of measured) this.set(index, this.offsetOf(index)!);
+  }
+
+  override get(index: number): number | undefined {
+    return super.get(index) ?? (this.size === 0 ? undefined : this.offsetOf(index));
+  }
+
+  private offsetOf(index: number): number | undefined {
+    const page = this.pages.page(index);
+    const { centredIn, spill } = this.placement;
+    if (!page) return undefined;
+    return (centredIn === null ? 0 : (centredIn - page.record.box.width) / 2) + spill;
+  }
+}
+
 export interface SurfaceExtent {
   readonly width: number;
   readonly height: number;
   readonly pageOffsetX: ReadonlyMap<number, number>;
+  readonly placement: SheetPlacement;
   /** The measured pages with a table wider than the paper. */
   readonly wideTables: readonly WideTablePage[];
 }
 
-type SurfacePage = SemanticLayout['pages'][number];
 interface WideTablePage {
-  readonly page: SurfacePage;
+  readonly page: PageView;
   readonly spill: ReturnType<typeof tableSpill>;
 }
 const noTableSpill = { left: 0, right: 0 };
-const tableSpills = new WeakMap<SurfacePage, { left: number; right: number }>();
-function tableSpill(page: SurfacePage) {
+const tableSpills = new WeakMap<SheetRecord, { left: number; right: number }>();
+function tableSpill(page: SheetRecord) {
   if (!page.fragments.length) return noTableSpill;
   let spill = tableSpills.get(page);
   if (spill) return spill;
@@ -358,24 +392,20 @@ export function canScrollWithoutMeasuringPages(
   layout: SemanticLayout,
   built: ReadonlySet<number> | undefined
 ): boolean {
-  const { pages } = layout;
-  const first = pages[0];
+  const pages = pagesOf(layout);
   // At either document edge, even a one-pixel viewport keeps the visible sheet,
   // its overscan, and up to retainedNeighbors sheets that are already painted.
   if (
-    !first ||
-    pages.length > 1 + overscanPages + retainedNeighbors ||
-    built?.size !== pages.length
+    pages.count === 0 ||
+    pages.count > 1 + overscanPages + retainedNeighbors ||
+    built?.size !== pages.count
   )
     return false;
-  return pages.every((page) => {
-    const spill = tableSpill(page);
-    return (
-      page.box.x === first.box.x &&
-      page.box.width === first.box.width &&
-      !spill.left &&
-      !spill.right
-    );
+  const { width } = pages.page(0)!.record.box;
+  return [...built].every((index) => {
+    const { record } = pages.page(index)!;
+    const spill = tableSpill(record);
+    return record.box.width === width && !spill.left && !spill.right;
   });
 }
 
@@ -383,88 +413,61 @@ export function surfaceExtent(
   layout: SemanticLayout,
   materialize: ReadonlySet<number> | undefined
 ): SurfaceExtent {
-  let height = 0;
+  const pages = pagesOf(layout);
+  const measured = materialize ?? Array.from({ length: pages.count }, (_, index) => index);
   let width = 0;
-  let firstWidth: number | undefined;
-  let mixed = false;
+  let narrowest = Infinity;
   const wideTables: WideTablePage[] = [];
-  for (const page of layout.pages) {
-    // The last page ends the surface.
-    height = page.box.y + page.box.height;
-    if (materialize && !materialize.has(page.index)) continue;
-    firstWidth ??= page.box.width;
-    mixed ||= firstWidth !== page.box.width;
-    width = Math.max(width, page.box.x + page.box.width);
-    const spill = tableSpill(page);
+  for (const index of measured) {
+    const page = pages.page(index);
+    if (!page) continue;
+    width = Math.max(width, page.record.box.width);
+    narrowest = Math.min(narrowest, page.record.box.width);
+    const spill = tableSpill(page.record);
     if (spill.left || spill.right) wideTables.push({ page, spill });
   }
-  const pageOffsetX = new Map<number, number>();
-  if (mixed) {
-    for (const page of layout.pages) {
-      pageOffsetX.set(page.index, (width - page.box.width) / 2 - page.box.x);
-    }
-  }
+  const centredIn = narrowest < width ? width : null;
   // Keep the paper and its columns at their authored size. Include an exceptional
   // table's outer cells in the editor's horizontal scroll range.
   let left = 0;
   let right = width;
   for (const { page, spill } of wideTables) {
-    const x = page.box.x + (pageOffsetX.get(page.index) ?? 0);
+    const own = page.record.box.width;
+    const x = centredIn === null ? 0 : (centredIn - own) / 2;
     left = Math.min(left, x - spill.left);
-    right = Math.max(right, x + page.box.width + spill.right);
+    right = Math.max(right, x + own + spill.right);
   }
-  if (left < 0) {
-    for (const page of layout.pages) {
-      pageOffsetX.set(page.index, (pageOffsetX.get(page.index) ?? 0) - left);
-    }
-  }
-  return { width: right - left, height, pageOffsetX, wideTables };
+  const placement = { centredIn, spill: left < 0 ? -left : 0 };
+  return {
+    width: right - left,
+    height: pages.height.value,
+    placement,
+    pageOffsetX: new PageOffsets(pages, placement, measured),
+    wideTables,
+  };
 }
 
 export function equalSurfaceExtents(left: SurfaceExtent, right: SurfaceExtent): boolean {
-  if (
-    left.width !== right.width ||
-    left.height !== right.height ||
-    left.pageOffsetX.size !== right.pageOffsetX.size
-  ) {
-    return false;
-  }
-  for (const [index, offset] of left.pageOffsetX) {
-    if (right.pageOffsetX.get(index) !== offset) return false;
-  }
-  return true;
+  return (
+    left.width === right.width &&
+    left.height === right.height &&
+    left.placement.centredIn === right.placement.centredIn &&
+    left.placement.spill === right.placement.spill
+  );
 }
 
-// A uniform page width needs no overrides unless the previous paint centered mixed widths.
-const centeredLayers = new WeakSet<HTMLElement>();
-// Mixed w:pgSz widths (CT_PageSz, ECMA-376 Part 1 §17.6.13) can centre
-// hundreds of sheets. A replacement frame gets a fresh retained entry.
-const appliedLeft = new WeakMap<RetainedPage, number>();
+/** The left offset that a sheet element has now. A new sheet stands at the left edge. */
+const appliedLeft = new WeakMap<HTMLElement, number>();
 /** Built pages whose sheet widens its clip for a table past the paper, per pages layer. */
 const spilledPages = new WeakMap<HTMLElement, ReadonlySet<HTMLElement>>();
 
 /** Let a table wider than the paper paint past the sheet, and undo it once the table fits. */
-function applyTableSpill(
-  pagesLayer: HTMLElement,
-  layout: SemanticLayout,
-  extent: SurfaceExtent,
-  scale: number
-): void {
+function applyTableSpill(pagesLayer: HTMLElement, scale: number): void {
   const before = spilledPages.get(pagesLayer);
-  const wide = [...extent.wideTables];
-  // A page kept beside the viewport is outside the extent. It got its clip while it was inside.
-  for (const element of before ?? []) {
-    const page = layout.pages[Number(element.dataset.pageIndex)];
-    if (page && !wide.some((entry) => entry.page === page))
-      wide.push({ page, spill: tableSpill(page) });
-  }
   let now: Set<HTMLElement> | undefined;
-  for (const { page, spill } of wide) {
-    const { left, right } = spill;
+  for (const { record, element } of retainedPaints.get(pagesLayer)?.visible ?? []) {
+    const { left, right } = tableSpill(record);
     if (!left && !right) continue;
-    const element = pagesLayer.children.item(page.index) as HTMLElement | null;
-    if (element?.dataset.pageIndex !== String(page.index)) continue;
-    if (element.dataset.materialized !== 'true') continue;
     const clipLeft = `${-left * scale}px`;
     const clipRight = `${-right * scale}px`;
     if (element.style.getPropertyValue('--docx-table-clip-left') !== clipLeft)
@@ -484,33 +487,18 @@ function applyTableSpill(
   else spilledPages.delete(pagesLayer);
 }
 
-/**
- * Place each built page horizontally inside the extent.
- *
- * The painter reconciles page children in record order, including virtual shells, so indexing
- * that retained list is O(1); a selector here used to make one DOM query for every page on
- * every keystroke (hundreds of queries in a long document).
- */
+/** Place each drawn sheet horizontally inside the extent. */
 export function applyPageOffsets(
   pagesLayer: HTMLElement,
-  layout: SemanticLayout,
   extent: SurfaceExtent,
   scale: number
 ): void {
-  applyTableSpill(pagesLayer, layout, extent, scale);
-  if (extent.pageOffsetX.size) centeredLayers.add(pagesLayer);
-  else if (!centeredLayers.delete(pagesLayer)) return;
-  const paint = retainedPaints.get(pagesLayer);
-  const frames = paint?.records === layout.pages && paint.visible ? paint.pages : undefined;
-  for (const page of layout.pages) {
-    const offsetX = extent.pageOffsetX.get(page.index) ?? 0;
-    const left = (page.box.x + offsetX) * scale;
-    const frame = frames?.[page.index];
-    if (frame?.record === page && appliedLeft.get(frame) === left) continue;
-    const element = pagesLayer.children.item(page.index) as HTMLElement | null;
-    if (element?.dataset.pageIndex !== String(page.index)) continue;
-    if (element.style.left !== `${left}px`) element.style.left = `${left}px`;
-    if (frame?.element === element) appliedLeft.set(frame, left);
+  applyTableSpill(pagesLayer, scale);
+  for (const { view, element } of retainedPaints.get(pagesLayer)?.pages ?? []) {
+    const left = (extent.pageOffsetX.get(view.index) ?? 0) * scale;
+    if ((appliedLeft.get(element) ?? 0) === left) continue;
+    element.style.left = `${left}px`;
+    appliedLeft.set(element, left);
   }
 }
 

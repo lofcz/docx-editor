@@ -9,17 +9,16 @@ import type { HighlightRect } from '../contracts/editor-highlights.ts';
 import type { ReviewItemHit } from '../contracts/editor-review-hits.ts';
 import type { ReviewItemPlacement, ReviewItemQuery } from '../contracts/editor.ts';
 import { logicalLineSegments } from '../layout/line-segments.ts';
+import type { PageView } from '../layout/flow/layout-reader.ts';
+import { contentLeftOf, contentTopOf, inContent } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import {
   paragraphRangeRects,
   type KeyedParagraphRect,
   type ParagraphRange,
 } from '../layout/paragraph-range-rects.ts';
 import { paragraphFragmentsOfBlocks } from '../layout/semantic-records.ts';
-import type {
-  BlockFragmentRecord,
-  PageRecord,
-  SemanticLayout,
-} from '../layout/semantic-records.ts';
+import type { BlockFragmentRecord, SemanticLayout } from '../layout/semantic-records.ts';
 import type { ReviewRange } from '../store/store/review-items.ts';
 import type { SurfaceOverlayFrame } from './surface-overlay-sheet.ts';
 import { textboxPresenceLayout } from './textbox-presence-layout.ts';
@@ -156,20 +155,23 @@ function piecesOf(
   return { byParagraph, sources };
 }
 
-function painted(frame: SurfaceOverlayFrame, page: PageRecord): boolean {
-  return !frame.pages || frame.pages.has(page.index);
+/** The page of `frame` under a height on the stack, or undefined when it is not painted. */
+function paintedPageAt(frame: SurfaceOverlayFrame, y: number): PageView | undefined {
+  const page = pagesOf(frame.layout).pageAtHeight(y);
+  const inside = page && y >= page.top && y < page.top + page.height;
+  return inside && (!frame.pages || frame.pages.has(page.index)) ? page : undefined;
 }
 
 /** A content-relative band in client coordinates. */
 function clientRect(
   frame: SurfaceOverlayFrame,
   origin: { readonly left: number; readonly top: number },
-  page: PageRecord,
+  page: PageView,
   rect: KeyedParagraphRect
 ): HighlightRect {
   const offsetX = frame.pageOffsetX?.get(page.index) ?? 0;
-  const left = origin.left + (page.contentBox.x + rect.x + offsetX) * frame.scale;
-  const top = origin.top + (page.contentBox.y + rect.y) * frame.scale;
+  const left = origin.left + (contentLeftOf(page) + rect.x + offsetX) * frame.scale;
+  const top = origin.top + (contentTopOf(page) + rect.y) * frame.scale;
   const width = rect.width * frame.scale;
   const height = rect.height * frame.scale;
   return { x: left, y: top, left, top, width, height, right: left + width, bottom: top + height };
@@ -202,23 +204,15 @@ export function createReviewItemsAt(deps: {
       const { frame, origin } = live;
       const x = (clientX - origin.left) / frame.scale;
       const y = (clientY - origin.top) / frame.scale;
-      const page = frame.layout.pages.find((candidate) => {
-        if (!painted(frame, candidate)) return false;
-        const left = candidate.box.x + (frame.pageOffsetX?.get(candidate.index) ?? 0);
-        return (
-          x >= left &&
-          x < left + candidate.box.width &&
-          y >= candidate.box.y &&
-          y < candidate.box.y + candidate.box.height
-        );
-      });
+      const page = paintedPageAt(frame, y);
       if (!page) return [];
+      const left = frame.pageOffsetX?.get(page.index) ?? 0;
+      if (x < left || x >= left + page.record.box.width) return [];
       const placements = deps.placements(query);
       if (placements.length === 0) return [];
       const order = storyOrderOf(frame.layout);
       const { byParagraph, sources } = piecesOf(placements, order);
-      const contentX = x - (frame.pageOffsetX?.get(page.index) ?? 0) - page.contentBox.x;
-      const contentY = y - page.contentBox.y;
+      const { x: contentX, y: contentY } = inContent(page, { x: x - left, y });
       const best = new Map<number, { width: number; rect: KeyedParagraphRect }>();
       const rects = paragraphRangeRects(
         textboxPresenceLayout(frame.layout),
@@ -262,16 +256,15 @@ export function createReviewItemsAt(deps: {
       const { frame, origin } = live;
       const placement = findReviewPlacement(deps.placements, key);
       if (!placement) return [];
-      const pages = new Set(
-        frame.layout.pages.filter((page) => painted(frame, page)).map((page) => page.index)
-      );
+      const all = pagesOf(frame.layout);
+      const pages = frame.pages ?? new Set(Array.from({ length: all.count }, (_, index) => index));
       const { byParagraph } = piecesOf([placement], storyOrderOf(frame.layout));
       return paragraphRangeRects(
         textboxPresenceLayout(frame.layout),
         byParagraph,
         pages,
         frame.measurer
-      ).map((rect) => clientRect(frame, origin, frame.layout.pages[rect.pageIndex]!, rect));
+      ).map((rect) => clientRect(frame, origin, all.page(rect.pageIndex)!, rect));
     },
   };
 }

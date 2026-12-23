@@ -15,9 +15,7 @@ import type { SemanticLayout } from '@docx-editor.dev/core/layout';
 function syntheticLayout(
   pages: ReadonlyArray<{
     readonly index: number;
-    readonly x?: number;
     readonly width: number;
-    readonly y?: number;
     readonly height?: number;
     readonly margin?: number;
     readonly table?: { x: number; width: number };
@@ -28,12 +26,12 @@ function syntheticLayout(
     pages: pages.map((page) => ({
       index: page.index,
       box: {
-        x: page.x ?? 0,
-        y: page.y ?? page.index * 100,
+        x: 0,
+        y: page.index * 124,
         width: page.width,
         height: page.height ?? 100,
       },
-      contentBox: { x: (page.x ?? 0) + (page.margin ?? 0), y: 0, width: page.width, height: 100 },
+      contentBox: { x: page.margin ?? 0, y: page.index * 124, width: page.width, height: 100 },
       fragments: page.table ? [{ kind: 'table', box: { ...page.table, y: 0, height: 20 } }] : [],
     })),
   } as unknown as SemanticLayout;
@@ -55,7 +53,6 @@ test('skips viewport reads only when scrolling can retain every sheet and its ho
   const first = { index: 0, width: 600 };
   for (const second of [
     { index: 1, width: 604 },
-    { index: 1, width: 600, x: 10 },
     { index: 1, width: 600, table: { x: -10, width: 650 } },
   ]) {
     expect(canScrollWithoutMeasuringPages(syntheticLayout([first, second]), new Set([0, 1]))).toBe(
@@ -77,15 +74,15 @@ describe('surfaceExtent width aggregation', () => {
     expect(surfaceExtent(layout, new Set()).width).toBe(0);
   });
 
-  test('uses the right edge of the widest materialized page', () => {
+  test('uses the width of the widest materialized page', () => {
     const layout = syntheticLayout([
-      { index: 0, width: 612, x: 0 },
-      { index: 1, width: 792, x: 12 },
-      { index: 2, width: 500, x: 0 },
+      { index: 0, width: 612 },
+      { index: 1, width: 792 },
+      { index: 2, width: 500 },
     ]);
-    expect(surfaceExtent(layout, undefined).width).toBe(804);
+    expect(surfaceExtent(layout, undefined).width).toBe(792);
     expect(surfaceExtent(layout, new Set([0, 2])).width).toBe(612);
-    expect(surfaceExtent(layout, new Set([1])).width).toBe(804);
+    expect(surfaceExtent(layout, new Set([1])).width).toBe(792);
   });
 
   test('centres narrower pages when materialized widths differ', () => {
@@ -101,10 +98,10 @@ describe('surfaceExtent width aggregation', () => {
 
   test('includes columns beyond the right paper edge only when that sheet is built', () => {
     const layout = syntheticLayout([
-      { index: 0, x: 10, width: 600, margin: 36, table: { x: 12, width: 700 } },
+      { index: 0, width: 600, margin: 36, table: { x: 12, width: 700 } },
       { index: 1, width: 600 },
     ]);
-    expect(surfaceExtent(layout, new Set([0])).width).toBe(758);
+    expect(surfaceExtent(layout, new Set([0])).width).toBe(748);
     expect(surfaceExtent(layout, new Set([1])).width).toBe(600);
     expect(layout.pages[0]!.box.width).toBe(600);
   });
@@ -137,47 +134,23 @@ describe('surfaceExtent width aggregation', () => {
   });
 });
 
-test('changing visible page widths clears the previous centering on virtual pages', () => {
+test('centering follows the drawn sheets across zoom, materialization and width changes', () => {
   const layer = document.createElement('div');
   const layout = syntheticLayout([
-    { index: 0, width: 300, x: 2 },
-    { index: 1, width: 400 },
-  ]);
-  const elements = layout.pages.map((page) => {
-    const element = document.createElement('div');
-    element.dataset.pageIndex = String(page.index);
-    element.style.left = `${page.box.x}px`;
-    layer.append(element);
-    return element;
-  });
-  const positions = () => elements.map((element) => element.style.left);
-  const uniform = surfaceExtent(layout, new Set([0]));
-  const mixed = surfaceExtent(layout, new Set([0, 1]));
-  applyPageOffsets(layer, layout, uniform, 1);
-  expect(positions()).toEqual(['2px', '0px']);
-  applyPageOffsets(layer, layout, mixed, 1.5);
-  expect(positions()).toEqual(['75px', '0px']);
-  applyPageOffsets(layer, layout, uniform, 1.5);
-  expect(positions()).toEqual(['3px', '0px']);
-});
-
-test('centering follows retained pages across zoom, materialization and width changes', () => {
-  const layer = document.createElement('div');
-  const layout = syntheticLayout([
-    { index: 0, width: 300, x: 2 },
+    { index: 0, width: 300 },
     { index: 1, width: 400 },
   ]);
   function draw(scale: number, materialize: Set<number>) {
     paintSemanticLayout(layer, layout, { scale, materialize });
-    applyPageOffsets(layer, layout, surfaceExtent(layout, materialize), scale);
-    return (layer.children[0] as HTMLElement).style.left;
+    applyPageOffsets(layer, surfaceExtent(layout, materialize), scale);
+    return [...layer.children].map((sheet) => (sheet as HTMLElement).style.left);
   }
   const mixed = new Set([0, 1]);
-  expect(draw(1, mixed)).toBe('50px');
-  expect(draw(1, mixed)).toBe('50px');
-  expect(draw(1.5, mixed)).toBe('75px');
-  expect(draw(1.5, new Set([0]))).toBe('3px');
-  expect(draw(1.5, mixed)).toBe('75px');
-  expect(draw(1.5, new Set([1]))).toBe('3px');
-  expect(draw(1.5, mixed)).toBe('75px');
+  expect(draw(1, mixed)).toEqual(['50px', '0px']);
+  expect(draw(1, mixed)).toEqual(['50px', '0px']);
+  expect(draw(1.5, mixed)).toEqual(['75px', '0px']);
+  expect(draw(1.5, new Set([0]))).toEqual(['0px', '0px']);
+  expect(draw(1.5, mixed)).toEqual(['75px', '0px']);
+  expect(draw(1.5, new Set([1]))).toEqual(['0px', '0px']);
+  expect(draw(1.5, mixed)).toEqual(['75px', '0px']);
 });

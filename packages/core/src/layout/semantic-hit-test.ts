@@ -82,6 +82,8 @@ import { paragraphContentBounds } from './paragraph-content-bounds.ts';
 import { depthBelowGlyphs } from './run-text-effect-extent.ts';
 import { verticalCellCaretInLayout, pointInVerticalCell } from './table-cell-text-direction.ts';
 import { hitIndex, type MergedCellOrigin } from './semantic-hit-index.ts';
+import { inContent, onRecord } from './flow/view/page-place.ts';
+import { pagesOf } from './flow/view/pages-of-layout.ts';
 
 /** A point in the coordinate space named by the function taking it. */
 export interface HitPoint {
@@ -187,31 +189,16 @@ function bottomToTopHit(layout: SemanticLayout, hit: SemanticHit | null): Semant
  * every w:tbl (CT_Tbl, ECMA-376 Part 1 §17.4.37) on the first pointer move.
  */
 export function pageAtY(layout: SemanticLayout, sheetY: number): number {
-  const pages = layout.pages;
-  if (pages.length === 0) return -1;
-  let low = 0;
-  let high = pages.length - 1;
-  let found = 0;
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    if (pages[mid]!.box.y <= sheetY) {
-      found = mid;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
-    }
-  }
-  return found;
+  return pagesOf(layout).pageAtHeight(sheetY)?.index ?? -1;
 }
 
 /** True when a sheet-space point falls inside a page's header or footer box. */
 export function isFurniturePoint(layout: SemanticLayout, point: HitPoint): boolean {
-  const page = layout.pages[pageAtY(layout, point.y)];
+  const page = pagesOf(layout).pageAtHeight(point.y);
   if (!page) return false;
-  for (const story of [page.header, page.footer]) {
-    if (story && contains(story.box, point)) return true;
-  }
-  return false;
+  const local = onRecord(page, point);
+  const { header, footer } = page.record;
+  return [header, footer].some((story) => story && contains(story.box, local));
 }
 
 export function hitAnchoredDrawingAtPoint(
@@ -466,21 +453,18 @@ export function hitTestSheet(
   point: HitPoint,
   options: HitTestOptions = {}
 ): SemanticHit | null {
-  const page = layout.pages[pageAtY(layout, point.y)];
+  const page = pagesOf(layout).pageAtHeight(point.y);
   if (!page) return null;
 
-  for (const story of [page.header, page.footer]) {
+  const { box, header, footer } = page.record;
+  const local = onRecord(page, point);
+  for (const story of [header, footer]) {
     if (!story?.anchoredDrawings || story.anchoredDrawings.length === 0) continue;
-    const furnitureHit = hitFurnitureDrawingAtSheetPoint(story, page.box, point, page.index);
+    const furnitureHit = hitFurnitureDrawingAtSheetPoint(story, box, local, page.index);
     if (furnitureHit) return furnitureHit;
   }
 
-  return hitTestPage(
-    layout,
-    page.index,
-    { x: point.x - page.contentBox.x, y: point.y - page.contentBox.y },
-    options
-  );
+  return hitTestPage(layout, page.index, inContent(page, point), options);
 }
 
 // ---------------------------------------------------------------------------------------

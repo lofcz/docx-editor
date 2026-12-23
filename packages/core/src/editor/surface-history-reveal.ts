@@ -7,6 +7,9 @@
 
 import { paragraphIndexIn } from '../layout/document-order.ts';
 import { fragmentParagraphs } from '../layout/line-segments.ts';
+import type { PageView } from '../layout/flow/layout-reader.ts';
+import { contentTopOf } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { caretAt, type SemanticSelection } from '../layout/semantic-interaction.ts';
 import type {
   BlockFragmentRecord,
@@ -39,21 +42,27 @@ export function bodyBlockBands(layout: SemanticLayout, paragraphId: string): Con
   // A table splits into one fragment per page, and only some of them hold the paragraph.
   const keyOf = (fragment: BlockFragmentRecord) =>
     fragment.kind === 'paragraph' ? `p:${fragment.paragraphId}` : `t:${fragment.tableId}`;
-  let key: string | null = null;
-  for (const page of layout.pages) {
-    const found = page.fragments.find((fragment) => holds(fragment, paragraphId));
-    if (found) {
-      key = keyOf(found);
-      break;
-    }
-  }
+  const pages = pagesOf(layout);
   const bands: ContentBand[] = [];
-  if (key === null) return bands;
-  for (const page of layout.pages) {
-    for (const fragment of page.fragments) {
-      if (keyOf(fragment) !== key) continue;
-      bands.push({ top: page.contentBox.y + fragment.box.y, height: fragment.box.height });
-    }
+  let first: { readonly page: PageView; readonly key: string } | null = null;
+  for (const page of pages.pagesNaming(paragraphId)) {
+    const found = page.record.fragments.find((fragment) => holds(fragment, paragraphId));
+    if (!found) continue;
+    first = { page, key: keyOf(found) };
+    break;
+  }
+  if (!first) return bands;
+  const { key } = first;
+  // The parts of one block stand on pages in a row. A table can start above its paragraph.
+  let from = first.page.index;
+  const has = (index: number) =>
+    pages.page(index)?.record.fragments.some((fragment) => keyOf(fragment) === key) ?? false;
+  while (has(from - 1)) from -= 1;
+  for (let index = from; has(index); index += 1) {
+    const page = pages.page(index)!;
+    for (const fragment of page.record.fragments)
+      if (keyOf(fragment) === key)
+        bands.push({ top: contentTopOf(page) + fragment.box.y, height: fragment.box.height });
   }
   return bands;
 }
@@ -233,7 +242,7 @@ export function storyCaretBand(
     measurer,
     ...(preferredPageIndex !== undefined ? { preferredPageIndex } : {}),
   });
-  const page = caret && layout.pages.find((entry) => entry.index === caret.pageIndex);
+  const page = caret && pagesOf(layout).page(caret.pageIndex);
   if (!caret || !page) return null;
   return { top: storyContentBox(page, head.paragraphId).y + caret.y, height: caret.height };
 }

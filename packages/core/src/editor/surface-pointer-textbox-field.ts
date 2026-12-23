@@ -14,7 +14,9 @@
 // the menu reads the selection at that event. A box in a header or footer is left out: its
 // fields do not update.
 
-import { hitTestFragments, pageAtY } from '../layout/semantic-hit-test.ts';
+import { hitTestFragments } from '../layout/semantic-hit-test.ts';
+import { inContent } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import type { SemanticHit } from '../layout/semantic-hit-test.ts';
 import type { SemanticPosition } from '../layout/semantic-interaction.ts';
 import { textboxDrawingsOnPage } from '../layout/textbox-drawing-records.ts';
@@ -64,11 +66,11 @@ function textboxFieldAt(
   const current = host.layout();
   const layout = host.pageLayout?.() ?? current;
   const sheet = geometry.sheetPoint(event.clientX, event.clientY);
-  const pageIndex = pageAtY(layout, sheet.y);
-  const page = layout.pages[pageIndex];
+  const view = pagesOf(layout).pageAtHeight(sheet.y);
+  const page = view && layout.pages[view.index];
   if (!page) return null;
-  const x = sheet.x - host.pageOffsetX(pageIndex) - page.contentBox.x;
-  const y = sheet.y - page.contentBox.y;
+  const pageIndex = view.index;
+  const { x, y } = inContent(view, { x: sheet.x - host.pageOffsetX(pageIndex), y: sheet.y });
   const measurer = host.measurer();
   // Painted later is in front: inline boxes paint after anchored ones.
   for (const drawing of [...textboxDrawingsOnPage(page)].reverse()) {

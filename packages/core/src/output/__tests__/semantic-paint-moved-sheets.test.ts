@@ -2,9 +2,9 @@
 //
 // A new sheet near the start gives every later sheet a new index and top. Their body blocks
 // and their w:footnote (CT_FtnEdn, ECMA-376 Part 1 §17.11.10) pieces are the same records.
-// Paint keeps those sheets and paints the w:ftr (CT_HdrFtr, §17.10.3) again, because its PAGE
-// field (§17.16.5.44) can change. The result must equal a paint from nothing. Facing pages
-// (w:mirrorMargins, §17.15.1.57) refuse a move that changes the side of the sheet.
+// Paint keeps those sheets, and paints a w:ftr (CT_HdrFtr, §17.10.3) again when its PAGE field
+// (§17.16.5.44) changed. The result must equal a paint from nothing. Facing pages
+// (w:mirrorMargins, §17.15.1.57) move the change bars to the other side of the sheet.
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
@@ -14,8 +14,7 @@ import { strToU8, zipSync } from 'fflate';
 import { mountPaginatedSurface } from '../../editor/paginated-surface.ts';
 import { reindexAndRestackPages } from '../../layout/page-restacking.ts';
 import type { PageRecord, SemanticLayout } from '../../layout/semantic-records.ts';
-import { pageMoves } from '../semantic-paint-moved-sheets.ts';
-import { movedPageBodies, retainedPaints } from '../semantic-paint-retained.ts';
+import { sameSheet, sheetOf } from '../../layout/flow/view/sheet-record.ts';
 import { paintSemanticLayout, type PaintOptions } from '../semantic-paint.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -178,43 +177,18 @@ test('a new sheet moves each later sheet and keeps its notes', () => {
   expect(sheets(container)).toEqual(before);
 });
 
-test('a full paint finds moved sheets in the existing block search', () => {
-  const container = globalThis.document.createElement('div');
-  paintSemanticLayout(container, opened, { scale: 1 });
-  const retained = retainedPaints.get(container)!;
-  const next = inserted(opened, 1);
-  const visits = next.pages.map(() => 0);
-  const pages = new Proxy(next.pages, {
-    get(target, key, receiver) {
-      if (typeof key === 'string' && /^\d+$/.test(key)) visits[Number(key)]!++;
-      return Reflect.get(target, key, receiver);
-    },
-  });
-  const { sheets: moved, bodies } = pageMoves(retained, { pages }, {}, false);
-  expect(moved?.claimed.size).toBe(opened.pages.length - 1);
-  expect(bodies.incoming.size).toBe(0);
-  // One lookup at the old index and one visit to each page for the block search.
-  expect(Math.max(...visits)).toBeLessThanOrEqual(2);
-  expect(visits.at(-1)).toBe(1);
-});
-
-test('facing pages keep a moved sheet only on the same side', () => {
-  const options = { scale: 1, facingPages: true };
-  const container = globalThis.document.createElement('div');
-  paintSemanticLayout(container, opened, options);
-  const before = sheets(container);
-
-  const odd = inserted(opened, 1);
-  paintSemanticLayout(container, odd, options);
-  expect(container.innerHTML).toBe(cold(odd, options));
-  expect(sheets(container).filter((sheet) => before.includes(sheet))).toEqual([before[0]!]);
-
-  paintSemanticLayout(container, opened, options);
-  const reset = sheets(container);
-  const even = inserted(opened, 2);
-  paintSemanticLayout(container, even, options);
-  expect(container.innerHTML).toBe(cold(even, options));
-  for (let i = 1; i < reset.length; i++) expect(sheets(container)[i + 2]).toBe(reset[i]!);
+test('facing pages keep a moved sheet and put its change bars on the other side', () => {
+  const layout = open(true);
+  const options = { scale: 1, facingPages: true, changeBars: 'all-markup' as const };
+  for (const count of [1, 2]) {
+    const container = globalThis.document.createElement('div');
+    paintSemanticLayout(container, layout, options);
+    const before = sheets(container);
+    const grown = inserted(layout, count);
+    paintSemanticLayout(container, grown, options);
+    expect(container.innerHTML).toBe(cold(grown, options));
+    for (let i = 1; i < before.length; i++) expect(sheets(container)[i + count]).toBe(before[i]!);
+  }
 });
 
 test('a moved sheet that shows another footer updates its change bars', () => {
@@ -243,9 +217,7 @@ test('a moved sheet that shows another footer updates its change bars', () => {
   expect(bars()).toBe(pages.length - 1);
 });
 
-// Check the retained element as well as the painted text. A stale page index can
-// change a hit test even when the visible text does not move.
-test('a control or a body page field keeps a sheet out of the move set', () => {
+test('a sheet with a control or a body page field moves and paints as from nothing', () => {
   const layout = open(false, true);
   const next = inserted(layout, 1);
   const field = layout.pages.findIndex((p) => p.hasBodyPageFields);
@@ -259,103 +231,63 @@ test('a control or a body page field keeps a sheet out of the move set', () => {
   paintSemanticLayout(container, next, options);
   expect(container.innerHTML).toBe(cold(next, options));
   const after = sheets(container);
-  expect(after[field + 1] === before[field]).toBe(false);
-  expect(after[control + 1] === before[control]).toBe(false);
-  expect(after[2] === before[1]).toBe(true);
+  expect(after[field + 1]).toBe(before[field]!);
+  expect(after[control + 1]).toBe(before[control]!);
   paintSemanticLayout(container, layout, options);
   expect(container.innerHTML).toBe(cold(layout, options));
 });
 
-test('a move reads only visible candidates and refuses changed sheet properties', () => {
+test('a sheet that moved is the same one only while all it shows is the same', () => {
   const record = opened.pages[2]!;
-  const element = globalThis.document.createElement('div');
-  const source = { record, materialized: true, element, content: element };
-  const old = {
-    pages: new Proxy([source], {
-      get(target, key, receiver) {
-        if (key !== 'length') throw new Error('read the full previous page list');
-        return Reflect.get(target, key, receiver);
-      },
-    }),
-    visible: [source],
-  };
-  const next = inserted(opened, 1);
-  const moved = next.pages[3]!;
-  const check = (page: PageRecord) => {
-    const pages = new Proxy(next.pages, {
-      get(target, key, receiver) {
-        if (key === '3') return page;
-        if (key !== 'length') throw new Error('read outside the viewport');
-        return Reflect.get(target, key, receiver);
-      },
-    });
-    return (
-      pageMoves(old, { pages }, { materialize: new Set([3]) }, false).sheets?.claimed.has(source) ??
+  const moved = inserted(opened, 1).pages[3]!;
+  expect(moved.box.y).not.toBe(record.box.y);
+  expect(sameSheet(record, moved)).toBe(true);
+  expect(sheetOf(moved)).toEqual(sheetOf(record));
+  // w:cols with w:sep (CT_Columns, ECMA-376 Part 1 §17.6.4) adds a column rule.
+  const rule = { x: 40, y: 0, width: 1, height: 70 };
+  expect(sameSheet(record, { ...moved, columnSeparators: [rule] })).toBe(false);
+  for (const change of [{ x: moved.contentBox.x + 1 }, { y: moved.contentBox.y + 0.05 }])
+    expect(sameSheet(record, { ...moved, contentBox: { ...moved.contentBox, ...change } })).toBe(
       false
     );
-  };
-  expect(check(moved)).toBe(true);
-  // The change is smaller than a millionth of a point. It is not a restack.
+  const { footer, ...without } = moved;
+  expect(sameSheet(record, without)).toBe(false);
   expect(
-    check({ ...moved, contentBox: { ...moved.contentBox, y: moved.contentBox.y + 1e-8 } })
+    sameSheet(record, { ...moved, footer: { ...footer!, box: { ...footer!.box, height: 1 } } })
   ).toBe(false);
-  // w:cols with w:sep (CT_Columns, ECMA-376 Part 1 §17.6.4) adds a column rule.
-  expect(check({ ...moved, columnSeparators: [{ x: 40, y: 0, width: 1, height: 70 }] })).toBe(
-    false
-  );
-  expect(check({ ...moved, contentBox: { ...moved.contentBox, x: moved.contentBox.x + 1 } })).toBe(
-    false
-  );
 });
 
-test('a changed duplicate cannot give its old sheet to a different target visited first or last', () => {
-  const container = globalThis.document.createElement('div');
-  paintSemanticLayout(container, opened, { scale: 1, materialize: new Set([2]) });
-  const retained = retainedPaints.get(container)!;
+test('two sheets with the same blocks, one with other rules, paint as from nothing', () => {
+  const options = { scale: 1 };
   const next = inserted(opened, 1);
-  const target = next.pages[3]!;
-  // Both pages share the old blocks. Only the first keeps the original column rules.
   const pages = next.pages.slice();
-  pages[4] = { ...target, index: 4, columnSeparators: [{ x: 40, y: 0, width: 1, height: 70 }] };
-  for (const order of [
-    [4, 3],
-    [3, 4],
-  ]) {
-    expect(
-      pageMoves(retained, { pages }, { materialize: new Set(order) }, false).sheets?.claimed.size ??
-        0
-    ).toBe(0);
-  }
+  // Both pages share the old blocks. Only the first keeps the original column rules.
+  const target = next.pages[3]!;
+  pages[4] = { ...target, columnSeparators: [{ x: 40, y: 0, width: 1, height: 70 }] };
+  const layout = { ...next, pages: reindexAndRestackPages(pages) };
+  const container = globalThis.document.createElement('div');
+  paintSemanticLayout(container, opened, options);
+  paintSemanticLayout(container, layout, options);
+  expect(container.innerHTML).toBe(cold(layout, options));
 });
 
-test('a viewport that moves only whole sheets skips the document block index', () => {
-  const container = globalThis.document.createElement('div');
-  const indices = [1, 2, 3];
-  paintSemanticLayout(container, opened, { scale: 1, materialize: new Set(indices) });
-  const retained = retainedPaints.get(container)!;
-  const next = inserted(opened, 1);
-  const materialize = new Set(indices.map((index) => index + 1));
-  const moved = pageMoves(retained, next, { materialize }, false).sheets;
-  expect(moved?.claimed.size).toBe(indices.length);
-  const seen: number[] = [];
-  const pages = next.pages.map(
-    (page) =>
-      new Proxy(page, {
-        get(target, key, receiver) {
-          if (key === 'fragments') seen.push(page.index);
-          return Reflect.get(target, key, receiver);
-        },
-      })
+test('only the sheets near the painted ones are in the document', () => {
+  const pages = reindexAndRestackPages(
+    Array.from({ length: 60 }, (_, index) => opened.pages[1 + (index % 4)]!)
   );
-  const result = movedPageBodies(retained.visible!, pages, materialize, moved);
-  expect(result.incoming.size).toBe(0);
-  expect(result.remaining.size).toBe(0);
-  expect(seen).toEqual([]);
-
-  // A body that moves separately still needs the global uniqueness check.
-  const unclaimed = movedPageBodies(retained.visible!, pages, materialize);
-  expect(unclaimed.incoming.size).toBeGreaterThan(0);
-  expect(new Set(seen).size).toBe(pages.length);
+  const layout = { ...opened, pages };
+  const container = globalThis.document.createElement('div');
+  paintSemanticLayout(container, layout, { scale: 1, materialize: new Set([30]) });
+  const indexes = sheets(container).map((sheet) => Number(sheet.dataset.pageIndex));
+  expect(indexes).toEqual(Array.from({ length: 17 }, (_, index) => index + 22));
+  expect(sheets(container).filter((sheet) => sheet.dataset.materialized === 'true')).toHaveLength(
+    1
+  );
+  // A painted sheet far away keeps its place in the order.
+  paintSemanticLayout(container, layout, { scale: 1, materialize: new Set([30, 3]) });
+  const both = sheets(container).map((sheet) => Number(sheet.dataset.pageIndex));
+  expect(both).toEqual([...both].sort((left, right) => left - right));
+  expect(both).toContain(3);
 });
 
 test('a split, Undo, and Redo move the same chapter sheets and update each page field', () => {

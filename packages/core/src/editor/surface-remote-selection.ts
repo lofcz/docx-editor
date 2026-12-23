@@ -14,6 +14,8 @@ import {
 } from '@docx-editor.dev/core/layout';
 import type { SemanticLayout, SemanticSelection } from '@docx-editor.dev/core/layout';
 import { cellAddressAt } from '../layout/semantic-cell-selection.ts';
+import { contentLeftOf, contentTopOf } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import {
   presenceRangeRects,
   storyContentOffset,
@@ -313,7 +315,7 @@ export function paintRemoteSelections(
   const document = layer.ownerDocument;
   const anchors: RemoteCaretLabelAnchor[] = [];
   for (const label of labels) {
-    const page = layout.pages[label.pageIndex];
+    const page = pagesOf(layout).page(label.pageIndex);
     if (!page) continue;
     const element = document.createElement('div');
     element.className = 'docx-remote-caret-label';
@@ -326,9 +328,9 @@ export function paintRemoteSelections(
       element.textContent = label.selection.name;
     }
     element.style.left = `${
-      (page.contentBox.x + label.x + (pageOffsetX?.get(label.pageIndex) ?? 0)) * scale
+      (contentLeftOf(page) + label.x + (pageOffsetX?.get(label.pageIndex) ?? 0)) * scale
     }px`;
-    element.style.top = `${(page.contentBox.y + label.y) * scale}px`;
+    element.style.top = `${(contentTopOf(page) + label.y) * scale}px`;
     const labelColor = safeParticipantColor(label.color);
     if (labelColor) element.style.setProperty('--doc-remote-color', labelColor);
     layer.append(element);

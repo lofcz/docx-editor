@@ -29,12 +29,18 @@ import type { SurfaceEditingMode } from './paginated-surface-contract.ts';
 import type { OoxmlPart, StoryScope } from '@docx-editor.dev/core/store';
 import type { TreeDocxSessionView } from '@docx-editor.dev/core/binding';
 import { hitStoryDrawingAtPoint, type StoryDrawingLayer } from '../layout/story-drawing-hit.ts';
+import {
+  contentLeftOf,
+  contentTopOf,
+  onRecord,
+  sheetPage,
+} from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { stopsByParagraph } from '../layout/paragraph-navigation.ts';
 import {
   hitTestFragments,
   hitTestPage,
   hitTestTurnedInlineDrawing,
-  pageAtY,
   pointInTextLine,
   type SemanticHit,
 } from '../layout/semantic-hit-test.ts';
@@ -676,7 +682,9 @@ export function navigateInActiveScope(
 
 export interface PagePoint {
   readonly page: PageRecord;
-  readonly offsetX: number;
+  /** The corner of the text area on the sheet stack, with the centering of the page. */
+  readonly contentOrigin: { readonly x: number; readonly y: number };
+  /** The point in the coordinates of the page's record, as its stories have them. */
   readonly x: number;
   readonly y: number;
 }
@@ -684,8 +692,7 @@ export interface PagePoint {
 /**
  * The painted .docx-page clips its stories to one sheet. A note or header
  * that overflows must not take a press on a different sheet or the gutter.
- * Read the page tops once for all story checks on a press. Keep y in sheet
- * coordinates and undo the horizontal centering of this page only.
+ * Read the place of the page once for all story checks on a press.
  *
  * ECMA-376 Part 1, w:pgSz (CT_PageSz, §17.6.13), w:pgMar (CT_PageMar,
  * §17.6.11), w:hdr and w:ftr (CT_HdrFtr, §§17.10.4 and 17.10.3), and
@@ -696,15 +703,14 @@ export function pagePointAt(
   sheet: { readonly x: number; readonly y: number },
   pageOffsetX: (pageIndex: number) => number
 ): PagePoint | null {
-  const page = layout.pages[pageAtY(layout, sheet.y)];
-  if (!page) return null;
-  const { box } = page;
-  const offsetX = pageOffsetX(page.index);
-  const x = sheet.x - offsetX;
-  const y = sheet.y;
-  return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height
-    ? { page, offsetX, x, y }
-    : null;
+  const view = pagesOf(layout).pageAtHeight(sheet.y);
+  if (!view) return null;
+  const { box } = view.record;
+  const offsetX = pageOffsetX(view.index);
+  const { x, y } = onRecord(view, { x: sheet.x - offsetX, y: sheet.y });
+  if (x < box.x || x >= box.x + box.width || y < box.y || y >= box.y + box.height) return null;
+  const contentOrigin = { x: contentLeftOf(view) + offsetX, y: contentTopOf(view) };
+  return { page: sheetPage(view), contentOrigin, x, y };
 }
 
 export function findNoteAtPagePoint(point: PagePoint | null): {

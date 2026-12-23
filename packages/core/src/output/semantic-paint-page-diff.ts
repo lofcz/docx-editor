@@ -6,6 +6,8 @@
 // added to `PageRecord` later disables adoption (a slower repaint) instead of silently
 // painting the page without it.
 
+import type { SheetRecord } from '../layout/flow/layout-reader.ts';
+import { sameOnSheet } from '../layout/flow/view/sheet-record.ts';
 import type { PageRecord } from '../layout/semantic-records.ts';
 import { sameDataWithin } from './semantic-paint-record-equality.ts';
 
@@ -55,6 +57,13 @@ function samePageValue(a: unknown, b: unknown): boolean {
   return sameDataWithin(a, b, PAGE_RECORD_COMPARE_BUDGET);
 }
 
+const NOT_ON_THE_SHEET: ReadonlySet<string> = new Set([
+  'id',
+  'index',
+  'pageFieldSource',
+  'hasBodyPageFields',
+] satisfies (keyof PageRecord)[]);
+
 /** The parts of a page that changed, when nothing else on it did. */
 export interface ChangedPageParts {
   /** The body blocks. */
@@ -77,8 +86,9 @@ export function changedPageParts(previous: PageRecord, next: PageRecord): Change
   const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
   for (const key of keys) {
     // Paint never reads the page-field source: the header, footer and body field records that
-    // show a page number carry its effect, and they are compared like everything else.
-    if (key === 'pageFieldSource' || key === 'hasBodyPageFields') continue;
+    // show a page number carry its effect, and they are compared like everything else. The
+    // place of a sheet belongs to its frame.
+    if (NOT_ON_THE_SHEET.has(key)) continue;
     const a = (previous as unknown as Record<string, unknown>)[key];
     const b = (next as unknown as Record<string, unknown>)[key];
     if (key === 'fragments') {
@@ -86,10 +96,11 @@ export function changedPageParts(previous: PageRecord, next: PageRecord): Change
       continue;
     }
     if (key === 'contentControls') {
-      controls = a !== b;
+      // A boundary names the pages of its control by index.
+      controls = a !== b || (previous.index !== next.index && !!previous.contentControls?.length);
       continue;
     }
-    if (samePageValue(a, b)) continue;
+    if (sameOnSheet(previous, next, key as keyof SheetRecord) || samePageValue(a, b)) continue;
     if ((key === 'header' || key === 'footer') && a && b) {
       furniture = true;
       continue;

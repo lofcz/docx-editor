@@ -172,6 +172,16 @@ describe('the pages of a layout', () => {
     expect(after.page(2)!.record).toBe(before.page(2)!.record);
   });
 
+  test('a maker that names its changed pages gets the same tree as from a comparison', () => {
+    const list = reindexAndRestackPages(['a', 'b', 'c', 'd'].map((id) => pageOf([id])));
+    const before = pagesFrom(list, 1);
+    const edited = [...list];
+    for (const at of [1, 3]) edited[at] = remapPage(pageOf(['new' + at]), at, list[at]!.box.y);
+    const named = followPages(before, edited, 2, true, [1, 3]);
+    expect(answers(named)).toEqual(answers(followPages(before, edited, 2)));
+    expect(sequenceChanges(before.sheets, named.sheets).length).toBe(2);
+  });
+
   test('the lines of a split paragraph are found by their offset', () => {
     const list = reindexAndRestackPages([pageOf(['a']), pageOf(['a']), pageOf(['b'])]);
     const second = structuredClone(list[1]!) as unknown as {

@@ -3,9 +3,8 @@
 // Shared by the bookmark marks, jumps and reveals, so they agree on where a line is.
 
 import { paragraphFragmentsOfBlocks, type LayoutBox } from '@docx-editor.dev/core/layout';
-import type { SemanticLayout } from '../layout/semantic-records.ts';
-
-type Page = SemanticLayout['pages'][number];
+import type { PageView, SheetRecord as Page } from '../layout/flow/layout-reader.ts';
+import { onStack } from '../layout/flow/view/page-place.ts';
 
 /** The note on this page whose lines hold the paragraph, footnotes first. */
 export function noteOnPage(
@@ -25,9 +24,13 @@ export function noteOnPage(
 
 /**
  * The box a line's caret geometry is measured from on `page`: the header, footer or note that
- * holds the paragraph there, else the page's content box.
+ * holds the paragraph there, else the page's content box. Its place is on the sheet stack.
  */
-export function storyContentBox(page: Page, paragraphId: string): LayoutBox {
+export function storyContentBox(page: PageView, paragraphId: string): LayoutBox {
+  return onStack(page, storyBox(page.record, paragraphId));
+}
+
+function storyBox(page: Page, paragraphId: string): LayoutBox {
   for (const story of [page.header, page.footer]) {
     if (!story) continue;
     const fragments = paragraphFragmentsOfBlocks(story.fragments);

@@ -1,4 +1,4 @@
-import { retainedPaints } from '../output/semantic-paint-retained.ts';
+import { retainedPageAt, retainedPaints } from '../output/semantic-paint-retained.ts';
 // Reading a native browser selection back as MODEL positions.
 //
 // The paginated surface paints layout records, so every interaction it does not implement
@@ -191,8 +191,8 @@ export function pageIndexOfNode(node: Node | null | undefined, root?: Element): 
 /** The painted sheet for a page index, or null when that sheet is not in this tree. */
 function pageRoot(root: Element, pageIndex: number | undefined): Element | null {
   if (pageIndex === undefined || !Number.isInteger(pageIndex) || pageIndex < 0) return null;
-  const page = retainedPaints.get(root)?.pages[pageIndex];
-  if (page?.record.index === pageIndex && page.element.parentElement === root) return page.element;
+  const page = retainedPageAt(root, pageIndex);
+  if (page) return page.element;
   return root.querySelector(`[data-page-index="${pageIndex}"]`);
 }
 

@@ -878,7 +878,7 @@ interface PageDrawingKeys {
  * When paint has resources to reconcile, both collectors need the same drawing keys. Separate
  * walks would repeat work for answers that cannot change on an untouched page.
  * Page records are reused by identity across incremental passes, and everything a key reads
- * (fragments, resource state, the page index the element key embeds) lives inside the record,
+ * (fragments, resource state, the page id the element key embeds) lives inside the record,
  * so the record's identity is the complete cache key.
  *
  * Every story the page paints is covered, notes included: `paintPageNoteAreas` paints note
@@ -908,7 +908,7 @@ function pageDrawingKeys(page: PageRecord): PageDrawingKeys {
       for (const layer of drawing.groupPictureLayers ?? []) {
         if (layer.resource.kind === 'ready') resourceKeys.push(layer.resource.resourceKey);
       }
-      elementKeys.push(`p${page.index}|${drawing.drawingNodeId}`);
+      elementKeys.push(`${page.id}|${drawing.drawingNodeId}`);
     });
     // A picture-bullet marker mints a blob URL from the same registry, so its resource has to
     // be reported used here too. Left out, the next reconcile revoked the URL and every list

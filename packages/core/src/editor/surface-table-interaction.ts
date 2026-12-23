@@ -34,6 +34,8 @@ import {
   type TableCommandPlan,
 } from './table-command-plan.ts';
 import { pageAtY } from '../layout/semantic-hit-test.ts';
+import { onStack } from '../layout/flow/view/page-place.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { rowHeightForResizePt } from '../layout/table-row-record-fields.ts';
 import {
   findTableInteractionAt,
@@ -354,9 +356,9 @@ export function createSurfaceTableInteraction(
     origin?: { readonly x: number; readonly y: number }
   ): { left: number; top: number } {
     const input = host.read();
-    const page = input.layout.pages[pageIndex];
+    const page = pagesOf(input.layout).page(pageIndex);
     if (!page) return { left: 0, top: 0 };
-    const from = origin ?? page.contentBox;
+    const from = origin ?? onStack(page, page.record.contentBox);
     const scale = host.scale();
     const offsetX = host.pageOffsetX(pageIndex);
     return {
