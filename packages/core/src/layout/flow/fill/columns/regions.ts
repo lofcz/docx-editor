@@ -24,6 +24,8 @@ export interface Sheet {
   readonly section: string;
   /** Height of the text area. */
   readonly bottom: number;
+  /** The lower edge of the sheet, from the top of the text area. */
+  readonly edge?: number;
 }
 
 /** The columns of one section on one page. */
@@ -64,8 +66,9 @@ export function fillRegions(
     const flow = reader.facts.section(section);
     const columns = flow.columns.map(({ x, width }) => ({ x: x + flow.left - hostLeft, width }));
     const place = { section, columns, top };
+    const edge = sheet.edge ?? sheet.bottom;
     const runColumns: RunColumns = (bottom) =>
-      fillColumns(run, from, reader, { ...place, bottom }, room);
+      fillColumns(run, from, reader, { ...place, bottom, edge }, room);
     const fill = flow.balances
       ? balancedColumns(runColumns, {
           top,
@@ -101,10 +104,12 @@ function fillColumns(
   run: RunColumn,
   start: FlowToken,
   reader: BlockReader,
-  place: Pick<PageRegion, 'section' | 'columns' | 'top' | 'bottom'> & Pick<SectionFlow, 'columns'>,
+  place: Pick<PageRegion, 'section' | 'columns' | 'top' | 'bottom'> &
+    Pick<SectionFlow, 'columns'> &
+    Pick<ColumnRegion, 'edge'>,
   room: PageRoom
 ): ColumnsFill {
-  const { section, columns, top, bottom } = place;
+  const { section, columns, top, bottom, edge } = place;
   const placed: PlacedBox[] = [];
   const retreats: PageContent['retreats'][number][] = [];
   const bottoms: number[] = [];
@@ -118,6 +123,7 @@ function fillColumns(
       ...columns[column]!,
       top,
       bottom,
+      edge,
       opensPage: top === 0,
       arrivesMoved,
     };

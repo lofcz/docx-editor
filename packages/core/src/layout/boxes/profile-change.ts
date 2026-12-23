@@ -48,6 +48,8 @@ function sameRules(before: BlockRules, after: BlockRules): boolean {
     before.widowControl === after.widowControl &&
     before.breakBefore === after.breakBefore &&
     before.closesSection === after.closesSection &&
+    before.emptyMark?.paints === after.emptyMark?.paints &&
+    before.emptyMark?.hidden === after.emptyMark?.hidden &&
     before.groupKey === after.groupKey &&
     before.fillKey === after.fillKey &&
     before.borders.top === after.borders.top &&

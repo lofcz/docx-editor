@@ -22,8 +22,19 @@ export function sectionFlow(
   { properties, geometry }: SectionOfStory,
   before: SectionOfStory | undefined,
   after: SectionOfStory | undefined,
-  { noColumnBalance = false }: { readonly noColumnBalance?: boolean } = {}
+  {
+    noColumnBalance = false,
+    markJoinsBreak = false,
+    endnotesFollowTable = false,
+  }: {
+    readonly noColumnBalance?: boolean;
+    /** From `sectionMarksJoiningBreakSheet`. */
+    readonly markJoinsBreak?: boolean;
+    /** From `endnotesFollowTable`. */
+    readonly endnotesFollowTable?: boolean;
+  } = {}
 ): SectionFlow {
+  const beforeContinuous = after?.properties.breakType === 'continuous';
   const { left, right } = geometry.margin;
   const { count, lefts, widths, separator } = resolveSectionColumns(
     properties.columns,
@@ -37,6 +48,8 @@ export function sectionFlow(
       before !== undefined &&
       properties.breakType === 'continuous' &&
       samePageSize(before.geometry, geometry),
-    balances: count > 1 && after?.properties.breakType === 'continuous' && !noColumnBalance,
+    balances: count > 1 && beforeContinuous && !noColumnBalance,
+    markCollapses: beforeContinuous || endnotesFollowTable,
+    markJoinsBreak: markJoinsBreak && !(count > 1 && beforeContinuous && !noColumnBalance),
   };
 }

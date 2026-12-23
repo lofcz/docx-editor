@@ -11,6 +11,9 @@ import {
 import type { LayoutSession } from '../../../../layout-session.ts';
 import type { SectionPrepass } from '../../../../section-prepass-types.ts';
 import { enumerateDocumentSections, geometryOfSection } from '../../../../section-properties.ts';
+import { savedBreakAfterMark } from '../../../../saved-page-boundary.ts';
+import { sectionMarksJoiningBreakSheet } from '../../../../section-mark-break.ts';
+import { storyBlocks } from '../../../../story-roots.ts';
 import { randomFrom } from '../../../__tests__/toy-story.ts';
 import { endsFlow, type FlowToken } from '../../../flow-token.ts';
 import type { BlockCursor, FlowBlock, FlowFacts, SectionFlow } from '../../../page-filler.ts';
@@ -40,22 +43,29 @@ interface Story {
 
 /** The blocks of the sections that a session laid out, with the boxes it used. */
 function storyOf(part: ReturnType<typeof load>, session: LayoutSession, rules: FlowRules): Story {
-  const sections = enumerateDocumentSections(part).map(({ properties }) => ({
+  const enumerated = enumerateDocumentSections(part);
+  const sections = enumerated.map(({ properties }) => ({
     properties,
     geometry: geometryOfSection(properties),
   }));
+  const joins = sectionMarksJoiningBreakSheet(
+    enumerated,
+    storyBlocks(part),
+    (index) => enumerated[index]!.properties.breakType === 'continuous'
+  );
   const sessions = sections.length > 1 ? session.multi!.sections : [session];
   const boxes = sessions.flatMap((own, section) => {
     const { prepared } = own.prepass as SectionPrepass;
-    return prepared.map((entry, at): readonly [ParagraphBox, number, boolean, boolean] => {
+    return prepared.map((entry, at): readonly [ParagraphBox, number, boolean, boolean, boolean] => {
       if (entry.kind !== 'paragraph') throw new Error('Paragraphs only');
       const box = own.boxes!.paragraphs.boxOf(entry);
-      return [box, section, at === 0, at === prepared.length - 1];
+      const recorded = savedBreakAfterMark(entry, prepared[at + 1], () => entry.spacing.before);
+      return [box, section, at === 0, at === prepared.length - 1, recorded];
     });
   });
   return {
     // The old driver reads neighbours inside one section only.
-    blocks: boxes.map(([box, section, opensSection, closesSection], at) => ({
+    blocks: boxes.map(([box, section, opensSection, closesSection, recorded], at) => ({
       id: box.input.block,
       box,
       space: spaceBeside(
@@ -67,11 +77,12 @@ function storyOf(part: ReturnType<typeof load>, session: LayoutSession, rules: F
       section: String(section),
       opensSection,
       closesSection,
+      ...(recorded ? { beforeRecordedBreak: true as const } : {}),
     })),
     flows: new Map(
       sections.map((section, at) => [
         String(at),
-        sectionFlow(section, sections[at - 1], sections[at + 1]),
+        sectionFlow(section, sections[at - 1], sections[at + 1], { markJoinsBreak: joins[at]! }),
       ])
     ),
   };
@@ -111,7 +122,7 @@ function fillPages({ blocks, flows }: Story, rules: FlowRules): readonly Regions
     const first = blocks.findIndex(({ id }) => id === start.at!.block);
     const reader = new BlockReader(cursorAt(first));
     reader.peek(1);
-    const sheet = { section: blocks[first]!.section, bottom: TEXT_HEIGHT };
+    const sheet = { section: blocks[first]!.section, bottom: TEXT_HEIGHT, edge: TEXT_HEIGHT + 10 };
     const page = fillRegions(run, start, reader, sheet, { notes: null, floats: null });
     pages.push(page);
     if (pages.length > blocks.length * 50) throw new Error('The filler makes no progress');
@@ -143,8 +154,9 @@ export function bothWays(body: string, compatibilityMode: number) {
     old: layout.pages.map(({ fragments }) =>
       fragments.map((fragment) => {
         if (fragment.kind !== 'paragraph') throw new Error('Paragraphs only');
-        const { paragraphId, range, box } = fragment;
-        return [paragraphId, range.start, range.end, round(box.x), round(box.y)];
+        const { paragraphId, range, box, outOfFlow } = fragment;
+        const place = [paragraphId, range.start, range.end, round(box.x), round(box.y)];
+        return outOfFlow ? [...place, 'out of flow'] : place;
       })
     ),
     filled: fillPages(story, rules).map(({ placed, regions }) =>
@@ -152,7 +164,8 @@ export function bothWays(body: string, compatibilityMode: number) {
         const region = regions.findLast(({ first }) => first <= at)!;
         const x = region.columns[part.column]!.x;
         const end = part.to?.offset ?? ends.get(part.block);
-        return [part.block, part.from.offset, end, round(x), round(part.y)];
+        const place = [part.block, part.from.offset, end, round(x), round(part.y)];
+        return part.outOfFlow || part.keptBelow !== undefined ? [...place, 'out of flow'] : place;
       })
     ),
   };
@@ -167,8 +180,11 @@ export const sectionProperties = (
   `<w:pgMar w:top="200" w:right="200" w:bottom="200" w:left="${left}" w:header="0" w:footer="0" w:gutter="0"/>` +
   `<w:cols w:num="${columns}" w:space="${space}"/></w:sectPr>`;
 
-/** Sections of paragraphs with one to three columns. The last paragraph of each holds text. */
-export function randomStory(seed: number): string {
+/**
+ * Sections of paragraphs with one to three columns. The last paragraph of each holds text, or
+ * with `emptyMarks` mostly nothing but the mark of its section.
+ */
+export function randomStory(seed: number, { emptyMarks = false } = {}): string {
   const random = randomFrom(seed);
   const share = (percent: number): boolean => random(100) < percent;
   const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -191,17 +207,39 @@ export function randomStory(seed: number): string {
     ].join('');
     const words = (count: number) => run('words of text '.repeat(count));
     const cut = share(6) ? lineBreak(share(60) ? 'column' : 'page') + words(2) : '';
-    return `<w:p><w:pPr>${properties}</w:pPr>${words(1 + random(12))}${cut}</w:p>`;
+    // An empty paragraph in front of a page break that another program recorded.
+    const recorded = emptyMarks && share(25);
+    const above = recorded
+      ? `<w:p><w:pPr><w:spacing w:before="0" w:after="${random(4) * 80}"/></w:pPr></w:p>`
+      : '';
+    const text = words(1 + random(12));
+    const opening = recorded ? text.replace('<w:r>', '<w:r><w:lastRenderedPageBreak/>') : text;
+    return `${above}<w:p><w:pPr>${properties}</w:pPr>${opening}${cut}</w:p>`;
   };
-  const sections = Array.from({ length: 1 + random(4) }, () =>
-    Array.from({ length: 1 + random(9) }, () => paragraph(''))
-  );
+  /** The paragraph that ends a section: text, or an empty mark, at times after a page break. */
+  const closing = (): string => {
+    if (!emptyMarks || share(20)) return paragraph(section());
+    const properties = [
+      share(10) ? '<w:pageBreakBefore/>' : '',
+      share(10) ? '<w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/>' : '',
+      `<w:spacing w:before="${random(4) * 60}" w:after="${random(4) * 80}"/>`,
+      share(10) ? '<w:rPr><w:vanish/></w:rPr>' : '',
+      section(),
+    ].join('');
+    const above = share(25) ? `<w:p>${run('words of text ')}${lineBreak('page')}</w:p>` : '';
+    return `${above}<w:p><w:pPr>${properties}</w:pPr></w:p>`;
+  };
+  const count = 1 + random(4);
+  const sections = Array.from({ length: count }, (_, at) => {
+    // The last section has no paragraph of its own that ends it, so it holds at least one.
+    const least = at + 1 === count ? 1 : 0;
+    const length = emptyMarks ? least + random(5) : 1 + random(9);
+    return Array.from({ length }, () => paragraph(''));
+  });
   return (
     sections
       .map((paragraphs, at) =>
-        at + 1 === sections.length
-          ? paragraphs.join('')
-          : [...paragraphs, paragraph(section())].join('')
+        at + 1 === sections.length ? paragraphs.join('') : [...paragraphs, closing()].join('')
       )
       .join('') + section()
   );

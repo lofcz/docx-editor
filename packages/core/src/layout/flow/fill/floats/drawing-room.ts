@@ -554,7 +554,7 @@ class DrawingRoom implements FloatRoom {
     const alone = new DrawingRoom(layout, { zones: new Map(), barred: new Set() }, [], this.height);
     const paragraph = { entry, broken, opens: true, skips: new Map() } as unknown as OpenParagraph;
     const bottom = broken.reduce((sum, line) => sum + line.height, 0);
-    const region = { section, column: 0, x, width, top: 0, bottom: this.height };
+    const region = { section, column: 0, x, width, top: 0, bottom: this.height, edge: this.height };
     alone.publish(paragraph, { y: 0, to: null, spaceBefore: 0, ruleRoom: 0 }, bottom, {
       ...region,
       opensPage: true,

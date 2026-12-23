@@ -25,6 +25,8 @@ export interface ColumnRegion {
   readonly top: number;
   /** Without notes. A balanced column, or one above another section, ends above the page's end. */
   readonly bottom: number;
+  /** The lower edge of the sheet. */
+  readonly edge: number;
   /** Nothing stands above on this page, so the rules for a page top hold. */
   readonly opensPage: boolean;
   /**

@@ -110,6 +110,11 @@ export interface BlockRules {
   readonly breakBefore: boolean;
   /** What a paragraph that ends its section holds (`sectionClosing`); null for all others. */
   readonly closesSection: 'mark' | 'inert' | 'content' | null;
+  /**
+   * Set for a paragraph that holds nothing but its mark: whether it still shows a fill or rules,
+   * and whether the mark is hidden, so that it joins the next paragraph.
+   */
+  readonly emptyMark: { readonly paints: boolean; readonly hidden: boolean } | null;
   /** Borders join the neighbours with the same key, up to a page line. */
   readonly groupKey: string;
   /** The fill runs through the space to a neighbour with the same key. Paint only. */

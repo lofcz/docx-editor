@@ -53,12 +53,14 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
       1,
       geometry.height - margin.top - margin.bottom - headerBottom - footerTop
     );
+    const edge = geometry.height - margin.top - headerBottom;
+    const sheet = { section, bottom: height, edge };
     const pictures = reader.facts.floats?.(environment, height);
     let floats: PageContent['floats'] = [];
     let owed: readonly CarriedFloat[] = start.floats;
     const fill = (notes: NoteRoom | null) => {
       const text = (room: FloatRoom | null) =>
-        fillRegions(run, start, reader, { section, bottom: height }, { notes, floats: room });
+        fillRegions(run, start, reader, sheet, { notes, floats: room });
       if (!pictures) return text(null);
       const page = fillBesideDrawings(pictures, start.floats, height, notes, text);
       [floats, owed] = [page.placed, page.rest];

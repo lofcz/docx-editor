@@ -1,6 +1,11 @@
 // What pagination asks of one paragraph, taken from its broken lines and its resolved format.
 
-import { holdsOnlyColumnBreak } from '../body-flow-helpers.ts';
+import {
+  holdsOnlyColumnBreak,
+  paragraphPaintsNothing,
+  sectionMarkHoldsNothing,
+} from '../body-flow-helpers.ts';
+import { paragraphMarkHidden } from '../hidden-paragraph-mark.ts';
 import { groupOpeningExtentPt, groupOpeningGapPt } from '../paragraph-fragment-borders.ts';
 import type { ResolvedListItem } from '../list-resolve.ts';
 import { paragraphBorderExtentPt, paragraphBreaksBefore } from '../paragraph-style.ts';
@@ -90,7 +95,21 @@ function notesOf(lines: readonly PendingLine[]): readonly NoteReference[] {
   return notes;
 }
 
-function rulesOf({ entry, listItem, lineUnitPt, styleCascade }: ParagraphFormat): BlockRules {
+function emptyMarkOf(
+  lines: readonly PendingLine[],
+  { entry, listItem, anchors }: ParagraphFormat
+): BlockRules['emptyMark'] {
+  const own = { ...entry, listItem };
+  if (entry.frame || anchors.length > 0 || !sectionMarkHoldsNothing(own, lines, undefined))
+    return null;
+  return {
+    paints: !paragraphPaintsNothing(own, lines, undefined),
+    hidden: paragraphMarkHidden(entry.paragraph),
+  };
+}
+
+function rulesOf(lines: readonly PendingLine[], format: ParagraphFormat): BlockRules {
+  const { entry, listItem, lineUnitPt, styleCascade } = format;
   const { borders, keeps } = entry;
   return {
     ...paragraphOwnSpacing({ ...entry, listItem }, lineUnitPt, styleCascade),
@@ -100,6 +119,7 @@ function rulesOf({ entry, listItem, lineUnitPt, styleCascade }: ParagraphFormat)
     // `w:pageBreakBefore` (CT_OnOff, ECMA-376 Part 1, 17.3.1.23).
     breakBefore: paragraphBreaksBefore(entry.props),
     closesSection: sectionClosing(entry.paragraph),
+    emptyMark: emptyMarkOf(lines, format),
     groupKey: entry.borderGroupKey,
     fillKey: entry.fillGroupKey,
     borders: {
@@ -117,7 +137,7 @@ export const paragraphProfile = (
 ): ParagraphProfile => ({
   kind: 'paragraph',
   lines: lineProfile(lines, format),
-  rules: rulesOf(format),
+  rules: rulesOf(lines, format),
   notes: notesOf(lines),
   anchors: format.anchors,
 });

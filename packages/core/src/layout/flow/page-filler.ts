@@ -42,6 +42,11 @@ export interface FlowBlock {
   /** First and last block of its section: rules for section marks and closing tables ask. */
   readonly opensSection: boolean;
   readonly closesSection: boolean;
+  /**
+   * An empty paragraph in front of a page break that another program recorded
+   * (`savedBreakAfterMark`). Its line may cross the bottom margin.
+   */
+  readonly beforeRecordedBreak?: true;
 }
 
 /** Reads blocks forward from a place. Every block it hands out counts as read. */
@@ -71,6 +76,10 @@ export interface SectionFlow {
   readonly sharesSheet: boolean;
   /** Its columns end at one height, because the next section shares the sheet. */
   readonly balances: boolean;
+  /** The empty mark that ends it takes no room, because the next section is continuous. */
+  readonly markCollapses?: boolean;
+  /** That mark stays on the sheet that a page break before it ends. */
+  readonly markJoinsBreak?: boolean;
   /** Its page numbers restart here (`w:pgNumType/@w:start`, ECMA-376 Part 1, 17.6.12). */
   readonly restart?: number;
 }

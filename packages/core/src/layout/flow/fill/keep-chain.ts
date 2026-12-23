@@ -7,6 +7,7 @@
 import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
 import { shortestOpeningLines } from '../../pagination-keeps.ts';
 import { paragraphOf, type BlockReader } from './block-reader.ts';
+import { breaksBefore, sectionMarkOf } from './section-mark.ts';
 import type { FlowRules } from './flow-rules.ts';
 import type { TableRules } from './table-parts.ts';
 import { breaksAfter, lineCount, linesFit, linesHeight, openingEnd } from './line-runs.ts';
@@ -78,7 +79,7 @@ function priced(
     }
     const { rules: own, lines } = box.profile;
     // A forced new page drops the space after the paragraph above it.
-    if (at > first && own.breakBefore) return { height: total - after, splits };
+    if (at > first && breaksBefore(block)) return { height: total - after, splits };
     if (at === first) total += lead;
     else if (rules.spacesAddUp) total += space.before;
     else total += Math.max(space.before, after) - after;
@@ -93,8 +94,9 @@ function priced(
     const closing = breaks ? 0 : below;
     const shortest =
       total + linesFit(lines, from, from + opening) + (opening === count ? closing : 0);
-    // The last block of a story keeps with nothing.
-    if (!own.keepNext || !reader.peekIn(section, at + 1)) return { height: shortest, splits };
+    // The last block of a section keeps with nothing, and with no empty mark below it.
+    const next = reader.peekIn(section, at + 1);
+    if (!own.keepNext || !next || sectionMarkOf(next)) return { height: shortest, splits };
     const whole = total + linesFit(lines, from, end) + closing;
     // A member that may split carries its last line to the page of the next one.
     if (!breaks && opening < count && whole > room) return { height: shortest, splits };
@@ -119,8 +121,8 @@ export function openingAfter(
   tablesRead = MAX_TABLES
 ): number | null | undefined {
   const block = source.reader.peekIn(source.section, at);
-  if (!block) return undefined;
-  if (paragraphOf(block)?.rules.breakBefore) return 0;
+  if (!block || sectionMarkOf(block)) return undefined;
+  if (breaksBefore(block)) return 0;
   const lead = block.space.before + (block.room?.top ?? 0);
   return priced(source, at, 0, lead, room, Infinity, tablesRead)?.height ?? null;
 }

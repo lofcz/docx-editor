@@ -10,7 +10,7 @@ import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts
 import { LINE_FLAGS, type LineProfile, type ParagraphProfile } from '../../boxes/block-box.ts';
 import type { TableProfile } from '../../boxes/block-box.ts';
 import type { FlowPlace, FlowToken } from '../flow-token.ts';
-import type { FlowBlock, PageContent, PlacedBox } from '../page-filler.ts';
+import type { FlowBlock, PageContent, PlacedBox, SectionFlow } from '../page-filler.ts';
 import { keepsWithNext, paragraphOf, type BlockReader } from './block-reader.ts';
 import { chainNeed, chainTailLines, openingAfter, type ChainSource } from './keep-chain.ts';
 import type { FlowRules } from './flow-rules.ts';
@@ -27,6 +27,7 @@ import {
   sharesBorders,
 } from './line-runs.ts';
 import type { ColumnFill, ColumnRegion, PageRoom } from './page-parts.ts';
+import { breaksBefore, collapses, dropsSpaceBelowTable, sectionMarkOf } from './section-mark.ts';
 import type { TableRules } from './table-parts.ts';
 
 type Retreat = PageContent['retreats'][number];
@@ -75,6 +76,7 @@ class ColumnRun {
   private readonly placed: PlacedBox[] = [];
   private readonly retreats: Retreat[] = [];
   private readonly chains: ChainSource;
+  private readonly flow: SectionFlow;
   private y: number;
   /** Where the text ends for the bottom margin: without the spacing below its last line. */
   private fitBottom = 0;
@@ -100,13 +102,14 @@ class ColumnRun {
   ) {
     this.y = this.lowest = region.top;
     const { section, bottom, top } = region;
+    this.flow = reader.facts.section(section);
     this.chains = {
       reader,
       section,
       rules,
       tables,
       page: region.opensPage ? bottom - top : bottom,
-      fitsColumn: reader.facts.section(section).columns.length > 1,
+      fitsColumn: this.flow.columns.length > 1,
     };
   }
 
@@ -152,6 +155,12 @@ class ColumnRun {
       }
       this.reader.next();
       if (!from && floats?.takes(block, this.y, this.region)) continue;
+      const starts = !from || (!from.row && from.offset === startOf(block).offset);
+      if (starts && collapses(block, this.above, this.flow, this.rules)) {
+        this.collapsedMark(block);
+        this.above = block;
+        continue;
+      }
       const { profile } = block.box;
       const ended: Ended | undefined =
         profile.kind === 'table'
@@ -163,9 +172,59 @@ class ColumnRun {
     }
   }
 
+  /** An empty section mark that takes no room stands where the flow goes on. */
+  private collapsedMark(block: FlowBlock): void {
+    const { rules } = block.box.profile;
+    this.placed.push({
+      ...NO_OPENING,
+      block: block.id,
+      from: startOf(block),
+      to: null,
+      closesWithRule: false,
+      column: this.region.column,
+      y: this.y,
+      outOfFlow: true,
+    });
+    // The space before the next section's text joins the space after the mark.
+    if (!rules.emptyMark?.hidden) this.after = this.rules.spacesAddUp ? 0 : rules.spaceAfter;
+  }
+
+  /**
+   * An empty paragraph may cross the bottom margin where nothing of its section comes after it:
+   * at the end of a section, or in front of a page break that the file recorded.
+   */
+  private crossesBottom(block: FlowBlock, line: number): boolean {
+    const { emptyMark } = block.box.profile.rules;
+    if (!emptyMark || emptyMark.paints) return false;
+    const { columns, balances } = this.flow;
+    if (sectionMarkOf(block)) return !balances && this.region.column + 1 === columns.length;
+    const end = this.y + line;
+    return (
+      block.beforeRecordedBreak === true &&
+      columns.length === 1 &&
+      this.placed.length > 0 &&
+      end > this.bottom &&
+      end <= this.region.edge
+    );
+  }
+
   /** The column ends below the current block. */
   private afterBlock(why: ColumnFill['why']): Ended {
     const block = this.reader.peek(1);
+    // The empty mark of the section stays on the sheet that a page break before it ends.
+    if (
+      why === 'page-break' &&
+      this.flow.markJoinsBreak &&
+      block?.section === this.region.section &&
+      sectionMarkOf(block)
+    ) {
+      this.reader.next();
+      this.after = 0;
+      this.collapsedMark(block);
+      const next = this.reader.peek(1);
+      const end = token(next ? startOf(next) : null, this.after, next !== undefined);
+      return { end, why: next ? 'section' : 'story' };
+    }
     if (!block) return { end: token(null), why };
     return { end: token(startOf(block), 0, block.section !== this.region.section), why };
   }
@@ -294,7 +353,7 @@ class ColumnRun {
     const offset = place?.offset ?? clear.offsets[0] ?? 0;
     const { bottom } = this;
     const opens = offset === (clear.offsets[0] ?? 0);
-    if (opens && rules.breakBefore && !this.pageIsEmpty)
+    if (opens && breaksBefore(block) && !this.pageIsEmpty)
       return { end: token(startOf(block)), why: 'page-break' };
     if (lineCount(clear) === 0) return undefined;
 
@@ -320,7 +379,7 @@ class ColumnRun {
           top: this.y + opening.spaceBefore + opening.ruleRoom,
           spaceBefore: opening.spaceBefore,
           ruleRoom: opening.ruleRoom,
-          joined: Math.max(block.space.before, this.after) - this.after,
+          joined: this.spaceAbove(block),
         },
         this.region
       ) ?? null;
@@ -332,7 +391,9 @@ class ColumnRun {
       offset: lines.offsets[line]!,
     });
 
-    const below = paragraphOf(this.reader.peekIn(this.region.section, 1));
+    // A mark that takes no room shows no rules, so the box above it closes on its own.
+    const next = this.reader.peekIn(this.region.section, 1);
+    const below = collapses(next, block, this.flow, this.rules) ? undefined : paragraphOf(next);
     const closes = !sharesBorders(profile, below, this.rules);
     const closing = closes ? rules.borders.bottom : 0;
     const host = block.room ?? NO_ROOM;
@@ -355,10 +416,11 @@ class ColumnRun {
       opens &&
       (opensWithBreak(profile, this.rules) || this.loneBreakFits(profile, bottom - this.y));
 
+    let crosses = opens && this.crossesBottom(block, lines.heights[0]!);
     if (opens) {
       const joins = sharesBorders(paragraphOf(this.above), profile, this.rules);
       const rule = joins ? rules.borders.between : rules.borders.top;
-      const lead = host.top + Math.max(block.space.before, this.after) - this.after;
+      const lead = host.top + this.spaceAbove(block);
       const first = lead + rule + fit(0) - (count === 1 ? padding : 0);
       const top = this.y + lead + rule;
       const skip = beside?.skipBefore(0, top) ?? 0;
@@ -377,7 +439,8 @@ class ColumnRun {
           : own;
       const mayMove = this.y > 0 && !(this.region.arrivesMoved && this.placed.length === 0);
       const leaves = beside?.leaves(0, top, skip) ?? false;
-      if ((this.y + need > bottom || leaves) && mayMove && !keepsFirstLine) {
+      if (this.y + need <= bottom) crosses = false;
+      if ((this.y + need > bottom || leaves) && mayMove && !keepsFirstLine && !crosses) {
         if (this.y + own <= bottom) this.retreats.push('keep');
         return this.movesWhole(placeAt(0), bottom);
       }
@@ -413,6 +476,7 @@ class ColumnRun {
         column: this.region.column,
         y: top,
         ...(keptBelow === undefined ? {} : { keptBelow }),
+        ...(crosses ? { outOfFlow: true as const } : {}),
         ...(beside ? { beside: { lines, skips, broken: beside.broken } } : {}),
       });
       const { floats } = this.room;
@@ -440,7 +504,7 @@ class ColumnRun {
       const stays = over && line === 0 && keepsFirstLine;
       if (line === tail) return breakAt(line, 'keep');
       const mayEnd = line > from || !forced || beside?.clearsElsewhere(line, this.y, skip) === true;
-      if (over && !stays && mayEnd) return breakAt(line, undefined);
+      if (over && !stays && !crosses && mayEnd) return breakAt(line, undefined);
       const leaves = beside?.leaves(line, this.y, skip) ?? false;
       if (leaves && (line > from || !alone)) return breakAt(line, 'anchor');
       if (skips) skips[line] = skip;
@@ -494,6 +558,12 @@ class ColumnRun {
     return undefined;
   }
 
+  /** What the space before a block adds below the space after the block above. */
+  private spaceAbove(block: FlowBlock): number {
+    if (dropsSpaceBelowTable(block, this.above, this.flow, this.rules)) return 0;
+    return Math.max(block.space.before, this.after) - this.after;
+  }
+
   /** The space and the rule above a paragraph that starts here. */
   private openingOf(
     block: FlowBlock,
@@ -502,12 +572,12 @@ class ColumnRun {
     rule: number
   ): Opening {
     const atTop = this.atPageTop;
-    const joined = Math.max(block.space.before, this.after) - this.after;
+    const joined = this.spaceAbove(block);
     // A paragraph keeps its space before at a page top when it opens its section. With a page
     // break of its own it keeps it as the section's first block, or in older modes.
     const keeps =
       this.opensSection ||
-      (rules.breakBefore && (block.opensSection || this.obeys('pageBreakBeforeKeepsSpace')));
+      (breaksBefore(block) && (block.opensSection || this.obeys('pageBreakBeforeKeepsSpace')));
     return {
       // The host's room stays where the document's own space drops.
       spaceBefore: (block.room?.top ?? 0) + (atTop && !keeps ? 0 : joined),
