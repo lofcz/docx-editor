@@ -8,12 +8,12 @@ const markdownSource = source('packages/docx-to-markdown/src/markdown.ts');
 const markdownInlineSource = source('packages/docx-to-markdown/src/markdown-inline.ts');
 const exportSessionSource = source('packages/core/src/export/export-session.ts');
 const browserSurfaceSource = source('packages/core/src/editor/paginated-surface.ts');
+const pendingImagesSource = source('packages/core/src/layout/pending-images.ts');
 const recordQueriesSource = source('packages/core/src/layout/semantic-record-queries.ts');
 const markdownPolicySource = source('packages/docx-to-markdown/src/markdown-semantic-policy.ts');
 const wrapperSource = source('packages/docx-to-markdown/src/index.ts');
 const shapingSource = source('packages/core/src/layout/layout-shaping.ts');
 const coordinatorSource = source('packages/core/src/layout/document-layout-coordinator.ts');
-const multiSectionSource = source('packages/core/src/layout/multi-section-layout.ts');
 const contentControlBoundarySource = source(
   'packages/core/src/layout/content-control-boundary-layout.ts'
 );
@@ -45,7 +45,8 @@ test('browser and exporter compose final layout through the same neutral coordin
 });
 
 test('export resource settlement uses the canonical recursive story walk', () => {
-  expect(exportSessionSource).toContain('forEachSemanticDrawing(layout');
+  expect(exportSessionSource).toContain('layoutHasPendingImages(');
+  expect(pendingImagesSource).toContain('forEachSemanticDrawing(layout');
   expect(exportSessionSource).not.toContain('forEachStoryDrawing(');
   expect(exportSessionSource).not.toContain('blocksHavePendingImages');
 });
@@ -110,8 +111,8 @@ test('the coordinator exhausts every input at both downstream composition sinks'
   );
 });
 
-test('layout transforms preserve evolving top-level metadata or classify constructor ownership', () => {
-  expect(contentControlBoundarySource).toMatch(/return \{\s*\.\.\.source,\s*revision:/);
-  expect(multiSectionSource).toContain('Record<keyof SemanticLayout, MultiSectionLayoutFieldRole>');
-  expect(multiSectionSource).toContain('{ ...freshlyFinalized, pages: merged }');
+test('layout transforms preserve evolving top-level metadata', () => {
+  expect(contentControlBoundarySource).toContain(
+    'return { ...layout, pages, contentControls, controlContextToken: token };'
+  );
 });

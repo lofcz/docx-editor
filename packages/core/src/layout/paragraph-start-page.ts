@@ -252,6 +252,11 @@ export const leadingBreakBatch = reader.batch;
 /** A position with a known destination in a partial layout. @internal */
 export const openingBreakPosition = reader.openingPoint;
 
+/** Count only cursor overflows. Ordinary lookups perform no diagnostic writes. @internal */
+export function leadingBreakFallbacks(): number {
+  return reader.retentionFallbacks;
+}
+
 /** All first text fragments after leading breaks. Never expose a partial map. @internal */
 export function leadingBreakTextStarts(
   pages: readonly PageRecord[]

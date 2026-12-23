@@ -14,7 +14,7 @@ import { sha256FontBytes } from '../../layout/index.ts';
 import { createOpenScheduler, PREPARED_WORK_WAIT_MS } from '../docx-editor-open-scheduler.ts';
 import { createPreparedOpens } from '../docx-editor-prepared-open.ts';
 import { createDocxEditor } from '../docx-editor.ts';
-import { EDIT_PAUSE_MS } from '../late-font-arrival.ts';
+import { WRITER_REST_MS } from '../writer-rest.ts';
 import { docx } from './paginated-surface-fixtures.ts';
 
 const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -369,7 +369,7 @@ describe('fonts for a large open', () => {
       editor.surface!.type('New ');
       deliver();
       await until(() => editor.fontMeasurement().measurer === 'shaped');
-      expect(performance.now() - start).toBeGreaterThanOrEqual(EDIT_PAUSE_MS);
+      expect(performance.now() - start).toBeGreaterThanOrEqual(WRITER_REST_MS);
       expect(container.textContent).toContain('New body');
       editor.surface!.undo();
       expect(editor.surface!.session.bodyText()).toBe('body');

@@ -215,17 +215,25 @@ test('relative alignment supersedes offsets and follows physical page parity', (
   expect(even!.box).toMatchObject({ x: 140, y: 170, width: 50 });
 });
 
-test('inside alignment invalidates retained layout when the section page parity changes', () => {
+test('inside alignment follows the parity of the page that an edit moves the frame to', () => {
   const source = document(
-    paragraph('inside', '<w:framePr w:w="1000" w:hAnchor="page" w:xAlign="inside"/>') +
+    paragraph('before') +
+      paragraph('inside', '<w:framePr w:w="1000" w:hAnchor="page" w:xAlign="inside"/>') +
       paragraph('anchor')
   );
   const session = createLayoutSession();
-  layoutSemanticDocument(source, 0, { measurer, session, pageIndexStart: 0 });
-  const shifted = layoutSemanticDocument(source, 1, { measurer, session, pageIndexStart: 1 });
-  const cold = layoutSemanticDocument(source, 1, { measurer, pageIndexStart: 1 });
-  expect(shifted.pages).toEqual(cold.pages);
-  expect(framesOf(shifted)[0]!.positionedFrame!.box.x).toBe(140);
+  const first = layoutSemanticDocument(source, 0, { measurer, session });
+  expect(framesOf(first)[0]!.positionedFrame!.box.x).toBe(-10);
+  const anchorId = first.pages[0]!.fragments.at(-1)!.id.replace(/#f\d+$/, '');
+  const edited = applyTreeOp(source, {
+    op: 'setParagraphProperties',
+    paragraphId: anchorId,
+    properties: [{ localName: 'pageBreakBefore' }],
+  });
+  if (!edited.ok) throw new Error(JSON.stringify(edited));
+  const moved = layoutSemanticDocument(edited.part, 1, { measurer, session });
+  expect(moved.pages).toEqual(layoutSemanticDocument(edited.part, 1, { measurer }).pages);
+  expect(framesOf(moved)[0]!.positionedFrame!.box.x).toBe(140);
 });
 
 test('all relative frame alignments resolve against their anchor boxes', () => {
