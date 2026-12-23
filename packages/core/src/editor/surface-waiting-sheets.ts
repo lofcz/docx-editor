@@ -14,12 +14,9 @@
 // fits under the bound as a whole is completed once keys and scrolling rest. A kept sheet that is
 // not near the view is not brought up to date for a key: that waits until it comes near.
 
-import type { LayoutPages } from "../layout/flow/view/layout-pages.ts";
-import {
-  sheetWeight,
-  type GrowingSheet,
-} from "../output/semantic-paint-sheets.ts";
-import type { HostTimers } from "./host-realm.ts";
+import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
+import { sheetWeight, type GrowingSheet } from '../output/semantic-paint-sheets.ts';
+import type { HostTimers } from './host-realm.ts';
 
 /**
  * How long after the last key the sheets out of view are painted. Nobody sees them, and a scroll
@@ -41,7 +38,7 @@ const NONE: ReadonlySet<number> = new Set();
  */
 function reachOf(
   now: LayoutPages,
-  near: ReadonlySet<number>,
+  near: ReadonlySet<number>
 ): { readonly around: readonly number[]; readonly all: boolean } {
   const around: number[] = [];
   const seen = new Set<number>();
@@ -78,7 +75,7 @@ export interface SheetSplit {
 }
 
 /** The reader moves the view, or the surface does it to show the caret. */
-export type ScrolledBy = "reader" | "caret";
+export type ScrolledBy = 'reader' | 'caret';
 
 export interface WaitingSheets {
   /** Whether a sheet near the view is not up to date, or not built yet. */
@@ -110,10 +107,7 @@ export interface WaitingSheets {
 export function createWaitingSheets(deps: {
   readonly timers: Pick<
     HostTimers,
-    | "setTimeout"
-    | "clearTimeout"
-    | "requestAnimationFrame"
-    | "cancelAnimationFrame"
+    'setTimeout' | 'clearTimeout' | 'requestAnimationFrame' | 'cancelAnimationFrame'
   >;
   now(): number;
   /** Whether keys wait in the browser. */
@@ -134,7 +128,7 @@ export function createWaitingSheets(deps: {
   let nearby = NONE;
   /** Ids of the sheets that were not built before and show a part of their blocks. */
   const unfinished = new Set<string>();
-  let growingId = "";
+  let growingId = '';
   /** Whether the step that comes next leaves alone the sheets that show an earlier layout. */
   let onlyNew = false;
   let cancel: (() => void) | null = null;
@@ -198,22 +192,17 @@ export function createWaitingSheets(deps: {
     };
   }
   /** The nearest sheet, first on the side that the reader scrolls to. */
-  function nextOf(
-    sheets: readonly number[],
-    view: ReadonlySet<number>,
-  ): number | undefined {
+  function nextOf(sheets: readonly number[], view: ReadonlySet<number>): number | undefined {
     const [first, last] = [Math.min(...view), Math.max(...view)];
     const away = (index: number): number => {
       const below = index > last;
-      return (
-        (below ? index - last : first - index) + (below === down ? 0 : 0.5)
-      );
+      return (below ? index - last : first - index) + (below === down ? 0 : 0.5);
     };
     return [...sheets].sort((left, right) => away(left) - away(right))[0];
   }
   /** The steps after a scroll. Those that a reader asked for already are not taken back. */
   function follow(by: ScrolledBy): void {
-    if (by === "reader") {
+    if (by === 'reader') {
       onlyNew = false;
       if (any()) afterFrame();
       else if (spare) pause();
@@ -276,8 +265,7 @@ export function createWaitingSheets(deps: {
       const idOf = (index: number): string => now.page(index)!.id;
       const standing = new Set([...left].map(idOf));
       for (const id of unfinished) if (!standing.has(id)) unfinished.delete(id);
-      const isNew = (index: number): boolean =>
-        !left.has(index) || unfinished.has(idOf(index));
+      const isNew = (index: number): boolean => !left.has(index) || unfinished.has(idOf(index));
       const turn = onlyNew ? close.filter(isNew) : close;
       let next: number | undefined;
       if (step) {
@@ -291,7 +279,7 @@ export function createWaitingSheets(deps: {
       spare = all && far.some((index) => index !== next);
       if (next !== undefined) left.delete(next);
       growing = next ?? null;
-      growingId = next === undefined ? "" : idOf(next);
+      growingId = next === undefined ? '' : idOf(next);
       waiting = left;
       nearby = near;
       if (!step) {
