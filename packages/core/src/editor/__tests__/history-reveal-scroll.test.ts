@@ -214,6 +214,39 @@ test('a large paste paints no sheets where the view was once its caret has a pag
   expect(Math.min(...after[0]!.built)).toBeGreaterThan(2);
 });
 
+test('a redo whose caret has no page yet keeps it, and shows it when the page comes', async () => {
+  const { editor, scroller } = mount();
+  const surface = editor.surface!;
+  caretAt(editor, 'paragraph 0');
+  const pagesOpen = () => surface.hostElement().hasAttribute('data-docx-layout-pending');
+  const settled = async (): Promise<void> => {
+    while (pagesOpen()) await new Promise((resolve) => setTimeout(resolve, 1));
+  };
+  const restore = setDeferredLayoutForTest(1, 0);
+  try {
+    for (const name of ['first', 'second']) {
+      const text = Array.from({ length: 900 }, (_, index) => `${name} ${index}`).join('\n');
+      expect(surface.pasteRich(text, null)).toBe(true);
+      await settled();
+    }
+    const pasted = scroller.scrollTop;
+    const caret = surface.state().selection;
+    for (const step of ['undo', 'undo', 'redo'] as const) {
+      expect(editor.exec({ type: step }).ok).toBe(true);
+      await settled();
+    }
+    expect(scroller.scrollTop).toBeLessThan(pasted);
+    // The document had the pages of the first redo a moment ago. These have to be filled.
+    expect(editor.exec({ type: 'redo' }).ok).toBe(true);
+    expect(pagesOpen()).toBe(true);
+    expect(surface.state().selection).toEqual(caret);
+    await settled();
+    expect(scroller.scrollTop).toBe(pasted);
+  } finally {
+    restore();
+  }
+});
+
 test('undo of typing far down a long table follows the caret there', () => {
   const { editor, scroller } = mount();
   caretAt(editor, 'left 79');

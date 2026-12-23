@@ -1021,7 +1021,15 @@ export function mountPaginatedSurface(
     return order.indexOf(a.paragraphId) - order.indexOf(b.paragraphId);
   }
   const bodyOpening = () => openingBlockLimit !== null && storyScope().kind === 'body';
-  const far = createUnplacedParagraphs(session, bodyOpening, paragraphOrder, editingLayout);
+  const bodyPagesOpen = () =>
+    bodyOpening() || (deferredLayout.pending() && storyScope().kind === 'body');
+  const far = createUnplacedParagraphs(
+    session,
+    bodyOpening,
+    bodyPagesOpen,
+    paragraphOrder,
+    editingLayout
+  );
   const remotePositions = {
     textOf: (id: string) => textOf(id),
     order: paragraphOrder,
@@ -3415,6 +3423,8 @@ export function mountPaginatedSurface(
   }
 
   function followCaretIntoView(force = false, mode: CaretFollowMode = 'caret'): void {
+    // A caret that no page holds yet is followed by the paint that brings its page.
+    if (force && mode === 'caret' && caretPageOpen()) caretFollowPending = true;
     caretView.follow(force, mode);
   }
 

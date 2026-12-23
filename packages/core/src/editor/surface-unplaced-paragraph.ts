@@ -1,7 +1,8 @@
-// A body paragraph that a large opening has not laid out yet.
+// A body paragraph that has no page yet.
 //
-// A progressive opening lays out a prefix of w:body (CT_Body, ECMA-376 Part 1 §17.2.2) first.
-// A jump can put the caret in a w:p (CT_P, §17.3.1.22) after that prefix, and edits there are
+// A progressive opening lays out a prefix of w:body (CT_Body, ECMA-376 Part 1 §17.2.2) first, and
+// a large edit the pages near the view.
+// A jump or a redo can put the caret in a w:p (CT_P, §17.3.1.22) after those, and edits there are
 // valid. Selection repair that checks only the laid-out order then treats the paragraph as
 // gone. This lookup answers from the store instead, with indexed reads and a bounded walk.
 import { findNode, parentNodeOf } from '../store/package/ooxml-edit.ts';
@@ -108,13 +109,15 @@ function walkFrom(part: OoxmlPart, paragraphId: string): BodyParagraphWalk {
 }
 
 /**
- * The surface's reads of body paragraphs after the laid-out prefix of an opening. Each read
- * answers null when no opening is pending, so an opened document keeps its usual path.
+ * The surface's reads of body paragraphs that have no page yet. Each read answers null when all
+ * pages stand, so a settled document keeps its usual path.
  */
 export function createUnplacedParagraphs(
   session: Pick<TreeDocxSessionView, 'part'>,
   /** A progressive opening is pending and the body is the story being edited. */
   active: () => boolean,
+  /** The same, or the background pass of an edit still fills pages of the body. */
+  pagesOpen: () => boolean,
   /** The laid-out paragraph order of the story being edited. */
   order: () => readonly string[],
   layout: () => SemanticLayout
@@ -138,7 +141,7 @@ export function createUnplacedParagraphs(
     },
   });
   const length: UnplacedParagraphLength = (id) =>
-    active() ? (bodyParagraphText(session.part(), id)?.length ?? null) : null;
+    pagesOpen() ? (bodyParagraphText(session.part(), id)?.length ?? null) : null;
   return {
     /** The text length of such a paragraph, for history restore and the story clamp. */
     length,
