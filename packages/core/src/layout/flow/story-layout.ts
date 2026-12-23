@@ -187,6 +187,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
       floats:
         pass.section.wrapsFurniture ||
         pass.section.features.wraps > 0 ||
+        pass.section.features.floatingTables > 0 ||
         widths.some((width) => width !== widths[0]),
       prepare: (block, width, unframed) =>
         pass.driver.prepareBlock(

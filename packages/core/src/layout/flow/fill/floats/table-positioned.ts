@@ -10,8 +10,10 @@ import type { PinnedBreakDeps } from '../../../table-pinned-break.ts';
 /** What the page gives it. */
 export interface PositionedRun extends TableFrames {
   readonly rules: Pick<TableFlowDeps, 'floatRefusesOverlap'> & PinnedBreakDeps;
-  /** What its last part says of the text that wraps beside it. */
-  readonly wrap: NonNullable<TableFragmentRecord['floatingWrap']>;
+  /** What its last part says of the text beside it. Null for a table that stands in line. */
+  readonly wrap: NonNullable<TableFragmentRecord['floatingWrap']> | null;
+  /** The table above it in a stack ends here, and both measure from the page. */
+  readonly stackTop?: number | undefined;
 }
 
 const inRun = new WeakMap<TableContent, { content: TableContent; at: { place: PositionedRun } }>();

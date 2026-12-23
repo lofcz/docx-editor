@@ -53,6 +53,7 @@ const ROOM = [
   'pageHoldsContent',
   'endsBefore',
   'mayBreak',
+  'stackTop',
 ] as const;
 /** What a positioned table measures from. */
 const FRAMES = ['frames', 'verticalFrames'] as const;
@@ -92,10 +93,10 @@ export function keepRun(
       return opening;
     },
   });
-  const { x, y, bottom, pageBottom, pageHoldsContent, endsBefore, mayBreak } = room;
+  const { x, y, bottom, pageBottom, pageHoldsContent, endsBefore, mayBreak, stackTop } = room;
   const { frames, verticalFrames } = room;
   const place = {
-    ...{ x, y, bottom, pageBottom, pageHoldsContent, endsBefore, mayBreak },
+    ...{ x, y, bottom, pageBottom, pageHoldsContent, endsBefore, mayBreak, stackTop },
     ...(frames && verticalFrames ? { frames, verticalFrames } : {}),
   };
   runs.set(name, { from, room: place, asked, first, run });

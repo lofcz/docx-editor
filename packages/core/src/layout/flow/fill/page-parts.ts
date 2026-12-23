@@ -238,6 +238,19 @@ export interface FloatRoom {
     region: ColumnRegion,
     rows: PlacedBox['rows'] | null
   ): 'stays' | 'again' | 'refill';
+  /**
+   * What the rows of a broken table say of the text beside them, where the text goes on beside
+   * each part of it (`textBesideBrokenFloatingTable`). Null where it waits for the last part.
+   */
+  textBeside(
+    block: FlowBlock,
+    rows: NonNullable<PlacedBox['rows']>,
+    region: ColumnRegion
+  ): PositionedRun['wrap'];
+  /** The next page goes on with the table at `rest`, beside its text. */
+  owe(block: FlowBlock, rest: FlowPlace): void;
+  /** The tables that go on at the top of this page, and where. */
+  readonly goingOn: readonly { readonly block: FlowBlock; readonly from: FlowPlace }[];
   /** A state to go back to, when a region is filled again. */
   mark(): unknown;
   reset(mark: unknown): void;

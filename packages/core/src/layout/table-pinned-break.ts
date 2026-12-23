@@ -335,6 +335,15 @@ export function* pinnedBreakAtCursor(
     width: flow.columnWidth(),
   });
   const placed = pinnedTableBreak(table, structure, flow.deps, at());
+  // Below the table that it stacks on, where its opening has room; else it opens the next page.
+  const { stackTop } = flow;
+  if (placed && stackTop !== undefined) {
+    const opening = openingHeight(probeTable(table, structure, flow.columnWidth(), flow.deps));
+    if (stackTop + opening <= flow.contentHeight() + EPSILON)
+      return { top: stackTop, firstBottom: flow.contentHeight() };
+    yield* movesOn(flow, flow.advancePage);
+    return pinnedTableBreak(table, structure, flow.deps, at()) ?? placed;
+  }
   if (!placed || placed.top >= flow.cursorY - EPSILON || !flow.pageHoldsContent(flow.cursorY))
     return placed;
   yield* movesOn(flow, flow.advancePage);

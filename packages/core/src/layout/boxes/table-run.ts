@@ -24,6 +24,8 @@ export interface TableRunRoom extends Partial<TableFrames> {
   following(room: number): number | null | undefined;
   /** The row that opens the next page, when this page is known and only its records are asked. */
   readonly endsBefore?: string | undefined;
+  /** The table above a positioned one in a stack ends here. */
+  readonly stackTop?: number | undefined;
   /** Whether the anchor of a positioned table lets it break over pages. */
   readonly mayBreak?: boolean | undefined;
 }
@@ -183,6 +185,9 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     followingKeepOpening: (height) => here().following(height),
     get endsBefore() {
       return here().endsBefore;
+    },
+    get stackTop() {
+      return here().stackTop;
     },
     leavesPage: (opening) => {
       next = opening;

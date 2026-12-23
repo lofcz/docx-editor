@@ -135,10 +135,23 @@ class ColumnRun {
     // Keeps and borders do not join over a section break, and rows ask for nothing above them.
     const before = start.at?.row ? undefined : this.reader.before;
     this.above = before?.section === this.region.section ? before : undefined;
-    const ended: Ended = start.at ? this.blocks(start.at) : { end: token(null), why: 'story' };
+    const ended: Ended =
+      this.tablesGoOn() ??
+      (start.at ? this.blocks(start.at) : { end: token(null), why: 'story' as const });
     const { placed, retreats, lowest } = this;
     this.room.notes?.textEnds(this.fitBottom, lowest);
     return { ...ended, placed, retreats, bottom: lowest };
+  }
+
+  /** The rows of tables that broke on the page before, with text beside them. */
+  private tablesGoOn(): Ended | undefined {
+    if (!this.pageIsEmpty) return undefined;
+    for (const { block, from } of this.room.floats?.goingOn ?? []) {
+      const { profile } = block.box;
+      const ended = profile.kind === 'table' ? this.table(block, profile, from) : undefined;
+      if (ended) return ended;
+    }
+    return undefined;
   }
 
   /** Where text has to end now: above the notes of the page. */
@@ -315,10 +328,12 @@ class ColumnRun {
     const mark = notes?.mark();
     let beside: TableBeside | null = null;
     let positioned: PositionedRun | null = null;
-    const fill = () => {
+    /** Text goes on beside this part of the table, and does not wait for its last one. */
+    let hasText = false;
+    const fill = (): TablePlaced => {
       beside = floats?.tableBeside(block, this.region) ?? null;
       positioned = floats?.positionedRun(block, this.y, this.region) ?? null;
-      return this.tables!.fill(block, profile, from?.row ? from : null, {
+      const placed = this.tables!.fill(block, profile, from?.row ? from : null, {
         y: this.y,
         bottom: this.bottom,
         x: this.region.x,
@@ -330,6 +345,13 @@ class ColumnRun {
         positioned,
         following: (room) => openingAfter(this.chains, 1, room),
       });
+      const { part, end } = placed;
+      const rows = part?.rows;
+      const isPart = !!end?.row || (!!from?.row && !from.row.carried?.unbroken);
+      const wrap = (isPart && rows && floats?.textBeside(block, rows, this.region)) || null;
+      hasText = wrap !== null;
+      if (!part || !rows || !wrap) return placed;
+      return { ...placed, part: { ...part, rows: { ...rows, floatingWrap: wrap } } };
     };
     let table = fill();
     for (;;) {
@@ -349,9 +371,15 @@ class ColumnRun {
         y: this.y,
         ...(beside || positioned ? { ownRows: true as const } : {}),
       });
-    this.y = this.lowest = table.y;
     this.after = 0;
     this.opensSection = false;
+    if (hasText) {
+      const { box } = rowsOf(table)!;
+      this.lowest = Math.max(this.lowest, box.y + box.height);
+      if (table.end) floats!.owe(block, table.end);
+      return undefined;
+    }
+    this.y = this.lowest = table.y;
     if (table.end) return { end: token(table.end), why: 'full' };
     return table.endsPage ? this.afterBlock('full') : undefined;
   }

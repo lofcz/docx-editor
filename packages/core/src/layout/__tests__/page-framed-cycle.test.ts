@@ -34,7 +34,11 @@ const objectsOn = (page: PageRecord): LayoutBox[] => [
   ...(page.anchoredDrawings ?? []),
 ];
 
-/** Text lines that run under a floating table or picture on their page. */
+/**
+ * Text lines that run under a floating table or picture on their page. The line counts, not the
+ * font box: with an exact line height (`w:lineRule="exact"`, ECMA-376 Part 1, 17.3.1.33) that box
+ * reaches out of its line, over the next line of the paragraph as well as over a table.
+ */
 const covered = (layout: SemanticLayout): string[] =>
   layout.pages.flatMap((page) =>
     objectsOn(page).flatMap((box) =>
@@ -45,8 +49,8 @@ const covered = (layout: SemanticLayout): string[] =>
                 line.spans.some(
                   (span) =>
                     span.text.length > 0 &&
-                    span.box.y < box.y + box.height - 0.5 &&
-                    span.box.y + span.box.height > box.y + 0.5
+                    line.box.y < box.y + box.height - 0.5 &&
+                    line.box.y + line.box.height > box.y + 0.5
                 )
               )
               .map(textOf)

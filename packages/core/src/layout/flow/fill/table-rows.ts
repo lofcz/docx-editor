@@ -138,6 +138,7 @@ function filled(
   const frames = positioned && {
     ...{ frames: positioned.frames, verticalFrames: positioned.verticalFrames },
     mayBreak: positioned.rules.pinnedBreakAllowed?.(content.table.id),
+    stackTop: positioned.stackTop,
   };
   let { run, pages } = runOf(content, name, from, { ...room, ...frames, x });
   let limit: RowLimit = { bottom: room.bottom };
@@ -367,7 +368,7 @@ function placedOf(
   end: FlowPlace | null,
   positioned: PositionedRun | null = null
 ): TablePlaced {
-  const showsWrap = positioned !== null && (wraps || (fragment && isOutOfFlowFragment(fragment)));
+  const wrap = wraps || (fragment && isOutOfFlowFragment(fragment)) ? positioned?.wrap : null;
   return {
     part: fragment && {
       from: from ?? { block, offset: 0 },
@@ -376,7 +377,7 @@ function placedOf(
       opensWith: null,
       ruleRoom: 0,
       closesWithRule: false,
-      rows: showsWrap ? { ...fragment, floatingWrap: positioned.wrap } : fragment,
+      rows: wrap ? { ...fragment, floatingWrap: wrap } : fragment,
     },
     y,
     end,

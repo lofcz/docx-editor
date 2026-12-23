@@ -57,7 +57,7 @@ import {
   topAndBottomSkipBeforeLine,
   travellingTopAndBottomSkip,
 } from '../../../top-and-bottom-clearance.ts';
-import type { CarriedFloat } from '../../flow-token.ts';
+import type { CarriedFloat, FlowPlace } from '../../flow-token.ts';
 import type { FlowBlock, PageContent, PlacedBox } from '../../page-filler.ts';
 import type {
   BesidePlace,
@@ -282,7 +282,7 @@ class DrawingRoom implements FloatRoom {
 
   cites(anchor: string, y: number, region: ColumnRegion): readonly RowReference[] {
     if (!this.positioned.waits) return [];
-    const shared = this.positioned.textAnchorOf(anchor);
+    const shared = this.positioned.anchorInRun(anchor);
     return [anchor, ...(shared === undefined ? [] : [shared])].flatMap((id) =>
       this.positioned.cites(id, y, region)
     );
@@ -346,7 +346,7 @@ class DrawingRoom implements FloatRoom {
     this.seen = null;
     if (!this.hasLeft(anchor)) this.positioned.publish(anchor, y, region);
     // A table that measures from the text and breaks stands where the others of its anchor do.
-    const shared = this.positioned.textAnchorOf(anchor);
+    const shared = this.positioned.anchorInRun(anchor);
     if (shared !== undefined && !this.hasLeft(shared)) this.positioned.publish(shared, y, region);
     this.shareFrames(asides);
     this.askFor(this.arrivals(before));
@@ -825,6 +825,32 @@ class DrawingRoom implements FloatRoom {
 
   startOfTable(block: FlowBlock, y: number): number {
     return this.positioned.startOf(block.id, y);
+  }
+
+  textBeside(
+    block: FlowBlock,
+    rows: NonNullable<PlacedBox['rows']>,
+    region: ColumnRegion
+  ): PositionedRun['wrap'] {
+    return this.positioned.textBeside(block.id, rows, region);
+  }
+
+  owe({ id }: FlowBlock, { row }: FlowPlace): void {
+    if (row) this.positioned.owe(id, row);
+  }
+
+  get goingOn(): FloatRoom['goingOn'] {
+    const { layout } = this;
+    return this.positioned.goingOn.flatMap(({ id, row }) => {
+      const position = layout.positionOf(id);
+      const box = position < 0 ? undefined : layout.boxAt(position);
+      if (!box || !row) return [];
+      const block = {
+        ...{ id, box, section: layout.sectionAt(position), space: { before: 0, after: 0 } },
+        ...{ opensSection: false, closesSection: false },
+      };
+      return [{ block, from: { block: id, offset: 0, row } }];
+    });
   }
 
   positionedRun(block: FlowBlock, y: number, region: ColumnRegion): PositionedRun | null {

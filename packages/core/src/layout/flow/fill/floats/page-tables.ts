@@ -11,7 +11,11 @@ import { ownMarkReferences } from '../../../boxes/own-mark-references.ts';
 import { tableContentOf, type TableContent } from '../../../boxes/table-boxes.ts';
 import { wholeTable, type WholeTablePlace } from '../../../boxes/table-run.ts';
 import { ownTableStaysForAnchor } from '../../../earlier-line-push.ts';
-import type { ExclusionColumnLayout, ExclusionZone } from '../../../drawing-exclusion.ts';
+import {
+  TABLE_WRAP_MIN_PASSAGE_PT,
+  type ExclusionColumnLayout,
+  type ExclusionZone,
+} from '../../../drawing-exclusion.ts';
 import { isOutOfFlowFragment } from '../../../fragment-flow.ts';
 import type { BlockFragmentRecord, TableFragmentRecord } from '../../../semantic-records.ts';
 import type { TableFlowDeps } from '../../../table-flow-deps.ts';
@@ -26,7 +30,7 @@ import { stackedTop } from '../../../table-float-stack.ts';
 import { ownTableKeepsTop } from '../../../table-band-space-after.ts';
 import { positionedTableDeps, type PinnedBreakDeps } from '../../../table-pinned-break.ts';
 import { bandRisesAboveText } from '../../../table-wrap-zone.ts';
-import type { CarriedFloat } from '../../flow-token.ts';
+import type { CarriedFloat, TableRowPlace } from '../../flow-token.ts';
 import type { FlowBlock } from '../../page-filler.ts';
 import type { BottomWithNotes, ColumnRegion, LeftPlace } from '../page-parts.ts';
 import { citesNotes, noteReferencesBesideText, type RowReference } from '../table-notes.ts';
@@ -68,6 +72,7 @@ interface TablesState {
   readonly placed: number;
   readonly inFlow: number;
   readonly wide: number;
+  readonly owed: number;
 }
 
 /** Two edges that differ by less only touch. */
@@ -88,6 +93,9 @@ export class PageTables {
   private readonly tops = new Map<string, number>();
   /** Parts in the run that text wraps beside. */
   private readonly inFlow: { fragment: TableFragmentRecord; section: string }[] = [];
+  /** The rows of broken tables that stand on this page, and those for the next one. */
+  private readonly rows: CarriedFloat[] = [];
+  private readonly owed: CarriedFloat[] = [];
   /** Parts in the run over the whole width. Only a table that stacks on one of them asks. */
   private readonly wide: TableFragmentRecord[] = [];
 
@@ -133,9 +141,11 @@ export class PageTables {
     const { layout } = this;
     const columns = layout.columnsOf(region.section);
     const { anchors } = layout.positionedTables(layout.positionOf(block.id));
+    // Objects of the header stand behind the table. They are no part of the text before it.
+    const { standing } = layout;
     const flow = {
       allowBreak: columns.count === 1,
-      zones: new Map([[0, this.page.zones()]]),
+      zones: new Map([[0, this.page.zones().filter((zone) => !standing.includes(zone))]]),
       page: 0,
       width: Math.min(...columns.widths),
       ...layout.tableFrames(region, y),
@@ -156,7 +166,12 @@ export class PageTables {
   }
 
   /** A table that the page before owes to this one. */
-  arrive({ id }: CarriedFloat): void {
+  arrive(float: CarriedFloat): void {
+    if (float.row) {
+      this.rows.push(float);
+      return;
+    }
+    const { id } = float;
     const own = this.anchorOf(id);
     const box = this.layout.boxAt(this.layout.positionOf(id));
     if (own && box) this.waiting = [...this.waiting, { block: { id, box }, own }];
@@ -172,20 +187,33 @@ export class PageTables {
 
   /** What a positioned table needs that stays in the run at `y`, or null for another block. */
   inRun(table: string, y: number, region: ColumnRegion): PositionedRun | null {
+    const frames = this.layout.tableFrames(region, y);
     const own = this.anchorOf(table);
-    if (!own) return null;
+    if (!own) return this.standsInLine(table) ? { ...frames, rules: {}, wrap: null } : null;
     const { floatRefusesOverlap, pinnedBreakAllowed } = this.depsAt(own.sourceIndex);
     return {
-      ...this.layout.tableFrames(region, y),
+      ...frames,
       rules: { floatRefusesOverlap, pinnedBreakAllowed },
       wrap: wrapOf(own, region),
+      stackTop: own.float.vertAnchor === 'text' ? undefined : this.stackTopOf(own),
     };
   }
 
-  /** The anchor that a table in the run shares with others, when it measures from the text. */
-  textAnchorOf(table: string): string | undefined {
-    const own = this.anchorOf(table);
-    return own?.float.vertAnchor === 'text' ? own.anchorId : undefined;
+  /** A table in line with the text (`w:tblpYSpec="inline"`) still measures across from its frame. */
+  private standsInLine(table: string): boolean {
+    const profile = this.layout.boxAt(this.layout.positionOf(table))?.profile;
+    return profile?.kind === 'table' && tableContentOf(profile).structure?.float !== undefined;
+  }
+
+  /** The anchor of a table in the run, which other tables can wait for. */
+  anchorInRun(table: string): string | undefined {
+    return this.anchorOf(table)?.anchorId;
+  }
+
+  /** Where the table ends that `own` stacks on, when it is on the page. */
+  private stackTopOf(own: PositionedTableAnchor): number | undefined {
+    const { anchors } = this.layout.positionedTables(own.sourceIndex);
+    return stackedTop(anchors, own, [...this.parts, ...this.wide, ...this.placed]);
   }
 
   /** A part of a positioned table stands in the run, with no text beside it. */
@@ -206,23 +234,51 @@ export class PageTables {
     let start = y;
     const own = this.anchorOf(table);
     const isOwn = own !== undefined;
-    if (own) {
-      const { anchors } = this.layout.positionedTables(own.sourceIndex);
-      const top = stackedTop(anchors, own, [...this.parts, ...this.wide, ...this.placed]);
+    if (own?.float.vertAnchor === 'text') {
+      const top = this.stackTopOf(own);
       if (top !== undefined) return top - own.float.yPt;
     }
     for (const {
+      drawingNodeId,
       sourceKind,
       pageFramedBand,
       anchorParagraphId,
       verticalBand,
     } of this.page.zones()) {
-      if (sourceKind !== 'table') continue;
+      // Its own zone can be here from the filling before.
+      if (sourceKind !== 'table' || drawingNodeId === tableZoneName(table)) continue;
       if (pageFramedBand !== true && !(isOwn && anchorParagraphId === table)) continue;
       const bottom = verticalBand.y + verticalBand.height;
       if (verticalBand.y <= start + TOUCH && bottom > start) start = bottom;
     }
     return start;
+  }
+
+  /** What rows of a broken table say of the text beside them, where it does not wait for the last. */
+  textBeside(
+    table: string,
+    { box: { x, width } }: TableFragmentRecord,
+    region: ColumnRegion
+  ): PositionedRun['wrap'] {
+    const { context, columnsOf } = this.layout;
+    if (!context.styleCascade?.textBesideBrokenFloatingTable) return null;
+    const own = this.anchorOf(table);
+    if (own?.float.vertAnchor !== 'text' || own.float.ySpec) return null;
+    if (columnsOf(region.section).count > 1) return null;
+    const { left = 0, right = 0 } = own.float.distances ?? {};
+    const before = x - left - region.x;
+    const after = region.x + region.width - (x + width + right);
+    return Math.max(before, after) > TABLE_WRAP_MIN_PASSAGE_PT + TOUCH ? wrapOf(own, region) : null;
+  }
+
+  owe(id: string, row: TableRowPlace): void {
+    const own = this.anchorOf(id);
+    if (own) this.owed.push({ id, kind: 'table', moves: 0, anchor: own.table, row });
+  }
+
+  /** The broken tables whose rows go on at the top of this page. */
+  get goingOn(): readonly CarriedFloat[] {
+    return this.rows;
   }
 
   /** The inputs of the tables of a section, looking at this page. */
@@ -300,6 +356,9 @@ export class PageTables {
     if (anchor === '' || here.length === 0) return false;
     const { layout } = this;
     const { anchors } = layout.positionedTables(here[0]!.own.sourceIndex);
+    // The next page would hold no more than this one: the tables are all that is on it.
+    if (region.opensPage && this.page.earlier().length === 0 && this.standing.length === 0)
+      return true;
     if (parted) {
       const isText = here.every(({ own }) => own.float.vertAnchor === 'text');
       if (isText && y + this.bandBeside(anchor, y, 0, region) <= bottom) return true;
@@ -448,12 +507,13 @@ export class PageTables {
 
   /** The tables whose anchor is on a later page, in order. */
   get rest(): readonly CarriedFloat[] {
-    return this.waiting.map(({ block: { id }, own }) => ({
+    const waiting = this.waiting.map(({ block: { id }, own }) => ({
       id,
       kind: 'table' as const,
       moves: 0,
       anchor: own.table,
     }));
+    return [...this.owed, ...waiting];
   }
 
   mark(): TablesState {
@@ -462,10 +522,12 @@ export class PageTables {
       placed: this.placed.length,
       inFlow: this.inFlow.length,
       wide: this.wide.length,
+      owed: this.owed.length,
     };
   }
 
-  reset({ waiting, placed, inFlow, wide }: TablesState): void {
+  reset({ waiting, placed, inFlow, wide, owed }: TablesState): void {
+    this.owed.length = owed;
     this.inFlow.length = inFlow;
     this.wide.length = wide;
     this.waiting = waiting;

@@ -6,6 +6,7 @@
 import { changedRun, type BlockRun } from '../../block-run.ts';
 import type { BlockFragmentRecord, PageRecord } from '../../semantic-records.ts';
 import { carryTableFragmentFacts } from '../../table-fragment-facts.ts';
+import { sameFlowPlace } from '../flow-token.ts';
 import type { FlowBlock, PageContent, PlacedBox } from '../page-filler.ts';
 import type { StoryFlow, StoryPage } from '../story-flow.ts';
 import { rememberMoved } from './same-content.ts';
@@ -66,8 +67,17 @@ function sameNeighbours(left: PartNeighbours, right: PartNeighbours): boolean {
 /** The same lines or rows with the same room around them, wherever they stand on the page. */
 function sameShape(left: PlacedBox, right: PlacedBox): boolean {
   if (left === right) return true;
-  // A split row and lines beside a float belong to the page that made them.
-  if (left.from.row || right.from.row || left.to?.row || right.to?.row) return false;
+  // The rows on one page of a table that breaks belong to that page, as do lines beside a float.
+  // They are the same object when the table was not laid out again there.
+  if (left.from.row || right.from.row || left.to?.row || right.to?.row)
+    return (
+      left.rows !== null &&
+      left.rows === right.rows &&
+      left.y === right.y &&
+      left.column === right.column &&
+      sameFlowPlace(left.from, right.from) &&
+      sameFlowPlace(left.to, right.to)
+    );
   return (
     left.beside === right.beside &&
     (!(left.ownRows || right.ownRows) || left.rows === right.rows) &&
