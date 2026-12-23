@@ -624,6 +624,64 @@ describe('a pass that cannot be put back', () => {
   });
 });
 
+describe('a view that goes to a caret with an open page', () => {
+  /** The pages of the frame that a pass of one page in 10 ms gives, and the time it took. */
+  function firstFrame(caretPage: number, viewFollows: boolean) {
+    const { surface, dispose } = mount(docx());
+    const { pages } = surface.layout();
+    dispose();
+    expect(pages.length).toBeGreaterThan(18);
+    const block = pages[caretPage]!.fragments[1]!;
+    if (block.kind !== 'paragraph') throw new Error('Expected text');
+    let time = 0;
+    const deferred = createDeferredLayout({
+      now: () => time,
+      pageAfterView: () => 1,
+      current: () => ({ pages: pages.slice(0, 1), revision: 1 }),
+      caret: () => ({ paragraphId: block.paragraphId, offset: 0 }),
+      viewFollows: () => viewFollows,
+      revision: () => 1,
+      rest: createWriterRest(hostTimers(() => null)),
+      publish: () => {},
+      snapshot: () => () => {},
+    });
+    function* pass(): Generator<unknown, SemanticLayout, void> {
+      for (let count = 1; count <= pages.length; count += 1) {
+        time += 10;
+        yield {
+          pages: pages.slice(0, count),
+          finalize: (shown: SemanticLayout['pages']) => ({ pages: shown, revision: 1 }),
+          coversView: true,
+          open: 20,
+        };
+      }
+      return { pages, revision: 1 };
+    }
+    try {
+      const shown = deferred.run(pass() as never, 1).pages.length;
+      return { shown, time, rests: deferred.resting() };
+    } finally {
+      deferred.cancel();
+    }
+  }
+
+  test('shows the caret in its first frame, with the page below it', () => {
+    expect(firstFrame(6, true)).toEqual({ shown: 8, time: 80, rests: false });
+  });
+
+  test('shows the text where the view is when the caret takes longer', () => {
+    expect(firstFrame(15, true)).toEqual({ shown: 12, time: 120, rests: false });
+  });
+
+  test('waits for no caret that it does not follow', () => {
+    expect(firstFrame(6, false)).toEqual({ shown: 4, time: 40, rests: false });
+  });
+
+  test('leaves the pages below a caret that stands at once', () => {
+    expect(firstFrame(1, true)).toEqual({ shown: 2, time: 20, rests: true });
+  });
+});
+
 describe('the pages below the view', () => {
   const page = {} as SemanticLayout['pages'][number];
   const layoutOf = (count: number) =>

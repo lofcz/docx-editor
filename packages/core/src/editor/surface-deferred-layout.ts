@@ -27,6 +27,12 @@ import type { WriterRest } from './writer-rest.ts';
 
 /** The foreground budget before a pass may hand its later pages to the background. */
 let foregroundMs = 40;
+/**
+ * The same budget when the view goes to a caret whose page is still open. The text would show where
+ * the view was, and then the view would leave: one frame that shows the caret is better, as long as
+ * it comes soon.
+ */
+let caretMs = 120;
 /** Background slice length, in milliseconds: short enough to leave room for a frame. */
 const BACKGROUND_SLICE_MS = 12;
 /** Fewer pages than this left after the screen are cheaper to finish now. */
@@ -35,11 +41,11 @@ let pageAfterViewForTest: number | null = null;
 
 /** @internal Test hook: defer after `page`, with a foreground budget of `budgetMs`. */
 export function setDeferredLayoutForTest(page: number | null, budgetMs = 40): () => void {
-  const previous = [pageAfterViewForTest, foregroundMs] as const;
+  const previous = [pageAfterViewForTest, foregroundMs, caretMs] as const;
   pageAfterViewForTest = page;
-  foregroundMs = budgetMs;
+  foregroundMs = caretMs = budgetMs;
   return () => {
-    [pageAfterViewForTest, foregroundMs] = previous;
+    [pageAfterViewForTest, foregroundMs, caretMs] = previous;
   };
 }
 
@@ -54,6 +60,8 @@ export interface DeferredLayoutHost {
   selection?(): SemanticSelection;
   /** Where the caret stands after this pass; null when it is not in the body. */
   caret?(): SemanticPosition | null;
+  /** Whether the paint after this pass brings the caret into view. */
+  viewFollows?(): boolean;
   /**
    * Whether the layout on screen stops before the end of the document, as during an opening.
    * Its later pages do not exist yet, so a pass defers however few of them there are.
@@ -345,6 +353,9 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
       const partial = host.partial?.() === true;
       let progress: LayoutProgress | null = null;
       let openingTable = false;
+      /** Pages before this one do not hold the caret. */
+      let unread = 0;
+      let waited = false;
       for (;;) {
         const next = steps.next();
         if (next.done) {
@@ -380,8 +391,16 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
           continue;
         // The view follows the caret, so its page is one of those that have to stand.
         const caret = progress.coversView ? host.caret?.() : null;
-        const caretStands = !caret || standsOnPage(caret, progress, revision);
-        if (!caretStands && host.now() < deadline) continue;
+        // After a wait, the page below it as well: the view can reach over the end of a page.
+        const read = progress.pages.slice(unread, waited ? -1 : undefined);
+        const caretStands = !caret || standsOnPage(caret, { pages: read }, revision);
+        if (!caretStands) {
+          unread = Math.max(unread, progress.pages.length - 1);
+          if (host.now() < (host.viewFollows?.() ? began + caretMs : deadline)) {
+            waited = true;
+            continue;
+          }
+        }
         const after = pageAfterView();
         if (after === undefined || (!openingTable && progress.pages.length <= after)) continue;
         // A synchronous format can precede a keyboard gesture. Preserve
@@ -404,6 +423,7 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
           // Below the view, but the view goes to the caret: the rest does not wait for a pause.
           rests:
             caretStands &&
+            !waited &&
             progress.coversView === true &&
             !partial &&
             host.rest !== undefined,
