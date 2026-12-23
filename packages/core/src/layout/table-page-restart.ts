@@ -254,6 +254,9 @@ function rowHoldsMerge(row: SemanticTableRow): boolean {
   return row.cells.some((cell) => cell.vMergeContinue || cell.headsVerticalMerge === true);
 }
 
+/** Whether two readings of a row resolve to the same row. */
+export const sameTableRow = (a: SemanticTableRow, b: SemanticTableRow): boolean => sameValue(a, b);
+
 /** Equal values: identical, or arrays and plain objects with equal entries. */
 function sameValue(a: unknown, b: unknown, depth = 0): boolean {
   if (a === b) return true;
@@ -299,8 +302,36 @@ function firstChangedRow(before: SemanticTableStructure, after: SemanticTableStr
   if (!sameValue(beforeFrame, afterFrame)) return -1;
   const count = Math.max(beforeRows.length, afterRows.length);
   for (let index = 0; index < count; index += 1)
-    if (!sameValue(beforeRows[index], afterRows[index])) return index;
+    if (beforeRows[index] !== afterRows[index] && !sameValue(beforeRows[index], afterRows[index]))
+      return index;
   return Number.POSITIVE_INFINITY;
+}
+
+/** Rows `[first, last]` that two readings of a table do not share. */
+export interface ChangedRows {
+  readonly first: number;
+  readonly last: number;
+}
+
+/**
+ * The rows that `after` paginates differently from `before`, or null when nothing differs. All
+ * rows, when a table-wide fact differs; all rows from the first other one on, when their number
+ * does, because the later rows have other places.
+ */
+export function changedRows(
+  before: SemanticTableStructure,
+  after: SemanticTableStructure
+): ChangedRows | null {
+  const first = firstChangedRow(before, after);
+  if (first === Number.POSITIVE_INFINITY) return null;
+  let last = after.rows.length - 1;
+  if (first < 0 || before.rows.length !== after.rows.length)
+    return { first: Math.max(0, first), last: Number.POSITIVE_INFINITY };
+  for (; last > first; last -= 1) {
+    const [old, row] = [before.rows[last], after.rows[last]];
+    if (old !== row && !sameValue(old, row)) break;
+  }
+  return { first, last };
 }
 
 /** Whether a restart keeps the previous table node's whole key list, not a prefix of it. */

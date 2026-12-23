@@ -1,5 +1,7 @@
 import type { TableFlowDeps } from './semantic-table-layout.ts';
 import type { CellPlaceCursor } from './table-cell-cursor.ts';
+import type { ReadHorizon } from './table-read-horizon.ts';
+import type { RowBoxesOfTable } from './table-row-probe-reuse.ts';
 import type { HeaderGroupStart } from './table-header-group-start.ts';
 import type { SemanticTableRow, TableAnchorFrames } from './semantic-table.ts';
 import type { TableVerticalAnchorFrames } from './table-float-position.ts';
@@ -97,11 +99,15 @@ export interface TableFlowCursor {
    */
   readonly resume?: TableResume;
   /**
-   * The rows of this page are placed and published, and `next` opens the page after it. The
-   * paginator pauses here, before it advances: a flow that fills one page stops, or goes on with
-   * the room of the next page.
+   * The rows of this page are placed and published, and `next` opens the page after it: a row,
+   * or the table as a whole when none of it stands here. The paginator pauses here, before it
+   * advances: a flow that fills one page stops, or goes on with the room of the next page.
    */
-  readonly leavesPage?: (next: TablePageOpening) => void;
+  readonly leavesPage?: (next: TablePageOpening | 'table') => void;
+  /** The rows as boxes apart from the page, for a flow that fills one page. */
+  readonly rowBoxes?: RowBoxesOfTable;
+  /** How far into the table the decisions read, as the pagination goes on. */
+  readonly readsRows?: (horizon: Pick<ReadHorizon, 'through'>) => void;
   /** The row that opens the next page, where that is known: a page whose rows are placed again. */
   readonly endsBefore?: string | undefined;
   /** The flow state a page start records, so that a later pass can restart there. */

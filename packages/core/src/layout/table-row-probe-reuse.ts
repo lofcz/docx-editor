@@ -190,12 +190,27 @@ function singlePassRow(row: SemanticTableRow): boolean {
   return eligible;
 }
 
+/** The row boxes of one table (`boxes/table-row-boxes.ts`). Null for a row that has none. */
+export interface RowBoxesOfTable {
+  heightOf(row: SemanticTableRow, left: number, deps: TableFlowDeps): number | null;
+  /** `asRepeat`: a copy of a header row on a later page. */
+  place(
+    row: SemanticTableRow,
+    left: number,
+    top: number,
+    deps: TableFlowDeps,
+    asRepeat?: boolean
+  ): Placement | null;
+}
+
 /** Keep only the latest ordinary row probe until its placement, without retaining prior rows. */
 export function createRowProbeReuse(
   cols: readonly number[],
   cellSpacingPt: number,
   /** The previous layout's rows of this table, offered after a refused table update. */
-  previous?: ReadonlyMap<string, PreviousRow>
+  previous?: ReadonlyMap<string, PreviousRow>,
+  /** The rows as boxes apart from the page, for a flow that fills one page. */
+  boxes?: RowBoxesOfTable
 ) {
   let probe:
     | {
@@ -229,6 +244,7 @@ export function createRowProbeReuse(
   // In particular, preserve explicit false where no page position was supplied.
   let latest: { source: TableFlowDeps; placed: TableFlowDeps } | undefined;
   const reuse = {
+    boxes,
     placementDeps(source: TableFlowDeps, rowAtPageStart: boolean): TableFlowDeps {
       if (source.rowAtPageStart === rowAtPageStart) return source;
       if (latest?.source === source && latest.placed.rowAtPageStart === rowAtPageStart)
@@ -239,6 +255,8 @@ export function createRowProbeReuse(
     },
     measure(row: SemanticTableRow, left: number, top: number, deps: TableFlowDeps): number {
       probe = undefined;
+      const boxed = boxes?.heightOf(row, left, deps);
+      if (boxed !== undefined && boxed !== null) return boxed;
       const zones = deps.pageExclusionZones?.();
       const reusable = !zones?.length && ordinary(row, deps);
       if (!reusable && !singlePassRow(row)) {
@@ -291,6 +309,8 @@ export function createRowProbeReuse(
      * Null for a row the probes do not cover.
      */
     place(row: SemanticTableRow, left: number, top: number, deps: TableFlowDeps): Placement | null {
+      const boxed = boxes?.place(row, left, top, deps);
+      if (boxed) return boxed;
       const kept = takeKept(row, left, top, deps);
       if (kept) return kept;
       if (cellSpacingPt !== 0 || deps.pageExclusionZones?.().length || !ordinary(row, deps))

@@ -4,15 +4,19 @@
 // (`boxes/table-run.ts`). A table that fits as a whole takes no run: its height says so.
 //
 // Every page follows from its token. A run that paused at the end of the page before gives the
-// same rows without opening the table again, so pages that are filled in order go on with it.
+// same rows without opening the table again, so pages that are filled in order go on with it. A
+// page from the same place in the same room is kept (`boxes/table-memory.ts`).
 
 import { NOTE, paragraphContentFlags } from '../../../store/package/paragraph-content-flags.ts';
 import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
 import { tableContentOf, type TableContent } from '../../boxes/table-boxes.ts';
+import { keepRun, keptRun } from '../../boxes/table-memory.ts';
 import {
+  rowOrdinals,
   tablePages,
   type TablePages,
   type TableRun,
+  type TableRunRoom,
   type TableRunStart,
 } from '../../boxes/table-run.ts';
 import type { TableFragmentRecord } from '../../semantic-records.ts';
@@ -122,12 +126,8 @@ function filled(
   rules: FlowRules
 ): TablePlaced {
   const x = room.x + content.insetPt;
-  const paused = pausedTables.get(content);
-  const goesOn = from?.row && paused?.x === x && sameFlowPlace(paused.end, from);
-  let pages = goesOn ? paused.pages : openedAt(content, from, x);
-  // A run goes on once. Another page from the same place opens the table again.
-  pausedTables.delete(content);
-  let run = pages.page({ ...room, x }, nameOf(from));
+  const name = nameOf(from);
+  let { run, pages } = runOf(content, name, from, { ...room, x });
   let limit: RowLimit = { bottom: room.bottom };
   if (room.notes && citesNotes(content.table)) {
     const mark = room.notes.mark();
@@ -136,8 +136,7 @@ function filled(
       if (!tighter) break;
       limit = tighter;
       room.notes.reset(mark);
-      pages = openedAt(content, from, x);
-      run = pages.page({ ...room, ...limit, x }, nameOf(from));
+      ({ run, pages } = runOf(content, name, from, { ...room, ...limit, x }));
     }
   }
   const { next } = run;
@@ -147,9 +146,30 @@ function filled(
       : next === 'table'
         ? { block, offset: 0 }
         : { block, offset: 0, row: rowPlace(content, next, from, { ...room, ...limit }, rules) };
-  if (end?.row) pausedTables.set(content, { end, x, pages });
+  if (end?.row && pages) pausedTables.set(content, { end, x, pages });
   if (!end && !from?.row && staysWhole(content)) wholes.set(content, { x: room.x, y: room.y, run });
   return placedOf(block, from, run, end);
+}
+
+/** The page from `from` in `room`: the one kept, or a new one with the table that it opened. */
+function runOf(
+  content: TableContent,
+  name: string,
+  from: FlowPlace | null,
+  room: TableRunRoom
+): { readonly run: TableRun; readonly pages: TablePages | null } {
+  const kept = keptRun(content.memory, name, from, room);
+  if (kept) return { run: kept, pages: null };
+  const paused = pausedTables.get(content);
+  const goesOn = from?.row && paused?.x === room.x && sameFlowPlace(paused.end, from);
+  // A run goes on once. Another page from the same place opens the table again.
+  if (goesOn) pausedTables.delete(content);
+  const pages = goesOn ? paused.pages : openedAt(content, from, room.x);
+  const { carried, row } = from?.row ?? {};
+  const first = carried?.since ? carried.since.from?.row : row;
+  const at = first === undefined ? 0 : (rowOrdinals(content.structure!).get(first) ?? 0);
+  const run = keepRun(content.memory, name, from, room, at, (place) => pages.page(place, name));
+  return { run, pages };
 }
 
 /** What footnotes leave the rows of a page. Each search step makes it tighter, so it ends. */

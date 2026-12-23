@@ -1,10 +1,23 @@
 import type { TableFlowDeps } from './semantic-table-layout.ts';
+import type { TableFlowCursor } from './table-flow-cursor.ts';
 import type { SemanticTableRow, SemanticTableStructure } from './semantic-table.ts';
 import type { TableRowFragmentRecord } from './semantic-records.ts';
 import type { CellContentInsets } from './table-cell-geometry.ts';
 import { prepareTerminalBorderPlan, sameTerminalContent } from './table-terminal-border-plan.ts';
 import { closingRowDeps, exactTerminalBorderPt } from './table-exact-terminal-border.ts';
 import { firstRowContentDeps } from './table-fragment-content-insets.ts';
+
+/** The table moves on to the next column or page before a row of it stands on this one. */
+export function* movesOn(
+  { leavesPage }: Pick<TableFlowCursor, 'leavesPage'>,
+  advance: () => void
+): Generator<void> {
+  if (leavesPage) {
+    leavesPage('table');
+    yield;
+  }
+  advance();
+}
 
 /** Enough vertical room to lay a positioned table as one visual object on its anchor sheet. */
 export const POSITIONED_TABLE_LAYOUT_BOTTOM_PT = Number.MAX_SAFE_INTEGER / 1024;

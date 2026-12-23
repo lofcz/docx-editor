@@ -40,6 +40,7 @@ import {
   type TableFlowDeps,
 } from './semantic-table-layout.ts';
 import type { SemanticTableRow, SemanticTableStructure } from './semantic-table.ts';
+import type { RowBoxesOfTable } from './table-row-probe-reuse.ts';
 import type { RowVMergeLayoutOptions } from './table-vmerge-heights.ts';
 import type {
   BlockFragmentRecord,
@@ -158,13 +159,18 @@ export function createFlowHeaderReuse(input: {
   readonly deps: TableFlowDeps;
   readonly left: () => number;
   readonly rowHeightOf: (row: SemanticTableRow, top: number, deps: TableFlowDeps) => number;
-  readonly rowProbes: { forget(): void };
+  readonly rowProbes: { forget(): void; readonly boxes?: RowBoxesOfTable | undefined };
   /** Positioned, out-of-flow and pinned tables, and spaced cells, take nothing kept. */
   readonly admitted: boolean;
 }): FlowHeaderReuse {
   const { structure, headerRows, deps, left, rowHeightOf, rowProbes } = input;
+  // Rows that are boxes are kept from page to page, the header rows with them.
+  const { boxes } = rowProbes;
   const eligible =
-    input.admitted && structure.cellSpacingPt === 0 && ordinaryHeaderRows(headerRows, deps);
+    input.admitted &&
+    !boxes &&
+    structure.cellSpacingPt === 0 &&
+    ordinaryHeaderRows(headerRows, deps);
   const zonesFree = (): boolean => !deps.pageExclusionZones?.().length;
   const replay = (keys: readonly string[]): void => {
     for (const key of keys) {
@@ -234,6 +240,8 @@ export function createFlowHeaderReuse(input: {
     },
 
     place(asRepeat, bordered, index, row, top, rowDeps, options) {
+      const boxed = options ? null : boxes?.place(row, left(), top, rowDeps, asRepeat);
+      if (boxed) return boxed;
       const fresh = (): LayoutRowBoundedResult =>
         layoutRowFragment(
           row,
@@ -321,7 +329,7 @@ function stampedAs(record: TableRowFragmentRecord, occurrence: string): boolean 
  * `record` with each line's id made by `deps.nextLineId` for this occurrence, in placement
  * order: cells, then blocks, then lines, as row placement assigns them.
  */
-function restamped(
+export function restamped(
   record: TableRowFragmentRecord,
   deps: TableFlowDeps,
   occurrence: string

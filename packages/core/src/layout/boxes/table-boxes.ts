@@ -16,6 +16,7 @@ import { rowKeepsWithNext } from '../table-row-keeps.ts';
 import { createTableVMergeResolveBudget } from '../table-vmerge.ts';
 import type { BlockBox, BoxInput, BoxRead, RowProfile, TableProfile } from './block-box.ts';
 import { tableSpacingFacts } from './neighbour-spacing.ts';
+import { emptyMemory, memoryAfter, type TableMemory } from './table-memory.ts';
 
 /** What the tables of a section are laid out with. */
 export interface TableBoxInputs {
@@ -34,6 +35,8 @@ export interface TableContent {
   readonly deps: TableFlowDeps;
   /** How far the view moves the table in from the left edge of its column. */
   readonly insetPt: number;
+  /** What the pages of this table keep for the next ones. */
+  readonly memory: TableMemory;
   /** Starts another placement: its bounds are whole again, and `part` names its line ids. */
   begin(part: string): void;
 }
@@ -62,7 +65,8 @@ function contentOf(
   table: OoxmlElement,
   widthPt: number,
   insetPt: number,
-  inputs: TableBoxInputs
+  inputs: TableBoxInputs,
+  before: TableContent | null
 ): TableContent {
   const borderOwnershipBudget = createTableBorderOwnershipBudget();
   const vMergeResolveBudget = createTableVMergeResolveBudget();
@@ -76,21 +80,26 @@ function contentOf(
     vMergeResolveBudget,
     pageOccurrenceKey: () => occurrence,
   };
+  const structure = readTableStructure(
+    table,
+    widthPt,
+    0,
+    deps.styleCascade,
+    deps.displayMode,
+    deps.revisionAuthorFilter,
+    deps.compatibilityMode,
+    autofitContextOf(deps)
+  );
   return {
     table,
     widthPt,
     insetPt,
     deps,
-    structure: readTableStructure(
-      table,
-      widthPt,
-      0,
-      deps.styleCascade,
-      deps.displayMode,
-      deps.revisionAuthorFilter,
-      deps.compatibilityMode,
-      autofitContextOf(deps)
-    ),
+    structure,
+    memory:
+      before?.structure && structure
+        ? memoryAfter(before.structure, before.memory, structure)
+        : emptyMemory(),
     begin(part) {
       occurrence = part;
       borderOwnershipBudget.intervalsRemaining = intervalsRemaining;
@@ -137,6 +146,8 @@ function profileOf(content: TableContent): TableProfile {
 
 export class TableBoxes {
   private readonly boxes = new WeakMap<OoxmlElement, TableBox>();
+  /** The last box of each table, whose rows and pages an edited table goes on with. */
+  private readonly last = new Map<string, WeakRef<TableBox>>();
   private current: TableBoxInputs | null = null;
 
   /** A pass begins. Boxes from another environment are made again when somebody asks. */
@@ -148,25 +159,41 @@ export class TableBoxes {
   boxOf(table: OoxmlElement, widthPt: number, insetPt = 0): TableBox {
     if (!this.current) throw new Error('No pass has entered this section');
     const { environment, deps } = this.current;
-    const known = this.boxes.get(table);
     const reads = markerReads(table, deps);
-    if (
-      known?.input.widthPt === widthPt &&
-      tableContentOf(known.profile).insetPt === insetPt &&
-      known.input.environment === environment &&
-      known.reads.length === reads.length &&
-      known.reads.every((read, at) => sameMarker(read, reads[at]!))
-    )
-      return known;
+    const edge = edgeOf(table, deps);
+    /** All but the table's own content is as it was. */
+    const stands = (box: TableBox | undefined): box is TableBox =>
+      box?.input.widthPt === widthPt &&
+      tableContentOf(box.profile).insetPt === insetPt &&
+      box.input.environment === environment &&
+      sameEdge(edgeOf(table, tableContentOf(box.profile).deps), edge) &&
+      box.reads.length === reads.length &&
+      box.reads.every((read, at) => sameMarker(read, reads[at]!));
+    const known = this.boxes.get(table);
+    if (stands(known)) return known;
+    const last = this.last.get(table.id)?.deref();
+    const before = stands(last) ? tableContentOf(last.profile) : null;
     const box: TableBox = {
       input: { block: table.id, content: table, widthPt, environment },
-      profile: profileOf(contentOf(table, widthPt, insetPt, this.current)),
+      profile: profileOf(contentOf(table, widthPt, insetPt, this.current, before)),
       reads,
     };
     this.boxes.set(table, box);
+    this.last.set(table.id, new WeakRef(box));
     return box;
   }
 }
+
+/** What the first cell reads from outside the table: the block above, and the document's start. */
+function edgeOf(table: OoxmlElement, deps: TableFlowDeps) {
+  const { rowId, paragraph } = tableOpening(table, deps);
+  const lead = rowId === undefined ? undefined : deps.tableTopLeads?.get(rowId);
+  const opensDocument = paragraph !== undefined && paragraph.id === deps.documentFirstParagraphId;
+  return { style: lead?.style, opensDocument };
+}
+
+const sameEdge = (left: ReturnType<typeof edgeOf>, right: ReturnType<typeof edgeOf>): boolean =>
+  left.style === right.style && left.opensDocument === right.opensDocument;
 
 const sameMarker = (left: BoxRead, right: BoxRead): boolean =>
   left.kind === 'list-marker' && right.kind === 'list-marker' && left.text === right.text;

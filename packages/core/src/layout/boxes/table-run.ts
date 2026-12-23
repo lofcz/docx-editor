@@ -4,7 +4,9 @@
 import type { BlockFragmentRecord, TableFragmentRecord } from '../semantic-records.ts';
 import type { TableFlowCursor, TablePageOpening } from '../table-flow-cursor.ts';
 import { paginateTableInFlowSteps } from '../table-flow-pagination.ts';
+import { leadingHeaderRows } from '../table-header-group-start.ts';
 import type { TableResume } from '../table-page-restart.ts';
+import type { ReadHorizon } from '../table-read-horizon.ts';
 import type { TableContent } from './table-boxes.ts';
 
 /** The place on the page, in its content box. */
@@ -35,14 +37,15 @@ export interface TableRun {
    * complete.
    */
   readonly next: 'table' | TablePageOpening | null;
+  /** The last row that the decisions of this page read; no end when they read past the table. */
+  readonly through: number;
 }
-
-/** Ends the pagination of a table that moves on before a row of it stands on the page. */
-class PageEnd extends Error {}
 
 const ordinals = new WeakMap<object, Map<string, number>>();
 /** The place of every row. The paginator counts rows as it places them, which gives the same. */
-function rowOrdinals(structure: NonNullable<TableContent['structure']>): Map<string, number> {
+export function rowOrdinals(
+  structure: NonNullable<TableContent['structure']>
+): Map<string, number> {
   let known = ordinals.get(structure);
   if (!known) {
     known = new Map(structure.rows.map(({ id }, at) => [id, at]));
@@ -63,16 +66,17 @@ export interface TablePages {
 export function tablePages(content: TableContent, start: TableRunStart | null): TablePages {
   const { table, structure, deps, widthPt } = content;
   if (!structure || structure.rows.length === 0)
-    return { page: ({ y }) => ({ fragment: null, y, next: null }) };
+    return { page: ({ y }) => ({ fragment: null, y, next: null, through: Infinity }) };
+  const { rowBoxes } = content.memory;
+  const grid = { cols: structure.columnWidthsPt, cellSpacingPt: structure.cellSpacingPt };
   let room: TableRunRoom | null = null;
   const here = (): TableRunRoom => room!;
-  const end = new PageEnd();
   const holdsContent = (top: number): boolean => here().pageHoldsContent || top > 0;
   let fragment: BlockFragmentRecord | null = null;
-  let next: TablePageOpening | null = null;
+  let next: TableRun['next'] = null;
+  let horizon: Pick<ReadHorizon, 'through'> | null = null;
   // The paginator advances after it paused, so the room is already that of the next page.
   const advance = (): void => {
-    if (!next) throw end;
     next = null;
     flow.cursorY = here().y;
   };
@@ -105,6 +109,14 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     leavesPage: (opening) => {
       next = opening;
     },
+    rowBoxes: {
+      heightOf: (row, left, rowDeps) => rowBoxes.heightOf(row, { ...grid, left }, rowDeps, deps),
+      place: (row, left, top, rowDeps, asRepeat) =>
+        rowBoxes.place(row, { ...grid, left }, top, rowDeps, deps, asRepeat),
+    },
+    readsRows: (read) => {
+      horizon = read;
+    },
     ...(start
       ? {
           resume: {
@@ -118,15 +130,20 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
   };
   const steps = paginateTableInFlowSteps(table, flow);
   const run = (): TableRun['next'] => {
-    try {
-      for (;;) {
-        if (steps.next().done) return null;
-        if (next) return next;
-      }
-    } catch (error) {
-      if (error !== end) throw error;
-      return 'table';
+    for (;;) {
+      if (steps.next().done) return null;
+      if (next) return next;
     }
+  };
+  // The paginator tells what it reads of the body rows. It reads the header rows in any case.
+  const headers = leadingHeaderRows(structure).length;
+  /** The header rows, those of the page, the one that did not fit, and the row after it. */
+  const lastRead = (placed: TableFragmentRecord | null, opens: TableRun['next']): number => {
+    if (opens === null) return Infinity;
+    const at = rowOrdinals(structure);
+    const last = opens === 'table' ? placed?.rows.at(-1)?.id : opens.row.id;
+    const { through } = (horizon as Pick<ReadHorizon, 'through'> | null) ?? { through: 0 };
+    return Math.max(headers, through, ((last === undefined ? undefined : at.get(last)) ?? 0) + 1);
   };
   return {
     page(given, part) {
@@ -135,7 +152,8 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
       fragment = null;
       content.begin(part);
       const opens = run();
-      return { fragment: fragment as TableFragmentRecord | null, y: flow.cursorY, next: opens };
+      const placed = fragment as TableFragmentRecord | null;
+      return { fragment: placed, y: flow.cursorY, next: opens, through: lastRead(placed, opens) };
     },
   };
 }

@@ -80,7 +80,11 @@ import type {
 } from './table-flow-cursor.ts';
 export type { TableFlowCursor, TableFlowPlacementResult } from './table-flow-cursor.ts';
 type RepeatAdmission = (bodyTop: number) => boolean;
-import { cachedRowHeights, POSITIONED_TABLE_LAYOUT_BOTTOM_PT } from './table-flow-row-state.ts';
+import {
+  cachedRowHeights,
+  movesOn,
+  POSITIONED_TABLE_LAYOUT_BOTTOM_PT,
+} from './table-flow-row-state.ts';
 
 /**
  * Lay out one top-level table with OOXML-aligned row pagination.
@@ -127,7 +131,7 @@ export function* paginateTableInFlowSteps(
     rowStartsPage(structure, 0, styleCascade, flow.compatibilityMode) &&
     flow.pageHoldsContent(flow.cursorY)
   ) {
-    flow.advancePage();
+    yield* movesOn(flow, flow.advancePage);
   }
   const bodyCursorY = flow.cursorY;
   const verticalFrames = outOfFlow ? verticalAnchorFrames() : undefined;
@@ -158,8 +162,8 @@ export function* paginateTableInFlowSteps(
   const rowProbes = createRowProbeReuse(
     structure.columnWidthsPt,
     structure.cellSpacingPt,
-    // A page that is filled alone follows from its own inputs, never from an earlier pass.
-    flow.leavesPage ? undefined : takePreviousRows(table, flowDeps)
+    flow.leavesPage ? undefined : takePreviousRows(table, flowDeps),
+    flow.rowBoxes
   );
   // Out-of-cell floats (`layoutInCell="0"` before mode 15) keep the place the unpushed table
   // gives them and push the rows that touch them; see `table-out-of-cell-floats.ts`. Only
@@ -170,8 +174,7 @@ export function* paginateTableInFlowSteps(
       : planOutOfCellFloats(structure, table.id, tableLeft, flow.cursorY, cellDeps);
   if (resume && floats) return { outOfFlow: false, restartRefused: true };
   const tableDeps = terminal.tableTerminalDeps(structure, floats?.deps ?? cellDeps);
-  // Declare this after `tableDeps`. A parameter default that names a later `const` is
-  // valid, but some downstream minifiers bind it to another variable in the bundle.
+  // After `tableDeps`: some minifiers bind a default that names a later `const` to another one.
   /** One row's natural height at the current table origin, without the terminal rule. */
   const rowHeightOf = (row: SemanticTableRow, top = flow.cursorY, deps = tableDeps): number =>
     rowProbes.measure(row, tableLeft, top, deps) - terminal.exactTerminalBorderPt(row, deps);
@@ -297,14 +300,11 @@ export function* paginateTableInFlowSteps(
     repeatedPlan = undefined;
   };
 
-  /**
-   * Place the contiguous leading header rows as one group. Never splits the group across
-   * pages; a continuation omits the repeat when it would leave its pending body row stuck.
-   */
-  const placeHeaderGroup = (
+  /** Place the leading header rows as one group, which no page splits. A repeat gives way to its row. */
+  const placeHeaderGroup = function* (
     asRepeat: boolean,
-    admitsBodyAfter?: (bodyTop: number) => boolean
-  ): void => {
+    admitsBodyAfter?: RepeatAdmission
+  ): Generator<void> {
     if (headerRows.length === 0) return;
     const candidate = asRepeat ? prepareRepeat?.() : undefined;
     if (candidate === null) return;
@@ -312,17 +312,15 @@ export function* paginateTableInFlowSteps(
       headerMerged && !candidate ? headerPlanAt(flow.cursorY) : undefined;
     let plan = planAt();
     let groupHeight = candidate?.headerHeight ?? plan?.heightPt ?? headerGroupHeight;
-    // `breakForContinuation` already advanced to the target region before asking for a repeat.
-    // If that region cannot carry the group, keep it for the pending body row instead of skipping
-    // a usable nonzero-origin continuous-section column.
+    // A repeat is asked for after the flow advanced. A region that cannot carry the group stays
+    // for the pending body row, also a continuous section's column that starts below 0.
     if (asRepeat && flow.cursorY + groupHeight > contentHeight() + 0.001) return;
     if (flow.cursorY + groupHeight > contentHeight() + 0.001 && flow.cursorY > 0) {
       closeTableFragment();
-      advanceColumn();
+      yield* movesOn(flow, advanceColumn);
       tableLeft = originX();
-      // The cursor, not 0: a same-sheet column advance opens at the column REGION top
-      // (a continuous section shares its sheet), and a fragment box anchored at 0 would
-      // stretch over whatever the earlier section already painted above the region.
+      // The cursor, not 0: a column of a continuous section opens below the earlier section, and
+      // a fragment box from 0 would stretch over what that section painted.
       fragmentTop = flow.cursorY;
       clearAuthoredHeader();
       plan = planAt();
@@ -386,17 +384,18 @@ export function* paginateTableInFlowSteps(
     }
     if (newPage) flow.advancePage();
     else advanceColumn();
-    openContinuation(admitsBodyAfter, repeat);
+    yield* openContinuation(admitsBodyAfter, repeat);
   };
   /** Open the fragment of the column or page the flow just advanced to, or resumes at. */
-  const openContinuation = (admitsBodyAfter: RepeatAdmission | undefined, repeat: boolean) => {
+  const openContinuation = function* (
+    admitsBodyAfter: RepeatAdmission | undefined,
+    repeat: boolean
+  ): Generator<void> {
     const flowState = flow.pageStartState?.();
     tableLeft = originX();
-    // See placeHeaderGroup: the new fragment opens at the advanced cursor, which is the
-    // column region top on a shared sheet and 0 only when a fresh page was opened.
     fragmentTop = flow.cursorY;
     clearance?.clearPending(repeat && headerRows.length > 0 ? headerGroupHeight : 0);
-    if (repeat) placeHeaderGroup(true, admitsBodyAfter);
+    if (repeat) yield* placeHeaderGroup(true, admitsBodyAfter);
     // A fragment opens with only its repeat, so no rows here means the repeat was left out.
     repeatOmitted = repeatsEnabled && headerRows.length > 0 && rows.length === 0;
     pendingStart = pageStartAt?.(repeat, flowState);
@@ -406,6 +405,7 @@ export function* paginateTableInFlowSteps(
   const pageBand = () => Math.max(contentHeight(), flow.unreservedContentHeight?.() ?? 0);
   // The rows read so far, recorded at each page start (`table-read-horizon.ts`).
   const horizon = createReadHorizon(structure, resume?.readThrough);
+  flow.readsRows?.(horizon);
   /** Kept-row pricing over `candidates` (`table-row-keeps.ts`); `first` overrides one row's height. */
   const keptSource = (
     candidates: readonly SemanticTableRow[],
@@ -445,7 +445,7 @@ export function* paginateTableInFlowSteps(
       (start === 'kept' && headerGroupMoves(body(), room, fresh))
     ) {
       closeTableFragment();
-      advanceColumn();
+      yield* movesOn(flow, advanceColumn);
       tableLeft = originX();
       fragmentTop = flow.cursorY;
     }
@@ -462,7 +462,7 @@ export function* paginateTableInFlowSteps(
         fragmentTop = flow.cursorY;
       }
       if (headerRows.length > 0) clearAuthoredHeader();
-      placeHeaderGroup(false);
+      yield* placeHeaderGroup(false);
     }
   }
 
@@ -734,7 +734,7 @@ export function* paginateTableInFlowSteps(
     if (resumed) {
       // The page opening reads the heights measured where the row stood before it moved.
       ({ naturalHeight, baselineBodyHeight } = resume);
-      openContinuation(admitsRepeatedHeaders, resume.repeat);
+      yield* openContinuation(admitsRepeatedHeaders, resume.repeat);
       if (isContinuation) fragmentCarry.current.continuedAt(bodyRowIndex, flow.cursorY);
       else {
         movedToFreshPage = true;

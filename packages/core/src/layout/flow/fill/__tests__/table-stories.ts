@@ -87,7 +87,7 @@ export function story(seed: number, mix: Mix): string {
 }
 
 /** Records without the names that count parts and lines, with rounded numbers. */
-function plain(value: unknown, key = ''): unknown {
+export function plain(value: unknown, key = ''): unknown {
   if (key === 'id' || key === 'fragmentIndex') return undefined;
   if (typeof value === 'number') return Math.round(value * 1000) / 1000;
   if (Array.isArray(value)) return value.map((item) => plain(item));
