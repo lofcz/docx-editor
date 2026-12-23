@@ -1,4 +1,4 @@
-// Pages from the flow are the pages of today's driver, record by record, fresh and after edits.
+// Text, tables and their keep rules in the page flow, fresh and after edits.
 
 import { expect, setDefaultTimeout, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
@@ -11,9 +11,13 @@ import {
   type SemanticLayout,
 } from '../../index.ts';
 import { flowRoutes } from '../legacy-routes.ts';
+import { pageOutline } from './page-outline.ts';
+import { storedPages } from './stored-pages.ts';
 import { randomFrom } from './toy-story.ts';
 
 setDefaultTimeout(120_000);
+
+const stored = storedPages(import.meta.dir, 'section-flow');
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const geometry = {
@@ -100,16 +104,12 @@ const shown = ({ pages }: SemanticLayout): unknown =>
     )
   );
 
-test('fresh pages equal those of the driver', () => {
+test('fresh pages stand where they stood', () => {
   flowRoutes.clear();
   for (let seed = 1; seed <= 30; seed += 1) {
     const part = load(story(randomFrom(seed)));
     for (const compatibilityMode of [15, 12])
-      expect({ seed, compatibilityMode, pages: shown(lay(part, { compatibilityMode })) }).toEqual({
-        seed,
-        compatibilityMode,
-        pages: shown(lay(part, { compatibilityMode, comparedDriver: true })),
-      });
+      stored.expect(`${seed}/${compatibilityMode}`, pageOutline(lay(part, { compatibilityMode })));
   }
   expect([...flowRoutes]).toEqual([['flow', 60]]);
 });

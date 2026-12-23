@@ -1,5 +1,5 @@
-// Whole documents through the layout entry: sections, columns, headers and notes, against the
-// old driver, fresh and after edits.
+// Whole documents through the layout entry: sections, columns, headers and notes, fresh and after
+// edits. Pages that hold only endnotes count for the section before them (SECTIONPAGES).
 
 import { expect, setDefaultTimeout, test } from 'bun:test';
 import type { OoxmlPart } from '@docx-editor.dev/core/store';
@@ -8,9 +8,13 @@ import { createLayoutSession, layoutSemanticDocument } from '../../index.ts';
 import { snapshotLayoutSession } from '../../layout-session-snapshot.ts';
 import { flowRoutes } from '../legacy-routes.ts';
 import { document, shown, type Wanted } from './document-stories.ts';
+import { pageOutline } from './page-outline.ts';
+import { storedPages } from './stored-pages.ts';
 import { randomFrom } from './toy-story.ts';
 
 setDefaultTimeout(120_000);
+
+const stored = storedPages(import.meta.dir, 'document-flow');
 
 type Random = ReturnType<typeof randomFrom>;
 
@@ -26,41 +30,24 @@ const KINDS: readonly (readonly [string, Wanted, number])[] = [
 /**
  * Documents with a continuous section that restarts its numbers and puts nothing on the sheet that
  * it shares. Its first page shows the number that the section starts at (`w:pgNumType/@w:start`,
- * ECMA-376 Part 1, 17.6.12). The old driver shows the next one there.
+ * ECMA-376 Part 1, 17.6.12). The engine before showed the next one there.
  */
 const RESTARTS: Readonly<Record<string, readonly number[]>> = {
   sections: [23, 24],
   'sections with headers': [32],
 };
 
-/**
- * Pages that hold only endnotes count for the section they follow, on each of its pages. The old
- * driver counts them on some of its pages.
- */
-const withoutSectionSizes = (pages: ReturnType<typeof shown>) =>
-  pages.map(({ hasBodyPageFields: _fields, pageFieldSource, ...page }) => ({
-    ...page,
-    number: (pageFieldSource as { readonly pageNumber?: number } | undefined)?.pageNumber,
-  }));
-
-// Notes together with columns are compared in `sections-and-notes.test.ts` and in the filler.
+// Notes together with columns are stored in `columns-and-notes.test.ts`.
 for (const [name, wanted, seeds] of KINDS.filter(([kind]) => kind !== 'everything'))
-  test(`${name}: fresh pages equal those of the old driver`, () => {
+  test(`${name}: fresh pages stand where they stood`, () => {
     flowRoutes.clear();
     for (let seed = 1; seed <= seeds; seed += 1) {
       const { part, options } = document(seed, wanted);
-      const [old, pages] = [{ ...options, comparedDriver: true as const }, options]
-        .map((own) => shown(layoutSemanticDocument(part, 1, own)))
-        .map((own) => (wanted.notes ? withoutSectionSizes(own) : own));
-      if (!RESTARTS[name]?.includes(seed)) {
-        expect({ seed, pages }).toEqual({ seed, pages: old });
-        continue;
-      }
-      const numbers = [old!, pages!].map((own) =>
-        own.map((page) => (page as { pageFieldSource?: { pageNumber: number } }).pageFieldSource?.pageNumber)
+      stored.expect(
+        `${name} ${seed}`,
+        pageOutline(layoutSemanticDocument(part, 1, options)),
+        RESTARTS[name]?.includes(seed) ? 'restart' : undefined
       );
-      const first = numbers[0]!.findIndex((number, at) => number !== numbers[1]![at]);
-      expect(numbers[1]![first]).toBe(numbers[0]![first]! - 1);
     }
     expect([...flowRoutes]).toEqual([['flow', seeds]]);
   });
