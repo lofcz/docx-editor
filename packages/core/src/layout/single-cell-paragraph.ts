@@ -2,6 +2,7 @@
 // Keep an ordinary one-line w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) in
 // a w:tc (CT_Tc, §17.4.65) only while its measured line remains in the cache.
 import type { OoxmlElement } from '../store/package/ooxml-tree.ts';
+import { blockReservationToken } from './block-reservations.ts';
 import { rowsClearOutOfCellFloats } from './cell-anchor-layout.ts';
 import { cellBreakKeyPartsMatch } from './cell-break-key.ts';
 import { matchingCellLine } from './cell-line-memory.ts';
@@ -58,7 +59,7 @@ export function repeatSingleCellParagraph(
   options: CellParagraphPlacementOptions
 ) {
   const key = lastKey.get(paragraph);
-  if (!key || !deps.cache) return;
+  if (!key || !deps.cache || blockReservationToken(deps.blockReservations, paragraph.id)) return;
   const lines = readOnlyBreakCache(deps.cache)?.get(key);
   const placed = lines && singleCellPlacements.get(lines);
   if (!placed || placed.originX !== originX) return;

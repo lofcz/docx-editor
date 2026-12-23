@@ -4,7 +4,7 @@
 // flow finds the changed run by that.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
-import { insetTableColumn, paragraphRoom } from '../block-reservations.ts';
+import { insetTableColumn, paragraphRoom, reservationTokenOf } from '../block-reservations.ts';
 import { changedRun, withRun } from '../block-run.ts';
 import type { BlockBox } from '../boxes/block-box.ts';
 import { blockTokens, rowTokens } from '../boxes/block-tokens.ts';
@@ -292,7 +292,8 @@ export class FlowBlocks {
   private tableBox(section: PreparedSection, table: OoxmlElement): BlockBox {
     const { left, width } = tableColumn(section, table.id);
     const { options, refFields } = section.context;
-    const tokens = blockTokens(table, options, refFields);
+    const tokens =
+      blockTokens(table, options, refFields) + reservationTokenOf(options.blockReservations, table);
     return this.tables.boxOf(table, width, left - section.column.left, tokens, (row) =>
       rowTokens(row, options, refFields)
     );

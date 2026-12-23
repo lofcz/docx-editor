@@ -84,6 +84,8 @@ export interface TableFlowDeps {
    */
   readonly defaultTabStopPt?: number;
   readonly compatibilityMode?: number;
+  /** The room that the view keeps for widgets over paragraphs. Body tables alone have it. */
+  readonly blockReservations?: import('./block-reservations.ts').BlockReservations;
   /** Only set in a header or footer. Before mode 15, only its table cells wrap text. */
   readonly headerFooterAnchorsWrapText?: boolean;
   readonly outOfCellFloatParagraphs?: ReadonlySet<string>; // see table-out-of-cell-floats.ts

@@ -13,7 +13,7 @@ import { sameListLayout } from './list-marker-reuse.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
 import { changedListItemIds } from './near-list-items.ts';
 import { savedBreakAfterMark } from './saved-page-boundary.ts';
-import { blockReservationToken } from './block-reservations.ts';
+import { reservationTokenOf } from './block-reservations.ts';
 import { sectionPrepassInputsMatch, type SectionPrepassInputs } from './section-prepass-inputs.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
 
@@ -65,9 +65,9 @@ function keepsEntry(
     before === after &&
     sectionPrepassInputsMatch(previous, { ...inputs, blockReservations, projectionEpoch })
   )
-    return ({ id }) =>
-      blockReservationToken(blockReservations, id) ===
-      blockReservationToken(inputs.blockReservations, id);
+    return (block) =>
+      reservationTokenOf(blockReservations, block) ===
+      reservationTokenOf(inputs.blockReservations, block);
   return null;
 }
 

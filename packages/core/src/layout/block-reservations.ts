@@ -1,5 +1,6 @@
-// Block reservations: extra flow height a host reserves after one body paragraph, so a
-// rendered widget taller than its native Word fallback pushes the following content down.
+// Block reservations: extra flow height a host reserves after one body paragraph or one paragraph
+// in a cell, so a rendered widget taller than its native Word fallback pushes the following
+// content down. In a cell it counts as content, so the row grows with it.
 //
 // A LAYOUT INPUT, never a document edit. Nothing here writes the model, enters history,
 // crosses collaboration, or reaches a saved file: the surface supplies reservations to live
@@ -9,10 +10,14 @@
 // Units are points, the unit body flow positions in. Values are quantized to a quarter
 // point so a measurement that wobbles by float noise does not relayout the document.
 
-import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import type { OoxmlElement, OoxmlNode } from '@docx-editor.dev/core/store';
 import type { ResolvedListItem } from './list-resolve.ts';
 import type { ParagraphKeeps } from './pagination-keeps.ts';
 import { resolveParagraphLayoutInputs, type StyleCascadeTable } from './style-cascade.ts';
+import {
+  aggregateParagraphTokensForTableBlock,
+  createTableRowTokenStore,
+} from './table-paragraph-tokens.ts';
 
 /** Upper bound for one reservation: a few pages. Larger answers are host bugs. */
 export const MAX_BLOCK_RESERVATION_PT = 4 * 1584;
@@ -81,6 +86,22 @@ export function blockReservationToken(
     (extra > 0 ? `|reserve:${extra}` : '') +
     (inset ? `|inset:${inset.left},${inset.right},${inset.top ?? 0},${inset.bottom ?? 0}` : '')
   );
+}
+
+const rowTokens = createTableRowTokenStore();
+
+/** {@link blockReservationToken} of a block and of the paragraphs in its cells. */
+export function reservationTokenOf(
+  reservations: BlockReservations | undefined,
+  block: OoxmlElement
+): string {
+  if (!reservations) return '';
+  const own = blockReservationToken(reservations, block.id);
+  if (block.kind !== 'table') return own;
+  const ofParagraph = (paragraph: OoxmlNode): string =>
+    paragraph.kind === 'paragraph' ? blockReservationToken(reservations, paragraph.id) : '';
+  const reuse = { rows: rowTokens, scope: reservations, epoch: '' };
+  return own + aggregateParagraphTokensForTableBlock(block, ofParagraph, reuse);
 }
 
 /** Narrowest text column an inset leaves: one inch. A wider inset is ignored. */
@@ -180,6 +201,39 @@ export function reservedAfterOf(
   paragraphId: string
 ): number {
   return reservations?.extraAfter(paragraphId) ?? 0;
+}
+
+/** What the widget over a paragraph in a cell asks of its page. */
+interface CellWidgetRoom {
+  /** The room below the last line and the space after it, as far as the page has it. */
+  readonly after: number;
+  /** The paragraph goes to the next page as a whole: a widget is painted once. */
+  readonly movesOn: boolean;
+}
+
+const NO_WIDGET: CellWidgetRoom = { after: 0, movesOn: false };
+
+/**
+ * The widget over a paragraph in a cell, whose placed lines end at `bottom`. What does not fit goes
+ * on with its paragraph, as in the text. A page that the paragraph `opens` keeps it, and cuts the
+ * widget at its bottom.
+ */
+export function cellWidgetRoom(
+  reservations: BlockReservations | undefined,
+  entry: Parameters<typeof paragraphReservation>[1],
+  lines: readonly { readonly height: number }[],
+  at: {
+    readonly bottom: number;
+    readonly pageBottom: number;
+    readonly complete: boolean;
+    readonly opens: boolean;
+  }
+): CellWidgetRoom {
+  const { bottom, pageBottom, complete, opens } = at;
+  const after = paragraphReservation(reservations, entry, lines, () => pageBottom);
+  if (after <= 0) return NO_WIDGET;
+  const left = complete ? Math.max(0, pageBottom - bottom) : 0;
+  return { after: Math.min(after, left), movesOn: !opens && after > left + 0.001 };
 }
 
 /** Opening widgets share the line break and column width from this paragraph layout. */

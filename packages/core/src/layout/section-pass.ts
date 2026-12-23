@@ -205,7 +205,7 @@ export function* sectionPass(
     // The RAW token, compared by the memo below so a table's kilobyte aggregate keeps its
     // identity fast path; the context joins only when a key is actually built.
     const paragraphDrawingToken = drawingTokenOf(block, options);
-    const projectionToken = `${projectionTokenOf(block, options)}${blockSpace.blockReservationToken(options.blockReservations, block.id)}|${options.paragraphLineUnitPt ?? '-'}`;
+    const projectionToken = `${projectionTokenOf(block, options)}${blockSpace.reservationTokenOf(options.blockReservations, block)}|${options.paragraphLineUnitPt ?? '-'}`;
     // A TABLE'S LIST STATE IS ITS CELLS'. `listItems` is keyed by PARAGRAPH, and a numbered
     // list that continues inside a table cell has its markers there — so reading the table's
     // own id gave an empty token, and a renumbering that left the table's flow key untouched

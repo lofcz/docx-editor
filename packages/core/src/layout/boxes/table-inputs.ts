@@ -40,6 +40,7 @@ export function tableInputsOf(
       ? { defaultTabStopPt: options.defaultTabStopPt }
       : {}),
     compatibilityMode: options.compatibilityMode,
+    ...(options.blockReservations ? { blockReservations: options.blockReservations } : {}),
     ...(options.projectLink ? { projectLink: options.projectLink } : {}),
     ...(options.projectFieldLink ? { projectFieldLink: options.projectFieldLink } : {}),
     showFieldCodes: options.showFieldCodes,

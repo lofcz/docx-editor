@@ -78,6 +78,40 @@ test('a reservation moves only the following content, by exactly its points', as
   }
 });
 
+test('a reservation in a table cell makes its row higher, and gives the height back', async () => {
+  const cell = (text: string) =>
+    `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${p(text)}</w:tc>`;
+  const row = (left: string, right: string) => `<w:tr>${cell(left)}${cell(right)}</w:tr>`;
+  const table =
+    '<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr>' +
+    '<w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>' +
+    `${row('Drawn', 'Beside')}${row('Below', 'Last')}</w:tbl>`;
+  const doc = open(docx(table + p('After')));
+  const places = () => ['Drawn', 'Beside', 'Below', 'After'].map((text) => doc.yOf(text));
+  try {
+    const before = places();
+    doc.surface.setBlockReservations(new Map([[doc.idOf('Drawn'), 100]]));
+    await settle();
+    expect(places()).toEqual([before[0]!, before[1]!, before[2]! + 100, before[3]! + 100]);
+    const painted = doc.surface
+      .hostElement()
+      .querySelector<HTMLElement>(`[data-paragraph-id="${doc.idOf('Below')}"]`);
+    expect(painted).not.toBeNull();
+    // Typing beside the widget keeps its room.
+    doc.surface.setSelection({
+      anchor: { paragraphId: doc.idOf('Beside'), offset: 6 },
+      head: { paragraphId: doc.idOf('Beside'), offset: 6 },
+    });
+    doc.surface.type('s');
+    expect(doc.yOf('After')).toBe(before[3]! + 100);
+    doc.surface.setBlockReservations(new Map());
+    await settle();
+    expect([doc.yOf('Below'), doc.yOf('After')]).toEqual([before[2]!, before[3]!]);
+  } finally {
+    doc.close();
+  }
+});
+
 test('contextual spacing never absorbs a reservation', async () => {
   const doc = open(docx(contextual('One') + contextual('Two') + contextual('Three')));
   try {

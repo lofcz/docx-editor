@@ -3,6 +3,7 @@
 // other block.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
+import { blockReservationToken } from '../block-reservations.ts';
 import type { RefFieldContext } from '../field-ref.ts';
 import { refTokenForTableBlock } from '../field-ref.ts';
 import { drawingTokenForTableBlockMemo } from '../inline-drawing-source.ts';
@@ -57,10 +58,12 @@ export function projectionTokenOf(
   );
 }
 
+type Reservations = Pick<BlockLayoutOptions, 'blockReservations'>;
+
 /** All of them for one row of a table, to tell which rows of it another value changes. */
 export function rowTokens(
   row: OoxmlElement,
-  options: DrawingTokens & ProjectionTokens,
+  options: DrawingTokens & ProjectionTokens & Reservations,
   refFields: RefFieldContext | undefined
 ): string {
   const tokens = [options.drawingLayoutToken ?? ''];
@@ -68,6 +71,9 @@ export function rowTokens(
     tokens.push(
       options.drawingTokenForParagraph?.(paragraph) ?? '',
       options.projectionTokenForParagraph?.(paragraph) ?? '',
+      (paragraph.kind === 'paragraph' &&
+        blockReservationToken(options.blockReservations, paragraph.id)) ||
+        '',
       (paragraph.kind === 'paragraph' && refFields?.tokenForParagraph(paragraph.id)) || ''
     );
   return tokens.some((token) => token !== '') ? framedTokenJoin(tokens) : '';

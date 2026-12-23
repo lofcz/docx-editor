@@ -21,6 +21,7 @@ import {
   withCellFloatBox,
   type CellParagraphRestart,
 } from './cell-float-tables.ts';
+import { cellWidgetRoom } from './block-reservations.ts';
 import { anchorsAnyDrawing } from './drawing-placement-exclusion.ts';
 import { paragraphIsRtl } from './rtl-paragraph.ts';
 import { tocLinkRangesOf } from './toc-link-formatting.ts';
@@ -538,6 +539,7 @@ function placeCellParagraph(
   const hasDrawings = !!(paragraphContentFlags(paragraph) & DRAWING);
   const anchorFit = hasDrawings ? cellAnchorPageFit(paragraph, deps, top, options) : null;
   let probeY = y;
+  let probeBottom = y;
   for (let lineIndex = lineStart; lineIndex < lines.length; lineIndex += 1) {
     const pendingLine = lines[lineIndex]!;
     const isLastLine = lineIndex === lines.length - 1;
@@ -570,17 +572,30 @@ function placeCellParagraph(
     if (!cellLineFits(requiredBottom, maxBottom, probeY + skipBefore, collapseHeight, options)) {
       if (placesOversizedLine(options, deps, lineTops.length)) {
         lineTops.push(probeY);
+        probeBottom = requiredBottom;
         isOverFloat = skipBefore > 0;
       }
       break;
     }
     if (anchorFit?.(pendingLine, probeY + skipBefore, lineTops.length)) break;
     lineTops.push(probeY + skipBefore);
+    probeBottom = requiredBottom;
     if (!collapsed) probeY += skipBefore + pendingLine.height;
   }
   let lineEnd = lineStart + lineTops.length;
+  const widget =
+    deps.blockReservations && !collapseHeight && !options?.clipOverflow
+      ? cellWidgetRoom(deps.blockReservations, { paragraph, available }, lines, {
+          bottom: probeBottom,
+          pageBottom: maxBottom,
+          complete: lineEnd === lines.length,
+          opens: !startsParagraph || placesOversizedLine(options, deps, 0),
+        })
+      : undefined;
+  if (widget?.movesOn) lineEnd = lineStart;
   // Legacy table flow ignores widow control even when the paragraph enables it.
   if (
+    !widget?.movesOn &&
     lineEnd < lines.length &&
     hasCompatibilityRule(deps.compatibilityMode, 'tableParagraphWidowControl') &&
     options?.applyWidowControl !== false
@@ -936,7 +951,7 @@ function placeCellParagraph(
   }
   return {
     fragment,
-    bottom: placedBottom,
+    bottom: placedBottom + (widget?.after ?? 0),
     spaceAfter: deps.styleCascade?.fixedParagraphSpacing ? 0 : appliedAfter,
     nextLineIndex: priorLineCount + nextLineIndex,
     nextStartOffset: lines[nextLineIndex]?.start ?? lines.at(-1)!.end,
