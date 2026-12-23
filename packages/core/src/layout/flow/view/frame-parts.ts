@@ -22,7 +22,14 @@ export function withFrames(
   const page = [...fragments];
   for (const frame of frames) {
     const own = frame.kind === 'table' ? anchorOf(frame) : placeOf(frame);
-    const at = page.findIndex((fragment) => placeOf(fragment) > own);
+    // Its anchor can be on a later page, and then a later table of that anchor can stand in the run.
+    const at = page.findIndex(
+      (fragment) =>
+        placeOf(fragment) > own ||
+        (frame.kind === 'table' &&
+          fragment.kind === 'table' &&
+          placeOf(fragment) > positionOf(frame.tableId))
+    );
     page.splice(at < 0 ? page.length : at, 0, frame);
   }
   return page;
