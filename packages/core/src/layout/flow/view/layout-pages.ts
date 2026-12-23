@@ -313,18 +313,14 @@ function holds(page: PageRecord, { block, offset }: FlowPlace): boolean {
 }
 
 /** The pages of a layout that follows no other. */
-export function pagesFrom(
-  driver: readonly PageRecord[],
-  revision: number,
-  settled = true
-): LayoutPages {
+export function pagesFrom(driver: readonly PageRecord[], revision: number): LayoutPages {
   let before: PageRecord | undefined;
   const entries = driver.map((page) => {
     const entry = entryOf(page, before);
     before = page;
     return entry;
   });
-  return new LayoutPages(revision, PersistentSequence.from(SHEET_SUMS, entries), driver, settled, {
+  return new LayoutPages(revision, PersistentSequence.from(SHEET_SUMS, entries), driver, true, {
     places: new SequenceLocator(({ id }) => id),
     names: null,
     scans: 0,
@@ -411,14 +407,10 @@ export function followPages(
   previous: LayoutPages,
   driver: readonly PageRecord[],
   revision: number,
-  settled = true,
-  changed?: readonly number[]
+  settled = true
 ): LayoutPages {
   let { sheets } = previous;
-  let runs: readonly SequenceChange[] = [];
-  if (changed && driver.length === previous.driver.length)
-    runs = changed.map((at) => ({ from: at, to: at + 1, nextFrom: at, nextTo: at + 1 }));
-  else if (driver !== previous.driver) runs = changedRuns(previous.driver, driver);
+  const runs = driver === previous.driver ? [] : changedRuns(previous.driver, driver);
   // From the end, so the places of the earlier runs stay valid.
   for (const { from, to, nextFrom, nextTo } of [...runs].reverse()) {
     const pages = driver.slice(nextFrom, nextTo);

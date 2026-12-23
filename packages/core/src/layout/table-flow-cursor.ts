@@ -8,7 +8,6 @@ import type { TableVerticalAnchorFrames } from './table-float-position.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
 import type { BlockFragmentRecord } from './semantic-records.ts';
-import type { HeaderGroupPlan } from './table-header-vmerge.ts';
 
 /** The row that opens the next page, and what this page knows of it. */
 export interface TablePageOpening {
@@ -40,8 +39,6 @@ export interface TableResume extends Pick<
   /** Index into the paginator's body rows of the row the page opens with. */
   readonly bodyRowIndex: number;
   readonly fragmentIndex: number;
-  /** The header group's height and whether a merge plans it. Absent: planned at the page top. */
-  readonly headerPlan?: Pick<HeaderGroupPlan, 'heightPt' | 'planned'>;
   /** The opening row's cells where the page before cut them. Absent: the row starts here. */
   readonly cursors?: readonly CellPlaceCursor[] | undefined;
   /** Row ordinals of the rows placed on the earlier pages; the paginator adds to it. */

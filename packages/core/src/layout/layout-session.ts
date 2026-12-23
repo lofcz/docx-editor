@@ -33,10 +33,10 @@ export interface LayoutSessionStats {
 export interface LayoutSession {
   /** @internal Mutable across passes; a caller only creates one and passes it back. */
   previous: SemanticLayout | null;
-  /** The prepared blocks of the section (`section-blocks.ts`), read and written by its pass. */
-  prepass: unknown;
+  /** The prepared blocks of the section, read and written by its pass. @internal */
+  prepass: import('./section-blocks.ts').SectionBlocks | null;
   /** The boxes of this section's paragraphs, and where they stand. @internal */
-  boxes?: import('./boxes/section-boxes.ts').SectionBoxes | null;
+  boxes?: import('./boxes/paragraph-boxes.ts').ParagraphBoxes | null;
   /** The pages of the whole body in the page flow (`flow/story-layout.ts`). @internal */
   story?: import('./flow/story-layout.ts').StoryState | null;
   stats: LayoutSessionStats;

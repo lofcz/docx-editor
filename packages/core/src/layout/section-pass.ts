@@ -7,7 +7,7 @@
 import { isContentControlPlaceholder } from './content-control-placeholder.ts';
 import { styleSeparatorToken } from './style-separator-group.ts';
 import { drawingTokenOf, projectionTokenOf, refTokenOf } from './boxes/block-tokens.ts';
-import * as sectionBoxes from './boxes/section-boxes.ts';
+import { enterSectionBoxes } from './boxes/section-boxes.ts';
 import type { ParagraphLinesContext } from './boxes/paragraph-lines.ts';
 import { resolveParagraphFrame } from './paragraph-drop-cap.ts';
 import { hasFurnitureDrawingExclusions } from './furniture-drawing-exclusion.ts';
@@ -43,7 +43,7 @@ import { preparedBlocks, preparedKeyScope } from './prepared-block-memo.ts';
 import { tableOpening } from './table-opening.ts';
 import type { BlockLayoutOptions } from './semantic-layout-options.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
-import { sectionBlocks, type SectionBlocks } from './section-blocks.ts';
+import { sectionBlocks } from './section-blocks.ts';
 import { sectionFeatures, type SectionFeatures } from './section-features.ts';
 import { tableInputsOf } from './boxes/table-inputs.ts';
 import type { PreparedSection } from './flow/flow-blocks.ts';
@@ -377,7 +377,7 @@ export function* sectionPass(
   };
   const { framePolicy, drawingEpoch, baseProjectionEpoch, projectionEpoch } =
     sectionPrep.prepassEpochs(options, columns.count, hasInlineDrawingContext);
-  const blocksMemo = session?.prepass as SectionBlocks | null | undefined;
+  const blocksMemo = session?.prepass;
   const blocks = yield* sectionBlocks(blocksMemo, {
     bodies,
     listItems,
@@ -425,23 +425,18 @@ export function* sectionPass(
     hostedStory,
     firstLineSlotOf: createListFirstLineMetrics(listItems, measurer),
   };
-  const paragraphBoxes = sectionBoxes.enterSectionBoxes(session, blocks, epochsKnown, {
-    context: linesContext,
-    cache,
-    listItems,
-    columns,
-  });
-
-  const tableInputs = tableInputsOf(linesContext, cache, blocks, blocksMemo?.prepared);
-  sectionBoxes.keepTableInputs(session, tableInputs);
 
   const section: PassedSection = {
     features: yield* sectionFeatures(bodies, options, contentWidthForReflow),
     wrapsFurniture: hasFurnitureDrawingExclusions(options.furniture),
     prepared: blocks.prepared,
-    boxes: paragraphBoxes,
+    boxes: enterSectionBoxes(session, blocks, epochsKnown, {
+      context: linesContext,
+      cache,
+      listItems,
+    }),
     context: linesContext,
-    tables: tableInputs,
+    tables: tableInputsOf(linesContext, cache, blocks, blocksMemo?.prepared),
     listItems,
     column: { left: columns.lefts[0]!, width: contentWidth },
     joins: leadingBreakGroups.joins,

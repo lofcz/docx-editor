@@ -1,9 +1,7 @@
-// The prepass shapes one section's block flow reads: each block prepared once per width and
-// producer, and the section-wide results kept on the session between passes.
+// What the flow of a section reads of a block: prepared once per width and producer, and kept on
+// the session between passes (`section-blocks.ts`).
 import type { OoxmlElement, OoxmlProperty } from '@docx-editor.dev/core/store';
-import type { BlockReservations } from './block-reservations.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
-import type { NumberingIndex } from './numbering-index.ts';
 import type { ParagraphKeeps } from './pagination-keeps.ts';
 import type { ParagraphFrame } from './paragraph-frame.ts';
 import type { Alignment } from './paragraph-flow.ts';
@@ -13,8 +11,6 @@ import type {
   ParagraphSpacing,
 } from './paragraph-style.ts';
 import type { ResolvedTabStops } from './paragraph-tabs.ts';
-import type { StyleCascadeTable } from './style-cascade.ts';
-import type { PositionedTableFlowPolicy } from './table-float-exclusion.ts';
 
 /** Prepass results by block node, valid while the width and producer both hold. */
 export type PreparedBlock =
@@ -58,47 +54,3 @@ export type PreparedBlock =
       /** Where the table starts in the view of the flow (`table-opening.ts`). */
       readonly opening?: import('./table-opening.ts').TableOpening;
     };
-
-/**
- * One section's whole prepass — prepared entries, cache keys, flow keys and document
- * order — kept on the section's {@link LayoutSession} and reused verbatim while every
- * input it derives from is unchanged. Stored through the session's opaque `prepass` slot.
- */
-export interface SectionPrepass {
-  /** Ownership of the prepared break keys. */
-  readonly keyScope?: object;
-  /** Anchor membership and break eligibility derived from the prepared section blocks. */
-  readonly positioned: PositionedTableFlowPolicy;
-  /** Frame admission depends on column policy and probe-disabled paragraph IDs. */
-  readonly framePolicy: string;
-  readonly bodies: readonly OoxmlElement[];
-  readonly producer: string;
-  readonly contentWidth: number;
-  readonly styleCascade: StyleCascadeTable | undefined;
-  readonly listItems: ReadonlyMap<string, ResolvedListItem> | undefined;
-  /**
-   * The numbering index `hostedTextboxListToken` reads. Compared by IDENTITY: a story with
-   * no numbered paragraphs of its own can host a text box whose list a numbering edit
-   * renumbers, and then `listItems` is the same (empty) map while every hosted token in
-   * `entry.key` is stale.
-   */
-  readonly numberingIndex: NumberingIndex | undefined;
-  readonly drawingEpoch: string;
-  readonly baseProjectionEpoch: string;
-  readonly blockReservations: BlockReservations | undefined;
-  readonly projectionEpoch: string;
-  readonly prepared: PreparedBlock[];
-  readonly keys: string[];
-  readonly paragraphDocumentOrder: { ranks?: ReadonlyMap<string, number> };
-  /** Bare marks immediately before a recorded text boundary. */
-  readonly savedMarks: ReadonlySet<number>;
-  readonly keepsNext: boolean[];
-  readonly tocToken: string;
-  /**
-   * The story-wide REF values token. Compared WHOLE, like {@link tocToken} and for the same
-   * shape of reason: a renumbering edit in one section moves a REF value painted in another
-   * whose blocks and list map are identity-unchanged, so no per-section input sees it.
-   */
-  readonly refToken: string;
-  readonly flowKeys: string[];
-}

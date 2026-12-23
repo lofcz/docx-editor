@@ -177,8 +177,7 @@ export function* paginateTableInFlowSteps(
     planHeaderGroup(structure, headerRows, () => tableLeft, top, tableDeps, rowHeightOf);
   // A header prefix taller than a true fresh page lays out as ordinary rows; a note reservation
   // only shrinks an advisory band and must never split an otherwise valid prefix.
-  const { heightPt: headerGroupHeight, planned: headerMerged } =
-    resume?.headerPlan ?? headerPlanAt(flow.cursorY);
+  const { heightPt: headerGroupHeight, planned: headerMerged } = headerPlanAt(flow.cursorY);
   let initialHeaderGroupDegraded =
     resume?.headerGroupDegraded ??
     headerGroupHeight > (flow.unreservedContentHeight?.() ?? contentHeight()) + 0.001;

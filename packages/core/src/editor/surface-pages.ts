@@ -375,14 +375,8 @@ export interface SurfaceExtent {
   readonly height: number;
   readonly pageOffsetX: ReadonlyMap<number, number>;
   readonly placement: SheetPlacement;
-  /** The measured pages with a table wider than the paper. */
-  readonly wideTables: readonly WideTablePage[];
 }
 
-interface WideTablePage {
-  readonly page: PageView;
-  readonly spill: ReturnType<typeof tableSpill>;
-}
 const noTableSpill = { left: 0, right: 0 };
 const tableSpills = new WeakMap<SheetRecord, { left: number; right: number }>();
 function tableSpill(page: SheetRecord) {
@@ -428,7 +422,7 @@ export function surfaceExtent(
   const measured = materialize ?? Array.from({ length: pages.count }, (_, index) => index);
   let width = 0;
   let narrowest = Infinity;
-  const wideTables: WideTablePage[] = [];
+  const wideTables: { page: PageView; spill: ReturnType<typeof tableSpill> }[] = [];
   for (const index of measured) {
     const page = pages.page(index);
     if (!page) continue;
@@ -454,7 +448,6 @@ export function surfaceExtent(
     height: pages.height.value,
     placement,
     pageOffsetX: new PageOffsets(pages, placement, measured),
-    wideTables,
   };
 }
 

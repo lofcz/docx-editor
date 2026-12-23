@@ -11,7 +11,7 @@ import { createFixedMeasurer, createLayoutSession, layoutSemanticDocument } from
 import { resolveListAutoSpacing } from '../../list-auto-spacing.ts';
 import { buildNumberingIndex } from '../../numbering-index.ts';
 import { paragraphSpacing } from '../../paragraph-style.ts';
-import type { PreparedBlock, SectionPrepass } from '../../section-prepass-types.ts';
+import type { PreparedBlock } from '../../section-prepass-types.ts';
 import { buildStyleCascadeTable, type StyleCascadeTable } from '../../style-cascade.ts';
 import { tableOpening } from '../../table-opening.ts';
 import {
@@ -131,10 +131,10 @@ describe('the space between neighbours', () => {
         styleCascade: styles,
         session,
       });
-      const { prepared } = session.prepass as SectionPrepass;
+      const { prepared } = session.prepass!;
       const [above, block] = prepared.map((entry) => {
         if (entry.kind !== 'paragraph') throw new Error('no paragraph');
-        return session.boxes!.paragraphs.boxOf(entry);
+        return session.boxes!.boxOf(entry);
       });
       const settings = { spacesAddUp: false, opensDocument: false };
       return {
@@ -220,7 +220,7 @@ describe('the space between neighbours', () => {
       numberingIndex,
       session,
     });
-    const { prepared } = session.prepass as SectionPrepass;
+    const { prepared } = session.prepass!;
     expect(prepared.length).toBeGreaterThan(10);
     const spaces = factSpaces(prepared, styles);
     // The pass keeps the blocks as they are on their own. The spacing of a list is their neighbours'.

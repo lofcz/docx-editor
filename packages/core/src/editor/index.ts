@@ -721,7 +721,6 @@ export {
   type PaperRange,
 } from './paper-pages.ts';
 export {
-  paperMarkup,
   paperMarkupParts,
   printPaperPages,
   type PaperMarkup,

@@ -4,6 +4,7 @@
 import { expect, test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
 import { randomFrom } from '../../flow/__tests__/toy-story.ts';
+import { tableBoxesOf } from '../../flow/fill/__tests__/box-source.ts';
 import { story } from '../../flow/fill/__tests__/table-stories.ts';
 import {
   createFixedMeasurer,
@@ -11,10 +12,9 @@ import {
   createParagraphLayoutCache,
   layoutSemanticDocument,
 } from '../../index.ts';
-import type { SectionPrepass } from '../../section-prepass-types.ts';
 import { initialCellCursors } from '../../table-cell-cursor.ts';
 import { probeRowFragmentProgress } from '../../table-row-progress-probe.ts';
-import { TableBoxes, tableContentOf } from '../table-boxes.ts';
+import { tableContentOf } from '../table-boxes.ts';
 import { TableRowBoxes } from '../table-row-boxes.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -35,9 +35,8 @@ function tablesOf(seed: number, compatibilityMode: number) {
   const session = createLayoutSession();
   const cache = createParagraphLayoutCache<never>();
   layoutSemanticDocument(read.part, 1, { measurer, geometry, compatibilityMode, session, cache });
-  const { prepared, contentWidth } = session.prepass as SectionPrepass;
-  const boxes = new TableBoxes();
-  boxes.enter(session.boxes!.tables!);
+  const { prepared, contentWidth } = session.prepass!;
+  const boxes = tableBoxesOf(session);
   return prepared.flatMap((entry) =>
     entry.kind === 'table' ? tableContentOf(boxes.boxOf(entry.table, contentWidth).profile) : []
   );

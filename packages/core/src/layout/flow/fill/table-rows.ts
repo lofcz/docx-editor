@@ -441,7 +441,6 @@ function placedOf(
     },
     y,
     end,
-    endsPage: false,
     moved: next !== null && fragment === null,
     ...(newPage ? { newPage } : {}),
   };

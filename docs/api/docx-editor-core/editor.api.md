@@ -4788,9 +4788,6 @@ export interface PaperMarkup {
 }
 
 // @public
-export function paperMarkup(pages: PaperPages, reference: (id: string) => string, options?: PaperPrintOptions): Promise<PaperMarkup>;
-
-// @public
 export interface PaperPages {
     current(): SemanticLayout | null;
     dispose(): void;
@@ -6605,7 +6602,6 @@ export interface SurfaceExtent {
     readonly height: number;
     // (undocumented)
     readonly pageOffsetX: ReadonlyMap<number, number>;
-    readonly wideTables: readonly WideTablePage[];
     // (undocumented)
     readonly width: number;
 }

@@ -1,11 +1,11 @@
 // The page filler over the boxes of a session that laid the story out.
 
 import type { BlockReservations } from '../../../block-reservations.ts';
-import type { SectionPrepass } from '../../../section-prepass-types.ts';
 import type { LayoutSession } from '../../../layout-session.ts';
 import type { PageGeometry } from '../../../page-geometry.ts';
 import type { BlockBox } from '../../../boxes/block-box.ts';
 import { TableBoxes } from '../../../boxes/table-boxes.ts';
+import { tableInputsOf } from '../../../boxes/table-inputs.ts';
 import { spaceBeside } from '../../../boxes/neighbour-spacing.ts';
 import { endsFlow, type FlowToken } from '../../flow-token.ts';
 import type { PageFill } from '../../page-entry.ts';
@@ -19,16 +19,26 @@ const roomOf = (reservations: BlockReservations, id: string): NonNullable<FlowBl
   bottom: reservations.insetOf?.(id)?.bottom ?? 0,
 });
 
+/** Boxes for the tables of a session, which are placed with what its paragraphs were laid out with. */
+export function tableBoxesOf(session: LayoutSession): TableBoxes {
+  const { context, cache, environment } = session.boxes!.inputs;
+  const boxes = new TableBoxes();
+  boxes.enter({
+    environment,
+    deps: tableInputsOf(context, cache, session.prepass!),
+  });
+  return boxes;
+}
+
 /** The body blocks of a session that laid out one section of paragraphs and tables. */
 export function flowBlocks(
   session: LayoutSession,
   rules: FlowRules,
   reservations?: BlockReservations
 ): readonly FlowBlock[] {
-  const { prepared, contentWidth } = session.prepass as SectionPrepass;
-  const { paragraphs, tables } = session.boxes!;
-  const tableBoxes = new TableBoxes();
-  if (tables) tableBoxes.enter(tables);
+  const { prepared, contentWidth } = session.prepass!;
+  const paragraphs = session.boxes!;
+  const tableBoxes = tableBoxesOf(session);
   const boxes: BlockBox[] = prepared.map((entry) =>
     entry.kind === 'paragraph'
       ? paragraphs.boxOf(entry)

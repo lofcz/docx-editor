@@ -25,20 +25,16 @@ export function pagesOf(layout: SemanticLayout): LayoutPages {
   return pages;
 }
 
-/**
- * `next` was made from `previous`. Unsettled: some of its pages can still change. `changed` are
- * the only pages that differ, in order, when the maker knows them: count and numbers are the same.
- */
+/** `next` was made from `previous`. Unsettled: some of its pages can still change. */
 export function followLayout(
   previous: SemanticLayout,
   next: SemanticLayout,
-  settled = true,
-  changed?: readonly number[]
+  settled: boolean
 ): LayoutPages {
   const before = pagesOf(previous);
   const pages = known.get(next);
   if (pages?.sharesWith(before) && pages.settled === settled) return pages;
-  const followed = followPages(before, next.pages, next.revision, settled, changed);
+  const followed = followPages(before, next.pages, next.revision, settled);
   known.set(next, followed);
   return followed;
 }

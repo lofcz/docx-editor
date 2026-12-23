@@ -14,4 +14,3 @@ export {
 // they are re-exported from `semantic-layout.ts`, the import site every caller already has.
 export { type HeaderFooterVariantName, type PageFurniture } from './page-furniture-insets.ts';
 export type { SemanticLayoutOptions, BlockLayoutOptions } from './semantic-layout-options.ts';
-export type { SectionPrepass } from './section-prepass-types.ts';

@@ -43,8 +43,6 @@ export interface TablePlaced {
   readonly end: FlowPlace | null;
   /** The table goes on on a new page, not in the next column. */
   readonly newPage?: true;
-  /** The content after the table starts on the next page although it might fit here. */
-  readonly endsPage: boolean;
   /** A keep rule moved the start of the table. */
   readonly moved: boolean;
 }

@@ -12,7 +12,7 @@ import { createFixedMeasurer } from '../../layout/fixed-measurer.ts';
 import { measuredParagraphTestRecorder } from '../../layout/paragraph-break-request.ts';
 import type { SemanticLayout } from '../../layout/semantic-records.ts';
 import { openPaperPages } from '../paper-pages.ts';
-import { paperMarkup, paperMarkupParts, type PaperMarkupPart } from '../paper-print.ts';
+import { paperMarkupParts, type PaperMarkupPart } from '../paper-print.ts';
 import { mountPaperView } from '../paper-view.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
 import { updateSurfaceMeasurement } from '../surface-measurement.ts';
@@ -154,7 +154,8 @@ test('a long document leaves in parts that hold every page once', async () => {
   expect(total).toBeGreaterThan(2);
   const words = (html: string) => [...html.matchAll(/Paragraph \d+/g)].map(([word]) => word);
   const reference = (id: string) => `https://files.invalid/${id}`;
-  const whole = await paperMarkup(pages, reference);
+  const all = await Array.fromAsync(paperMarkupParts(pages, reference, { pagesPerPart: total }));
+  expect(all).toHaveLength(1);
   const parts: PaperMarkupPart[] = [];
   for await (const part of paperMarkupParts(pages, reference, { pagesPerPart: 2 })) {
     // The sheets of a part are gone before the next one is built.
@@ -168,7 +169,7 @@ test('a long document leaves in parts that hold every page once', async () => {
       total,
     ])
   );
-  expect(parts.flatMap(({ html }) => words(html))).toEqual(words(whole.html));
+  expect(parts.flatMap(({ html }) => words(html))).toEqual(words(all[0]!.html));
 
   // One state of the document in all parts, or none.
   const changed = async () => {

@@ -37,7 +37,7 @@ function numbering(nums: number) {
   );
 }
 
-test('a list toggle keeps the paragraph order and matches a fresh layout', () => {
+test('a list toggle matches a fresh layout', () => {
   const rows = Array.from(
     { length: 4 },
     (_, index) => `<w:tr>${cell(`r${index}a`)}${cell(`r${index}b`)}</w:tr>`
@@ -52,7 +52,6 @@ test('a list toggle keeps the paragraph order and matches a fresh layout', () =>
   const measurer = createFixedMeasurer(5, 12);
   const session = createLayoutSession();
   layoutSemanticDocument(part, 0, { measurer, session, numberingIndex: numbering(1) });
-  const before = (session.prepass as { paragraphDocumentOrder: unknown }).paragraphDocumentOrder;
 
   const target = part.root.children[0]!;
   if (target.kind === 'textValue') throw new Error('Missing body');
@@ -64,8 +63,6 @@ test('a list toggle keeps the paragraph order and matches a fresh layout', () =>
   if (!listed.ok) throw new Error(listed.reason);
   const index = numbering(2);
   const live = layoutSemanticDocument(listed.part, 1, { measurer, session, numberingIndex: index });
-  const after = (session.prepass as { paragraphDocumentOrder: unknown }).paragraphDocumentOrder;
-  expect(after).toBe(before);
   const cold = layoutSemanticDocument(listed.part, 1, {
     measurer,
     session: createLayoutSession(),

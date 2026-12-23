@@ -47,7 +47,6 @@ test('counts the blocks with each feature', () => {
     frames: 1,
     floatingTables: 1,
     notes: 2,
-    sectionMarks: 0,
     wraps: 2,
   });
 });

@@ -97,28 +97,13 @@ export interface PaperMarkupPart extends PaperMarkup {
 }
 
 /**
- * The sheets of `pages` as markup for a browser elsewhere, such as a PDF service. `reference`
- * gives the address under which that browser finds the resource `id` (`r1`, `r2`, …).
- * Only the faces that the text needs are resources.
- * @public
- */
-export async function paperMarkup(
-  pages: PaperPages,
-  reference: (id: string) => string,
-  options: PaperPrintOptions = {}
-): Promise<PaperMarkup> {
-  for await (const part of paperMarkupParts(pages, reference, {
-    ...options,
-    pagesPerPart: Number.POSITIVE_INFINITY,
-  }))
-    return part;
-  throw new Error('The document has no pages.');
-}
-
-/**
- * {@link paperMarkup} of a long document, `pagesPerPart` pages at a time. The sheets of a part
- * are gone before the next one is built, so the memory they take does not grow with the document.
- * A font or picture that several parts use is the same resource, with the same id, in each.
+ * The sheets of `pages` as markup for a browser elsewhere, such as a PDF service, `pagesPerPart`
+ * pages at a time. The sheets of a part are gone before the next one is built, so the memory they
+ * take does not grow with the document.
+ *
+ * `reference` gives the address under which that browser finds the resource `id` (`r1`, `r2`, …).
+ * Only the faces that the text needs are resources. A font or picture that several parts use is the
+ * same resource, with the same id, in each.
  *
  * All parts show one state of the document. The iteration ends with an error when the document
  * changes before its last part.

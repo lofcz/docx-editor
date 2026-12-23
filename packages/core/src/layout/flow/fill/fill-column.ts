@@ -390,7 +390,7 @@ class ColumnRun {
     this.y = this.lowest = table.y;
     this.rowsEnd = this.endOfRows(table) ?? this.rowsEnd;
     if (table.end) return { end: token(table.end), why: table.newPage ? 'page-break' : 'full' };
-    return table.endsPage ? this.afterBlock('full') : undefined;
+    return undefined;
   }
 
   /** Below the rows of a table on this page. Null for rows that no page can hold. */

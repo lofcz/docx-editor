@@ -41,25 +41,6 @@ export function contains(node: OoxmlNode, id: string): boolean {
   return node.children.some((child) => contains(child, id));
 }
 
-/** Whether the element holding a text value is a `w:t` or a `w:delText`. */
-export function textKindOfValue(root: OoxmlNode, valueId: string): 'text' | 'deletedText' {
-  const walk = (node: OoxmlNode): 'text' | 'deletedText' | null => {
-    if (node.kind === 'textValue') return null;
-    if (
-      (node.kind === 'text' || node.kind === 'deletedText') &&
-      node.children.some((child) => child.id === valueId)
-    ) {
-      return node.kind;
-    }
-    for (const child of node.children) {
-      const found = walk(child);
-      if (found) return found;
-    }
-    return null;
-  };
-  return walk(root) ?? 'text';
-}
-
 interface RunSpan {
   readonly runId: string;
   readonly start: number;

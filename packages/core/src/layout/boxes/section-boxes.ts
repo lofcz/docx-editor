@@ -1,55 +1,26 @@
-// The boxes that one section of the old driver keeps between its passes, and what they depend on.
+// The paragraph boxes that a section keeps from one layout to the next, and what they depend on.
 
 import type { LayoutSession } from '../layout-session.ts';
 import type { SectionPrepassInputs } from '../section-prepass-inputs.ts';
-import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { ParagraphBoxes, type ParagraphBoxInputs } from './paragraph-boxes.ts';
-
-export interface SectionBoxes {
-  readonly paragraphs: ParagraphBoxes;
-  readonly columns: number;
-  /** The left edge of the first column. */
-  readonly columnX: number;
-  /** What a table row is placed with, from the last pass that placed any block. */
-  readonly tables?: { readonly environment: string; readonly deps: TableFlowDeps };
-}
-
-type SectionInputs = Omit<ParagraphBoxInputs, 'environment'> & {
-  readonly columns: { readonly count: number; readonly lefts: readonly number[] };
-};
 
 /** A pass begins over the section of `session`. A layout without a session keeps no boxes. */
 export function enterSectionBoxes(
   session: LayoutSession | undefined,
   prepass: SectionPrepassInputs,
   epochsKnown: boolean,
-  { columns, ...inputs }: SectionInputs
+  inputs: Omit<ParagraphBoxInputs, 'environment'>
 ): ParagraphBoxes {
-  const paragraphs = session?.boxes?.paragraphs ?? new ParagraphBoxes();
+  const boxes = session?.boxes ?? new ParagraphBoxes();
+  if (session) session.boxes = boxes;
   const environment = boxEnvironment(
     prepass,
     inputs.context.options.inlineDrawingLayout !== undefined,
     inputs.cache,
     epochsKnown
   );
-  paragraphs.enter({ ...inputs, environment });
-  // A pass that finds nothing changed ends before it makes the inputs of tables.
-  const tables = session?.boxes?.tables;
-  if (session)
-    session.boxes = {
-      paragraphs,
-      columns: columns.count,
-      columnX: columns.lefts[0]!,
-      ...(tables?.environment === environment ? { tables } : {}),
-    };
-  return paragraphs;
-}
-
-/** Keeps what the pass places table rows with (`tableInputsOf`). */
-export function keepTableInputs(session: LayoutSession | undefined, deps: TableFlowDeps): void {
-  if (!session?.boxes) return;
-  const { environment } = session.boxes.paragraphs.inputs;
-  session.boxes = { ...session.boxes, tables: { environment, deps } };
+  boxes.enter({ ...inputs, environment });
+  return boxes;
 }
 
 const names = new WeakMap<object, number>();

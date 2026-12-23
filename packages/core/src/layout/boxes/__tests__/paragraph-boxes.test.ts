@@ -13,7 +13,6 @@ import {
   type SemanticLayout,
 } from '../../index.ts';
 import { measuredParagraphTestRecorder } from '../../paragraph-break-request.ts';
-import type { SectionPrepass } from '../../section-prepass-types.ts';
 import { LINE_FLAGS } from '../block-box.ts';
 import type { PreparedParagraph } from '../paragraph-lines.ts';
 import { profileChange } from '../profile-change.ts';
@@ -57,13 +56,13 @@ function open(body: string): Laid {
   return { part, session, lay };
 }
 
-const preparedOf = (session: LayoutSession) => (session.prepass as SectionPrepass).prepared;
+const preparedOf = (session: LayoutSession) => session.prepass!.prepared;
 function paragraphAt(session: LayoutSession, at: number): PreparedParagraph {
   const entry = preparedOf(session)[at];
   if (entry?.kind !== 'paragraph') throw new Error('no paragraph');
   return entry;
 }
-const boxesOf = (session: LayoutSession) => session.boxes!.paragraphs;
+const boxesOf = (session: LayoutSession) => session.boxes!;
 
 const DOCUMENT =
   paragraph(text(words(9)), '<w:spacing w:before="120" w:line="360" w:lineRule="auto"/>') +

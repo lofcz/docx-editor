@@ -15,7 +15,6 @@ import type { LayoutSession } from './layout-session.ts';
 import type { LayoutSteps } from './layout-steps.ts';
 import { hasStyleFrames, isFramedBlock } from './paragraph-frame-exclusion.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
-import { paragraphSectionNode } from './section-properties.ts';
 import type { BlockLayoutOptions } from './semantic-layout-options.ts';
 import {
   LARGE_TABLE_CHILDREN,
@@ -35,8 +34,6 @@ export interface SectionFeatures {
   readonly floatingTables: number;
   /** A reference to a footnote or an endnote (17.11.14, 17.11.7), in a cell too. */
   readonly notes: number;
-  /** A paragraph that ends a section (`w:sectPr` in its properties, 17.6.18). */
-  readonly sectionMarks: number;
   /** Any of the first three that can take room from other text. */
   readonly wraps: number;
 }
@@ -49,7 +46,6 @@ const NONE: FeatureSet = {
   frames: false,
   floatingTables: false,
   notes: false,
-  sectionMarks: false,
   wraps: false,
 };
 
@@ -120,10 +116,9 @@ const isInFrame = (paragraph: OoxmlElement, { styles, width }: FeatureInputs): b
 function* featuresOf(block: OoxmlElement, inputs: FeatureInputs): LayoutSteps<FeatureSet> {
   if (block.kind === 'paragraph') {
     const frames = isInFrame(block, inputs);
-    const sectionMarks = paragraphSectionNode(block) !== undefined;
-    if (!frames && !sectionMarks && !(paragraphContentFlags(block) & (DRAWING | NOTE))) return NONE;
+    if (!frames && !(paragraphContentFlags(block) & (DRAWING | NOTE))) return NONE;
     const { anchors, notes } = contentOf([block], inputs);
-    return { ...NONE, anchors, frames, notes, sectionMarks, wraps: anchors || frames };
+    return { ...NONE, anchors, frames, notes, wraps: anchors || frames };
   }
   // Nobody can say what another block holds.
   if (block.kind !== 'table') return { ...NONE, anchors: true, wraps: true };
@@ -146,7 +141,6 @@ function* featuresOf(block: OoxmlElement, inputs: FeatureInputs): LayoutSteps<Fe
     frames: false,
     floatingTables: float !== undefined,
     notes,
-    sectionMarks: false,
     // An inline vertical position leaves the table between its neighbours.
     wraps: anchors || (float !== undefined && float.ySpec !== 'inline'),
   };
@@ -179,7 +173,6 @@ const NO_FEATURES: SectionFeatures = {
   frames: 0,
   floatingTables: 0,
   notes: 0,
-  sectionMarks: 0,
   wraps: 0,
 };
 

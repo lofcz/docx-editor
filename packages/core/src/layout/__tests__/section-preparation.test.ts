@@ -12,7 +12,7 @@ import {
   createParagraphLayoutCache,
   layoutSemanticDocument,
 } from '../index.ts';
-import type { SectionPrepass, SemanticLayoutOptions } from '../semantic-layout.ts';
+import type { SemanticLayoutOptions } from '../semantic-layout.ts';
 
 function store() {
   const loaded = readOoxmlPart(
@@ -42,7 +42,7 @@ test('retained preparation survives text edits and invalidates on projection epo
     },
   };
   layoutSemanticDocument(document.part, 1, options);
-  const before = session.prepass as SectionPrepass;
+  const before = session.prepass!;
   const paragraph = before.bodies[40]!;
   expect(
     document.transact((tx) =>
@@ -53,9 +53,8 @@ test('retained preparation survives text edits and invalidates on projection epo
   const after = layoutSemanticDocument(document.part, 2, options);
   expect(projectedIds.has(before.bodies[0]!.id)).toBe(false);
   expect(projectedIds.has(paragraph.id)).toBe(true);
-  const prepared = session.prepass as SectionPrepass;
+  const prepared = session.prepass!;
   expect(prepared.prepared[0]).toBe(before.prepared[0]);
-  expect(prepared.paragraphDocumentOrder).toBe(before.paragraphDocumentOrder);
   expect(after.pages).toEqual(
     layoutSemanticDocument(structuredClone(document.part), 2, { ...options, session: undefined })
       .pages
@@ -66,7 +65,7 @@ test('retained preparation survives text edits and invalidates on projection epo
     projectionTokenForParagraph: () => 'changed',
   };
   const projected = layoutSemanticDocument(document.part, 3, changed);
-  expect((session.prepass as SectionPrepass).prepared[0]).not.toBe(prepared.prepared[0]);
+  expect(session.prepass!.prepared[0]).not.toBe(prepared.prepared[0]);
   expect(projected.pages).toEqual(
     layoutSemanticDocument(structuredClone(document.part), 3, { ...changed, session: undefined })
       .pages
@@ -103,11 +102,11 @@ test('a column-policy transition cannot reuse a paragraph with frames disabled',
     margin: { top: 0, bottom: 0, left: 0, right: 0 },
   });
   layoutSemanticDocument(first, 0, { session, measurer, geometry: geometry(200) });
-  const previous = session.prepass as SectionPrepass;
+  const previous = session.prepass!;
   expect(previous.prepared[0]!.kind === 'paragraph' && previous.prepared[0]!.frame).toBeUndefined();
-  const options = { session, measurer, geometry: geometry(100), drawingExclusionConverged: true };
+  const options = { session, measurer, geometry: geometry(100) };
   const warm = layoutSemanticDocument(edited, 1, options);
-  const current = session.prepass as SectionPrepass;
+  const current = session.prepass!;
   expect(current.prepared[0]).not.toBe(previous.prepared[0]);
   expect(current.prepared[0]!.kind === 'paragraph' && current.prepared[0]!.frame).toBeDefined();
   expect(warm.pages).toEqual(
@@ -175,7 +174,7 @@ test('REF output reassignment cannot poison retained keys for a later target edi
     );
   };
   compareCold(part, 0);
-  const before = session.prepass as SectionPrepass;
+  const before = session.prepass!;
   // The REF output sequence stays [X, YYYYYYYYYY, YYYYYYYYYY], but REF(b)'s output
   // changes. Its paragraph node is untouched, so partial reuse needs a stronger aggregate.
   const children = body.children.map((node) =>
@@ -187,7 +186,7 @@ test('REF output reassignment cannot poison retained keys for a later target edi
   );
   children.splice(3, 0, duplicate(body.children[2]!));
   compareCold(withChildren(children), 1);
-  const reassigned = session.prepass as SectionPrepass;
+  const reassigned = session.prepass!;
   expect(reassigned.refToken).not.toBe(before.refToken);
   expect(reassigned.prepared[1]).not.toBe(before.prepared[1]);
   // Restoring the late target must invalidate the earlier REF(b). A stale prepass key
