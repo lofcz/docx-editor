@@ -90,11 +90,13 @@ export class FootnoteRoom implements NoteRoom {
     /** Where the text has to end, from an earlier attempt at the same page. */
     private readonly limit: number,
     /** Notes that this page cannot hold beside its columns. Their lines open the next one. */
-    private readonly refused: ReadonlySet<string> = new Set()
+    private readonly refused: ReadonlySet<string> = new Set(),
+    /** Notes from earlier pages take only what the text leaves. */
+    textIsFirst = false
   ) {
     // While text is left, a page keeps a band for it beside notes that go on.
     const separator = notes.separators[notes.carriedSeparator];
-    this.first = this.carry(start, noteColumnBudgetPt(notes.height, separator));
+    this.first = this.carry(start, textIsFirst ? 0 : noteColumnBudgetPt(notes.height, separator));
     this.state = this.first;
   }
 
@@ -187,16 +189,29 @@ export class FootnoteRoom implements NoteRoom {
     return pieces.some(({ scope }) => scope === note) || rest.some(({ scope }) => scope === note);
   }
 
+  /**
+   * A row that stays whole ends below the notes from earlier pages and leaves no room for them.
+   * They wait, and must not take the room of the page either.
+   */
+  get leavesNoRoom(): boolean {
+    return this.textIsOverCarried() && this.beside().pieces.length === 0;
+  }
+
+  /** The notes from earlier pages, and those that wait behind them, in what the text left. */
+  private beside(): NoteState {
+    const { state, first } = this;
+    const waiting = state.rest.slice(first.rest.length);
+    const { height, separators } = this.notes;
+    const room = height - Math.max(state.fit, state.rows) - separators[state.separator];
+    return this.carry([...this.start, ...waiting], Math.max(0, room));
+  }
+
   close(): { readonly placed: PlacedNotes | null; readonly rest: readonly CarriedNote[] } {
     const { height, separators, beneathText } = this.notes;
     let { state } = this;
-    const { fit, flow, rows } = state;
-    if (this.first.rest.length > 0 || this.textIsOverCarried()) {
-      // The text took what it needs, and notes that wait take all that is left.
-      const waiting = state.rest.slice(this.first.rest.length);
-      const room = height - Math.max(fit, rows) - separators[state.separator];
-      state = this.carry([...this.start, ...waiting], Math.max(0, room));
-    }
+    const { fit, flow } = state;
+    // The text took what it needs, and notes that wait take all that is left.
+    if (this.first.rest.length > 0 || this.textIsOverCarried()) state = this.beside();
     const { pieces, rest, separator } = state;
     if (pieces.length === 0) return { placed: null, rest };
     const total = separators[separator] + state.height + state.notice;
@@ -214,10 +229,7 @@ export class FootnoteRoom implements NoteRoom {
     };
   }
 
-  /**
-   * Text that no page has more room for, a row that stays whole, runs over the notes from
-   * earlier pages. Those wait for the room below it, and so do the notes of the row.
-   */
+  /** The text ends below the band that notes from earlier pages left to it. */
   private textIsOverCarried(): boolean {
     const { pieces, fit, rows } = this.state;
     const carried = this.first.pieces.length;
@@ -417,10 +429,11 @@ export function fillBesideNotes<Text extends { readonly why: ColumnFill['why'] }
   fill: (room: NoteRoom) => Text
 ): PageWithNotes<Text> {
   const refused = new Set<string>();
+  let textIsFirst = false;
   let limit = notes.height;
   let crossing: NoteState['crossing'] | null = null;
   for (;;) {
-    const room = new FootnoteRoom(notes, start, limit, refused);
+    const room = new FootnoteRoom(notes, start, limit, refused, textIsFirst);
     const text = fill(room);
     if (text.why === 'refill') {
       // A float can ask for it too: the page then starts with that float in its place.
@@ -432,6 +445,12 @@ export function fillBesideNotes<Text extends { readonly why: ColumnFill['why'] }
     if (crossing && !refused.has(crossing.note) && !room.holds(crossing.note)) {
       // Shorter columns sent the line of that note on, so they need not be shorter for it.
       refused.add(crossing.note);
+      limit = notes.height;
+      crossing = null;
+      continue;
+    }
+    if (!textIsFirst && room.leavesNoRoom) {
+      textIsFirst = true;
       limit = notes.height;
       crossing = null;
       continue;

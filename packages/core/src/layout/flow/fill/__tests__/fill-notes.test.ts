@@ -296,6 +296,13 @@ test('the first part of a note is on the page of its line, and no note is lost',
   }
 }, 120_000);
 
+/**
+ * 'covers': a row that no page can hold ends below the note that went on from the page before. The
+ * engine before printed the note over the row. The note waits for a page with room, and the row has
+ * the whole page, so it is split where it can be and does not run off the page.
+ */
+const ROWS_DIFFER: Readonly<Record<string, 'covers'>> = { '3/12': 'covers', '13/12': 'covers' };
+
 /** The notes that the rows of a page refer to, in order. */
 const citedByRows = ({ rows }: TableFragmentRecord, compatibilityMode: number): string[] =>
   rows.flatMap((row) =>
@@ -313,7 +320,7 @@ test('no note of a table row is lost, and few stand apart from their row', () =>
   for (let seed = 1; seed <= 16; seed += 1)
     for (const mode of [15, 12]) {
       const { contents, blocks, filled } = fillStory(story(seed, 35), mode);
-      stored.expect(`rows ${seed}/${mode}`, filled);
+      stored.expect(`rows ${seed}/${mode}`, filled, ROWS_DIFFER[`${seed}/${mode}`]);
       const [cited, opened]: string[][] = [[], []];
       for (const { placed, notes } of contents) {
         const here = notes?.pieces ?? [];
