@@ -820,7 +820,8 @@ class DrawingRoom implements FloatRoom {
       this.positioned.ran(rows, region);
       this.seen = null;
       this.askFor(this.arrivals(before));
-    } else if (bottom > top)
+    } else if (rows?.positioned) this.positioned.ranWide(rows);
+    if (!rows?.floatingWrap && bottom > top)
       this.tables.push({ block: block.id, x: region.x, width: region.width, top, bottom });
     return this.asksAgain ? 'refill' : 'stays';
   }

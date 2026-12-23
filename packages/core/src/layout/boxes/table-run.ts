@@ -24,6 +24,8 @@ export interface TableRunRoom extends Partial<TableFrames> {
   following(room: number): number | null | undefined;
   /** The row that opens the next page, when this page is known and only its records are asked. */
   readonly endsBefore?: string | undefined;
+  /** Whether the anchor of a positioned table lets it break over pages. */
+  readonly mayBreak?: boolean | undefined;
 }
 
 /** The rows that opened on earlier pages, by what the token says of them. */

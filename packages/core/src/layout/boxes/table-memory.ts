@@ -3,7 +3,7 @@
 // A page of a table follows from its start, its room and the rows it reads. So the same question
 // has the same answer, and an edit in a cell leaves the answers that did not read its row.
 
-import { sameFlowPlace, type FlowPlace } from '../flow/flow-token.ts';
+import { sameData, sameFlowPlace, type FlowPlace } from '../flow/flow-token.ts';
 import type { SemanticTableStructure } from '../semantic-table.ts';
 import { leadingHeaderRows } from '../table-header-group-start.ts';
 import { changedRows } from '../table-page-restart.ts';
@@ -45,7 +45,17 @@ export function memoryAfter(
   return { rowBoxes, runs: new Map([...runs].filter(([, kept]) => stays(kept))) };
 }
 
-const ROOM = ['x', 'y', 'bottom', 'pageBottom', 'pageHoldsContent', 'endsBefore'] as const;
+const ROOM = [
+  'x',
+  'y',
+  'bottom',
+  'pageBottom',
+  'pageHoldsContent',
+  'endsBefore',
+  'mayBreak',
+] as const;
+/** What a positioned table measures from. */
+const FRAMES = ['frames', 'verticalFrames'] as const;
 
 /** The page from `from` where the table stood in the same room, or null. */
 export function keptRun(
@@ -57,6 +67,7 @@ export function keptRun(
   const kept = runs.get(name);
   return kept &&
     ROOM.every((key) => kept.room[key] === room[key]) &&
+    FRAMES.every((key) => sameData(kept.room[key], room[key])) &&
     sameFlowPlace(kept.from, from) &&
     kept.asked.every(([height, opening]) => Object.is(room.following(height), opening))
     ? kept.run
@@ -81,8 +92,12 @@ export function keepRun(
       return opening;
     },
   });
-  const { x, y, bottom, pageBottom, pageHoldsContent, endsBefore } = room;
-  const place = { x, y, bottom, pageBottom, pageHoldsContent, endsBefore };
+  const { x, y, bottom, pageBottom, pageHoldsContent, endsBefore, mayBreak } = room;
+  const { frames, verticalFrames } = room;
+  const place = {
+    ...{ x, y, bottom, pageBottom, pageHoldsContent, endsBefore, mayBreak },
+    ...(frames && verticalFrames ? { frames, verticalFrames } : {}),
+  };
   runs.set(name, { from, room: place, asked, first, run });
   return run;
 }

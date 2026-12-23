@@ -132,8 +132,8 @@ class ColumnRun {
   run(start: FlowToken): ColumnFill {
     this.after = start.spaceAfter;
     this.opensSection = start.opensSection;
-    // Keeps and borders do not join over a section break.
-    const { before } = this.reader;
+    // Keeps and borders do not join over a section break, and rows ask for nothing above them.
+    const before = start.at?.row ? undefined : this.reader.before;
     this.above = before?.section === this.region.section ? before : undefined;
     const ended: Ended = start.at ? this.blocks(start.at) : { end: token(null), why: 'story' };
     const { placed, retreats, lowest } = this;
@@ -175,7 +175,11 @@ class ColumnRun {
         return { end: token(startOf(block)), why: 'full' };
       }
       this.reader.next();
-      const starts = !from || (!from.row && !from.skipped && from.offset === startOf(block).offset);
+      // A table that only moved on is asked again whether it stands at its anchor.
+      const starts =
+        !from ||
+        from.row?.carried?.unbroken === true ||
+        (!from.row && !from.skipped && from.offset === startOf(block).offset);
       const taken = starts && floats?.takes(block, this.y, this.region, this.bottomWith);
       if (taken) {
         if (taken === 'cut') [this.after, this.opensSection] = [0, false];
@@ -262,7 +266,9 @@ class ColumnRun {
     const { emptyMark } = block.box.profile.rules;
     if (!emptyMark || emptyMark.paints) return false;
     const { columns, balances } = this.flow;
-    if (sectionMarkOf(block)) return !balances && this.region.column + 1 === columns.length;
+    // A section with nothing but its mark is not balanced (`columns/regions.ts`).
+    if (sectionMarkOf(block))
+      return (!balances || block.opensSection) && this.region.column + 1 === columns.length;
     const end = this.y + line;
     return (
       block.beforeRecordedBreak === true &&

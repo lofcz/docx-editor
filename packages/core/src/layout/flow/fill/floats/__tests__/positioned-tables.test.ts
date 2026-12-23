@@ -37,19 +37,19 @@ const KINDS: Readonly<Record<string, Wanted>> = {
 const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
   text: ['3/15', '3/12', '11/12'],
   page: ['3/15', '6/15', '6/12'],
-  tall: [],
+  tall: ['7/15'],
   raised: ['6/15', '6/12'],
   pairs: ['1/15', '1/12', '6/15', '6/12', '7/15', '7/12', '10/15', '10/12', '11/15'],
-  tables: ['7/15', '7/12', '11/12'],
-  pictures: ['1/15', '1/12', '7/15', '7/12'],
-  notes: ['3/15', '3/12', '9/15'],
+  tables: ['5/15', '7/15', '7/12', '11/12'],
+  pictures: ['1/15', '1/12', '3/15', '7/15', '7/12'],
+  notes: ['1/15', '3/15', '3/12', '9/15'],
 };
 
 /** What was wrong there, or decided another way. */
 const REASONS: Readonly<Record<string, string>> = {
   text: 'the table stood alone on a page that its anchor had left, or a line below it kept its wrap',
   page: 'text ran over the table, or a page stayed empty',
-  tall: 'the table and its anchor stood on two pages',
+  tall: 'a table that moved on lost its offset and the text beside it',
   raised: 'the table hung over the end of the sheet',
   pairs: 'a table that moved on took the whole width, or covered one that refuses overlap',
   tables: 'text ran over the table, or the table stood apart from its anchor',

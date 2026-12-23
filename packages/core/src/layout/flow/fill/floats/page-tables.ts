@@ -66,6 +66,7 @@ interface TablesState {
   readonly waiting: readonly Waiting[];
   readonly placed: number;
   readonly inFlow: number;
+  readonly wide: number;
 }
 
 /** Two edges that differ by less only touch. */
@@ -86,6 +87,8 @@ export class PageTables {
   private readonly tops = new Map<string, number>();
   /** Parts in the run that text wraps beside. */
   private readonly inFlow: { fragment: TableFragmentRecord; section: string }[] = [];
+  /** Parts in the run over the whole width. Only a table that stacks on one of them asks. */
+  private readonly wide: TableFragmentRecord[] = [];
 
   constructor(
     private readonly layout: FloatLayout,
@@ -184,6 +187,11 @@ export class PageTables {
     return own?.float.vertAnchor === 'text' ? own.anchorId : undefined;
   }
 
+  /** A part of a positioned table stands in the run, with no text beside it. */
+  ranWide(fragment: TableFragmentRecord): void {
+    this.wide.push(fragment);
+  }
+
   /** A part of a positioned table stands in the run, and text wraps beside it. */
   ran(fragment: TableFragmentRecord, region: ColumnRegion): void {
     this.inFlow.push({ fragment, section: region.section });
@@ -199,7 +207,7 @@ export class PageTables {
     const isOwn = own !== undefined;
     if (own) {
       const { anchors } = this.layout.positionedTables(own.sourceIndex);
-      const top = stackedTop(anchors, own, [...this.parts, ...this.placed]);
+      const top = stackedTop(anchors, own, [...this.parts, ...this.wide, ...this.placed]);
       if (top !== undefined) return top - own.float.yPt;
     }
     for (const {
@@ -340,7 +348,7 @@ export class PageTables {
         deps,
         region.bottom
       );
-      const stackTop = stackedTop(anchors, own, others);
+      const stackTop = stackedTop(anchors, own, [...others, ...this.wide]);
       const place = {
         ...layout.tableFrames(region, stackTop === undefined ? start.anchorY : y),
         y: stackTop === undefined ? start.anchorY : y,
@@ -435,11 +443,17 @@ export class PageTables {
   }
 
   mark(): TablesState {
-    return { waiting: this.waiting, placed: this.placed.length, inFlow: this.inFlow.length };
+    return {
+      waiting: this.waiting,
+      placed: this.placed.length,
+      inFlow: this.inFlow.length,
+      wide: this.wide.length,
+    };
   }
 
-  reset({ waiting, placed, inFlow }: TablesState): void {
+  reset({ waiting, placed, inFlow, wide }: TablesState): void {
     this.inFlow.length = inFlow;
+    this.wide.length = wide;
     this.waiting = waiting;
     this.placed.length = placed;
     this.sections.length = placed;

@@ -129,7 +129,7 @@ export function endsFlow(token: FlowToken): boolean {
 }
 
 /** Equal plain data, field by field. */
-function sameData(left: unknown, right: unknown): boolean {
+export function sameData(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (typeof left !== 'object' || typeof right !== 'object' || !left || !right) return false;
   const [mine, other] = [Object.entries(left), right as Readonly<Record<string, unknown>>];

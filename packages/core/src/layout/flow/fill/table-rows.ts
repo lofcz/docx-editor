@@ -133,7 +133,11 @@ function filled(
 ): TablePlaced {
   const x = room.x + content.insetPt;
   const name = nameOf(from);
-  const frames = room.positioned ?? {};
+  const { positioned } = room;
+  const frames = positioned && {
+    ...{ frames: positioned.frames, verticalFrames: positioned.verticalFrames },
+    mayBreak: positioned.rules.pinnedBreakAllowed?.(content.table.id),
+  };
   let { run, pages } = runOf(content, name, from, { ...room, ...frames, x });
   let limit: RowLimit = { bottom: room.bottom };
   if (room.notes && citesNotes(content.table)) {
@@ -168,8 +172,7 @@ function runOf(
   from: FlowPlace | null,
   room: TableRunRoom
 ): { readonly run: TableRun; readonly pages: TablePages | null } {
-  // A positioned table reads more of its page than its room, so its pages are not kept.
-  const kept = room.frames ? null : keptRun(content.memory, name, from, room);
+  const kept = keptRun(content.memory, name, from, room);
   if (kept) return { run: kept, pages: null };
   const paused = pausedTables.get(content);
   const goesOn = from?.row && paused?.x === room.x && sameFlowPlace(paused.end, from);

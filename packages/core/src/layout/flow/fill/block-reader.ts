@@ -12,12 +12,13 @@ export class BlockReader implements BlockCursor {
   private first = 0;
   private at = -1;
   private atEnd = false;
+  private readsBefore = false;
 
   constructor(private readonly cursor: BlockCursor) {}
 
   /** The block before the start of the current run, or undefined where the story starts. */
   get before(): FlowBlock | undefined {
-    return this.first === 0 ? this.cursor.before : this.seen[this.first - 1];
+    return this.first === 0 ? this.storyBefore() : this.seen[this.first - 1];
   }
 
   get facts(): BlockCursor['facts'] {
@@ -26,7 +27,7 @@ export class BlockReader implements BlockCursor {
 
   peek(ahead: number): FlowBlock | undefined {
     const place = this.at + ahead;
-    if (place < 0) return this.cursor.before;
+    if (place < 0) return this.storyBefore();
     while (place >= this.seen.length && !this.atEnd) {
       const block = this.cursor.next();
       if (block) this.seen.push(block);
@@ -47,6 +48,12 @@ export class BlockReader implements BlockCursor {
     return block;
   }
 
+  /** The block before the page. A page that starts inside a table does not ask for it. */
+  private storyBefore(): FlowBlock | undefined {
+    this.readsBefore = true;
+    return this.cursor.before;
+  }
+
   /** Start another run at a block that this page has read. */
   goTo(block: string): void {
     const place = this.seen.findIndex(({ id }) => id === block);
@@ -58,7 +65,8 @@ export class BlockReader implements BlockCursor {
   /** A page that saw the end of the story reads whatever comes there. */
   get reads(): PageReads {
     return {
-      from: this.cursor.before?.id ?? null,
+      from:
+        (this.readsBefore ? this.cursor.before : (this.seen[0] ?? this.cursor.before))?.id ?? null,
       to: this.atEnd ? null : (this.seen.at(-1)?.id ?? null),
     };
   }
