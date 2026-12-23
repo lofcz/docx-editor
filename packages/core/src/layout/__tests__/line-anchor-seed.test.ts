@@ -218,10 +218,17 @@ describe('line-relative picture placement after an edit', () => {
   });
 });
 
+const textsOn = ({ fragments }: ReturnType<typeof lay>[number]): string[] =>
+  fragments.flatMap((fragment) =>
+    fragment.kind === 'paragraph'
+      ? [fragment.lines.flatMap(({ spans }) => spans.map(({ text }) => text)).join('')]
+      : []
+  );
+
 describe('overlapping picture wraps on adjacent pages', () => {
-  test('a deletion moves the next picture into a band on the previous page', () => {
-    // The top-and-bottom wrap overlaps a square wrap after the edit.
-    // The previous paragraph then has three lines. The old seed gave it four.
+  test('a deletion that nearly pulls a picture to the previous page lays out as fresh', () => {
+    // On the first page the top-and-bottom picture would push its own anchor to the next one. It
+    // stands with its anchor there, and never over the text of the page before.
     const xml = documentXml(
       [
         paragraph({ text: `Px0 ${words(7)}.` }),
@@ -263,7 +270,13 @@ describe('overlapping picture wraps on adjacent pages', () => {
       start: 2,
       end: 8,
     });
-    expect(fresh[0]!.anchoredDrawings).toHaveLength(3);
+    expect(fresh.map((page) => page.anchoredDrawings?.length ?? 0)).toEqual([2, 1]);
+    const picture = fresh[1]!.anchoredDrawings![0]!;
+    for (const { kind, box } of fresh[1]!.fragments) {
+      expect(kind).toBe('paragraph');
+      expect(box.y + box.height <= picture.y || box.y >= picture.y + picture.height).toBe(true);
+    }
+    expect(textsOn(fresh[1]!)[0]).toStartWith('P5rd');
     expect(Bun.deepEquals(warm, fresh)).toBe(true);
   });
 });

@@ -493,10 +493,24 @@ describe('a picture that follows a character across unequal columns', () => {
   test('an edit before the picture, undo and redo select the same line as a fresh layout', () => {
     const { store, lay, insert } = documentWithPicture(0);
     const x = (layout: SemanticLayout) => layout.pages[0]!.anchoredDrawings![0]!.x;
+    /** The picture stands behind its character, and the lines beside it end before it. */
+    const followsItsCharacter = (layout: SemanticLayout): void => {
+      const [page] = layout.pages;
+      const [picture] = page!.anchoredDrawings!;
+      const lines = page!.fragments.flatMap((f) => (f.kind === 'paragraph' ? f.lines : []));
+      const end = ({ spans }: (typeof lines)[number]): number =>
+        Math.max(0, ...spans.map(({ box }) => box.x + box.width));
+      expect(picture!.x - end(lines.at(-1)!)).toBeCloseTo(20.4, 5);
+      for (const line of lines)
+        if (line.box.y < picture!.y + picture!.height && line.box.y + line.box.height > picture!.y)
+          expect(end(line)).toBeLessThanOrEqual(picture!.x);
+    };
     const initial = lay(1);
     insert(0, 104);
     const fresh = lay(2, true);
-    expect(x(fresh)).not.toBe(x(initial));
+    expect(placed(fresh)).not.toEqual(placed(initial));
+    followsItsCharacter(initial);
+    followsItsCharacter(fresh);
     const edited = lay(2);
     expect(x(edited)).toBe(x(fresh));
     expect(placed(edited)).toEqual(placed(fresh));
