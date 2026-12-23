@@ -118,7 +118,8 @@ function firstFramedBlock(blocks: readonly OoxmlElement[]): number {
   return -1;
 }
 
-function isFramedBlock(block: OoxmlElement): boolean {
+/** Whether a paragraph names a text frame in its own properties. */
+export function isFramedBlock(block: OoxmlElement): boolean {
   return (
     block.kind === 'paragraph' &&
     block.children.some(

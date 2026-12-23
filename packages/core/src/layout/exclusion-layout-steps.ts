@@ -29,7 +29,6 @@ import {
   withProbedPages,
 } from './character-wrap-seed.ts';
 import { noteExclusionLayoutPass } from './exclusion-pass-observer.ts';
-import { knownDrawingFreeBlocks } from './inline-drawing-source.ts';
 import {
   createFollowingAnchorTops,
   driftSettles,
@@ -40,7 +39,7 @@ import { refusalRetriesWithoutHiddenFurniture } from './furniture-drawing-exclus
 import { createLayoutSession, replaceLayoutSession, type LayoutSession } from './layout-session.ts';
 import type { LayoutSteps } from './layout-steps.ts';
 import * as frameWrap from './paragraph-frame-exclusion.ts';
-import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
+import { sectionWraps } from './section-features.ts';
 import type { PageRecord } from './semantic-records.ts';
 import type { ResolvedSectionColumns } from './section-columns.ts';
 import * as tableWrap from './table-float-exclusion.ts';
@@ -274,22 +273,7 @@ function* settleExclusionLayout(
   }
 ): LayoutSteps<BlockLayoutResult | null> {
   if (options.drawingExclusionPass !== undefined || options.drawingExclusionConverged) return null;
-  // A drawing provider is shared across sections. A drawing-free section
-  // can still wrap around w:framePr (CT_FramePr, ECMA-376 Part 1
-  // §17.3.1.11) or w:tblpPr (CT_TblPPr, §17.4.57).
-  if (
-    (!options.inlineDrawingLayout || knownDrawingFreeBlocks(bodies)) &&
-    !frameWrap.hasParagraphFrames(bodies, options.styleCascade) &&
-    !(yield* tableWrap.hasFloatingTablesSteps(
-      bodies,
-      contentWidthForReflow,
-      options.styleCascade,
-      options.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
-      options.revisionAuthorFilter,
-      options.compatibilityMode
-    ))
-  )
-    return null;
+  if (!(yield* sectionWraps(bodies, options, contentWidthForReflow))) return null;
   const exclusionColumnLayout = exclusionColumnLayoutOf(columns, contentWidthForReflow);
   const collectZones = (pages: readonly PageRecord[], memoized = false) =>
     collectFlowZones(pages, options, exclusionColumnLayout, memoized);
