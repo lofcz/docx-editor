@@ -9,10 +9,17 @@
 //
 // The surface scrolls by itself when an Enter pushes the caret out of view. That is a key and not a
 // reader who scrolls: a new sheet is built then, but one that shows an earlier layout still waits.
+//
+// Finished sheets stay around the view up to a bound, so a jump back finds them. A document that
+// fits under the bound as a whole is completed once keys and scrolling rest. A kept sheet that is
+// not near the view is not brought up to date for a key: that waits until it comes near.
 
-import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
-import type { GrowingSheet } from '../output/semantic-paint-sheets.ts';
-import type { HostTimers } from './host-realm.ts';
+import type { LayoutPages } from "../layout/flow/view/layout-pages.ts";
+import {
+  sheetWeight,
+  type GrowingSheet,
+} from "../output/semantic-paint-sheets.ts";
+import type { HostTimers } from "./host-realm.ts";
 
 /**
  * How long after the last key the sheets out of view are painted. Nobody sees them, and a scroll
@@ -24,7 +31,42 @@ const PAUSE_MS = 2000;
 const BUILD_MS = 4;
 /** Blocks of a step, by the weight that paint gives them: at first, at least and at most. */
 const WEIGHT = { first: 60, least: 20, most: 4000 };
+/** What stays built, in the same measure: at most twelve sheets, or about 2,700 elements. */
+const KEPT_WEIGHT = 1200;
 const NONE: ReadonlySet<number> = new Set();
+
+/**
+ * The sheets around those `near` the view that can stay built, nearest first, and whether that is
+ * the whole document. A sheet wider than those near the view would widen the page, so it goes.
+ */
+function reachOf(
+  now: LayoutPages,
+  near: ReadonlySet<number>,
+): { readonly around: readonly number[]; readonly all: boolean } {
+  const around: number[] = [];
+  const seen = new Set<number>();
+  let room = KEPT_WEIGHT;
+  let width = 0;
+  for (const index of near) {
+    const page = now.page(index);
+    if (!page) continue;
+    seen.add(index);
+    room -= sheetWeight(page.record);
+    width = Math.max(width, page.record.box.width);
+  }
+  // The view and the caret can be far apart, so the reach grows around each of them.
+  for (const from of seen) {
+    for (const index of [from - 1, from + 1]) {
+      const page = seen.has(index) ? undefined : now.page(index);
+      if (!page) continue;
+      room -= sheetWeight(page.record);
+      if (room < 0) return { around, all: false };
+      seen.add(index);
+      if (page.record.box.width <= width) around.push(index);
+    }
+  }
+  return { around, all: room >= 0 && near.size + around.length === now.count };
+}
 
 export interface SheetSplit {
   /** The sheets that this paint brings up to date. */
@@ -36,7 +78,7 @@ export interface SheetSplit {
 }
 
 /** The reader moves the view, or the surface does it to show the caret. */
-export type ScrolledBy = 'reader' | 'caret';
+export type ScrolledBy = "reader" | "caret";
 
 export interface WaitingSheets {
   /** Whether a sheet near the view is not up to date, or not built yet. */
@@ -68,7 +110,10 @@ export interface WaitingSheets {
 export function createWaitingSheets(deps: {
   readonly timers: Pick<
     HostTimers,
-    'setTimeout' | 'clearTimeout' | 'requestAnimationFrame' | 'cancelAnimationFrame'
+    | "setTimeout"
+    | "clearTimeout"
+    | "requestAnimationFrame"
+    | "cancelAnimationFrame"
   >;
   now(): number;
   /** Whether keys wait in the browser. */
@@ -80,9 +125,16 @@ export function createWaitingSheets(deps: {
   let waiting = NONE;
   /** A sheet near the view is not built at all. */
   let missing = false;
+  /** One near the view shows an earlier layout, or a part of its blocks. */
+  let owed = false;
+  /** One near the view is not built, or not finished. */
+  let fresh = false;
+  /** The document may be built as a whole, and a sheet far from the view is not. */
+  let spare = false;
+  let nearby = NONE;
   /** Ids of the sheets that were not built before and show a part of their blocks. */
   const unfinished = new Set<string>();
-  let growingId = '';
+  let growingId = "";
   /** Whether the step that comes next leaves alone the sheets that show an earlier layout. */
   let onlyNew = false;
   let cancel: (() => void) | null = null;
@@ -95,9 +147,7 @@ export function createWaitingSheets(deps: {
   let firstInView = 0;
   let down = true;
 
-  const any = (): boolean => missing || waiting.size > 0;
-  /** A sheet near the view is not built, or not finished. */
-  const grows = (): boolean => missing || unfinished.size > 0;
+  const any = (): boolean => missing || owed;
   const stop = (): void => {
     cancel?.();
     cancel = null;
@@ -105,7 +155,7 @@ export function createWaitingSheets(deps: {
   };
   function run(): void {
     stop();
-    if (!any()) return;
+    if (!any() && !spare) return;
     if (deps.inputPending()) return onlyNew ? afterFrame() : pause();
     const began = deps.now();
     builtMs = 0;
@@ -124,8 +174,8 @@ export function createWaitingSheets(deps: {
     const factor = Math.min(more ? 1.5 : 1, Math.max(0.5, goal));
     weight = Math.min(WEIGHT.most, Math.max(WEIGHT.least, weight * factor));
     growing = null;
-    if (onlyNew ? grows() : any()) afterFrame();
-    else if (any()) pause();
+    if (onlyNew ? fresh : any() || spare) afterFrame();
+    else if (any() || spare) pause();
   }
   function pause(): void {
     stop();
@@ -148,29 +198,38 @@ export function createWaitingSheets(deps: {
     };
   }
   /** The nearest sheet, first on the side that the reader scrolls to. */
-  function nextOf(sheets: readonly number[], view: ReadonlySet<number>): number | undefined {
+  function nextOf(
+    sheets: readonly number[],
+    view: ReadonlySet<number>,
+  ): number | undefined {
     const [first, last] = [Math.min(...view), Math.max(...view)];
     const away = (index: number): number => {
       const below = index > last;
-      return (below ? index - last : first - index) + (below === down ? 0 : 0.5);
+      return (
+        (below ? index - last : first - index) + (below === down ? 0 : 0.5)
+      );
     };
     return [...sheets].sort((left, right) => away(left) - away(right))[0];
   }
   /** The steps after a scroll. Those that a reader asked for already are not taken back. */
   function follow(by: ScrolledBy): void {
-    if (by === 'reader') {
+    if (by === "reader") {
       onlyNew = false;
       if (any()) afterFrame();
+      else if (spare) pause();
     } else if (!soon) {
-      if (grows()) {
+      if (fresh) {
         onlyNew = true;
         afterFrame();
-      } else if (any() && cancel === null) pause();
+      } else if ((any() || spare) && cancel === null) pause();
     }
   }
   function done(): void {
     waiting = NONE;
     missing = false;
+    owed = false;
+    fresh = false;
+    spare = false;
     unfinished.clear();
     stop();
   }
@@ -179,45 +238,67 @@ export function createWaitingSheets(deps: {
     split({ before, built, now, near, inView, scrolled }) {
       const painted = new Set<number>();
       const left = new Set<number>();
-      const absent: number[] = [];
+      /** Sheets that need work: near the view but not in it, and far from it. */
+      const close: number[] = [];
+      const far: number[] = [];
       let view: ReadonlySet<number> | undefined;
-      for (const index of near) {
+      const { around, all } = reachOf(now, near);
+      for (const index of [...near, ...around]) {
         const page = now.page(index);
         // The view can name a sheet that the document has no more.
         if (!page) continue;
         const was = before.pageById(page.id);
         const current = was !== undefined && built.has(was.index);
-        const stands = current || (was !== undefined && waiting.has(was.index));
         if (current && was.record === page.record) {
           painted.add(index);
           continue;
         }
+        const stands = current || (was !== undefined && waiting.has(was.index));
+        const still = stands && was!.index === index && was!.top === page.top;
+        if (!near.has(index)) {
+          if (still) left.add(index);
+          if (!still || unfinished.has(page.id)) far.push(index);
+          continue;
+        }
         view ??= inView() ?? near;
-        if (view.has(index)) painted.add(index);
-        else if (!stands) absent.push(index);
         // A sheet at another place is painted, so that no old one stands in the way.
-        else if (was!.index === index && was!.top === page.top) left.add(index);
-        else painted.add(index);
+        if (view.has(index) || (stands && !still)) painted.add(index);
+        else {
+          close.push(index);
+          if (still) left.add(index);
+        }
       }
       if (view) {
         const top = Math.min(...view);
         if (top !== firstInView) down = top > firstInView;
         firstInView = top;
       }
-      const standing = new Set([...left].map((index) => now.page(index)!.id));
+      const idOf = (index: number): string => now.page(index)!.id;
+      const standing = new Set([...left].map(idOf));
       for (const id of unfinished) if (!standing.has(id)) unfinished.delete(id);
-      const old = [...left].filter((index) => !onlyNew || unfinished.has(now.page(index)!.id));
-      const next = step && view ? nextOf([...old, ...absent], view) : undefined;
+      const isNew = (index: number): boolean =>
+        !left.has(index) || unfinished.has(idOf(index));
+      const turn = onlyNew ? close.filter(isNew) : close;
+      let next: number | undefined;
+      if (step) {
+        if (turn.length > 0) next = nextOf(turn, view ?? near);
+        else if (all && !onlyNew) next = far[0];
+      }
+      const rest = close.filter((index) => index !== next);
+      missing = rest.some((index) => !left.has(index));
+      owed = rest.some((index) => left.has(index));
+      fresh = rest.some(isNew);
+      spare = all && far.some((index) => index !== next);
       if (next !== undefined) left.delete(next);
       growing = next ?? null;
-      growingId = next === undefined ? '' : now.page(next)!.id;
+      growingId = next === undefined ? "" : idOf(next);
       waiting = left;
-      missing = absent.some((index) => index !== next);
+      nearby = near;
       if (!step) {
-        if (!any()) stop();
+        if (!any() && !spare) stop();
         else if (scrolled) follow(scrolled);
         // A sheet that a scroll of the caret made new goes on growing between the keys.
-        else if (!(soon && onlyNew && grows())) pause();
+        else if (!(soon && onlyNew && fresh)) pause();
       }
       return {
         painted,
@@ -228,12 +309,17 @@ export function createWaitingSheets(deps: {
     left(pages, ms) {
       waiting = pages;
       builtMs = ms;
+      owed = [...pages].some((index) => nearby.has(index));
       if (growing !== null) {
         // Only a sheet that is new to the page takes more than one step.
-        if (pages.has(growing)) unfinished.add(growingId);
-        else unfinished.delete(growingId);
+        if (!pages.has(growing)) unfinished.delete(growingId);
+        else {
+          unfinished.add(growingId);
+          if (nearby.has(growing)) fresh = true;
+          else spare = true;
+        }
       }
-      if (!any()) stop();
+      if (!any() && !spare) stop();
     },
     scrolled: follow,
     done,

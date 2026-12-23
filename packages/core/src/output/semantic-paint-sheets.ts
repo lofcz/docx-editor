@@ -3,13 +3,13 @@
 // Paint reads the pages of a layout by index, height and id. It never walks all of them: the
 // sheets near the view are in the DOM, and the pages layer gets its height from the page tree.
 
-import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
-import type { PageView } from '../layout/flow/layout-reader.ts';
+import type { LayoutPages } from "../layout/flow/view/layout-pages.ts";
+import type { PageView } from "../layout/flow/layout-reader.ts";
 import {
   paragraphFragmentsOfBlocks,
   type BlockFragmentRecord,
   type PageRecord,
-} from '../layout/semantic-records.ts';
+} from "../layout/semantic-records.ts";
 
 /** Empty sheets kept on each side of the painted ones, so a quick scroll meets paper. */
 const PAPER_AROUND = 8;
@@ -35,17 +35,40 @@ export interface GrowingSheet {
 /** About how many elements a block paints: its lines, and the runs in them. */
 function weightOf(block: BlockFragmentRecord): number {
   let weight = 1;
-  for (const { lines } of block.kind === 'paragraph'
+  for (const { lines } of block.kind === "paragraph"
     ? [block]
     : paragraphFragmentsOfBlocks([block], true))
     for (const line of lines) weight += 1 + line.spans.length;
   return weight;
 }
 
+const weights = new WeakMap<PageView["record"], number>();
+
+/** The least that a sheet weighs, for its paper, header and footer. */
+const SHEET_WEIGHT = 100;
+
+/** The weight of a built sheet. */
+export function sheetWeight(record: PageView["record"]): number {
+  let weight = weights.get(record);
+  if (weight === undefined) {
+    const blocks = record.fragments.reduce(
+      (sum, block) => sum + weightOf(block),
+      0,
+    );
+    weight = Math.max(SHEET_WEIGHT, blocks);
+    weights.set(record, weight);
+  }
+  return weight;
+}
+
 const parts = new WeakMap<PageRecord, PageRecord>();
 
 /** The page with its first blocks: those it `shows` and the next ones up to a weight. */
-export function grownPage(page: PageRecord, shows: number, weight: number): PageRecord {
+export function grownPage(
+  page: PageRecord,
+  shows: number,
+  weight: number,
+): PageRecord {
   let count = Math.min(shows, page.fragments.length);
   let taken = 0;
   while (count < page.fragments.length && (taken === 0 || taken < weight)) {
@@ -65,12 +88,16 @@ export function sheetsToDraw(
   pages: LayoutPages,
   materialize: ReadonlySet<number> | undefined,
   waiting: ReadonlySet<number> = NONE,
-  growing?: GrowingSheet
+  growing?: GrowingSheet,
 ): readonly DrawnSheet[] {
   const all = materialize
     ? new Set<number>()
     : new Set(Array.from({ length: pages.count }, (_, at) => at));
-  for (const index of [...(materialize ?? []), ...waiting, ...(growing ? [growing.index] : [])]) {
+  for (const index of [
+    ...(materialize ?? []),
+    ...waiting,
+    ...(growing ? [growing.index] : []),
+  ]) {
     const from = Math.max(0, index - PAPER_AROUND);
     const to = Math.min(pages.count, index + PAPER_AROUND + 1);
     for (let at = from; at < to; at += 1) all.add(at);
@@ -80,7 +107,9 @@ export function sheetsToDraw(
     .map((index) => ({
       view: pages.page(index)!,
       materialized:
-        (materialize?.has(index) ?? true) || waiting.has(index) || growing?.index === index,
+        (materialize?.has(index) ?? true) ||
+        waiting.has(index) ||
+        growing?.index === index,
       waits: waiting.has(index),
       ...(growing?.index === index ? { grows: growing.weight } : {}),
     }));
