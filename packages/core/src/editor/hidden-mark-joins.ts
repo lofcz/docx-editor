@@ -221,14 +221,14 @@ export function shownPosition(
   layout: SemanticLayout,
   part: OoxmlPart,
   position: SemanticPosition,
-  view: RevisionView
+  view: () => RevisionView
 ): SemanticPosition {
   const join = fieldCodeJoinStart(layout, part, position);
   if (join) return join;
   if (paragraphLinesFor(layout, position.paragraphId).length > 0) return position;
   const parent = parentNodeOf(part, position.paragraphId);
   if (parent === null) return position;
-  const target = joinTargetOf(parent.children, position.paragraphId, view);
+  const target = joinTargetOf(parent.children, position.paragraphId, view());
   return target === null ? position : { paragraphId: target, offset: 0 };
 }
 
@@ -265,7 +265,7 @@ export function removedCaretParagraphEdit(
   const caret =
     direction === 'backward'
       ? { paragraphId: previous.id, offset: (paragraphTextOf(part, previous.id) ?? '').length }
-      : shownPosition(layout, part, position, view);
+      : shownPosition(layout, part, position, () => view);
   return {
     ops: [{ op: 'joinParagraphs', firstId: previous.id, secondId: position.paragraphId }],
     caret,
@@ -466,7 +466,7 @@ export function createHiddenMarkEditing(deps: {
   ): { readonly ops: TreeDocOp[]; readonly caret: SemanticPosition } | null;
 } {
   const shown = (position: SemanticPosition): SemanticPosition =>
-    shownPosition(deps.layout(), deps.part(), position, deps.view());
+    shownPosition(deps.layout(), deps.part(), position, deps.view);
   return {
     joinOps: (firstId, secondId) =>
       joinAcrossHiddenMarks(deps.part(), firstId, secondId, deps.view()),

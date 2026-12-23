@@ -724,7 +724,7 @@ describe('hiddenParagraphsBetween', () => {
     const part = surface.session.part();
     const ids = surface.session.paragraphIds();
     const at = (index: number, offset = 0) =>
-      shownPosition(surface.layout(), part, { paragraphId: ids[index]!, offset }, allMarkup);
+      shownPosition(surface.layout(), part, { paragraphId: ids[index]!, offset }, () => allMarkup);
     expect(at(1)).toEqual({ paragraphId: ids[3], offset: 0 });
     expect(at(2)).toEqual({ paragraphId: ids[3], offset: 0 });
     expect(at(0, 1)).toEqual({ paragraphId: ids[0], offset: 1 });

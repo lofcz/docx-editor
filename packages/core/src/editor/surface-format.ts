@@ -702,7 +702,8 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
   /** The toolbar's formatting read: the document's answer with any armed format over it. */
   const readFormatting = () => {
     const cleared = deps.clearedLayout?.();
-    const read = formattingSelection(selectionNow.value);
+    const selected = selectionNow.value;
+    const read = formattingSelection(selected);
     const pending = deps.pendingFormats();
     const fallbackFont = (): string | null => deps.defaultFontFamily?.() ?? null;
     // Pending caret formatting overlays the document's answer, so the toolbar shows what
@@ -723,8 +724,8 @@ export function createSurfaceFormat(deps: SurfaceFormatDeps): FormatMethods {
         },
         deps.selectedCells?.(),
         deps.defaultParagraphStyleId?.() ?? null,
-        selectionNow.value.anchor.paragraphId === selectionNow.value.head.paragraphId
-          ? [selectionNow.value.head.paragraphId]
+        selected.anchor.paragraphId === selected.head.paragraphId
+          ? [selected.head.paragraphId]
           : cleared
             ? documentOrder(cleared)
             : deps.paragraphOrder(),

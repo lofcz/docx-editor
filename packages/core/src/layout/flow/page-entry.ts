@@ -152,7 +152,6 @@ export function sumsOfEntry(entry: SummedEntry): PageSums {
 }
 
 function joinCounts(left: CountRun, leftPages: number, right: CountRun, rightPages: number) {
-  if (left === NO_COUNT && right === NO_COUNT) return NO_COUNT;
   let { loose, wrong } = left;
   const [even, odd] = right.loose;
   if (left.last === null) {
@@ -168,15 +167,24 @@ function joinCounts(left: CountRun, leftPages: number, right: CountRun, rightPag
 export function joinPageSums(left: PageSums, right: PageSums): PageSums {
   if (left.pages === 0 && left.open === 0) return right;
   if (right.pages === 0 && right.open === 0) return left;
-  const join = (count: 'number' | 'sequence' | 'sheet'): CountRun =>
-    joinCounts(left[count], left.pages, right[count], right.pages);
+  const { pages, number, sequence, sheet } = left;
+  // Most pages set no count and read no parity.
   return {
-    pages: left.pages + right.pages,
+    pages: pages + right.pages,
     height: left.height + right.height,
     open: left.open + right.open,
-    number: join('number'),
-    sequence: join('sequence'),
-    sheet: join('sheet'),
+    number:
+      number === NO_COUNT && right.number === NO_COUNT
+        ? NO_COUNT
+        : joinCounts(number, pages, right.number, right.pages),
+    sequence:
+      sequence === NO_COUNT && right.sequence === NO_COUNT
+        ? NO_COUNT
+        : joinCounts(sequence, pages, right.sequence, right.pages),
+    sheet:
+      sheet === NO_COUNT && right.sheet === NO_COUNT
+        ? NO_COUNT
+        : joinCounts(sheet, pages, right.sheet, right.pages),
   };
 }
 
@@ -188,13 +196,15 @@ export const PAGE_SUMS: Measure<SummedEntry, PageSums> = {
 
 /** Entries from the story's start that are not settled yet, wrong parity included. */
 export function unsettledIn({ open, number, sequence, sheet }: PageSums): number {
-  const wrongIn = ({ loose, wrong }: CountRun, first: number): number =>
-    wrong + loose[1 - parityOf(first)]!;
+  // A story opens at an odd number (`FIRST`), on sheet 0.
   return (
     open +
-    wrongIn(number, FIRST.number) +
-    wrongIn(sequence, FIRST.sequence) +
-    wrongIn(sheet, FIRST.index)
+    number.wrong +
+    number.loose[0] +
+    sequence.wrong +
+    sequence.loose[0] +
+    sheet.wrong +
+    sheet.loose[1]
   );
 }
 

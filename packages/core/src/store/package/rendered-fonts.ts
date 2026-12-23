@@ -290,7 +290,8 @@ function textSlots(text: string): { eastAsian: boolean; hAnsi: boolean } {
   for (const character of text) {
     const codePoint = character.codePointAt(0)!;
     if (codePoint < 0x80) continue;
-    eastAsian ||= isEastAsianCodePoint(codePoint);
+    // No East Asian block stands below Hangul Jamo.
+    if (codePoint >= 0x1100) eastAsian ||= isEastAsianCodePoint(codePoint);
     hAnsi ||= isHAnsiCodePoint(codePoint);
     if (eastAsian && hAnsi) break;
   }
