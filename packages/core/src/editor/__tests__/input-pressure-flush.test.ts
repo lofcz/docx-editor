@@ -122,6 +122,41 @@ describe('commit-tail layout deferral under input pressure', () => {
     });
   });
 
+  test('the next frame shows a key whose layout was put off, also when it comes before the timers', async () => {
+    const request = window.requestAnimationFrame;
+    let waiting: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (run) => waiting.push(run);
+    /** The browser draws: it runs the callbacks it has, and those asked for now wait. */
+    const draw = (): void => {
+      const now = waiting;
+      waiting = [];
+      for (const run of now) run(0);
+    };
+    try {
+      await withPressureAndExpensiveLayout((surface, container) => {
+        putCaret(surface, 2);
+        const shown = () =>
+          new Set(
+            [...container.querySelectorAll<HTMLElement>('.docx-paragraph-fragment')].map(
+              (paragraph) => paragraph.dataset.paragraphId
+            )
+          ).size;
+        const before = shown();
+        surface.splitParagraph();
+        expect(shown()).toBe(before);
+        draw();
+        expect(shown()).toBe(before + 1);
+        // A letter waits in the typing buffer first, and its layout and paint do not wait again.
+        keystroke(container, 'z');
+        expect(paintedText(container)).not.toContain('z');
+        draw();
+        expect(paintedText(container)).toContain('z');
+      });
+    } finally {
+      window.requestAnimationFrame = request;
+    }
+  });
+
   test('geometry readers flush the deferred pass at their own seam', async () => {
     await withPressureAndExpensiveLayout((surface) => {
       putCaret(surface, 0);

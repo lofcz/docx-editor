@@ -9,14 +9,11 @@ function harness(overrides: Partial<TypeBufferDeps> = {}) {
   let next = 0;
   const state = { remote: false, reading: false, revision: 0, landed: 0 };
   const buffer = createTypeBuffer({
-    timers: {
-      setTimeout: (run: () => void) => {
-        next += 1;
-        tasks.set(next, run);
-        return next;
-      },
-      clearTimeout: (id: number) => void tasks.delete(id),
-    } as unknown as TypeBufferDeps['timers'],
+    soon: (run) => {
+      const id = (next += 1);
+      tasks.set(id, run);
+      return () => void tasks.delete(id);
+    },
     task: (run) => run,
     landing: { active: () => false, wrap: (task) => task },
     landComposed: () => {},

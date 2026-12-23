@@ -2,6 +2,7 @@ import { createSurfaceAutomation } from './surface-automation.ts';
 import { withParagraphAppearance } from '../layout/paragraph-appearance.ts';
 import { KeptPages } from '../layout/kept-pages.ts';
 import { layoutOfTextChange, type KeptPagesHost } from './surface-kept-pages.ts';
+import { createFrameTurn } from './surface-frame-turn.ts';
 import { createPaintTurn } from './surface-paint-turn.ts';
 import { followLayout, pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { checkboxControlsIn } from './layout-control-facts.ts';
@@ -1344,6 +1345,7 @@ export function mountPaginatedSurface(
   }
 
   const timers = hostTimers(() => pagesLayer);
+  const frameTurn = createFrameTurn(timers);
   const formatBatch = createFormatBatch({
     session,
     inputFormat: { direction: typedDirectionOps, splitFace, complexScript: complexScriptAtCaret },
@@ -1779,7 +1781,7 @@ export function mountPaginatedSurface(
   }
 
   const openingInput = runtimeOptions.progressiveOpen ? openingInputWait(timers, now) : null;
-  let deferredPublishRender: number | null = null;
+  let deferredPublishRender: (() => void) | null = null;
   const paintTurn = createPaintTurn();
   /** Paints that ran because the one before them owed a paint. */
   let owedPaints = 0;
@@ -1836,7 +1838,8 @@ export function mountPaginatedSurface(
 
   /** See `browserInputPending` for when to pass `includeContinuous`. */
   function hasPendingBrowserInput(includeContinuous = true): boolean {
-    return browserInputPending(container, includeContinuous);
+    // The frame is about to be drawn: work put off for a waiting key would miss it.
+    return !frameTurn.drawing() && browserInputPending(container, includeContinuous);
   }
 
   function renderPublishedLayout(): void {
@@ -1861,7 +1864,7 @@ export function mountPaginatedSurface(
 
   function deferPublishRender(): void {
     if (deferredPublishRender !== null) return;
-    deferredPublishRender = timers.setTimeout(
+    deferredPublishRender = frameTurn.soon(
       fieldScope.wrap(() => {
         deferredPublishRender = null;
         // Superseded: a newer commit is already pending, so this layout is not the one the
@@ -1874,8 +1877,7 @@ export function mountPaginatedSurface(
         }
         render();
         armDerivationPrewarmOnce();
-      }),
-      0
+      })
     );
   }
 
@@ -1884,7 +1886,7 @@ export function mountPaginatedSurface(
   let landComposedText = (): void => {};
   const landing = landingGuard();
   const typeBuffer = createTypeBuffer({
-    timers,
+    soon: frameTurn.soon,
     task: fieldScope.wrap,
     landing,
     landComposed: () => landComposedText(),
@@ -2076,10 +2078,7 @@ export function mountPaginatedSurface(
     // External edits and abandoned passes still need a paint, even in a
     // hidden tab where animation frames stop. Otherwise the caret and
     // the painted header can remain one revision behind the document.
-    schedule: (run) => {
-      const handle = timers.setTimeout(fieldScope.wrap(run), 0);
-      return () => timers.clearTimeout(handle);
-    },
+    schedule: (run) => frameTurn.soon(fieldScope.wrap(run)),
     publish: (layout) => publishLayout(layout),
   });
   function publishLayout(layout: SemanticLayout): void {
@@ -3161,7 +3160,7 @@ export function mountPaginatedSurface(
     // during a deferral used to paint the same layout twice. The deferred render was also
     // the commit's only state report, so this render inherits its notify duty.
     if (deferredPublishRender !== null) {
-      timers.clearTimeout(deferredPublishRender);
+      deferredPublishRender();
       deferredPublishRender = null;
       notifyChange = true;
     }
@@ -5925,7 +5924,7 @@ export function mountPaginatedSurface(
         // Drop pending layout work and stop listening BEFORE the DOM goes, or a commit from
         // another editor sharing this store would paint into a detached container.
         scheduler.cancel();
-        if (deferredPublishRender !== null) timers.clearTimeout(deferredPublishRender);
+        deferredPublishRender?.();
         deferredPublishRender = null;
         if (cancelDerivationPrewarm) cancelDerivationPrewarm();
         cancelDerivationPrewarm = null;

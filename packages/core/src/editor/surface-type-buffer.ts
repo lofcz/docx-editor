@@ -19,10 +19,11 @@
  * The typed text becomes run text: ECMA-376 Part 1 §17.3.3.31 `t` (`CT_Text`) in
  * §17.3.2.25 `r` (`CT_R`).
  */
-import type { HostTimers } from './host-realm.ts';
+import type { FrameTurn } from './surface-frame-turn.ts';
 
 export interface TypeBufferDeps {
-  readonly timers: Pick<HostTimers, 'setTimeout' | 'clearTimeout'>;
+  /** Runs the flush task before the next frame, once the waiting keys have appended. */
+  readonly soon: FrameTurn['soon'];
   /** Wraps the flush task, as every surface task is wrapped (the field results scope). */
   readonly task: (run: () => void) => () => void;
   /** One land at a time, shared with the composed lane. */
@@ -66,7 +67,7 @@ export interface TypeBuffer {
 
 export function createTypeBuffer(deps: TypeBufferDeps): TypeBuffer {
   let buffer = '';
-  let timer: number | null = null;
+  let callOff: (() => void) | null = null;
   let flushing = false;
   /** The layout pass that carries the selection across a peer's commit is running. */
   let carrying = false;
@@ -92,13 +93,12 @@ export function createTypeBuffer(deps: TypeBufferDeps): TypeBuffer {
 
   /** Land the buffer in its own task, once the input events already queued have appended. */
   function arm(): void {
-    if (timer !== null) return;
-    timer = deps.timers.setTimeout(
+    if (callOff) return;
+    callOff = deps.soon(
       deps.task(() => {
-        timer = null;
+        callOff = null;
         flush();
-      }),
-      0
+      })
     );
   }
 
@@ -125,10 +125,8 @@ export function createTypeBuffer(deps: TypeBufferDeps): TypeBuffer {
         carrying = false;
       }
     }
-    if (timer !== null) {
-      deps.timers.clearTimeout(timer);
-      timer = null;
-    }
+    callOff?.();
+    callOff = null;
     if (buffer.length > 0) {
       const text = buffer;
       buffer = '';
