@@ -9,9 +9,28 @@ import { lineSegments } from '../line-segments.ts';
 import {
   selectionRects,
   keyedRangeRects,
-  presenceSelectionRects,
+  presenceRangeRects,
   selectionMarkRects,
 } from '../selection-rects.ts';
+import type { SemanticLayout } from '../semantic-records.ts';
+import type { SemanticSelection } from '../semantic-interaction.ts';
+import type { TextMeasurer } from '../text-measurer.ts';
+
+/** The rectangles of one presence range. */
+const presenceRects = (
+  layout: SemanticLayout,
+  { anchor, head }: SemanticSelection,
+  order: readonly string[],
+  pages?: ReadonlySet<number>,
+  measurer?: TextMeasurer
+) =>
+  presenceRangeRects(
+    layout,
+    [{ key: 'selection', from: anchor, to: head }],
+    order,
+    pages,
+    measurer
+  ).get('selection') ?? [];
 
 const measurer = createFixedMeasurer(6, 14);
 function layout(text: string, width = 120, next = '', rtl = true, runRtl = rtl) {
@@ -36,7 +55,7 @@ function bands(text: string, start: number, end: number, runRtl = true) {
   };
   return [
     selectionRects(doc, selection, order, measurer),
-    presenceSelectionRects(doc, selection, order, undefined, measurer),
+    presenceRects(doc, selection, order, undefined, measurer),
     keyedRangeRects(
       doc,
       [{ key: 'comment', from: selection.anchor, to: selection.head }],
@@ -75,7 +94,7 @@ test('reversed presence and text selections keep the same physical bands', () =>
   ];
   for (const rects of [
     selectionRects(doc, selection, order, measurer),
-    presenceSelectionRects(doc, selection, order, undefined, measurer),
+    presenceRects(doc, selection, order, undefined, measurer),
   ])
     expect(rects.map(({ x, width }) => ({ x, width }))).toEqual(expected);
 });

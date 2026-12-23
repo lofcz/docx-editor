@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { everyStoryOrder } from '../document-order.ts';
-import { presenceSelectionRects, presenceWalkRecorder } from '../selection-rects.ts';
+import { presenceRangeRects, presenceWalkRecorder } from '../selection-rects.ts';
 import type {
   BlockFragmentRecord,
   HeaderFooterStoryRecord,
@@ -12,6 +12,23 @@ import type {
   SemanticLayout,
 } from '../semantic-records.ts';
 import type { SemanticSelection } from '../semantic-interaction.ts';
+import type { TextMeasurer } from '../text-measurer.ts';
+
+/** The rectangles of one presence range. */
+const presenceRects = (
+  layout: SemanticLayout,
+  { anchor, head }: SemanticSelection,
+  order: readonly string[],
+  pages?: ReadonlySet<number>,
+  measurer?: TextMeasurer
+) =>
+  presenceRangeRects(
+    layout,
+    [{ key: 'selection', from: anchor, to: head }],
+    order,
+    pages,
+    measurer
+  ).get('selection') ?? [];
 
 const LINES_PER_PAGE = 8;
 const HEADER_ID = 'header-0';
@@ -108,11 +125,11 @@ function measure(
 ): { pages: number; lines: number; rects: number } {
   const recorder = presenceWalkRecorder();
   recorder.reset();
-  const rects = presenceSelectionRects(layout, selection, everyStoryOrder(layout), pages);
+  const rects = presenceRects(layout, selection, everyStoryOrder(layout), pages);
   return { pages: recorder.pages, lines: recorder.lines, rects: rects.length };
 }
 
-describe('presenceSelectionRects cost', () => {
+describe('presence rectangles cost', () => {
   test('an unbounded select-all walks every body line', () => {
     const layout = layoutOf(80);
     const walked = measure(layout, selectAll(layout));
@@ -138,8 +155,8 @@ describe('presenceSelectionRects cost', () => {
     const selection = selectAll(layout);
     const order = everyStoryOrder(layout);
     const visible = new Set([0, 1, 2]);
-    const bounded = presenceSelectionRects(layout, selection, order, visible);
-    const unbounded = presenceSelectionRects(layout, selection, order);
+    const bounded = presenceRects(layout, selection, order, visible);
+    const unbounded = presenceRects(layout, selection, order);
     expect(bounded).toEqual(unbounded.filter((rect) => visible.has(rect.pageIndex)));
   });
 

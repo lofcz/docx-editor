@@ -196,16 +196,6 @@ export function rangesOnPages(
   };
 }
 
-/** {@link rangesOnPages} for one range. */
-export function rangeMayShowOnPages(
-  layout: SemanticLayout,
-  pages: ReadonlySet<number>,
-  fromParagraphId: string,
-  toParagraphId: string
-): boolean {
-  return rangesOnPages(layout, pages)(fromParagraphId, toParagraphId);
-}
-
 /**
  * The pages a range can paint on: those drawing a paragraph inside it, in either order.
  *
@@ -601,7 +591,8 @@ export function presenceWalkRecorder(): {
 }
 
 /**
- * Selection rectangles in page-content coordinates, every story included.
+ * Rectangles of presence ranges in page-content coordinates, every story included, in one pass:
+ * a room with several remote selections does not walk the pages once for each.
  *
  * {@link selectionRects} stays body-only: feeding header coordinates into that walk without
  * an origin painted a band on every page at the top of the body. This walk carries the story
@@ -611,30 +602,6 @@ export function presenceWalkRecorder(): {
  * measuring it is pure cost — and it is cost paid per keystroke, because an edit republishes
  * the layout. Bounding this to the materialized pages is what keeps typing beside a large
  * remote selection as fast as typing beside a caret.
- */
-export function presenceSelectionRects(
-  layout: SemanticLayout,
-  selection: SemanticSelection,
-  order: readonly string[],
-  pages?: ReadonlySet<number>,
-  measurer?: TextMeasurer
-): SelectionRect[] {
-  return (
-    presenceRangeRects(
-      layout,
-      [{ key: 'selection', from: selection.anchor, to: selection.head }],
-      order,
-      pages,
-      measurer
-    ).get('selection') ?? []
-  );
-}
-
-/**
- * Rectangles for MANY presence ranges in ONE pass over the named pages.
- *
- * Not {@link presenceSelectionRects} in a loop. That walks every page, fragment and line per
- * range, and a room with several remote selections would re-walk the document once each.
  */
 export function presenceRangeRects(
   layout: SemanticLayout,

@@ -11,8 +11,26 @@ import { shiftParagraphFragment } from '../note-fragment-geometry.ts';
 import { fragmentSignature } from '../semantic-fragment-signature.ts';
 import type { ParagraphFragmentRecord, SemanticLayout } from '../semantic-records.ts';
 import { caretAt, caretStopsForBlocks, spansInSelection } from '../semantic-interaction.ts';
-import { presenceSelectionRects } from '../selection-rects.ts';
+import { presenceRangeRects } from '../selection-rects.ts';
 import { hitTestFragments } from '../semantic-hit-test.ts';
+import type { SemanticSelection } from '../semantic-interaction.ts';
+import type { TextMeasurer } from '../text-measurer.ts';
+
+/** The rectangles of one presence range. */
+const presenceRects = (
+  layout: SemanticLayout,
+  { anchor, head }: SemanticSelection,
+  order: readonly string[],
+  pages?: ReadonlySet<number>,
+  measurer?: TextMeasurer
+) =>
+  presenceRangeRects(
+    layout,
+    [{ key: 'selection', from: anchor, to: head }],
+    order,
+    pages,
+    measurer
+  ).get('selection') ?? [];
 
 const frame =
   '<w:framePr w:w="400" w:wrap="around" w:vAnchor="text" w:hAnchor="page" w:x="4000" w:yAlign="center"/>';
@@ -305,10 +323,7 @@ test('hidden PAGE glyphs have no floating caret, presence highlight or outside-f
   const end = { ...start, offset: fieldSpan.range.end };
   expect(caretAt(model, start)).toBeNull();
   expect(
-    presenceSelectionRects(model, { anchor: start, head: end }, [
-      framed!.paragraphId,
-      anchor!.paragraphId,
-    ])
+    presenceRects(model, { anchor: start, head: end }, [framed!.paragraphId, anchor!.paragraphId])
   ).toEqual([]);
   expect(
     caretStopsForBlocks(model, 0, story.fragments)
@@ -341,17 +356,15 @@ test('presence uses footer story order without highlighting another PAGE field',
   const start = { paragraphId: first!.paragraphId, offset: fieldSpan.range.start };
   const end = { ...start, offset: fieldSpan.range.end };
   const order = [first!.paragraphId, second!.paragraphId];
-  const onlyFirst = presenceSelectionRects(model, { anchor: start, head: end }, order);
+  const onlyFirst = presenceRects(model, { anchor: start, head: end }, order);
   expect(onlyFirst).toHaveLength(1);
   expect(onlyFirst[0]!.y).toBe(658);
   expect(onlyFirst[0]!.x).toBe(fieldSpan.box.x);
   const secondField = second!.lines[0]!.spans.find((span) => span.projected)!;
   const throughSecond = { paragraphId: second!.paragraphId, offset: secondField.range.end };
-  expect(presenceSelectionRects(model, { anchor: throughSecond, head: start }, order)).toHaveLength(
-    2
-  );
+  expect(presenceRects(model, { anchor: throughSecond, head: start }, order)).toHaveLength(2);
   expect(
-    presenceSelectionRects(
+    presenceRects(
       model,
       {
         anchor: { paragraphId: 'missing', offset: 0 },
