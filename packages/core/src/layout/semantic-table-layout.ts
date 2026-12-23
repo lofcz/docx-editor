@@ -1526,9 +1526,10 @@ export function layoutRowFragmentBounded(
         // Fixed cell boxes clip; their bottom is not a paragraph page break. A detached head
         // answers to its span, not to its own row's rule.
         !vertical && (isDetached ? !clipsSpan : exactHeightPt === undefined),
-        clipsSpan ||
+        // Turned lines stack across the cell, whose width is as fixed as an exact height.
+        vertical ||
+          clipsSpan ||
           clipsExactCellRow(
-            vertical,
             exactHeightPt,
             isDetached,
             cell.headsVerticalMerge === true,

@@ -73,6 +73,33 @@ test('turned text of a merge runs along the rows that its page shows, also after
   }
 });
 
+// The cell edge cuts what does not fit across the cell, as an exact height does below its row
+// (`w:hRule="exact"`, ECMA-376 Part 1, 17.4.80). The line never goes as a whole.
+test('turned text shows as much of its lines as the cell is wide', () => {
+  for (const [twips, texts, isCut] of [
+    [100, ['abcdefg'], true],
+    [200, ['abcdefg'], true],
+    [300, ['abcdefg', 'hij'], true],
+    [400, ['abcdefg', 'hij'], true],
+    [600, ['abcdefg', 'hij'], false],
+  ] as const) {
+    const cell = (props: string, text: string): string =>
+      `<w:tc><w:tcPr><w:tcW w:w="${twips}" w:type="dxa"/>${props}</w:tcPr>${paragraph(text)}</w:tc>`;
+    const table =
+      '<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>' +
+      `<w:tblGrid><w:gridCol w:w="${twips}"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="800" w:hRule="exact"/></w:trPr>${cell('<w:textDirection w:val="btLr"/>', 'abcdefghij')}</w:tr></w:tbl>`;
+    const [head] = firstTable(layout(table)).rows[0]!.cells;
+    const block = head!.blocks[0]!;
+    if (block.kind !== 'paragraph') throw new Error('expected paragraph');
+    const lines = block.lines.map(({ spans }) => spans.map(({ text }) => text).join(''));
+    expect({ twips, lines, isCut: block.clipToBox === true }).toEqual({
+      ...{ twips, isCut },
+      lines: [...texts],
+    });
+    expect(block.box.height).toBeLessThanOrEqual(twips / 20);
+  }
+});
+
 describe('bottom-to-top table cell text', () => {
   test('reads the Strict value lr as btLr', () => {
     // `ST_TextDirection` (ECMA-376 Part 1, 17.18.93); Part 4, 14.11.7 defines btLr as

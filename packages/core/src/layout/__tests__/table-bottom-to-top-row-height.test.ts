@@ -94,13 +94,15 @@ describe('bottom-to-top cell text and row height', () => {
     expect(only!.box.height).toBeCloseTo(100, 3);
     const cell = only!.cells[0]!;
     expect(longestLine(cell)).toBeLessThanOrEqual(100 + 0.001);
-    // Only the lines the cell width holds are laid; the rest is clipped, not continued.
+    // Only the lines that begin inside the cell are laid, and its edge cuts the last one, as an
+    // exact height cuts horizontal text. A line that had not its whole room was left out before,
+    // and with it all the text of a cell narrower than one line. The rest is not continued.
     const lines = linesOf(cell);
     expect(wordCount(cell)).toBeGreaterThan(0);
     expect(wordCount(cell)).toBeLessThan(40);
-    for (const line of lines) {
-      expect(line.box.y + line.box.height).toBeLessThanOrEqual(cell.box.y + cell.box.width + 0.001);
-    }
+    const edge = cell.box.y + cell.box.width + 0.001;
+    for (const line of lines) expect(line.box.y).toBeLessThan(edge);
+    for (const { box } of cell.blocks) expect(box.y + box.height).toBeLessThanOrEqual(edge);
     expect(only!.isContinuation).toBeUndefined();
   });
 

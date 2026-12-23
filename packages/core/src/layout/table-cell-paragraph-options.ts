@@ -117,7 +117,6 @@ export function cellLineFits(
  * heads a vertical merge never clips to its own row, whether or not its span was admitted.
  */
 export function clipsExactCellRow(
-  vertical: boolean,
   exactHeightPt: number | undefined,
   isDetached: boolean,
   headsVerticalMerge: boolean,
@@ -125,7 +124,6 @@ export function clipsExactCellRow(
   maxBottom: number
 ): boolean {
   return (
-    !vertical &&
     exactHeightPt !== undefined &&
     !isDetached &&
     !headsVerticalMerge &&
