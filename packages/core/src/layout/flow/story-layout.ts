@@ -5,7 +5,6 @@
 
 import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
 import { finalizePageFieldProjection } from '../field-projection.ts';
-import { carryLayoutReadCaches } from '../layout-read-caches.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
 import type { LayoutSteps } from '../layout-steps.ts';
 import { relabelListMarkers } from '../list-marker-reuse.ts';
@@ -231,7 +230,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
   markBodyOnlyPages(layout.pages);
   countRoute('flow');
   if (session) {
-    if (session.previous) carryLayoutReadCaches(session.previous, layout);
     // The old driver must not go on from its own state after the flow laid the story out.
     Object.assign(session, {
       story: state,
