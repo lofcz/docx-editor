@@ -16,6 +16,15 @@ const updates = new WeakMap<
   (next: Measurement, restoreOnFailure: boolean) => void
 >();
 
+const followers = new WeakMap<PaginatedSurface, Set<() => void>>();
+
+/** Told after each measurement update: the fonts of the text, or their names, can be new. */
+export function onSurfaceMeasurement(surface: PaginatedSurface, told: () => void): () => void {
+  const all = followers.get(surface) ?? new Set();
+  followers.set(surface, all.add(told));
+  return () => void all.delete(told);
+}
+
 /** What a surface does around a measurement update that keeps its layout. */
 export interface KeptLayoutHooks {
   /** Drop restorable opening work and finish any layout that cannot be interrupted. */
@@ -111,6 +120,7 @@ export function updateSurfaceMeasurement(
   const update = updates.get(surface);
   if (!update) throw new Error('Surface does not support measurement updates');
   update(next, restoreOnFailure);
+  for (const told of [...(followers.get(surface) ?? [])]) told();
 }
 
 /**

@@ -65,6 +65,7 @@ import {
   layoutProjectionOf,
   withPlainResolvedMarkup,
   type ReviewDisplayMode,
+  type RevisionAuthorFilter,
 } from '../layout/revision-projection.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from '../layout/revision-projection.ts';
 import {
@@ -133,6 +134,12 @@ export interface OpenDocumentForExportOptions {
    * @internal
    */
   readonly singleReaderLayout?: boolean;
+  /**
+   * The live view's own filter for tracked changes. It is part of the key of every line break, so
+   * without it none of `warmParagraphCache` is found. It takes the place of `revisionMarkup`.
+   * @internal
+   */
+  readonly revisionFilter?: RevisionAuthorFilter;
   /** Line breaks of the live view to read, for a caller that also passes its measurer. @internal */
   readonly warmParagraphCache?: ParagraphLayoutCache<never>;
   /** Pauses between layout steps. Without it a pass runs to its end. @internal */
@@ -360,9 +367,15 @@ export function openDocumentForExport(
   const revisionMarkup = options.revisionMarkup
     ? resolveRevisionMarkup(options.revisionMarkup)
     : undefined;
-  const revisionAuthorFilter = revisionMarkup
-    ? { revisionMarkup, hiddenAuthors: new Set<string>(), cacheKey: JSON.stringify(revisionMarkup) }
-    : undefined;
+  const revisionAuthorFilter =
+    options.revisionFilter ??
+    (revisionMarkup
+      ? {
+          revisionMarkup,
+          hiddenAuthors: new Set<string>(),
+          cacheKey: JSON.stringify(revisionMarkup),
+        }
+      : undefined);
   const displayMode = normalizedDisplayMode(options.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE);
   const sourceIsView = isDocumentView(source);
   const opened = isDocumentView(source)

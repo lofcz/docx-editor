@@ -6,6 +6,7 @@ import type { HeadlessDocumentView, OoxmlPackage } from '@docx-editor.dev/core/s
 import { resolveHeaderFooterPartsBySection, resolveNotesPart } from '@docx-editor.dev/core/store';
 import { mayHaveRevisionSite } from '../store/store/revision-site-candidates.ts';
 import type { ParagraphLayoutCache, ParagraphLayoutKey } from './layout-cache.ts';
+import { readOnlyBreakCache, registerParagraphCachePeek } from './paragraph-cache-peek.ts';
 import type { PendingLine } from './pending-line.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
 import type { SemanticLayout, TextMeasurer } from './semantic-records.ts';
@@ -76,7 +77,7 @@ export function createReadThroughParagraphCache<T>(
   backing: ParagraphLayoutCache<T>,
   local: ParagraphLayoutCache<T>
 ): ParagraphLayoutCache<T> {
-  return {
+  const through: ParagraphLayoutCache<T> = {
     retainAcrossPasses: local.retainAcrossPasses,
     keyFor: backing.keyFor
       ? (inputs) => backing.keyFor!(inputs)
@@ -103,4 +104,8 @@ export function createReadThroughParagraphCache<T>(
       return local.stats;
     },
   };
+  // The boxes of the body and the probes of table rows read without touching either cache.
+  const [own, live] = [readOnlyBreakCache(local), readOnlyBreakCache(backing)];
+  registerParagraphCachePeek(through, (key) => own?.get(key) ?? live?.get(key));
+  return through;
 }

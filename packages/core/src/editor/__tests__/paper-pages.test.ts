@@ -3,13 +3,17 @@ import {
   serializeOoxmlPart,
   withPart,
   readOoxmlPart,
+  type OoxmlElement,
   type OoxmlPackage,
 } from '@docx-editor.dev/core/store';
+import { createFixedMeasurer } from '../../layout/fixed-measurer.ts';
+import { measuredParagraphTestRecorder } from '../../layout/paragraph-break-request.ts';
 import type { SemanticLayout } from '../../layout/semantic-records.ts';
 import { openPaperPages } from '../paper-pages.ts';
 import { paperMarkup, paperMarkupParts, type PaperMarkupPart } from '../paper-print.ts';
 import { mountPaperView } from '../paper-view.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
+import { updateSurfaceMeasurement } from '../surface-measurement.ts';
 import { docx, mount, paragraph } from './paginated-surface-fixtures.ts';
 
 const closing: (() => void)[] = [];
@@ -199,4 +203,66 @@ test('the print view follows the document and leaves it alone', async () => {
   expect(shown()).toBe(1);
   view.destroy();
   expect(scroller.childElementCount).toBe(0);
+});
+
+test('paper takes the line breaks of the screen for every paragraph that it does not change', async () => {
+  const words = (index: number) =>
+    `Paragraph ${index} ${'has more words than one line '.repeat(9)}`;
+  const { surface, pages } = open(
+    Array.from({ length: 40 }, (_, index) => paragraph(words(index))).join('')
+  );
+  surface.layout();
+  // One paragraph more at the top: another package, and the rest of it is the same nodes.
+  pages.setProjection((pkg) => {
+    const part = pkg.parts.get(pkg.mainDocumentPart)!;
+    const added = readOoxmlPart(
+      serializeOoxmlPart(part).replace(/(<w:body>)/, `$1${paragraph('Only on paper')}`),
+      { name: part.name, contentType: part.contentType }
+    );
+    if (!added.ok) throw new Error(added.reason);
+    const [body, from] = [part.root.children, added.part.root.children].map((children) =>
+      children.find((node) => node.kind === 'body')!
+    ) as [OoxmlElement, OoxmlElement];
+    const first = { ...from.children[0]!, id: 'only-on-paper' } as OoxmlElement;
+    const root = {
+      ...part.root,
+      children: part.root.children.map((node) =>
+        node === body ? { ...body, children: [first, ...body.children] } : node
+      ),
+    } as OoxmlElement;
+    return withPart(pkg, { ...part, root });
+  });
+  const measured = measuredParagraphTestRecorder();
+  const paper = await pages.layout();
+  measured.dispose();
+  expect(textOf(paper)[0]).toStartWith('Only on paper|Paragraph 0');
+  expect(measured.paragraphIds).toEqual(['only-on-paper']);
+});
+
+test('fonts that come under new names repaint the paper and keep its lines', async () => {
+  const container = document.createElement('div');
+  const measurer = createFixedMeasurer();
+  const named = (alias: string) => ({
+    measurer,
+    producer: 'same widths',
+    fontAlias: () => alias,
+    defaultFontFamily: 'Inter',
+  });
+  const host = mountPaginatedSurface(container, docx(LONG), { scale: 1, ...named('first') });
+  if (!host.ok) throw new Error(host.reason);
+  const pages = openPaperPages(host.surface);
+  closing.push(() => {
+    pages.dispose();
+    host.surface.destroy();
+  });
+  pages.setProjection(capitals);
+  const before = await pages.settled(true);
+  let told = 0;
+  pages.subscribe(() => (told += 1));
+  updateSurfaceMeasurement(host.surface, named('second'));
+  expect(told).toBe(1);
+  const after = await pages.settled(true);
+  expect(after.layout).toBe(before.layout);
+  expect(before.paint.fontAlias?.('Inter')).toBe('first');
+  expect(after.paint.fontAlias?.('Inter')).toBe('second');
 });

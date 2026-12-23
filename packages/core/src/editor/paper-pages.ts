@@ -25,6 +25,8 @@ import type { PaintedFontFace } from './embedded-font-faces.ts';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
 import { paperSourceOf, type PaperSource } from './paper-source.ts';
 import { hostWindowOf } from './host-realm.ts';
+import { onSurfaceMeasurement } from './surface-measurement.ts';
+import { createSurfaceRevisionMarkup } from './surface-revision-markup.ts';
 
 /** Turns the stored document into the one that is printed. It must not change its input. @public */
 export type PaperProjection = (pkg: OoxmlPackage) => OoxmlPackage;
@@ -46,7 +48,7 @@ export interface PaperRange {
 export interface PaperPages {
   /** Replace the projection, for example when a picture of the document has loaded. */
   setProjection(projection: PaperProjection | null): void;
-  /** Told when the document or its projection changed, so the pages have to be asked for again. */
+  /** Told when the document, its projection or its fonts changed: the pages can be others. */
   subscribe(onChange: () => void): () => void;
   /**
    * The pages of the document as it is now. Without `urgent` the work waits for idle time.
@@ -94,7 +96,12 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
   let revision = 0;
   let exporting: { key: string; session: ExportSession; images: PaintImageUrlPort | null } | null =
     null;
-  let finished: { key: string; pkg: OoxmlPackage; paper: PaperLayout } | null = null;
+  let finished: {
+    readonly key: string;
+    readonly pkg: OoxmlPackage;
+    readonly images: PaintImageUrlPort | null;
+    paper: PaperLayout;
+  } | null = null;
   const listeners = new Set<() => void>();
   let urgent = 0;
   let disposed = false;
@@ -156,6 +163,12 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       imageDecodePort: source.decodePort,
       displayMode: source.displayMode(),
       ...(markup === DEFAULT_REVISION_MARKUP ? {} : { revisionMarkup: markup }),
+      revisionFilter: createSurfaceRevisionMarkup(
+        markup,
+        () => undefined,
+        () => {},
+        () => {}
+      ).filter(),
       ...(paragraphAppearance ? { paragraphAppearance } : {}),
       ...(fieldDate ? { fieldDate } : {}),
       resourceTimeoutMs: LAYOUT_LIMIT_MS,
@@ -188,6 +201,19 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
     };
   };
 
+  /**
+   * The finished pages, when they still match the document. New fonts can give a family another
+   * name without another measure: the lines stay, and paint has to know the name.
+   */
+  const standing = (key: string, pkg: OoxmlPackage): PaperLayout | null => {
+    if (finished?.key !== key || finished.pkg !== pkg) return null;
+    const { paint, layout } = finished.paper;
+    const { fontAlias, defaultFontFamily } = source.options();
+    if (paint.fontAlias !== fontAlias || paint.defaultFontFamily !== defaultFontFamily)
+      finished.paper = paperOf(layout, finished.images);
+    return finished.paper;
+  };
+
   const run = async (): Promise<PaperLayout> => {
     for (;;) {
       if (disposed) throw new Error('The paper pages are closed.');
@@ -197,23 +223,25 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       }
       const key = viewKey();
       const pkg = paperPackage();
-      if (finished?.key === key && finished.pkg === pkg) return finished.paper;
+      const same = standing(key, pkg);
+      if (same) return same;
       // Nothing on screen belongs to the editor alone: both views are the same pages.
       const onScreen =
         pkg === session.currentPackage()
           ? (liveSurfaceExportSeedOf(session)?.paperLayoutFor(pkg) ?? null)
           : null;
-      let paper: PaperLayout;
-      if (onScreen && !layoutHasPendingImages(onScreen))
-        paper = paperOf(onScreen, source.imageUrlPort);
+      let images = source.imageUrlPort;
+      let layout: SemanticLayout;
+      if (onScreen && !layoutHasPendingImages(onScreen)) layout = onScreen;
       else {
         const open = await exportSession(key);
-        paper = paperOf(await open.session.layout(), open.images);
+        layout = await open.session.layout();
+        images = open.images;
       }
       // The document or its fonts can change while the pages are laid out.
       if (viewKey() !== key || paperPackage() !== pkg) continue;
-      finished = { key, pkg, paper };
-      return paper;
+      finished = { key, pkg, images, paper: paperOf(layout, images) };
+      return finished.paper;
     }
   };
 
@@ -238,16 +266,15 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       for (const listener of [...listeners]) listener();
     },
     subscribe(onChange) {
-      const unsubscribe = session.subscribe(onChange);
+      const unsubscribe = [session.subscribe(onChange), onSurfaceMeasurement(surface, onChange)];
       listeners.add(onChange);
       return () => {
         listeners.delete(onChange);
-        unsubscribe();
+        for (const leave of unsubscribe) leave();
       };
     },
     layout: async (options) => (await settled(options?.urgent === true)).layout,
-    current: () =>
-      finished?.key === viewKey() && finished.pkg === paperPackage() ? finished.paper.layout : null,
+    current: () => standing(viewKey(), paperPackage())?.layout ?? null,
     settled,
     async sheetsIn(target, signal, range) {
       const { layout, paint, authorSlots } = await settled(true);
