@@ -60,6 +60,7 @@ import { applyTreeOp } from './tree-ops.ts';
 import { bodyBatchHandler, preparedBatch } from './prepared-body-ops.ts';
 import { contentLockPolicyOf } from './content-lock-policy.ts';
 import type { ImpactClass, TreeDocOp, TreeOpRejection } from './tree-op-types.ts';
+import type { DocumentChange } from '../story-index/story-change.ts';
 
 /** A selection the caller wants restored when an entry is undone or redone. */
 /** A selection captured with a transaction, so undo restores where the caret was. */
@@ -129,6 +130,11 @@ export interface TreeModelChange {
    * null, non-collapsed explicit selection, or when no caret was committed.
    */
   readonly caret?: SelectionMark;
+  /**
+   * The exact change of the document since the event before: lists, paragraphs and facts.
+   * A `TreePackageStore` always sets it. @internal
+   */
+  readonly document?: DocumentChange;
 }
 
 /** Whether a transaction committed, or the typed reason it was refused. */
@@ -894,6 +900,14 @@ export class TreeDocumentStore {
     this.current = restoreHistoryPackage(this.current, entry.pkg);
     this.rev += 1;
     return this.publish(ORIGIN_IDS.mutationRedo, beforeRevision, null, this.storyRef ?? undefined);
+  }
+
+  /**
+   * The package that the next `undo()` restores, with an open composition counted.
+   * @internal
+   */
+  undoTarget(): OoxmlPackage | null {
+    return (this.composition?.entry ?? this.undoStack[this.undoStack.length - 1])?.pkg ?? null;
   }
 
   /** The selection to restore for the entry `undo()` would reverse next. */

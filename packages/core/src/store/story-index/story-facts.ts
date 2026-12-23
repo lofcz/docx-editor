@@ -98,6 +98,16 @@ export interface ParagraphRole {
   readonly frame: boolean;
 }
 
+/** What the paragraph's own properties say, for a store without a reader of the styles. */
+export const PLAIN_ROLE: ParagraphRole = Object.freeze({
+  list: null,
+  heading: false,
+  startsPage: false,
+  keepsNext: false,
+  hidden: false,
+  frame: false,
+});
+
 /** An index is made for one reader; other styles or other numbering need another index. */
 export type ParagraphRoles = (paragraph: OoxmlParagraphNode) => ParagraphRole;
 
@@ -144,9 +154,16 @@ const FIELD_FACTS: ReadonlyMap<string, StoryCount> = new Map([
 /** Longer than any field name, so a long instruction is not collected. */
 const MAX_FIELD_NAME = 64;
 
+const isControlProperties = (node: OoxmlNode): boolean =>
+  node.kind !== 'textValue' && node.localName === 'sdtPr';
+
 /** Counts one node and what is in it. Fields need the text of the nodes between their marks. */
 class FactReader {
   readonly counts: Partial<Record<StoryCount, number>> = {};
+
+  /** `holders` takes the nodes whose own content the facts stand for. */
+  constructor(private readonly holders?: OoxmlNode[]) {}
+
   /** Instructions of the open complex fields, innermost last; null once the result starts. */
   private readonly open: (string | null)[] = [];
 
@@ -161,8 +178,9 @@ class FactReader {
     for (const instruction of this.open.splice(0)) this.countField(instruction);
   }
 
-  private add(fact: StoryCount): void {
+  private add(fact: StoryCount, node?: OoxmlElement): void {
     this.counts[fact] = (this.counts[fact] ?? 0) + 1;
+    if (node) this.holders?.push(node);
   }
 
   private countField(instruction: string | null): void {
@@ -178,26 +196,30 @@ class FactReader {
   private countNode(node: OoxmlElement): void {
     switch (node.localName) {
       case 'bookmarkStart':
-        return this.add('bookmarks');
+        return this.add('bookmarks', node);
       case 'sectPr':
-        return this.add('sections');
+        return this.add('sections', node);
       case 'sdt':
+        // Typing inside a control makes a new wrapper; its properties are what it says.
+        this.holders?.push(...node.children.filter(isControlProperties));
         return this.add('controls');
       case 'tblpPr':
-        return this.add('floatingTables');
+        return this.add('floatingTables', node);
       case 'inline':
       case 'object':
-        return this.add('inlineDrawings');
+        return this.add('inlineDrawings', node);
       case 'anchor':
-        return this.add('anchoredDrawings');
+        return this.add('anchoredDrawings', node);
       case 'pict':
-        return this.add(isPlacedPicture(node) ? 'anchoredDrawings' : 'inlineDrawings');
+        return this.add(isPlacedPicture(node) ? 'anchoredDrawings' : 'inlineDrawings', node);
       case 'fldSimple':
-        this.add('fields');
+        this.add('fields', node);
         return this.countField(attributeOf(node, 'instr') ?? '');
       case 'fldChar':
+        this.holders?.push(node);
         return this.countFieldMark(attributeOf(node, 'fldCharType'));
       case 'instrText': {
+        this.holders?.push(node);
         const at = this.open.length - 1;
         const instruction = this.open[at];
         if (typeof instruction === 'string' && instruction.length < MAX_FIELD_NAME)
@@ -206,7 +228,7 @@ class FactReader {
       }
       default: {
         const note = noteReferenceKindOf(node);
-        if (note) this.add(note === 'footnote' ? 'footnotes' : 'endnotes');
+        if (note) this.add(note === 'footnote' ? 'footnotes' : 'endnotes', node);
       }
     }
   }
@@ -282,4 +304,14 @@ export function markerFacts(node: OoxmlNode): StoryFacts {
   const revisions = mayHaveRevisionSite(node) ? 1 : 0;
   if (revisions === 0 && Object.keys(reader.counts).length === 0) return NO_FACTS;
   return { ...NO_FACTS, ...reader.counts, revisions };
+}
+
+/**
+ * The nodes that the notes, fields, marks, controls and drawings of a block stand for, in
+ * order. Two versions of a block with the same nodes say the same about them.
+ */
+export function factHolders(node: OoxmlNode): readonly OoxmlNode[] {
+  const holders: OoxmlNode[] = [];
+  new FactReader(holders).read(node);
+  return holders;
 }

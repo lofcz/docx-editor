@@ -13,6 +13,7 @@ import {
   isContentControlContentNode,
   isContentControlWrapper,
 } from '../package/content-control-nodes.ts';
+import { childSplices } from '../package/child-edits.ts';
 import { WML_NAMESPACE_URI } from '../package/ooxml-shared.ts';
 import type { OoxmlElement, OoxmlNode } from '../package/ooxml-tree.ts';
 import { PersistentSequence, type Measure } from './persistent-sequence.ts';
@@ -52,7 +53,7 @@ const TABLE: StoryFacts = Object.freeze({ ...NO_FACTS, tables: 1 });
 const CONTROL: StoryFacts = Object.freeze({ ...NO_FACTS, controls: 1 });
 
 /** The element whose children are the blocks inside `node`, or null for a block without any. */
-function containerIn(node: OoxmlElement): OoxmlElement | null {
+export function containerIn(node: OoxmlElement): OoxmlElement | null {
   if (node.kind === 'table' || node.kind === 'tableRow' || node.kind === 'tableCell') return node;
   if (isContentControlWrapper(node))
     return (node.children.find(isContentControlContentNode) as OoxmlElement | undefined) ?? null;
@@ -99,8 +100,10 @@ export class StoryIndexer {
   ): PersistentSequence<StoryBlock, StoryFacts> {
     const before = previous.container.children;
     let blocks = previous.blocks;
+    const splices = childSplices(before, children);
     // Back to front, so that one splice does not move the place of the next.
-    for (const change of childSplices(before, children).reverse()) {
+    for (let last = splices.length - 1; last >= 0; last -= 1) {
+      const change = splices[last]!;
       const earlier = new Map<string, StoryBlock>();
       for (const node of before.slice(change.from, change.to)) {
         const block = this.blocks.get(node);
@@ -115,6 +118,11 @@ export class StoryIndexer {
       );
     }
     return blocks;
+  }
+
+  /** A block with its facts. */
+  block(node: OoxmlNode): StoryBlock {
+    return this.blockOf(node);
   }
 
   private blockOf(node: OoxmlNode, previous?: StoryBlock): StoryBlock {
@@ -144,36 +152,4 @@ export class StoryIndexer {
     const content = this.of(container, previous?.content);
     return { node, facts: joinFacts(own, content.blocks.summary), own, content };
   }
-}
-
-interface ChildSplice {
-  readonly from: number;
-  readonly to: number;
-  readonly nextFrom: number;
-  readonly nextTo: number;
-}
-
-/** The runs of children that differ between two versions of a list, in order. */
-function childSplices(before: readonly OoxmlNode[], after: readonly OoxmlNode[]): ChildSplice[] {
-  if (before === after) return [];
-  const shorter = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < shorter && before[start] === after[start]) start += 1;
-  let tail = 0;
-  while (
-    tail < shorter - start &&
-    before[before.length - 1 - tail] === after[after.length - 1 - tail]
-  )
-    tail += 1;
-  const end = before.length - tail;
-  const nextEnd = after.length - tail;
-  if (end !== nextEnd) return [{ from: start, to: end, nextFrom: start, nextTo: nextEnd }];
-  const splices: ChildSplice[] = [];
-  for (let at = start; at < end; at += 1) {
-    if (before[at] === after[at]) continue;
-    const from = at;
-    while (at < end && before[at] !== after[at]) at += 1;
-    splices.push({ from, to: at, nextFrom: from, nextTo: at });
-  }
-  return splices;
 }

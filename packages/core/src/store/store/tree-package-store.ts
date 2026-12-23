@@ -20,7 +20,10 @@ import { capturePackageSelections, selectionForHistory } from './package-history
 // Editing focus still uses `EditorScope { kind: 'note'; id: 'footnote:N' }`. Furniture and
 // note lifecycle ops commit through `applyLifecycleOp` with atomic package undo/redo.
 
-import type { OoxmlPart } from '../package/ooxml-tree.ts';
+import type { OoxmlElement, OoxmlPart } from '../package/ooxml-tree.ts';
+import { DocumentChanges } from '../story-index/document-changes.ts';
+import { packageUndoTarget } from './package-undo-target.ts';
+import type { StoryIndex } from '../story-index/story-index.ts';
 import type { ContentLockPolicy } from '../package/ooxml-edit.ts';
 import { contentLockPolicyOf } from './content-lock-policy.ts';
 import { normalizeParagraphIdentity } from '../package/para-id.ts';
@@ -178,6 +181,7 @@ export class TreePackageStore {
   private readonly maxEditableStoryParts: number;
   private readonly cascadeNoteReferences: NoteCascadeFn;
   private lastChange: TreeModelChange | null = null;
+  private readonly changes: DocumentChanges;
   /**
    * Hyperlink externals minted via {@link replacePackageShell} (outside package history).
    * Re-applied on snapshot install so lifecycle undo cannot drop shell `r:id`s; not used for
@@ -237,6 +241,7 @@ export class TreePackageStore {
         this.redoOrder.length = 0;
       },
     });
+    this.changes = new DocumentChanges(this.currentPackage(), options.paragraphRoles);
     // Body is always open; HF stores are opened lazily and count against the cap.
     trackCommentIds(this); // Ids a new comment must not take: `comment-id-history.ts`.
   }
@@ -302,6 +307,14 @@ export class TreePackageStore {
       result: next,
     };
     return next;
+  }
+
+  /**
+   * The index of a story root of the last published package: its blocks in order, with sums.
+   * @internal
+   */
+  storyIndex(root: OoxmlElement): StoryIndex {
+    return this.changes.story(root);
   }
 
   subscribe(listener: (change: TreeModelChange) => void): () => void {
@@ -606,8 +619,7 @@ export class TreePackageStore {
       const change = promoted
         ? this.publishSynthetic(result.change.origin, 'global', story, result.change.created, local)
         : result.change;
-      if (!promoted) this.publish(change);
-      return { ok: true, change };
+      return { ok: true, change: promoted ? change : this.publish(change) };
     }
     return { ok: true, change: result.change };
   }
@@ -799,63 +811,45 @@ export class TreePackageStore {
   }
 
   undo(): TreeModelChange | null {
-    const pointer = this.undoOrder.pop();
-    if (!pointer) return null;
-    this.closeHistoryGroups();
-    if (pointer.kind === 'package') {
-      this.installPackageSnapshotInternal(pointer.before, true, pointer.restoreNumbering);
-      this.redoOrder.push(pointer);
-      this.packageRev += 1;
-      const change = this.publishSynthetic(
-        ORIGIN_IDS.mutationUndo,
-        'global',
-        { kind: 'body', partName: this.body.part.name },
-        []
-      );
-      this.evictUnreachableStories();
-      return change;
-    }
-    const store =
-      pointer.partName === this.body.part.name ? this.body : this.stories.get(pointer.partName);
-    if (!store) return null;
-    const change = store.undo();
-    if (!change) return null;
-    this.redoOrder.push(pointer);
-    this.syncPackageFromStore(store);
-    this.packageRev += 1;
-    this.publish(change);
-    this.evictUnreachableStories();
-    return change;
+    return this.moveInHistory('undo');
   }
 
   redo(): TreeModelChange | null {
-    const pointer = this.redoOrder.pop();
+    return this.moveInHistory('redo');
+  }
+
+  private moveInHistory(direction: 'undo' | 'redo'): TreeModelChange | null {
+    const undoing = direction === 'undo';
+    const [from, to] = undoing
+      ? [this.undoOrder, this.redoOrder]
+      : [this.redoOrder, this.undoOrder];
+    const pointer = from.pop();
     if (!pointer) return null;
     this.closeHistoryGroups();
+    let published: TreeModelChange;
     if (pointer.kind === 'package') {
-      this.installPackageSnapshotInternal(pointer.after, true, pointer.restoreNumbering);
-      this.undoOrder.push(pointer);
+      const target = undoing ? pointer.before : pointer.after;
+      this.installPackageSnapshotInternal(target, true, pointer.restoreNumbering);
+      to.push(pointer);
       this.packageRev += 1;
-      const change = this.publishSynthetic(
-        ORIGIN_IDS.mutationRedo,
+      published = this.publishSynthetic(
+        undoing ? ORIGIN_IDS.mutationUndo : ORIGIN_IDS.mutationRedo,
         'global',
         { kind: 'body', partName: this.body.part.name },
         []
       );
-      this.evictUnreachableStories();
-      return change;
+    } else {
+      const store =
+        pointer.partName === this.body.part.name ? this.body : this.stories.get(pointer.partName);
+      const change = store?.[direction]();
+      if (!store || !change) return null;
+      to.push(pointer);
+      this.syncPackageFromStore(store);
+      this.packageRev += 1;
+      published = this.publish(change);
     }
-    const store =
-      pointer.partName === this.body.part.name ? this.body : this.stories.get(pointer.partName);
-    if (!store) return null;
-    const change = store.redo();
-    if (!change) return null;
-    this.undoOrder.push(pointer);
-    this.syncPackageFromStore(store);
-    this.packageRev += 1;
-    this.publish(change);
     this.evictUnreachableStories();
-    return change;
+    return published;
   }
 
   selectionForUndo(): SelectionMark | null {
@@ -1019,8 +1013,7 @@ export class TreePackageStore {
   publishStoryWrite(change: TreeModelChange | null): TreeModelChange | null {
     if (!change) return null;
     this.packageRev += 1;
-    this.publish(change);
-    return change;
+    return this.publish(change);
   }
 
   /**
@@ -1268,9 +1261,21 @@ export class TreePackageStore {
     this.shellHyperlinks = kept.shellHyperlinks;
   }
 
-  private publish(change: TreeModelChange): void {
+  /** Tell every subscriber, with the exact change since the event before. */
+  private publish(commit: TreeModelChange): TreeModelChange {
+    const document = this.changes.record(this.currentPackage(), {
+      fromRevision: this.packageRev - 1,
+      toRevision: this.packageRev,
+      origin: commit.origin,
+      composing: this.compositionSession !== null,
+      undoTo: packageUndoTarget(this.compositionSession, this.undoOrder.at(-1), (name) =>
+        name === this.body.part.name ? this.body : this.stories.get(name)
+      ),
+    });
+    const change: TreeModelChange = { ...commit, document };
     this.lastChange = change;
     for (const listener of this.subscribers) listener(change);
+    return change;
   }
 
   private publishSynthetic(
@@ -1290,7 +1295,6 @@ export class TreePackageStore {
       created,
       local
     );
-    this.publish(change);
-    return change;
+    return this.publish(change);
   }
 }

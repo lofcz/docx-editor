@@ -9,7 +9,7 @@ import {
 } from './ooxml-index-storage.ts';
 import { derivedParentId, diffPatch, indexedNode, parentIdOf } from './ooxml-index-patch.ts';
 import { hasParsedPaths, namesParent } from './ooxml-read-metadata.ts';
-import { recordChildEdit } from './child-edits.ts';
+import { comparedChildren, recordChildSplices } from './child-edits.ts';
 import { carryElementTreeKeys } from './subtree-memo-policy.ts';
 import { carryControlsAcrossTextEdit } from './content-control-nodes.ts';
 import type { FieldResultsMode } from './field-result-mode.ts';
@@ -466,10 +466,13 @@ function rebuildSpine(
     const at = siblings.indexOf(path[i + 1]!);
     if (at < 0) return null;
     const children = siblings.slice();
-    if (current) children[at] = current;
+    const replacedBy: OoxmlNode | null = current;
+    if (replacedBy) children[at] = replacedBy;
     else children.splice(at, 1);
     current = withChildren(parent, children);
-    recordChildEdit(siblings, current.children, at);
+    recordChildSplices(siblings, current.children, [
+      { from: at, to: at + 1, nextFrom: at, nextTo: replacedBy ? at + 1 : at },
+    ]);
     rebuilt.push(current);
   }
   const root = current as OoxmlElement;
@@ -623,12 +626,48 @@ export function replaceChildren(
     for (let i = 0; i < normalized.length; i++) copy[first + i] = normalized[i]!;
     children = copy;
   }
+  recordChildSplices(target.children, children, comparedChildren(target.children, children));
   const result = finish(rebuild(part, nodeId, withChildren(target, children)), options);
   if (result.ok) {
     captureReplaceChildren(target, children, knownIds);
     retireDropped(nodeId, target.children, children);
   }
   return result;
+}
+
+function recordInsertion(
+  previous: readonly OoxmlNode[],
+  next: readonly OoxmlNode[],
+  at: number,
+  count: number
+): void {
+  if (count > 0)
+    recordChildSplices(previous, next, [{ from: at, to: at, nextFrom: at, nextTo: at + count }]);
+}
+
+/** One child left `from` and stands at `to` in the new list. */
+function recordMove(
+  previous: readonly OoxmlNode[],
+  next: readonly OoxmlNode[],
+  from: number,
+  to: number
+): void {
+  if (from === to) return recordChildSplices(previous, next, []);
+  const [removed, inserted] = [
+    {
+      from,
+      to: from + 1,
+      nextFrom: from < to ? from : from + 1,
+      nextTo: from < to ? from : from + 1,
+    },
+    {
+      from: from < to ? to + 1 : to,
+      to: from < to ? to + 1 : to,
+      nextFrom: to,
+      nextTo: to + 1,
+    },
+  ];
+  recordChildSplices(previous, next, from < to ? [removed, inserted] : [inserted, removed]);
 }
 
 /** Insert children into a node at `index` (clamped to the child list). */
@@ -651,6 +690,7 @@ export function insertChildren(
   );
   const at = Math.max(0, Math.min(index, target.children.length));
   const next = [...target.children.slice(0, at), ...children, ...target.children.slice(at)];
+  recordInsertion(target.children, next, at, children.length);
   const knownIds = knownIdsIfCapturing(part, children);
   const result = finish(rebuild(part, nodeId, withChildren(target, next)), options);
   if (result.ok) captureInsertChildren(target, at, children, knownIds);
@@ -688,6 +728,12 @@ export function moveChild(
     };
   }
   const next = [...rest.slice(0, at), child, ...rest.slice(at)];
+  recordMove(
+    target.children,
+    next,
+    target.children.findIndex((candidate) => candidate === child),
+    at
+  );
   const result = finish(rebuild(part, parentId, withChildren(target, next)), options);
   if (result.ok) captureMoveChild(parentId, childId, at);
   return result;
@@ -745,6 +791,7 @@ export function moveChildToParent(
     return { ok: false, issues: [{ code: 'known-node-invariant', path: destinationParentId }] };
   }
   const next = [...target.children.slice(0, at), child, ...target.children.slice(at)];
+  recordInsertion(target.children, next, at, 1);
   const result = finish(rebuild(unlinked, target.id, withChildren(target, next)), options);
   if (result.ok) captureMoveChild(destinationParentId, childId, at);
   return result;
@@ -780,6 +827,7 @@ export function moveNodeTo(
     return refused;
   const at = Math.max(0, Math.min(index, destination.children.length));
   const next = [...destination.children.slice(0, at), node, ...destination.children.slice(at)];
+  recordInsertion(destination.children, next, at, 1);
   const result = finish(
     rebuild(removed, destinationParentId, withChildren(destination, next)),
     options

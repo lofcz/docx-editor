@@ -55,7 +55,8 @@ export interface OoxmlStoryRoot {
   readonly root: OoxmlNode;
 }
 
-function storyKindOf(node: OoxmlNode): OoxmlStoryKind | null {
+/** The story that `node` is the root of, or null. */
+export function storyKindOf(node: OoxmlNode): OoxmlStoryKind | null {
   if (node.kind === 'textValue') return null;
   if (node.kind === 'body') return 'body';
   // A NORMAL note only. `w:separator` and `w:continuationSeparator` are the rules drawn above
