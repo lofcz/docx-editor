@@ -5,7 +5,6 @@ import { WML_MAIN_DOCUMENT_PART } from '../../../../store/package/opc-names.ts';
 import type { ParagraphLinesContext, PreparedParagraph } from '../../../boxes/paragraph-lines.ts';
 import { bodyAnchorFrameBase, type BodyAnchorFrameBase } from '../../../body-flow-helpers.ts';
 import type { ExclusionZone } from '../../../drawing-exclusion.ts';
-import { paragraphDocumentOrderOf } from '../../../paragraph-document-order.ts';
 import { frameOrigins, type ParagraphFrameOrigins } from '../../../paragraph-frame.ts';
 import type { ResolvedSectionColumns } from '../../../section-columns.ts';
 import type { LayoutBox } from '../../../semantic-records.ts';
@@ -21,8 +20,6 @@ export interface FloatLayout {
   /** The paragraph at a place, prepared for a column of this width. */
   paragraphAt(position: number, width: number): PreparedParagraph | undefined;
   sectionAt(position: number): string;
-  /** The order of paragraphs, those in cells included. */
-  readonly order: Pick<ReadonlyMap<string, number>, 'get'>;
   /** The columns of a section, from the left edge of the page's text area. */
   columnsOf(section: string): ResolvedSectionColumns;
   /** The width of the text area. */
@@ -56,45 +53,16 @@ export interface FloatStory {
   spaceAt(position: number): FlowBlock['space'];
   sectionAt(position: number): string;
   readonly facts: Pick<FlowFacts, 'section'>;
-  /** The block of the story that holds a paragraph of a table cell. */
-  hostOf?(paragraph: string): string | undefined;
   /** Objects of the header and footer that text wraps around, on a page of this environment. */
   standingOn?(environment: PageEnvironment): readonly ExclusionZone[];
 }
 
 const NONE: readonly ExclusionZone[] = [];
 
-/** Where a paragraph stands among the others: its block, and in a table its place in there. */
-function orderIn(story: FloatStory): FloatLayout['order'] {
-  const { context } = story;
-  return {
-    get(id) {
-      const own = story.positionOf(id);
-      if (own >= 0) return own;
-      const host = story.hostOf?.(id);
-      const at = host === undefined ? -1 : story.positionOf(host);
-      const block = story.preparedAt(at);
-      if (block?.kind !== 'table') return undefined;
-      const { width } = story.facts.section(story.sectionAt(at)).columns[0]!;
-      const within = paragraphDocumentOrderOf(
-        [block],
-        width,
-        context.styleCascade,
-        context.displayMode,
-        context.authorFilter,
-        context.options.compatibilityMode
-      );
-      const place = within.get(id);
-      return place === undefined ? undefined : at + place / (within.size + 1);
-    },
-  };
-}
-
 /** Answers `FlowFacts.floats` for a story: what the floats of one page are placed with. */
 export function floatLayouts(story: FloatStory): NonNullable<FlowFacts['floats']> {
   const { context, facts } = story;
   const { options } = context;
-  const order = orderIn(story);
   const widthAt = (position: number): number =>
     facts.section(story.sectionAt(position)).columns[0]!.width;
 
@@ -120,7 +88,6 @@ export function floatLayouts(story: FloatStory): NonNullable<FlowFacts['floats']
         return width === widthAt(position) ? block : story.prepare(position, width);
       },
       sectionAt: story.sectionAt,
-      order,
       columnsOf(section) {
         let known = columns.get(section);
         if (!known) {

@@ -28,6 +28,7 @@ import { leadingHeaderRows, type HeaderGroupStart } from '../../table-header-gro
 import { rowKeepsWithNext as recordKeepsWithNext } from '../../note-table-reference-band.ts';
 import { rowKeepsWithNext, rowStartsPage, tableKeepOpening } from '../../table-row-keeps.ts';
 import { sameFlowPlace, type FlowPlace, type TableCarry, type TableSince } from '../flow-token.ts';
+import { contentBeside } from './floats/table-beside.ts';
 import type { FlowRules } from './flow-rules.ts';
 import type { TablePlaced, TableRoom, TableRules } from './table-parts.ts';
 import { noteReferencesOfRow } from './table-notes.ts';
@@ -42,7 +43,8 @@ const ordinary = (start: HeaderGroupStart): boolean =>
 
 export const tableRules = (rules: FlowRules): TableRules => ({
   fill: (block, profile, from, room) => {
-    const content = tableContentOf(profile);
+    const own = tableContentOf(profile);
+    const content = room.beside ? contentBeside(own, room.beside) : own;
     const mark = room.notes?.mark();
     const whole = from?.row ? null : wholeAt(content, room);
     if (whole) {

@@ -4,6 +4,7 @@ import type { TableProfile } from '../../boxes/block-box.ts';
 import type { FlowPlace } from '../flow-token.ts';
 import type { BoxPart } from '../../boxes/block-box.ts';
 import type { FlowBlock } from '../page-filler.ts';
+import type { TableBeside } from './floats/table-beside.ts';
 import type { NoteRoom } from './page-parts.ts';
 
 export interface TableRoom {
@@ -20,6 +21,8 @@ export interface TableRoom {
   readonly pageHoldsContent: boolean;
   /** Space after the block above. */
   readonly spaceAfter: number;
+  /** Set on a page with floats, and for a table whose cells anchor some. */
+  readonly beside: TableBeside | null;
   /**
    * What the content after the table needs to open, for a last row that keeps with it. `room` is
    * the height below that row. Undefined when nothing follows, null when it has no price.

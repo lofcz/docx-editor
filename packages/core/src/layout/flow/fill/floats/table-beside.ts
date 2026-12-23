@@ -1,0 +1,51 @@
+// A table on a page with floats: its rows make room for them, and its cells anchor some.
+//
+// The rows of such a table depend on where it stands. So nothing that the table keeps for other
+// pages is used here, and nothing is kept (`boxes/table-memory.ts`).
+
+import { emptyMemory } from '../../../boxes/table-memory.ts';
+import { TableRowBoxes } from '../../../boxes/table-row-boxes.ts';
+import type { TableContent } from '../../../boxes/table-boxes.ts';
+import type { TableFlowDeps } from '../../../table-flow-deps.ts';
+
+/** What the page gives a table that stands beside its floats. */
+export interface TableBeside {
+  readonly deps: Pick<
+    TableFlowDeps,
+    | 'anchorFrameBase'
+    | 'pageContentClip'
+    | 'publishAnchoredDrawings'
+    | 'collectAnchoredDrawings'
+    | 'columnBoxForParagraph'
+    | 'onAnchorShift'
+    | 'onAnchorRepublish'
+    | 'pageExclusionZones'
+    | 'paragraphOrderIndex'
+    | 'tableProbeFrame'
+  >;
+  /** The rows are placed from the start: the page forgets the drawings of a try before. */
+  begin(): void;
+}
+
+/** Every row is laid out at its place. */
+class PlacedRowsOnly extends TableRowBoxes {
+  override heightOf(): null {
+    return null;
+  }
+  override place(): null {
+    return null;
+  }
+}
+
+export const contentBeside = (
+  content: TableContent,
+  { deps, begin }: TableBeside
+): TableContent => ({
+  ...content,
+  deps: { ...content.deps, ...deps },
+  memory: { ...emptyMemory(), rowBoxes: new PlacedRowsOnly() },
+  begin(part) {
+    begin();
+    content.begin(part);
+  },
+});

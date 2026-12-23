@@ -5,6 +5,7 @@
 // that is neither here, nor in a block box, nor in the environment is a defect of the filler:
 // the page would then depend on how it was reached.
 
+import type { AnchoredDrawingRecord } from '../drawing-layout.ts';
 import type { HeaderGroupStart } from '../table-header-group-start.ts';
 
 /** What earlier pages decided for a table and a later page cannot read from its rows. */
@@ -93,8 +94,10 @@ export interface CarriedFloat {
   /** How often it was moved on. A float moves on a bounded number of times, then it stays. */
   readonly moves: number;
   readonly row?: TableRowPlace;
-  /** The paragraph that anchors a drawing: a change of it changes the pages after its own. */
+  /** The block that anchors it: a change of that changes the pages after its own. */
   readonly anchor?: { readonly id: string };
+  /** A drawing as its own page placed it. Only its place across the page and its size count on. */
+  readonly record?: AnchoredDrawingRecord;
 }
 
 export interface FlowToken {
@@ -183,6 +186,9 @@ export function sameFlowToken(left: FlowToken, right: FlowToken): boolean {
           float.kind === other.kind &&
           float.moves === other.moves &&
           float.anchor === other.anchor &&
+          float.record?.x === other.record?.x &&
+          float.record?.width === other.record?.width &&
+          float.record?.height === other.record?.height &&
           sameRow(float.row, other.row)
         );
       }))

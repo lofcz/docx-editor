@@ -14,6 +14,7 @@ import type {
   PlacedBox,
 } from '../page-filler.ts';
 import type { NoteReference } from '../../boxes/block-box.ts';
+import type { TableBeside } from './floats/table-beside.ts';
 import type { PendingLine } from '../../pending-line.ts';
 
 /** Where text runs, relative to the page's content box. */
@@ -170,6 +171,18 @@ export interface FloatRoom {
   anchor(
     block: FlowBlock,
     part: PlacedBox,
+    bottom: number,
+    region: ColumnRegion
+  ): 'stays' | 'again' | 'refill';
+  /**
+   * What a table needs beside the floats of the page, or for those that its cells anchor. Null
+   * when it stands as on a page without any.
+   */
+  tableBeside(block: FlowBlock, region: ColumnRegion): TableBeside | null;
+  /** The rows of a table stand on the page from `top` to `bottom`. The answer as for `anchor`. */
+  anchorTable(
+    block: FlowBlock,
+    top: number,
     bottom: number,
     region: ColumnRegion
   ): 'stays' | 'again' | 'refill';

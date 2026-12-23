@@ -245,16 +245,28 @@ class ColumnRun {
     if (!this.tables) throw new Error('The filler was made without table rules');
     if (this.room.floats?.settle(block.id, this.y, this.region) === 'refill')
       return { end: token(startOf(block)), why: 'refill' };
-    const table = this.tables.fill(block, profile, from?.row ? from : null, {
-      y: this.y,
-      bottom: this.bottom,
-      x: this.region.x,
-      pageBottom: this.region.bottom,
-      notes: this.room.notes,
-      pageHoldsContent: !this.atPageTop,
-      spaceAfter: this.after,
-      following: (room) => openingAfter(this.chains, 1, room),
-    });
+    const { floats, notes } = this.room;
+    const mark = notes?.mark();
+    const fill = () =>
+      this.tables!.fill(block, profile, from?.row ? from : null, {
+        y: this.y,
+        bottom: this.bottom,
+        x: this.region.x,
+        pageBottom: this.region.bottom,
+        notes,
+        pageHoldsContent: !this.atPageTop,
+        spaceAfter: this.after,
+        beside: floats?.tableBeside(block, this.region) ?? null,
+        following: (room) => openingAfter(this.chains, 1, room),
+      });
+    let table = fill();
+    for (;;) {
+      const answer = floats?.anchorTable(block, this.y, table.y, this.region) ?? 'stays';
+      if (answer === 'refill') return { end: token(from ?? startOf(block)), why: 'refill' };
+      if (answer === 'stays') break;
+      notes?.reset(mark);
+      table = fill();
+    }
     if (table.moved) this.retreats.push('keep');
     if (table.part)
       this.placed.push({

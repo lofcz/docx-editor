@@ -97,8 +97,8 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     ...(deps.revisionAuthorFilter ? { revisionAuthorFilter: deps.revisionAuthorFilter } : {}),
     ...(deps.compatibilityMode === undefined ? {} : { compatibilityMode: deps.compatibilityMode }),
     deps,
-    // Drawings of cells are placed with the page, from the finished rows.
-    shiftAnchor: () => {},
+    // On a page with floats the drawings of cells are on the page before their rows are finished.
+    shiftAnchor: (paragraph, dy) => deps.onAnchorShift?.(paragraph, dy),
     publishFragment: (published) => {
       fragment = published;
     },
