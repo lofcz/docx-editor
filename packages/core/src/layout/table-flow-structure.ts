@@ -50,7 +50,7 @@ export function* readFlowTable(
   const pinnedBreak =
     flow.positionTextTable || !authored.float
       ? undefined
-      : pinnedBreakAtCursor(table, authored, flow);
+      : yield* pinnedBreakAtCursor(table, authored, flow);
   const outOfFlow =
     pinnedBreak === undefined &&
     authored.float !== undefined &&

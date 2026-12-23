@@ -121,7 +121,8 @@ export function* paginateTableInFlowSteps(
   const { structure, pinnedBreak, outOfFlow, textFlow, cellDeps } = read;
   // A restart opens an in-flow table at a page top (`table-page-restart.ts`).
   const resume = flow.resume;
-  if (resume && structure.float) return { outOfFlow: false, restartRefused: true };
+  if (resume && structure.float && !flow.leavesPage)
+    return { outOfFlow: false, restartRefused: true };
   if (pinnedBreak) flow.cursorY = pinnedBreak.top;
   // Only a table without `w:tblpPr` honors `w:pageBreakBefore` rows (`table-row-page-break.ts`).
   const breaksPages = structure.float === undefined;
@@ -136,7 +137,7 @@ export function* paginateTableInFlowSteps(
   const bodyCursorY = flow.cursorY;
   const verticalFrames = outOfFlow ? verticalAnchorFrames() : undefined;
   // A breaking positioned table's first fragment is bounded by `firstBottom` (`table-pinned-break.ts`).
-  let firstFragmentBottom = pinnedBreak?.firstBottom;
+  let firstFragmentBottom = resume ? undefined : pinnedBreak?.firstBottom;
   const pageBottom = outOfFlow
     ? (): number => POSITIONED_TABLE_LAYOUT_BOTTOM_PT
     : (): number => firstFragmentBottom ?? flowContentHeight();
@@ -153,8 +154,10 @@ export function* paginateTableInFlowSteps(
   let tableLeft = originX();
   // A text anchor offsets the current body position. Page and margin anchors are sheet
   // positions, so the table uses a private cursor and the body cursor is restored below.
-  if (textFlow) tableLeft = textTable.openTextTable(table, structure, flow, tableLeft, originX);
-  else if (outOfFlow && structure.float && verticalFrames) {
+  if (textFlow) {
+    if (!resume)
+      tableLeft = yield* textTable.openTextTable(table, structure, flow, tableLeft, originX);
+  } else if (outOfFlow && structure.float && verticalFrames) {
     // Alignment needs the final table height. Start at the frame origin, then shift the
     // complete fragment in closeTableFragment once that height is known.
     flow.cursorY = flow.stackTop ?? tableFloatOriginY(structure.float, 0, verticalFrames);
@@ -209,12 +212,11 @@ export function* paginateTableInFlowSteps(
   // Authored rows backing the open fragment (includes header repeats) for finalize.
   let sourceRows: (typeof structure.rows)[number][] = [];
   let occurrenceInsets = new Map<TableRowFragmentRecord, ReadonlyMap<string, CellContentInsets>>();
-  // Merged text a head row left to its next row (`table-vmerge-boundary.ts`).
   const carry = createMergedTextCarry();
   const fragmentCarry: { current?: VMergeFragmentCarry } = {};
   const completeSourceRows = new Set(structure.rows);
   let forceNextFragment = false;
-  // Rows clear a wrapping float that crosses the table; see `table-float-collision.ts`.
+  // Rows clear a wrapping float that crosses the table (`table-float-collision.ts`).
   const clearance =
     outOfFlow || structure.float
       ? null
@@ -243,7 +245,6 @@ export function* paginateTableInFlowSteps(
   const laterLayout = hasCompatibilityRule(flow.compatibilityMode, 'headerRowsKeepWithBody');
   const repeatKeepsWholeRow = hasCompatibilityRule(flow.compatibilityMode, 'repeatKeepsWholeRow');
   const tallRowStaysWhole = hasCompatibilityRule(flow.compatibilityMode, 'tallRowStaysWhole');
-  // The open continuation fragment left out its repeated header rows.
   let repeatOmitted = false;
   let repeatedPlan: RepeatedHeaderBorderPlan | undefined;
   let prepareRepeat: (() => RepeatedHeaderBorderPlan | null | undefined) | undefined;
@@ -251,7 +252,6 @@ export function* paginateTableInFlowSteps(
     if (deps.cellContentInsets) occurrenceInsets.set(record, deps.cellContentInsets);
   };
   let wrapsBeside = false;
-  // The state a page opened with, recorded on its fragment when it closes.
   let pendingStart: TablePageStart | undefined;
   let pageStartAt:
     ((repeat: boolean, flow?: TableFlowPageState) => TablePageStart | undefined) | undefined;

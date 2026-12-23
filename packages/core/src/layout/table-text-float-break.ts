@@ -41,7 +41,9 @@
 // body row whose minimum fits neither the room left nor a fresh page splits where it stands.
 
 import type { SemanticTableStructure } from './semantic-table.ts';
+import type { LayoutSteps } from './layout-steps.ts';
 import type { TableFlowCursor } from './table-flow-cursor.ts';
+import { movesOn } from './table-flow-row-state.ts';
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import type { TableFlowDeps } from './semantic-table-layout.ts';
 import { openingHeight, probeTable } from './table-pinned-break.ts';
@@ -89,13 +91,13 @@ export function openingRowsBottom(
  * column or page and keeps its offset there, up into the top margin. Returns the table's left edge
  * in the column it opens in.
  */
-export function openTextTable(
+export function* openTextTable(
   table: OoxmlElement,
   structure: SemanticTableStructure,
   flow: TableFlowCursor,
   left: number,
   originX: () => number
-): number {
+): LayoutSteps<number> {
   const offset = structure.float?.yPt ?? 0;
   const fits = (top: number) =>
     (openingRowsBottom(table, structure, flow.columnWidth(), top + offset, flow.deps) ?? 0) <=
@@ -111,7 +113,7 @@ export function openTextTable(
     (breaksBelowText || !fits(flow.cursorY)) &&
     fits(flow.columnTop?.() ?? 0)
   ) {
-    flow.advanceColumn();
+    yield* movesOn(flow, flow.advanceColumn);
     left = originX();
   }
   // A negative offset at the top of a page reaches into the top margin, never past the sheet.

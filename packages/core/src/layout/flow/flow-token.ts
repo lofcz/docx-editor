@@ -13,6 +13,8 @@ export interface TableCarry {
   /** Header rows repeat at the top of the pages that follow, and this page offers it. */
   readonly repeats: boolean;
   readonly repeat: boolean;
+  /** No row stands on an earlier page: the table only moved on. */
+  readonly unbroken?: true;
   /** How the header rows opened the table (`table-header-group-start.ts`). */
   readonly headers: HeaderGroupStart;
   /** The opening row's heights where it stood before it moved here. Null: it did not move. */

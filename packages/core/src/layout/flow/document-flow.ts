@@ -26,7 +26,8 @@ import type { PreparedParagraph } from '../boxes/paragraph-lines.ts';
 import { sectionFlow } from './fill/columns/section-flow.ts';
 import { pageFiller } from './fill/fill-page.ts';
 import { collapses } from './fill/section-mark.ts';
-import { floatLayouts } from './fill/floats/float-layout.ts';
+import { floatLayouts, type PositionedTables } from './fill/floats/float-layout.ts';
+import { anchorFlow } from '../table-float-exclusion.ts';
 import type { FlowRules } from './fill/flow-rules.ts';
 import { EndNotes, endNoteSection, isEndNoteRun, type EndNoteRun } from './end-notes.ts';
 import { BlockPlaces } from './block-places.ts';
@@ -126,6 +127,7 @@ class Version {
   /** The place of each section's first block in the story. */
   private readonly starts: readonly number[];
   private readonly flows = new Map<string, SectionFacts>();
+  private readonly positioned = new Map<DocumentSection, PositionedTables>();
 
   constructor(
     readonly document: FlowDocument,
@@ -215,6 +217,9 @@ class Version {
                 return own.prepare(entry, width, true) as PreparedParagraph;
               },
               spaceAt: (position) => blocks[position]!.space,
+              boxAt: (position) => blocks[position]?.box,
+              positionedTables: (position) => this.positionedTablesOf(position),
+              tableDeps: (position) => this.within(position).section.tables,
               sectionAt: (position) => blocks[position]!.section,
               facts: { section },
               standingOn: ({ standing }) => standing ?? [],
@@ -223,6 +228,30 @@ class Version {
         : {}),
     };
     return facts as FlowFacts;
+  }
+
+  /** The positioned tables of the section that holds a place, by their places in the story. */
+  private positionedTablesOf(position: number): PositionedTables {
+    const { section, at: own } = this.within(position);
+    let known = this.positioned.get(section);
+    if (!known) {
+      const { prepared, column, context } = section;
+      const { positionedTables, positionedTablePolicy } = anchorFlow(
+        prepared,
+        column.width,
+        context.styleCascade,
+        context.displayMode,
+        context.authorFilter,
+        context.options.compatibilityMode
+      );
+      const first = position - own;
+      const anchors = positionedTables.map((anchor) => ({
+        ...anchor,
+        sourceIndex: first + anchor.sourceIndex,
+      }));
+      this.positioned.set(section, (known = { anchors, breaks: positionedTablePolicy }));
+    }
+    return known;
   }
 
   /** The section of an id; for a run of endnotes, the one whose sheets it goes on. */

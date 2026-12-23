@@ -15,6 +15,7 @@ import type {
 } from '../page-filler.ts';
 import type { LineProfile, NoteReference } from '../../boxes/block-box.ts';
 import type { TableBeside } from './floats/table-beside.ts';
+import type { PositionedRun } from './floats/table-positioned.ts';
 import type { PendingLine } from '../../pending-line.ts';
 
 /** Where text runs, relative to the page's content box. */
@@ -126,6 +127,19 @@ export interface BesidePlace {
   readonly joined: number;
 }
 
+/** Where a paragraph would have started that moves on as a whole. */
+export interface LeftPlace {
+  /** The top above its space. */
+  readonly y: number;
+  /** The space and the rule above its first line, and what it needs with that line. */
+  readonly lead: number;
+  readonly extent: number;
+  /** Where the text has to end. */
+  readonly bottom: number;
+  /** A page break, or the blocks that it keeps with, send it on. */
+  readonly parted: boolean;
+}
+
 /** The lines of one paragraph for one page. Lines are counted from the start of the run. */
 export interface ParagraphBeside extends Omit<LinesBeside, 'skips'> {
   readonly broken: readonly PendingLine[];
@@ -159,13 +173,20 @@ export interface FloatRoom {
   beside(block: FlowBlock, place: BesidePlace, region: ColumnRegion): ParagraphBeside | null;
   /** The same lines as `priced`, of a paragraph ahead whose text would start at `y`. */
   linesAhead(block: FlowBlock, y: number, region: ColumnRegion): LineProfile | null;
+  /**
+   * The paragraph moves on as a whole. A positioned table that pushed it out stays where it stood,
+   * and so do those that a page break or a keep rule parts from it.
+   */
+  leaveBehind(block: FlowBlock, place: LeftPlace, region: ColumnRegion): 'stays' | 'refill';
+  /** A positioned table of the paragraph covers the page top, so it keeps its space there. */
+  coversTop(block: FlowBlock, y: number, region: ColumnRegion): boolean;
   /** The paragraph left this page with its float once, so it does not come back. */
   bars(block: FlowBlock): boolean;
   /**
    * The block is a frame or a positioned table, so it leaves the text run. The run goes on with
-   * the next block, with its place and its space after unchanged.
+   * the next block at the same place. 'cut': the space after the block above ends here.
    */
-  takes(block: FlowBlock, y: number, region: ColumnRegion): boolean;
+  takes(block: FlowBlock, y: number, region: ColumnRegion): 'aside' | 'cut' | null;
   /**
    * A part of a paragraph stands on the page, and the floats that its lines anchor go with it.
    * - 'again': the part has to break around its own floats, so the paragraph is placed again.
@@ -183,12 +204,17 @@ export interface FloatRoom {
    * when it stands as on a page without any.
    */
   tableBeside(block: FlowBlock, region: ColumnRegion): TableBeside | null;
+  /** Where a table of the run starts: below floats that measure from the page and cross it. */
+  startOfTable(block: FlowBlock, y: number): number;
+  /** What a positioned table needs that stays in the run at `y`, or null for another table. */
+  positionedRun(block: FlowBlock, y: number, region: ColumnRegion): PositionedRun | null;
   /** The rows of a table stand on the page from `top` to `bottom`. The answer as for `anchor`. */
   anchorTable(
     block: FlowBlock,
     top: number,
     bottom: number,
-    region: ColumnRegion
+    region: ColumnRegion,
+    rows: PlacedBox['rows'] | null
   ): 'stays' | 'again' | 'refill';
   /** A state to go back to, when a region is filled again. */
   mark(): unknown;

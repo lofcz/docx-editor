@@ -18,7 +18,7 @@ import type { BlockBox, BoxPart, LineProfile } from '../boxes/block-box.ts';
 import type { PreparedParagraph } from '../boxes/paragraph-lines.ts';
 import type { ExclusionZone } from '../drawing-exclusion.ts';
 import type { PageGeometry } from '../page-geometry.ts';
-import type { ParagraphFragmentRecord } from '../semantic-records.ts';
+import type { ParagraphFragmentRecord, TableFragmentRecord } from '../semantic-records.ts';
 import type { AnchoredDrawingRecord } from '../drawing-layout.ts';
 import type { PendingLine } from '../pending-line.ts';
 import type { FloatLayout } from './fill/floats/float-layout.ts';
@@ -235,8 +235,8 @@ export interface PageContent {
     readonly y: number;
     /** A picture as paint takes it. */
     readonly record?: AnchoredDrawingRecord;
-    /** A paragraph of a text frame. In the order of the page it comes before its anchor. */
-    readonly fragment?: ParagraphFragmentRecord;
+    /** A paragraph of a text frame, or a positioned table. In the order of the page it comes before its anchor. */
+    readonly fragment?: ParagraphFragmentRecord | TableFragmentRecord;
   }[];
   /** Why the search moved the page's end back, for tests and for the routes report. */
   readonly retreats: readonly ('notes' | 'wrap' | 'keep' | 'widow' | 'anchor' | 'balance')[];

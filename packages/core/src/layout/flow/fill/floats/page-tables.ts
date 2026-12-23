@@ -1,0 +1,390 @@
+// The positioned tables of the page being filled (`w:tblpPr`, CT_TblPPr, ECMA-376 Part 1, 17.4.57).
+//
+// Such a table leaves the text run and waits for its anchor: the next block of the run, or the
+// next paragraph when the table measures from the page or the margin. It stands whole on the page
+// where the anchor starts, and text runs around it. A table whose anchor moves on is owed to the
+// next page. A table that has to break over pages stays in the run (`table-rows.ts`).
+//
+// Where a table stands and which tables break are the rules of the modules imported here.
+
+import { tableContentOf } from '../../../boxes/table-boxes.ts';
+import { wholeTable } from '../../../boxes/table-run.ts';
+import { ownTableStaysForAnchor } from '../../../earlier-line-push.ts';
+import type { ExclusionColumnLayout, ExclusionZone } from '../../../drawing-exclusion.ts';
+import type { BlockFragmentRecord, TableFragmentRecord } from '../../../semantic-records.ts';
+import type { TableFlowDeps } from '../../../table-flow-deps.ts';
+import {
+  addFloatingTableExclusions,
+  admitsAtAnchor,
+  positionedTableStart,
+  requiredAnchorBand,
+} from '../../../table-float-exclusion.ts';
+import { sharesAnchor, type PositionedTableAnchor } from '../../../table-float-position.ts';
+import { stackedTop } from '../../../table-float-stack.ts';
+import { ownTableKeepsTop } from '../../../table-band-space-after.ts';
+import { positionedTableDeps, type PinnedBreakDeps } from '../../../table-pinned-break.ts';
+import { bandRisesAboveText } from '../../../table-wrap-zone.ts';
+import type { CarriedFloat } from '../../flow-token.ts';
+import type { FlowBlock } from '../../page-filler.ts';
+import type { ColumnRegion, LeftPlace } from '../page-parts.ts';
+import type { FloatLayout } from './float-layout.ts';
+import type { PositionedRun } from './table-positioned.ts';
+
+/** What a positioned table reads of its page. */
+export interface PageAroundTables {
+  /** All that text wraps around now. */
+  zones(): readonly ExclusionZone[];
+  /** The text and the tables that stand in the run. */
+  earlier(): readonly BlockFragmentRecord[];
+  /**
+   * Where the anchor of a table stood in the filling before, when the table moved text above it.
+   * The table keeps that place, and its anchor moves down with the text.
+   */
+  anchorTop(table: string): number | undefined;
+}
+
+interface Waiting {
+  readonly block: Pick<FlowBlock, 'id' | 'box'>;
+  readonly own: PositionedTableAnchor;
+}
+
+interface TablesState {
+  readonly waiting: readonly Waiting[];
+  readonly placed: number;
+  readonly inFlow: number;
+}
+
+/** Two edges that differ by less only touch. */
+const TOUCH = 0.001;
+
+export const tableZoneName = (table: string): string => `table:${table}`;
+
+type PositionedDeps = TableFlowDeps & PinnedBreakDeps;
+
+/** The page that the inputs of a section's tables look at now. One object keeps their measures. */
+const looking = new WeakMap<TableFlowDeps, { deps: PositionedDeps; at: { page: PageTables } }>();
+
+export class PageTables {
+  private waiting: readonly Waiting[] = [];
+  private readonly placed: TableFragmentRecord[] = [];
+  /** The section of the anchor of each placed table, and where that anchor stood. */
+  private readonly sections: string[] = [];
+  private readonly tops = new Map<string, number>();
+  /** Parts in the run that text wraps beside. */
+  private readonly inFlow: { fragment: TableFragmentRecord; section: string }[] = [];
+
+  constructor(
+    private readonly layout: FloatLayout,
+    private readonly page: PageAroundTables
+  ) {}
+
+  get waits(): boolean {
+    return this.waiting.length > 0;
+  }
+
+  get fragments(): readonly TableFragmentRecord[] {
+    return this.placed;
+  }
+
+  private get parts(): readonly TableFragmentRecord[] {
+    return this.inFlow.map(({ fragment }) => fragment);
+  }
+
+  /** Where the anchor of a placed table stood. */
+  topOf(table: string): number | undefined {
+    return this.tops.get(table);
+  }
+
+  /**
+   * Takes a table out of the run, to stand at its anchor. 'text' when it measures from the text:
+   * then it ends the space after the block above.
+   */
+  take(block: FlowBlock, y: number, region: ColumnRegion): 'text' | 'page' | null {
+    const own = this.anchorOf(block.id);
+    if (!own) return null;
+    const { layout } = this;
+    const columns = layout.columnsOf(region.section);
+    const { anchors } = layout.positionedTables(layout.positionOf(block.id));
+    const stands = admitsAtAnchor(own.table, this.depsAt(own.sourceIndex), {
+      allowBreak: columns.count === 1,
+      zones: new Map([[0, this.page.zones()]]),
+      page: 0,
+      width: Math.min(...columns.widths),
+      ...layout.tableFrames(region, y),
+      bottom: region.bottom,
+      sharesAnchor: sharesAnchor(anchors, own.table.id),
+    });
+    if (!stands) return null;
+    this.waiting = [...this.waiting, { block, own }];
+    return own.float.vertAnchor === 'text' ? 'text' : 'page';
+  }
+
+  /** A table that the page before owes to this one. */
+  arrive({ id }: CarriedFloat): void {
+    const own = this.anchorOf(id);
+    const box = this.layout.boxAt(this.layout.positionOf(id));
+    if (own && box) this.waiting = [...this.waiting, { block: { id, box }, own }];
+  }
+
+  private anchorOf(table: string): PositionedTableAnchor | undefined {
+    const position = this.layout.positionOf(table);
+    if (position < 0) return undefined;
+    return this.layout
+      .positionedTables(position)
+      .anchors.find(({ sourceIndex }) => sourceIndex === position);
+  }
+
+  /** What a positioned table needs that stays in the run at `y`, or null for another block. */
+  inRun(table: string, y: number, region: ColumnRegion): PositionedRun | null {
+    const own = this.anchorOf(table);
+    if (!own) return null;
+    const { floatRefusesOverlap, pinnedBreakAllowed } = this.depsAt(own.sourceIndex);
+    return {
+      ...this.layout.tableFrames(region, y),
+      rules: { floatRefusesOverlap, pinnedBreakAllowed },
+      wrap: wrapOf(own, region),
+    };
+  }
+
+  /** The anchor that a table in the run shares with others, when it measures from the text. */
+  textAnchorOf(table: string): string | undefined {
+    const own = this.anchorOf(table);
+    return own?.float.vertAnchor === 'text' ? own.anchorId : undefined;
+  }
+
+  /** A part of a positioned table stands in the run, and text wraps beside it. */
+  ran(fragment: TableFragmentRecord, region: ColumnRegion): void {
+    this.inFlow.push({ fragment, section: region.section });
+  }
+
+  /**
+   * Where a table of the run starts: below the table that it stacks on, or below the floats that
+   * measure from the page and cross it.
+   */
+  startOf(table: string, y: number): number {
+    let start = y;
+    const own = this.anchorOf(table);
+    const isOwn = own !== undefined;
+    if (own) {
+      const { anchors } = this.layout.positionedTables(own.sourceIndex);
+      const top = stackedTop(anchors, own, [...this.parts, ...this.placed]);
+      if (top !== undefined) return top - own.float.yPt;
+    }
+    for (const {
+      sourceKind,
+      pageFramedBand,
+      anchorParagraphId,
+      verticalBand,
+    } of this.page.zones()) {
+      if (sourceKind !== 'table') continue;
+      if (pageFramedBand !== true && !(isOwn && anchorParagraphId === table)) continue;
+      const bottom = verticalBand.y + verticalBand.height;
+      if (verticalBand.y <= start + TOUCH && bottom > start) start = bottom;
+    }
+    return start;
+  }
+
+  /** The inputs of the tables of a section, looking at this page. */
+  private depsAt(position: number): PositionedDeps {
+    const { layout } = this;
+    const own = layout.tableDeps(position);
+    let known = looking.get(own);
+    if (!known) {
+      const at: { page: PageTables } = { page: this };
+      const { anchors, breaks } = layout.positionedTables(position);
+      const deps = {
+        ...own,
+        ...positionedTableDeps(anchors, breaks),
+        pageExclusionZones: () => at.page.page.zones(),
+        paragraphOrderIndex: (id: string) => {
+          const place = at.page.layout.positionOf(id);
+          return place < 0 ? undefined : place;
+        },
+      };
+      known = { deps, at };
+      looking.set(own, known);
+    }
+    known.at.page = this;
+    return known.deps;
+  }
+
+  private waitingFor(anchor: string): readonly Waiting[] {
+    return this.waiting.filter(({ own }) => anchor === '' || own.anchorId === anchor);
+  }
+
+  /** How far a table that rises above its anchor moved the text above. */
+  private pushOf({ own }: Waiting, y: number): number {
+    const top = this.page.anchorTop(own.table.id);
+    return top === undefined || !bandRisesAboveText(own.float) ? 0 : Math.max(0, y - top);
+  }
+
+  /** The height that the tables of an anchor need from `y` on, where its first line would stand. */
+  bandBeside(anchor: string, y: number, extent: number, region: ColumnRegion): number {
+    const here = this.waitingFor(anchor);
+    if (anchor === '' || here.length === 0) return 0;
+    const { layout, page } = this;
+    const position = here[0]!.own.sourceIndex;
+    const byId = new Map(here.map((item) => [item.own.table.id, item]));
+    return requiredAnchorBand(
+      layout.positionedTables(position).anchors,
+      new Set(byId.keys()),
+      anchor,
+      region.width,
+      this.depsAt(position),
+      {
+        anchorY: y,
+        anchorExtent: extent,
+        ...layout.tableFrames(region, y),
+        earlier: [...page.earlier(), ...this.parts, ...this.placed],
+        pushOf: (table) => this.pushOf(byId.get(table)!, y),
+      }
+    );
+  }
+
+  /** Whether an anchor at the page top keeps its space there (`ownTableKeepsTop`). */
+  coversTop(anchor: string, y: number, region: ColumnRegion): boolean {
+    const { compatibilityMode } = this.layout.context.options;
+    if (this.waitingFor(anchor).length === 0) return false;
+    return ownTableKeepsTop(compatibilityMode, this.zonesAt(anchor, y, region, []), anchor);
+  }
+
+  /** Whether the tables of an anchor stay on the page when the anchor moves on. */
+  stayBehind(anchor: string, { y, lead, extent, bottom, parted }: LeftPlace, region: ColumnRegion) {
+    const here = this.waitingFor(anchor);
+    if (anchor === '' || here.length === 0) return false;
+    const { layout } = this;
+    const { anchors } = layout.positionedTables(here[0]!.own.sourceIndex);
+    if (parted) {
+      const isText = here.every(({ own }) => own.float.vertAnchor === 'text');
+      if (isText && y + this.bandBeside(anchor, y, 0, region) <= bottom) return true;
+    }
+    // Without the room that its tables take, the anchor would stand here.
+    if (y + lead + this.bandBeside(anchor, y + lead, extent - lead, region) > bottom) return false;
+    return ownTableStaysForAnchor(this.zonesAt(anchor, y, region, []), anchor, {
+      column: layout.columnsOf(region.section).count > 1 ? region.column : undefined,
+      keepWhole: layout.context.styleCascade?.doNotBreakWrappedTables === true,
+      pushed: Math.max(0, ...here.map((item) => this.pushOf(item, y))),
+      positionedTables: anchors,
+      cursorY: y,
+      extent,
+      bottom,
+    });
+  }
+
+  /** The tables of an anchor where they stand when it starts at `y`, in the order of the story. */
+  private standAt(anchor: string, y: number, region: ColumnRegion): readonly TableFragmentRecord[] {
+    const { layout, page } = this;
+    const stand: TableFragmentRecord[] = [];
+    for (const item of this.waitingFor(anchor)) {
+      const { own, block } = item;
+      const { profile } = block.box;
+      if (profile.kind !== 'table') continue;
+      const { anchors } = layout.positionedTables(own.sourceIndex);
+      const earlier = page.earlier();
+      const others = [...earlier, ...this.parts, ...this.placed, ...stand];
+      const top = y - this.pushOf(item, y);
+      const { frames } = layout.tableFrames(region, y);
+      const deps = this.depsAt(own.sourceIndex);
+      const start = positionedTableStart(
+        own.table,
+        top,
+        region.width,
+        frames,
+        others,
+        earlier.length,
+        deps,
+        region.bottom
+      );
+      const stackTop = stackedTop(anchors, own, others);
+      const fragment = wholeTable(tableContentOf(profile), {
+        ...layout.tableFrames(region, stackTop === undefined ? start.anchorY : y),
+        y: stackTop === undefined ? start.anchorY : y,
+        x: region.x,
+        ...(stackTop === undefined ? { shiftX: start.dx } : { stackTop }),
+      });
+      if (!fragment) continue;
+      stand.push({
+        ...fragment,
+        floatingWrap: wrapOf(own, region),
+      });
+    }
+    return stand;
+  }
+
+  /** The zones around an anchor that starts at `y`, with those of the tables that wait for it. */
+  zonesAt(
+    anchor: string,
+    y: number,
+    region: ColumnRegion,
+    zones: readonly ExclusionZone[]
+  ): readonly ExclusionZone[] {
+    const stand = this.standAt(anchor, y, region);
+    if (stand.length === 0) return zones;
+    const names = new Set(stand.map(({ tableId }) => tableZoneName(tableId)));
+    const others = zones.filter(({ drawingNodeId }) => !names.has(drawingNodeId));
+    return zonesOf(stand, others, this.layout.exclusionColumns(region.section));
+  }
+
+  /** The anchor stands at `y`, so the tables that wait for it go on the page. */
+  publish(anchor: string, y: number, region: ColumnRegion): void {
+    const stand = this.standAt(anchor, y, region);
+    for (const fragment of stand) {
+      this.placed.push(fragment);
+      this.sections.push(region.section);
+      this.tops.set(fragment.tableId, this.page.anchorTop(fragment.tableId) ?? y);
+    }
+    const here = new Set(this.waitingFor(anchor));
+    this.waiting = this.waiting.filter((item) => !here.has(item));
+  }
+
+  /** `others` with one zone for each table on the page. */
+  withZones(others: readonly ExclusionZone[]): readonly ExclusionZone[] {
+    let zones = others;
+    const all = [
+      ...this.placed.map((fragment, at) => ({ fragment, section: this.sections[at]! })),
+      ...this.inFlow,
+    ];
+    for (const section of new Set(all.map((one) => one.section))) {
+      const own = all.flatMap((one) => (one.section === section ? one.fragment : []));
+      zones = zonesOf(own, zones, this.layout.exclusionColumns(section));
+    }
+    return zones;
+  }
+
+  /** The tables whose anchor is on a later page, in order. */
+  get rest(): readonly CarriedFloat[] {
+    return this.waiting.map(({ block: { id }, own }) => ({
+      id,
+      kind: 'table' as const,
+      moves: 0,
+      anchor: own.table,
+    }));
+  }
+
+  mark(): TablesState {
+    return { waiting: this.waiting, placed: this.placed.length, inFlow: this.inFlow.length };
+  }
+
+  reset({ waiting, placed, inFlow }: TablesState): void {
+    this.inFlow.length = inFlow;
+    this.waiting = waiting;
+    this.placed.length = placed;
+    this.sections.length = placed;
+  }
+}
+
+const wrapOf = (
+  { anchorId, float, sourceIndex }: PositionedTableAnchor,
+  { column }: ColumnRegion
+): PositionedRun['wrap'] => ({
+  ...{ anchorId, float },
+  columnIndex: column,
+  sourceOrder: sourceIndex,
+});
+
+const zonesOf = (
+  fragments: readonly TableFragmentRecord[],
+  others: readonly ExclusionZone[],
+  columns: ExclusionColumnLayout
+): readonly ExclusionZone[] =>
+  addFloatingTableExclusions([{ fragments }], new Map([[0, others]]), columns).get(0) ?? others;

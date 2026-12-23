@@ -43,7 +43,9 @@ import type { TableFlowDeps } from './semantic-table-layout.ts';
 import type { SemanticTableStructure, TableAnchorFrames } from './semantic-table.ts';
 import { tableFloatOriginY, type TableVerticalAnchorFrames } from './table-float-position.ts';
 import { positionedTableOriginX } from './table-origin.ts';
+import type { LayoutSteps } from './layout-steps.ts';
 import type { TableFlowCursor } from './table-flow-cursor.ts';
+import { movesOn } from './table-flow-row-state.ts';
 import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
 
 const EPSILON = 0.001;
@@ -314,11 +316,17 @@ export function pinnedTableBreak(
  * {@link pinnedTableBreak} for the paginator's cursor, after moving to the next page when the
  * start would cover body content already above the cursor.
  */
-export function pinnedBreakAtCursor(
+export function* pinnedBreakAtCursor(
   table: OoxmlElement,
   structure: SemanticTableStructure,
   flow: TableFlowCursor
-): PinnedTableBreak | undefined {
+): LayoutSteps<PinnedTableBreak | undefined> {
+  // A page that goes on with the rows was reached by a break. The first part had its own bottom.
+  if (flow.leavesPage && flow.resume) {
+    const { float } = structure;
+    const breaks = float && float.vertAnchor !== 'text' && float.ySpec !== 'inline';
+    return breaks ? { top: flow.cursorY, firstBottom: flow.contentHeight() } : undefined;
+  }
   const at = (): PinnedTableFlow => ({
     top: flow.cursorY,
     bottom: flow.contentHeight(),
@@ -329,7 +337,7 @@ export function pinnedBreakAtCursor(
   const placed = pinnedTableBreak(table, structure, flow.deps, at());
   if (!placed || placed.top >= flow.cursorY - EPSILON || !flow.pageHoldsContent(flow.cursorY))
     return placed;
-  flow.advancePage();
+  yield* movesOn(flow, flow.advancePage);
   return pinnedTableBreak(table, structure, flow.deps, at()) ?? placed;
 }
 

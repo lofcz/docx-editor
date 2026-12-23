@@ -7,10 +7,12 @@ import { paginateTableInFlowSteps } from '../table-flow-pagination.ts';
 import { leadingHeaderRows } from '../table-header-group-start.ts';
 import type { TableResume } from '../table-page-restart.ts';
 import type { ReadHorizon } from '../table-read-horizon.ts';
+import type { TableAnchorFrames } from '../semantic-table.ts';
+import type { TableVerticalAnchorFrames } from '../table-float-position.ts';
 import type { TableContent } from './table-boxes.ts';
 
 /** The place on the page, in its content box. */
-export interface TableRunRoom {
+export interface TableRunRoom extends Partial<TableFrames> {
   readonly y: number;
   readonly bottom: number;
   /** The same without the footnotes of the page; absent where they take no room. */
@@ -39,6 +41,8 @@ export interface TableRun {
   readonly next: 'table' | TablePageOpening | null;
   /** The last row that the decisions of this page read; no end when they read past the table. */
   readonly through: number;
+  /** Text runs beside the last part of a positioned table that broke. */
+  readonly wraps?: true;
 }
 
 const ordinals = new WeakMap<object, Map<string, number>>();
@@ -54,9 +58,86 @@ export function rowOrdinals(
   return known;
 }
 
-const noFrames = (): never => {
-  throw new Error('A positioned table does not stand in the text run');
+/** The boxes that a positioned table measures from (`w:tblpPr`, ECMA-376 Part 1, 17.4.57). */
+export interface TableFrames {
+  readonly frames: TableAnchorFrames;
+  readonly verticalFrames: TableVerticalAnchorFrames;
+}
+
+const framesIn = (place: Partial<TableFrames>): TableFrames => {
+  const { frames, verticalFrames } = place;
+  if (!frames || !verticalFrames) throw new Error('A positioned table without its frames');
+  return { frames, verticalFrames };
 };
+
+/** What the paginator reads of a table wherever it stands. */
+function cursorOf({ structure, deps, widthPt, memory }: TableContent) {
+  const { rowBoxes } = memory;
+  const { columnWidthsPt: cols, cellSpacingPt } = structure!;
+  const grid = { cols, cellSpacingPt };
+  const { displayMode, revisionAuthorFilter, compatibilityMode, styleCascade } = deps;
+  return {
+    columnWidth: () => widthPt,
+    styleCascade,
+    displayMode: displayMode ?? 'all-markup',
+    ...(revisionAuthorFilter ? { revisionAuthorFilter } : {}),
+    ...(compatibilityMode === undefined ? {} : { compatibilityMode }),
+    deps,
+    // On a page with floats the drawings of cells are on the page before their rows are finished.
+    shiftAnchor: (paragraph, dy) => deps.onAnchorShift?.(paragraph, dy),
+    rowBoxes: {
+      heightOf: (row, left, rowDeps) => rowBoxes.heightOf(row, { ...grid, left }, rowDeps, deps),
+      place: (row, left, top, rowDeps, asRepeat) =>
+        rowBoxes.place(row, { ...grid, left }, top, rowDeps, deps, asRepeat),
+    },
+  } satisfies Partial<TableFlowCursor>;
+}
+
+/** Where a positioned table stands that leaves the text run. */
+export interface WholeTablePlace extends TableFrames {
+  /** The top of its anchor, and the left edge of the column. */
+  readonly y: number;
+  readonly x: number;
+  /** How far another positioned table moves it aside. */
+  readonly shiftX?: number;
+  /** The table above it in a stack ends here. */
+  readonly stackTop?: number;
+}
+
+/** All rows of a positioned table at its place, or null for a table without a row. */
+export function wholeTable(
+  content: TableContent,
+  { y, x, frames, verticalFrames, shiftX = 0, stackTop }: WholeTablePlace
+): TableFragmentRecord | null {
+  if (!content.structure || content.structure.rows.length === 0) return null;
+  let fragment: BlockFragmentRecord | null = null;
+  const stays = (): never => {
+    throw new Error('A positioned table that stands whole has no next page');
+  };
+  const { height } = verticalFrames.margin;
+  const flow: TableFlowCursor = {
+    ...cursorOf(content),
+    cursorY: y,
+    positionTextTable: true,
+    positionShiftX: shiftX,
+    ...(stackTop === undefined ? {} : { stackTop }),
+    columnLeft: () => x,
+    contentHeight: () => height,
+    advanceColumn: stays,
+    advancePage: stays,
+    pageHoldsContent: () => true,
+    regionHoldsContent: () => true,
+    anchorFrames: () => frames,
+    verticalAnchorFrames: () => verticalFrames,
+    publishFragment: (published) => {
+      fragment = published;
+    },
+  };
+  content.begin('');
+  const steps = paginateTableInFlowSteps(content.table, flow);
+  while (!steps.next().done);
+  return fragment as TableFragmentRecord | null;
+}
 
 /** The pagination of one table, page by page. `page` fills the next page, given its room. */
 export interface TablePages {
@@ -64,16 +145,15 @@ export interface TablePages {
 }
 
 export function tablePages(content: TableContent, start: TableRunStart | null): TablePages {
-  const { table, structure, deps, widthPt } = content;
+  const { table, structure } = content;
   if (!structure || structure.rows.length === 0)
     return { page: ({ y }) => ({ fragment: null, y, next: null, through: Infinity }) };
-  const { rowBoxes } = content.memory;
-  const grid = { cols: structure.columnWidthsPt, cellSpacingPt: structure.cellSpacingPt };
   let room: TableRunRoom | null = null;
   const here = (): TableRunRoom => room!;
   const holdsContent = (top: number): boolean => here().pageHoldsContent || top > 0;
   let fragment: BlockFragmentRecord | null = null;
   let next: TableRun['next'] = null;
+  let wraps = false;
   let horizon: Pick<ReadHorizon, 'through'> | null = null;
   // The paginator advances after it paused, so the room is already that of the next page.
   const advance = (): void => {
@@ -81,8 +161,8 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     flow.cursorY = here().y;
   };
   const flow: TableFlowCursor = {
+    ...cursorOf(content),
     cursorY: 0,
-    columnWidth: () => widthPt,
     columnLeft: () => here().x,
     contentHeight: () => here().bottom,
     unreservedContentHeight: () => here().pageBottom ?? here().bottom,
@@ -90,17 +170,11 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     advancePage: advance,
     pageHoldsContent: holdsContent,
     regionHoldsContent: holdsContent,
-    anchorFrames: noFrames,
-    verticalAnchorFrames: noFrames,
-    styleCascade: deps.styleCascade,
-    displayMode: deps.displayMode ?? 'all-markup',
-    ...(deps.revisionAuthorFilter ? { revisionAuthorFilter: deps.revisionAuthorFilter } : {}),
-    ...(deps.compatibilityMode === undefined ? {} : { compatibilityMode: deps.compatibilityMode }),
-    deps,
-    // On a page with floats the drawings of cells are on the page before their rows are finished.
-    shiftAnchor: (paragraph, dy) => deps.onAnchorShift?.(paragraph, dy),
-    publishFragment: (published) => {
+    anchorFrames: () => framesIn(here()).frames,
+    verticalAnchorFrames: () => framesIn(here()).verticalFrames,
+    publishFragment: (published, wrapsBeside) => {
       fragment = published;
+      wraps = wrapsBeside === true;
     },
     followingKeepOpening: (height) => here().following(height),
     get endsBefore() {
@@ -108,11 +182,6 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     },
     leavesPage: (opening) => {
       next = opening;
-    },
-    rowBoxes: {
-      heightOf: (row, left, rowDeps) => rowBoxes.heightOf(row, { ...grid, left }, rowDeps, deps),
-      place: (row, left, top, rowDeps, asRepeat) =>
-        rowBoxes.place(row, { ...grid, left }, top, rowDeps, deps, asRepeat),
     },
     readsRows: (read) => {
       horizon = read;
@@ -150,10 +219,14 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
       if (!room) flow.cursorY = given.y;
       room = given;
       fragment = null;
+      wraps = false;
       content.begin(part);
       const opens = run();
       const placed = fragment as TableFragmentRecord | null;
-      return { fragment: placed, y: flow.cursorY, next: opens, through: lastRead(placed, opens) };
+      return {
+        ...{ fragment: placed, y: flow.cursorY, next: opens, through: lastRead(placed, opens) },
+        ...(wraps ? { wraps: true as const } : {}),
+      };
     },
   };
 }

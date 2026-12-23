@@ -13,6 +13,7 @@ import { tableContentOf, type TableContent } from '../../boxes/table-boxes.ts';
 import { keepRun, keptRun } from '../../boxes/table-memory.ts';
 import {
   rowOrdinals,
+  type TableFrames,
   tablePages,
   type TablePages,
   type TableRun,
@@ -29,6 +30,7 @@ import { rowKeepsWithNext as recordKeepsWithNext } from '../../note-table-refere
 import { rowKeepsWithNext, rowStartsPage, tableKeepOpening } from '../../table-row-keeps.ts';
 import { sameFlowPlace, type FlowPlace, type TableCarry, type TableSince } from '../flow-token.ts';
 import { contentBeside } from './floats/table-beside.ts';
+import { contentInRun, type PositionedRun } from './floats/table-positioned.ts';
 import type { FlowRules } from './flow-rules.ts';
 import type { TablePlaced, TableRoom, TableRules } from './table-parts.ts';
 import { noteReferencesOfRow } from './table-notes.ts';
@@ -44,7 +46,9 @@ const ordinary = (start: HeaderGroupStart): boolean =>
 export const tableRules = (rules: FlowRules): TableRules => ({
   fill: (block, profile, from, room) => {
     const own = tableContentOf(profile);
-    const content = room.beside ? contentBeside(own, room.beside) : own;
+    const { beside, positioned } = room;
+    const placed = beside ? contentBeside(own, beside) : own;
+    const content = positioned ? contentInRun(placed, positioned) : placed;
     const mark = room.notes?.mark();
     const whole = from?.row ? null : wholeAt(content, room);
     if (whole) {
@@ -104,6 +108,7 @@ function staysWhole({ structure, deps }: TableContent): boolean {
   const last = structure?.rows.at(-1);
   return (
     last !== undefined &&
+    !structure!.float &&
     !rowKeepsWithNext(last, styleCascade) &&
     !structure!.rows.some((_, at) => rowStartsPage(structure!, at, styleCascade, compatibilityMode))
   );
@@ -129,7 +134,8 @@ function filled(
 ): TablePlaced {
   const x = room.x + content.insetPt;
   const name = nameOf(from);
-  let { run, pages } = runOf(content, name, from, { ...room, x });
+  const frames = room.positioned ?? {};
+  let { run, pages } = runOf(content, name, from, { ...room, ...frames, x });
   let limit: RowLimit = { bottom: room.bottom };
   if (room.notes && citesNotes(content.table)) {
     const mark = room.notes.mark();
@@ -138,7 +144,7 @@ function filled(
       if (!tighter) break;
       limit = tighter;
       room.notes.reset(mark);
-      ({ run, pages } = runOf(content, name, from, { ...room, ...limit, x }));
+      ({ run, pages } = runOf(content, name, from, { ...room, ...limit, ...frames, x }));
     }
   }
   const { next } = run;
@@ -147,10 +153,13 @@ function filled(
       ? null
       : next === 'table'
         ? { block, offset: 0 }
-        : { block, offset: 0, row: rowPlace(content, next, from, { ...room, ...limit }, rules) };
+        : {
+            ...{ block, offset: 0 },
+            row: rowPlace(content, next, from, run.fragment, { ...room, ...limit }, rules),
+          };
   if (end?.row && pages) pausedTables.set(content, { end, x, pages });
   if (!end && !from?.row && staysWhole(content)) wholes.set(content, { x: room.x, y: room.y, run });
-  return placedOf(block, from, run, end);
+  return placedOf(block, from, run, end, room.positioned);
 }
 
 /** The page from `from` in `room`: the one kept, or a new one with the table that it opened. */
@@ -160,13 +169,14 @@ function runOf(
   from: FlowPlace | null,
   room: TableRunRoom
 ): { readonly run: TableRun; readonly pages: TablePages | null } {
-  const kept = keptRun(content.memory, name, from, room);
+  // A positioned table reads more of its page than its room, so its pages are not kept.
+  const kept = room.frames ? null : keptRun(content.memory, name, from, room);
   if (kept) return { run: kept, pages: null };
   const paused = pausedTables.get(content);
   const goesOn = from?.row && paused?.x === room.x && sameFlowPlace(paused.end, from);
   // A run goes on once. Another page from the same place opens the table again.
   if (goesOn) pausedTables.delete(content);
-  const pages = goesOn ? paused.pages : openedAt(content, from, room.x);
+  const pages = goesOn ? paused.pages : openedAt(content, from, room);
   const { carried, row } = from?.row ?? {};
   const first = carried?.since ? carried.since.from?.row : row;
   const at = first === undefined ? 0 : (rowOrdinals(content.structure!).get(first) ?? 0);
@@ -238,9 +248,10 @@ const nameOf = (from: FlowPlace | null): string =>
 function openedAt(
   content: TableContent,
   from: FlowPlace | null,
-  x: number,
+  room: Pick<TableRunRoom, 'x' | keyof TableFrames>,
   told: number = Infinity
 ): TablePages {
+  const { x, frames, verticalFrames } = room;
   const row = from?.row;
   const since = row?.carried?.since;
   const first = since ? since.from : row;
@@ -249,6 +260,7 @@ function openedAt(
     const run = pages.page(
       {
         ...{ ...place, x },
+        ...(frames && verticalFrames ? { frames, verticalFrames } : {}),
         pageHoldsContent: at === 0 && since!.pageHoldsContent,
         following: () => null,
         ...(sentOn || at === told ? { endsBefore } : {}),
@@ -257,7 +269,8 @@ function openedAt(
     );
     // The rows end the page by their own rules, which is what the next page reads. Only an end
     // that the content below the table asked for has to be told.
-    if (endsBefore && at !== told && !opens(run, endsBefore)) return openedAt(content, from, x, at);
+    if (endsBefore && at !== told && !opens(run, endsBefore))
+      return openedAt(content, from, room, at);
   }
   return pages;
 }
@@ -287,7 +300,7 @@ function startOf(
   const headers = headerGroupDegraded ? 0 : leadingHeaderRows(structure).length;
   return {
     bodyRowIndex: rowIndex - headers,
-    fragmentIndex: 1,
+    fragmentIndex: carried.unbroken ? 0 : 1,
     repeat: carried.repeat,
     repeatsEnabled: carried.repeats,
     headerGroupDegraded,
@@ -308,6 +321,7 @@ function rowPlace(
   content: TableContent,
   next: TablePageOpening,
   from: FlowPlace | null,
+  placed: TableFragmentRecord | null,
   { y, bottom, pageBottom, pageHoldsContent, endsBefore }: TableRoom & RowLimit,
   rules: FlowRules
 ): NonNullable<FlowPlace['row']> {
@@ -328,7 +342,10 @@ function rowPlace(
     };
     since = { ...before, pages: [...before.pages, page] };
   }
-  return { row: row.id, cells, carried: carriedOf(next, since, rules) };
+  const isUnbroken = !placed && (!from?.row || from.row.carried?.unbroken === true);
+  const carried = carriedOf(next, since, rules);
+  const unbroken = isUnbroken ? { unbroken: true as const } : {};
+  return { row: row.id, cells, carried: { ...carried, ...unbroken } };
 }
 
 function carriedOf(
@@ -353,9 +370,11 @@ function carriedOf(
 function placedOf(
   block: string,
   from: FlowPlace | null,
-  { fragment, y, next }: TableRun,
-  end: FlowPlace | null
+  { fragment, y, next, wraps }: TableRun,
+  end: FlowPlace | null,
+  positioned: PositionedRun | null = null
 ): TablePlaced {
+  const showsWrap = positioned !== null && (wraps || fragment?.outOfFlow === true);
   return {
     part: fragment && {
       from: from ?? { block, offset: 0 },
@@ -364,7 +383,7 @@ function placedOf(
       opensWith: null,
       ruleRoom: 0,
       closesWithRule: false,
-      rows: fragment,
+      rows: showsWrap ? { ...fragment, floatingWrap: positioned.wrap } : fragment,
     },
     y,
     end,
