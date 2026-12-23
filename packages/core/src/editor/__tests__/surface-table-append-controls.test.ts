@@ -47,6 +47,13 @@ async function mount(owned = false, markup = table, author?: string) {
   return { editor, surface, control, shape, container };
 }
 
+test('the layer of the buttons holds no room in the scroll area', async () => {
+  const { control, container } = await mount();
+  expect(control('row')).not.toBeNull();
+  const layer = container.querySelector<HTMLElement>('.docx-table-append-controls')!;
+  expect([layer.style.width, layer.style.height]).toEqual(['', '']);
+});
+
 test('the corner appends a row and column in one undo transaction', async () => {
   const { editor, control, shape } = await mount();
   control('both').click();

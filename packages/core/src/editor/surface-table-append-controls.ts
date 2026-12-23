@@ -132,6 +132,8 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
   layer.className = 'docx-table-append-controls';
   layer.setAttribute('contenteditable', 'false');
   layer.setAttribute('data-docx-marker', '');
+  // The buttons are placed from its corner. With a size of its own it would hold the scroll area
+  // open after the document has got shorter.
   Object.assign(layer.style, { position: 'absolute', left: '0', top: '0', pointerEvents: 'none' });
   host.furnitureLayer.after(layer);
   let target: Target | null = null;
@@ -360,10 +362,6 @@ export function createTableAppendControls(host: SurfaceTableInteractionHost) {
     const top = (target.origin.y + target.table.box.y) * scale;
     const width = target.table.box.width * scale;
     const height = target.table.box.height * scale;
-    const nextWidth = host.pagesLayer.style.width;
-    const nextHeight = host.pagesLayer.style.height;
-    if (layer.style.width !== nextWidth) layer.style.width = nextWidth;
-    if (layer.style.height !== nextHeight) layer.style.height = nextHeight;
     const gap = 2;
     const thickness = 16;
     // Only collapse to a compact centered pill when a zero-margin sibling paragraph begins
