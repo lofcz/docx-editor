@@ -5,9 +5,15 @@
 // `PageRoom`. All of them keep the promises in `../page-filler.ts`: in one page notes are only
 // added, room only shrinks, and a float that moves earlier lines makes the page fill once more.
 
-import type { FlowPlace, FlowToken } from '../flow-token.ts';
-import type { BlockCursor, FlowBlock, PageContent, PlacedBox } from '../page-filler.ts';
-import type { LineProfile, NoteReference } from '../../boxes/block-box.ts';
+import type { CarriedFloat, CarriedNote, FlowPlace, FlowToken } from '../flow-token.ts';
+import type {
+  BlockCursor,
+  FlowBlock,
+  LinesBeside,
+  PageContent,
+  PlacedBox,
+} from '../page-filler.ts';
+import type { NoteReference } from '../../boxes/block-box.ts';
 
 /** Where text runs, relative to the page's content box. */
 export interface ColumnRegion {
@@ -33,20 +39,21 @@ export interface ColumnFill {
 
 /** Notes at the foot of the page being filled. It starts with the notes that the token carries. */
 export interface NoteRoom {
-  /** The height at the foot of the page once `references` also have their first part there. */
-  heightWith(references: readonly NoteReference[]): number;
-  /** Their line or row stands on this page. */
-  take(references: readonly NoteReference[]): void;
+  /** Where the text has to end now, relative to the page's content box. It only moves up. */
+  readonly bottom: number;
+  /**
+   * Asked before a line, or a row, with `references` stands at `[top, bottom)`. 'move': the
+   * first part of a note finds no room, so the line opens the next page. 'stay': its notes are
+   * on this page. When one of them goes on over the page, no text follows the line.
+   */
+  admit(
+    references: readonly NoteReference[],
+    line: { readonly top: number; readonly bottom: number; readonly blockTop: number }
+  ): 'stay' | 'move';
   /** A state to go back to, when a keep rule takes lines from the page again. */
   mark(): unknown;
   reset(mark: unknown): void;
-}
-
-/** Lines of one paragraph beside the floats of the page. */
-export interface LinesBeside {
-  readonly lines: LineProfile;
-  /** Empty height above each line, where no text fits beside a float. */
-  readonly skips: ArrayLike<number> | null;
+  close(): { readonly placed: PageContent['notes']; readonly rest: readonly CarriedNote[] };
 }
 
 /** Floats on the page being filled. It starts with the floats that the token carries. */
@@ -54,10 +61,19 @@ export interface FloatRoom {
   /** The lines from `from` on with their top at `y`. The box's own lines where no float reaches. */
   linesOf(block: FlowBlock, from: FlowPlace, y: number, region: ColumnRegion): LinesBeside;
   /**
-   * The paragraph starts at `y` and its floats go on the page. False: one of them moves lines
-   * above it, and the page is filled again with that float known from the start.
+   * The block is a frame or a positioned table, so it leaves the text run. The run goes on with
+   * the next block, with its place and its space after unchanged.
    */
-  anchor(block: FlowBlock, y: number, region: ColumnRegion): boolean;
+  takes(block: FlowBlock, y: number, region: ColumnRegion): boolean;
+  /**
+   * The paragraph starts at `y` and its floats go on the page.
+   * - 'stays': nothing above it changes.
+   * - 'refill': one of them moves lines above. The page is filled again with it known from the
+   *   start, once for each float at most.
+   * - 'moves': the paragraph goes to the next column or page with its object.
+   */
+  anchor(block: FlowBlock, y: number, region: ColumnRegion): 'stays' | 'refill' | 'moves';
+  close(): { readonly placed: PageContent['floats']; readonly rest: readonly CarriedFloat[] };
 }
 
 export interface PageRoom {

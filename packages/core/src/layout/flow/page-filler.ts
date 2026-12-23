@@ -14,7 +14,7 @@
 //    `reads`. Every fact is in the token, the environment or the box.
 
 import type { StoryFacts } from '../../store/story-index/story-facts.ts';
-import type { BlockBox, BoxPart } from '../boxes/block-box.ts';
+import type { BlockBox, BoxPart, LineProfile } from '../boxes/block-box.ts';
 import type { PageGeometry } from '../page-geometry.ts';
 import type { FlowPlace, FlowToken } from './flow-token.ts';
 import type { PageFill } from './page-entry.ts';
@@ -76,6 +76,13 @@ export interface PageEnvironment {
   readonly notesRestart: 'continuous' | 'section' | 'page';
 }
 
+/** Lines of one paragraph broken beside the floats of one page. */
+export interface LinesBeside {
+  readonly lines: LineProfile;
+  /** Empty height above each line, where no text fits beside a float. */
+  readonly skips: ArrayLike<number> | null;
+}
+
 export interface PlacedBox extends BoxPart {
   readonly block: string;
   readonly column: number;
@@ -84,6 +91,8 @@ export interface PlacedBox extends BoxPart {
    * `spaceBefore` and `ruleRoom`.
    */
   readonly y: number;
+  /** The page's own lines, where a float narrows them. They stay with the page, not the box. */
+  readonly beside?: LinesBeside;
 }
 
 export interface PageContent {

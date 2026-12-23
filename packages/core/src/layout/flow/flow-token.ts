@@ -5,11 +5,27 @@
 // that is neither here, nor in a block box, nor in the environment is a defect of the filler:
 // the page would then depend on how it was reached.
 
+import type { HeaderGroupStart } from '../table-header-group-start.ts';
+
+/** What earlier pages decided for a table and a later page cannot read from its rows. */
+export interface TableCarry {
+  /** Header rows repeat at the top of the pages that follow, and this page offers it. */
+  readonly repeats: boolean;
+  readonly repeat: boolean;
+  /** How the header rows opened the table (`table-header-group-start.ts`). */
+  readonly headers: HeaderGroupStart;
+  /** The opening row's heights where it stood before it moved here. Null: it did not move. */
+  readonly moved: { readonly natural: number; readonly baseline: number } | null;
+  /** Merged cells (`w:vMerge`) whose text goes on beside the rows of this page. */
+  readonly spans: readonly { readonly cell: string; readonly at: FlowPlace }[];
+}
+
 /** A place in a table: the row to go on with, and how far each of its cells has been placed. */
 export interface TableRowPlace {
   readonly row: string;
   /** Empty when the row starts on this page. */
   readonly cells: readonly { readonly cell: string; readonly at: FlowPlace | null }[];
+  readonly carried?: TableCarry;
 }
 
 /**
@@ -58,10 +74,22 @@ export function endsFlow(token: FlowToken): boolean {
   return token.at === null && token.notes.length === 0 && token.floats.length === 0;
 }
 
+/** Equal plain data, field by field. */
+function sameData(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (typeof left !== 'object' || typeof right !== 'object' || !left || !right) return false;
+  const [mine, other] = [Object.entries(left), right as Readonly<Record<string, unknown>>];
+  return (
+    mine.length === Object.keys(right).length &&
+    mine.every(([key, value]) => key in other && sameData(value, other[key]))
+  );
+}
+
 function sameRow(left: TableRowPlace | undefined, right: TableRowPlace | undefined): boolean {
   if (left === right) return true;
   if (!left || !right || left.row !== right.row) return false;
   return (
+    sameData(left.carried, right.carried) &&
     left.cells.length === right.cells.length &&
     left.cells.every((cell, at) => {
       const other = right.cells[at]!;
