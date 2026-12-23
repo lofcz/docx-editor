@@ -298,7 +298,33 @@ export function isInlineRunContainer(node: OoxmlNode): node is Extract<
   if (node.kind === 'hyperlink' || isContentRevisionKind(node.kind)) return true;
   if (node.kind !== 'generic' || node.namespaceUri !== WML_NAMESPACE_URI) return false;
   if (node.localName === 'customXml') return !hasBlockContent(node);
-  return node.localName === 'smartTag' || node.localName === 'dir' || node.localName === 'bdo';
+  return INLINE_WRAPPER_NAMES.has(node.localName) || isRubyRun(node);
+}
+
+/** `w:ruby` and its base: a guide text above holds no text of the line (`isRubyRun`). */
+const INLINE_WRAPPER_NAMES: ReadonlySet<string> = new Set([
+  'smartTag',
+  'dir',
+  'bdo',
+  'ruby',
+  'rubyBase',
+]);
+
+const isRuby = (node: OoxmlNode): boolean =>
+  node.kind === 'generic' && node.namespaceUri === WML_NAMESPACE_URI && node.localName === 'ruby';
+
+/**
+ * A `w:r` that holds text with a phonetic guide (`w:ruby`, CT_Ruby, ECMA-376 Part 1, 17.3.3.25).
+ * The text is in runs of its own inside `w:rubyBase`, so this run is a wrapper around runs and not
+ * a run of the paragraph: it stays `generic`, and every walk reaches the base text through it.
+ */
+export function isRubyRun(node: OoxmlNode): node is Extract<OoxmlElement, { kind: 'generic' }> {
+  return (
+    node.kind === 'generic' &&
+    node.namespaceUri === WML_NAMESPACE_URI &&
+    node.localName === 'r' &&
+    node.children.some(isRuby)
+  );
 }
 
 /** Move-range and comment-range boundary markers, which are empty and sit between runs. */
@@ -421,7 +447,7 @@ export function validKnownKind(kind: KnownKind, children: readonly OoxmlNode[]):
             child.kind === 'separator' ||
             child.kind === 'continuationSeparator' ||
             child.kind === 'drawing' ||
-            child.kind === 'generic'
+            (child.kind === 'generic' && !isRuby(child))
       );
     // Revision wrappers carry run-level content and may nest — an insertion inside a
     // deletion is ordinary in a two-round review. Deliberately permissive, like the table

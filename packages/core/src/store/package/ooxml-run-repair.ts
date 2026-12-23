@@ -12,13 +12,13 @@
  * each part carries the properties in effect for its content. Empty markers (a saved page
  * break, a bookmark) join the part after them. A `w:br` inside a `w:t` breaks the line, and
  * other elements inside it show nothing and stay inside a `w:t`. A `w:ins` inside the run becomes a tracked insertion
- * of its own beside the parts.
+ * of its own beside the parts, and text with a phonetic guide a run of its own (`isRubyRun`).
  *
  * A run that still fails its shape after this stays generic, as written.
  */
 import { mergedPropertyList } from './ooxml-property-merge.ts';
 import { CT_RPR_SEQUENCE } from './ooxml-property-order.ts';
-import { WML_NAMESPACE_URI, isRangeMarkerKind, validKnownKind } from './ooxml-shared.ts';
+import { WML_NAMESPACE_URI, isRangeMarkerKind, isRubyRun, validKnownKind } from './ooxml-shared.ts';
 import { knownKindAllowsWmlVal } from './ooxml-sdt.ts';
 import { displayedText, ownXmlSpace } from './ooxml-text-space.ts';
 import type { OoxmlAttribute, OoxmlElement, OoxmlNode } from './ooxml-tree.ts';
@@ -160,6 +160,8 @@ interface Part {
   readonly content: OoxmlNode[];
   /** A `w:ins` that wraps this part's run. */
   readonly insertion?: OoxmlElement;
+  /** The content is a `w:ruby`. */
+  readonly isRuby?: true;
 }
 
 /**
@@ -215,6 +217,12 @@ export function repairedRun(run: OoxmlElement, rootPreserve: boolean): OoxmlNode
         (child as OoxmlElement).children.every((grand: OoxmlNode) => grand.kind !== 'run')
       ) {
         close(child as OoxmlElement, [...(child as OoxmlElement).children]);
+        trailing = false;
+        continue;
+      }
+      if (isWml(child, 'ruby')) {
+        close();
+        parts.push({ properties, source, content: [child], isRuby: true });
         trailing = false;
         continue;
       }
@@ -283,7 +291,8 @@ export function repairedRun(run: OoxmlElement, rootPreserve: boolean): OoxmlNode
       }
     }
     const children = rPr ? [rPr, ...part.content] : part.content;
-    const piece = { ...run, id, kind: 'run', children } as OoxmlElement;
+    const kind = part.isRuby ? 'generic' : 'run';
+    const piece = { ...run, id, kind, children } as OoxmlElement;
     if (!part.insertion) return piece;
     return {
       ...part.insertion,
@@ -295,7 +304,7 @@ export function repairedRun(run: OoxmlElement, rootPreserve: boolean): OoxmlNode
     node.kind === 'revisionInsert'
       ? validKnownKind('revisionInsert', node.children) &&
         validKnownKind('run', (node.children[0] as OoxmlElement).children)
-      : validKnownKind('run', node.children)
+      : isRubyRun(node) || validKnownKind('run', node.children)
   );
   return valid && runs.length > 0 ? runs : null;
 }

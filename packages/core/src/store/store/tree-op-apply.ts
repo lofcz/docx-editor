@@ -63,6 +63,7 @@ import { endsFitTextGroup, insertAfterFitTextGroup } from './fit-text-typing-bou
 import {
   isContentRevisionKind,
   isInlineRunContainer,
+  isRubyRun,
   MAX_INLINE_CONTAINER_DEPTH,
   W14_NAMESPACE_URI,
 } from '../package/ooxml-shared.ts';
@@ -1473,6 +1474,13 @@ function applyDeleteText(
           // The generic wrapper is authored structure and survives empty. Its empty runs do not.
           const nested = sweep(child.children, depth + 1);
           if (nested) return nested;
+          const guided = isRubyRun(child) ? findNode(current, child.id) : null;
+          if (guided && runsUnder(guided).length === 0) {
+            // A phonetic guide without its text would stand over nothing.
+            const removed = removeNode(current, child.id, editOptions);
+            if (!removed.ok) return fromEdit(removed, effect);
+            current = removed.part;
+          }
           continue;
         }
         if (child.kind === 'hyperlink') {

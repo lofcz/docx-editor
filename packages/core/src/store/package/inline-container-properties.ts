@@ -21,5 +21,8 @@ export function isInlineContainerProperty(wrapper: OoxmlNode, child: OoxmlNode):
   }
   if (wrapper.localName === 'smartTag') return child.localName === 'smartTagPr';
   if (wrapper.localName === 'customXml') return child.localName === 'customXmlPr';
+  // Text with a phonetic guide (`isRubyRun`): both parts of a divided one keep the guide.
+  if (wrapper.localName === 'r') return child.localName === 'rPr';
+  if (wrapper.localName === 'ruby') return child.localName === 'rubyPr' || child.localName === 'rt';
   return false;
 }
