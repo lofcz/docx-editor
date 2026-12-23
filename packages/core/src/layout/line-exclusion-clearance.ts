@@ -541,6 +541,17 @@ export function createLineExclusionClearance(context: {
   };
 }
 
+/** Where a line is open to text, and what that was read from. */
+interface LinePassages {
+  readonly top: number;
+  readonly tall: number;
+  readonly zones: readonly ExclusionZone[];
+  readonly open: ReturnType<typeof mergeAvailableIntervalsAtY>;
+}
+
+const holdsSame = <Item>(left: readonly Item[], right: readonly Item[]): boolean =>
+  left === right || (left.length === right.length && left.every((item, at) => item === right[at]));
+
 /** Keep prospective metrics separate from the line until the candidate is actually placed. */
 export function createLineExclusionProbe(context: {
   line: () => PendingLine;
@@ -553,6 +564,7 @@ export function createLineExclusionProbe(context: {
   let candidate = context.initialMetrics;
   let candidateWidth = Infinity;
   let candidatePicture = false;
+  let last: LinePassages | null = null;
   const y = () => context.top() + (context.line().exclusionSkipBefore ?? 0) + 0.001;
   const height = () => {
     const line = context.line();
@@ -608,8 +620,20 @@ export function createLineExclusionProbe(context: {
         intervals.length !== 1 || intervals[0]!.start > context.left || intervals[0]!.end < right
       );
     },
-    intervals: (zones: readonly ExclusionZone[]) =>
-      mergeAvailableIntervalsAtY(y(), zones, context.left, context.right, height()),
+    /** The passages beside `zones`. Every word of a line asks, mostly with the same answer. */
+    intervals: (zones: readonly ExclusionZone[]) => {
+      const [top, tall] = [y(), height()];
+      if (last?.top !== top || last.tall !== tall || !holdsSame(last.zones, zones)) {
+        const { left, right } = context;
+        last = {
+          top,
+          tall,
+          zones,
+          open: mergeAvailableIntervalsAtY(top, zones, left, right, tall),
+        };
+      }
+      return last.open;
+    },
     relocate: (zones: readonly ExclusionZone[]) =>
       relocateLineForExclusionGrowth(
         context.line(),
