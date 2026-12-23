@@ -329,6 +329,12 @@ export function firstOpeningLayout<T>(
 }
 
 /**
+ * Why a paused pass ends early: another pass takes its place, after an edit or over the
+ * `same-text`, such as when a host gives a block more room. Without a reason it runs to its end.
+ */
+export type FinishIntent = 'replace' | 'same-text';
+
+/**
  * A surface's first opening pass. With slices, `layout` shows the pages of
  * {@link firstOpeningLayout} and holds the pass until the slices `take` it. Before then,
  * `finish` releases it for another layout of the session, as the slices' `finishPaused` does.
@@ -357,9 +363,9 @@ export function createOpeningFirstPass(session: LayoutSession) {
       paused = first.paused;
       return first.layout;
     },
-    finish(intent?: 'replace'): void {
+    finish(intent?: FinishIntent): void {
       const first = take();
-      if (first && intent === 'replace') first.restore();
+      if (first && intent) first.restore();
       else if (first) drainLayoutSteps(first.steps);
     },
     take,
@@ -403,7 +409,7 @@ export function startOpeningSlices(
   host: OpeningSlicesHost,
   firstGrowth: number,
   first: PausedOpeningPass | null = null
-): { finishPaused(intent?: 'replace'): void; stop(): void } {
+): { finishPaused(intent?: FinishIntent): void; stop(): void } {
   let growth = firstGrowth;
   let priority: string | undefined;
   let publishedAt = host.now();
@@ -417,15 +423,19 @@ export function startOpeningSlices(
   let showsNewBlocks = false;
   /** That previous cut; null for the first pass, which keeps its cut on an edit. */
   let rollbackLimit: number | null = null;
-  const finishPaused = (intent?: 'replace'): void => {
+  const finishPaused = (intent?: FinishIntent): void => {
     const paused = pass;
     if (!paused) return;
+    const cut = host.limit();
     pass = null;
     // A keystroke edits the current w:body (CT_Body, ECMA-376 Part 1
     // §17.2.2). Only a completed prefix can reach publish(). Restore
     // its cut so a key does not finish the next pages of the old revision.
-    if (intent === 'replace' && rollback) rollback();
-    else drainLayoutSteps(paused);
+    if (intent && rollback) {
+      rollback();
+      // The text is the same: the replacement goes as far as this pass would have gone.
+      if (intent === 'same-text') host.setLimit(cut);
+    } else drainLayoutSteps(paused);
     rollback = null;
   };
   const step = (budgetMs: number, force = false, cut?: MotionCut): boolean => {

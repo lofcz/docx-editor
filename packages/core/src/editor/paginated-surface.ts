@@ -2030,7 +2030,7 @@ export function mountPaginatedSurface(
     // Use the same page geometry as the initial layout, including custom paper sizes.
     run: (scope: LayoutScope) => {
       const began = now();
-      finishOpeningPass('replace');
+      finishOpeningPass(scope.revision === currentLayout.revision ? 'same-text' : 'replace');
       deferredLayout.abandon();
       blockView.beforePass(paintObservers.beforeLayout);
       bodySelection.beforeLayout(scope.revision);
