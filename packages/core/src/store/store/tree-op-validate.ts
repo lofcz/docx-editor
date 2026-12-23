@@ -756,6 +756,9 @@ export function validateTreeOp(
     case 'splitParagraphMany': {
       if (!Array.isArray(op.offsets) || op.offsets.length === 0) return 'invalid-range';
       let previous = -1;
+      // The places inside one text are in one run, with the same controls around it and no
+      // drawing between them, so the first of them answers for all.
+      let answered: { readonly start: number; readonly end: number } | undefined;
       for (const offset of op.offsets) {
         if (!Number.isInteger(offset) || offset < 0 || offset > length) {
           return 'offset-out-of-range';
@@ -766,10 +769,15 @@ export function validateTreeOp(
         if (offset < previous) return 'invalid-range';
         previous = offset;
         if (splitsSurrogate(paragraph, offset)) return 'splits-surrogate-pair';
+        if (answered && answered.start < offset && offset < answered.end) continue;
         if (paragraphBreakSplitsInlineControl(paragraph, offset)) return 'indivisible-content';
         const restriction = rejectContentEdit(part, paragraph, offset, offset);
         if (restriction) return restriction;
         if (rangePartiallyOverlapsDrawing(paragraph, offset, offset + 1)) return 'invalid-range';
+        answered = segmentsOf(paragraph).find(
+          ({ node, removeNodeIds, start, end }) =>
+            node.kind === 'textValue' && !removeNodeIds && start < offset && offset < end
+        );
       }
       return null;
     }

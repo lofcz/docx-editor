@@ -73,6 +73,10 @@ export function escapeXmlAttribute(value: string): string {
 // code point and rejects lone halves. One character class has no backtracking paths.
 const INVALID_XML_CHARACTER =
   /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+/** Outside the characters that nearly every string is made of. */
+const UNCOMMON_XML_CHARACTER = /[^\u0009\u000A\u000D\u0020-\uD7FF]/;
+/** A shorter string is read here faster than by a call of the expression. */
+const MIN_SEARCHED_LENGTH = 64;
 
 /**
  * Validate that a string contains only characters legal in XML 1.0 text/attributes. escapeXml
@@ -86,6 +90,8 @@ const INVALID_XML_CHARACTER =
 export function isValidXmlText(value: string): boolean {
   // Objects/arrays must never reach serialization: `String({})` is "[object Object]".
   if (typeof value !== 'string') return false;
+  if (value.length >= MIN_SEARCHED_LENGTH)
+    return !UNCOMMON_XML_CHARACTER.test(value) || !INVALID_XML_CHARACTER.test(value);
   // Fast BMP scan: printable BMP characters (U+0020..U+D7FF) and XML whitespace
   // (TAB/LF/CR) cover virtually all document strings without invoking the Unicode regex.
   for (let i = 0; i < value.length; i += 1) {

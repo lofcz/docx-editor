@@ -769,7 +769,10 @@ export function resolveReach(part: OoxmlPart, reach: TreeOpReach): ResolvedReach
   }
   const touches: ControlTouch[] = [];
   const unprotected: string[] = [];
+  // Nodes that hold no control: every range in them has the same answer.
+  const answered = new Set<string>();
   for (const target of reach.targets) {
+    if (target.point === undefined && answered.has(target.nodeId)) continue;
     const targetNode = findNode(part, target.nodeId);
     if (
       targetNode?.kind === 'paragraph' &&
@@ -821,6 +824,7 @@ export function resolveReach(part: OoxmlPart, reach: TreeOpReach): ResolvedReach
     // and a range addresses the ones whose own characters it overlaps.
     const inside = contentControlsIn(node);
     if (!inside.length) {
+      answered.add(target.nodeId);
       if (!enclosing.length) unprotected.push(target.nodeId);
       continue;
     }
