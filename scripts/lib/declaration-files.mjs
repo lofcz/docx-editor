@@ -60,8 +60,9 @@ export function emitOptions(packageDir, rootDir, outDir) {
     emitDeclarationOnly: true,
     declarationMap: false,
     // A type error anywhere in the program fails the build, not only an error the
-    // declaration emitter itself reports.
-    noEmitOnError: true,
+    // declaration emitter itself reports. DOCX_MEASURE_BUILD=1 builds for a measurement while
+    // files of several authors do not fit together yet: it reports the errors and goes on.
+    noEmitOnError: !process.env.DOCX_MEASURE_BUILD,
     rootDir,
     outDir,
     incremental: false,
@@ -95,12 +96,12 @@ export function runTypeScript7(packageDir, tsconfigPath) {
     child.on('error', reject);
     child.on('close', (status) => {
       if (status === 0) return resolvePromise();
-      reject(
-        new Error(
-          `Declaration emit failed for ${relative(process.cwd(), packageDir) || '.'}:\n` +
-            Buffer.concat(output).toString('utf8')
-        )
-      );
+      const report =
+        `Declaration emit failed for ${relative(process.cwd(), packageDir) || '.'}:\n` +
+        Buffer.concat(output).toString('utf8');
+      if (!process.env.DOCX_MEASURE_BUILD) return reject(new Error(report));
+      console.warn(report);
+      resolvePromise();
     });
   });
 }
