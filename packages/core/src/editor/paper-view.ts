@@ -82,6 +82,16 @@ export function mountPaperView(
     surface.layout(),
     surface.overlayCoordinates().paintScale
   );
+  /** The place in the editor, and the offset that shows it here until the reader scrolls. */
+  const left = anchor;
+  let opened: number | null = null;
+  const offset = () => container.closest('.docx-editor__scroll-container')?.scrollTop ?? 0;
+  /** Moves the pages under a reader who stands still, who is still where they came from. */
+  function whileStill(move: () => void): void {
+    const still = !shown || opened === offset();
+    move();
+    opened = still ? offset() : null;
+  }
 
   function createLayer(): HTMLElement {
     const element = document.createElement('div');
@@ -127,6 +137,12 @@ export function mountPaperView(
   }
 
   function show(next: PaperLayout, more = false): void {
+    whileStill(() => replace(next, more));
+    place = null;
+    tellPlace();
+  }
+
+  function replace(next: PaperLayout, more: boolean): void {
     const keep = shown ? captureReadingAnchor(container, shown.layout, scale) : anchor;
     anchor = null;
     if (shown && shown.paint.imageUrlPort !== next.paint.imageUrlPort) {
@@ -141,8 +157,6 @@ export function mountPaperView(
     size(next.layout, undefined);
     if (keep) scrollToReadingAnchor(container, next.layout, scale, keep);
     paint();
-    place = null;
-    tellPlace();
   }
 
   let place: PaperPlace | null = null;
@@ -194,15 +208,20 @@ export function mountPaperView(
     ready,
     setScale(next) {
       if (next === scale || !(next > 0)) return;
-      const keep = shown ? captureReadingAnchor(container, shown.layout, scale) : null;
-      scale = next;
-      if (!shown) return;
-      size(shown.layout, undefined);
-      if (keep) scrollToReadingAnchor(container, shown.layout, scale, keep);
-      paint();
+      const layout = shown?.layout;
+      if (!layout) return void (scale = next);
+      whileStill(() => {
+        const keep = captureReadingAnchor(container, layout, scale);
+        scale = next;
+        size(layout, undefined);
+        if (keep) scrollToReadingAnchor(container, layout, scale, keep);
+        paint();
+      });
     },
     returnToEditor() {
-      const place = shown ? captureReadingAnchor(container, shown.layout, scale) : anchor;
+      // Paper can lack the lines that the reader left, so its first line is another place.
+      const still = !shown || opened === offset();
+      const place = still ? left : captureReadingAnchor(container, shown!.layout, scale);
       const editor = surface.hostElement();
       const editorScroller = editor.closest('.docx-editor__scroll-container');
       if (place)

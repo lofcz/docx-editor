@@ -351,3 +351,69 @@ test('a document that rests after an edit is prepared without anybody asking', a
   surface.type('Later ');
   expect(textOf(await ahead)[0]).toStartWith('LATER PARAGRAPH 0|');
 });
+/** A scroller with a height, which the test DOM does not lay out. */
+function scrollerOf(content?: HTMLElement): HTMLElement {
+  const scroller = document.createElement('div');
+  scroller.className = 'docx-editor__scroll-container';
+  Object.defineProperty(scroller, 'clientHeight', { value: 300 });
+  Object.defineProperty(scroller, 'scrollHeight', { value: 100_000 });
+  document.body.append(scroller);
+  if (content) scroller.append(content);
+  closing.push(() => scroller.remove());
+  return scroller;
+}
+
+test('a reader who only looked at the paper is back at the same line in the editor', async () => {
+  const { surface, pages, container } = open(LONG);
+  // Paper has none of the lines that the reader sees in the editor.
+  pages.setProjection((pkg) => {
+    const part = pkg.parts.get(pkg.mainDocumentPart)!;
+    const xml = serializeOoxmlPart(part).replace(
+      /<w:p\b(?:(?!<\/w:p>).)*?Paragraph [67]\d<.*?<\/w:p>/gs,
+      ''
+    );
+    const read = readOoxmlPart(xml, { name: part.name, contentType: part.contentType });
+    if (!read.ok) throw new Error(read.reason);
+    return withPart(pkg, read.part);
+  });
+  const editor = scrollerOf(container);
+  const { paintScale } = surface.overlayCoordinates();
+  const layout = surface.layout();
+  const page = layout.pages.find(({ fragments }) =>
+    fragments.some(
+      (one) => one.kind === 'paragraph' && one.lines[0]?.spans[0]?.text === 'Paragraph 65'
+    )
+  )!;
+  const line = page.fragments.find(
+    (one) => one.kind === 'paragraph' && one.lines[0]?.spans[0]?.text === 'Paragraph 65'
+  )!;
+  const start = Math.round((page.box.y + line.box.y) * paintScale) + 3;
+  editor.scrollTop = start;
+  const paper = scrollerOf();
+  const view = mountPaperView(surface, pages, paper, { scale: 1 });
+  closing.push(() => view.destroy());
+  await view.ready;
+  view.setScale(1.5);
+  view.returnToEditor();
+  expect(editor.scrollTop).toBe(start);
+  // A reader who scrolls on paper takes the new place along.
+  paper.scrollTop = 40;
+  view.returnToEditor();
+  expect(editor.scrollTop).toBeLessThan(start);
+});
+
+test('the mark of a tracked paragraph stays off the paper', async () => {
+  const { container, pages } = open(
+    '<w:p><w:pPr><w:rPr><w:ins w:id="1" w:author="A"/></w:rPr></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>New</w:t></w:r></w:ins></w:p>' +
+      paragraph('Old')
+  );
+  // The review tools of the editor read it, and the editor stylesheet hides it.
+  expect(container.querySelectorAll('.docx-revision-pmark')).toHaveLength(1);
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  closing.push(() => frame.remove());
+  const sheets = await pages.sheetsIn(frame.contentDocument!);
+  expect(sheets.pages[0]!.textContent).toContain('New');
+  expect(sheets.pages[0]!.textContent).not.toContain('\u00b6');
+  sheets.dispose();
+});

@@ -326,9 +326,10 @@ function paintFragmentBreakMarks(
  * Paint the paragraph-end furniture of one fragment: break labels, then the pilcrow.
  *
  * A pilcrow paints with paragraph marks shown on the fragment that ends the paragraph, and
- * always for a tracked mark, whose attribution review chrome reads. It sits on the last
- * line's baseline after its content, at the mark's own size; with no content it sits at the
- * aligned origin, where the caret goes.
+ * always for a tracked mark, whose attribution review chrome reads: the editor stylesheet hides
+ * it there. Paper has no chrome, so it gets none. The pilcrow sits on the last line's baseline
+ * after its content, at the mark's own size; with no content it sits at the aligned origin,
+ * where the caret goes.
  */
 export function paintParagraphEndFurniture(
   document: Document,
@@ -345,6 +346,8 @@ export function paintParagraphEndFurniture(
     readonly unbound?: boolean;
     /** Furniture text as an attribute: see `setFurnitureText`. */
     readonly furnitureTextAsAttribute?: boolean;
+    /** The pages as they print. */
+    readonly paper?: boolean;
   },
   scale: number
 ): void {
@@ -363,7 +366,7 @@ export function paintParagraphEndFurniture(
   // Furniture stories have no pages to move a paragraph to, so they paint no pagination mark.
   if (ctx.breakMarks && !ctx.inertLinks)
     paintPaginationMark(document, fragment, lineElements[0], ctx.breakMarks.strings, scale);
-  const tracked = (fragment.markRevisions?.length ?? 0) > 0;
+  const tracked = !ctx.paper && (fragment.markRevisions?.length ?? 0) > 0;
   const shown = ctx.showParagraphMarks && fragment.paragraphEnd && !breaks?.replacesPilcrow;
   if (!shown && !tracked) return;
   const glyph = paintParagraphMark(

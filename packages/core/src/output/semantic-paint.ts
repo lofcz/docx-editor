@@ -429,6 +429,7 @@ type DrawingPaintHostContext = PaintContext &
     readonly changeBars?: ChangeBarsMode;
     readonly changeBarsToggle?: boolean;
     readonly minimumFontPx?: number;
+    readonly paper?: boolean;
     /** Local paint pixels per CSS pixel inside the paragraph. */
     readonly screenPixel?: number;
     readonly furnitureTextAsAttribute?: boolean; // See `paintSemanticLayoutWithAuthorSlots`.
@@ -441,7 +442,6 @@ interface ResolvedPaintContext extends DrawingPaintHostContext {
   readonly urlRegistry: DrawingUrlRegistry | null;
   readonly changeBars: ChangeBarsMode;
   readonly changeBarsToggle: boolean;
-  readonly paper?: boolean;
 }
 
 function asResolvedPaintContext(ctx: DrawingPaintHostContext): ResolvedPaintContext {
