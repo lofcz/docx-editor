@@ -51,7 +51,6 @@ import { groupOpeningExtentPt } from '../../../paragraph-fragment-borders.ts';
 import type { PendingLine } from '../../../pending-line.ts';
 import { paragraphIsRtl } from '../../../rtl-paragraph.ts';
 import type { BlockFragmentRecord, LineRecord } from '../../../semantic-records.ts';
-import type { PendingLine } from '../../../pending-line.ts';
 import type { OoxmlElement } from '../../../../store/package/ooxml-tree.ts';
 import { tableBandSpaceAfter } from '../../../table-band-space-after.ts';
 import {
@@ -933,7 +932,11 @@ class DrawingRoom implements FloatRoom {
       const { entry, part, region, open, top, bottom } = text;
       const broken =
         open?.broken ??
-        breakPreparedParagraph(paragraphLinesRequest(this.layout.context, entry, part.from.offset));
+        breakPreparedParagraph({
+          ...paragraphLinesRequest(this.layout.context, entry, part.from.offset),
+          cache: undefined,
+          cacheKey: null,
+        });
       const { to } = part;
       const end = to ? broken.findIndex(({ start }) => start === to.offset) : broken.length;
       const skips = open ? { skips: open.skips } : {};
