@@ -679,7 +679,10 @@ class ColumnRun {
         if (mayEnd) return breakAt(line, undefined);
         // No page has room for the line below its float. Over it, its text can be seen. A line
         // that only holds the anchor stays below, so what follows it starts a new page.
-        if (!(lines.flags[line]! & LINE_FLAGS.empty)) skip = 0;
+        if (!(lines.flags[line]! & LINE_FLAGS.empty)) {
+          this.retreats.push('over');
+          skip = 0;
+        }
       }
       const leaves = beside?.leaves(line, this.y, skip) ?? false;
       if (leaves && (line > from || !alone)) return breakAt(line, 'anchor');

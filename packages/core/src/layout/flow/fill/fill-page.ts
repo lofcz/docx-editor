@@ -86,9 +86,10 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
     const { top, bottom } = geometry.margin;
     const height = geometry.height - top - bottom - headerBottom - footerTop;
     if (page) {
-      const { placed, floats, notes } = page.content;
+      const { placed, floats, notes, retreats } = page.content;
       const opens = placed[0] ? endOfFirstLine(placed[0]) <= height + 0.01 : floats.length || notes;
-      if (opens) return page;
+      // A line over a float had no room beside or below it.
+      if (opens && !retreats.includes('over')) return page;
     }
     return fillWith(start, reader, withLessStanding(environment, height));
   };

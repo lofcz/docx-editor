@@ -242,8 +242,13 @@ export interface PageContent {
     /** A table between paragraphs of its text frame. It keeps its place among them. */
     readonly inFrame?: boolean;
   }[];
-  /** Why the search moved the page's end back, for tests and for the routes report. */
-  readonly retreats: readonly ('notes' | 'wrap' | 'keep' | 'widow' | 'anchor' | 'balance')[];
+  /**
+   * Why the search moved the page's end back, for tests and for the routes report. `over` is a
+   * line that stands over its float, since no page has room for it below.
+   */
+  readonly retreats: readonly (
+    'notes' | 'wrap' | 'keep' | 'widow' | 'anchor' | 'balance' | 'over'
+  )[];
 }
 
 /**
