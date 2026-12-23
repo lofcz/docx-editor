@@ -146,60 +146,20 @@ export interface ParagraphProfile {
   readonly anchors: readonly string[];
 }
 
-/** Sums over the blocks of a cell. Spaces between neighbours join as they do in the body. */
-export interface CellSums {
-  readonly height: number;
-  /** Open space at both ends, which joins with the next run of blocks. */
-  readonly spaceBefore: number;
-  readonly spaceAfter: number;
-  readonly notes: number;
-  readonly anchors: number;
-}
-
-/** A cell goes on over a page by its blocks, exactly as the body does. */
-export interface CellProfile {
-  readonly cell: string;
-  readonly insetTop: number;
-  readonly insetBottom: number;
-  /** A sequence, because one cell can hold a whole document. */
-  readonly blocks: PersistentSequence<BlockBox, CellSums>;
-}
-
+/**
+ * What the text beside a table asks of its rows. Where a page ends in the table is decided from
+ * the rows themselves (`table-run.ts`), so no height stands here.
+ */
 export interface RowProfile {
   readonly row: string;
-  /** Of the whole row, when it stands on one page. */
-  readonly height: number;
-  /** `w:trHeight` (ECMA-376 Part 1, 17.4.80). A split row applies it again to its parts. */
-  readonly heightRule: { readonly rule: 'auto' | 'atLeast' | 'exact'; readonly value: number };
-  readonly cells: readonly CellProfile[];
   readonly repeatsAsHeader: boolean;
   readonly cantSplit: boolean;
   readonly keepNext: boolean;
-  /** The row takes part in a vertical merge, so it breaks only with its band. */
-  readonly mergeBand: string | null;
-  /** The notes that the cells refer to, in order. Their lines are in the cells' boxes. */
-  readonly notes: readonly string[];
-  readonly anchors: readonly string[];
-  /** Least and preferred width for each grid column that the row's cells set alone. */
-  readonly columnWidths: readonly { readonly least: number; readonly preferred: number }[];
 }
 
-/** Sums over rows. Column widths join by maximum, so an autofit table asks only the root. */
-export interface RowSums {
-  readonly height: number;
-  readonly notes: number;
-  readonly anchors: number;
-  readonly columnWidths: RowProfile['columnWidths'];
-}
-
-/**
- * A table is a sequence of rows. An edit in a cell makes that cell's boxes and that row again.
- * Other rows are read only when a grid column gets another width.
- */
 export interface TableProfile {
   readonly kind: 'table';
-  readonly rows: PersistentSequence<RowProfile, RowSums>;
-  readonly grid: readonly number[];
+  readonly rows: PersistentSequence<RowProfile, number>;
   readonly rules: BlockRules;
 }
 

@@ -1,18 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  PersistentSequence,
-  type Measure,
-} from '../../../store/story-index/persistent-sequence.ts';
-import type {
-  BlockBox,
-  BlockProfile,
-  BlockRules,
-  CellSums,
-  ParagraphProfile,
-  RowProfile,
-  RowSums,
-  TableProfile,
-} from '../block-box.ts';
+import { PersistentSequence } from '../../../store/story-index/persistent-sequence.ts';
+import type { BlockRules, ParagraphProfile, TableProfile } from '../block-box.ts';
 import { paragraphOwnSpacing } from '../neighbour-spacing.ts';
 import { profileChange } from '../profile-change.ts';
 
@@ -51,45 +39,6 @@ const paragraph = (
   ...more,
 });
 
-const count = <T, S>(empty: S): Measure<T, S> => ({
-  empty,
-  measure: () => empty,
-  combine: () => empty,
-});
-const CELL = count<BlockBox, CellSums>({
-  height: 0,
-  spaceBefore: 0,
-  spaceAfter: 0,
-  notes: 0,
-  anchors: 0,
-});
-const ROW = count<RowProfile, RowSums>({ height: 0, notes: 0, anchors: 0, columnWidths: [] });
-const boxOf = (block: string, profile: BlockProfile): BlockBox => ({
-  input: { block, content: {}, widthPt: 100, environment: '' },
-  profile,
-  reads: [],
-});
-const row = (at: number, inside: BlockProfile, height = 20): RowProfile => ({
-  row: `r${at}`,
-  height,
-  heightRule: { rule: 'auto', value: 0 },
-  cells: [
-    {
-      cell: `c${at}`,
-      insetTop: 0,
-      insetBottom: 0,
-      blocks: PersistentSequence.from(CELL, [boxOf(`p${at}`, inside)]),
-    },
-  ],
-  repeatsAsHeader: false,
-  cantSplit: false,
-  keepNext: false,
-  mergeBand: null,
-  notes: [],
-  anchors: [],
-  columnWidths: [],
-});
-
 describe('profile change', () => {
   test('a key inside a line moves offsets only', () => {
     expect(profileChange(paragraph([0, 40, 80, 95]), paragraph([0, 40, 80, 95]))).toBe('same');
@@ -118,21 +67,17 @@ describe('profile change', () => {
     expect(profileChange(cites(39, 0), cites(40, 1))).toBe('different');
   });
 
-  test('a table answers for its cells and reads only rows that are not shared', () => {
-    const rows = PersistentSequence.from(
-      ROW,
-      Array.from({ length: 2000 }, (_, at) => row(at, paragraph([0, 5])))
-    );
-    const table = (of: TableProfile['rows']): TableProfile => ({
+  test('another box of a table asks for its pages again', () => {
+    const table = (): TableProfile => ({
       kind: 'table',
-      rows: of,
-      grid: [100],
+      rows: PersistentSequence.from({ empty: 0, measure: () => 1, combine: (a, b) => a + b }, [
+        { row: 'r', repeatsAsHeader: false, cantSplit: false, keepNext: false },
+      ]),
       rules: RULES,
     });
-    const edited = (next: RowProfile): TableProfile => table(rows.replace(1200, next));
-    expect(profileChange(table(rows), table(rows))).toBe('same');
-    expect(profileChange(table(rows), edited(row(1200, paragraph([0, 6]))))).toBe('offsets');
-    expect(profileChange(table(rows), edited(row(1200, paragraph([0, 5]), 34)))).toBe('different');
-    expect(profileChange(table(rows), table(rows.splice(3, 4, [])))).toBe('different');
+    const before = table();
+    expect(profileChange(before, before)).toBe('same');
+    expect(profileChange(before, table())).toBe('different');
+    expect(profileChange(before, paragraph([0, 5]))).toBe('different');
   });
 });

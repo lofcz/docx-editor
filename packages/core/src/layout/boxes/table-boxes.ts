@@ -7,11 +7,7 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { PersistentSequence, type Measure } from '../../store/story-index/persistent-sequence.ts';
 import { numberedParagraphsOfBlock } from '../list-block-paragraphs.ts';
-import {
-  readTableStructure,
-  type SemanticTableRow,
-  type SemanticTableStructure,
-} from '../semantic-table.ts';
+import { readTableStructure, type SemanticTableStructure } from '../semantic-table.ts';
 import { autofitContextOf } from '../table-autofit-widths.ts';
 import { createTableBorderOwnershipBudget } from '../table-borders.ts';
 import type { TableFlowDeps } from '../table-flow-deps.ts';
@@ -19,14 +15,7 @@ import { POSITIONED_TABLE_LAYOUT_BOTTOM_PT } from '../table-flow-row-state.ts';
 import { tableOpening } from '../table-opening.ts';
 import { rowKeepsWithNext, rowStartsPage } from '../table-row-keeps.ts';
 import { createTableVMergeResolveBudget } from '../table-vmerge.ts';
-import type {
-  BlockBox,
-  BoxInput,
-  BoxRead,
-  RowProfile,
-  RowSums,
-  TableProfile,
-} from './block-box.ts';
+import type { BlockBox, BoxInput, BoxRead, RowProfile, TableProfile } from './block-box.ts';
 import { tableSpacingFacts } from './neighbour-spacing.ts';
 import { tablePages, type TableRun } from './table-run.ts';
 
@@ -68,20 +57,10 @@ export function tableContentOf(profile: TableProfile): TableContent {
   return content;
 }
 
-const ROW_SUMS: Measure<RowProfile, RowSums> = {
-  empty: { height: 0, notes: 0, anchors: 0, columnWidths: [] },
-  measure: ({ height, notes, anchors }) => ({
-    height,
-    notes: notes.length,
-    anchors: anchors.length,
-    columnWidths: [],
-  }),
-  combine: (left, right) => ({
-    height: left.height + right.height,
-    notes: left.notes + right.notes,
-    anchors: left.anchors + right.anchors,
-    columnWidths: [],
-  }),
+const ROW_COUNT: Measure<RowProfile, number> = {
+  empty: 0,
+  measure: () => 1,
+  combine: (left, right) => left + right,
 };
 
 const UNBOUNDED = {
@@ -145,33 +124,18 @@ function contentOf(table: OoxmlElement, widthPt: number, inputs: TableBoxInputs)
   return content;
 }
 
-const holdsMerge = (row: SemanticTableRow): boolean =>
-  row.cells.some((cell) => cell.vMergeContinue || cell.headsVerticalMerge === true);
-
 function profileOf(content: TableContent): TableProfile {
-  const { table, structure, deps, whole } = content;
+  const { table, structure, deps } = content;
   const { styleCascade } = deps;
-  const heights = new Map(whole?.fragment?.rows.map(({ id, box }) => [id, box.height]));
   const rows = (structure?.rows ?? []).map((row): RowProfile => ({
     row: row.id,
-    height: heights.get(row.id) ?? 0,
-    heightRule: {
-      rule: row.height.rule,
-      value: row.height.rule === 'auto' ? 0 : row.height.valuePt,
-    },
-    cells: [],
     repeatsAsHeader: row.isHeader,
     cantSplit: row.cantSplit,
     keepNext: rowKeepsWithNext(row, styleCascade),
-    mergeBand: holdsMerge(row) ? row.id : null,
-    notes: [],
-    anchors: [],
-    columnWidths: [],
   }));
   const profile: TableProfile = {
     kind: 'table',
-    rows: PersistentSequence.from(ROW_SUMS, rows),
-    grid: structure?.columnWidthsPt ?? [],
+    rows: PersistentSequence.from(ROW_COUNT, rows),
     rules: {
       spaceBefore: 0,
       spaceAfter: 0,
