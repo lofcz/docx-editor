@@ -7536,6 +7536,9 @@ export interface WatermarkSize {
 }
 
 // @public
+export function whenWriterRests(editor: Editor, work: () => void): () => void;
+
+// @public
 export function withTabStop(stops: readonly ParagraphTabStop[], stop: ParagraphTabStop): readonly ParagraphTabStop[];
 
 // @internal

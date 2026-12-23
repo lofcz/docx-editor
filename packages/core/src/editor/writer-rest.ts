@@ -9,8 +9,9 @@
 // once; the work that waits here is then cancelled. Nothing else in the engine keeps a clock for
 // work on the document.
 
+import type { Editor } from '../contracts/editor.ts';
 import type { TreeModelChange } from '../store/store/tree-store.ts';
-import { hostTimers, type HostTimers } from './host-realm.ts';
+import { hostElementOfEditor, hostTimers, type HostTimers } from './host-realm.ts';
 import { isPeerChange } from './paragraph-changes.ts';
 
 /** The writer has stopped after this long without a key, an edit or a new selection. */
@@ -128,4 +129,27 @@ export function writerRestOf(owner: object, node: () => Node | null | undefined)
   let rest = rests.get(owner);
   if (!rest) rests.set(owner, (rest = createWriterRest(hostTimers(node))));
   return rest;
+}
+
+/**
+ * Run `work` once, when the writer of `editor` rests: 300 ms without a key, an edit or a new
+ * selection. For a part of the host that follows the text and that nobody reads before the writer
+ * looks up. It waits in the same line as the editor's own work, in a task of its own. Returns the
+ * cancel; asking again while it waits adds a second run, so keep one.
+ *
+ * @example
+ * ```ts
+ * let waiting: (() => void) | null = null;
+ * editor.on('change', () => {
+ *   waiting ??= whenWriterRests(editor, () => {
+ *     waiting = null;
+ *     showSteps(editor);
+ *   });
+ * });
+ * ```
+ *
+ * @public
+ */
+export function whenWriterRests(editor: Editor, work: () => void): () => void {
+  return writerRestOf(editor, () => hostElementOfEditor(editor)).whenAtRest(work);
 }

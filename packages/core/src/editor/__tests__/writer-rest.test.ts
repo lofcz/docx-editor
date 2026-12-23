@@ -1,7 +1,14 @@
 import { expect, test } from 'bun:test';
 import { ORIGIN_IDS } from '../../store/registry/frozen-ids.ts';
 import type { TreeModelChange } from '../../store/store/tree-store.ts';
-import { createWriterRest, noteCommit, WRITER_REST_MS } from '../writer-rest.ts';
+import type { Editor } from '../../contracts/editor.ts';
+import {
+  createWriterRest,
+  noteCommit,
+  shareWriterRest,
+  whenWriterRests,
+  WRITER_REST_MS,
+} from '../writer-rest.ts';
 
 /** Timers over a clock that only `pass` moves. */
 function clock() {
@@ -125,4 +132,19 @@ test("a peer's commit holds back the pages, never what waits for this writer alo
     pass(1);
     expect(done.toSorted()).toEqual(['faces', 'pages']);
   }
+});
+
+test('work of the host waits for the rest of its editor', () => {
+  const { rest, pass } = clock();
+  const editor = {} as Editor;
+  shareWriterRest(editor, rest);
+  const done: string[] = [];
+  whenWriterRests(editor, () => done.push('steps'));
+  // The change that asked for the work is noted after its listeners ran.
+  rest.active();
+  whenWriterRests(editor, () => done.push('cancelled'))();
+  pass(WRITER_REST_MS - 1);
+  expect(done).toEqual([]);
+  pass(1);
+  expect(done).toEqual(['steps']);
 });
