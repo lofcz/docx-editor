@@ -31,11 +31,11 @@ export function prepareInterior(
     index
   );
   let result: ReturnType<typeof removeBodyInterior> | undefined;
-  function step() {
+  function step(): boolean {
     if (result !== undefined) return true;
     const next = steps.next();
     if (next.done) result = next.value;
-    return next.done;
+    return next.done === true;
   }
   return {
     part,

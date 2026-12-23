@@ -1,7 +1,6 @@
 // STYLEREF (ECMA-376 Part 1, §17.16.5.59) uses the current page in a running header
 // and the position of the field in document text. Preserve unknown switches.
 import type { RefSpecModifiers } from './field-ref-parse.ts';
-import { fldSimpleInstr, isInstrText } from '../store/package/field-nodes.ts';
 import type { OoxmlNode } from '@docx-editor.dev/core/store';
 import {
   MAX_FIELD_INSTRUCTION_CHARS,

@@ -12,12 +12,12 @@ import { piecesOfParagraphForDisplay } from './field-projection-display.ts';
 import { cutPiece, fittablePiece, inFitTextGroup } from './fit-text-groups.ts';
 import { styleForFontSlot, type FontSlot } from './script-itemization.ts';
 import { sizeScriptRuns } from './script-sizing.ts';
-import type { OoxmlProperty } from './semantic-records.ts';
 import type { TextMeasurer } from './text-measurer.ts';
 import { RUBY, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
 import { isRubyRun, WML_NAMESPACE_URI } from '../store/package/ooxml-shared.ts';
 import type { OoxmlElement, OoxmlNode } from '../store/package/ooxml-tree.ts';
 import { paragraphOffsetIndex } from '../store/store/tree-op-segments.ts';
+import type { OoxmlProperty } from '../store/store/tree-op-types.ts';
 
 /** A part of a guide in one style. */
 export interface GuidePart {
