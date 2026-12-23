@@ -57,8 +57,18 @@ function markerExtents(text: string, style: ResolvedRunStyle, measurer: TextMeas
 }
 
 /** The line ascent and painted depth of visible w:lvlText (CT_LevelText, ECMA-376 Part 1 §17.9.11). */
-export function listMarkerExtents(item: ResolvedListItem, measurer: TextMeasurer) {
-  if (item.markerText.length === 0 || item.markerStyle.hidden) return { ascent: 0, descent: 0 };
+export function listMarkerExtents(item: ResolvedListItem, measurer: TextMeasurer): MarkerExtents {
+  if (item.markerText.length === 0 || item.markerStyle.hidden) return NO_EXTENTS;
+  return (measuresOf(item, measurer).extents ??= measuredExtents(item, measurer));
+}
+
+interface MarkerExtents {
+  readonly ascent: number;
+  readonly descent: number;
+}
+const NO_EXTENTS: MarkerExtents = { ascent: 0, descent: 0 };
+
+function measuredExtents(item: ResolvedListItem, measurer: TextMeasurer): MarkerExtents {
   const sides = changeSideItems(item);
   if (sides) {
     // Each number of a changed marker stands in its own face, which revision markup can set.
@@ -158,19 +168,25 @@ export function listMarkerEffectRoom(item: ResolvedListItem): number {
  */
 export function listMarkerWidth(item: ResolvedListItem, measurer: TextMeasurer): number {
   if (item.picBullet) return item.picBullet.width;
-  const known = markerWidths.get(item);
-  const faces = measuredFacesRevision();
-  if (known?.measurer === measurer && known.faces === faces) return known.width;
-  const width = measuredMarkerWidth(item, measurer);
-  markerWidths.set(item, { measurer, faces, width });
-  return width;
+  return (measuresOf(item, measurer).width ??= measuredMarkerWidth(item, measurer));
 }
 
+interface MarkerMeasures {
+  readonly measurer: TextMeasurer;
+  readonly faces: number;
+  width?: number;
+  extents?: MarkerExtents;
+}
+const markerMeasures = new WeakMap<ResolvedListItem, MarkerMeasures>();
+
 /** An item never changes. The lines after an edit ask for their markers again when they move. */
-const markerWidths = new WeakMap<
-  ResolvedListItem,
-  { readonly measurer: TextMeasurer; readonly faces: number; readonly width: number }
->();
+function measuresOf(item: ResolvedListItem, measurer: TextMeasurer): MarkerMeasures {
+  const faces = measuredFacesRevision();
+  let measures = markerMeasures.get(item);
+  if (measures?.measurer !== measurer || measures.faces !== faces)
+    markerMeasures.set(item, (measures = { measurer, faces }));
+  return measures;
+}
 
 function measuredMarkerWidth(item: ResolvedListItem, measurer: TextMeasurer): number {
   // A number that tracked changes move measures each side as a marker of its own, as it is
