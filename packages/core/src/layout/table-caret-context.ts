@@ -153,12 +153,13 @@ export function carryTableCaretContexts(before: SemanticLayout, after: SemanticL
   if (!known && !summary) return;
   // A text box story can change while every page's own blocks stay the same.
   // The same page list draws the same stories, so it needs no comparison.
-  if (
-    before.pages !== after.pages &&
-    (before.pages.length !== after.pages.length ||
-      !before.pages.every((page, index) => sameTextboxStories(page, after.pages[index]!)))
-  )
-    return;
+  if (before.pages !== after.pages) {
+    if (before.pages.length !== after.pages.length) return;
+    for (let at = 0; at < before.pages.length; at += 1) {
+      const [old, now] = [before.pages[at]!, after.pages[at]!];
+      if (old !== now && !sameTextboxStories(old, now)) return;
+    }
+  }
   if (known) answers.set(after, new Map(known));
   if (summary) layoutSummaries.set(after, summary);
 }
