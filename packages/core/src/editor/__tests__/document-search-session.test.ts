@@ -8,7 +8,7 @@ import {
   SEARCH_DEBOUNCE_MS,
   SEARCH_HIGHLIGHT_SET,
 } from '../document-search.ts';
-import { HIGHLIGHT_REFRESH_MS, watchHighlights } from '../watch-highlights.ts';
+import { watchHighlights } from '../watch-highlights.ts';
 import { WRITER_REST_MS } from '../writer-rest.ts';
 
 const cleanups: (() => void)[] = [];
@@ -352,11 +352,17 @@ describe('createDocumentSearch', () => {
   test('watchHighlights keeps a set current and stop removes it', async () => {
     const { editor, host } = mount();
     const results: number[] = [];
+    let arrived = () => {};
     const watch = watchHighlights(
       editor,
       'glossary',
       (instance) => instance.findMatches(['Supplier', 'signs']).flat(),
-      { onResult: (result) => results.push(result.applied) }
+      {
+        onResult: (result) => {
+          results.push(result.applied);
+          arrived();
+        },
+      }
     );
     expect(watch.result).toEqual({ applied: 4, unavailable: 0 });
     const count = () =>
@@ -365,8 +371,9 @@ describe('createDocumentSearch', () => {
     const first = editor.findMatches('Supplier')[0]!;
     const caret = { paragraphId: first.blockId, offset: 0 };
     editor.exec({ type: 'setSelection', range: { anchor: caret, head: caret } });
+    const next = new Promise<void>((resolve) => (arrived = resolve));
     editor.exec({ type: 'insertText', text: 'Supplier ' });
-    await wait(HIGHLIGHT_REFRESH_MS + 50);
+    await next;
     expect(watch.result.applied).toBe(5);
     expect(results).toEqual([4, 5]);
     watch.update(editor.findMatches('signs'), { color: 'rgb(1, 2, 3)' });

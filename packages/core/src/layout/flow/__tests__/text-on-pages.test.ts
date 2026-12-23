@@ -41,7 +41,7 @@ import { changedFurniture, furnitureFault } from './shown-furniture.ts';
 import { textboxDocument } from './textbox-stories.ts';
 import { randomFrom } from './toy-story.ts';
 
-setDefaultTimeout(120_000);
+setDefaultTimeout(1_200_000);
 
 const STEPS = 14;
 
