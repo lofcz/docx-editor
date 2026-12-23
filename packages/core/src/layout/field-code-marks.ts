@@ -15,7 +15,7 @@
 // page hides.
 
 import type { OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
-import { parentNodeOf } from '@docx-editor.dev/core/store';
+import { ancestorsOf } from '../store/package/ooxml-edit.ts';
 import {
   collectFlowBlocks,
   isContentControl,
@@ -43,16 +43,14 @@ interface FieldCodeIds {
  * §17.5.1.6). `collectFlowBlocks` and layout flatten both, so their blocks share one flow.
  */
 export function flowContainerOf(part: OoxmlPart, id: string): OoxmlNode | null {
-  let parent: OoxmlNode | null = parentNodeOf(part, id);
-  while (
-    parent &&
-    (isContentControlContent(parent) ||
-      isContentControl(parent) ||
-      blockStoryContainerChildren(parent) !== null)
-  ) {
-    parent = parentNodeOf(part, parent.id);
-  }
-  return parent;
+  for (const parent of ancestorsOf(part, id))
+    if (
+      !isContentControlContent(parent) &&
+      !isContentControl(parent) &&
+      blockStoryContainerChildren(parent) === null
+    )
+      return parent;
+  return null;
 }
 
 /** Per container node. Nodes are immutable, so an answer holds while the node does. */

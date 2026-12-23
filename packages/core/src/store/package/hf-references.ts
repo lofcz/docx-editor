@@ -124,11 +124,32 @@ function findBody(root: OoxmlNode): OoxmlElement | undefined {
 }
 
 function paragraphSectPr(paragraph: OoxmlElement): OoxmlElement | undefined {
-  const pPr =
-    paragraph.children.find((child) => child.kind === 'paragraphProperties') ??
-    childNamed(paragraph, 'pPr');
-  if (!pPr || pPr.kind === 'textValue') return undefined;
-  return childNamed(pPr, 'sectPr');
+  let pPr: OoxmlNode | undefined;
+  for (const child of paragraph.children)
+    if (child.kind === 'paragraphProperties') {
+      pPr = child;
+      break;
+    }
+  pPr ??= childNamed(paragraph, 'pPr');
+  return pPr && childNamed(pPr, 'sectPr');
+}
+
+const sectionMarkPresence = new WeakMap<OoxmlNode, boolean>();
+
+/**
+ * Whether a block or a control around blocks can hold a section mark. Kept for each control, so
+ * an edit deep in one asks only the blocks beside it.
+ */
+function mayHoldSectionMark(node: OoxmlNode): boolean {
+  if (node.kind === 'textValue' || node.kind === 'table') return false;
+  if (node.kind === 'paragraph') return paragraphSectPr(node) !== undefined;
+  let holds = sectionMarkPresence.get(node);
+  if (holds === undefined) {
+    holds = false;
+    for (const child of node.children) if ((holds = mayHoldSectionMark(child))) break;
+    sectionMarkPresence.set(node, holds);
+  }
+  return holds;
 }
 
 interface SectionPropertySubtreeSummary {
@@ -170,7 +191,8 @@ function sectionPropertySummaryOf(node: OoxmlNode): SectionPropertySubtreeSummar
 
 /** Block children that hold a section mark, and the marks that are children themselves. */
 const sectionHolders = new ChildFinder(
-  (child) => sectionPropertySummaryOf(child).sectionProperties.length > 0
+  (child) =>
+    mayHoldSectionMark(child) && sectionPropertySummaryOf(child).sectionProperties.length > 0
 );
 const bodySectionMarks = new ChildFinder(
   (child) => child.kind !== 'textValue' && child.localName === 'sectPr'

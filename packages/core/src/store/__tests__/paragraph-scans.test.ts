@@ -5,6 +5,7 @@ import { expect, test } from 'bun:test';
 import { collectSymbolFontFamilies } from '../../binding/document-catalog.ts';
 import { storyCarriesCommentAnchor } from '../../binding/story-text-reads.ts';
 import { contentControlsIn } from '../package/content-control-nodes.ts';
+import { collectSectionPropertyNodes } from '../package/hf-references.ts';
 import { collectNoteReferences } from '../package/note-references.ts';
 import { ancestorsOf, parentNodeOf } from '../package/ooxml-edit.ts';
 import { readOoxmlPart, type OoxmlElement, type OoxmlPart } from '../package/ooxml-tree.ts';
@@ -33,7 +34,7 @@ const face = (name: string, text: string) =>
 const field = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
 
 function block(): string {
-  switch (random(16)) {
+  switch (random(18)) {
     case 0:
       return paragraph(face('Lora', 'one') + '<w:r><w:footnoteReference w:id="2"/></w:r>');
     case 1:
@@ -50,6 +51,10 @@ function block(): string {
       const inner = `<w:sdt><w:sdtContent>${paragraph(face('Inter', 'deep'))}</w:sdtContent></w:sdt>`;
       return `<w:sdt><w:sdtPr><w:lock w:val="sdtLocked"/></w:sdtPr><w:sdtContent>${paragraph(face('Lora', 'a'))}${inner}${paragraph(face('Lora', 'b'))}</w:sdtContent></w:sdt>`;
     }
+    case 8:
+      return `<w:sdt><w:sdtContent>${paragraph(face('Lora', 'x'))}<w:sdt><w:sdtContent><w:p><w:pPr><w:sectPr/></w:pPr></w:p></w:sdtContent></w:sdt></w:sdtContent></w:sdt>`;
+    case 9:
+      return '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>end</w:t></w:r></w:p>';
     case 7:
       return `<w:sdt><w:sdtContent>${paragraph(`${field('begin')}<w:r><w:instrText> TOC \\o "1-3" </w:instrText></w:r>${field('separate')}`)}${paragraph(face('Inter', 'row'))}${paragraph(field('end'))}</w:sdtContent></w:sdt>`;
     default:
@@ -70,6 +75,7 @@ test('edits of paragraphs carry the scans of a part exactly', () => {
       notes: collectNoteReferences(of),
       depths: storyParagraphs(bodyStoryRoot(of)!).map(({ id }) => carriedFieldDepth(of, id)),
       tocs: detectBodyTocs(of),
+      sections: collectSectionPropertyNodes(of.root),
       controls: contentControlsIn(of.root),
       commented: storyCarriesCommentAnchor(of.root),
       revised: mayHaveRevisionSite(of.root),
