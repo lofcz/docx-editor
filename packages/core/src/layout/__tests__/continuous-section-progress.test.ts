@@ -1,5 +1,6 @@
 // The pages a multi-section pass reports before it ends: a continuous section reports them as
-// every other section does, and each reported page is the page the finished pass publishes.
+// every other section does, and each reported page is the page the finished pass publishes. With fewer
+// than eight pages left a pass reports no more: a pause costs as much as filling a few of them.
 import { describe, expect, test } from 'bun:test';
 import {
   WML_NAMESPACE_URI,
@@ -101,7 +102,9 @@ function progressLayouts(
   previous: SemanticLayout | null,
   session = createLayoutSession()
 ): { readonly shown: { layout: SemanticLayout; count: number }[]; readonly final: SemanticLayout } {
-  const steps = layoutSemanticDocumentSteps(source, 2, { measurer, session });
+  // A host whose view ends on the first sheet: the pass reports as soon as that sheet stands.
+  const pageAfterView = () => 0;
+  const steps = layoutSemanticDocumentSteps(source, 2, { measurer, session, pageAfterView });
   const shown: { layout: SemanticLayout; count: number }[] = [];
   let next = steps.next();
   while (!next.done) {
@@ -194,7 +197,6 @@ describe('multi-section progress', () => {
       // Reports start well before the end: the first one covers at most the first few sheets.
       expect(shown.length).toBeGreaterThan(0);
       expect(shown[0]!.count).toBeLessThanOrEqual(3);
-      expect(shown[shown.length - 1]!.count).toBeGreaterThan(final.pages.length - 4);
       expectReportsMatchFinal(shown, final);
     });
 
@@ -212,7 +214,7 @@ describe('multi-section progress', () => {
   }
 
   test('a continued section reports its first sheet merged into the sheet it continues', () => {
-    const sections: SectionSpec[] = [{ paragraphs: 3 }, { paragraphs: 40, type: 'continuous' }];
+    const sections: SectionSpec[] = [{ paragraphs: 3 }, { paragraphs: 120, type: 'continuous' }];
     const { shown, final } = progressLayouts(document(sections), null);
     const report = shown.find((entry) => entry.count >= 2)!;
     // Sheet 0 carries the first section's three lines and the continued section's first lines.

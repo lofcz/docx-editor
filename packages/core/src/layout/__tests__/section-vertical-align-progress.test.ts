@@ -80,6 +80,8 @@ function progressLayouts(
     measurer,
     geometry,
     session,
+    // A host whose view ends on the first sheet: the pass reports as soon as that sheet stands.
+    pageAfterView: () => 0,
     ...options,
   });
   const shown: SemanticLayout[] = [];
@@ -96,9 +98,9 @@ function progressLayouts(
 }
 
 describe('section vertical alignment before a pass ends', () => {
-  // Every fifth line sits in a content control; 40 lines fill four pages.
+  // Every fifth line sits in a content control; 160 lines fill the 16 pages of a pass that reports.
   const lines = (...edited: readonly number[]) =>
-    Array.from({ length: 40 }, (_, index) => {
+    Array.from({ length: 160 }, (_, index) => {
       const paragraph = p(edited.includes(index) ? 'edited' : `line ${index}`);
       return index % 5 === 0 ? control(index + 1, paragraph) : paragraph;
     }).join('');
@@ -114,7 +116,7 @@ describe('section vertical alignment before a pass ends', () => {
     test(`reports match the finished pass, bounds too: ${name}`, () => {
       const session = createLayoutSession();
       const first = layoutSemanticDocument(part(lines(-1)), 1, { measurer, geometry, session });
-      expect(first.pages).toHaveLength(4);
+      expect(first.pages.length).toBeGreaterThan(14);
       // The reports show the previous pass's pages after the ones this pass completed.
       const edit = readOoxmlPart(
         numbered(
@@ -141,7 +143,7 @@ describe('section vertical alignment before a pass ends', () => {
       `<w:p><w:pPr>${SIZE}</w:pPr>${run('cited')}<w:r>${SIZE}<w:footnoteReference w:id="1"/></w:r></w:p>` +
       // A short first page: the note fits beside the body in every report.
       `<w:p><w:pPr>${SIZE}</w:pPr><w:r>${SIZE}<w:br w:type="page"/></w:r></w:p>` +
-      Array.from({ length: 40 }, (_, index) =>
+      Array.from({ length: 160 }, (_, index) =>
         p(index === edited ? 'edited' : `line ${index}`)
       ).join('');
     const body = bodyWith(-1);

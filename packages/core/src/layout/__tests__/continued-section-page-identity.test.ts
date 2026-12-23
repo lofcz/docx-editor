@@ -17,6 +17,7 @@ import {
   type PageFurniture,
   type SemanticLayout,
 } from '../index.ts';
+import { applyTreeOp } from '../../store/store/tree-ops.ts';
 import { layoutSemanticDocumentSteps } from '../semantic-layout.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -82,6 +83,34 @@ function document(
   return read.part;
 }
 
+/** `part` with other edits, typed as in the editor: a node that no edit touches stays the same. */
+function retyped(
+  part: OoxmlPart,
+  from: ReadonlyMap<number, Edit>,
+  to: ReadonlyMap<number, Edit>
+): OoxmlPart {
+  let next = part;
+  for (const index of new Set([...from.keys(), ...to.keys()])) {
+    const body = next.root.children[0]!;
+    if (body.kind === 'textValue') throw new Error('no body');
+    const { id: paragraphId } = body.children.filter(({ kind }) => kind === 'paragraph')[index]!;
+    const [before, text] = [from, to].map((edits) =>
+      paragraphText(index, edits.get(index) ?? 'none')
+    ) as [string, string];
+    if (before === text) continue;
+    const end = text.length + before.length;
+    for (const op of [
+      { op: 'insertText', paragraphId, offset: 0, text },
+      { op: 'deleteText', paragraphId, start: text.length, end },
+    ] as const) {
+      const result = applyTreeOp(next, op);
+      if (!result.ok) throw new Error(result.reason);
+      next = result.part;
+    }
+  }
+  return next;
+}
+
 /** A footer with PAGE and NUMPAGES, so each sheet projects its own number. */
 function pageNumberFooter(): PageFurniture {
   const part = readOoxmlPart(
@@ -102,6 +131,9 @@ function pageNumberFooter(): PageFurniture {
     footers: new Map([['default', footer]]),
   };
 }
+
+/** One story for all passes, as in the editor: an edit of the body lays out no footer. */
+const FOOTER = pageNumberFooter();
 
 const textOf = (fragments: Page['fragments']): string[] =>
   fragments.flatMap((fragment) =>
@@ -148,7 +180,7 @@ function lay(
   revision: number,
   session?: LayoutSession
 ): SemanticLayout {
-  const footer = fixture.furniture ? pageNumberFooter() : undefined;
+  const footer = fixture.furniture ? FOOTER : undefined;
   return layoutSemanticDocument(part, revision, {
     measurer,
     ...(footer ? { sectionFurniture: fixture.sections.map(() => footer) } : {}),
@@ -164,8 +196,12 @@ function walk(
   const session = createLayoutSession();
   const live: SemanticLayout[] = [];
   const kept: number[] = [];
+  let last: (typeof steps)[number] | undefined;
+  let part: OoxmlPart | undefined;
   steps.forEach(([sections, edits], step) => {
-    const part = document(sections, edits);
+    part =
+      part && last?.[0] === sections ? retyped(part, last[1], edits) : document(sections, edits);
+    last = [sections, edits];
     const layout = lay({ ...fixture, sections }, part, step + 1, session);
     const cold = lay({ ...fixture, sections }, document(sections, edits), step + 1);
     expect(layout.pages.map(signature)).toEqual(cold.pages.map(signature));
@@ -261,8 +297,9 @@ describe('continued sections keep page identity on an edit that moves nothing', 
       }
       return next.value;
     };
-    const first = stepped(document(MIXED), 1);
-    const second = stepped(document(MIXED, at(60, 'inPlace')), 2);
+    const part = document(MIXED);
+    const first = stepped(part, 1);
+    const second = stepped(retyped(part, none, at(60, 'inPlace')), 2);
     const cold = lay({ sections: MIXED }, document(MIXED, at(60, 'inPlace')), 2);
     expect(second.pages.map(signature)).toEqual(cold.pages.map(signature));
     const kept = second.pages.filter((page, i) => page === first.pages[i]).length;

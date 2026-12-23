@@ -6,8 +6,8 @@ import {
   layoutSemanticDocument,
 } from '../semantic-layout';
 
-// All text and dimensions are synthetic. A positive flowStartY is the public
-// semantic option used by a continued column region below an occupied prefix.
+// All text and dimensions are synthetic. The columns are a continuous section (`w:type`, ST_SectionMark,
+// ECMA-376 Part 1, 17.18.77) below a section of one column that fills the first `top` points.
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const measurer = createFixedMeasurer(6, 14);
 type Options = NonNullable<Parameters<typeof layoutSemanticDocument>[2]>;
@@ -21,8 +21,9 @@ function paragraph(text: string, height: number, before = 0, after = 0, extra = 
   return `<w:p><w:pPr><w:spacing w:before="${before * 20}" w:after="${after * 20}" w:line="${height * 20}" w:lineRule="exact"/>${extra}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
 }
 
-function load(body: string) {
-  const result = readOoxmlPart(`<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`, {
+function load(body: string, top = 50) {
+  const above = top > 0 ? paragraph('ABOVE', top, 0, 0, section(1, 'nextPage')) : '';
+  const result = readOoxmlPart(`<w:document xmlns:w="${W}"><w:body>${above}${body}</w:body></w:document>`, {
     name: '/word/document.xml',
     contentType: 'application/xml',
   });
@@ -30,8 +31,8 @@ function load(body: string) {
   return result.part;
 }
 
-function lay(part: ReturnType<typeof load>, flowStartY = 50, options: Options = {}, revision = 1) {
-  return layoutSemanticDocument(part, revision, { measurer, flowStartY, ...options });
+function lay(part: ReturnType<typeof load>, options: Options = {}, revision = 1) {
+  return layoutSemanticDocument(part, revision, { measurer, ...options });
 }
 
 function positions(layout: Layout, text: string) {
@@ -66,8 +67,8 @@ function inside(layout: Layout): void {
   }
 }
 
-const rightOpening = (before = 13) =>
-  load(paragraph('LEFT', 110) + paragraph('RIGHT', 20, before) + section());
+const rightOpening = (before = 13, top = 50) =>
+  load(paragraph('LEFT', 110) + paragraph('RIGHT', 20, before) + section(), top);
 
 test('a natural right-column opening retains authored space below the region top', () => {
   const part = rightOpening();
@@ -133,10 +134,11 @@ test('a keep-next group retains authored opening space in a later column', () =>
     paragraph('LEFT', 20) +
       paragraph('HEAD', 20, 13, 0, '<w:keepNext/>') +
       paragraph('BODY', 14) +
-      section()
+      section(),
+    130
   );
   // A fresh continued column has 50pt. The group needs 47pt with its spacing.
-  const current = lay(part, 130);
+  const current = lay(part);
   const head = at(current, 'HEAD');
   const body = at(current, 'BODY');
   expect(head.pageIndex).toBe(0);
@@ -152,14 +154,14 @@ test('a keep-next group retains authored opening space in a later column', () =>
 test.each([14, 15])(
   'continued-column spacing remains authored in compatibility mode %i',
   (mode) => {
-    const current = lay(rightOpening(), 50, { compatibilityMode: mode });
+    const current = lay(rightOpening(), { compatibilityMode: mode });
     expect(at(current, 'RIGHT').fragment.spacing.before).toBe(13);
     expect(at(current, 'RIGHT').line.box.y).toBeCloseTo(63, 8);
   }
 );
 
 test('a fresh page still suppresses natural opening space', () => {
-  const current = lay(rightOpening(), 0);
+  const current = lay(rightOpening(13, 0));
   expect(at(current, 'LEFT').line.box.y).toBe(0);
 });
 
@@ -168,7 +170,7 @@ test('explicit page-break spacing retains the compatibility rule', () => {
     paragraph('LEFT', 110) + paragraph('BREAK', 20, 13, 0, '<w:pageBreakBefore/>') + section()
   );
   for (const mode of [14, 15]) {
-    const current = lay(part, 50, { compatibilityMode: mode });
+    const current = lay(part, { compatibilityMode: mode });
     const moved = at(current, 'BREAK');
     expect(moved.pageIndex).toBe(1);
     expect(moved.fragment.spacing.before).toBe(mode === 14 ? 13 : 0);
@@ -196,11 +198,11 @@ test('a positioned frame retains authored spacing without occupying the column',
 
 test('an authored spacing edit agrees between warm and cold layout', () => {
   const session = createLayoutSession();
-  lay(rightOpening(13), 50, { session }, 1);
+  lay(rightOpening(13), { session }, 1);
   const edited = rightOpening(17);
   const source = JSON.stringify(edited);
-  const warm = lay(edited, 50, { session }, 2);
-  const cold = lay(edited, 50, {}, 2);
+  const warm = lay(edited, { session }, 2);
+  const cold = lay(edited, {}, 2);
   expect(warm.pages).toEqual(cold.pages);
   expect(at(warm, 'RIGHT').fragment.spacing.before).toBe(17);
   expect(at(warm, 'RIGHT').line.box.y).toBeCloseTo(67, 8);
@@ -215,9 +217,10 @@ test.each([0, 50])('widow retreat preserves the column origin at %i points', (or
         '</w:t>',
         '</w:t><w:br/><w:t>SECOND</w:t>'
       ) +
-      section()
+      section(),
+    origin
   );
-  const current = lay(part, origin);
+  const current = lay(part);
   const moved = current.pages[0]!.fragments.find(
     (f) => f.kind === 'paragraph' && f.lines.some((l) => l.spans.some((s) => s.text === 'FIRST'))
   );
@@ -226,7 +229,7 @@ test.each([0, 50])('widow retreat preserves the column origin at %i points', (or
   expect(moved!.box.y).toBe(origin);
   expect(current.pages).toHaveLength(1);
   const session = createLayoutSession();
-  lay(part, origin, { session });
-  expect(lay(part, origin, { session }, 2).pages).toEqual(current.pages);
+  lay(part, { session });
+  expect(lay(part, { session }, 2).pages).toEqual(current.pages);
   inside(current);
 });
