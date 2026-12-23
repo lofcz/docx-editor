@@ -343,6 +343,55 @@ export class ChildFinder {
   }
 }
 
+/**
+ * The texts that a test gives for the children, joined. An edit that leaves the texts of its
+ * children as they were leaves the whole as it was, so it reads only those children. The test must
+ * always give one answer for one node.
+ */
+export class ChildText {
+  private readonly texts = new WeakMap<Children, string>();
+
+  constructor(
+    private readonly textOf: (child: OoxmlNode) => string,
+    private readonly separator: string
+  ) {}
+
+  of(children: Children): string {
+    let text = this.texts.get(children);
+    if (text === undefined) {
+      text = this.carried(children) ?? this.within(children, 0, children.length);
+      this.texts.set(children, text);
+      if (children.length >= MIN_RECORDED_CHILDREN)
+        versionOf(children).list ??= weakRefOf(children);
+    }
+    return text;
+  }
+
+  private carried(children: Children): string | undefined {
+    if (children.length < MIN_RECORDED_CHILDREN) return undefined;
+    for (const previous of earlierLists(children)) {
+      const known = this.texts.get(previous);
+      if (known === undefined) continue;
+      const same = childSplices(previous, children).every(
+        ({ from, to, nextFrom, nextTo }) =>
+          this.within(previous, from, to) === this.within(children, nextFrom, nextTo)
+      );
+      return same ? known : undefined;
+    }
+    return undefined;
+  }
+
+  /** The texts that are not empty, joined. */
+  private within(children: Children, from: number, to: number): string {
+    const texts: string[] = [];
+    for (let at = from; at < to; at += 1) {
+      const text = this.textOf(children[at]!);
+      if (text !== '') texts.push(text);
+    }
+    return texts.join(this.separator);
+  }
+}
+
 /** Earlier versions of a list that still exist, the nearest first. */
 function* earlierLists(children: Children): Generator<Children, void> {
   const start = versions.get(children);

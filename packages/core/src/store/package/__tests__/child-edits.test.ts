@@ -3,6 +3,7 @@ import {
   changedChildren,
   ChildCounter,
   ChildFinder,
+  ChildText,
   childSplices,
   commitChildSplices,
   comparedChildren,
@@ -235,6 +236,35 @@ describe('splices of a child list', () => {
       expect(count).toBe(found.length);
       committed.push(part);
     }
+  });
+
+  test('a joined text reads only the changed children while their texts stay', () => {
+    let reads = 0;
+    const text = new ChildText((node) => {
+      reads += 1;
+      return Bun.hash(node.id) % 17n === 0n ? node.id : '';
+    }, '|');
+    let part = document(400);
+    const named = () => blocksOf(part).filter(({ id }) => Bun.hash(id) % 17n === 0n);
+    const expected = () =>
+      named()
+        .map(({ id }) => id)
+        .join('|');
+    expect(text.of(blocksOf(part))).toBe(expected());
+    for (let commit = 0; commit < 40; commit += 1) {
+      const before = blocksOf(part);
+      part = edited(part, 7 + commit * 9);
+      commitChildSplices(before, blocksOf(part));
+      reads = 0;
+      expect(text.of(blocksOf(part))).toBe(expected());
+      expect(reads).toBe(2);
+    }
+    const before = blocksOf(part);
+    const removed = removeNode(part, named()[3]!.id, { deferValidation: true });
+    if (!removed.ok) throw new Error('The edit was refused');
+    part = removed.part;
+    commitChildSplices(before, blocksOf(part));
+    expect(text.of(blocksOf(part))).toBe(expected());
   });
 
   test('a list without a record is compared once', () => {

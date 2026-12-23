@@ -3,7 +3,7 @@
 // Publish metadata separately from line breaks. The immutable subtrees carry
 // their own tokens through edits in other parts of the document.
 
-import { ChildFinder } from '../store/package/child-edits.ts';
+import { ChildText } from '../store/package/child-edits.ts';
 import { CONTROL, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
 import { elementTreeKey } from '../store/package/subtree-memo-policy.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
@@ -51,13 +51,11 @@ const contentControlSubtreeTokens = new WeakMap<
   { readonly depth: number; readonly token: string }
 >();
 
-/** The children that hold a control, by the depth they are read at. Follows the edits of a list. */
-const holders: ChildFinder[] = [];
-function tokensIn(children: readonly OoxmlNode[], depth: number): readonly string[] {
-  const finder = (holders[depth] ??= new ChildFinder(
-    (child) => contentControlSubtreeToken(child, depth) !== ''
-  ));
-  return finder.in(children).map((at) => contentControlSubtreeToken(children[at]!, depth));
+/** The tokens of the children, joined, by the depth they are read at. */
+const joined: ChildText[] = [];
+function tokensIn(children: readonly OoxmlNode[], depth: number): string {
+  joined[depth] ??= new ChildText((child) => contentControlSubtreeToken(child, depth), '|');
+  return joined[depth].of(children);
 }
 
 export function contentControlSubtreeToken(node: OoxmlNode, depth: number): string {
@@ -88,9 +86,10 @@ export function contentControlSubtreeToken(node: OoxmlNode, depth: number): stri
       propertyChild(properties, 'showingPlcHdr') ? '1' : '0',
       propertyChild(properties, 'dataBinding') ? '1' : '0',
     ].join(':');
-    token = [own, ...tokensIn(contentControlContentChildren(node), depth + 1)].join('|');
+    const nested = tokensIn(contentControlContentChildren(node), depth + 1);
+    token = nested ? `${own}|${nested}` : own;
   } else {
-    token = tokensIn(node.children, depth).join('|');
+    token = tokensIn(node.children, depth);
   }
   if (memoizable) {
     contentControlSubtreeTokens.set(node as OoxmlElement, { depth, token });
