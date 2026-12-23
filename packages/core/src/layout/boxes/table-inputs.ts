@@ -2,7 +2,7 @@
 
 import { bodyLineId } from '../body-line-id.ts';
 import { tableTopLeads } from '../cell-edge-neighbours.ts';
-import type { PreparedBlock } from '../section-prepass-types.ts';
+import type { SectionBlocks } from '../section-blocks.ts';
 import { createTableBorderOwnershipBudget } from '../table-borders.ts';
 import { documentOpeningCellParagraph } from '../table-cell-terminator.ts';
 import type { TableFlowDeps } from '../table-flow-deps.ts';
@@ -16,7 +16,7 @@ import type { ParagraphLinesContext } from './paragraph-lines.ts';
 export function tableInputsOf(
   { options, measurer, producer, styleCascade, displayMode, ...context }: ParagraphLinesContext,
   cache: TableFlowDeps['cache'],
-  prepared: readonly PreparedBlock[]
+  { prepared, change }: Pick<SectionBlocks, 'prepared' | 'change'>
 ): TableFlowDeps {
   const { authorFilter, refFields, bodyPageFields, hostedStory } = context;
   const first = prepared[0];
@@ -33,7 +33,7 @@ export function tableInputsOf(
       opensDocument && first?.kind === 'table'
         ? documentOpeningCellParagraph(first.table)
         : undefined,
-    tableTopLeads: tableTopLeads(prepared, styleCascade),
+    tableTopLeads: tableTopLeads(prepared, styleCascade, change),
     listItems: options.listItems,
     ...(options.defaultTabStopPt !== undefined
       ? { defaultTabStopPt: options.defaultTabStopPt }

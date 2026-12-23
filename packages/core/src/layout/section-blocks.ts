@@ -50,15 +50,15 @@ export interface SectionSource {
 
 /**
  * Whether a block that both versions hold keeps its entry. Null when the inputs differ in more
- * than the list items or the room that the view keeps around single blocks.
+ * than the list items or the room that the view keeps around single blocks. `every`: all do.
  */
 function keepsEntry(
   previous: SectionBlocks,
   { inputs, listItems }: SectionSource
-): ((block: OoxmlElement) => boolean) | null {
+): ((block: OoxmlElement) => boolean) | 'every' | null {
   const [before, after] = [previous.listItems, listItems];
   if (sectionPrepassInputsMatch(previous, inputs)) {
-    if (before === after) return () => true;
+    if (before === after) return 'every';
     const sameItem = ({ id }: { readonly id: string }): boolean =>
       before?.get(id) === after?.get(id);
     return (block) =>
@@ -105,7 +105,8 @@ export function* sectionBlocks(
   const { bodies, listItems, inputs } = source;
   const stays = previous ? keepsEntry(previous, source) : null;
   const known = stays ? previous! : null;
-  const run = changedRun(known?.bodies ?? [], bodies, stays ?? undefined);
+  const each = typeof stays === 'function' ? stays : undefined;
+  const run = changedRun(known?.bodies ?? [], bodies, each);
   const nothing = known !== null && run.from === run.before && run.from === run.after;
   if (nothing && listItems === known.listItems && sectionPrepassInputsMatch(known, inputs))
     return known;

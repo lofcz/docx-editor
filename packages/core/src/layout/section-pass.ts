@@ -532,7 +532,7 @@ export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayo
     columns,
   });
 
-  const tableInputs = tableInputsOf(linesContext, cache, blocks.prepared);
+  const tableInputs = tableInputsOf(linesContext, cache, blocks);
   sectionBoxes.keepTableInputs(session, tableInputs);
 
   const section: PassedSection = {

@@ -20,6 +20,7 @@ import { neighbourBlockStyle, type TableEdgeFlow } from './contextual-paragraph-
 import { rowEndMarkStyle } from './row-end-mark-style.ts';
 import { extendedFlowKey } from './flow-key-intern.ts';
 import type { SemanticTableCell, SemanticTableRow } from './semantic-table.ts';
+import type { BlockRun } from './block-run.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
 import type { StyleCascadeTable, TableCellStyleFormatting } from './style-cascade.ts';
 import { tableOpening } from './table-opening.ts';
@@ -56,17 +57,58 @@ function openingOf(entry: Extract<PreparedBlock, { kind: 'table' }>) {
   return entry.opening ?? tableOpening(entry.table);
 }
 
-/** Each body table's first row id, mapped to the block before the table. */
+type Leads = ReadonlyMap<string, EdgeNeighbour>;
+
+/** The leads of the last versions of a section, for the next one. */
+const leadsOf = new WeakMap<
+  readonly PreparedBlock[],
+  { readonly styles: StyleCascadeTable | undefined; readonly leads: Leads }
+>();
+
+/**
+ * Each body table's first row id, mapped to the block before the table. With `change`, the leads
+ * go on from those of the earlier version: only tables in the run, and the one below it, can
+ * stand under another block.
+ */
 export function tableTopLeads(
   prepared: readonly PreparedBlock[],
-  styles: StyleCascadeTable | undefined
-): ReadonlyMap<string, EdgeNeighbour> {
-  const leads = new Map<string, EdgeNeighbour>();
-  prepared.forEach((entry, index) => {
-    const id = entry.kind === 'table' ? openingOf(entry).rowId : undefined;
-    if (id !== undefined) leads.set(id, { style: leadOf(prepared[index - 1], styles) });
+  styles: StyleCascadeTable | undefined,
+  change?: { readonly from: readonly PreparedBlock[]; readonly run: BlockRun } | null
+): Leads {
+  const known = leadsOf.get(prepared);
+  if (known && known.styles === styles) return known.leads;
+  const before = change ? leadsOf.get(change.from) : undefined;
+  const carried =
+    change && before && before.styles === styles ? { ...change, leads: before.leads } : null;
+  const leads = new Map<string, EdgeNeighbour>(carried?.leads);
+  let differs = !carried;
+  const each = (
+    blocks: readonly PreparedBlock[],
+    [from, to]: readonly [number, number],
+    visit: (rowId: string, above: PreparedBlock | undefined) => void
+  ): void => {
+    for (let at = from; at < Math.min(to, blocks.length); at += 1) {
+      const entry = blocks[at]!;
+      const id = entry.kind === 'table' ? openingOf(entry).rowId : undefined;
+      if (id !== undefined) visit(id, blocks[at - 1]);
+    }
+  };
+  if (carried) {
+    const { from, run } = carried;
+    each(from, [run.from, run.before + 1], (id) => {
+      leads.delete(id);
+    });
+  }
+  const run = carried ? carried.run : { from: 0, after: prepared.length };
+  each(prepared, [run.from, run.after + 1], (id, above) => {
+    const style = leadOf(above, styles);
+    const old = carried?.leads.get(id);
+    if (!old || old.style !== style) differs = true;
+    leads.set(id, old && old.style === style ? old : { style });
   });
-  return leads;
+  const result = differs || leads.size !== carried!.leads.size ? leads : carried!.leads;
+  leadsOf.set(prepared, { styles, leads: result });
+  return result;
 }
 
 /**
