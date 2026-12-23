@@ -20,11 +20,18 @@ export interface TableCarry {
   readonly spans: readonly { readonly cell: string; readonly at: FlowPlace }[];
 }
 
+export interface TableCellPlace {
+  readonly cell: string;
+  readonly at: FlowPlace | null;
+  /** As in `FlowToken`, for the paragraphs of this cell: 0 where the cut is inside one. */
+  readonly spaceAfter: number;
+}
+
 /** A place in a table: the row to go on with, and how far each of its cells has been placed. */
 export interface TableRowPlace {
   readonly row: string;
   /** Empty when the row starts on this page. */
-  readonly cells: readonly { readonly cell: string; readonly at: FlowPlace | null }[];
+  readonly cells: readonly TableCellPlace[];
   readonly carried?: TableCarry;
 }
 
@@ -93,7 +100,11 @@ function sameRow(left: TableRowPlace | undefined, right: TableRowPlace | undefin
     left.cells.length === right.cells.length &&
     left.cells.every((cell, at) => {
       const other = right.cells[at]!;
-      return cell.cell === other.cell && sameFlowPlace(cell.at, other.at);
+      return (
+        cell.cell === other.cell &&
+        cell.spaceAfter === other.spaceAfter &&
+        sameFlowPlace(cell.at, other.at)
+      );
     })
   );
 }

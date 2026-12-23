@@ -114,6 +114,11 @@ export interface PlacedBox extends BoxPart {
    * `spaceBefore` and `ruleRoom`.
    */
   readonly y: number;
+  /**
+   * A leading break line on a full page stands over the last lines, out of the flow. This is
+   * where it would stand with room, which its shading needs.
+   */
+  readonly keptBelow?: number;
   /** The page's own lines, where a float narrows them. They stay with the page, not the box. */
   readonly beside?: LinesBeside;
 }
