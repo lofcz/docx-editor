@@ -107,20 +107,35 @@ export function listMarkerFirstLineMetrics(
   readonly firstLineMarkerDescent?: number;
   readonly firstLineMarkerEffectRoom?: number;
   readonly firstLineMarkerCenter?: number;
+  readonly listMarkerRoom?: number;
 } {
   if (!item) return {};
+  const besideFloats = listMarkerRoom(item);
   // A picture bullet REPLACES `w:lvlText`, so the glyph metrics never apply beside it.
-  if (item.picBullet) return { firstLineMinimumBaseline: item.picBullet.height };
+  if (item.picBullet)
+    return { firstLineMinimumBaseline: item.picBullet.height, listMarkerRoom: besideFloats };
   const { ascent: baseline, descent } = listMarkerExtents(item, measurer);
-  if (!(baseline > 0)) return {};
+  if (!(baseline > 0)) return { listMarkerRoom: besideFloats };
   const room = listMarkerEffectRoom(item);
   const center = listMarkerCenter(item, measurer);
   return {
+    listMarkerRoom: besideFloats,
     firstLineMarkerAscent: baseline,
     firstLineMarkerDescent: descent,
     ...(room > 0 ? { firstLineMarkerEffectRoom: room } : {}),
     ...(center === undefined ? {} : { firstLineMarkerCenter: center }),
   };
+}
+
+/**
+ * The room that a marker takes before the text of its paragraph. A right-aligned or centered
+ * marker reaches further to the left: about the width of a short number, whatever it counts, so
+ * that a new number never breaks its lines again.
+ */
+function listMarkerRoom({ indent, markerAlign, markerStyle }: ResolvedListItem): number {
+  const slot = indent.hanging > 0 ? indent.hanging : -indent.firstLine;
+  const reach = markerAlign === 'right' ? 1.5 : markerAlign === 'center' ? 0.75 : 0;
+  return Math.max(0, slot + reach * markerStyle.fontSizePt);
 }
 
 /** What the first-line metrics read off one prepared paragraph. */
@@ -238,7 +253,10 @@ export function publishListMarker(
     firstLine.box.height
   );
   if (!box) return undefined;
-  const x = originX + (rtlExtent === undefined ? box.x : rtlExtent - box.x - box.width);
+  // Beside a float the marker moves with the start of its line.
+  const moved = firstLine.markerShift ?? 0;
+  const x =
+    originX + (rtlExtent === undefined ? box.x + moved : rtlExtent - box.x - box.width - moved);
   // The image sits with its BOTTOM on the first line's baseline, which is where it belongs
   // and why `firstLineMinimumBaseline` made the line tall enough for it.
   const picBullet = item.picBullet;

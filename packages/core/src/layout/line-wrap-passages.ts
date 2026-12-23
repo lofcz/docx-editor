@@ -69,6 +69,24 @@ export function lineWrapPassages(
 }
 
 /**
+ * Record on the first line of a list paragraph how far a float moved its start from
+ * `lineOrigin`, so that the marker moves with the text. An empty line moves to the first passage.
+ */
+export function recordMarkerShift(
+  line: PendingLine,
+  intervals: readonly WrapInterval[],
+  lineOrigin: number
+): void {
+  const isFree = ({ start, end }: WrapInterval): boolean =>
+    lineOrigin >= start - 0.001 && lineOrigin < end - 0.001;
+  if (intervals.some(isFree)) return;
+  const start =
+    lineContentEdges(line.spans, line.drawings)?.left ??
+    intervals.find((interval) => interval.start > lineOrigin)?.start;
+  if (start !== undefined && start > lineOrigin) line.markerShift = start - lineOrigin;
+}
+
+/**
  * Record on `line` the float passages it aligns inside, from the `intervals` its pen saw on
  * this line. A line in a mirrored break space records them in that space and is marked
  * `wrapMirrored`, so alignment can map each part back to its physical passage.

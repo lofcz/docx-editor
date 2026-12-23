@@ -77,7 +77,7 @@ export {
 } from './paragraph-alignment.ts';
 import { bidiPieces, paragraphIsRtl } from './rtl-paragraph.ts';
 import { sizeScriptRuns } from './script-sizing.ts';
-import { recordLineWrapPassages } from './line-wrap-passages.ts';
+import { recordLineWrapPassages, recordMarkerShift } from './line-wrap-passages.ts';
 import { wrapBreakSpace } from './wrap-break-space.ts';
 import { PAGE_BREAK_CHAR, type OoxmlNode, type OoxmlProperty } from '@docx-editor.dev/core/store';
 import {
@@ -343,6 +343,7 @@ export function breakParagraph(
     contentLeft,
     wrapRight,
     largestTieLeft: flow?.largestWrapTieLeft === true,
+    ...(flow?.listMarkerRoom ? { markerRoom: flow.listMarkerRoom } : {}),
   });
   const lines: PendingLine[] = [];
   const hyphenate = lineEndHyphenator(flow ?? {}, lines, pieces, paragraphId, measurer);
@@ -611,8 +612,11 @@ export function breakParagraph(
   /** Record the float passages this line aligns inside; see {@link recordLineWrapPassages}. */
   const recordWrapSegment = (): void => {
     const zones = activeExclusionZones();
-    if (zones.length > 0)
-      recordLineWrapPassages(line, availableIntervals(zones), lineOrigin(), breakSpace);
+    if (zones.length === 0) return;
+    const intervals = availableIntervals(zones);
+    recordLineWrapPassages(line, intervals, lineOrigin(), breakSpace);
+    if (flow?.listMarkerRoom !== undefined && opensFirstLine())
+      recordMarkerShift(line, intervals, lineOrigin());
   };
 
   const tryAdvanceToNextPassage = (fits?: number): boolean => {

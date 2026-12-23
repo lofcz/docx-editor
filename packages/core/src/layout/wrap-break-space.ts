@@ -51,6 +51,10 @@ export interface WrapBreakSpace {
  * the story's content box, for example a table cell or a header. The bounds reach as far as the
  * text, so the passages beside a float keep that reach.
  *
+ * A list marker stands in its line. Beside a float that covers the start of the line it takes its
+ * room there, and the text of every line keeps its distance from it. So `markerRoom` widens such
+ * a float toward the text.
+ *
  * `largestTieLeft` breaks a tie of square wrapping on the largest side to the physical left
  * (compatibility mode 15 and later). The tie is physical, so it is set on each zone before the
  * zone is mirrored.
@@ -64,13 +68,16 @@ export function wrapBreakSpace(
     readonly contentLeft: number;
     readonly wrapRight: number;
     readonly largestTieLeft?: boolean;
+    /** The room of a list marker before the text (`listMarkerRoom`). */
+    readonly markerRoom?: number;
   }
 ): WrapBreakSpace {
   const reach = lineLeft + (rightToLeft ? 0 : Math.min(0, edges.firstLineOffset));
   const contentLeft = Math.min(edges.contentLeft, reach);
   const wrapRight = Math.max(edges.wrapRight, lineLeft + width);
   const tieLeft = edges.largestTieLeft === true;
-  if (!rightToLeft && !tieLeft) {
+  const room = Math.max(0, edges.markerRoom ?? 0);
+  if (!rightToLeft && !tieLeft && room === 0) {
     return {
       left: contentLeft,
       right: wrapRight,
@@ -88,6 +95,7 @@ export function wrapBreakSpace(
     if (!seen) {
       seen = tieLeft && wrapsLargest(zone) ? withLargestTie(zone, 'left') : zone;
       if (rightToLeft) seen = mirrorExclusionZone(seen, axis);
+      if (room > 0 && coversLineStart(seen, lineLeft, room)) seen = withRoomAfter(seen, room);
       if (seen !== zone) carryHorizontalResolution(zone, seen);
       images.set(zone, seen);
     }
@@ -96,7 +104,7 @@ export function wrapBreakSpace(
   const zones = (list: readonly ExclusionZone[]) =>
     // A left-to-right paragraph changes only zones that wrap on the largest side; any other
     // list comes back as it is.
-    list.length === 0 || (!rightToLeft && !list.some(wrapsLargest))
+    list.length === 0 || (!rightToLeft && room === 0 && !list.some(wrapsLargest))
       ? list
       : Object.freeze(list.map(image));
   if (!rightToLeft) {
@@ -109,6 +117,24 @@ export function wrapBreakSpace(
     zones,
     clearSide: (clear) => (clear === 'left' ? 'right' : clear === 'right' ? 'left' : clear),
   };
+}
+
+/** Whether a wrapped float leaves no text before it and stands over a marker of `room`. */
+function coversLineStart({ input }: ExclusionZone, lineLeft: number, room: number): boolean {
+  if (input.mode === 'topAndBottom') return false;
+  const { x, width } = input.contentBounds;
+  const from = x - input.effectInsets.left - input.wrapDistances.left;
+  const to = x + width + input.effectInsets.right + input.wrapDistances.right;
+  return from < lineLeft && to > lineLeft - room;
+}
+
+function withRoomAfter(zone: ExclusionZone, room: number): ExclusionZone {
+  const { wrapDistances } = zone.input;
+  const wider = Object.freeze({ ...wrapDistances, right: wrapDistances.right + room });
+  return Object.freeze({
+    ...zone,
+    input: Object.freeze({ ...zone.input, wrapDistances: wider }),
+  });
 }
 
 function wrapsLargest(zone: ExclusionZone): boolean {

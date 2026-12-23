@@ -93,6 +93,8 @@ export interface ParagraphFlowOptions {
    * center their runs (`centersLineRuns`) center the marker with it.
    */
   readonly firstLineMarkerCenter?: number;
+  /** The room of the list marker before the text, which a line beside a float keeps free. */
+  readonly listMarkerRoom?: number;
   /** The paragraph centers the runs of each line (`w:textAlignment` `center`, 17.3.1.39). */
   readonly centersLineRuns?: boolean;
   /**

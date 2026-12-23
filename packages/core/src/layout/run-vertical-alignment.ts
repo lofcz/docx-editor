@@ -20,11 +20,16 @@ export interface LineMarkerDrop {
    * Negative values raise the marker. Absent when the marker sits on the text's baseline.
    */
   readonly markerDrop?: number;
+  /** How far a float beside the line moved its start, and the marker with it. */
+  readonly markerShift?: number;
 }
 
 /** The marker field of a line, to copy into its line record. */
 export function lineMarkerDrop(line: LineMarkerDrop): LineMarkerDrop {
-  return line.markerDrop ? { markerDrop: line.markerDrop } : {};
+  return {
+    ...(line.markerDrop ? { markerDrop: line.markerDrop } : {}),
+    ...(line.markerShift ? { markerShift: line.markerShift } : {}),
+  };
 }
 
 /**

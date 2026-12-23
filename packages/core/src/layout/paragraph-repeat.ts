@@ -191,7 +191,7 @@ export function repeatedParagraphLines(
   // Placement resolves the actual marker separately for each item.
   const marker =
     flow.firstLineMarkerAscent !== undefined || flow.firstLineMinimumBaseline !== undefined
-      ? `${flow.firstLineMinimumBaseline}:${flow.firstLineMarkerAscent}:${flow.firstLineMarkerDescent}:${flow.firstLineMarkerEffectRoom}:${flow.firstLineMarkerCenter}`
+      ? `${flow.firstLineMinimumBaseline}:${flow.firstLineMarkerAscent}:${flow.firstLineMarkerDescent}:${flow.firstLineMarkerEffectRoom}:${flow.firstLineMarkerCenter}:${flow.listMarkerRoom}`
       : '';
   // A page w:br (CT_Br, §17.3.3.1) can behave differently in a cell,
   // or keep the paragraph mark on the following page.

@@ -125,6 +125,8 @@ export interface PendingLine {
   firstLineOffset?: number;
   /** Where the list marker sits against the line's baseline (`LineMarkerDrop`). */
   markerDrop?: number;
+  /** How far a float moved the start of the line, and the list marker with it. */
+  markerShift?: number;
   /**
    * The horizontal passage a float left this line, when that passage is narrower than the
    * paragraph's measure and holds the whole line.
@@ -427,7 +429,8 @@ const isSoundMark = (codePoint: number) => codePoint === 0x3099 || codePoint ===
 
 /** Whether one ideographic seam between two closed spans carries no information. */
 /** Words of Latin text. One that starts with a space keeps its own place: rules count it. */
-const PLAIN_WORDS = /^[\u0021-\u007e\u00a1-\u00ac\u00ae-\u024f][\u0020-\u007e\u00a1-\u00ac\u00ae-\u024f]*$/;
+const PLAIN_WORDS =
+  /^[\u0021-\u007e\u00a1-\u00ac\u00ae-\u024f][\u0020-\u007e\u00a1-\u00ac\u00ae-\u024f]*$/;
 
 /** Text at its natural advances, with no mark that ends with a word. */
 export function isPlainStyle(style: ResolvedRunStyle): boolean {
@@ -632,6 +635,7 @@ export function frozenLine(line: PendingLine): PendingLine {
         : {}),
       ...(line.firstLineOffset ? { firstLineOffset: line.firstLineOffset } : {}),
       ...(line.markerDrop ? { markerDrop: line.markerDrop } : {}),
+      ...(line.markerShift ? { markerShift: line.markerShift } : {}),
       ...(line.wrapSegment ? { wrapSegment: Object.freeze({ ...line.wrapSegment }) } : {}),
       ...(line.wrapPassages
         ? {
