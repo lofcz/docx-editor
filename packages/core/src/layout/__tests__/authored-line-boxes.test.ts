@@ -106,6 +106,18 @@ test('a width alias preserves the requested line box unless the host supplies on
   expect(explicit).toEqual({ height: 14, baseline: 11 });
 });
 
+test.each([
+  ['Consolas', 2398, 1884],
+  ['Palatino Linotype', 2763, 2150],
+  ['MS Mincho', 2656, 2064],
+  ['ＭＳ ゴシック', 2656, 2064],
+  ['宋体', 2656, 2064],
+])('a stand-in for %s keeps the line of the Windows font', (family, height, baseline) => {
+  const metrics = suppliedFace('Body', family);
+  expect(metrics.height).toBeCloseTo((10 * height) / 2048, 9);
+  expect(metrics.baseline).toBeCloseTo((10 * baseline) / 2048, 9);
+});
+
 /** A canvas whose fallback face reports a 1.0 em box; `family` resolves when `installed`. */
 function canvasContext(installed: boolean, family = 'Garamond') {
   let font = '';

@@ -1,4 +1,4 @@
-import { sameFontFamily } from '../store/package/default-font-faces.ts';
+import { englishFamily, sameFontFamily } from '../store/package/default-font-faces.ts';
 import type { FontSubstitution } from './font-resource.ts';
 import { layoutRunHalfPointsOf } from './layout-run-shape.ts';
 import { glyphSizeFactorOf, type ResolvedRunStyle } from './run-style.ts';
@@ -23,6 +23,22 @@ const LINE_BOXES = new Map(
     // this face has a one-em glyph band plus one fifth of an em above it.
     recordedFamily('Helvetica', 1577, 471, 2048 / 5),
     recordedFamily('Segoe UI', 2210, 514),
+    // Read from the Windows font files: `usWinAscent` and `usWinDescent`.
+    recordedFamily('Consolas', 1884, 514),
+    recordedFamily('Palatino Linotype', 2150, 613),
+    recordedFamily('Verdana', 2059, 430),
+    recordedFamily('Tahoma', 2049, 423),
+    recordedFamily('Georgia', 1878, 449),
+    recordedFamily('Comic Sans MS', 2257, 597),
+    recordedFamily('Arial Black', 2254, 634),
+    recordedFamily('Trebuchet MS', 1923, 455),
+    recordedFamily('Lucida Console', 1616, 432),
+    recordedFamily('Lucida Sans Unicode', 2246, 901),
+    recordedFamily('Arial Unicode MS', 2189, 555),
+    // East Asian families of one em. Each line takes 15% of an em on both sides, as
+    // `cjk-line-metrics.ts` gives it to their own faces; a stand-in is often half an em taller.
+    ...['MS Mincho', 'MS PMincho', 'MS Gothic', 'MS PGothic', 'MS UI Gothic'].map(oneEmFamily),
+    ...['SimSun', 'NSimSun', 'SimHei', 'KaiTi', 'FangSong'].map(oneEmFamily),
   ].map((record): readonly [string, RecordedFamily] => [record.family.toLowerCase(), record])
 );
 
@@ -52,9 +68,14 @@ function recordedFamily(family: string, ascent: number, descent: number, gap = 0
   return Object.freeze({ family, glyphs, em: gap ? lineBoxEm(ascent, descent, gap) : glyphs });
 }
 
-/** The authored metrics for a recorded family name. */
+/** 220 and 36 of 256 units, and 38 more on each side. The glyphs keep the em. */
+function oneEmFamily(family: string): RecordedFamily {
+  return Object.freeze({ family, glyphs: lineBoxEm(1760, 288, 0), em: lineBoxEm(2064, 592, 0) });
+}
+
+/** The authored metrics for a recorded family name, localized (`ＭＳ 明朝`) or English. */
 export function recordedLineBoxFamily(family: string | null | undefined) {
-  return family ? LINE_BOXES.get(family.trim().toLowerCase()) : undefined;
+  return family ? LINE_BOXES.get(englishFamily(family).toLowerCase()) : undefined;
 }
 
 /** A synthesized weight or style still uses the supplied family's own metrics. */
