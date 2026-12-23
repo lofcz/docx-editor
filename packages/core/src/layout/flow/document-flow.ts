@@ -406,6 +406,7 @@ export class DocumentFlow {
   private last: PublishedPages | null = null;
   /** Of the last version whose pages all stood. */
   private counted: PageCount | null = null;
+  private countedAll = false;
   private readonly published = new WeakMap<PageRecord, PublishedPage>();
   /** Pages that the last version filled. */
   filled = 0;
@@ -586,8 +587,10 @@ export class DocumentFlow {
     const { sections } = document;
     const { last } = this;
     // While pages are open the document keeps the count it had. The open ones are not all here,
-    // and pages that stay as they are would show another count for a moment.
-    if (this.settled || !this.counted) this.counted = this.countPages(entries);
+    // and pages that stay as they are would show another count for a moment. A document that
+    // opens had none: it counts the pages that stand.
+    if (this.settled || !this.counted || !this.countedAll) this.counted = this.countPages(entries);
+    this.countedAll ||= this.settled;
     const { count, sizes } = this.counted;
     const furnitures = new Map<string, string>();
     const furnitureOf = ({ id, furniture }: PageSection): string => {
