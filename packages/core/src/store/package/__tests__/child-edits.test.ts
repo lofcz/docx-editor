@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
   changedChildren,
+  changedWindow,
+  comparedWindow,
   ChildCounter,
   ChildFinder,
   ChildText,
@@ -204,6 +206,29 @@ describe('splices of a child list', () => {
       const b = blocksOf(committed[random(committed.length)]!);
       expect(applied(a, b, childSplices(a, b))).toEqual([...b]);
     }
+  });
+
+  test('the window of an edit is known without reading the list', () => {
+    let part = document(400);
+    for (let commit = 0; commit < 100; commit += 1) {
+      const blocks = blocksOf(part);
+      const at = 1 + random(blocks.length - 2);
+      const defer = { deferValidation: true };
+      part = taken(
+        commit % 3 === 0
+          ? removeNode(part, blocks[at]!.id, defer)
+          : insertChildren(part, part.root.children[0]!.id, at, [paragraph(blocks[0]!)], defer)
+      );
+      const before = compared();
+      const { first, oldPast, newPast } = changedWindow(blocks, blocksOf(part));
+      expect({ first, oldPast, newPast }).toEqual(comparedWindow(blocks, blocksOf(part)));
+      expect(compared()).toBe(before);
+    }
+    expect(changedWindow(blocksOf(part), [...blocksOf(part)])).toEqual({
+      first: blocksOf(part).length,
+      oldPast: blocksOf(part).length,
+      newPast: blocksOf(part).length,
+    });
   });
 
   test('a finder and a counter follow the edits and read the changed children only', () => {

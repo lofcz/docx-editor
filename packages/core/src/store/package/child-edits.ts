@@ -119,6 +119,38 @@ export function commitChildSplices(previous: Children, next: Children): ChildSpl
   return splices;
 }
 
+/** Where two versions of a list can differ: `[first, oldPast)` became `[first, newPast)`. */
+export interface ChildWindow {
+  readonly first: number;
+  readonly oldPast: number;
+  readonly newPast: number;
+}
+
+/** The window between the ends that both lists hold, read from the ends. */
+export function comparedWindow(previous: Children, next: Children): ChildWindow {
+  const shorter = Math.min(previous.length, next.length);
+  let first = 0;
+  while (first < shorter && previous[first] === next[first]) first += 1;
+  let oldPast = previous.length;
+  let newPast = next.length;
+  while (oldPast > first && newPast > first && previous[oldPast - 1] === next[newPast - 1]) {
+    oldPast -= 1;
+    newPast -= 1;
+  }
+  return { first, oldPast, newPast };
+}
+
+/** {@link comparedWindow} from the record of the edit, for a list that is long enough for one. */
+export function changedWindow(previous: Children, next: Children): ChildWindow {
+  if (Math.max(previous.length, next.length) < MIN_RECORDED_CHILDREN)
+    return comparedWindow(previous, next);
+  const splices = childSplices(previous, next);
+  const last = splices[splices.length - 1];
+  return last
+    ? { first: splices[0]!.from, oldPast: last.to, newPast: last.nextTo }
+    : { first: next.length, oldPast: next.length, newPast: next.length };
+}
+
 function addStep(at: Version, to: Version, splices: ChildSplices): void {
   const weak = at.steps.filter((step) => step.weak).slice(0, MAX_KEPT_STEPS - 1);
   at.steps = [

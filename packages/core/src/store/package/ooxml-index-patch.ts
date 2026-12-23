@@ -1,6 +1,7 @@
 // Read and patch the node index as a part goes from one tree state to the next.
 
-import { changedChildren, sparseNode, type PartIndex } from './ooxml-index-storage.ts';
+import { changedWindow } from './child-edits.ts';
+import { sparseNode, type PartIndex } from './ooxml-index-storage.ts';
 import type { OoxmlNode } from './ooxml-tree.ts';
 
 /** The parent a path id names (`…#0.1.2` → `…#0.1`), or undefined for any other id. */
@@ -81,7 +82,7 @@ function movedWindow(
   newChildren: readonly OoxmlNode[],
   aligned: (previous: OoxmlNode, next: OoxmlNode) => void
 ): { first: number; newPast: number; oldById: Map<string, OoxmlNode> } | null {
-  const { first, oldPast, newPast } = changedChildren(oldChildren, newChildren);
+  const { first, oldPast, newPast } = changedWindow(oldChildren, newChildren);
 
   // Formatting w:r (CT_R, ECMA-376 Part 1 §17.3.2.25) and w:p
   // (CT_P, §17.3.1.22) normally preserves the ids and edges of their

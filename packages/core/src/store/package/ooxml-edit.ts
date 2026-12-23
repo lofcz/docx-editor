@@ -1,5 +1,4 @@
 import {
-  changedChildren,
   moveAncestorIndex,
   dropUniqueSubtree,
   discardLargeIndexForSmallRestore,
@@ -9,7 +8,13 @@ import {
 } from './ooxml-index-storage.ts';
 import { derivedParentId, diffPatch, indexedNode, parentIdOf } from './ooxml-index-patch.ts';
 import { hasParsedPaths, namesParent } from './ooxml-read-metadata.ts';
-import { comparedByWriter, recordChildSplices, type ChildSplices } from './child-edits.ts';
+import {
+  comparedByWriter,
+  comparedWindow,
+  recordChildSplices,
+  type ChildSplices,
+  type ChildWindow,
+} from './child-edits.ts';
 import { carryParaIds } from './para-id.ts';
 import { carryElementTreeKeys } from './subtree-memo-policy.ts';
 import { carryControlsAcrossSplice, carryControlsAcrossTextEdit } from './content-control-nodes.ts';
@@ -669,7 +674,7 @@ export function replaceChildren(
   // have the right parent, namespace scope and ids. Like diffPatch, only
   // inspect the changed window when every old id has one owner.
   const window = partIndexes.get(part.root)?.uniqueIds
-    ? changedChildren(target.children, children)
+    ? comparedWindow(target.children, children)
     : { first: 0, oldPast: target.children.length, newPast: children.length };
   return replaceWindow(part, target, children, window, options, (next) =>
     comparedByWriter(`replaceChildren of ${target.localName}`, target.children, next)
@@ -733,7 +738,7 @@ function replaceWindow(
   part: OoxmlPart,
   target: OoxmlElement,
   children: readonly OoxmlNode[],
-  { first, oldPast, newPast }: ReturnType<typeof changedChildren>,
+  { first, oldPast, newPast }: ChildWindow,
   options: EditOptions | undefined,
   splicesOf: (children: readonly OoxmlNode[]) => ChildSplices
 ): OoxmlEditResult {
