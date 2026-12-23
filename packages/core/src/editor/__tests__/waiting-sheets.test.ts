@@ -10,13 +10,12 @@ import type { SurfacePaintObserver } from '../surface-paint-observer.ts';
 import { docx } from './paginated-surface-fixtures.ts';
 
 /** Paragraph 35 stands in a content control on the second sheet. */
-const body = (length: number) =>
-  Array.from({ length }, (_, index) => {
-    const paragraph = `<w:p><w:r><w:t>paragraph ${index}</w:t></w:r></w:p>`;
-    return index === 35
-      ? `<w:sdt><w:sdtPr><w:alias w:val="Box"/><w:id w:val="7"/></w:sdtPr><w:sdtContent>${paragraph}</w:sdtContent></w:sdt>`
-      : paragraph;
-  }).join('');
+const BODY = Array.from({ length: 200 }, (_, index) => {
+  const paragraph = `<w:p><w:r><w:t>paragraph ${index}</w:t></w:r></w:p>`;
+  return index === 35
+    ? `<w:sdt><w:sdtPr><w:alias w:val="Box"/><w:id w:val="7"/></w:sdtPr><w:sdtContent>${paragraph}</w:sdtContent></w:sdt>`
+    : paragraph;
+}).join('');
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -24,7 +23,7 @@ afterEach(() => {
 });
 
 /** An editor whose view shows the middle of the second sheet, with the caret there. */
-function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
+function mount(observer?: SurfacePaintObserver) {
   const scroller = document.createElement('div');
   scroller.className = 'docx-editor__scroll-container';
   const container = document.createElement('div');
@@ -43,7 +42,7 @@ function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
       configurable: true,
     },
   });
-  const editor = createDocxEditor({ container, document: docx(body(paragraphs)) });
+  const editor = createDocxEditor({ container, document: docx(BODY) });
   const surface = editor.surface!;
   cleanups.push(() => {
     editor.destroy();
@@ -66,7 +65,7 @@ function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
   const sheet = (index: number) =>
     container.querySelector<HTMLElement>(`.docx-page[data-page-index="${index}"]`)!;
   const text = (index: number) =>
-    sheet(index)?.querySelector('.docx-page-content')?.textContent ?? '';
+    sheet(index).querySelector('.docx-page-content')?.textContent ?? '';
   const fresh = (index: number) => {
     const host = document.createElement('div');
     paintSemanticLayout(host, surface.layout(), { scale: 1 });
@@ -150,7 +149,7 @@ test('a scroll paints what is in view, and the next sheet grows after each frame
   // A host does not hear of the sheet as a finished one before it is.
   expect(frames.some((waiting) => waiting?.has(4))).toBe(true);
   await pause(100);
-  expect(frames.at(-1)?.has(4) ?? false).toBe(false);
+  expect(frames.at(-1)).toBeUndefined();
   expect(text(2)).toBe(fresh(2));
 
   // Keys go on while a sheet grows, and it ends with the text of the last layout.
@@ -197,60 +196,6 @@ test('a view that follows the caret wakes no waiting sheet, and a reader who scr
   expect(text(2)).toBe(fresh(2));
 });
 
-test('a short document is completed at rest, and its sheets stay when the view leaves', async () => {
-  const { surface, goTo, sheet, text, fresh, built } = mount(undefined, 170);
-  expect(surface.layout().pages).toHaveLength(7);
-  for (let index = 0; index < 7; index += 1) await built(index);
-  const elements = Array.from({ length: 7 }, (_, index) => sheet(index).firstElementChild);
-  goTo(6);
-  await frame();
-  await frame();
-  goTo(0);
-  await frame();
-  await frame();
-  for (let index = 0; index < 7; index += 1)
-    expect(sheet(index).firstElementChild).toBe(elements[index]!);
-  // A key brings no far sheet up to date, also not in the pause. Its turn is when it comes near.
-  goTo(1);
-  await frame();
-  surface.splitParagraph();
-  const old = text(5);
-  expect(old).not.toBe(fresh(5));
-  await pause(2300);
-  expect(text(2)).toBe(fresh(2));
-  expect(text(5)).toBe(old);
-  goTo(5);
-  await frame();
-  await frame();
-  expect(text(5)).toBe(fresh(5));
-});
-
-test('a long document keeps the sheets around the view and drops the others', async () => {
-  const { surface, goTo, sheet, built } = mount(undefined, 1500);
-  const count = surface.layout().pages.length;
-  expect(count).toBeGreaterThan(50);
-  await built(2);
-  await pause(2300);
-  const materialized = () =>
-    Array.from({ length: count }, (_, index) => index).filter(
-      (index) => sheet(index)?.dataset.materialized === 'true'
-    );
-  // Nothing far from the view is built ahead.
-  expect(materialized().every((index) => index <= 3)).toBe(true);
-  for (const index of [4, 6, 8, 10, 12, 14, 16, 18, 20]) {
-    goTo(index);
-    await built(index + 1);
-  }
-  const kept = materialized();
-  expect(kept.length).toBeGreaterThan(8);
-  expect(kept.length).toBeLessThanOrEqual(12);
-  expect(kept).toContain(18);
-  goTo(50);
-  await built(51);
-  // What is left stands around the view and around the caret.
-  expect(materialized().filter((index) => index > 12 && index < 38)).toEqual([]);
-});
-
 test('a paint that must repaint every sheet names none as waiting', async () => {
   const frames: (ReadonlySet<number> | undefined)[] = [];
   const kept: number[][] = [];
@@ -261,7 +206,7 @@ test('a paint that must repaint every sheet names none as waiting', async () => 
   });
   await built(2);
   surface.splitParagraph();
-  expect(frames.at(-1)!.has(2)).toBe(true);
+  expect([...frames.at(-1)!]).toEqual([2]);
   // The caret enters a control: the outlines of the controls change on every sheet.
   const inside = surface
     .layout()
@@ -277,7 +222,7 @@ test('a paint that must repaint every sheet names none as waiting', async () => 
   expect(text(2) === fresh(2)).toBe(!waiting.includes(2));
   await pause(2300);
   expect(text(2)).toBe(fresh(2));
-  expect(frames.at(-1)?.has(2) ?? false).toBe(false);
+  expect(frames.at(-1)).toBeUndefined();
 });
 
 test('a host that borrows elements gets every sheet up to date until it says otherwise', async () => {
@@ -292,11 +237,10 @@ test('a host that borrows elements gets every sheet up to date until it says oth
     await built(2);
     surface.splitParagraph();
     expect(text(2) === fresh(2)).toBe(!leavesWaitingPages);
-    expect(frames.at(-1)?.has(2) ?? false).toBe(!!leavesWaitingPages);
-    if (!leavesWaitingPages) expect(frames.at(-1)).toBeUndefined();
+    expect([...(frames.at(-1) ?? [])]).toEqual(leavesWaitingPages ? [2] : []);
     expect(kept.at(-1)!.includes(2)).toBe(!!leavesWaitingPages);
     await pause(2300);
     expect(text(2)).toBe(fresh(2));
-    expect(frames.at(-1)?.has(2) ?? false).toBe(false);
+    expect(frames.at(-1)).toBeUndefined();
   }
 });

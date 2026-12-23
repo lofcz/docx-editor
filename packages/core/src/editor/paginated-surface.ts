@@ -3415,8 +3415,7 @@ export function mountPaginatedSurface(
       !fontMinimumChanged()
     ) {
       if (equalPageSets(nextSet, viewportSet)) {
-        // Sheets far from the view wait for the scrolling to end.
-        if (!waitingSheets.any()) return waitingSheets.scrolled(scrolledBy());
+        if (!waitingSheets.any()) return;
         const seen = visiblePages(true, undefined, undefined, 0);
         if (seen && [...seen].every((index) => materializedSet?.has(index)))
           return waitingSheets.scrolled(scrolledBy());

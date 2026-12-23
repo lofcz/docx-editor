@@ -279,6 +279,8 @@ function aliasIdentity(alias: (family: string) => unknown): string {
  * The painted pages ARE the editable surface, so everything here is presentation-only — nothing
  * set through these options is ever serialised back into the document.
  */
+const UNFINISHED = 'data-docx-unfinished';
+
 export interface PaintOptions {
   readonly unsupportedOwnerPartName?: (nodeId: string) => string;
   readonly includePartial?: boolean;
@@ -1907,9 +1909,6 @@ export function paintSemanticLayout(
     'text'
   );
 }
-
-/** On a built sheet that does not show all of its blocks yet. */
-const UNFINISHED = 'data-docx-unfinished';
 
 /**
  * Paint with the attached surface's stable author-slot assignment.

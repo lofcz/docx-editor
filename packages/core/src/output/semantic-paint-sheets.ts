@@ -42,22 +42,6 @@ function weightOf(block: BlockFragmentRecord): number {
   return weight;
 }
 
-const weights = new WeakMap<PageView['record'], number>();
-
-/** The least that a sheet weighs, for its paper, header and footer. */
-const SHEET_WEIGHT = 100;
-
-/** The weight of a built sheet. */
-export function sheetWeight(record: PageView['record']): number {
-  let weight = weights.get(record);
-  if (weight === undefined) {
-    const blocks = record.fragments.reduce((sum, block) => sum + weightOf(block), 0);
-    weight = Math.max(SHEET_WEIGHT, blocks);
-    weights.set(record, weight);
-  }
-  return weight;
-}
-
 const parts = new WeakMap<PageRecord, PageRecord>();
 
 /** The page with its first blocks: those it `shows` and the next ones up to a weight. */
