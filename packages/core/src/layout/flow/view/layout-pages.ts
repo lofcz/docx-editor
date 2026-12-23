@@ -60,10 +60,10 @@ function entryOf(page: PageRecord, before: PageRecord | undefined, id?: string):
 const controlName = (controlId: string): string => `\0control ${controlId}`;
 
 /** The paragraphs and content controls on a page. */
-function namesOn(page: PageRecord): Iterable<string> {
+function namesOn(page: PageRecord): ReadonlySet<string> {
   const paragraphs = pageNamedParagraphs(page);
   if (!page.contentControls?.length) return paragraphs;
-  return [...paragraphs, ...page.contentControls.map(({ id }) => controlName(id))];
+  return new Set([...paragraphs, ...page.contentControls.map(({ id }) => controlName(id))]);
 }
 
 /**
@@ -82,21 +82,39 @@ class PageNames {
     const changes = at
       ? pages.changesFrom(at)
       : [{ from: 0, to: 0, nextFrom: 0, nextTo: sheets.size }];
-    for (const { from, to } of changes)
-      for (const { id, content } of at?.sheets.iterate(from, to) ?? [])
-        for (const name of namesOn(content)) {
-          const ids = this.sheets.get(name);
-          if (ids?.delete(id) && ids.size === 0) this.sheets.delete(name);
-        }
+    // A sheet that stays changes only the names that came or went. After an Enter in a list, all
+    // later sheets have other markers and the same names.
+    const now = new Map<string, ReadonlySet<string>>();
     for (const { nextFrom, nextTo } of changes)
-      for (const { id, content } of sheets.iterate(nextFrom, nextTo))
-        for (const name of namesOn(content)) {
-          const ids = this.sheets.get(name);
-          if (ids) ids.add(id);
-          else this.sheets.set(name, new Set([id]));
+      for (const { id, content } of sheets.iterate(nextFrom, nextTo)) now.set(id, namesOn(content));
+    const known = new Map<string, ReadonlySet<string>>();
+    for (const { from, to } of changes)
+      for (const { id, content } of at?.sheets.iterate(from, to) ?? []) {
+        const names = namesOn(content);
+        const after = now.get(id);
+        if (after === names) now.delete(id);
+        else {
+          known.set(id, names);
+          for (const name of names) if (!after?.has(name)) this.remove(name, id);
         }
+      }
+    for (const [id, names] of now) {
+      const before = known.get(id);
+      for (const name of names) if (!before?.has(name)) this.add(name, id);
+    }
     this.locator.adopt(sheets);
     this.at = pages;
+  }
+
+  private remove(name: string, id: string): void {
+    const ids = this.sheets.get(name);
+    if (ids?.delete(id) && ids.size === 0) this.sheets.delete(name);
+  }
+
+  private add(name: string, id: string): void {
+    const ids = this.sheets.get(name);
+    if (ids) ids.add(id);
+    else this.sheets.set(name, new Set([id]));
   }
 
   indexOf(id: string): number {
