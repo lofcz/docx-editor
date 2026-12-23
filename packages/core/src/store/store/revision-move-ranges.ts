@@ -1,6 +1,7 @@
 import { containsRangeCache } from './revision-subtree-cache.ts';
 import { MOVE_START, paragraphContentFlags } from '../package/paragraph-content-flags.ts';
 import { WML_NAMESPACE_URI, type OoxmlElement, type OoxmlNode } from '../package/ooxml-tree.ts';
+import { ChildCounter } from '../package/child-edits.ts';
 import { keepsSubtreeMemo } from '../package/subtree-memo-policy.ts';
 import { isOrHoldsMoveNode } from './revision-container-presence.ts';
 import type { RevisionSite } from './tree-op-revisions.ts';
@@ -19,6 +20,8 @@ export interface OrdinaryMoveRange {
   orphanDestination?: boolean;
 }
 const cache = new WeakMap<OoxmlNode, readonly OrdinaryMoveRange[]>();
+/** A long story keeps this count from edit to edit. */
+const rangeHolders = new ChildCounter(containsRange);
 function containsRange(node: OoxmlNode): boolean {
   if (node.kind === 'textValue') return false;
   if (node.kind === 'paragraph' && !(paragraphContentFlags(node) & MOVE_START)) return false;
@@ -27,7 +30,7 @@ function containsRange(node: OoxmlNode): boolean {
   const result =
     node.kind === 'moveFromRangeStart' ||
     node.kind === 'moveToRangeStart' ||
-    node.children.some(containsRange);
+    rangeHolders.count(node.children) > 0;
   if (keepsSubtreeMemo(node)) containsRangeCache.set(node, result);
   return result;
 }

@@ -17,7 +17,7 @@ import {
   type OoxmlParagraphNode,
   type TreeDocOp,
 } from '../../index.ts';
-import { derivedChildSplices } from '../../package/child-edits.ts';
+import { childListComparisons } from '../../package/child-edits.ts';
 import { withPart } from '../../package/ooxml-package.ts';
 import { paragraphLength } from '../../store/tree-op-segments.ts';
 import type { DocumentChange, StoryChange } from '../story-change.ts';
@@ -31,9 +31,13 @@ const child = (node: OoxmlNode | undefined, name: string): OoxmlElement | undefi
     ? (node.children.find((c) => c.kind !== 'textValue' && c.localName === name) as
         OoxmlElement | undefined)
     : undefined;
-const ROLES: ParagraphRoles = (paragraph) => {
-  const properties = child(paragraph, 'pPr');
-  return { ...PLAIN_ROLE, keepsNext: child(properties, 'keepNext') !== undefined };
+const ROLES: ParagraphRoles = {
+  of: (paragraph) => ({
+    ...PLAIN_ROLE,
+    keepsNext: child(child(paragraph, 'pPr'), 'keepNext') !== undefined,
+  }),
+  changedSince: () => null,
+  continuedCells: () => new Set(),
 };
 
 const containerOf = (node: OoxmlNode): OoxmlElement | null =>
@@ -98,7 +102,7 @@ function check(before: OoxmlPackage, after: OoxmlPackage, change: DocumentChange
     if (!from || !to) continue;
     const fresh = [from, to].map((root) => new StoryIndexer(ROLES).of(root).blocks.summary);
     for (const fact of Object.keys(fresh[0]!) as (keyof StoryFacts)[])
-      if (fact !== 'lists' && fresh[0]![fact] !== fresh[1]![fact])
+      if (typeof fresh[0]![fact] === 'number' && fresh[0]![fact] !== fresh[1]![fact])
         expect([...record!.facts]).toContain(fact);
   }
 }
@@ -209,7 +213,10 @@ describe('random edits on the fixture documents', () => {
     const loaded = readOoxmlPackage(new Uint8Array(readFileSync(resolve(FIXTURES, name))));
     if (!loaded.ok) continue;
     test(name, () => {
-      expect(session(loaded.package, at + 1, 14).derived).toBe(0);
+      const compared = childListComparisons();
+      const { derived } = session(loaded.package, at + 1, 14);
+      expect(childListComparisons()).toEqual(compared);
+      expect(derived).toBe(0);
     });
   }
 });
@@ -241,11 +248,11 @@ describe('in lists that are too long to compare', () => {
 
   for (const seed of [1, 2, 3])
     test(`every record comes from the writers, seed ${seed}`, () => {
-      const compared = derivedChildSplices();
+      const compared = childListComparisons();
       const seen = session(pkg, seed, 30);
       expect(seen.events).toBeGreaterThan(40);
       expect(seen.derived).toBe(0);
-      expect(derivedChildSplices()).toBe(compared);
+      expect(childListComparisons()).toEqual(compared);
     });
 
   test('a paste comes from the writers too', () => {

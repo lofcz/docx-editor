@@ -19,8 +19,21 @@ import {
 } from '../../index.ts';
 import { singlePartPackage } from '../../package/ooxml-package.ts';
 import { paragraphLength } from '../../store/tree-op-segments.ts';
-import { joinedListSlots, levelsOf, type ListCounts } from '../list-counts.ts';
-import { NO_FACTS, type ParagraphRoles, type StoryFacts } from '../story-facts.ts';
+import {
+  effectOf,
+  listEffects,
+  listItem,
+  writtenListSlots,
+  type ListEffects,
+  type ListItem,
+} from '../list-state.ts';
+import {
+  joinFacts,
+  NO_FACTS,
+  type ParagraphRole,
+  type ParagraphRoles,
+  type StoryFacts,
+} from '../story-facts.ts';
 import { StoryIndexer, type StoryIndex } from '../story-index.ts';
 import { factsBefore, findPlace, selectBlocks, StoryLocator } from '../story-places.ts';
 
@@ -36,16 +49,33 @@ const value = (node: OoxmlElement | undefined): string | undefined =>
   node?.attributes.find((attribute) => attribute.localName === 'val')?.value;
 
 let read = 0;
+const items = new Map<string, ListItem>();
+/** An item of a list whose levels all start at 1 and restart after any level above. */
+function itemOf(list: number, level: number): ListItem {
+  const key = `${list} ${level}`;
+  let known = items.get(key);
+  if (!known) {
+    known = listItem({
+      list,
+      level,
+      starts: new Array<number>(9).fill(1),
+      restartsDeeper: () => true,
+      restarts: null,
+    });
+    items.set(key, known);
+  }
+  return known;
+}
+
 /** What the paragraph alone says. */
-const ROLES: ParagraphRoles = (paragraph) => {
+const roleOf = (paragraph: OoxmlParagraphNode): ParagraphRole => {
   read += 1;
   const properties = child(paragraph, 'pPr');
   const numbering = child(properties, 'numPr');
   const id = value(child(numbering, 'numId'));
   return {
-    list: id
-      ? { number: Math.abs(Number(id)), level: Number(value(child(numbering, 'ilvl')) ?? 0) }
-      : null,
+    uses: [],
+    list: id ? itemOf(Math.abs(Number(id)), Number(value(child(numbering, 'ilvl')) ?? 0)) : null,
     heading: /^heading/i.test(value(child(properties, 'pStyle')) ?? ''),
     startsPage: child(properties, 'pageBreakBefore') !== undefined,
     keepsNext: child(properties, 'keepNext') !== undefined,
@@ -53,21 +83,19 @@ const ROLES: ParagraphRoles = (paragraph) => {
     frame: child(properties, 'framePr') !== undefined,
   };
 };
+const ROLES: ParagraphRoles = {
+  of: roleOf,
+  changedSince: () => null,
+  continuedCells: () => new Set(),
+};
 
 /** Facts as plain data, with the lists by number. */
-const plain = (facts: StoryFacts) => ({ ...facts, lists: levels(facts.lists, 0) });
-const levels = (counts: ListCounts, base: number): unknown[] => {
-  const out: unknown[] = [];
-  let at = 0;
-  for (let slot = 0; slot < 32; slot += 1) {
-    if (!(counts.used & (1 << slot))) continue;
-    const value = counts.slots[at++]!;
-    const list = base + slot * 32 ** counts.height;
-    if (counts.height === 0) out.push([list, value]);
-    else out.push(...levels(value as ListCounts, list));
-  }
-  return out;
-};
+const plain = (facts: StoryFacts) => ({
+  ...facts,
+  lists: [...listEffects(facts.lists)],
+  listRestarts: null,
+  uses: null,
+});
 const flat = (index: StoryIndex): unknown[] =>
   index.blocks
     .toArray()
@@ -78,21 +106,22 @@ const flat = (index: StoryIndex): unknown[] =>
       block.content && flat(block.content),
     ]);
 
-/** The number of an item: how often its level counted since the last shallower item. */
+/** The number of an item, counted one after the other. */
 function numbers(paragraphs: readonly OoxmlNode[]): (number | null)[] {
   const lists = new Map<number, number[]>();
   return paragraphs.map((paragraph) => {
-    const item = ROLES(paragraph as OoxmlParagraphNode).list;
+    const item = roleOf(paragraph as OoxmlParagraphNode).list;
     if (!item) return null;
-    const levels = lists.get(item.number) ?? new Array<number>(9).fill(0);
-    lists.set(item.number, levels);
+    const levels = lists.get(item.list) ?? new Array<number>(9).fill(0);
+    lists.set(item.list, levels);
+    for (let above = 0; above < item.level; above += 1) levels[above] ||= 1;
     levels[item.level]! += 1;
     levels.fill(0, item.level + 1);
     return levels[item.level]!;
   });
 }
-const counted = (lists: ListCounts, list: number, level: number) =>
-  levelsOf(lists, list)?.[level]?.count ?? 0;
+const counted = (lists: ListEffects, { list, level }: ListItem) =>
+  effectOf(lists, list)?.[level]?.value;
 
 function checkStory(part: OoxmlPart, root: OoxmlElement, index: StoryIndex): void {
   const paragraphs = storyParagraphs(root) as readonly OoxmlParagraphNode[];
@@ -108,8 +137,9 @@ function checkStory(part: OoxmlPart, root: OoxmlElement, index: StoryIndex): voi
       expect(place.block.node).toBe(paragraph);
       const before = factsBefore(place);
       expect([before.paragraphs, before.text]).toEqual([at, text]);
-      const item = ROLES(paragraph).list;
-      if (item) expect(counted(before.lists, item.number, item.level) + 1).toBe(expected[at]!);
+      const item = roleOf(paragraph).list;
+      const through = joinFacts(before, place.block.facts).lists;
+      if (item) expect(counted(through, item)).toBe(expected[at]!);
       const found = findPlace(index, (facts) => facts.paragraphs > at)!;
       expect(found.block.node).toBe(paragraph);
       expect(found.path.map((point) => point.at)).toEqual(place.path.map((point) => point.at));
@@ -302,9 +332,9 @@ describe('with 2,000 different lists', () => {
           ctx.apply({ op: 'splitParagraph', paragraphId: at, offset: 1 });
         }).ok
       ).toBe(true);
-      const before = joinedListSlots();
+      const before = writtenListSlots();
       index = indexer.of(bodyOf(live.part), index);
-      slots += joinedListSlots() - before;
+      slots += writtenListSlots() - before;
     }
     checkStory(live.part, bodyOf(live.part), index);
     // At most three nodes of 32 slots for each of the joins on the way up.
@@ -322,8 +352,8 @@ describe('with 2,000 different lists', () => {
       });
       index = indexer.of(bodyOf(live.part), index);
     };
-    const before = joinedListSlots();
+    const before = writtenListSlots();
     key();
-    expect(joinedListSlots() - before).toBe(0);
+    expect(writtenListSlots() - before).toBe(0);
   });
 });

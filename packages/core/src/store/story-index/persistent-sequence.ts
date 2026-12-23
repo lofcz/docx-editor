@@ -110,6 +110,31 @@ export class PersistentSequence<T, S> {
     }
   }
 
+  /** The combined summary of the items `[from, to)`. */
+  sum(from: number, to: number): S {
+    this.checkRange(from, to);
+    return from === to ? this.measure.empty : this.sumWithin(this.root, from, to);
+  }
+
+  private sumWithin(node: SequenceNode<T, S>, from: number, to: number): S {
+    if (from <= 0 && to >= node.size) return node.summary;
+    const { combine, measure } = this.measure;
+    let summary = this.measure.empty;
+    if (node.items) {
+      for (let i = Math.max(0, from); i < Math.min(to, node.size); i += 1)
+        summary = combine(summary, measure(node.items[i]!));
+      return summary;
+    }
+    let start = 0;
+    for (const child of node.nodes!) {
+      if (start >= to) break;
+      if (start + child.size > from)
+        summary = combine(summary, this.sumWithin(child, from - start, to - start));
+      start += child.size;
+    }
+    return summary;
+  }
+
   /**
    * The first item at which `reached` holds for the summary of all items up to and including
    * it. `reached` must stay true once it is true; null when it never is.

@@ -55,7 +55,7 @@ export interface ListCounterState {
  * A `w:startOverride` names it. When the same `w:lvlOverride` also replaces the level, the
  * replacement's `w:start` wins over the `w:startOverride` value.
  */
-function effectiveStartsForNum(index: NumberingIndex, numId: string): number[] {
+export function effectiveStartsForNum(index: NumberingIndex, numId: string): number[] {
   const num = index.nums.get(numId);
   const starts: number[] = [];
   for (let ilvl = 0; ilvl <= 8; ilvl += 1) {
@@ -74,7 +74,10 @@ function effectiveStartsForNum(index: NumberingIndex, numId: string): number[] {
 }
 
 /** The levels of `numId` that carry a `w:startOverride`, or null when none does. */
-function restartLevelsOfNum(index: NumberingIndex, numId: string): ReadonlySet<number> | null {
+export function restartLevelsOfNum(
+  index: NumberingIndex,
+  numId: string
+): ReadonlySet<number> | null {
   const num = index.nums.get(numId);
   if (!num) return null;
   let levels: Set<number> | null = null;

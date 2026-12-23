@@ -16,6 +16,13 @@ export interface StoryPlace {
   readonly path: readonly { readonly index: StoryIndex; readonly at: number }[];
 }
 
+/** Whether a place is in a cell that continues a vertical merge, where nothing counts. */
+export const isContinued = ({ path }: StoryPlace): boolean =>
+  path.some(
+    ({ index, at }) =>
+      index.container.kind === 'tableRow' && index.blocks.get(at)!.alone !== undefined
+  );
+
 /** The facts of everything before a place, with the containers around it counted. */
 export function factsBefore(place: StoryPlace): StoryFacts {
   let facts = NO_FACTS;
@@ -24,6 +31,27 @@ export function factsBefore(place: StoryPlace): StoryFacts {
     if (depth < place.path.length - 1) facts = joinFacts(facts, index.blocks.get(at)!.own);
   });
   return facts;
+}
+
+/** The facts from one place to a later one, both included. Containers around `from` are not. */
+export function factsBetween(from: StoryPlace, to: StoryPlace): StoryFacts {
+  let depth = 0;
+  while (from.path[depth] && from.path[depth]!.at === to.path[depth]?.at) depth += 1;
+  if (!from.path[depth] || !to.path[depth]) return from.block.facts;
+  let facts = from.block.facts;
+  for (let at = from.path.length - 1; at > depth; at -= 1) {
+    const { index, at: child } = from.path[at]!;
+    facts = joinFacts(facts, index.blocks.sum(child + 1, index.blocks.size));
+  }
+  const shared = to.path[depth]!;
+  facts = joinFacts(facts, shared.index.blocks.sum(from.path[depth]!.at + 1, shared.at));
+  for (let at = depth; at < to.path.length - 1; at += 1) {
+    const { index, at: child } = to.path[at]!;
+    const inside = to.path[at + 1]!;
+    facts = joinFacts(facts, index.blocks.get(child)!.own);
+    facts = joinFacts(facts, inside.index.blocks.before(inside.at));
+  }
+  return joinFacts(facts, to.block.facts);
 }
 
 /**

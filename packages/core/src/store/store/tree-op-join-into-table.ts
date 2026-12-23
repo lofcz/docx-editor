@@ -21,7 +21,7 @@
 import {
   createNodeIdAllocator,
   findNode,
-  replaceChildren,
+  spliceChildren,
   type EditOptions,
 } from '../package/ooxml-edit.ts';
 import { wmlFreshNamespaceContextAt } from '../package/wml-namespace.ts';
@@ -173,13 +173,9 @@ export function applyJoinIntoTable(
   // under two parents; the second table's own properties go with it.
   const merge = before && before.kind !== 'textValue' ? tablesMerged(part, before, after) : null;
   const merged = merge?.table ?? null;
-  const siblings = parent.children.flatMap((child, at) => {
-    if (at === index) return [];
-    if (merged && at === index - 1) return [merged];
-    if (merged && at === index + 1) return [];
-    return at === index + 1 ? [after] : [child];
-  });
-  return fromEdit(replaceChildren(part, parent.id, siblings, options), {
+  // The paragraph and the table after it, and the table before it when the two merge.
+  const range = { from: merged ? index - 1 : index, to: index + 2 };
+  return fromEdit(spliceChildren(part, parent.id, range, [merged ?? after], options), {
     dirty: merged ? [parent.id, before!.id, target.id, ...merge!.dirty] : [parent.id, target.id],
     created: merge ? [...merge.created] : [],
     deleted: merged ? [paragraphId, after.id] : [paragraphId],

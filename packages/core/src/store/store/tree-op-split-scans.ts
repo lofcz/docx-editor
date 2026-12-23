@@ -3,6 +3,7 @@ import { carryNoteReferencesAcrossTextEdit } from '../package/note-references.ts
 import {
   cachedUniqueNode,
   replaceChildren,
+  spliceChildren,
   type EditOptions,
   type OoxmlEditResult,
 } from '../package/ooxml-edit.ts';
@@ -39,9 +40,8 @@ export function replaceSplitParagraph(
     );
     return replaceChildren(part, parent.id, children, options);
   }
-  const children = parent.children.slice();
-  children.splice(index, 1, head, tail);
-  const result = replaceChildren(part, parent.id, children, options);
+  const place = { from: index, to: index + 1 };
+  const result = spliceChildren(part, parent.id, place, [head, tail], options);
   if (
     !result.ok ||
     parent.kind !== 'body' ||

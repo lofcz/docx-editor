@@ -24,7 +24,8 @@
 import {
   createNodeIdAllocator,
   findNode,
-  replaceChildren,
+  replaceNode,
+  spliceChildren,
   type EditOptions,
 } from '../package/ooxml-edit.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
@@ -212,8 +213,7 @@ export function applyPasteTableRows(
       id: target.id,
       children: [...props, ...own.slice(0, split), ...incoming, ...own.slice(split)],
     }) as OoxmlNode;
-    const siblings = parent.children.map((child) => (child.id === target.id ? table : child));
-    return fromEdit(replaceChildren(part, parent.id, siblings, options), {
+    return fromEdit(replaceNode(part, target.id, table, options), {
       dirty: [parent.id, target.id, ...merge.dirty],
       created: [...pastedRows, ...merge.created],
       deleted: target.children.filter(isTableProperty).map((child) => child.id),
@@ -240,14 +240,9 @@ export function applyPasteTableRows(
     }) as OoxmlNode;
     created.push(lower.id, ...ownProps.map((child) => child.id));
   }
-  const siblings = [
-    ...parent.children.slice(0, tableAt),
-    ...(upper ? [upper] : []),
-    ...middle,
-    lower,
-    ...parent.children.slice(tableAt + 1),
-  ];
-  return fromEdit(replaceChildren(part, parent.id, siblings, options), {
+  const tables = [...(upper ? [upper] : []), ...middle, lower];
+  const place = { from: tableAt, to: tableAt + 1 };
+  return fromEdit(spliceChildren(part, parent.id, place, tables, options), {
     dirty: [parent.id, target.id],
     created,
     deleted: [],

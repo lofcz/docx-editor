@@ -23,6 +23,8 @@ import {
   findNode,
   insertChildren,
   replaceChildren,
+  replaceNode,
+  spliceChildren,
   type EditOptions,
 } from '../package/ooxml-edit.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
@@ -352,19 +354,14 @@ function replaceResultParagraphs(
       ],
     } as OoxmlElement;
   }
-  const nextChildren = [
-    ...container.children.slice(0, beginIdx),
-    prefix,
-    ...newEntries,
-    suffix,
-    ...container.children.slice(endIdx + 1),
-  ];
   const deleted = container.children.slice(beginIdx + 1, endIdx).map((node) => node.id);
   const created = [
     ...newEntries.map((node) => node.id),
     ...(beginIdx === endIdx ? [suffix.id] : []),
   ];
-  const replaced = replaceChildren(part, container.id, nextChildren, options);
+  const result = { from: beginIdx, to: endIdx + 1 };
+  const generated = [prefix, ...newEntries, suffix];
+  const replaced = spliceChildren(part, container.id, result, generated, options);
   if (!replaced.ok) return { ok: false, reason: 'tree-invariant' };
   const effect: TreeOpEffect = {
     dirty: [toc.beginParagraphId, range.separateParagraphId, toc.endParagraphId, ...created],
@@ -549,12 +546,8 @@ export function applyRewriteTocPageNumbers(
       tocRowOmitsPageNumber(current, sliceTocParagraph(paragraph, toc, 'result'), sources)
     );
     if (!rewritten) continue;
-    const parent = parentOf(current, paragraph.id);
-    if (!parent) return { ok: false, reason: 'unknown-block' };
-    const siblings = parent.children.map((child) =>
-      child.id === paragraph.id ? rewritten : child
-    );
-    const replaced = replaceChildren(current, parent.id, siblings, options);
+    if (!parentOf(current, paragraph.id)) return { ok: false, reason: 'unknown-block' };
+    const replaced = replaceNode(current, paragraph.id, rewritten, options);
     if (!replaced.ok) return { ok: false, reason: 'tree-invariant' };
     current = replaced.part;
     dirty.push(update.paragraphId);

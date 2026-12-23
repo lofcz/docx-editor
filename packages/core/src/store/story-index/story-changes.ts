@@ -5,18 +5,19 @@
 // the paragraphs, so it costs the size of the change. An undo, a redo and an update from outside
 // go the same way as typing.
 
-import { childSplices, commitChildSplices, derivedChildSplices } from '../package/child-edits.ts';
+import { childSplices, commitChildSplices, wereCompared } from '../package/child-edits.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { storyKindOf } from '../package/story-blocks.ts';
 import type { ContainerSplice, ParagraphChangeKind, StoryChange } from './story-change.ts';
 import { factHolders, NO_FACTS, type StoryCount, type StoryFacts } from './story-facts.ts';
+import { restartedNums } from './list-state.ts';
 import { containerIn, type StoryBlock, type StoryIndexer } from './story-index.ts';
 
 type Fact = keyof StoryFacts;
 type Splices = typeof commitChildSplices;
 
 const COUNTS = (Object.keys(NO_FACTS) as Fact[]).filter(
-  (fact): fact is StoryCount => fact !== 'lists'
+  (fact): fact is StoryCount => fact !== 'lists' && fact !== 'listRestarts' && fact !== 'uses'
 );
 /** Facts that say what a paragraph holds, not how often: other content needs a new reading. */
 const CONTENT_FACTS: readonly StoryCount[] = [
@@ -46,11 +47,20 @@ export function storyChanges(
   after: OoxmlPart | undefined,
   indexer: StoryIndexer,
   previousIndexer: StoryIndexer = indexer
-): { readonly change: StoryChange; readonly root: OoxmlElement | null }[] {
-  return storyPairs(before?.root ?? null, after?.root ?? null, commitChildSplices).map((pair) => ({
-    change: new ChangeReader(indexer, previousIndexer).read(pair),
-    root: pair.after,
-  }));
+): ReadChange[] {
+  return storyPairs(before?.root ?? null, after?.root ?? null, commitChildSplices).map((pair) => {
+    const reader = new ChangeReader(indexer, previousIndexer);
+    return { change: reader.read(pair), root: pair.after, restarts: reader.restarts };
+  });
+}
+
+/** A change with what the store follows it by. */
+export interface ReadChange {
+  readonly change: StoryChange;
+  /** The story in the later version; null when it is gone. */
+  readonly root: OoxmlElement | null;
+  /** The `w:num` that a changed paragraph of either version can restart. */
+  readonly restarts: ReadonlySet<number>;
 }
 
 /**
@@ -133,6 +143,8 @@ class ChangeReader {
   private readonly splices: ContainerSplice[] = [];
   private readonly paragraphs = new Map<string, ParagraphChangeKind>();
   private readonly facts = new Set<Fact>();
+  private derived = false;
+  readonly restarts = new Set<number>();
 
   constructor(
     private readonly indexer: StoryIndexer,
@@ -140,14 +152,13 @@ class ChangeReader {
   ) {}
 
   read({ before, after }: StoryPair): StoryChange {
-    const compared = derivedChildSplices();
     this.container(before, after);
     return {
       story: (after ?? before)!.id,
       splices: this.splices,
       paragraphs: this.paragraphs,
       facts: this.facts,
-      derived: derivedChildSplices() !== compared,
+      derived: this.derived,
     };
   }
 
@@ -156,7 +167,9 @@ class ChangeReader {
     const now = after?.children ?? [];
     const container = (after ?? before)!.id;
     const inside: NodePair[] = [];
-    for (const splice of commitChildSplices(old, now)) {
+    const splices = commitChildSplices(old, now);
+    this.derived ||= wereCompared(splices);
+    for (const splice of splices) {
       this.splices.push({ container, ...splice });
       inside.push(...pairsOf(old, now, splice));
     }
@@ -172,8 +185,10 @@ class ChangeReader {
     const to = containerOf(now);
     if (from && to) {
       // The wrapper of a control, and the properties of a table: what is not a block inside.
-      const [before, after] = [this.previousIndexer.block(old).own, this.indexer.block(now).own];
-      this.compare(before, after);
+      this.compare(
+        this.previousIndexer.own(old as OoxmlElement, from),
+        this.indexer.own(now as OoxmlElement, to)
+      );
       if (from.id === to.id) return this.container(from, to);
     }
     if (from || to) {
@@ -184,6 +199,10 @@ class ChangeReader {
     const before = this.previousIndexer.block(old).facts;
     const after = this.indexer.block(now).facts;
     const sameFacts = this.compare(before, after);
+    if (before.lists !== after.lists || before.listRestarts !== after.listRestarts) {
+      this.noteRestarts(before);
+      this.noteRestarts(after);
+    }
     if (
       CONTENT_FACTS.some((fact) => before[fact] > 0 || after[fact] > 0) &&
       !sameNodes(factHolders(old), factHolders(now))
@@ -203,8 +222,13 @@ class ChangeReader {
       this.paragraphs.set(now.id, sameProperties && sameFacts ? 'text' : 'properties');
   }
 
+  private noteRestarts(facts: StoryFacts): void {
+    for (const num of restartedNums(facts.listRestarts)) this.restarts.add(num);
+  }
+
   /** Every paragraph in a block that is new or gone. */
   private structure(block: StoryBlock): void {
+    this.noteRestarts(block.facts);
     for (const fact of [...COUNTS, 'lists' as const])
       if (holds(block.facts, fact)) this.facts.add(fact);
     const visit = ({ node, content }: StoryBlock): void => {
@@ -226,8 +250,8 @@ class ChangeReader {
   }
 }
 
-const holds = (facts: StoryFacts, fact: Fact): boolean =>
-  fact === 'lists' ? facts.lists.used !== 0 : facts[fact] > 0;
+const holds = (facts: StoryFacts, fact: StoryCount | 'lists'): boolean =>
+  fact === 'lists' ? facts.lists !== NO_FACTS.lists : facts[fact] > 0;
 
 const propertiesOf = (paragraph: OoxmlElement): OoxmlNode | undefined =>
   paragraph.children.find((child) => child.kind !== 'textValue' && child.localName === 'pPr');

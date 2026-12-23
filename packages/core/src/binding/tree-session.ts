@@ -779,6 +779,8 @@ export function openSession<Extension extends object>(
       subscribe(onChange) {
         return packageStore.subscribe(onChange);
       },
+      readParagraphRoles: (rolesOf) => packageStore.readParagraphRoles(rolesOf),
+      storyIndex: (root) => packageStore.storyIndex(root),
 
       save(prepared) {
         return writePackage(preparedPackage(currentPackage(), prepared ?? null));

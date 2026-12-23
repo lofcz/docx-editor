@@ -768,8 +768,7 @@ export function paragraphContainingNode(
   return null;
 }
 
-// Two adjacent w:p (CT_P, §17.3.1.22) are the only matches when
-// ids are unique. Preserve the by-id rewrite on malformed input.
+// Two adjacent w:p (CT_P, §17.3.1.22) are the only matches when ids are unique.
 export function joinableSiblings(
   part: OoxmlPart,
   children: readonly OoxmlNode[],
@@ -782,18 +781,7 @@ export function joinableSiblings(
     : children.findIndex((child) => child.id === firstId);
   if (index < 0 || children[index + 1]?.id !== secondId) return null;
   if (!unique && children.findIndex((child) => child.id === secondId) !== index + 1) return null;
-  return {
-    first: children[index]!,
-    replaceBy(merged: OoxmlNode) {
-      if (!unique)
-        return children.flatMap((child) =>
-          child.id === firstId ? [merged] : child.id === secondId ? [] : [child]
-        );
-      const result = children.slice();
-      result.splice(index, 2, merged);
-      return result;
-    },
-  };
+  return { first: children[index]!, index };
 }
 
 // Deleting all of a w:p (CT_P, §17.3.1.22) sweeps the emptied w:r

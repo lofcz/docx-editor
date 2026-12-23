@@ -8,7 +8,16 @@ import { noteReferenceKindOf } from '../package/note-nodes.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlParagraphNode } from '../package/ooxml-tree.ts';
 import { mayHaveRevisionSite } from '../store/revision-site-candidates.ts';
 import { paragraphLength } from '../store/tree-op-segments.ts';
-import { joinListCounts, listItemCounts, NO_LISTS, type ListCounts } from './list-counts.ts';
+import {
+  joinLists,
+  joinRestarts,
+  NO_LISTS,
+  NO_RESTARTS,
+  UNREAD_LISTS,
+  type ListEffects,
+  type ListItem,
+} from './list-state.ts';
+import { NumberTrees, type NumberTree } from './number-tree.ts';
 
 /** Sums over a run of blocks. */
 export interface StoryFacts {
@@ -26,6 +35,7 @@ export interface StoryFacts {
   readonly headings: number;
   /** Paragraphs without a visible mark, which can join the next one. */
   readonly hidden: number;
+  /** `w:keepNext` (17.3.1.15) of paragraphs. For those in cells, without the table style. */
   readonly keepsNext: number;
   /** Paragraphs in a text frame (`w:framePr`, 17.3.1.11). */
   readonly frames: number;
@@ -40,6 +50,12 @@ export interface StoryFacts {
   readonly pageFields: number;
   /** `SEQ` fields. */
   readonly sequenceFields: number;
+  /**
+   * What the sums cannot say of lists, because it depends on what stands before it: `LISTNUM`
+   * fields, paragraphs that leave a field code open, and rows in a control that continue a
+   * vertical merge. A story with one of them counts its lists by a walk.
+   */
+  readonly listExceptions: number;
   readonly inlineDrawings: number;
   /** Drawings placed against a paragraph or a page. Text can wrap around them. */
   readonly anchoredDrawings: number;
@@ -50,11 +66,36 @@ export interface StoryFacts {
   readonly floatingTables: number;
   /** Blocks that can hold a tracked change. */
   readonly revisions: number;
-  readonly lists: ListCounts;
+  /** What the run does to the counters of each list. Throws while the numbering is not read. */
+  readonly lists: ListEffects;
+  /** Items that can restart their `w:num`, by `w:num` (`list-state.ts`). */
+  readonly listRestarts: NumberTree<number>;
+  /**
+   * How many paragraphs depend on a style, by the numbers that {@link ParagraphRole.uses} gives.
+   * It finds the paragraphs to read again after a change of the styles or the numbering.
+   */
+  readonly uses: NumberTree<number>;
 }
 
 /** The facts that are plain counts. */
-export type StoryCount = Exclude<keyof StoryFacts, 'lists'>;
+export type StoryCount = Exclude<keyof StoryFacts, 'lists' | 'listRestarts' | 'uses'>;
+
+const useTrees = new NumberTrees<number>((left, right) => left + right);
+
+/** Whether a run holds a paragraph that depends on one of `numbers`. */
+export function usesAny(facts: StoryFacts, numbers: ReadonlySet<number>): boolean {
+  if (facts.uses.used === 0) return false;
+  for (const number of numbers) if (useTrees.get(facts.uses, number)) return true;
+  return false;
+}
+
+/** One tree per use, so that paragraphs of one style share it and the joins above. */
+const singleUses = new Map<number, NumberTree<number>>();
+function useOf(number: number): NumberTree<number> {
+  let tree = singleUses.get(number);
+  if (!tree) singleUses.set(number, (tree = useTrees.of(number, 1)));
+  return tree;
+}
 
 export const NO_FACTS: StoryFacts = Object.freeze({
   paragraphs: 0,
@@ -72,6 +113,7 @@ export const NO_FACTS: StoryFacts = Object.freeze({
   contentsFields: 0,
   pageFields: 0,
   sequenceFields: 0,
+  listExceptions: 0,
   inlineDrawings: 0,
   anchoredDrawings: 0,
   controls: 0,
@@ -79,15 +121,19 @@ export const NO_FACTS: StoryFacts = Object.freeze({
   floatingTables: 0,
   revisions: 0,
   lists: NO_LISTS,
+  listRestarts: NO_RESTARTS,
+  uses: useTrees.empty,
 });
 
 /** What the styles and the numbering of a package make of a paragraph. */
 export interface ParagraphRole {
   /**
-   * The list the paragraph counts in, and its level from 0; null outside lists. The reader of
-   * the numbering numbers its lists from 0: paragraphs with one number count together.
+   * The paragraph as a list item; null outside lists. Undefined when the reader does not read the
+   * numbering; `StoryFacts.lists` then throws.
    */
-  readonly list: { readonly number: number; readonly level: number } | null;
+  readonly list: ListItem | null | undefined;
+  /** What of the styles and the numbering the other members come from, as small numbers. */
+  readonly uses: readonly number[];
   readonly heading: boolean;
   /** `w:pageBreakBefore` holds. */
   readonly startsPage: boolean;
@@ -98,9 +144,10 @@ export interface ParagraphRole {
   readonly frame: boolean;
 }
 
-/** What the paragraph's own properties say, for a store without a reader of the styles. */
+/** An ordinary paragraph outside lists, whatever its properties say. */
 export const PLAIN_ROLE: ParagraphRole = Object.freeze({
   list: null,
+  uses: [],
   heading: false,
   startsPage: false,
   keepsNext: false,
@@ -108,8 +155,20 @@ export const PLAIN_ROLE: ParagraphRole = Object.freeze({
   frame: false,
 });
 
-/** An index is made for one reader; other styles or other numbering need another index. */
-export type ParagraphRoles = (paragraph: OoxmlParagraphNode) => ParagraphRole;
+/** Reads the roles of paragraphs under one version of the styles and the numbering. */
+export interface ParagraphRoles {
+  of(paragraph: OoxmlParagraphNode): ParagraphRole;
+  /**
+   * The numbers in `uses` that stand for something else than in `earlier`. A paragraph that uses
+   * none of them has the role it had. Null when every paragraph has to be read again.
+   */
+  changedSince(earlier: ParagraphRoles): ReadonlySet<number> | null;
+  /**
+   * The ids of the cells of `row` that continue a vertical merge from `above`. Without a row
+   * above no cell does; for an undefined one, all that would continue one if it were there.
+   */
+  continuedCells(row: OoxmlElement, above: OoxmlNode | null | undefined): ReadonlySet<string>;
+}
 
 export function joinFacts(left: StoryFacts, right: StoryFacts): StoryFacts {
   if (right === NO_FACTS) return left;
@@ -130,13 +189,16 @@ export function joinFacts(left: StoryFacts, right: StoryFacts): StoryFacts {
     contentsFields: left.contentsFields + right.contentsFields,
     pageFields: left.pageFields + right.pageFields,
     sequenceFields: left.sequenceFields + right.sequenceFields,
+    listExceptions: left.listExceptions + right.listExceptions,
     inlineDrawings: left.inlineDrawings + right.inlineDrawings,
     anchoredDrawings: left.anchoredDrawings + right.anchoredDrawings,
     controls: left.controls + right.controls,
     tables: left.tables + right.tables,
     floatingTables: left.floatingTables + right.floatingTables,
     revisions: left.revisions + right.revisions,
-    lists: joinListCounts(left.lists, right.lists),
+    lists: joinLists(left.lists, right.lists),
+    listRestarts: joinRestarts(left.listRestarts, right.listRestarts),
+    uses: useTrees.join(left.uses, right.uses),
   };
 }
 
@@ -150,6 +212,7 @@ const FIELD_FACTS: ReadonlyMap<string, StoryCount> = new Map([
   ['SECTIONPAGES', 'pageFields'],
   ['PAGEREF', 'pageFields'],
   ['SEQ', 'sequenceFields'],
+  ['LISTNUM', 'listExceptions'],
 ]);
 /** Longer than any field name, so a long instruction is not collected. */
 const MAX_FIELD_NAME = 64;
@@ -175,7 +238,10 @@ class FactReader {
 
   /** Classify the fields whose instruction the block leaves open. */
   finish(): void {
-    for (const instruction of this.open.splice(0)) this.countField(instruction);
+    for (const instruction of this.open.splice(0)) {
+      this.countField(instruction);
+      if (instruction !== null) this.add('listExceptions');
+    }
   }
 
   private add(fact: StoryCount, node?: OoxmlElement): void {
@@ -280,7 +346,7 @@ export function paragraphFacts(paragraph: OoxmlParagraphNode, roles: ParagraphRo
   const reader = new FactReader();
   reader.read(paragraph);
   reader.finish();
-  const role = roles(paragraph);
+  const role = roles.of(paragraph);
   return {
     ...NO_FACTS,
     ...reader.counts,
@@ -292,7 +358,9 @@ export function paragraphFacts(paragraph: OoxmlParagraphNode, roles: ParagraphRo
     keepsNext: role.keepsNext ? 1 : 0,
     frames: role.frame ? 1 : 0,
     revisions: mayHaveRevisionSite(paragraph) ? 1 : 0,
-    lists: role.list ? listItemCounts(role.list.number, role.list.level) : NO_LISTS,
+    lists: role.list ? role.list.effects : role.list === null ? NO_LISTS : UNREAD_LISTS,
+    listRestarts: role.list?.restartCounts ?? NO_RESTARTS,
+    uses: role.uses.reduce((uses, number) => useTrees.join(uses, useOf(number)), useTrees.empty),
   };
 }
 

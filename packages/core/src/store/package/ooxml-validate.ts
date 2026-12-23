@@ -1,4 +1,4 @@
-import { changedChildren } from './child-edits.ts';
+import { childSplices, comparedChildren, type ChildSplices } from './child-edits.ts';
 import { hasParsedPaths } from './ooxml-read-metadata.ts';
 // OOXML part invariant validation.
 //
@@ -212,6 +212,20 @@ function drawingParent(parent?: OoxmlElement): DrawingParentContext | undefined 
   };
 }
 
+/** The children of the changed ranges by id, the first one for an id that stands twice. */
+function removedChildren(
+  siblings: readonly OoxmlNode[],
+  splices: ChildSplices
+): Map<string, OoxmlNode> {
+  const removed = new Map<string, OoxmlNode>();
+  for (const { from, to } of splices)
+    for (let index = from; index < to; index += 1) {
+      const sibling = siblings[index]!;
+      if (!removed.has(sibling.id)) removed.set(sibling.id, sibling);
+    }
+  return removed;
+}
+
 function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvariantResult {
   const issues: OoxmlInvariantIssue[] = [];
   // The reader assigned unique paths only on an unrepaired tree. A copy,
@@ -323,6 +337,24 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
         report('invalid-qname', node.id);
       }
 
+    // Children may prune only when THIS node's paired predecessor declares the very same
+    // binding array (reference identity — the spine rebuild spreads it through), so the
+    // inherited context every child sees is provably what its predecessor saw.
+    const childContext =
+      priorContext &&
+      priorNode !== undefined &&
+      priorNode.kind !== 'textValue' &&
+      priorNode.namespaceBindings === node.namespaceBindings;
+    const siblings = childContext ? (priorNode as OoxmlElement).children : undefined;
+    // Edits inside a paragraph replace it whole, so its own list has no record to follow.
+    const splicesOf = node.kind === 'paragraph' ? comparedChildren : childSplices;
+    const splices = siblings && splicesOf(siblings, node.children);
+    // The rule for w:body (CT_Body, §17.2.2) judges each child alone, so the kept ones hold.
+    const judged =
+      splices && node.kind === 'body' && priorNode?.kind === 'body'
+        ? splices.flatMap(({ nextFrom, nextTo }) => node.children.slice(nextFrom, nextTo))
+        : node.children;
+
     if (node.kind !== 'generic') {
       const [namespaceUri, localName] = expected!;
       const localNameOk =
@@ -347,42 +379,34 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
               drawingParent(parent)
             )
           : !knownAttributesAreValid(node.kind, node.attributes) ||
-            !validKnownKind(node.kind, node.children))
+            !validKnownKind(node.kind, judged))
       )
         report('known-node-invariant', node.id);
     }
 
-    // Children may prune only when THIS node's paired predecessor declares the very same
-    // binding array (reference identity — the spine rebuild spreads it through), so the
-    // inherited context every child sees is provably what its predecessor saw.
-    const childContext =
-      priorContext &&
-      priorNode !== undefined &&
-      priorNode.kind !== 'textValue' &&
-      priorNode.namespaceBindings === node.namespaceBindings;
-    // Most w:p edits (CT_P, ECMA-376 Part 1 §17.3.1.22) keep their sibling
-    // order. Pair equal ids directly. Only a moved child needs the lookup map.
-    const siblings = childContext ? (priorNode as OoxmlElement).children : undefined;
-    let priorChildren: Map<string, OoxmlNode> | undefined;
-    const replaced = siblings && changedChildren(siblings, node.children, node.children.length);
-    const visited = replaced?.length ?? node.children.length;
-    for (let visit = 0; visit < visited; visit += 1) {
-      const index = replaced ? replaced[visit]! : visit;
-      const child = node.children[index]!;
-      let prior = siblings?.[index];
-      if (siblings && prior === child) continue;
-      if (siblings && prior?.id !== child.id) {
-        if (!priorChildren) {
-          priorChildren = new Map();
-          for (const sibling of siblings) {
-            if (!priorChildren.has(sibling.id)) priorChildren.set(sibling.id, sibling);
-          }
-        }
-        prior = priorChildren.get(child.id);
-      }
+    const visit = (index: number, prior: OoxmlNode | undefined): void => {
       indexTrail.push(index);
-      walk(child, bindings, prior, childContext, node);
+      walk(node.children[index]!, bindings, prior, childContext, node);
       indexTrail.pop();
+    };
+    if (!siblings || !splices) {
+      for (let index = 0; index < node.children.length; index += 1) visit(index, undefined);
+      return;
+    }
+    // Most edits of w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) keep the order of its siblings, so
+    // a changed child is found at its own distance. A moved one needs the lookup by id.
+    let removed: Map<string, OoxmlNode> | undefined;
+    for (const { from, to, nextFrom, nextTo } of splices) {
+      for (let index = nextFrom; index < nextTo; index += 1) {
+        const id = node.children[index]!.id;
+        const beside = from + index - nextFrom;
+        let prior = beside < to ? siblings[beside] : undefined;
+        if (prior?.id !== id) {
+          removed ??= removedChildren(siblings, splices);
+          prior = removed.get(id);
+        }
+        visit(index, prior);
+      }
     }
   };
 

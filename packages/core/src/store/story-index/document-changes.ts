@@ -7,7 +7,10 @@ import { ORIGIN_IDS } from '../registry/frozen-ids.ts';
 import type { DocumentChange } from './story-change.ts';
 import { relateStories, storyChanges } from './story-changes.ts';
 import { PLAIN_ROLE, type ParagraphRoles } from './story-facts.ts';
+import type { ListItem } from './list-state.ts';
+import { ListNumbers, type ListCounters } from './list-numbers.ts';
 import { StoryIndexer, type StoryIndex } from './story-index.ts';
+import { isContinued, type StoryPlace } from './story-places.ts';
 
 type Resource = DocumentChange['resources'] extends ReadonlySet<infer Name> ? Name : never;
 
@@ -31,7 +34,12 @@ const ORIGINS: Readonly<Record<string, DocumentChange['origin']>> = {
 /** Reads the styles and the numbering of a package for its paragraphs. */
 export type ParagraphRolesOf = (pkg: OoxmlPackage) => ParagraphRoles;
 
-const plainRoles: ParagraphRolesOf = () => () => PLAIN_ROLE;
+/** Without a reader of the styles: the records need roles, but nobody may read them. */
+const NO_ROLES: ParagraphRoles = {
+  of: () => PLAIN_ROLE,
+  changedSince: () => new Set(),
+  continuedCells: () => new Set(),
+};
 
 /** What the next undo restores: a whole package, or one story part of it. */
 export interface UndoTarget {
@@ -47,24 +55,83 @@ function relateToUndo({ pkg: target, part }: UndoTarget, pkg: OoxmlPackage): voi
   for (const { old, now } of parts) if (old && now) relateStories(old, now);
 }
 
+/** A paragraph's place in its list, and the nine counters after it. */
+export interface CountedItem {
+  readonly item: ListItem;
+  readonly counters: ListCounters;
+}
+
 /** The change records and story indexes of one open document. */
 export class DocumentChanges {
   private indexer: StoryIndexer;
   /** By the id of the story root; only stories that a reader asked for. */
   private readonly indexes = new Map<string, StoryIndex>();
+  private readonly numbers = new Map<string, ListNumbers>();
 
   constructor(
     private pkg: OoxmlPackage,
-    private readonly rolesOf: ParagraphRolesOf = plainRoles
+    private rolesOf: ParagraphRolesOf | undefined
   ) {
-    this.indexer = new StoryIndexer(rolesOf(pkg));
+    this.indexer = new StoryIndexer(rolesOf ? rolesOf(pkg) : NO_ROLES);
+  }
+
+  /**
+   * Read what the styles and the numbering say of a paragraph through `rolesOf`. The first reader
+   * stays: a second view of the document finds the indexes of the first.
+   */
+  readRoles(rolesOf: ParagraphRolesOf): void {
+    if (this.rolesOf) return;
+    this.rolesOf = rolesOf;
+    this.indexer = new StoryIndexer(rolesOf(this.pkg));
+    this.indexes.clear();
+    this.numbers.clear();
   }
 
   /** The index of a story in the version that the last record leads to. */
   story(root: OoxmlElement): StoryIndex {
+    if (!this.rolesOf)
+      throw new Error('The story index needs a reader of the styles: DocumentChanges.readRoles.');
     const index = this.indexer.of(root, this.indexes.get(root.id));
     this.indexes.set(root.id, index);
     return index;
+  }
+
+  /**
+   * The list item at a place of a story, with the counters after it. Null for a paragraph that
+   * counts in no list. A story with `listExceptions` needs a walk instead.
+   */
+  listCounters(root: OoxmlElement, place: StoryPlace): CountedItem | null {
+    const story = this.story(root);
+    const { node, facts } = place.block;
+    if (node.kind !== 'paragraph' || isContinued(place)) return null;
+    const item = this.indexer.roles.of(node).list;
+    if (item === undefined) void facts.lists.used;
+    if (!item) return null;
+    let numbers = this.numbers.get(root.id);
+    if (!numbers) {
+      numbers = new ListNumbers((at) =>
+        at.block.node.kind === 'paragraph'
+          ? (this.indexer.roles.of(at.block.node).list ?? null)
+          : null
+      );
+      numbers.follow(story);
+      this.numbers.set(root.id, numbers);
+    }
+    return { item, counters: numbers.at(place, item) };
+  }
+
+  /** Other styles or numbering: read the paragraphs again that use what really changed. */
+  private moveRoles(pkg: OoxmlPackage): void {
+    if (!this.rolesOf) return;
+    const roles = this.rolesOf(pkg);
+    const changed = roles.changedSince(this.indexer.roles);
+    this.indexer = new StoryIndexer(roles);
+    // The items are other objects now, and a `w:num` can restart where it did not before.
+    if (changed?.size !== 0) this.numbers.clear();
+    for (const [story, index] of this.indexes) {
+      if (changed) this.indexes.set(story, this.indexer.adopt(index, changed));
+      else this.indexes.delete(story);
+    }
   }
 
   /** The record from the last version to `pkg`, which is the last version from now on. */
@@ -90,18 +157,21 @@ export class DocumentChanges {
     if (before.partBytes !== pkg.partBytes && mediaChanged(before.partBytes, pkg.partBytes))
       resources.add('media');
     const previousIndexer = this.indexer;
-    const rolesChanged = resources.has('styles') || resources.has('numbering');
-    if (rolesChanged) {
-      this.indexer = new StoryIndexer(this.rolesOf(pkg));
-      this.indexes.clear();
-    }
+    if (resources.has('styles') || resources.has('numbering') || resources.has('settings'))
+      this.moveRoles(pkg);
     const stories = changed.flatMap(({ old, now }) =>
       storyChanges(old, now, this.indexer, previousIndexer)
     );
-    for (const { change, root } of stories) {
+    for (const { change, root, restarts } of stories) {
       const index = this.indexes.get(change.story);
-      if (index && root) this.indexes.set(change.story, this.indexer.of(root, index));
-      else this.indexes.delete(change.story);
+      if (!index || !root) {
+        this.indexes.delete(change.story);
+        this.numbers.delete(change.story);
+        continue;
+      }
+      const next = this.indexer.of(root, index);
+      this.indexes.set(change.story, next);
+      this.numbers.get(change.story)?.follow(next, restarts);
     }
     if (commit.undoTo) relateToUndo(commit.undoTo, pkg);
     return {

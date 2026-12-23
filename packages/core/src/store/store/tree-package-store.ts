@@ -21,7 +21,7 @@ import { capturePackageSelections, selectionForHistory } from './package-history
 // note lifecycle ops commit through `applyLifecycleOp` with atomic package undo/redo.
 
 import type { OoxmlElement, OoxmlPart } from '../package/ooxml-tree.ts';
-import { DocumentChanges } from '../story-index/document-changes.ts';
+import { DocumentChanges, type ParagraphRolesOf } from '../story-index/document-changes.ts';
 import { packageUndoTarget } from './package-undo-target.ts';
 import type { StoryIndex } from '../story-index/story-index.ts';
 import type { ContentLockPolicy } from '../package/ooxml-edit.ts';
@@ -307,6 +307,11 @@ export class TreePackageStore {
       result: next,
     };
     return next;
+  }
+
+  /** Tell the story index how to read the styles. Without it {@link storyIndex} throws. @internal */
+  readParagraphRoles(rolesOf: ParagraphRolesOf): void {
+    this.changes.readRoles(rolesOf);
   }
 
   /**

@@ -87,6 +87,8 @@ import {
   insertChildren,
   removeNode,
   replaceChildren,
+  replaceNodeWithAll,
+  spliceChildren,
   replaceNode,
   type EditOptions,
 } from '../package/ooxml-edit.ts';
@@ -1365,8 +1367,7 @@ function applyPlaceholderReplace(
     if (!owner) return { ok: false, reason: 'tree-invariant' };
     const kept = contentControlUnwrapPayload(nextControl);
     if (!kept) return { ok: false, reason: 'tree-invariant' };
-    const children = owner.children.flatMap((child) => (child.id === control.id ? kept : [child]));
-    return fromEdit(replaceChildren(part, owner.id, children, options), {
+    return fromEdit(replaceNodeWithAll(part, control.id, kept, options), {
       ...effect,
       impact: 'flow-structural',
     });
@@ -2376,8 +2377,7 @@ function applySetContentControlValue(
     if (!owner) return { ok: false, reason: 'tree-invariant' };
     const kept = contentControlUnwrapPayload(nextControl);
     if (!kept) return { ok: false, reason: 'tree-invariant' };
-    const children = owner.children.flatMap((child) => (child.id === control.id ? kept : [child]));
-    return fromEdit(replaceChildren(part, owner.id, children, options), effect);
+    return fromEdit(replaceNodeWithAll(part, control.id, kept, options), effect);
   }
 
   return fromEdit(replaceNode(part, control.id, nextControl, options), effect);
@@ -2990,10 +2990,10 @@ function applySplitMany(
     ...paragraph,
     children: strippedPPr ? [strippedPPr, ...pieces[0]!] : pieces[0]!,
   }) as OoxmlNode;
-  const siblings = parent.children.flatMap((child) =>
-    child.id === paragraph.id ? [headParagraph, ...tailParagraphs] : [child]
+  return fromEdit(
+    replaceNodeWithAll(part, paragraph.id, [headParagraph, ...tailParagraphs], options),
+    effect
   );
-  return fromEdit(replaceChildren(part, parent.id, siblings, options), effect);
 }
 
 /**
@@ -3107,9 +3107,9 @@ function applyJoin(
   if (kept.kind === 'paragraph' && isJoinedParagraph(second))
     kept = retireParagraph(kept, nextId, true, isJoinedParagraphKeepingFirst(second));
   const merged = Object.freeze({ ...kept, children: [...kept.children, ...moved] }) as OoxmlNode;
-  const siblings = pair.replaceBy(merged);
   const defer = temporaryControls.length > 0 ? { ...options, deferValidation: true } : options;
-  let result = fromEdit(replaceChildren(part, parent.id, siblings, defer), effect);
+  const both = { from: pair.index, to: pair.index + 2 };
+  let result = fromEdit(spliceChildren(part, parent.id, both, [merged], defer), effect);
   for (const control of temporaryControls) {
     result = finishContentEdit(result, control, options);
   }

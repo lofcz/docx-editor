@@ -29,6 +29,8 @@ export type ChildSplices = readonly ChildSplice[];
 interface Version {
   /** Steps back to other versions, the most useful one first. */
   steps: readonly Step[];
+  /** The list, when something was counted in it. */
+  list?: WeakRefOf<Children>;
   /** Edits since a commit or a comparison, which bounds the versions that a list keeps. */
   depth: number;
 }
@@ -69,13 +71,34 @@ export function recordChildSplices(
   to.depth = cut ? 0 : from.depth + 1;
 }
 
-let derived = 0;
+/** Splices that a comparison of two long lists found, and every step that was joined from them. */
+const compared = new WeakSet<ChildSplices>();
+/** Whether a long list was compared to find these splices, now or in an edit they cover. */
+export const wereCompared = (splices: ChildSplices): boolean => compared.has(splices);
+
+const comparisons = new Map<string, number>();
 /**
- * How often two long lists were compared because no record led from one to the other. Zero for
- * edits through the edit primitives; tests hold that.
+ * How often two long lists were compared, by who asked. The edit primitives that know the place
+ * of their edit are not here; tests hold which edits stay out.
  * @internal
  */
-export const derivedChildSplices = (): number => derived;
+export const childListComparisons = (): ReadonlyMap<string, number> => new Map(comparisons);
+
+/** The splices of a writer that built its list itself and does not say what changed in it. */
+export function comparedByWriter(writer: string, previous: Children, next: Children): ChildSplices {
+  const splices = comparedChildren(previous, next);
+  if (Math.max(previous.length, next.length) >= MIN_RECORDED_CHILDREN) {
+    comparisons.set(writer, (comparisons.get(writer) ?? 0) + 1);
+    compared.add(splices);
+  }
+  return splices;
+}
+
+/** `result` comes from `sources`, so it is compared when one of them is. */
+function carried(result: ChildSplices, ...sources: readonly ChildSplices[]): ChildSplices {
+  if (sources.some((source) => compared.has(source))) compared.add(result);
+  return result;
+}
 
 /** What changed from `previous` to `next`. Lists without a record are compared once. */
 export function childSplices(previous: Children, next: Children): ChildSplices {
@@ -87,12 +110,9 @@ export function childSplices(previous: Children, next: Children): ChildSplices {
   const direct = stepBetween(to, from) ?? reversed(stepBetween(from, to));
   if (direct) return direct;
   const found = pathBetween(to, from) ?? reversed(pathBetween(from, to));
-  let splices: ChildSplices;
-  if (found) splices = exact(found, previous, next);
-  else {
-    derived += 1;
-    splices = comparedChildren(previous, next);
-  }
+  const splices = found
+    ? carried(exact(found, previous, next), found)
+    : comparedByWriter('without a record', previous, next);
   addStep(to, from, splices);
   return splices;
 }
@@ -158,14 +178,18 @@ function joined(steps: readonly ChildSplices[]): ChildSplices {
   while (level.length > 1) {
     const pairs: ChildSplices[] = [];
     for (let at = 0; at < level.length; at += 2)
-      pairs.push(at + 1 < level.length ? joinSplices(level[at]!, level[at + 1]!) : level[at]!);
+      pairs.push(
+        at + 1 < level.length
+          ? carried(joinSplices(level[at]!, level[at + 1]!), level[at]!, level[at + 1]!)
+          : level[at]!
+      );
     level = pairs;
   }
   return level[0] ?? [];
 }
 
 function reversed(splices: ChildSplices | undefined): ChildSplices | undefined {
-  return splices && reverseSplices(splices);
+  return splices && carried(reverseSplices(splices), splices);
 }
 
 /** The same change, seen from the later list. */
@@ -226,6 +250,62 @@ function exact(splices: ChildSplices, previous: Children, next: Children): Child
       return from < to || nextFrom < nextTo ? [{ from, to, nextFrom, nextTo }] : [];
     return comparedWithin(previous, next, from, to, nextFrom, nextTo);
   });
+}
+
+/**
+ * Counts the children of a list that a test holds for, and carries the count to the next version
+ * of the list: it reads the children that an edit changed. The test must always give one answer
+ * for one node.
+ */
+export class ChildCounter {
+  private readonly counts = new WeakMap<Children, number>();
+
+  constructor(private readonly test: (child: OoxmlNode) => boolean) {}
+
+  count(children: Children): number {
+    if (children.length < MIN_RECORDED_CHILDREN) return this.within(children, 0, children.length);
+    let count = this.counts.get(children);
+    if (count === undefined) {
+      count = this.carried(children) ?? this.within(children, 0, children.length);
+      this.counts.set(children, count);
+      versionOf(children).list ??= weakRefOf(children);
+    }
+    return count;
+  }
+
+  private carried(children: Children): number | undefined {
+    for (const previous of earlierLists(children)) {
+      const known = this.counts.get(previous);
+      if (known === undefined) continue;
+      let count = known;
+      for (const { from, to, nextFrom, nextTo } of childSplices(previous, children))
+        count += this.within(children, nextFrom, nextTo) - this.within(previous, from, to);
+      return count;
+    }
+    return undefined;
+  }
+
+  private within(children: Children, from: number, to: number): number {
+    let count = 0;
+    for (let at = from; at < to; at += 1) if (this.test(children[at]!)) count += 1;
+    return count;
+  }
+}
+
+/** Earlier versions of a list that still exist, the nearest first. */
+function* earlierLists(children: Children): Generator<Children, void> {
+  const start = versions.get(children);
+  if (!start) return;
+  const seen = new Set<Version>([start]);
+  for (const version of seen) {
+    if (seen.size > MAX_PATH) return;
+    const list = version === start ? undefined : version.list?.deref();
+    if (list) yield list;
+    for (const step of version.steps) {
+      const target = targetOf(step);
+      if (target) seen.add(target);
+    }
+  }
 }
 
 /** What changed between two lists, by comparing them. */

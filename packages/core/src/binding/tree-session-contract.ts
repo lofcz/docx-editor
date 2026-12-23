@@ -41,6 +41,8 @@ import type { RunPropertyLike, StyleRunDefaults } from './document-run-defaults.
 import type { DocumentTrackingSettings } from '../store/package/tracking-settings.ts';
 import type { DocumentProperties } from '../store/package/document-properties.ts';
 import type { PreparedSave } from '../store/package/prepared-save.ts';
+import type { ParagraphRolesOf } from '../store/story-index/document-changes.ts';
+import type { StoryIndex } from '../store/story-index/story-index.ts';
 import type { HistoryGroup } from '../store/store/history-group.ts';
 
 /**
@@ -186,6 +188,18 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
   beginComposition(scope?: StoryScope): void;
   endComposition(): void;
   subscribe(onChange: (change: TreeModelChange) => void): () => void;
+  /**
+   * Tell the story index how to read the styles. A surface does it when it opens, and the first
+   * reader stays.
+   * @internal
+   */
+  readParagraphRoles(rolesOf: ParagraphRolesOf): void;
+  /**
+   * The blocks of a story in order, with sums, as of the last change. `change.document` of the
+   * change says what differs from the index before it. Throws before the styles have a reader.
+   * @internal
+   */
+  storyIndex(root: OoxmlElement): StoryIndex;
   /** Narrow provider-neutral attachment over this session's canonical package store. */
   collaborationPort(documentId: string): CollaborationDocumentPort;
   /** Serialize the whole package back to DOCX bytes, with what the pages add to it. */

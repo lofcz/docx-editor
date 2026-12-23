@@ -499,6 +499,7 @@ import { createHostOverlays } from './surface-host-overlays.ts';
 export type * from './paginated-surface-contract.ts';
 import { revisionDateNow } from '../automation/revision-date.ts';
 import { createSurfaceRefusalLog } from './surface-refusal-log.ts';
+import { createParagraphRoles } from '../layout/paragraph-roles.ts';
 
 /**
  * Mount a paginated surface over DOCX bytes.
@@ -535,6 +536,7 @@ export function mountPaginatedSurface(
     };
   }
   const session = scopeSession(opened.session, fieldScope);
+  session.readParagraphRoles(createParagraphRoles());
   let unsupportedProjection = createUnsupportedElementProjection(
     validateUnsupportedElementRules(options.unsupportedElementRules ?? [])
   );

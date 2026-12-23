@@ -44,7 +44,10 @@ export interface StoryChange {
    * or another numbering can change every fact that comes from them; `resources` says so.
    */
   readonly facts: ReadonlySet<keyof StoryFacts>;
-  /** A long list was compared to find its splices, because the writer left no record. */
+  /**
+   * A long list was compared to find its splices: at the commit, because the writer left no
+   * record, or by a writer that built the whole list and did not say what it changed.
+   */
   readonly derived: boolean;
 }
 

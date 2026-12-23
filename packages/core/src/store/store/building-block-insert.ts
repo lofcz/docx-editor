@@ -5,7 +5,7 @@
 // and the store lands it. Nodes are cloned with fresh ids and fresh paragraph identities, so
 // two picks of the same block never collide and the journal replays the same primitives.
 
-import { createNodeIdAllocator, replaceChildren, replaceNode } from '../package/ooxml-edit.ts';
+import { createNodeIdAllocator, replaceNode, replaceNodeWithAll } from '../package/ooxml-edit.ts';
 import type { EditOptions } from '../package/ooxml-edit.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { buildingBlockBodyRefusal } from './building-block-safety.ts';
@@ -177,8 +177,7 @@ export function applyInsertBuildingBlock(
     if (!owner) return { ok: false, reason: 'tree-invariant' };
     const kept = contentControlUnwrapPayload(nextControl);
     if (!kept) return { ok: false, reason: 'tree-invariant' };
-    const siblings = owner.children.flatMap((child) => (child.id === control.id ? kept : [child]));
-    return fromEdit(replaceChildren(bound, owner.id, siblings, options), effect);
+    return fromEdit(replaceNodeWithAll(bound, control.id, kept, options), effect);
   }
   return fromEdit(replaceNode(bound, control.id, nextControl, options), effect);
 }

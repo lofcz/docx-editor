@@ -9,7 +9,7 @@ import {
 } from './ooxml-index-storage.ts';
 import { derivedParentId, diffPatch, indexedNode, parentIdOf } from './ooxml-index-patch.ts';
 import { hasParsedPaths, namesParent } from './ooxml-read-metadata.ts';
-import { comparedChildren, recordChildSplices } from './child-edits.ts';
+import { comparedByWriter, recordChildSplices, type ChildSplices } from './child-edits.ts';
 import { carryElementTreeKeys } from './subtree-memo-policy.ts';
 import { carryControlsAcrossTextEdit } from './content-control-nodes.ts';
 import type { FieldResultsMode } from './field-result-mode.ts';
@@ -590,7 +590,10 @@ export function namespaceScopeAt(part: OoxmlPart, node: OoxmlNode | null): Map<s
   return scope;
 }
 
-/** Replace one node's children wholesale. */
+/**
+ * Replace one node's children wholesale. The new list is compared with the old one to find what
+ * changed; a writer that knows the place calls {@link spliceChildren}.
+ */
 export function replaceChildren(
   part: OoxmlPart,
   nodeId: string,
@@ -601,14 +604,81 @@ export function replaceChildren(
   if (!target || target.kind === 'textValue') {
     return { ok: false, issues: [{ code: 'known-node-invariant', path: nodeId, nodeId }] };
   }
-  const scope = namespaceScopeAt(part, target);
   // Joining w:p siblings (CT_P, §17.3.1.22) in a wide w:body
   // (CT_Body, §17.2.2) changes only two positions. Unchanged ends already
   // have the right parent, namespace scope and ids. Like diffPatch, only
   // inspect the changed window when every old id has one owner.
-  const { first, oldPast, newPast } = partIndexes.get(part.root)?.uniqueIds
+  const window = partIndexes.get(part.root)?.uniqueIds
     ? changedChildren(target.children, children)
     : { first: 0, oldPast: target.children.length, newPast: children.length };
+  return replaceWindow(part, target, children, window, options, (next) =>
+    comparedByWriter(`replaceChildren of ${target.localName}`, target.children, next)
+  );
+}
+
+/**
+ * Replace the children `[from, to)` of a node with `nodes`. Reads only those, so it costs the
+ * same in a long list as in a short one.
+ */
+export function spliceChildren(
+  part: OoxmlPart,
+  nodeId: string,
+  range: { readonly from: number; readonly to: number },
+  nodes: readonly OoxmlNode[],
+  options?: EditOptions
+): OoxmlEditResult {
+  const target = findNode(part, nodeId);
+  const { from, to } = range;
+  if (
+    !target ||
+    target.kind === 'textValue' ||
+    from < 0 ||
+    to < from ||
+    to > target.children.length
+  )
+    return { ok: false, issues: [{ code: 'known-node-invariant', path: nodeId, nodeId }] };
+  const siblings: readonly OoxmlNode[] = target.children;
+  const children = [...siblings.slice(0, from), ...nodes, ...siblings.slice(to)];
+  // An id that stands twice can also stand outside the range.
+  if (!partIndexes.get(part.root)?.uniqueIds)
+    return replaceChildren(part, nodeId, children, options);
+  const nextTo = from + nodes.length;
+  return replaceWindow(
+    part,
+    target,
+    children,
+    { first: from, oldPast: to, newPast: nextTo },
+    options,
+    () => (to > from || nodes.length > 0 ? [{ from, to, nextFrom: from, nextTo }] : [])
+  );
+}
+
+/** Replace one node with several, or with none, in its place among its siblings. */
+export function replaceNodeWithAll(
+  part: OoxmlPart,
+  nodeId: string,
+  nodes: readonly OoxmlNode[],
+  options?: EditOptions
+): OoxmlEditResult {
+  const node = findNode(part, nodeId);
+  const parent = node && parentNodeOf(part, nodeId);
+  const from = parent ? parent.children.findIndex((child) => child === node) : -1;
+  if (!parent || from < 0)
+    return { ok: false, issues: [{ code: 'known-node-invariant', path: nodeId, nodeId }] };
+  return spliceChildren(part, parent.id, { from, to: from + 1 }, nodes, options);
+}
+
+/** {@link replaceChildren} when only `window` of the two lists can differ. */
+function replaceWindow(
+  part: OoxmlPart,
+  target: OoxmlElement,
+  children: readonly OoxmlNode[],
+  { first, oldPast, newPast }: ReturnType<typeof changedChildren>,
+  options: EditOptions | undefined,
+  splicesOf: (children: readonly OoxmlNode[]) => ChildSplices
+): OoxmlEditResult {
+  const nodeId = target.id;
+  const scope = namespaceScopeAt(part, target);
   const kept = new Set<OoxmlNode>();
   for (let i = first; i < oldPast; i++) kept.add(target.children[i]!);
   const incoming: OoxmlNode[] = [];
@@ -626,7 +696,7 @@ export function replaceChildren(
     for (let i = 0; i < normalized.length; i++) copy[first + i] = normalized[i]!;
     children = copy;
   }
-  recordChildSplices(target.children, children, comparedChildren(target.children, children));
+  recordChildSplices(target.children, children, splicesOf(children));
   const result = finish(rebuild(part, nodeId, withChildren(target, children)), options);
   if (result.ok) {
     captureReplaceChildren(target, children, knownIds);

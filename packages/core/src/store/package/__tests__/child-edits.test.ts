@@ -4,7 +4,7 @@ import {
   childSplices,
   commitChildSplices,
   comparedChildren,
-  derivedChildSplices,
+  childListComparisons,
   recordChildSplices,
   reverseSplices,
   type ChildSplices,
@@ -42,8 +42,11 @@ function edited(part: OoxmlPart, index: number): OoxmlPart {
   return result.part;
 }
 
+const compared = (): number =>
+  [...childListComparisons().values()].reduce((sum, count) => sum + count, 0);
+
 /** The answer of a plain comparison of the two lists. */
-const compared = (previous: readonly OoxmlNode[], next: readonly OoxmlNode[]) =>
+const different = (previous: readonly OoxmlNode[], next: readonly OoxmlNode[]) =>
   next.flatMap((node, index) => (node === previous[index] ? [] : [index]));
 
 /** `list` with a count of the items read from it. */
@@ -84,7 +87,7 @@ describe('changed children', () => {
       history.push(edited(from, random(200)));
       const a = blocksOf(history[random(history.length)]!);
       const b = blocksOf(history[random(history.length)]!);
-      expect(changedChildren(a, b, 200)).toEqual(compared(a, b));
+      expect(changedChildren(a, b, 200)).toEqual(different(a, b));
     }
   });
 
@@ -174,7 +177,8 @@ describe('splices of a child list', () => {
   }
 
   test('random edits, commits and undone states give the change between any two of them', () => {
-    const before = derivedChildSplices();
+    const before = compared();
+    const wholeBefore = childListComparisons().get('replaceChildren of body') ?? 0;
     const committed = [document(260)];
     for (let commit = 0; commit < 120; commit += 1) {
       const base = committed[random(5) === 0 ? random(committed.length) : committed.length - 1]!;
@@ -189,7 +193,9 @@ describe('splices of a child list', () => {
       expect(childSplices(blocksOf(part), blocksOf(base))).toEqual(reverseSplices(splices));
       committed.push(part);
     }
-    expect(derivedChildSplices()).toBe(before);
+    // Only the writer that hands over a whole list compares.
+    const whole = childListComparisons().get('replaceChildren of body') ?? 0;
+    expect(compared() - before).toBe(whole - wholeBefore);
     for (let pair = 0; pair < 200; pair += 1) {
       const a = blocksOf(committed[random(committed.length)]!);
       const b = blocksOf(committed[random(committed.length)]!);
@@ -200,24 +206,24 @@ describe('splices of a child list', () => {
   test('a list without a record is compared once', () => {
     const list = blocksOf(document(100));
     const other = [...list.slice(0, 20), paragraph(list[0]!), ...list.slice(40), list[30]!];
-    const before = derivedChildSplices();
+    const before = compared();
     const splices = childSplices(list, other);
     expect(splices).toEqual([
       { from: 20, to: 40, nextFrom: 20, nextTo: 21 },
       { from: 100, to: 100, nextFrom: 81, nextTo: 82 },
     ]);
     expect(childSplices(other, list)).toEqual(reverseSplices(splices));
-    expect(derivedChildSplices()).toBe(before + 1);
+    expect(compared()).toBe(before + 1);
   });
 
   test('three thousand edits of one transaction are one step after the commit', () => {
     const base = document(3000);
     let part = base;
     for (let at = 0; at < 3000; at += 1) part = edited(part, (at * 7) % 3000);
-    const before = derivedChildSplices();
+    const before = compared();
     expect(commitChildSplices(blocksOf(base), blocksOf(part))).toEqual([
       { from: 0, to: 3000, nextFrom: 0, nextTo: 3000 },
     ]);
-    expect(derivedChildSplices()).toBe(before);
+    expect(compared()).toBe(before);
   });
 });
