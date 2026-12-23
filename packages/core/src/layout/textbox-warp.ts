@@ -43,7 +43,7 @@ function glyphsOf(
 ): ArtLine & { readonly looks: readonly Look[] } {
   const parts: Rings[] = [];
   const looks: Look[] = [];
-  let ink: ArtLine['ink'] | null = null;
+  const inks: NonNullable<ArtLine['ink']>[] = [];
   for (const { text, style: own, fontSlot, box: place } of spans) {
     const style = styleForFontSlot(own, fontSlot);
     const outline = text.trim()
@@ -60,13 +60,17 @@ function glyphsOf(
       strokeHex: style.textOutline?.color ?? null,
       strokeWidthPt: style.textOutline?.widthPt ?? 0,
     });
-    ink = {
-      left: Math.min(ink?.left ?? Infinity, place.x + left),
-      top: Math.min(ink?.top ?? Infinity, top),
-      right: Math.max(ink?.right ?? -Infinity, place.x + right),
-      bottom: Math.max(ink?.bottom ?? -Infinity, bottom),
-    };
+    inks.push({ left: place.x + left, top, right: place.x + right, bottom });
   }
+  const ink =
+    inks.length === 0
+      ? null
+      : {
+          left: Math.min(...inks.map(({ left }) => left)),
+          top: Math.min(...inks.map(({ top }) => top)),
+          right: Math.max(...inks.map(({ right }) => right)),
+          bottom: Math.max(...inks.map(({ bottom }) => bottom)),
+        };
   return { parts, looks, ink, baseline: box.y + baseline };
 }
 
