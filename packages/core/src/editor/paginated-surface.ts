@@ -50,7 +50,7 @@ import { createCaretComplexScriptResolver } from './surface-complex-script.ts';
 import { applySurfaceStrings, createEditablePages } from './surface-accessibility.ts';
 import { refreshWriteBlocked, registerRefreshComposition } from './refresh-write-guard.ts';
 import { queuedFlush } from './surface-queued-flush.ts';
-import { showStandingSheets } from './sheets-in-view.ts';
+import { shownRecord, showStandingSheets } from './sheets-in-view.ts';
 import { createWaitingSheets, type ScrolledBy, type SheetSplit } from './surface-waiting-sheets.ts';
 import { waitingPagesOf } from '../output/semantic-paint-retained.ts';
 import type { SheetBand } from '../output/semantic-paint-sheets.ts';
@@ -3056,7 +3056,9 @@ export function mountPaginatedSurface(
   let materializedExtent: SurfaceExtent | undefined;
   const waitingSheets = createWaitingSheets({
     timers,
+    rest: writerRest,
     inputPending: () => hasPendingBrowserInput(false),
+    shown: (index) => shownRecord(pagesLayer, index),
     paint: fieldScope.wrap(() => {
       if (!destroyed) followViewport(true);
     }),
@@ -3071,6 +3073,12 @@ export function mountPaginatedSurface(
     seenTop = top;
     return caretView.placed(top) ? 'caret' : 'reader';
   }
+  /** Whether a paint can leave sheets for later at all, whatever was painted before. */
+  function sheetsCanWait(): boolean {
+    return (
+      openingBlockLimit === null && !hfScope?.getActive() && paintObservers.sheetsCanWait()
+    );
+  }
   /** The sheets that a paint leaves for later, or null when it paints all of them. */
   function sheetsForLater(
     scrolled: ScrolledBy | null,
@@ -3082,10 +3090,8 @@ export function mountPaginatedSurface(
       !materializedSet ||
       !paintedLayout ||
       paintedScale !== scale ||
-      openingBlockLimit !== null ||
-      hfScope?.getActive() ||
       fontMinimumChanged() ||
-      !paintObservers.sheetsCanWait()
+      !sheetsCanWait()
     )
       return null;
     let bands: ReadonlyMap<number, SheetBand> | undefined;
@@ -3104,6 +3110,7 @@ export function mountPaginatedSurface(
       scrolled,
       down: scrolledDown,
       leaves: viewLeaves(),
+      settled: !layoutPending(),
     });
     return bands ? { ...split, bands } : split;
   }
@@ -3252,7 +3259,7 @@ export function mountPaginatedSurface(
       disclosureScroll?.top,
       caretPage
     );
-    if (!later) waitingSheets.done();
+    if (!later) waitingSheets.done(sheetsCanWait());
     materializedSet = later?.painted ?? viewportSet;
     // Shared furniture: keep the visual occurrence on a built page before paint marks
     // `data-docx-hf-active`, so scroll cannot leave the caret host on a dematerialized sheet.
@@ -3313,7 +3320,6 @@ export function mountPaginatedSurface(
     if (later) {
       const left = waitingPagesOf(pagesLayer);
       waitingSheets.left(left, builtMs);
-      if (written) waitingSheets.typed();
       // A host puts its elements on a sheet in view also while that shows a part.
       const away = [...left].filter((index) => !later.painted.has(index));
       if (away.length > 0) waitingPages = new Set(away);

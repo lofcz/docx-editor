@@ -1,19 +1,25 @@
-// A key paints the sheets in view. One beside them that changed waits for a pause, a scroll, or
-// the caret, and then shows the same as a sheet painted from the start.
+// A key paints the sheets in view. One beside them that changed waits for the rest of the writer, a
+// scroll, or the caret, and then shows the same as a sheet painted from the start. The rest also
+// builds the sheets that are missing.
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
 import { afterEach, expect, test } from 'bun:test';
 import { createDocxEditor } from '../docx-editor.ts';
 import { paintSemanticLayout } from '../../output/semantic-paint.ts';
+import { setDeferredLayoutForTest } from '../surface-deferred-layout.ts';
 import type { SurfacePaintObserver } from '../surface-paint-observer.ts';
 import { docx } from './paginated-surface-fixtures.ts';
 import { checkPaintedText } from './painted-text-check.ts';
 
-/** Paragraph 35 stands in a content control on the second sheet. */
-const body = (length: number): string =>
+/** Paragraph 35 stands in a content control on the second sheet. `runs` make a line heavier. */
+const body = (length: number, runs: number): string =>
   Array.from({ length }, (_, index) => {
-    const paragraph = `<w:p><w:r><w:t>paragraph ${index}</w:t></w:r></w:p>`;
+    const more = Array.from(
+      { length: runs - 1 },
+      (_, at) => `<w:r>${at % 2 ? '' : '<w:rPr><w:b/></w:rPr>'}<w:t>${at}</w:t></w:r>`
+    ).join('');
+    const paragraph = `<w:p><w:r><w:t>paragraph ${index}</w:t></w:r>${more}</w:p>`;
     return index === 35
       ? `<w:sdt><w:sdtPr><w:alias w:val="Box"/><w:id w:val="7"/></w:sdtPr><w:sdtContent>${paragraph}</w:sdtContent></w:sdt>`
       : paragraph;
@@ -25,7 +31,7 @@ afterEach(() => {
 });
 
 /** An editor whose view shows the middle of the second sheet, with the caret there. */
-function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
+function mount(observer?: SurfacePaintObserver, paragraphs = 200, runs = 1) {
   const scroller = document.createElement('div');
   scroller.className = 'docx-editor__scroll-container';
   const container = document.createElement('div');
@@ -44,7 +50,7 @@ function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
       configurable: true,
     },
   });
-  const editor = createDocxEditor({ container, document: docx(body(paragraphs)) });
+  const editor = createDocxEditor({ container, document: docx(body(paragraphs, runs)) });
   const surface = editor.surface!;
   cleanups.push(() => {
     editor.destroy();
@@ -87,7 +93,7 @@ function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
-test('an Enter leaves the sheet out of view until the reader scrolls', async () => {
+test('an Enter leaves the sheet out of view until the reader scrolls or the writer rests', async () => {
   const { surface, scroller, sheet, text, fresh, built } = mount();
   await built(2);
   const before = text(2);
@@ -102,12 +108,90 @@ test('an Enter leaves the sheet out of view until the reader scrolls', async () 
   surface.splitParagraph();
   expect(text(1)).toBe(fresh(1));
   expect(text(2)).toBe(before);
-  // No clock paints it. The first bit of a scroll does, before the sheet comes into view.
-  await pause(400);
-  expect(text(2)).toBe(before);
+  for (const letter of 'letters') {
+    await pause(10);
+    surface.type(letter);
+    expect(text(2)).toBe(before);
+  }
+  // The first bit of a scroll paints it, before the sheet comes into view.
   scroller.scrollTop += 1;
   await built(2);
   expect(sheet(2)).toBe(element);
+  // And so does the rest, when nobody scrolls. A sheet that an undo brings back stays as it is.
+  surface.splitParagraph();
+  const [old, paragraph] = [text(2), element.querySelector('.docx-paragraph-fragment')];
+  expect(old).not.toBe(fresh(2));
+  await pause(450);
+  expect(text(2)).toBe(old);
+  surface.undo();
+  expect(fresh(2)).toBe(old);
+  expect(element.querySelector('.docx-paragraph-fragment')).toBe(paragraph);
+  surface.splitParagraph();
+  surface.splitParagraph();
+  expect(text(2)).not.toBe(fresh(2));
+  await built(2);
+  expect(sheet(2)).toBe(element);
+});
+
+/** Until every sheet but those near the view has been built and rests. */
+async function complete(sheet: (index: number) => HTMLElement | undefined, count: number) {
+  const open = () =>
+    Array.from({ length: count }, (_, index) => sheet(index)).filter(
+      (element) =>
+        element?.dataset.materialized !== 'true' || element.hasAttribute('data-docx-unfinished')
+    ).length;
+  for (let step = 0; step < 1000 && open() > 0; step += 1) await pause(5);
+  expect(open()).toBe(0);
+  // The last one rests with the paint after it.
+  await pause(100);
+}
+
+test('the rest builds the sheets of a lesson, and a first jump paints nothing before the frame', async () => {
+  let paints = 0;
+  const { surface, goTo, sheet, text, fresh, wrong } = mount(
+    { afterPaint: () => void (paints += 1) },
+    170
+  );
+  const count = surface.layout().pages.length;
+  expect(count).toBe(7);
+  await complete(sheet, count);
+  for (let index = 0; index < count; index += 1) expect(text(index)).toBe(fresh(index));
+  for (const index of [4, 5, 6]) expect(sheet(index).hasAttribute('data-docx-rests')).toBe(true);
+  expect(sheet(1).hasAttribute('data-docx-rests')).toBe(false);
+  // Then the surface rests, too.
+  const before = paints;
+  await pause(400);
+  expect(paints).toBe(before);
+  goTo(6);
+  await frame();
+  expect(paints).toBe(before);
+  expect(sheet(6).hasAttribute('data-docx-rests')).toBe(false);
+  expect(wrong()).toBe(null);
+});
+
+test('a key ends the building until the next rest, and what an edit changed is brought up to date', async () => {
+  let paints = 0;
+  const { surface, sheet, text, fresh } = mount({ afterPaint: () => void (paints += 1) }, 170);
+  const begun = () => sheet(4)?.hasAttribute('data-docx-unfinished') || !!text(4);
+  for (let step = 0; step < 1000 && !begun(); step += 1) await pause(1);
+  // Between keys that follow each other nothing is painted.
+  for (const letter of 'letters') {
+    surface.type(letter);
+    const typed = paints;
+    await pause(20);
+    expect(paints).toBe(typed);
+  }
+  await complete(sheet, 7);
+  // An Enter moves a line over every page break below it, also when those pages are laid out later.
+  const body = sheet(5);
+  const restore = setDeferredLayoutForTest(1, 0);
+  cleanups.push(restore);
+  surface.splitParagraph();
+  surface.type('b');
+  expect(text(5)).not.toBe(fresh(5));
+  for (let step = 0; step < 1000 && text(6) !== fresh(6); step += 1) await pause(5);
+  for (let index = 0; index < 7; index += 1) expect(text(index)).toBe(fresh(index));
+  expect(sheet(5)).toBe(body);
 });
 
 test('an undo that brings a line back over the page break leaves the sheet finished', async () => {
@@ -176,12 +260,13 @@ test('a scroll and the caret bring a waiting sheet up to date at once', async ()
 
 test('a scroll paints what is in view, and the next sheet grows after each frame', async () => {
   const frames: (ReadonlySet<number> | undefined)[] = [];
-  const { surface, goTo, sheet, text, fresh, built, wrong } = mount({
+  const host: SurfacePaintObserver = {
     leavesWaitingPages: true,
     beforePaint() {},
     afterPaint: ({ waitingPages }) => void frames.push(waitingPages),
-  });
-  // At once, while a step still has its first size. A later one can hold a whole sheet of short lines.
+  };
+  // The first step takes a sheet of plain lines whole. These are a little too heavy for it.
+  const { surface, goTo, sheet, text, fresh, built, wrong } = mount(host, 200, 9);
   goTo(3);
   await frame();
   const seen: string[] = [];
@@ -205,8 +290,6 @@ test('a scroll paints what is in view, and the next sheet grows after each frame
   // A host does not hear of the sheet as a finished one before it is.
   expect(frames.some((waiting) => waiting?.has(4))).toBe(true);
   await built(2);
-  // The first sheet, which the view left, rests with what it showed.
-  expect([...frames.at(-1)!]).toEqual([0]);
 
   // Keys go on while a sheet grows, and it ends with the text of the last layout.
   goTo(5);
@@ -323,33 +406,28 @@ test('a jump back to a sheet that stands paints nothing before the frame', async
   expect(paints).toBe(last);
 });
 
-test('typed letters let the resting sheets go, and an Enter alone does not', async () => {
-  const { surface, goTo, sheet, text, fresh, built } = mount(undefined, 170);
-  const count = surface.layout().pages.length;
-  const resting = () => {
-    const all = Array.from({ length: count }, (_, index) => sheet(index));
-    return all.filter((element) => element?.hasAttribute('data-docx-rests')).length;
+test('typed letters leave the resting sheets in the page', async () => {
+  const frames: (ReadonlySet<number> | undefined)[] = [];
+  const host: SurfacePaintObserver = {
+    leavesWaitingPages: true,
+    beforePaint() {},
+    afterPaint: ({ waitingPages }) => void frames.push(waitingPages),
   };
-  for (const index of [6, 4, 1]) {
-    goTo(index);
-    // The surface follows a scroll in the next frame, also to a sheet that stands already.
+  const { surface, sheet, text, fresh } = mount(host, 170);
+  await complete(sheet, 7);
+  // A host hears that they are out of its hands.
+  expect([4, 5, 6].every((index) => frames.at(-1)?.has(index))).toBe(true);
+  const elements = [4, 5, 6].map((index) => sheet(index).querySelector('.docx-paragraph-fragment'));
+  for (const letter of 'abc') {
+    surface.type(letter);
     await frame();
-    await frame();
-    await built(index);
   }
-  const before = resting();
-  expect(before).toBeGreaterThan(1);
-  surface.splitParagraph();
-  await pause(100);
-  expect(resting()).toBe(before);
-  // The letter itself drops none. The frames after it do.
-  surface.type('a');
-  expect(resting()).toBe(before);
-  for (let step = 0; step < 200 && resting() > 0; step += 1) await pause(5);
-  expect(resting()).toBe(0);
+  await pause(400);
   expect(text(1)).toBe(fresh(1));
-  goTo(6);
-  await built(6);
+  for (const [at, index] of [4, 5, 6].entries()) {
+    expect(sheet(index).hasAttribute('data-docx-rests')).toBe(true);
+    expect(sheet(index).querySelector('.docx-paragraph-fragment')).toBe(elements[at]!);
+  }
 });
 
 test('a long document keeps the sheets that were seen last, up to a bound', async () => {
@@ -399,7 +477,7 @@ test('a paint that must repaint every sheet names none as waiting', async () => 
   scroller.scrollTop += 1;
   await built(2);
   await pause(50);
-  expect(frames.at(-1)).toBeUndefined();
+  expect(frames.at(-1)?.has(2) ?? false).toBe(false);
 });
 
 test('a host that borrows elements gets every sheet up to date until it says otherwise', async () => {
@@ -419,6 +497,6 @@ test('a host that borrows elements gets every sheet up to date until it says oth
     scroller.scrollTop += 1;
     await built(2);
     await pause(50);
-    expect(frames.at(-1)).toBeUndefined();
+    expect(frames.at(-1)?.has(2) ?? false).toBe(false);
   }
 });

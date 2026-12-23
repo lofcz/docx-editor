@@ -4,8 +4,15 @@
 // them. When the view comes back, they only have to be shown.
 
 import type { SemanticLayout } from '@docx-editor.dev/core/layout';
+import type { SheetRecord } from '../layout/flow/layout-reader.ts';
 import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { finished, letSheetRest, retainedPageAt } from '../output/semantic-paint-retained.ts';
+
+/** What the finished sheet at a page index shows, or undefined when none stands there. */
+export function shownRecord(root: HTMLElement, index: number): SheetRecord | undefined {
+  const sheet = retainedPageAt(root, index);
+  return sheet?.materialized && finished(sheet) ? sheet.view.record : undefined;
+}
 
 /**
  * Ends the rest of the sheets `inView` when all of them stand finished with what `layout` shows.

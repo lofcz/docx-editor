@@ -207,6 +207,31 @@ describe('only the pages on screen are built (task 9.4)', () => {
     }
   });
 
+  test('a page that is left before the next frame is still there on the way back', async () => {
+    const { surface, scroller, host } = mountInScroller(long);
+    try {
+      const pages = surface.layout().pages;
+      const go = async (pageIndex: number) => {
+        scroller.scrollTop = pages[pageIndex]!.box.y + 20;
+        scroller.dispatchEvent(new Event('scroll'));
+        for (let frame = 0; frame < 2; frame += 1)
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+      };
+      // Only the first paint has built this page, and no scroll has looked at it.
+      const page = () => host.querySelector<HTMLElement>('.docx-page[data-page-index="1"]')!;
+      const [sheet, target] = [page(), page().querySelector('.docx-paragraph-fragment')];
+      expect(target).not.toBeNull();
+      await go(3);
+      expect(page().dataset.materialized).toBe('true');
+      await go(1);
+      expect(page()).toBe(sheet);
+      expect(page().querySelector('.docx-paragraph-fragment') === target).toBe(true);
+    } finally {
+      surface.destroy();
+      scroller.remove();
+    }
+  });
+
   test('a viewport that GROWS builds the pages it uncovers, with no scroll to prompt it', async () => {
     // Which pages are worth building depends on the viewport's height as much as on its
     // scroll offset — and a resize fires no `scroll`. Nothing asked for a repaint, so the

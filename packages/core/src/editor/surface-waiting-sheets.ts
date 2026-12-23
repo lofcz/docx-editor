@@ -11,23 +11,33 @@
 // that is not built, unless it is in view.
 //
 // The surface scrolls by itself when an Enter pushes the caret out of view. That is a key and not a
-// reader who scrolls: a new sheet is built then, but a stale one stays.
+// reader who scrolls: what comes into view is built then, and the sheets beside it are left.
 //
 // A finished sheet that the view leaves rests: it stays in the page, nobody paints it, and the
 // browser leaves out what is in it. A jump back finds it there and paints nothing: the sheets around
 // it follow in a step after the frame that shows it. The sheets that were near the view
-// last rest, up to a bound. The browser still carries them along for each frame, so they are for a
-// reader who looks around: a typed letter lets them go, one after each frame.
+// last rest, up to a bound.
+//
+// While the writer rests, the sheets that are missing under that bound are built in the same steps,
+// the nearest first, and stale ones are brought up to date. Then a first jump finds its sheet as
+// well. A key ends that until the next rest. A sheet that shows its page as it was before the last
+// change stays so: an undo finds it whole.
 
-import type { SheetRecord } from '../layout/flow/layout-reader.ts';
+import type { PageView, SheetRecord } from '../layout/flow/layout-reader.ts';
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import { sheetWeight, type GrowingSheet } from '../output/semantic-paint-sheets.ts';
 import type { HostTimers } from './host-realm.ts';
+import { sheetAhead } from './sheet-ahead.ts';
+import type { WriterRest } from './writer-rest.ts';
 
 /** How long a step builds. The browser then needs about as long to show it. */
 const BUILD_MS = 4;
-/** Blocks of a step, by the weight that paint gives them: at first, at least and at most. */
-const WEIGHT = { first: 60, least: 20, most: 4000 };
+/**
+ * Blocks of a step, by the weight that paint gives them: at first, at least and at most. The first
+ * step takes a whole sheet, because each one costs a frame beside what it builds. It is timed, and a
+ * slow computer then takes less.
+ */
+const WEIGHT = { first: 250, least: 20, most: 4000 };
 /** What stays in the page, in the same measure: at most twelve sheets, or about 2,700 elements. */
 const KEPT_WEIGHT = 1200;
 const NONE: ReadonlySet<number> = new Set();
@@ -60,6 +70,8 @@ interface SplitInput {
   readonly scrolled: ScrolledBy | null;
   /** Whether the last scroll went down. */
   readonly down: boolean;
+  /** Every page of `now` is laid out as the document is. */
+  readonly settled: boolean;
   /** The view goes to the caret as soon as the page of the caret is laid out. */
   readonly leaves: boolean;
 }
@@ -78,10 +90,8 @@ export interface WaitingSheets {
   left(pages: ReadonlySet<number>, builtMs: number): void;
   /** The view moves over sheets that are built. `around`: those beside them are still to follow. */
   scrolled(by: ScrolledBy, around?: boolean): void;
-  /** The paint wrote a typed letter: the sheets that rest go. */
-  typed(): void;
-  /** Every sheet near the view is up to date again. */
-  done(): void;
+  /** Every sheet near the view is up to date again. `goesOn`: others can be built at rest. */
+  done(goesOn: boolean): void;
   destroy(): void;
 }
 
@@ -97,8 +107,11 @@ export function createWaitingSheets(deps: {
     'setTimeout' | 'clearTimeout' | 'requestAnimationFrame' | 'cancelAnimationFrame'
   >;
   now(): number;
+  readonly rest: Pick<WriterRest, 'whenAtRest'>;
   /** Whether keys wait in the browser. */
   inputPending(): boolean;
+  /** What the sheet at an index shows after the last paint, when it is finished. */
+  shown(index: number): SheetRecord | undefined;
   /** Paints one step. */
   paint(): void;
 }): WaitingSheets {
@@ -122,8 +135,16 @@ export function createWaitingSheets(deps: {
   const hidden = new Set<string>();
   /** The reader scrolled since the last key, so stale sheets are brought up to date as well. */
   let readerMoved = false;
-  /** Letters were typed since the reader scrolled, so the sheets that rest go. */
-  let lettingGo = false;
+  /** Something is stale or missing that only the rest of the writer builds. */
+  let restBuilds = false;
+  /** Ids of the unfinished sheets away from the view: the rest finishes them. */
+  let away: ReadonlySet<string> = new Set();
+  /** The writer rests, so the next step also builds what nobody waits for. */
+  let atRest = false;
+  /** The document as it was laid out last, and before its last change. */
+  let laidOut: LayoutPages | null = null;
+  let earlier: LayoutPages | null = null;
+  let cancelRest: (() => void) | null = null;
   let cancel: (() => void) | null = null;
   /** Set while the paint of a step runs. */
   let step = false;
@@ -131,20 +152,28 @@ export function createWaitingSheets(deps: {
   let weight = WEIGHT.first;
   let builtMs = 0;
 
-  const any = (): boolean => missing || owed.length > 0;
+  const any = (): boolean => missing || owed.length > 0 || (step && restBuilds);
   const stop = (): void => {
     cancel?.();
     cancel = null;
   };
-  const readerScrolled = (): void => {
-    readerMoved = true;
-    lettingGo = false;
-  };
-  /** Goes on right after the next frame is drawn, while a sheet has to be built, or to go. */
+  /**
+   * Goes on right after the next frame is drawn while a sheet in view shows a part, or the reader
+   * scrolls to one that is missing or stale. After a key nobody looks beside the view: that can rest.
+   */
   function goOn(): void {
-    const toGo = lettingGo && waiting.size > owed.length;
-    const toBuild = missing || unfinished.size > 0 || (readerMoved && owed.length > 0);
-    if (!around && !toBuild && !toGo) return stop();
+    const isOpen = [...unfinished].some((id) => !away.has(id));
+    if (around || isOpen || (readerMoved && (missing || owed.length > 0))) return afterFrame();
+    stop();
+    atRest = false;
+    if (!restBuilds) return;
+    cancelRest ??= deps.rest.whenAtRest(() => {
+      cancelRest = null;
+      atRest = restBuilds;
+      if (atRest) afterFrame();
+    });
+  }
+  function afterFrame(): void {
     if (cancel) return;
     let timer: number | null = null;
     const frame = timers.requestAnimationFrame(() => {
@@ -167,6 +196,7 @@ export function createWaitingSheets(deps: {
       deps.paint();
     } finally {
       step = false;
+      atRest = false;
     }
     // Every step also reads the view and places the selection. A slow computer gets longer steps,
     // so that it does not spend its time on that.
@@ -179,16 +209,29 @@ export function createWaitingSheets(deps: {
     growing = null;
     goOn();
   }
-  /** The finished sheets away from the view that stay: the latest ones that there is room for. */
+  /** The sheets away from the view that stay: the latest ones that there is room for. */
   function restingOf({
     before,
     built,
     now,
     near,
-  }: Pick<SplitInput, 'before' | 'built' | 'now' | 'near'>): ReadonlySet<number> {
+  }: Pick<SplitInput, 'before' | 'built' | 'now' | 'near'>): {
+    readonly resting: Set<number>;
+    /** Those that show a part, the latest first: the view left them, or the rest has begun them. */
+    readonly begun: readonly number[];
+    /** The weight that can still stay beside these sheets and the near ones. */
+    readonly room: number;
+    readonly width: number;
+  } {
     const resting = new Set<number>();
+    const begun: number[] = [];
     let room = KEPT_WEIGHT;
     let width = 0;
+    // The first paint, and each one that leaves nothing for later, builds sheets without a word here.
+    for (const index of built) {
+      const id = before.page(index)?.id;
+      if (id !== undefined && !recent.has(id)) recent.add(id);
+    }
     for (const index of near) {
       const page = now.page(index);
       if (!page) continue;
@@ -201,43 +244,55 @@ export function createWaitingSheets(deps: {
       const page = now.pageById(id);
       if (page && near.has(page.index)) continue;
       const was = before.pageById(id);
-      const stands = was && !unfinished.has(id) && (built.has(was.index) || waiting.has(was.index));
-      if (page) room -= sheetWeight(page.record);
+      const stands = was && (built.has(was.index) || waiting.has(was.index));
+      const weighs = page ? sheetWeight(page.record) : 0;
       if (
         stands &&
-        room >= 0 &&
+        weighs <= room &&
         was.index === page?.index &&
         was.top === page.top &&
         // A sheet in landscape must not widen the page around portrait ones.
         page.record.box.width <= width
-      )
-        resting.add(page.index);
-      else recent.delete(id);
+      ) {
+        if (unfinished.has(id)) begun.push(page.index);
+        else resting.add(page.index);
+        room -= weighs;
+      } else recent.delete(id);
     }
-    const oldest = [...resting].at(-1);
-    if (step && lettingGo && oldest !== undefined) {
-      resting.delete(oldest);
-      recent.delete(now.page(oldest)!.id);
-    }
-    return resting;
+    return { resting, begun, room, width };
   }
-  function done(): void {
+  /** Whether a finished sheet can stay as it is: it shows its page, or what an undo brings back. */
+  function canStay({ index, record }: PageView): boolean {
+    const shown = deps.shown(index);
+    return shown !== undefined && (shown === record || shown === earlier?.page(index)?.record);
+  }
+  /** A sheet that nobody saw yet stays as long as there is room beside the ones that were seen. */
+  function keepAhead(id: string): void {
+    const seen = [...recent];
+    recent.clear();
+    for (const each of [id, ...seen]) recent.add(each);
+  }
+  function done(goesOn: boolean): void {
     waiting = NONE;
     brought = new Map();
     owed = [];
     missing = false;
     around = false;
-    lettingGo = false;
+    away = new Set();
+    laidOut = null;
+    earlier = null;
     unfinished.clear();
     hidden.clear();
     recent.clear();
-    stop();
+    // A step that ends here has found that no sheet can wait. The next paint starts anew.
+    restBuilds = goesOn && !step;
+    goOn();
   }
   return {
     any,
     partial: () => [...brought.keys()].some((index) => waiting.has(index)),
-    split({ before, built, now, near, inView, scrolled, down, leaves }) {
-      const resting = restingOf({ before, built, now, near });
+    split({ before, built, now, near, inView, scrolled, down, leaves, settled }) {
+      const { resting, begun, room, width } = restingOf({ before, built, now, near });
       around = false;
       const painted = new Set<number>();
       const left = new Set<number>();
@@ -289,30 +344,45 @@ export function createWaitingSheets(deps: {
           standing.add(page.id);
         }
       }
-      for (const id of unfinished) if (!standing.has(id)) unfinished.delete(id);
       const idOf = (index: number): string => now.page(index)!.id;
+      for (const index of begun) {
+        left.add(index);
+        standing.add(idOf(index));
+      }
+      for (const id of unfinished) if (!standing.has(id)) unfinished.delete(id);
+      if (settled && now !== laidOut) [earlier, laidOut] = [laidOut, now];
+      const far = !settled
+        ? undefined
+        : (begun[0] ?? sheetAhead({ now, near, resting, room, width, down, canStay }));
+      const isStale = (index: number): boolean => !canStay(now.page(index)!);
       hidden.clear();
       for (const index of behind) hidden.add(idOf(index));
       let next: number | undefined;
       if (step) {
-        const due = [...left].filter((index) => readerMoved || unfinished.has(idOf(index)));
+        const due = [...left].filter(
+          (index) =>
+            near.has(index) &&
+            (readerMoved || unfinished.has(idOf(index)) || (atRest && isStale(index)))
+        );
         // First the sheet that the reader scrolls to.
         const order = [...due, ...absent].sort((left, right) =>
           down ? right - left : left - right
         );
-        next = open[0] ?? order[0];
+        next = open[0] ?? order[0] ?? (atRest ? far : undefined);
       }
-      if (next !== undefined) left.delete(next);
+      if (next !== undefined) {
+        left.delete(next);
+        resting.delete(next);
+      }
+      away = new Set([...begun, ...(next !== undefined && next === far ? [far] : [])].map(idOf));
       growing = next === undefined ? null : { index: next, id: idOf(next) };
       waiting = new Set([...left, ...resting]);
       nearby = near;
       brought = seen;
-      owed = [...left];
+      owed = [...left].filter((index) => near.has(index));
       missing = absent.some((index) => index !== next);
-      if (!step) {
-        readerMoved = false;
-        if (scrolled === 'reader') readerScrolled();
-      }
+      restBuilds = missing || (settled && (far !== undefined || owed.some(isStale)));
+      if (!step) readerMoved = scrolled === 'reader';
       return {
         painted,
         waiting: left,
@@ -332,20 +402,21 @@ export function createWaitingSheets(deps: {
       if (growing) {
         if (pages.has(growing.index)) unfinished.add(growing.id);
         else unfinished.delete(growing.id);
+        if (away.has(growing.id) && !recent.has(growing.id)) keepAhead(growing.id);
       }
       // Only now is it known whether a sheet in view shows a part. A step goes on by itself.
       if (!step) goOn();
     },
     scrolled(by, isAround = false) {
-      if (by === 'reader') readerScrolled();
+      if (by === 'reader') readerMoved = true;
       around ||= isAround;
       goOn();
     },
-    typed() {
-      lettingGo = true;
-      goOn();
-    },
     done,
-    destroy: done,
+    destroy() {
+      done(false);
+      cancelRest?.();
+      cancelRest = null;
+    },
   };
 }
