@@ -20,7 +20,7 @@ const stored = storedPages(import.meta.dir, 'standing-zones');
  * Documents whose pages are not those of the engine before.
  * - 'keeps': it parted a paragraph from the next one that it keeps with.
  * - 'fills': it left room on a page that the text can use.
- * - 'restart': see `document-flow.test.ts`.
+ * - 'restart' and 'counted': see `document-flow.test.ts`. 32 and 142 differ by both.
  */
 const DIFFERS: Readonly<Record<number, string>> = {
   4: 'keeps',
@@ -28,6 +28,9 @@ const DIFFERS: Readonly<Record<number, string>> = {
   81: 'fills',
   142: 'restart',
   145: 'keeps',
+  ...Object.fromEntries(
+    [22, 58, 62, 75, 85, 101, 103, 108, 110, 130, 141, 149].map((seed) => [seed, 'counted'])
+  ),
 };
 
 type Options = ReturnType<typeof standingDocument>['options'];

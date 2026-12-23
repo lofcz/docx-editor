@@ -15,6 +15,7 @@ import {
 import { layoutContext } from '../../__tests__/anchored-drawing-test-fixtures.ts';
 import { createLayoutSession, layoutSemanticDocument, type SemanticLayout } from '../../index.ts';
 import type { SemanticLayoutOptions } from '../../semantic-layout-options.ts';
+import type { AnchoredDrawingRecord, InlineDrawingRecord } from '../../drawing-layout.ts';
 import type { BlockFragmentRecord } from '../../semantic-records.ts';
 import { story } from '../fill/__tests__/table-stories.ts';
 import {
@@ -35,6 +36,7 @@ import {
   randomBody as tableBody,
 } from '../fill/floats/__tests__/positioned-stories.ts';
 import { document as noteDocument } from './document-stories.ts';
+import { changedFurniture, furnitureFault } from './shown-furniture.ts';
 import { randomFrom } from './toy-story.ts';
 
 setDefaultTimeout(120_000);
@@ -44,6 +46,8 @@ const STEPS = 14;
 interface Made {
   readonly part: OoxmlPart;
   readonly options: SemanticLayoutOptions;
+  /** An edit outside the body. */
+  readonly change?: typeof changedFurniture;
 }
 
 const STORIES: readonly (readonly [string, number, (seed: number, mode: number) => Made])[] = [
@@ -134,6 +138,19 @@ const STORIES: readonly (readonly [string, number, (seed: number, mode: number) 
         columns: seed % 2 === 0,
       }),
   ],
+  [
+    'headers and footers with numbers',
+    32,
+    (seed) => ({
+      ...noteDocument(seed, {
+        headers: true,
+        sections: true,
+        columns: seed % 3 === 0,
+        notes: seed % 4 === 0,
+      }),
+      change: changedFurniture,
+    }),
+  ],
 ];
 
 const childrenOf = (node: OoxmlNode): readonly OoxmlNode[] =>
@@ -220,6 +237,14 @@ interface Shown {
   readonly inNotes: PartsOfText;
   /** The numbers that the text shows for notes, and those that the notes start with. */
   readonly numbers: { readonly inText: readonly string[]; readonly atNotes: readonly string[] };
+  /** The same for the paragraphs of text boxes. */
+  readonly inBoxes: PartsOfText;
+  /** How many text boxes and filled shapes each drawing shows. */
+  readonly shapes: ReadonlyMap<string, { readonly boxes: number; readonly fills: number }>;
+  /** Paragraphs in boxes of a fixed height that their text fills. They hide what comes below. */
+  readonly fullBoxes: ReadonlySet<string>;
+  /** A box that takes the height of its text is lower than that. */
+  readonly tightBox: string | null;
   /** How often each picture stands on a page. */
   readonly pictures: ReadonlyMap<string, number>;
   /**
@@ -229,11 +254,21 @@ interface Shown {
   readonly offSheet: string | null;
 }
 
+const inlineDrawings = (blocks: readonly BlockFragmentRecord[]): readonly InlineDrawingRecord[] =>
+  blocks.flatMap((block) =>
+    block.kind === 'table'
+      ? block.rows.flatMap(({ cells }) => cells.flatMap((cell) => inlineDrawings(cell.blocks)))
+      : block.lines.flatMap(({ drawings }) => drawings ?? [])
+  );
+
 function shownOn({ pages }: SemanticLayout): Shown {
-  const [parts, inNotes] = [
+  const [parts, inNotes, inBoxes] = [
+    new Map<string, [number, number][]>(),
     new Map<string, [number, number][]>(),
     new Map<string, [number, number][]>(),
   ];
+  const fullBoxes = new Set<string>();
+  let tightBox: string | null = null;
   const pictures = new Map<string, number>();
   const [inText, atNotes]: [string[], string[]] = [[], []];
   let offSheet: string | null = null;
@@ -244,13 +279,36 @@ function shownOn({ pages }: SemanticLayout): Shown {
           if (!row.isHeaderRepeat) for (const cell of row.cells) read(cell.blocks, into);
         continue;
       }
-      for (const { range, spans } of block.lines) {
+      for (const { range, spans, drawings = [] } of block.lines) {
+        drawings.forEach(readDrawing);
         for (const { noteNav, text } of spans)
           if (noteNav?.direction === 'to-note') inText.push(`${noteNav.scopeId} ${text}`);
         const { paragraphId, start, end } = range;
         into.set(paragraphId, [...(into.get(paragraphId) ?? []), [start, end]]);
       }
     }
+  };
+  const shapes = new Map<string, { boxes: number; fills: number }>();
+  const readDrawing = (drawing: InlineDrawingRecord | AnchoredDrawingRecord): void => {
+    const { drawingNodeId: id, textboxStory: own, groupTextboxStories = [], height } = drawing;
+    pictures.set(id, (pictures.get(id) ?? 0) + 1);
+    const stories = [...(own ? [own] : []), ...groupTextboxStories.map(({ story }) => story)];
+    const components = drawing.vectorShape?.components ?? [];
+    shapes.set(id, {
+      boxes: stories.length,
+      fills:
+        components.filter(({ fillHex }) => fillHex !== null).length +
+        stories.filter(({ fillHex, chromeByVector }) => fillHex !== null && !chromeByVector).length,
+    });
+    for (const story of stories) {
+      read(story.fragments, inBoxes);
+      if (story.extentHeight === undefined && story.flowHeight >= story.contentHeight)
+        for (const block of story.fragments)
+          if (block.kind === 'paragraph') fullBoxes.add(block.paragraphId);
+    }
+    const bottom = own ? own.contentOffset.y + own.flowHeight : 0;
+    if (own?.extentHeight !== undefined && bottom > height + 0.01)
+      tightBox ??= `the text of the box ${id} is ${bottom} high, and the box ${height}`;
   };
   for (const page of pages) {
     const { box, contentBox, fragments, footnotes, endnotes, anchoredDrawings = [] } = page;
@@ -268,10 +326,10 @@ function shownOn({ pages }: SemanticLayout): Shown {
           offSheet ??= `${range.paragraphId} stands ${middle} down page ${page.index} of ${box.height}`;
       }
     }
-    for (const { drawingNodeId: id } of anchoredDrawings)
-      pictures.set(id, (pictures.get(id) ?? 0) + 1);
+    anchoredDrawings.forEach(readDrawing);
   }
-  return { parts, inNotes, numbers: { inText, atNotes }, pictures, offSheet };
+  const numbers = { inText, atNotes };
+  return { parts, inNotes, inBoxes, shapes, fullBoxes, tightBox, numbers, pictures, offSheet };
 }
 
 /** What the pages miss of a text of `length` that stands there `times`, or show too often. */
@@ -294,6 +352,55 @@ function* within(node: OoxmlNode, name: string): Generator<OoxmlElement> {
   if (node.kind === 'textValue') return;
   if (node.localName === name) yield node;
   else for (const child of node.children) yield* within(child, name);
+}
+
+/** The paragraphs of the text boxes in `node`. */
+const boxParagraphs = (part: OoxmlPart, node: OoxmlNode): readonly Site[] =>
+  [...within(node, 'txbxContent')].flatMap((content) => shownParagraphs(part, content));
+
+/** Drawings of both kinds: `w:drawing` (ECMA-376 Part 1, 17.3.3.9) and `w:pict` (Part 4, 9.2.2.2). */
+const drawingsIn = (node: OoxmlNode): readonly OoxmlElement[] => [
+  ...within(node, 'drawing'),
+  ...within(node, 'pict'),
+];
+
+/** The shapes with a colour of their own, in DrawingML and in VML. */
+const filledShapes = (node: OoxmlNode): number =>
+  [...within(node, 'spPr')].filter((shape) => named(shape, 'solidFill')).length +
+  ['rect', 'shape']
+    .flatMap((name) => [...within(node, name)])
+    .filter((shape) => attribute(shape, 'fillcolor')).length;
+
+/**
+ * What the text boxes of a drawing miss: a box, its colour, or text. A full box may hide the end of
+ * its text, and nothing before that.
+ */
+function faultInBoxes(
+  part: OoxmlPart,
+  drawing: OoxmlElement,
+  { inBoxes, fullBoxes, shapes }: Shown,
+  times: number
+): string | null {
+  const contents = [...within(drawing, 'txbxContent')];
+  const { boxes, fills } = shapes.get(drawing.id)!;
+  if (boxes < contents.length) return `${boxes} of ${contents.length} boxes are drawn`;
+  if (fills < filledShapes(drawing))
+    return `${fills} of ${filledShapes(drawing)} shapes have their fill`;
+  for (const content of contents) {
+    const paragraphs = shownParagraphs(part, content);
+    const isFull = paragraphs.some(({ id }) => fullBoxes.has(id));
+    let end: string | null = null;
+    for (const { id, length } of paragraphs) {
+      const own = inBoxes.get(id) ?? [];
+      if (end !== null && own.length > 0) return `${id} stands there, but ${end}`;
+      const last = Math.max(0, ...own.map(([, to]) => to));
+      const isCut = own.length === 0 || last < length;
+      if (isCut && isFull) end = `${id} ends at ${last} of ${length}`;
+      const fault = faultInText(inBoxes, id, end === null ? length : last, times);
+      if (fault) return fault;
+    }
+  }
+  return null;
 }
 
 /** The notes that the paragraphs refer to. Each reference has the note once. */
@@ -320,16 +427,20 @@ function faultOf(
   options: SemanticLayoutOptions,
   layout: SemanticLayout
 ): string | null {
-  const { parts, inNotes, numbers, pictures, offSheet } = shownOn(layout);
-  if (offSheet) return offSheet;
+  const shown = shownOn(layout);
+  const { parts, inNotes, numbers, pictures } = shown;
+  const place = shown.offSheet ?? shown.tightBox;
+  if (place) return place;
   const sites = shownParagraphs(part);
   for (const { id, length, node, repeats } of sites) {
     const fault = faultInText(parts, id, length);
     if (fault) return fault;
-    for (const drawing of within(node, 'drawing')) {
+    for (const drawing of drawingsIn(node)) {
       const count = pictures.get(drawing.id) ?? 0;
       if (count === 0) return `no page has the picture ${drawing.id}`;
       if (count > 1 && !repeats) return `the picture ${drawing.id} stands on ${count} pages`;
+      const inBox = faultInBoxes(part, drawing, shown, count);
+      if (inBox) return `text box ${drawing.id}: ${inBox}`;
     }
   }
   for (const { part: own, note, times } of citedNotes(sites, options))
@@ -338,12 +449,14 @@ function faultOf(
       if (fault) return `note ${attribute(note, 'id')}: ${fault}`;
     }
   const [inText, atNotes] = [numbers.inText, numbers.atNotes].map((own) => [...own].sort().join());
-  return inText === atNotes ? null : `the text shows ${inText}, and the notes ${atNotes}`;
+  if (inText !== atNotes) return `the text shows ${inText}, and the notes ${atNotes}`;
+  return furnitureFault(part, options, layout);
 }
 
 /** One edit of a person. Answers what it was, or null when the store refused it. */
 function edit(store: TreeDocumentStore, random: (below: number) => number): string | null {
-  const sites = shownParagraphs(store.part);
+  const own = shownParagraphs(store.part);
+  const sites = [...own, ...own.flatMap(({ node }) => boxParagraphs(store.part, node))];
   const site = sites[random(sites.length)]!;
   const { id: paragraphId, length } = site;
   const way = random(10);
@@ -375,13 +488,16 @@ describe('everything stands on the pages once, after every edit', () => {
       let edits = 0;
       for (let seed = 1; seed <= seeds; seed += 1)
         for (const mode of [15, 14]) {
-          const { part, options } = make(seed, mode);
+          const { part, options: first, change } = make(seed, mode);
+          let options = first;
           const store = new TreeDocumentStore(part);
           const session = createLayoutSession();
           const random = randomFrom(seed * 31 + mode);
           const steps: string[] = [];
           for (let step = 0; step <= STEPS; step += 1) {
-            const done = step === 0 ? 'open' : edit(store, random);
+            const isOutside = step > 0 && change && random(4) === 0;
+            if (isOutside) options = change(options, random);
+            const done = step === 0 ? 'open' : isOutside ? 'header' : edit(store, random);
             if (!done) continue;
             steps.push(done);
             if (step > 0) edits += 1;

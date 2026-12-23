@@ -87,6 +87,9 @@ export function fillRegions(
             reader,
           })
         : runColumns(sheet.bottom);
+    // A section that found no room below the others starts on the next page.
+    if (regions.length > 0 && fill.placed.length === 0 && samePlace(fill.end, from))
+      return { end: fill.end, why: fill.why, placed, regions, retreats };
     const bottom = lowest(top, fill.bottoms);
     regions.push({ ...place, first: placed.length, bottom, separator: flow.separator });
     placed.push(...fill.placed);
@@ -101,6 +104,9 @@ export function fillRegions(
     top = Math.max(bottom, room.floats?.capsBottom ?? 0);
   }
 }
+
+const samePlace = ({ at: left }: FlowToken, { at: right }: FlowToken): boolean =>
+  left?.block === right?.block && left?.offset === right?.offset;
 
 const isMarkAlone = (block: FlowBlock | undefined): boolean =>
   block?.opensSection === true && sectionMarkOf(block) !== null;

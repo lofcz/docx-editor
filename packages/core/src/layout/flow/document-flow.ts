@@ -592,12 +592,6 @@ export class DocumentFlow {
     if (this.settled || !this.counted || !this.countedAll) this.counted = this.countPages(entries);
     this.countedAll ||= this.settled;
     const { count, sizes } = this.counted;
-    const furnitures = new Map<string, string>();
-    const furnitureOf = ({ id, furniture }: PageSection): string => {
-      let stories = furnitures.get(id);
-      if (stories === undefined) furnitures.set(id, (stories = storiesOf(furniture)));
-      return stories;
-    };
     const { onPage, stories } = document.notes ?? {};
     // Marks and texts from the pages before can change on a page that did not.
     const keeps =
@@ -658,7 +652,8 @@ export class DocumentFlow {
         fieldSource.sectionPageCount,
         format,
         opens,
-        furnitureOf(own),
+        // The same object while the section says the same (`sameSection`).
+        own,
         source.countsPages(own.furniture) ? count : 0,
         values && JSON.stringify([...values]),
         onPage && JSON.stringify([...marks]),

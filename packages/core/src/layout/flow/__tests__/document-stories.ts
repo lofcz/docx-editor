@@ -27,7 +27,8 @@ const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r
 const field = (code: string) =>
   `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>${run('1')}<w:r><w:fldChar w:fldCharType="end"/></w:r>`;
 
-function furnitureStory(kind: 'hdr' | 'ftr', name: string, lines: number) {
+/** A header or footer of so many lines. The first shows the numbers of its page. */
+export function furnitureStory(kind: 'hdr' | 'ftr', name: string, lines: number) {
   const content = Array.from(
     { length: lines },
     (_, at) =>

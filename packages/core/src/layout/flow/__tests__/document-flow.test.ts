@@ -40,6 +40,17 @@ const RESTARTS: Readonly<Record<string, readonly number[]>> = {
   'sections with headers': [32],
 };
 
+/**
+ * Documents with a continuous section that finds no room on the sheet it could share. That sheet
+ * does not count for it (`SECTIONPAGES`), and has none of its column lines. The engine before
+ * counted it. The documents of `RESTARTS` differ by this too.
+ */
+const COUNTED: Readonly<Record<string, readonly number[]>> = {
+  sections: [54],
+  'sections with headers': [27, 58],
+  columns: [3, 9, 19, 27],
+};
+
 // Notes together with columns are stored in `columns-and-notes.test.ts`.
 for (const [name, wanted, seeds] of KINDS.filter(([kind]) => kind !== 'everything'))
   test(`${name}: fresh pages stand where they stood`, () => {
@@ -48,7 +59,11 @@ for (const [name, wanted, seeds] of KINDS.filter(([kind]) => kind !== 'everythin
       stored.expect(
         `${name} ${seed}`,
         pageOutline(layoutSemanticDocument(part, 1, options)),
-        RESTARTS[name]?.includes(seed) ? 'restart' : undefined
+        RESTARTS[name]?.includes(seed)
+          ? 'restart'
+          : COUNTED[name]?.includes(seed)
+            ? 'counted'
+            : undefined
       );
     }
   });
@@ -60,7 +75,12 @@ function edit(part: OoxmlPart, random: Random): OoxmlPart {
   const at = random(paragraphs.length);
   const { id } = paragraphs[at]!;
   const ops: Parameters<typeof applyTreeOp>[1][] = [
-    { op: 'insertText', paragraphId: id, offset: 0, text: random(3) ? 'x' : 'many words '.repeat(9) },
+    {
+      op: 'insertText',
+      paragraphId: id,
+      offset: 0,
+      text: random(3) ? 'x' : 'many words '.repeat(9),
+    },
     { op: 'splitParagraph', paragraphId: id, offset: 0 },
     { op: 'joinParagraphs', firstId: id, secondId: paragraphs[at + 1]?.id ?? id },
   ];
@@ -149,7 +169,10 @@ for (const [name, wanted] of KINDS)
           const { pages } = next.value.finalize(next.value.pages);
           const places = (own: readonly unknown[]): unknown =>
             JSON.parse(
-              JSON.stringify(own.map((page) => (page as { readonly blocks: unknown }).blocks), rounded)
+              JSON.stringify(
+                own.map((page) => (page as { readonly blocks: unknown }).blocks),
+                rounded
+              )
             );
           expect(places(pageOutline({ revision: 1, pages }) as readonly unknown[])).toEqual(
             places(end.slice(0, pages.length))

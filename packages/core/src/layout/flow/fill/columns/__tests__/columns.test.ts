@@ -15,6 +15,13 @@ function layoutOf(body: string, mode: number) {
   return layoutSemanticDocument(part, 1, options);
 }
 
+/** Stories with a section that finds no room on a sheet: see `COUNTED` in `document-flow.test.ts`. */
+const COUNTED: ReadonlySet<string> = new Set([
+  ...[7, 11, 13, 19, 21, 29, 35].flatMap((seed) => [`text ${seed}/15`, `text ${seed}/12`]),
+  'text 27/12',
+  ...[1, 7, 13, 29].flatMap((seed) => [`marks ${seed}/15`, `marks ${seed}/12`]),
+]);
+
 for (const [name, kind, emptyMarks] of [
   ['random sections with columns', 'text', false],
   ['empty marks that end sections', 'marks', true],
@@ -23,7 +30,8 @@ for (const [name, kind, emptyMarks] of [
     for (let seed = 1; seed <= 40; seed += 1)
       for (const mode of [15, 12]) {
         const layout = layoutOf(randomStory(seed, { emptyMarks }), mode);
-        stored.expect(`${kind} ${seed}/${mode}`, pageOutline(layout));
+        const story = `${kind} ${seed}/${mode}`;
+        stored.expect(story, pageOutline(layout), COUNTED.has(story) ? 'counted' : undefined);
       }
   });
 
