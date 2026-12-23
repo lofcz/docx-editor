@@ -1301,7 +1301,6 @@ export function mountPaginatedSurface(
     current: () => currentLayout,
     selection: () => selection,
     caret: () => (bodyStory() ? (historyCaret ?? selection.head) : null),
-    viewFollows: () => caretFollowPending,
     partial: () => openingBlockLimit !== null,
     stablePositions: stablePositions.stableAt,
     afterInput: (run) => formatBatch.afterInput(run),
