@@ -875,7 +875,7 @@ export function finalizePageFieldProjection(
   const pageRefToken = pageRefIndex?.token ?? '';
 
   let changed = false;
-  const pages = layout.pages.map((page) => {
+  const finalized = (page: PageRecord): PageRecord => {
     const memo = finalizedMemoOf(page, provisional, pageCount, pageRefToken);
     if (memo) {
       if (memo.result !== page) changed = true;
@@ -988,7 +988,16 @@ export function finalizePageFieldProjection(
     if (later) deferredPageMemos.set(page, { pageCount, pageRefToken, result });
     else rememberFinalized(page, { pageCount: memoCount, pageRefToken, result });
     return result;
-  });
+  };
+  const pages: PageRecord[] = [];
+  for (const page of layout.pages) {
+    // Most pages stand since the last pass, which left its answer for them.
+    const last = finalizedPageMemos.get(page)?.at(-1);
+    const stands =
+      last && (provisional || (last.pageCount === pageCount && last.pageRefToken === pageRefToken));
+    if (stands && last.result !== page) changed = true;
+    pages.push(stands ? last.result : finalized(page));
+  }
 
   return changed ? { ...layout, pages } : layout;
 }
