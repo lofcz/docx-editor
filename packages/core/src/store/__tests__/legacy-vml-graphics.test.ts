@@ -30,7 +30,7 @@ import {
 import { paragraphLength, segmentsOf } from '../store/tree-op-segments.ts';
 import { paragraphTextOf } from '../store/tree-ops.ts';
 import { TreeDocumentStore } from '../store/tree-store.ts';
-import { expectRefused } from './legacy-vml-refusal.ts';
+import { expectDrawn, expectRefused } from './legacy-vml-refusal.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const V = 'urn:schemas-microsoft-com:vml';
@@ -163,9 +163,9 @@ describe('bounded legacy VML projections', () => {
     }
   });
 
-  test('refuses invalid colour keys and retains all input budgets', () => {
+  test('a picture shows with an invalid colour key and with huge metadata', () => {
     for (const key of ['url(https://example.invalid)', '#ffff', '', 'transparent']) {
-      expectRefused(
+      expectDrawn(
         projectDrawingsInPart(
           parse(`<w:pict>${photo().replace('o:title="photo"', `chromakey="${key}"`)}</w:pict>`)
         )
@@ -176,13 +176,13 @@ describe('bounded legacy VML projections', () => {
       `o:title="${'x'.repeat(8193)}"`,
       `r:equationxml="${'x'.repeat(28_000)}"`,
     ]) {
-      expectRefused(
+      expectDrawn(
         projectDrawingsInPart(parse(`<w:pict>${photo().replace('id="photo"', metadata)}</w:pict>`))
       );
     }
   });
 
-  test('accepts disabled equation picture decorations but not visible or custom ones', () => {
+  test('a picture shows with disabled, visible and custom decorations', () => {
     const decorations =
       '<v:path/><v:fill on="f" focussize="0,0"/><v:stroke on="f"/><word:anchorlock xmlns:word="urn:schemas-microsoft-com:office:word"/>';
     const content = `<w:pict>${photo()
@@ -195,7 +195,7 @@ describe('bounded legacy VML projections', () => {
       ['<v:fill on="f"', '<v:fill on="t"'],
       ['<v:stroke on="f"', '<v:stroke on="t"'],
     ]) {
-      expectRefused(projectDrawingsInPart(parse(content.replace(from!, to!))));
+      expectDrawn(projectDrawingsInPart(parse(content.replace(from!, to!))));
     }
   });
 
@@ -213,7 +213,7 @@ describe('bounded legacy VML projections', () => {
     }
   });
 
-  test('accepts inert VML styles but refuses unsupported layout or conflicting duplicates', () => {
+  test('a picture shows with inert, unknown and conflicting styles', () => {
     const style =
       'position:absolute;width:72pt;height:36pt;mso-width-percent:0;mso-width-percent:0;text-align:left;mso-position-horizontal:absolute;mso-position-vertical:absolute';
     const content = `<w:pict>${photo(style).replace('</v:shape>', '<w10:wrap xmlns:w10="urn:schemas-microsoft-com:office:word" anchorx="page" anchory="margin"/></v:shape>')}</w:pict>`;
@@ -230,7 +230,7 @@ describe('bounded legacy VML projections', () => {
       content.replace('text-align:left', 'rotation:30'),
       content.replace('anchorx="page"', 'anchorx="unknown"'),
     ])
-      expectRefused(projectDrawingsInPart(parse(altered)));
+      expectDrawn(projectDrawingsInPart(parse(altered)));
     const centered = onlyProjection(
       parse(content.replace('mso-position-horizontal:absolute', 'mso-position-horizontal:center'))
     );
@@ -296,7 +296,7 @@ describe('bounded legacy VML projections', () => {
     expect(serializeOoxmlPart(part)).toBe(before);
   });
 
-  test('refuses an entire mixed group when any member is unsupported', () => {
+  test('a mixed group shows whatever its members are', () => {
     for (const extra of [
       '<v:arc style="left:0;top:0;width:1;height:1"/>',
       '<v:shape type="#_x0000_t137" style="left:0;top:0;width:1;height:1"/>',
@@ -304,17 +304,25 @@ describe('bounded legacy VML projections', () => {
     ]) {
       const part = parse(group(extra));
       const before = serializeOoxmlPart(part);
-      expectRefused(projectDrawingsInPart(part));
+      expectDrawn(projectDrawingsInPart(part));
       expect(serializeOoxmlPart(part)).toBe(before);
     }
   });
 
-  test('refuses rotation, unsupported crop, remote source markup and oversized drawings', () => {
-    const samples = [
+  test('a turned, huge or wholly cropped picture shows', () => {
+    for (const sample of [
       `<w:pict>${photo('width:72pt;height:36pt;rotation:90')}</w:pict>`,
       `<w:pict>${photo('width:10001pt;height:36pt')}</w:pict>`,
-      `<w:pict>${photo().replace('r:id="rPhoto"', 'src="https://example.invalid/image.png"')}</w:pict>`,
       `<w:pict>${photo().replace('r:id="rPhoto"', 'r:id="rPhoto" cropleft="0.6" cropright="0.6"')}</w:pict>`,
+    ]) {
+      const { groupPicture } = expectDrawn(projectDrawingsInPart(parse(sample)));
+      expect(groupPicture).toMatchObject({ embeddedRelationshipId: 'rPhoto', crop: { left: 0 } });
+    }
+  });
+
+  test('refuses remote source markup and text along a path outside the standard one', () => {
+    const samples = [
+      `<w:pict>${photo().replace('r:id="rPhoto"', 'src="https://example.invalid/image.png"')}</w:pict>`,
       textPathShape().replace('#_x0000_t136', '#_x0000_t137'),
       textPathShape().replace('width:120pt', 'rotation:10;width:120pt'),
       textPathShape('x'.repeat(1025)),
@@ -322,22 +330,24 @@ describe('bounded legacy VML projections', () => {
     for (const sample of samples) expectRefused(projectDrawingsInPart(parse(sample)));
   });
 
-  test('bounds group member count and nesting before generating previews', () => {
+  test('shows a group with many members and one nested deep', () => {
     const child = '<v:rect style="left:100;top:200;width:1;height:1"/>';
-    expectRefused(projectDrawingsInPart(parse(group(child.repeat(129)))));
+    const many = expectDrawn(projectDrawingsInPart(parse(group(child.repeat(129)))));
+    expect(many.vectorShape!.components.length).toBeGreaterThanOrEqual(129);
     let nested = photo('left:0;top:0;width:10;height:10');
     for (let depth = 0; depth < 10; depth++) {
       nested = `<v:group style="left:0;top:0;width:10;height:10">${nested}</v:group>`;
     }
-    expectRefused(projectDrawingsInPart(parse(group(nested))));
+    const deep = expectDrawn(projectDrawingsInPart(parse(group(nested))));
+    expect(deep.groupPicture?.embeddedRelationshipId).toBe('rPhoto');
   });
 
-  test('refuses groups whose members or arrow ink would be clipped by the viewport', () => {
+  test('shows members and arrow ink that reach past the box of their group', () => {
     const outside = photo('left:50;top:200;width:500;height:250');
     const edgeArrow =
       '<v:shape type="#_x0000_t32" style="left:100;top:200;width:900;height:0" strokecolor="#ff0000" strokeweight="12pt"><v:stroke startarrow="block" endarrow="block"/></v:shape>';
-    expectRefused(projectDrawingsInPart(parse(group(outside))));
-    expectRefused(projectDrawingsInPart(parse(group(edgeArrow))));
+    expectDrawn(projectDrawingsInPart(parse(group(outside))));
+    expectDrawn(projectDrawingsInPart(parse(group(edgeArrow))));
   });
 
   test('treats the complete photo/arrow group as one offset and restores it on undo', () => {
@@ -614,10 +624,10 @@ describe('legacy VML picture borders', () => {
     });
     // One drawing atom between the two text characters, as for an unbordered picture.
     expect(paragraphLength(firstParagraph(part))).toBe(3);
-    // A refused outline keeps the picture box as an unpainted placeholder atom.
+    // An outline that is not read keeps the picture in its box.
     const partial = parse(borderedPhoto({ sides: ['top'] }));
     expect(paragraphLength(firstParagraph(partial))).toBe(3);
-    expectRefused(projectDrawingsInPart(partial));
+    expectDrawn(projectDrawingsInPart(partial));
     expect(serializeOoxmlPart(part)).toBe(before);
   });
 
@@ -638,7 +648,7 @@ describe('legacy VML picture borders', () => {
     });
   });
 
-  test('refuses partial, mixed, unknown or unbounded border sides instead of dropping them', () => {
+  test('the picture shows with partial, mixed, unknown or unbounded border sides', () => {
     const samples = [
       borderedPhoto({ sides: ['top'] }),
       borderedPhoto({ sides: ['left'] }),
@@ -665,12 +675,12 @@ describe('legacy VML picture borders', () => {
     for (const sample of samples) {
       const part = parse(sample);
       const before = serializeOoxmlPart(part);
-      expectRefused(projectDrawingsInPart(part));
+      expectDrawn(projectDrawingsInPart(part));
       expect(serializeOoxmlPart(part)).toBe(before);
     }
   });
 
-  test('keeps refusing outlines on shapes that are not a standalone picture', () => {
+  test('other shapes with border sides show without them, and text along a path stays refused', () => {
     const borders = SIDES.map((side) => `<w10:border${side} type="single" width="8"/>`).join('');
     const colors = SIDES.map((side) => ` o:border${side}color="black"`).join('');
     const member = photo('left:200;top:250;width:500;height:250')
@@ -680,11 +690,12 @@ describe('legacy VML picture borders', () => {
     for (const sample of [
       `<w:pict><v:group style="width:200pt;height:100pt" coordorigin="100,200" coordsize="1000,500">${member}</v:group></w:pict>`,
       rect,
-      textPathShape()
-        .replace('stroked="f">', `stroked="f" xmlns:w10="${W10}"${colors}>`)
-        .replace('</v:shape>', `${borders}</v:shape>`),
     ])
-      expectRefused(projectDrawingsInPart(parse(sample)));
+      expectDrawn(projectDrawingsInPart(parse(sample)));
+    const art = textPathShape()
+      .replace('stroked="f">', `stroked="f" xmlns:w10="${W10}"${colors}>`)
+      .replace('</v:shape>', `${borders}</v:shape>`);
+    expectRefused(projectDrawingsInPart(parse(art)));
   });
 
   test('resolves the outlined picture through the validated raster path', async () => {

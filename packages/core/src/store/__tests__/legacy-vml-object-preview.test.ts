@@ -31,7 +31,7 @@ import { paragraphLength, segmentsOf } from '../store/tree-op-segments.ts';
 import { paragraphTextOf } from '../store/tree-ops.ts';
 import { TreePackageStore } from '../store/tree-package-store.ts';
 import { TreeDocumentStore } from '../store/tree-store.ts';
-import { expectRefused } from './legacy-vml-refusal.ts';
+import { expectDrawn, expectRefused } from './legacy-vml-refusal.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const V = 'urn:schemas-microsoft-com:vml';
@@ -196,7 +196,7 @@ describe('embedded object cached previews', () => {
     }
   });
 
-  test('keep unsupported objects unpainted: opaque, or a placeholder that keeps the box', () => {
+  test('show their preview with every markup of the object, and keep the box without one', () => {
     const samples = [
       embeddedObject({
         ole: '<o:OLEObject Type="Link" ProgID="Package" ShapeID="_x0000_i1025" r:id="rOle"/>',
@@ -241,10 +241,14 @@ describe('embedded object cached previews', () => {
     for (const sample of samples) {
       const part = parse(sample);
       const before = serializeOoxmlPart(part);
-      // An object whose preview cannot paint keeps its box as a placeholder atom on the line;
-      // an object without a readable preview stays opaque. Neither paints.
+      // An object without an embedded preview keeps its box as a placeholder atom on the line.
       const atom = isLegacyVmlAtom(objectIn(part.root)!);
-      expectRefused(projectDrawingsInPart(part));
+      const projections = projectDrawingsInPart(part);
+      const isOwn = sample.includes('Type="Embed" r:id="rPreview"');
+      if (sample.includes('<v:imagedata r:id="rPreview"') && !isOwn) {
+        const { groupPicture } = expectDrawn(projections);
+        expect(groupPicture?.embeddedRelationshipId).toBe('rPreview');
+      } else expectRefused(projections);
       expect(paragraphLength(firstParagraph(part))).toBe(atom ? 3 : 2);
       expect(serializeOoxmlPart(part)).toBe(before);
     }
@@ -255,9 +259,10 @@ describe('embedded object cached previews', () => {
     const part = parse(embeddedObject({ ole: control }));
     const [projection] = projectDrawingsInPart(part);
     expect(projection?.legacyGraphic?.soleImageRelationshipId).toBe('rPreview');
-    // A control that names another shape keeps the object opaque.
+    // A control that names another shape shows the picture too.
     const other = parse(embeddedObject({ ole: control.replace('_x0000_i1025', '_x0000_i9') }));
-    expect(isLegacyVmlAtom(objectIn(other.root)!)).toBe(false);
+    const { groupPicture } = expectDrawn(projectDrawingsInPart(other));
+    expect(groupPicture?.embeddedRelationshipId).toBe('rPreview');
   });
 
   test('resolve only the preview image and report a metafile preview as unrenderable', async () => {

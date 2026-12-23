@@ -33,13 +33,13 @@ describe('a VML path of one move and one line on a flat coordinate space', () =>
     }
   });
 
-  test('a path with more segments stays a path shape, and a box with extent is no line', () => {
+  test('a path with more segments stays a path shape, and so does a box with extent', () => {
     const [path] = projections('coordorigin="0,0" coordsize="100,0" path="m0,0l50,0l100,0e"');
     expect(path?.kind).toBe('anchored');
     expect(
       projections('coordorigin="0,0" coordsize="100,100" path="m0,0r100,e"').filter(
         (projection) => projection.kind === 'anchored'
       )
-    ).toHaveLength(0);
+    ).toHaveLength(1);
   });
 });

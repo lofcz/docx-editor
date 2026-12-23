@@ -33,7 +33,10 @@ test('a frame picture fill draws its picture over the rectangle', () => {
   expect(projected?.extentEmu).toEqual({ cx: 129 * 12700, cy: 64.5 * 12700 });
 });
 
-test('an outlined or tiled picture fill stays outside the subset', () => {
-  expect(project(rect('', '<v:fill r:id="rId5" type="frame"/>'))).toBeNull();
-  expect(project(rect('stroked="f"', '<v:fill r:id="rId5" type="tile"/>'))).toBeNull();
+test('an outlined picture fill keeps its outline, and a tiled one its colour', () => {
+  const outlined = project(rect('', '<v:fill r:id="rId5" type="frame"/>'));
+  expect(outlined?.groupPicture?.embeddedRelationshipId).toBe('rId5');
+  expect(outlined?.vectorShape?.components[0]).toMatchObject({ strokeHex: '000000' });
+  const tiled = project(rect('stroked="f"', '<v:fill r:id="rId5" type="tile"/>'));
+  expect(tiled?.vectorShape?.components[0]).toMatchObject({ fillHex: 'FFFFFF' });
 });

@@ -1684,7 +1684,7 @@ function collectDrawingsInPartBounded(
       out.push(legacy);
       atomIndex?.set(frame.node.id, legacy);
       // Walk through the shape, as for a modern drawing, so namespace scope and depth stay exact.
-      if (legacy.textboxStory) descendIntoTextboxStory(frame.node, frame, scope);
+      if (hostsTextboxStory(legacy)) descendIntoTextboxStory(frame.node, frame, scope);
       continue;
     }
 

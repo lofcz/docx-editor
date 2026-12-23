@@ -1,4 +1,9 @@
-import { WML_NAMESPACE_URI, type OoxmlElement, type OoxmlNode } from './ooxml-tree.ts';
+import {
+  RELATIONSHIPS_NAMESPACE_URI,
+  WML_NAMESPACE_URI,
+  type OoxmlElement,
+  type OoxmlNode,
+} from './ooxml-tree.ts';
 import { isStandardVmlTemplate } from './legacy-vml-templates.ts';
 import { shapeLineGeometry } from './legacy-vml-shape-line.ts';
 import { embeddedObjectPreview, pictureObjectPreview } from './legacy-vml-object.ts';
@@ -13,8 +18,14 @@ import {
   legacyTextbox,
   legacyTextboxStory,
 } from './legacy-vml-textbox.ts';
-import { legacyTemplateOf } from './legacy-vml-textbox-geometry.ts';
+import { legacyTemplateOf } from './legacy-vml-outline.ts';
 import { legacyVectorGroup, type LegacyVectorGroup } from './legacy-vml-group.ts';
+import {
+  drawingScale,
+  legacyDrawingBox,
+  legacyMembers,
+  legacyTextboxChrome,
+} from './legacy-vml-members.ts';
 import { inlineLegacyProjection, legacyPlaceholderProjection } from './legacy-vml-placeholder.ts';
 import { legacyHorizontalRule, pictureRuleAlign } from './legacy-vml-rule.ts';
 import { legacyPathShape } from './legacy-vml-path-shape.ts';
@@ -44,9 +55,11 @@ import {
   off,
   OFFICE,
   pair,
+  looseStyleOf,
   points,
   styleOf,
   VML,
+  VML_SHAPE_ELEMENTS,
   WORD_VML,
   wrapDistancePoints,
   coordOrigin,
@@ -362,18 +375,27 @@ function lineGeometry(root: OoxmlElement, floating: boolean): LineGeometry | nul
  * `o:OLEObject` is the same kind of preview. Either projection is a static read-only graphic: no
  * picture member, so picture edits never reach the embedded object. A preview may float as an
  * ordinary picture does.
+ *
+ * The exact reading refuses what it does not know. The `loose` one takes the default for it and
+ * draws every shape (`legacyMembers`), so that no drawing is left out. A text box is read exactly
+ * where that is possible, and stays editable, whatever else the shape holds.
  */
-function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProjection | null {
+function readProjection(
+  node: OoxmlElement,
+  preview?: OoxmlElement,
+  loose = false
+): DrawingProjection | null {
   const shapes = preview ? [preview] : children(node).filter((c) => !named(c, VML, 'shapetype'));
   const objectPreview = preview ? undefined : pictureObjectPreview(shapes);
-  if (objectPreview === null) return null;
-  const roots = objectPreview ? [objectPreview] : shapes;
-  if (roots.length !== 1) return null;
+  if (objectPreview === null && !loose) return null;
+  const roots = objectPreview ? [objectPreview] : loose ? shapes.filter(isShape) : shapes;
+  if (loose ? roots.length === 0 : roots.length !== 1) return null;
   const root = roots[0]!;
   const readOnly = !!(preview ?? objectPreview);
   if (
-    root.namespaceUri !== VML ||
-    !['shape', 'rect', 'roundrect', 'oval', 'line', 'group'].includes(root.localName)
+    !loose &&
+    (root.namespaceUri !== VML ||
+      !['shape', 'rect', 'roundrect', 'oval', 'line', 'group'].includes(root.localName))
   )
     return null;
   // The text box story is ordinary WML content, bounded by story layout rather than here.
@@ -383,18 +405,21 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
   const skipped = objectPreview
     ? new Set([...storyCandidates(root), ...shapes.filter((n) => n !== objectPreview)])
     : storyCandidates(root);
-  if (!boundedVml(preview ?? node, preview ? undefined : skipped)) return null;
+  if (!loose && !boundedVml(preview ?? node, preview ? undefined : skipped)) return null;
   // A horizontal rule takes the width of its line, which layout gives it.
   const ruled = readOnly ? undefined : legacyHorizontalRule(root);
-  if (ruled === null) return null;
+  if (ruled === null && !loose) return null;
   if (ruled)
     return inlineLegacyProjection(node, root, 0, ruled.heightPt, {
       hidden: styleOf(root)?.get('visibility') === 'hidden',
       diagnostics: Object.freeze([]),
       horizontalRule: ruled.rule,
     });
-  const textbox = readOnly ? undefined : legacyTextbox(root);
-  if (textbox === null) return null;
+  // A picture under the text of a shape paints as a member below it.
+  const textbox =
+    readOnly || (loose && roots.length > 1) || holdsPicture(root) ? undefined : legacyTextbox(root);
+  const lenient = loose || !!textbox;
+  if (!lenient && storyCandidate(root)) return null;
   // A text path projects its text for layout to fit, floating or on the line; every other
   // shape keeps the preview subset, which has no rotation. A text box story carries its own turn.
   // Text art outside a watermark needs an installed text art renderer; without one the text
@@ -407,7 +432,7 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
   // template it names with its geometry, which refuses what it cannot trace, and so does a
   // text art renderer that projected the shape.
   if (
-    !textbox &&
+    !lenient &&
     children(node).some(
       (child) =>
         named(child, VML, 'shapetype') &&
@@ -416,24 +441,27 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
     )
   )
     return null;
-  const style = supportedStyle(root, true, !!textbox);
+  const style = supportedStyle(root, true, !!textbox) ?? (lenient ? looseStyleOf(root) : undefined);
   if (!style) return null;
   const floating = style.get('position') === 'absolute';
-  if (style.has('rotation') && !textArt && !textbox) return null;
-  if (!readOnly && !textArt && !textArtRenderer && isUnrenderedTextArt(root)) return null;
+  if (style.has('rotation') && !textArt && !lenient) return null;
+  if (!loose && !readOnly && !textArt && !textArtRenderer && isUnrenderedTextArt(root)) return null;
   // A line spans its `from` and `to` points.
-  const line =
-    root.localName === 'line'
+  const line = lenient
+    ? undefined
+    : root.localName === 'line'
       ? lineGeometry(root, floating)
       : shapeLineGeometry(root, style, floating);
   if (line === null) return null;
-  const width = line?.width ?? points(style.get('width')),
-    height = line?.height ?? points(style.get('height'));
+  const drawn = lenient ? legacyDrawingBox(root, style) : undefined;
+  if (drawn === null) return null;
+  const width = line?.width ?? drawn?.width ?? points(style.get('width')),
+    height = line?.height ?? drawn?.height ?? points(style.get('height'));
   const extentOk = (n: number) => Number.isFinite(n) && (line ? n >= 0 : n > 0) && n <= 10_000;
-  if (![width, height].every(extentOk)) return null;
+  if (!drawn && ![width, height].every(extentOk)) return null;
   // A picture outline widens the drawing by its full weight on every side; the picture keeps
   // its authored size inside it.
-  const border = root.localName === 'shape' && !textbox ? legacyPictureBorder(root) : undefined;
+  const border = root.localName === 'shape' && !lenient ? legacyPictureBorder(root) : undefined;
   if (border === null || (readOnly && border)) return null;
   // A line is a vector shape, which paints in every output and whose outline reaches past its
   // box as a modern line's does. The other shapes are a graphic preview, which grows by the
@@ -444,7 +472,7 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
     root.localName === 'shape' &&
     (a(root, 'type') === '#_x0000_t32' || (!a(root, 'type') && !!a(root, 'path')));
   const strokeReach =
-    !textbox &&
+    !lenient &&
     !border &&
     (line || connector || ['rect', 'roundrect', 'oval'].includes(root.localName))
       ? legacyLineReach(root, !line && !connector)
@@ -461,9 +489,21 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
   const textboxStory = textbox
     ? legacyTextboxStory(root, textbox, style, node, width, height)
     : null;
-  if (textbox && !textboxStory) return null;
-  let vectorGroup: LegacyVectorGroup | null = null;
-  if (!textboxStory && root.localName === 'group') {
+  const chrome =
+    textboxStory && legacyTextboxChrome(node, root, textboxStory, style, width, height);
+  const members =
+    loose && drawn && !textboxStory && !textArt
+      ? legacyMembers(roots, node, drawingScale(drawn.origin), width, height)
+      : null;
+  if (members && !members.vectorShape && !members.groupTextboxes && !members.groupPictures.length)
+    return null;
+  let vectorGroup: LegacyVectorGroup | null = members && {
+    ...members,
+    groupPicture: members.groupPictures[0] ?? null,
+  };
+  if (members) {
+    // Everything is drawn.
+  } else if (!textboxStory && root.localName === 'group') {
     // Shapes, lines and text boxes paint as vectors in every output; anything else keeps the
     // graphic preview.
     if (!readOnly)
@@ -499,17 +539,19 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
   }
   const vectorShape = line
     ? legacyLineShape(root, width, height, line.ends)
-    : (vectorGroup?.vectorShape ?? boxShape);
+    : (vectorGroup?.vectorShape ?? boxShape ?? chrome);
   if (line && !vectorShape) return null;
   const wrapNodes = children(root).filter((n) => named(n, WORD_VML, 'wrap'));
-  if (wrapNodes.length > 1) return null;
+  if (wrapNodes.length > 1 && !lenient) return null;
   const wrapNode = wrapNodes[0];
   const anchorX = wrapNode ? a(wrapNode, 'anchorx') : undefined;
   const anchorY = wrapNode ? a(wrapNode, 'anchory') : undefined;
-  if (anchorX && !['page', 'margin', 'text', 'char'].includes(anchorX)) return null;
-  if (anchorY && !['page', 'margin', 'text', 'line'].includes(anchorY)) return null;
+  if (!lenient) {
+    if (anchorX && !['page', 'margin', 'text', 'char'].includes(anchorX)) return null;
+    if (anchorY && !['page', 'margin', 'text', 'line'].includes(anchorY)) return null;
+  }
   if (border && floating) return null;
-  const horizontal = new Map<string, DrawingHorizontalReferenceFrame>([
+  const horizontalFrame = new Map<string, DrawingHorizontalReferenceFrame>([
     ['text', 'column'],
     ['char', 'character'],
     ['page', 'page'],
@@ -517,7 +559,8 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
     ['left-margin-area', 'leftMargin'],
     ['right-margin-area', 'rightMargin'],
   ]).get(style.get('mso-position-horizontal-relative') ?? anchorX ?? 'text');
-  const vertical = new Map<string, DrawingVerticalReferenceFrame>([
+  const horizontal = horizontalFrame ?? (lenient ? 'column' : undefined);
+  const verticalFrame = new Map<string, DrawingVerticalReferenceFrame>([
     ['text', 'paragraph'],
     // Some writers name the anchor paragraph directly.
     ['paragraph', 'paragraph'],
@@ -527,14 +570,24 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
     ['top-margin-area', 'topMargin'],
     ['bottom-margin-area', 'bottomMargin'],
   ]).get(style.get('mso-position-vertical-relative') ?? anchorY ?? 'text');
-  const left = points(style.get('margin-left') ?? style.get('left') ?? '0') + (line?.x ?? 0) - grow,
-    top = points(style.get('margin-top') ?? style.get('top') ?? '0') + (line?.y ?? 0) - grow;
+  const vertical = verticalFrame ?? (lenient ? 'paragraph' : undefined);
+  const left =
+      drawn?.left ??
+      points(style.get('margin-left') ?? style.get('left') ?? '0') + (line?.x ?? 0) - grow,
+    top =
+      drawn?.top ??
+      points(style.get('margin-top') ?? style.get('top') ?? '0') + (line?.y ?? 0) - grow;
   // An aligned position replaces the offset, as `wp:align` does for a modern drawing.
   const alignOf = (value: string | undefined) =>
     value === undefined || value === 'absolute' ? null : value;
-  const horizontalAlign = alignOf(style.get('mso-position-horizontal')),
-    verticalAlign = alignOf(style.get('mso-position-vertical'));
-  const z = layerOrder(style.get('z-index'));
+  const known = (key: string) => {
+    const value = style.get(key);
+    return value !== undefined && knownValues[key]!.includes(value) ? value : undefined;
+  };
+  const horizontalAlign = alignOf(known('mso-position-horizontal')),
+    verticalAlign = alignOf(known('mso-position-vertical'));
+  const order = layerOrder(style.get('z-index'));
+  const z = lenient && !Number.isFinite(order) ? 0 : order;
   if (
     !horizontal ||
     !vertical ||
@@ -543,10 +596,21 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
     Math.abs(top) > 100_000
   )
     return null;
-  const wrap = wrapNode ? (a(wrapNode, 'type') ?? 'none') : 'none';
+  const coords = (a(root, 'wrapcoords') ?? '')
+    .trim()
+    .split(/[\s,]+/)
+    .map(numeric);
+  const isOutline =
+    coords.length >= 6 &&
+    coords.length <= 256 &&
+    coords.length % 2 === 0 &&
+    coords.every((n) => Number.isFinite(n) && Math.abs(n) <= 216_000);
+  const wrapType = wrapNode ? (a(wrapNode, 'type') ?? 'none') : 'none';
+  const wrap = lenient ? knownWrap(wrapType, isOutline) : wrapType;
   if (
     !['none', 'square', 'topAndBottom', 'tight', 'through'].includes(wrap) ||
     (wrapNode &&
+      !lenient &&
       wrapNode.attributes.some(
         (attr) =>
           !['type', 'side', 'anchorx', 'anchory'].includes(attr.localName) || attr.namespaceUri
@@ -554,19 +618,17 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
   )
     return null;
   const side = wrapNode ? (a(wrapNode, 'side') ?? 'both') : 'both';
-  const textSide = new Map<string, DrawingWrapProjection['textSide']>([
-    ['both', 'bothSides'],
-    ['left', 'left'],
-    ['right', 'right'],
-    ['largest', 'largest'],
-  ]).get(side);
+  const textSide =
+    new Map<string, DrawingWrapProjection['textSide']>([
+      ['both', 'bothSides'],
+      ['left', 'left'],
+      ['right', 'right'],
+      ['largest', 'largest'],
+    ]).get(side) ?? (lenient ? 'bothSides' : undefined);
   if (!textSide) return null;
   const polygon: { x: number; y: number }[] = [];
   if (wrap === 'tight' || wrap === 'through') {
-    const raw = (a(root, 'wrapcoords') ?? '').trim().split(/[\s,]+/);
-    if (raw.length < 6 || raw.length > 256 || raw.length % 2) return null;
-    const coords = raw.map(numeric);
-    if (coords.some((n) => !Number.isFinite(n) || Math.abs(n) > 216_000)) return null;
+    if (!isOutline) return null;
     for (let i = 0; i < coords.length; i += 2)
       polygon.push(Object.freeze({ x: coords[i]!, y: coords[i + 1]! }));
   }
@@ -575,8 +637,10 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
   const sideDefault = textboxStory ? '9pt' : '0';
   for (const side of ['top', 'right', 'bottom', 'left'] as const) {
     const fallback = side === 'left' || side === 'right' ? sideDefault : '0';
-    const value = wrapDistancePoints(style.get('mso-wrap-distance-' + side) ?? fallback);
-    if (!Number.isFinite(value) || value > 1000) return null;
+    const read = wrapDistancePoints(style.get('mso-wrap-distance-' + side) ?? fallback);
+    const isKnown = Number.isFinite(read) && read <= 1000;
+    if (!isKnown && !lenient) return null;
+    const value = isKnown ? read : wrapDistancePoints(fallback);
     distances[side] = Math.round(value * 12700);
   }
   const photo =
@@ -593,7 +657,7 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
   // A read-only preview of one picture resolves to that picture, so it carries effects too.
   const sole = !photo && !textboxStory && !textArt ? soleImage(fragments, inset) : {};
   const pictured = !!photo || !!sole.soleImageRelationshipId;
-  if (hasImageEffects(root) && (!pictured || border)) return null;
+  if (!lenient && hasImageEffects(root) && (!pictured || border)) return null;
   const outerCx = Math.round((vector ? width : outerWidth) * 12700),
     outerCy = Math.round((vector ? height : outerHeight) * 12700);
   return Object.freeze({
@@ -697,7 +761,10 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
             alternateContent: false,
           })
         : (vectorGroup?.groupPicture ?? null),
-    textboxStory,
+    ...(members && members.groupPictures.length > 1
+      ? { groupPictureLayers: Object.freeze(members.groupPictures.slice(1)) }
+      : {}),
+    textboxStory: chrome && textboxStory ? { ...textboxStory, chromeByVector: true } : textboxStory,
     // The graphic covers the whole drawing, outline reach included.
     ...(textArt ? { textArt } : {}),
     ...(vectorGroup?.groupTextboxes ? { groupTextboxes: vectorGroup.groupTextboxes } : {}),
@@ -737,6 +804,28 @@ function readProjection(node: OoxmlElement, preview?: OoxmlElement): DrawingProj
   });
 }
 
+/** The wrap of a `w10:wrap/@type`. Text cannot follow an outline that is not there. */
+function knownWrap(type: string, isOutline: boolean): string {
+  if (type === 'tight' || type === 'through') return isOutline ? type : 'square';
+  return ['square', 'topAndBottom'].includes(type) ? type : 'none';
+}
+
+const isShape = (one: OoxmlElement): boolean =>
+  one.namespaceUri === VML && VML_SHAPE_ELEMENTS.has(one.localName);
+
+/** Whether a shape is filled with a picture, or shows one. */
+function holdsPicture(root: OoxmlElement): boolean {
+  return children(root).some(
+    (one) =>
+      (named(one, VML, 'imagedata') || named(one, VML, 'fill')) &&
+      one.attributes.some(
+        ({ namespaceUri, localName }) =>
+          (namespaceUri === RELATIONSHIPS_NAMESPACE_URI && localName !== 'href') ||
+          (namespaceUri === OFFICE && localName === 'relid')
+      )
+  );
+}
+
 /** The one uncropped picture that fills a graphic with no outline reach, if that is all it is. */
 function soleImage(
   fragments: readonly LegacyGraphicFragment[],
@@ -757,13 +846,16 @@ export function isLegacyVmlAtom(node: OoxmlNode): boolean {
   if (node.namespaceUri !== WML_NAMESPACE_URI) return false;
   const object = node.localName === 'object';
   if (!memo.has(node)) {
-    const preview = object ? embeddedObjectPreview(node) : undefined;
+    const exact = object ? embeddedObjectPreview(node) : undefined;
+    const preview = exact ?? (object ? children(node).find(isShape) : undefined);
     // A drawing on the line that cannot paint still keeps its box, with a placeholder.
     memo.set(
       node,
-      preview === null
+      object && !preview
         ? null
-        : (readProjection(node, preview) ?? legacyPlaceholderProjection(node, preview))
+        : ((exact === null ? null : readProjection(node, preview)) ??
+            readProjection(node, preview, true) ??
+            legacyPlaceholderProjection(node, preview))
     );
   }
   return memo.get(node) !== null;

@@ -249,7 +249,7 @@ describe('MC drawing fallback selection', () => {
   const legacy = (shape: string) =>
     `<w:pict><v:shape id="Fallback" alt="Structure chart" style="width:120pt;height:60pt" ${shape}/></w:pict>`;
 
-  test('an unsupported selected VML fallback retains one placeholder and its label', () => {
+  test('a selected VML fallback with an unknown path shows its box and keeps its label', () => {
     const part = parsePart(
       '<w:p xmlns:x="urn:example:unknown"><w:r>' +
         mcWrapped(groupAnchor(), 'x', legacy('path="unsupported"')) +
@@ -262,9 +262,9 @@ describe('MC drawing fallback selection', () => {
       description: 'Structure chart',
       extentEmu: { cx: 1524000, cy: 762000 },
       picture: null,
-      vectorShape: null,
       ownerPartName: '/word/document.xml',
     });
+    expect(projections[0]!.vectorShape).not.toBeNull();
     expect(drawingAccessibility(projections[0]!).hidden).toBe(false);
     expect(indexInlineDrawingProjectionsInPart(part).size).toBe(1);
     expect(serializeOoxmlPart(part)).toBe(before);

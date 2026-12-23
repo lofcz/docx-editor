@@ -16,6 +16,7 @@
 
 import type { VectorShapePoint } from './drawing-vector-point.ts';
 import type { OoxmlElement } from './ooxml-tree.ts';
+import { legacyOutline, legacyTemplateOf } from './legacy-vml-outline.ts';
 import {
   attribute as a,
   children,
@@ -177,15 +178,6 @@ function polygonOutline(
   });
 }
 
-/** The `v:shapetype` in `host` that `root` names with its `type`, if the host holds it. */
-export function legacyTemplateOf(host: OoxmlElement, root: OoxmlElement): OoxmlElement | undefined {
-  const type = a(root, 'type');
-  const id = type?.startsWith('#') ? type.slice(1) : undefined;
-  return id
-    ? children(host).find((child) => named(child, VML, 'shapetype') && a(child, 'id') === id)
-    : undefined;
-}
-
 /** A template's children are geometry metadata; anything else is outside this subset. */
 function templateChildrenOk(template: OoxmlElement): boolean {
   const list = children(template);
@@ -200,9 +192,70 @@ function templateChildrenOk(template: OoxmlElement): boolean {
 
 /**
  * The geometry of a text box shape `root` inside the `w:pict` `host`, whose box is
- * `width`×`height` points. Null when the shape names geometry this subset cannot trace.
+ * `width`×`height` points. There is always one, so that the text shows: a shape outside the
+ * measured rules above has the outline that its path or its type number draws, else its box.
  */
 export function legacyTextboxGeometry(
+  host: OoxmlElement,
+  root: OoxmlElement,
+  width: number,
+  height: number,
+  flip: { readonly x: boolean; readonly y: boolean }
+): LegacyTextboxGeometry {
+  return (
+    measuredGeometry(host, root, width, height, flip) ??
+    drawnGeometry(host, root, width, height, flip)
+  );
+}
+
+function drawnGeometry(
+  host: OoxmlElement,
+  root: OoxmlElement,
+  width: number,
+  height: number,
+  flip: { readonly x: boolean; readonly y: boolean }
+): LegacyTextboxGeometry {
+  const [cx, cy] = [width * EMU_PER_POINT, height * EMU_PER_POINT];
+  const { paths, textRect } = legacyOutline(host, root, cx, cy);
+  const filled = paths.filter(({ fill }) => fill !== 'none');
+  const subpaths = (filled.length > 0 ? filled : paths).flatMap((path) => path.subpaths);
+  const share = (value: number, all: number, isFlipped: boolean): number => {
+    const own = all > 0 ? Math.min(2, Math.max(-1, value / all)) : 0;
+    return Math.round((isFlipped ? 1 - own : own) * 1e6) / 1e6;
+  };
+  const across = [textRect.left, textRect.right].map((x) => share(x, cx, flip.x));
+  const down = [textRect.top, textRect.bottom].map((y) => share(y, cy, flip.y));
+  const area = {
+    left: Math.max(0, Math.min(...across)),
+    top: Math.max(0, Math.min(...down)),
+    right: Math.max(0, 1 - Math.max(...across)),
+    bottom: Math.max(0, 1 - Math.max(...down)),
+  };
+  return Object.freeze({
+    textAreaEmu: edges(
+      area.left * width,
+      area.top * height,
+      area.right * width,
+      area.bottom * height
+    ),
+    outline: Object.freeze({
+      kind: 'polygon' as const,
+      subpaths: Object.freeze(
+        subpaths.map(({ points }) =>
+          Object.freeze(
+            points.map(({ x, y }) =>
+              Object.freeze({ x: share(x, cx, flip.x), y: share(y, cy, flip.y) })
+            )
+          )
+        )
+      ),
+    }),
+    textAreaRule: Object.freeze({ kind: 'share' as const, ...area }),
+  });
+}
+
+/** The geometry by the measured rules, or null for a shape that they do not cover. */
+function measuredGeometry(
   host: OoxmlElement,
   root: OoxmlElement,
   width: number,

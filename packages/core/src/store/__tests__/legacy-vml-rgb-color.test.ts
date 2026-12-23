@@ -31,11 +31,11 @@ test('an rgb() fill and outline paint with the outline weight', () => {
   });
 });
 
-test('an rgb() colour out of range or malformed paints no vector shape', () => {
+test('an rgb() colour out of range or malformed paints the default colour', () => {
   for (const value of ['rgb(256,0,0)', 'rgb(1,2)', 'rgb(-1,0,0)', `rgb(${'1'.repeat(40)},0,0)`]) {
     const projection = projectionOf(
       `<v:rect id="r" style="width:60pt;height:40pt" strokecolor="${value}"/>`
     );
-    expect(projection.vectorShape ?? null).toBeNull();
+    expect(projection.vectorShape?.components[0]?.strokeHex).toBe('000000');
   }
 });

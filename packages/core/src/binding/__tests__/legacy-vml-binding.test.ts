@@ -217,9 +217,9 @@ describe('native VML binding model offsets', () => {
     ).toBe(false);
   });
 
-  test('unsupported floating VML retains its previous zero-length model', () => {
+  test('floating VML without a size has a zero-length model', () => {
     const part = load(
-      `<w:p><w:r>${PICTURE.replace('width:100pt;', 'position:absolute;rotation:90;width:100pt;')}<w:t>A</w:t></w:r></w:p>`
+      `<w:p><w:r>${PICTURE.replace('width:100pt;height:100pt', 'position:absolute')}<w:t>A</w:t></w:r></w:p>`
     );
     const projected = treeToDoc(part).child(0);
     const changed = document([paragraph(projected, [projected.child(0), treeSchema.text('B')])]);

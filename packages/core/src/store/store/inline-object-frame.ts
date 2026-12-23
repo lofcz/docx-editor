@@ -5,7 +5,7 @@ import { boundedVml } from '../package/legacy-vml-values.ts';
 import { contentControlRefusal, unitOf } from './tree-package-embedded-objects.ts';
 import { findNode, parentNodeOf } from '../package/ooxml-edit.ts';
 import { projectLegacyVml } from '../package/legacy-vml-projection.ts';
-import { legacyTemplateOf } from '../package/legacy-vml-textbox-geometry.ts';
+import { legacyTemplateOf } from '../package/legacy-vml-outline.ts';
 import { attribute, children, named, off, OFFICE, VML } from '../package/legacy-vml-values.ts';
 import { WML_NAMESPACE_URI, type OoxmlElement, type OoxmlPart } from '../package/ooxml-tree.ts';
 

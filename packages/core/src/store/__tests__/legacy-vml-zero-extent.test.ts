@@ -48,18 +48,27 @@ test.each([
   }
 );
 
-test('refuses a zero coordinate axis with nonzero source coordinates', () => {
+test('draws a zero coordinate axis with nonzero source coordinates', () => {
   const source = part('0pt', '18pt', '0,360', 'm3,360l3,0e');
-  expect(projectDrawingsInPart(source)[0]?.vectorShape).toBeUndefined();
+  expect(projectDrawingsInPart(source)[0]?.vectorShape).toBeDefined();
+});
+
+test.each([
+  ['curve commands', '0pt', '18pt', '0,360', 'm0,0c0,120,0,240,0,360e'],
+  ['negative coordinate size', '0pt', '18pt', '0,-360', 'm0,360l0,0e'],
+  ['large extent', '0pt', '10001pt', '0,360', 'm0,360l0,0e'],
+])('draws %s without changing the source', (_label, width, height, size, path) => {
+  const source = part(width, height, size, path);
+  const before = serializeOoxmlPart(source);
+  const points = projectDrawingsInPart(source)[0]?.vectorShape?.subpathsEmu.flat() ?? [];
+  const down = points.map(({ y }) => y);
+  expect(Math.max(...down) - Math.min(...down)).toBe(Number.parseFloat(height) * 12_700);
+  expect(serializeOoxmlPart(source)).toBe(before);
 });
 
 test.each([
   ['zero area', '0pt', '0pt', '0,0', 'm0,0l0,0e'],
-  ['coincident endpoints', '0pt', '18pt', '0,360', 'm0,0l0,0e'],
-  ['curve commands', '0pt', '18pt', '0,360', 'm0,0c0,120,0,240,0,360e'],
   ['negative extent', '0pt', '-18pt', '0,360', 'm0,360l0,0e'],
-  ['negative coordinate size', '0pt', '18pt', '0,-360', 'm0,360l0,0e'],
-  ['excessive extent', '0pt', '10001pt', '0,360', 'm0,360l0,0e'],
 ])('refuses %s without changing the source', (_label, width, height, size, path) => {
   const source = part(width, height, size, path);
   const before = serializeOoxmlPart(source);

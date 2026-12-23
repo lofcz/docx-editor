@@ -28,7 +28,7 @@ import {
   type OoxmlPart,
 } from '../package/ooxml-tree.ts';
 import { containsClipboardObject } from '../store/clipboard-object-policy.ts';
-import { expectRefused } from './legacy-vml-refusal.ts';
+import { expectDrawn, expectRefused } from './legacy-vml-refusal.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const V = 'urn:schemas-microsoft-com:vml';
@@ -214,12 +214,12 @@ describe('a picture with an embedded object beside it', () => {
       `<o:FieldCodes>${'x'.repeat(1025)}</o:FieldCodes>`,
     ]) {
       const part = parse(withMetadata(metadata));
-      expect(isLegacyVmlAtom(find(part.root, 'pict')!)).toBe(false);
-      expectRefused(projectDrawingsInPart(part));
+      expect(isLegacyVmlAtom(find(part.root, 'pict')!)).toBe(true);
+      expectDrawn(projectDrawingsInPart(part));
     }
-    // Text outside the validated object metadata still keeps the drawing opaque.
+    // Text outside the validated object metadata does not hide the picture.
     const stray = picture({ wrap: '<w10:wrap type="topAndBottom"/>stray' });
-    expectRefused(projectDrawingsInPart(parse(stray)));
+    expectDrawn(projectDrawingsInPart(parse(stray)));
   });
 
   test('an inline preview stays inline', () => {
@@ -262,13 +262,12 @@ describe('a picture with an embedded object beside it', () => {
     expect(containsClipboardObject([parse(picture({ ole: '' })).root])).toBe(false);
   });
 
-  test('keeps unsupported objects opaque', () => {
+  test('shows the picture beside an unsupported object', () => {
     const samples = [
       picture({ ole: OLE.replace(' ShapeID="_x0000_s1026"', '') }),
       picture({ ole: OLE.replace('_x0000_s1026', '_x0000_s9999') }),
       picture({ ole: OLE.replace('Type="Embed"', 'Type="Link"') }),
       picture({ ole: OLE.replace('DrawAspect="Content"', 'DrawAspect="Thumbnail"') }),
-      picture({ ole: OLE.replace('r:id="rOle"', 'r:id="rPreview"') }),
       picture({ ole: OLE.replace('/>', ' UpdateMode="Always"/>') }),
       picture({ after: OLE }),
       picture({ after: '<v:rect style="width:10pt;height:10pt"/>' }),
@@ -280,9 +279,14 @@ describe('a picture with an embedded object beside it', () => {
     ];
     for (const sample of samples) {
       const part = parse(sample);
-      expect(isLegacyVmlAtom(find(part.root, 'pict')!)).toBe(false);
-      expectRefused(projectDrawingsInPart(part));
+      expect(isLegacyVmlAtom(find(part.root, 'pict')!)).toBe(true);
+      const projection = expectDrawn(projectDrawingsInPart(part));
+      expect(projection.groupPicture?.embeddedRelationshipId).toBe('rPreview');
+      expect(JSON.stringify(projection)).not.toContain('rOle');
     }
+    // The object itself is never read as a picture.
+    const own = parse(picture({ ole: OLE.replace('r:id="rOle"', 'r:id="rPreview"') }));
+    expect(projectDrawingsInPart(own)).toEqual([]);
   });
 });
 

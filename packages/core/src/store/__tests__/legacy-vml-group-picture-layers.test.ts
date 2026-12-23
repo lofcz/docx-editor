@@ -54,9 +54,14 @@ test('members before the picture paint under it, later ones over it', () => {
   expect(components[1]!.belowPicture).toBeUndefined();
 });
 
-test('a later member that covers the picture keeps the graphic preview', () => {
+test('a later member that covers the picture paints over it', () => {
   const cover =
     '<v:rect style="position:absolute;left:650;top:50;width:100;height:100" ' +
     'fillcolor="#ff0000" stroked="f"/>';
-  expect(project(background + picture + cover)?.groupPicture ?? null).toBeNull();
+  const projection = project(background + picture + cover);
+  expect(projection?.groupPicture).not.toBeNull();
+  expect(projection?.vectorShape?.components.at(-1)).toMatchObject({
+    fillHex: 'FF0000',
+    picturesBelow: 1,
+  });
 });

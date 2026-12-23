@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 import { projectDrawingsInPart, type DrawingProjection } from '../package/drawing-projection.ts';
 import { readOoxmlPart } from '../package/ooxml-tree.ts';
-import { expectRefused } from './legacy-vml-refusal.ts';
+import { expectDrawn } from './legacy-vml-refusal.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const V = 'urn:schemas-microsoft-com:vml';
@@ -73,9 +73,10 @@ describe('legacy VML groups as vector members', () => {
     expect(texts[0]!.frameEmu.cy / EMU).toBeCloseTo(54, 3);
   });
 
-  test('a group with text refuses when a member is outside the subset', () => {
+  test('a group with text shows it when a member is outside the subset', () => {
     const picture = '<v:shape style="width:100;height:100" type="#_x0000_t75" filled="t"/>';
-    expectRefused(project(canvasGroup(`${box('a', 0, 'Start')}${picture}`)));
+    const projection = expectDrawn(project(canvasGroup(`${box('a', 0, 'Start')}${picture}`)));
+    expect(projection.groupTextboxes).toHaveLength(1);
   });
 
   test('a group of shapes without text keeps painting as vectors', () => {
@@ -116,8 +117,7 @@ test('a shape drawn by its own straight path paints as a line in the group', () 
   expect(component.fillHex).toBeNull();
 });
 
-test('a path shape with an empty formula list still paints, and a formula list refuses it', () => {
-  // An empty `v:formulas` defines no value the path could reference.
+test('a path shape paints with an empty formula list and with a filled one', () => {
   const shape = (formulas: string) =>
     project(
       '<w:pict><v:group style="position:absolute;width:100pt;height:50pt" coordorigin="0,0" coordsize="100,50">' +
@@ -125,7 +125,9 @@ test('a path shape with an empty formula list still paints, and a formula list r
         '</v:group></w:pict>'
     )[0];
   expect(shape('<v:formulas/>')!.vectorShape!.components[0]!.fillHex).toBe('000000');
-  expect(shape('<v:formulas><v:f eqn="sum 0 0 0"/></v:formulas>')?.vectorShape ?? null).toBeNull();
+  expect(
+    shape('<v:formulas><v:f eqn="sum 0 0 0"/></v:formulas>')!.vectorShape!.components[0]!.fillHex
+  ).toBe('000000');
 });
 
 test('a flipped line member mirrors inside its box, and an edit flag is ignored', () => {
@@ -141,15 +143,15 @@ test('a flipped line member mirrors inside its box, and an edit flag is ignored'
   ]);
 });
 
-test('a member text wrap style is ignored; a member placement key still refuses', () => {
+test('a text wrap style and a placement key of a member are ignored', () => {
   const group = (style: string) =>
     '<w:pict><v:group style="position:absolute;width:100pt;height:50pt" coordsize="100,50">' +
     `<v:line style="position:absolute;visibility:visible;${style}" from="0,0" to="0,50"/>` +
     '</v:group></w:pict>';
   const [kept] = project(group('mso-wrap-style:square'));
   expect(kept!.vectorShape!.components).toHaveLength(1);
-  const [refused] = project(group('mso-position-horizontal:center'));
-  expect(refused?.vectorShape ?? null).toBeNull();
+  const [placed] = project(group('mso-position-horizontal:center'));
+  expect(placed!.vectorShape!.components).toHaveLength(1);
 });
 
 test('beside member text, one picture member paints as the group picture', () => {
@@ -166,7 +168,12 @@ test('beside member text, one picture member paints as the group picture', () =>
     embeddedRelationshipId: 'rId7',
     frameEmu: { x: 50 * EMU, y: 0, cx: 50 * EMU, cy: 50 * EMU },
   });
-  expectRefused(project(group(line + picture('rId7', 0) + picture('rId8', 1000))));
+  const two = expectDrawn(project(group(line + picture('rId7', 0) + picture('rId8', 1000))));
+  expect(two.groupTextboxes).toHaveLength(1);
+  expect(two.groupPicture?.embeddedRelationshipId).toBe('rId7');
+  expect(two.groupPictureLayers).toMatchObject([
+    { embeddedRelationshipId: 'rId8', frameEmu: { x: 100 * EMU } },
+  ]);
 });
 
 describe('floating straight connectors', () => {
@@ -215,7 +222,8 @@ describe('floating straight connectors', () => {
     expect(dashed!.vectorShape!.components[0]!.strokeDash).toEqual([1, 1]);
     const [double] = project(connector('width:100pt;height:0', '<v:stroke linestyle="thinThin"/>'));
     expect(double!.vectorShape!.components.length).toBeGreaterThan(1);
-    // A style outside the known set refuses the shape rather than paint it solid.
-    expect(project(connector('width:100pt;height:0', '<v:stroke dashstyle="1 2 3"/>'))).toEqual([]);
+    // A style outside the known set paints solid.
+    const [solid] = project(connector('width:100pt;height:0', '<v:stroke dashstyle="1 2 3"/>'));
+    expect(solid!.vectorShape!.components[0]!.strokeDash).toBeUndefined();
   });
 });

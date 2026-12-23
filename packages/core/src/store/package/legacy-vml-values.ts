@@ -144,6 +144,16 @@ export function styleOf(node: OoxmlElement): ReadonlyMap<string, string> | null 
   }
   return styles;
 }
+/** The declarations of a `style` attribute, without those that are malformed. @internal */
+export function looseStyleOf(node: OoxmlElement): ReadonlyMap<string, string> {
+  const styles = new Map<string, string>();
+  for (const part of (attribute(node, 'style') ?? '').split(';').slice(0, 256)) {
+    const [name = '', ...value] = part.split(':');
+    const key = name.trim().toLowerCase();
+    if (key && value.length > 0) styles.set(key, value.join(':').trim());
+  }
+  return styles;
+}
 /** A VML colour as `#rrggbb`, `fallback` when absent; null when malformed. @internal */
 export function color(value: string | undefined, fallback: string): string | null {
   const input = value ?? fallback;

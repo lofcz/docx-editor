@@ -102,10 +102,10 @@ describe('VML comment offsets share the drawing atom model', () => {
     expect({ start: span.startOffset, end: span.endOffset }).toEqual({ start: 0, end: 1 });
   });
 
-  test('an unsupported floating picture stays opaque in both offset models', () => {
-    const unsupported = PICTURE.replace(
-      'width:100pt;',
-      'position:absolute;rotation:90;width:100pt;'
+  test('a floating picture without a size stays opaque in both offset models', () => {
+    const unsupported = PICTURE.replace(/width:100pt;|height:[^;"]*/g, '').replace(
+      'style="',
+      'style="position:absolute;'
     );
     const { part, paragraph } = parse(`${START}<w:r>${unsupported}</w:r>${END}`);
     expect(isLegacyVmlAtom(pictureIn(paragraph))).toBe(false);

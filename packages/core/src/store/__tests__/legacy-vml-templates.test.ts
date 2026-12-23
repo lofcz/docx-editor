@@ -54,30 +54,31 @@ test('recognizes complete standard photo and straight text path templates withou
     '<v:shape type="#_x0000_t136" style="width:120pt;height:30pt" stroked="f"><v:textpath on="t" fitshape="t" style="font-size:24pt" string="Label"/></v:shape>';
   expect(count(photo, image)).toBe(1);
   expect(count(art, textPathShape)).toBe(1);
+  // A picture shows with any template; text along a path needs the standard one.
   expect(count(photo.replace('prod @3 21600 pixelWidth', 'prod @3 10000 pixelWidth'), image)).toBe(
-    0
+    1
   );
   expect(count(art.replace('adj="10800"', 'adj="8000"'), textPathShape)).toBe(0);
   expect(count('<v:shapetype id="_x0000_t136"/>', textPathShape)).toBe(0);
   expect(count(art, textPathShape.replace('style="width', 'adj="8000" style="width'))).toBe(0);
 });
 
-test('refuses picture effects and duplicate style nodes instead of dropping authored appearance', () => {
+test('shows a picture with an outline or nearly cropped away, and refuses text art with two fills', () => {
   const shape =
     '<v:shape type="#_x0000_t75" style="width:80pt;height:40pt"><v:imagedata r:id="rPhoto"/><v:stroke color="red"/></v:shape>';
-  expect(count('', shape)).toBe(0);
+  expect(count('', shape)).toBe(1);
   expect(
     count(
       '',
       '<v:shape type="#_x0000_t75" style="width:80pt;height:40pt"><v:imagedata r:id="rPhoto" cropleft="0.999999999999999"/></v:shape>'
     )
-  ).toBe(0);
+  ).toBe(1);
   const art =
     '<v:shape type="#_x0000_t136" style="width:120pt;height:30pt"><v:fill color="red"/><v:fill color="blue"/><v:textpath style="font-size:24pt" string="Label"/></v:shape>';
   expect(count('', art)).toBe(0);
 });
 
-test('recognizes the picture frame template without its formulas, and nothing looser', () => {
+test('a picture shows with every form of the picture frame template', () => {
   const photo = template('watermark-picture.docx', 'word/header1.xml', 75).replace(
     /<v:formulas>[\s\S]*?<\/v:formulas>/,
     ''
@@ -86,8 +87,7 @@ test('recognizes the picture frame template without its formulas, and nothing lo
     '<v:shape type="#_x0000_t75" style="width:80pt;height:40pt"><v:imagedata r:id="rPhoto"/></v:shape>';
   expect(photo).not.toContain('formulas');
   expect(count(photo, image)).toBe(1);
-  // Any other change to the shortened template is custom geometry and stays refused.
-  expect(count(photo.replace('m@4@5l@4@11', 'm@4@5l@4@10'), image)).toBe(0);
-  expect(count(photo.replace('<v:stroke joinstyle="miter"/>', ''), image)).toBe(0);
-  expect(count(photo.replace('id="_x0000_t75"', 'id="_x0000_t76"'), image)).toBe(0);
+  expect(count(photo.replace('m@4@5l@4@11', 'm@4@5l@4@10'), image)).toBe(1);
+  expect(count(photo.replace('<v:stroke joinstyle="miter"/>', ''), image)).toBe(1);
+  expect(count(photo.replace('id="_x0000_t75"', 'id="_x0000_t76"'), image)).toBe(1);
 });

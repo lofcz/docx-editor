@@ -119,10 +119,12 @@ describe('VML text art', () => {
     expect(projected(shape('position:absolute;width:238.8pt;height:27.6pt'))).toEqual([]);
   });
 
-  test('rotation stays outside the subset for every other shape', () => {
+  test('every other shape turns too', () => {
     const rect =
       '<w:pict><v:rect style="position:absolute;width:72pt;height:36pt;rotation:30" fillcolor="red"/></w:pict>';
-    expect(projected(rect)).toEqual([]);
+    const [turned] = projected(rect);
+    const [first, second] = turned!.vectorShape!.components[0]!.subpathsEmu[0]!;
+    expect(first!.y).not.toBe(second!.y);
   });
 
   test('rotation spellings normalise to clockwise degrees', () => {
@@ -153,8 +155,11 @@ describe('VML picture colour adjustments', () => {
     expect(image?.effects).toMatchObject({ grayscale: true, bilevel: 0.5 });
   });
 
-  test('an unreadable adjustment refuses the picture', () => {
-    expect(projected(picture('gain="lots"'))).toEqual([]);
-    expect(projected(picture('blacklevel="3"'))).toEqual([]);
+  test('an unreadable adjustment leaves the picture as it is', () => {
+    for (const adjustment of ['gain="lots"', 'blacklevel="3"']) {
+      const [plain] = projected(picture(adjustment));
+      expect(plain!.groupPicture).not.toBeNull();
+      expect(plain!.groupPicture!.effects).toBeUndefined();
+    }
   });
 });

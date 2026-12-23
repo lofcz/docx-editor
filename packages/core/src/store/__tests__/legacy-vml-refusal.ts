@@ -19,6 +19,25 @@ export function isLegacyPlaceholder(projection: DrawingProjection): boolean {
   );
 }
 
+/** Whether something of a drawing paints: a shape, a line, a picture or text. */
+export function isDrawn(projection: DrawingProjection): boolean {
+  return !!(
+    projection.picture ||
+    projection.vectorShape ||
+    projection.groupPicture ||
+    projection.textboxStory ||
+    projection.groupTextboxes ||
+    projection.legacyGraphic ||
+    projection.textArt
+  );
+}
+
+/** One drawing, and it paints: whatever the exact reading refuses, the shape is not left out. */
+export function expectDrawn(projections: readonly DrawingProjection[]): DrawingProjection {
+  expect(projections.map(isDrawn)).toEqual([true]);
+  return projections[0]!;
+}
+
 /** Every projection is a placeholder: the legacy drawing was refused and nothing paints. */
 export function expectRefused(projections: readonly DrawingProjection[]): void {
   for (const projection of projections) expect(isLegacyPlaceholder(projection)).toBe(true);

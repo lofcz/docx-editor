@@ -1,4 +1,3 @@
-import { isLegacyPlaceholder } from '../../store/__tests__/legacy-vml-refusal.ts';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
 import { readOoxmlPackage } from '../../store/package/ooxml-package.ts';
@@ -355,13 +354,13 @@ test('an outlined VML picture reserves its picture size plus the outline on each
   } finally {
     outlined.bundle.dispose();
   }
-  // One side is not a supported outline: the drawing stays refused, not drawn without it. It
-  // keeps its box on the line as a placeholder that paints nothing.
+  // An outline on one side is not read. The picture still shows.
   const partial = setup(shape(['top']));
   try {
     const ids = [...(drawingAtomIdentities(partial.reader.part())?.keys() ?? [])];
     expect(ids).toHaveLength(1);
-    expect(isLegacyPlaceholder(partial.bundle.bodyContext.projectionForAtom!(ids[0]!)!)).toBe(true);
+    const shown = partial.bundle.bodyContext.projectionForAtom!(ids[0]!)!;
+    expect(shown.groupPicture?.embeddedRelationshipId).toBe('rPhoto');
   } finally {
     partial.bundle.dispose();
   }
@@ -411,16 +410,19 @@ test('an embedded object reserves its cached preview height, as the same w:pict 
   expect(preview.drawings[0]).toMatchObject({ start: 0, width: 100, height: 28.5 });
   expect(lineTops(locked('<o:LockedField/>')).drawings).toHaveLength(1);
   expect(lineTops(locked(flag + '<o:FieldCodes> EMBED </o:FieldCodes>')).drawings).toHaveLength(1);
-  expect(lineTops(locked(flag + flag)).drawings).toHaveLength(0);
-  expect(lineTops(locked('<o:LockedField><o:LinkType/></o:LockedField>')).drawings).toHaveLength(0);
-  expect(lineTops(locked(flag, 'Link')).drawings).toHaveLength(0);
-  expect(lineTops(locked(flag, 'Embed', 'rOle')).drawings).toHaveLength(0);
-  // A linked object stays opaque: its paragraph is one empty text line and paints nothing.
+  expect(lineTops(locked(flag + flag)).drawings).toHaveLength(1);
+  expect(lineTops(locked('<o:LockedField><o:LinkType/></o:LockedField>')).drawings).toHaveLength(1);
+  expect(lineTops(locked(flag, 'Link')).drawings).toHaveLength(1);
+  // The object itself is never a picture. Its box stays, and paints nothing.
+  const [own] = lineTops(locked(flag, 'Embed', 'rOle')).drawings;
+  expect(own).toMatchObject({ width: 100, height: 28.5 });
+  expect(own!.groupPicture ?? null).toBeNull();
+  // A linked object shows its cached picture as an embedded one does.
   const linked = lineTops(
     `<w:object w:dxaOrig="2000" w:dyaOrig="570">${picture}${ole('Link')}</w:object>`
   );
-  expect(linked.drawings).toHaveLength(0);
-  expect(linked.tops[2]! - linked.tops[1]!).toBe(linked.tops[1]! - linked.tops[0]!);
+  expect(linked.drawings[0]).toMatchObject({ start: 0, width: 100, height: 28.5 });
+  expect(linked.tops).toEqual(standalone.tops);
 });
 
 test('inline object previews keep each run position relative to the text baseline', () => {

@@ -41,20 +41,20 @@ test('a flat coordinate extent keeps its points on the axis', () => {
     `<v:shape style="${FLOAT};width:142pt;height:.1pt" coordorigin="2006,258" coordsize="2852,0" path="m2006,258l4857,258e" filled="false" stroked="true" strokeweight=".5pt"/>`
   );
   expect(paints(flat)).toBe(true);
-  // A point off the flat axis has no position, so the shape is refused.
+  // A point off the flat axis has no position there; the line still shows.
   const off = project(
     `<v:shape style="${FLOAT};width:142pt;height:.1pt" coordorigin="2006,258" coordsize="2852,0" path="m2006,258l4857,260e" filled="false" stroked="true" strokeweight=".5pt"/>`
   );
-  expect(paints(off)).toBe(false);
+  expect(paints(off)).toBe(true);
 });
 
-test('an explicit solid fill paints; another fill type is refused', () => {
+test('an explicit solid fill paints, and another fill type in its first colour', () => {
   const rect = (type: string) =>
     project(
       `<v:rect style="${FLOAT};width:470pt;height:.5pt" filled="true" fillcolor="#231f20" stroked="false"><v:fill type="${type}"/></v:rect>`
     );
   expect(paints(rect('solid'))).toBe(true);
-  expect(paints(rect('gradient'))).toBe(false);
+  expect(paints(rect('gradient'))).toBe(true);
 });
 
 test('a line placed against the paragraph by name follows its paragraph', () => {

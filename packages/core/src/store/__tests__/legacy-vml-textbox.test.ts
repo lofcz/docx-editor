@@ -15,7 +15,7 @@ import { textboxStoriesInPart } from '../package/textbox-stories.ts';
 import { paragraphLength } from '../store/tree-op-segments.ts';
 import { paragraphTextOf } from '../store/tree-ops.ts';
 import { TreeDocumentStore } from '../store/tree-store.ts';
-import { expectRefused } from './legacy-vml-refusal.ts';
+import { expectDrawn } from './legacy-vml-refusal.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const V = 'urn:schemas-microsoft-com:vml';
@@ -241,34 +241,40 @@ describe('drawings inside a VML text box story', () => {
   });
 });
 
-describe('VML text box refusals', () => {
-  const refused = (content: string) => expectRefused(projectDrawingsInPart(parse(content)));
+describe('VML text boxes outside the exact reading', () => {
+  /** The text shows, in one box. */
+  const shows = (content: string) => {
+    const projection = expectDrawn(projectDrawingsInPart(parse(content)));
+    const boxes = [projection.textboxStory, ...(projection.groupTextboxes ?? [])].filter(Boolean);
+    expect(boxes).toHaveLength(1);
+    return projection;
+  };
 
-  test('unknown children, an extrusion, and malformed insets refuse the shape', () => {
-    refused(floatingBox({ children: '<o:extrusion v:ext="view" on="t"/>' }));
-    refused(floatingBox({ children: '<v:imagedata r:id="rPhoto"/>' }));
-    refused(floatingBox({ textbox: ' style="layout-flow:vertical-ideographic-alt"' }));
-    refused(floatingBox({ textbox: ' inset="1e9pt,0,0,0"' }));
-    refused(floatingBox({ textbox: ' inset="0,0,0,0,0"' }));
-    refused(
+  test('unknown children, an extrusion, and malformed insets keep the text', () => {
+    shows(floatingBox({ children: '<o:extrusion v:ext="view" on="t"/>' }));
+    shows(floatingBox({ children: '<v:imagedata r:id="rPhoto"/>' }));
+    shows(floatingBox({ textbox: ' style="layout-flow:vertical-ideographic-alt"' }));
+    shows(floatingBox({ textbox: ' inset="1e9pt,0,0,0"' }));
+    shows(floatingBox({ textbox: ' inset="0,0,0,0,0"' }));
+    shows(
       floatingBox().replace(
         `<v:textbox>${story('Inside')}</v:textbox>`,
         `<v:textbox>${story('One')}</v:textbox><v:textbox>${story('Two')}</v:textbox>`
       )
     );
-    refused(
+    shows(
       floatingBox().replace('</w:txbxContent></v:textbox>', '</w:txbxContent><w:p/></v:textbox>')
     );
   });
 
-  test('a text box on an open custom path is outside the subset', () => {
-    refused(
+  test('a text box on an open custom path shows its text', () => {
+    shows(
       `<w:pict><v:shape style="position:absolute;width:72pt;height:72pt" path="m,l21600,21600e"><v:textbox>${story('X')}</v:textbox></v:shape></w:pict>`
     );
   });
 
-  test('percentage positions stay refused', () => {
-    refused(
+  test('a percentage position keeps the box', () => {
+    shows(
       floatingBox({
         style: 'position:absolute;width:72pt;height:36pt;mso-left-percent:500',
       })
@@ -374,12 +380,10 @@ describe('VML lines and rectangles', () => {
     expect(component.arrowheadsEmu).toBeUndefined();
   });
 
-  test('a line without both points, or inline, stays refused', () => {
-    for (const content of [
-      '<w:pict><v:line style="position:absolute" from="0,0"/></w:pict>',
-      '<w:pict><v:line style="width:10pt;height:10pt" from="0,0" to="10pt,10pt"/></w:pict>',
-    ])
-      expectRefused(projectDrawingsInPart(parse(content)));
+  test('an inline line shows, and one without two points has nothing to show', () => {
+    const drawings = (line: string) => projectDrawingsInPart(parse(`<w:pict>${line}</w:pict>`));
+    expect(drawings('<v:line style="position:absolute" from="0,0"/>')).toEqual([]);
+    expectDrawn(drawings('<v:line style="width:10pt;height:10pt" from="0,0" to="10pt,10pt"/>'));
   });
 
   test('a flip mirrors a line inside the box its points span', () => {

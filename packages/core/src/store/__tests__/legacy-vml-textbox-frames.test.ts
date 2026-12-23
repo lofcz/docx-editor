@@ -106,13 +106,17 @@ describe('rectangle templates', () => {
       expect(storyOf(box({ kids: `<v:stroke dashstyle="${style}"/>` })).strokeDash).toBeUndefined();
   });
 
-  test('formulas on the shape itself refuse the box', () => {
-    expect(project(box({ kids: '<v:formulas><v:f eqn="val 1"/></v:formulas>' }))).toEqual([]);
+  test('formulas on the shape itself keep the box and its text', () => {
+    const [shown] = project(box({ kids: '<v:formulas><v:f eqn="val 1"/></v:formulas>' }));
+    expect(shown?.textboxStory).not.toBeNull();
   });
 
-  test('a picture fill or a switched-on extrusion refuses the box', () => {
-    expect(project(box({ kids: '<v:imagedata r:id="rImage"/>' }))).toEqual([]);
-    expect(project(box({ kids: '<o:extrusion v:ext="view" on="t"/>' }))).toEqual([]);
+  test('a box with a picture shows it below its text, and one with depth shows flat', () => {
+    const [pictured] = project(box({ kids: '<v:imagedata r:id="rImage"/>' }));
+    expect(pictured?.groupPicture?.embeddedRelationshipId).toBe('rImage');
+    expect(pictured?.groupTextboxes).toHaveLength(1);
+    const [flat] = project(box({ kids: '<o:extrusion v:ext="view" on="t"/>' }));
+    expect(flat?.textboxStory).not.toBeNull();
   });
 
   test('path switches hide the fill and the outline', () => {
@@ -278,12 +282,12 @@ describe('turn and flow', () => {
     expect(
       storyOf(box({ textbox: ' style="mso-direction-alt:auto"' })).legacyFrame
     ).toBeUndefined();
-    // Ideographic vertical flow keeps CJK text upright, which a turned story cannot do.
+    // Ideographic vertical flow keeps CJK text upright. A story turns as a whole, and shows.
     const cjk = box({ textbox: ' style="layout-flow:vertical-ideographic"' }).replace(
       'Story',
       '縦書き'
     );
-    expect(project(cjk)).toEqual([]);
+    expect(project(cjk)[0]?.textboxStory?.legacyFrame?.flow).toBe('vertical');
   });
 
   test('a box that fits its text says so', () => {
