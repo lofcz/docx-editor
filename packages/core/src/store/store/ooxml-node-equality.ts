@@ -61,7 +61,9 @@ function sameValue(left: unknown, right: unknown): boolean {
   if (typeof left !== 'object' || typeof right !== 'object' || !left || !right) return false;
   if (Array.isArray(left)) {
     if (!Array.isArray(right) || left.length !== right.length) return false;
-    return left.every((item, index) => sameValue(item, right[index]));
+    for (let at = 0; at < left.length; at += 1)
+      if (left[at] !== right[at] && !sameValue(left[at], right[at])) return false;
+    return true;
   }
   const prototype: unknown = Object.getPrototypeOf(left);
   if (prototype !== Object.getPrototypeOf(right)) return false;
@@ -70,7 +72,9 @@ function sameValue(left: unknown, right: unknown): boolean {
   const rightRecord = right as Record<string, unknown>;
   const keys = Object.keys(leftRecord);
   if (keys.length !== Object.keys(rightRecord).length) return false;
-  return keys.every(
-    (key) => Object.hasOwn(rightRecord, key) && sameValue(leftRecord[key], rightRecord[key])
-  );
+  for (const key of keys) {
+    const [a, b] = [leftRecord[key], rightRecord[key]];
+    if (!(key in rightRecord) || (a !== b && !sameValue(a, b))) return false;
+  }
+  return true;
 }

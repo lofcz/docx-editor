@@ -25,7 +25,7 @@
 
 import {
   contentControlSummary,
-  controlAccessProperties,
+  contentControlPropertiesOf,
   contentControlsIn,
   contentControlTextOf,
   isValueBoundKind,
@@ -101,7 +101,7 @@ function twoWayControlsIn(root: OoxmlNode): TwoWayControl[] {
   const found: TwoWayControl[] = [];
   if (!contentControlSummary(root).binds) return found;
   for (const entry of contentControlsIn(root)) {
-    const properties = controlAccessProperties(entry.node);
+    const properties = contentControlPropertiesOf(entry.node);
     if (!properties.dataBinding || !isValueBoundKind(properties.type)) continue;
     found.push({ node: entry.node as OoxmlElement, properties });
   }
@@ -125,7 +125,7 @@ function editedControls(
       if (earlier === control.node) continue;
       const fullDate =
         earlier && earlier.kind === 'contentControl'
-          ? controlAccessProperties(earlier).date?.fullDate
+          ? contentControlPropertiesOf(earlier).date?.fullDate
           : undefined;
       edited.push(fullDate === undefined ? control : { ...control, previousFullDate: fullDate });
     }

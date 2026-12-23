@@ -238,13 +238,11 @@ export class StoryIndexer {
         if (child !== container) own = joinFacts(own, markerFacts(child));
     }
     // A row in a control does not see the row above the control (`listExceptions`).
-    if (container.kind !== 'table' && container.children.some((row) => this.continues(row)))
-      own = joinFacts(own, { ...NO_FACTS, listExceptions: 1 });
+    if (container.kind !== 'table')
+      for (const row of container.children)
+        if (row.kind === 'tableRow' && this.roles.continuedCells(row, undefined).size > 0)
+          return joinFacts(own, { ...NO_FACTS, listExceptions: 1 });
     return own;
-  }
-
-  private continues(row: OoxmlNode): boolean {
-    return row.kind === 'tableRow' && this.roles.continuedCells(row, undefined).size > 0;
   }
 }
 

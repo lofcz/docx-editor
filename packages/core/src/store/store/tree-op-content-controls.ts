@@ -49,7 +49,6 @@ import {
   contentControlContentNodeOf,
   contentControlPropertiesContainerOf,
   contentControlPropertiesOf,
-  controlAccessProperties,
   contentControlsIn,
   lockForbidsEdit,
   lockForbidsRemoval,
@@ -201,7 +200,9 @@ export function enclosingContentControls(part: OoxmlPart, nodeId: string): reado
 /** The lock in force at a node: every enclosing control's, resolved conservatively. */
 export function contentControlLockAt(part: OoxmlPart, nodeId: string): ContentControlLock {
   return resolveContentControlLock(
-    enclosingContentControls(part, nodeId).map((control) => controlAccessProperties(control).lock)
+    enclosingContentControls(part, nodeId).map(
+      (control) => contentControlPropertiesOf(control).lock
+    )
   );
 }
 
@@ -671,7 +672,7 @@ interface ResolvedReach {
 const NOTHING: ResolvedReach = { touches: [], unprotected: [] };
 
 function locksOf(chain: readonly OoxmlNode[]): readonly ContentControlLock[] {
-  return chain.map((control) => controlAccessProperties(control).lock);
+  return chain.map((control) => contentControlPropertiesOf(control).lock);
 }
 
 /** Each control of a chain, outermost first, edited and not removed, with its own locks. */
@@ -1676,7 +1677,7 @@ export function applySetContentControlProperties(
     ? resolveContentControlLock(
         enclosingContentControls(part, control.id)
           .slice(0, -1)
-          .map((ancestor) => controlAccessProperties(ancestor).lock)
+          .map((ancestor) => contentControlPropertiesOf(ancestor).lock)
       )
     : lock;
   if (lockForbidsEdit(effective) || lockForbidsRemoval(effective))

@@ -19,7 +19,7 @@
 import {
   contentControlsIn,
   contentControlSummary,
-  controlAccessProperties,
+  contentControlPropertiesOf,
 } from './content-control-nodes.ts';
 import { isValidXmlText } from './sinks.ts';
 import { customXmlLabelXPath, customXmlPrefixMappings } from './custom-xml-nodes.ts';
@@ -151,7 +151,7 @@ export function boundCustomXmlNodeIdsInPackage(
 export function boundCustomXmlNodeIdOf(control: OoxmlNode, storeItemId: string): string | null {
   // w:dataBinding (CT_DataBinding, ECMA-376 Part 1 §17.5.2.6) belongs to
   // the unchanged control. Resolve the store and its payload on every read.
-  const binding = controlAccessProperties(control).dataBinding;
+  const binding = contentControlPropertiesOf(control).dataBinding;
   if (!binding?.xpath || !binding.storeItemID) return null;
   if (!sameStore(binding.storeItemID, storeItemId)) return null;
   const match = AUTHORED_XPATH.exec(binding.xpath);

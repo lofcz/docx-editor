@@ -226,6 +226,35 @@ function removedChildren(
   return removed;
 }
 
+/** The element says the same by itself: only its children can differ. */
+function sameShell(now: OoxmlElement, prior: OoxmlElement): boolean {
+  return (
+    now.kind === prior.kind &&
+    now.localName === prior.localName &&
+    now.namespaceUri === prior.namespaceUri &&
+    now.prefix === prior.prefix &&
+    now.attributes === prior.attributes
+  );
+}
+
+/** Each changed child stands where one of the same shell stood, so the parent's rule holds. */
+function keepsShape(
+  before: readonly OoxmlNode[],
+  after: readonly OoxmlNode[],
+  splices: ChildSplices
+): boolean {
+  for (const { from, to, nextFrom, nextTo } of splices) {
+    if (from !== nextFrom || to !== nextTo) return false;
+    for (let at = from; at < to; at += 1) {
+      const [old, now] = [before[at]!, after[at]!];
+      if (old.kind === 'textValue' || now.kind === 'textValue') {
+        if (old.kind !== now.kind) return false;
+      } else if (!sameShell(now, old)) return false;
+    }
+  }
+  return true;
+}
+
 function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvariantResult {
   const issues: OoxmlInvariantIssue[] = [];
   // The reader assigned unique paths only on an unrepaired tree. A copy,
@@ -243,52 +272,8 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
   const report = (code: OoxmlInvariantIssueCode, nodeId?: string): void => {
     issues.push({ code, path: pathHere(), ...(nodeId === undefined ? {} : { nodeId }) });
   };
-  const walk = (
-    node: OoxmlNode,
-    inheritedBindings: ReadonlyMap<string, string>,
-    priorNode: OoxmlNode | undefined,
-    priorContext: boolean,
-    parent?: OoxmlElement
-  ): void => {
-    // The prune: this very object was validated as part of `previous`, under an inherited
-    // context proven identical — nothing in the subtree can have changed.
-    if (priorContext && priorNode === node) return;
-
-    if (typeof node.id !== 'string' || node.id.length === 0) report('invalid-id', node.id);
-    else if (ids) {
-      const count = ids.size;
-      ids.add(node.id);
-      if (ids.size === count) report('duplicate-id', node.id);
-    }
-
-    if (node.kind === 'textValue') {
-      if (!isValidXmlText(node.value)) report('invalid-xml-value', node.id);
-      return;
-    }
-
-    // Copy-on-write: most nodes declare no namespaces, and copying the inherited map per
-    // node made this walk the dominant cost of validating a long part.
-    let bindings: ReadonlyMap<string, string> = inheritedBindings;
-    if (node.namespaceBindings.length > 0) {
-      const own = new Map(inheritedBindings);
-      const localPrefixes = new Set<string>();
-      for (const binding of node.namespaceBindings) {
-        const valid =
-          !localPrefixes.has(binding.prefix) &&
-          (binding.prefix === '' || isXmlNCName(binding.prefix)) &&
-          binding.prefix !== 'xmlns' &&
-          isValidXmlText(binding.namespaceUri) &&
-          binding.namespaceUri !== XMLNS_NAMESPACE_URI &&
-          !(binding.prefix === 'xml' && binding.namespaceUri !== XML_NAMESPACE_URI) &&
-          !(binding.prefix !== 'xml' && binding.namespaceUri === XML_NAMESPACE_URI) &&
-          !(binding.prefix !== '' && binding.namespaceUri === '');
-        if (!valid) report('invalid-namespace', node.id);
-        localPrefixes.add(binding.prefix);
-        own.set(binding.prefix, binding.namespaceUri);
-      }
-      bindings = own;
-    }
-
+  /** The name, the prefix and the attributes of a node. */
+  const checkNames = (node: OoxmlElement, bindings: ReadonlyMap<string, string>): void => {
     // Exact names in the schema table are already valid NCNames. A
     // different name still needs both the lexical and the kind checks.
     const expected = node.kind === 'generic' ? undefined : KNOWN_ELEMENT_NAMES[node.kind];
@@ -336,22 +321,17 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
       } catch {
         report('invalid-qname', node.id);
       }
-
-    // Children may prune only when THIS node's paired predecessor declares the very same
-    // binding array (reference identity — the spine rebuild spreads it through), so the
-    // inherited context every child sees is provably what its predecessor saw.
-    const childContext =
-      priorContext &&
-      priorNode !== undefined &&
-      priorNode.kind !== 'textValue' &&
-      priorNode.namespaceBindings === node.namespaceBindings;
-    const siblings = childContext ? (priorNode as OoxmlElement).children : undefined;
-    // Edits inside a paragraph replace it whole, so its own list has no record to follow.
-    const splicesOf = node.kind === 'paragraph' ? comparedChildren : childSplices;
-    const splices = siblings && splicesOf(siblings, node.children);
+  };
+  /** What a known kind says about its attributes and children. `splices` only for a body. */
+  const checkKind = (
+    node: OoxmlElement,
+    splices: ChildSplices | undefined,
+    parent: OoxmlElement | undefined
+  ): void => {
+    const expected = node.kind === 'generic' ? undefined : KNOWN_ELEMENT_NAMES[node.kind];
     // The rule for w:body (CT_Body, §17.2.2) judges each child alone, so the kept ones hold.
     const judged =
-      splices && node.kind === 'body' && priorNode?.kind === 'body'
+      splices && node.kind === 'body'
         ? splices.flatMap(({ nextFrom, nextTo }) => node.children.slice(nextFrom, nextTo))
         : node.children;
 
@@ -383,6 +363,74 @@ function runValidation(part: OoxmlPart, previous: OoxmlPart | null): OoxmlInvari
       )
         report('known-node-invariant', node.id);
     }
+  };
+  const walk = (
+    node: OoxmlNode,
+    inheritedBindings: ReadonlyMap<string, string>,
+    priorNode: OoxmlNode | undefined,
+    priorContext: boolean,
+    parent?: OoxmlElement
+  ): void => {
+    // The prune: this very object was validated as part of `previous`, under an inherited
+    // context proven identical — nothing in the subtree can have changed.
+    if (priorContext && priorNode === node) return;
+
+    if (typeof node.id !== 'string' || node.id.length === 0) report('invalid-id', node.id);
+    else if (ids) {
+      const count = ids.size;
+      ids.add(node.id);
+      if (ids.size === count) report('duplicate-id', node.id);
+    }
+
+    if (node.kind === 'textValue') {
+      if (!isValidXmlText(node.value)) report('invalid-xml-value', node.id);
+      return;
+    }
+
+    const prior = priorNode?.kind === 'textValue' ? undefined : priorNode;
+    // Children may prune only when THIS node's paired predecessor declares the very same
+    // binding array (reference identity — the spine rebuild spreads it through), so the
+    // inherited context every child sees is provably what its predecessor saw.
+    const childContext =
+      priorContext && prior !== undefined && prior.namespaceBindings === node.namespaceBindings;
+    const siblings = childContext ? prior!.children : undefined;
+    // Edits inside a paragraph replace it whole, so its own list has no record to follow.
+    const splicesOf = node.kind === 'paragraph' ? comparedChildren : childSplices;
+    const splices = siblings && splicesOf(siblings, node.children);
+
+    // Copy-on-write: most nodes declare no namespaces, and copying the inherited map per
+    // node made this walk the dominant cost of validating a long part.
+    let bindings: ReadonlyMap<string, string> = inheritedBindings;
+    if (node.namespaceBindings.length > 0) {
+      const own = new Map(inheritedBindings);
+      const localPrefixes = new Set<string>();
+      for (const binding of node.namespaceBindings) {
+        const valid =
+          !localPrefixes.has(binding.prefix) &&
+          (binding.prefix === '' || isXmlNCName(binding.prefix)) &&
+          binding.prefix !== 'xmlns' &&
+          isValidXmlText(binding.namespaceUri) &&
+          binding.namespaceUri !== XMLNS_NAMESPACE_URI &&
+          !(binding.prefix === 'xml' && binding.namespaceUri !== XML_NAMESPACE_URI) &&
+          !(binding.prefix !== 'xml' && binding.namespaceUri === XML_NAMESPACE_URI) &&
+          !(binding.prefix !== '' && binding.namespaceUri === '');
+        if (!valid) report('invalid-namespace', node.id);
+        localPrefixes.add(binding.prefix);
+        own.set(binding.prefix, binding.namespaceUri);
+      }
+      bindings = own;
+    }
+
+    // The predecessor passed these checks, and they read only what both nodes share. A drawing
+    // part is also judged by its parent and by what its children hold.
+    const proven = childContext && sameShell(node, prior!);
+    if (!proven) checkNames(node, bindings);
+    if (
+      !proven ||
+      isDrawingKnownKind(node.kind) ||
+      !keepsShape(prior!.children, node.children, splices!)
+    )
+      checkKind(node, prior?.kind === 'body' ? splices : undefined, parent);
 
     const visit = (index: number, prior: OoxmlNode | undefined): void => {
       indexTrail.push(index);

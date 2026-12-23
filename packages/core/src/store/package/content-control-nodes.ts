@@ -440,8 +440,31 @@ function dateOf(typeElement: OoxmlElement): ContentControlDateFormat {
  * absent property means, so no caller has to branch on the container's existence.
  */
 export function contentControlPropertiesOf(control: OoxmlNode): ContentControlProperties {
-  if (propertyReads) propertyReads.count += 1;
   const sdtPr = contentControlPropertiesContainerOf(control);
+  // The type and the lock of an atomic control come from the wrapper too.
+  if (!sdtPr || isAtomicContentControl(control)) return readControlProperties(control, sdtPr);
+  let properties = knownProperties.get(sdtPr);
+  if (!properties) {
+    properties = deepFreeze(readControlProperties(control, sdtPr));
+    knownProperties.set(sdtPr, properties);
+  }
+  return properties;
+}
+
+/** By `w:sdtPr`: an edit in the content makes a new wrapper around the same properties. */
+const knownProperties = new WeakMap<OoxmlElement, ContentControlProperties>();
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) return value;
+  for (const key in value) deepFreeze(value[key]);
+  return Object.freeze(value);
+}
+
+function readControlProperties(
+  control: OoxmlNode,
+  sdtPr: OoxmlElement | undefined
+): ContentControlProperties {
+  if (propertyReads) propertyReads.count += 1;
   const alias = wmlAttribute(namedChild(sdtPr, WML_NAMESPACE_URI, 'alias') ?? EMPTY, 'val');
   const tag = wmlAttribute(namedChild(sdtPr, WML_NAMESPACE_URI, 'tag') ?? EMPTY, 'val');
   const id = parseContentControlId(
@@ -554,20 +577,6 @@ function onOffAttribute(element: OoxmlElement, localName: string): boolean | und
   const raw = wmlAttribute(element, localName);
   if (raw === undefined) return undefined;
   return !(raw === '0' || raw === 'false' || raw === 'off');
-}
-
-// The transaction and the toolbar read the same w:sdtPr (CT_SdtPr,
-// ECMA-376 Part 1, 17.5.2.38) and w:dataBinding (CT_DataBinding, §17.5.2.6).
-// Reuse these private reads only for unchanged controls. Keep the public
-// reader independent so a caller cannot mutate the lock or binding facts.
-const accessProperties = new WeakMap<OoxmlNode, ContentControlProperties>();
-export function controlAccessProperties(control: OoxmlNode): ContentControlProperties {
-  let properties = accessProperties.get(control);
-  if (!properties) {
-    properties = contentControlPropertiesOf(control);
-    accessProperties.set(control, properties);
-  }
-  return properties;
 }
 
 /** One control, plus how deeply it is nested and the controls that enclose it. */
@@ -785,7 +794,7 @@ export function contentControlSummary(root: OoxmlNode): ContentControlSummary {
   const entries = contentControlsIn(root);
   let summary = controlSummaries.get(entries);
   if (!summary) {
-    const all = entries.map(({ node }) => controlAccessProperties(node));
+    const all = entries.map(({ node }) => contentControlPropertiesOf(node));
     summary = {
       binds: all.some(({ dataBinding }) => dataBinding !== undefined),
       locks: all.some(({ lock }) => lock !== 'unlocked'),

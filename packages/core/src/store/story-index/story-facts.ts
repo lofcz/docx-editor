@@ -366,13 +366,23 @@ export function paragraphFacts(paragraph: OoxmlParagraphNode, roles: ParagraphRo
 
 /** The facts of a node that is no paragraph and holds no blocks, such as a bookmark start. */
 export function markerFacts(node: OoxmlNode): StoryFacts {
-  const reader = new FactReader();
-  reader.read(node);
-  reader.finish();
-  const revisions = mayHaveRevisionSite(node) ? 1 : 0;
-  if (revisions === 0 && Object.keys(reader.counts).length === 0) return NO_FACTS;
-  return { ...NO_FACTS, ...reader.counts, revisions };
+  let facts = markers.get(node);
+  if (!facts) {
+    const reader = new FactReader();
+    reader.read(node);
+    reader.finish();
+    const revisions = mayHaveRevisionSite(node) ? 1 : 0;
+    facts =
+      revisions === 0 && Object.keys(reader.counts).length === 0
+        ? NO_FACTS
+        : { ...NO_FACTS, ...reader.counts, revisions };
+    markers.set(node, facts);
+  }
+  return facts;
 }
+
+/** The properties of a control stay the same node while its content changes. */
+const markers = new WeakMap<OoxmlNode, StoryFacts>();
 
 /**
  * The nodes that the notes, fields, marks, controls and drawings of a block stand for, in
