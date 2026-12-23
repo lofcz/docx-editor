@@ -680,6 +680,24 @@ function chunkAdjacency(
   };
 }
 
+/**
+ * A delimiter between punctuation inside and a letter outside neither opens nor closes. Next to
+ * outside punctuation it does, except where another delimiter stands at the same place.
+ */
+function touchesPunctuation(
+  inside: string | undefined,
+  outside: string | undefined,
+  islandEdge: boolean
+): boolean {
+  return (
+    !!inside &&
+    !!outside &&
+    MARKDOWN_UNICODE_PUNCTUATION.test(inside) &&
+    !/\s/u.test(outside) &&
+    !(islandEdge && MARKDOWN_UNICODE_PUNCTUATION.test(outside))
+  );
+}
+
 function inlineIslandNeedsHtml(
   chunks: readonly MarkdownInlineChunk[],
   start: number,
@@ -704,24 +722,8 @@ function inlineIslandNeedsHtml(
     const after = next ? visibleEdge(next, 'first') : undefined;
     // Backslash escaping punctuation does not change CommonMark delimiter flanking. Use fixed
     // semantic tags for this island when a delimiter would open or close against that boundary.
-    if (
-      opensStyle &&
-      first &&
-      before &&
-      MARKDOWN_UNICODE_PUNCTUATION.test(first) &&
-      !/\s/u.test(before)
-    ) {
-      return true;
-    }
-    if (
-      closesStyle &&
-      last &&
-      after &&
-      MARKDOWN_UNICODE_PUNCTUATION.test(last) &&
-      !/\s/u.test(after)
-    ) {
-      return true;
-    }
+    if (opensStyle && touchesPunctuation(first, before, index === start)) return true;
+    if (closesStyle && touchesPunctuation(last, after, index + 1 === end)) return true;
   }
   return false;
 }
