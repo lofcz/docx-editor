@@ -57,6 +57,11 @@ interface NoteState {
   readonly flow: number;
   /** The notes stand over a row that is taller than the page. */
   readonly isOverText?: true;
+  /**
+   * The first note that took room which an earlier column of the page already holds text in, and
+   * where the columns have to end for it.
+   */
+  readonly crossing?: { readonly note: string; readonly bottom: number };
 }
 
 const goesOn = (state: Pick<NoteState, 'pieces' | 'rest'>): boolean =>
@@ -72,7 +77,9 @@ export class FootnoteRoom implements NoteRoom {
     private readonly notes: PageNotes,
     private readonly start: readonly CarriedNote[],
     /** Where the text has to end, from an earlier attempt at the same page. */
-    private readonly limit: number
+    private readonly limit: number,
+    /** Notes that this page cannot hold beside its columns. Their lines open the next one. */
+    private readonly refused: ReadonlySet<string> = new Set()
   ) {
     // While text is left, a page keeps a band for it beside notes that go on.
     const separator = notes.separators[notes.carriedSeparator];
@@ -94,6 +101,7 @@ export class FootnoteRoom implements NoteRoom {
       const before = next.pieces.length + next.rest.length - this.start.length;
       const box = this.notes.footnote(reference, before);
       if (!box) continue;
+      if (place.movable && this.refused.has(box.scope)) return 'move';
       const added = this.add(next, box, place);
       if (!added) return 'move';
       next = { ...added, cites: true };
@@ -117,6 +125,18 @@ export class FootnoteRoom implements NoteRoom {
 
   refillAbove(limit: number): void {
     this.refill = limit;
+  }
+
+  /** Set when less text in every column gives a note of a later one its room (`NoteState`). */
+  get crossing(): NoteState['crossing'] | null {
+    const { crossing } = this.state;
+    // Text that no page has more room for stands over the notes.
+    return crossing && crossing.bottom < this.limit - SAME_HEIGHT ? crossing : null;
+  }
+
+  holds(note: string): boolean {
+    const { pieces, rest } = this.state;
+    return pieces.some(({ scope }) => scope === note) || rest.some(({ scope }) => scope === note);
   }
 
   close(): { readonly placed: PlacedNotes | null; readonly rest: readonly CarriedNote[] } {
@@ -192,8 +212,12 @@ export class FootnoteRoom implements NoteRoom {
   private stateOf(state: NoteState): NoteState {
     const { height, separators } = this.notes;
     if (state.pieces.length === 0) return state;
-    const bottom = height - (separators[state.separator] + state.height + state.notice);
-    return { ...state, bottom: Math.min(state.bottom, bottom) };
+    const taken = height - (separators[state.separator] + state.height + state.notice);
+    const bottom = Math.min(state.bottom, taken);
+    // While a column is filled, `fit` tells of the columns before it.
+    const crosses = !state.crossing && bottom < state.fit - SAME_HEIGHT;
+    const note = state.pieces[state.pieces.length - 1]!.scope;
+    return { ...state, bottom, ...(crosses ? { crossing: { note, bottom } } : {}) };
   }
 
   /** One more note, below a line that stands at `place`. Null: the line opens the next page. */
@@ -216,7 +240,7 @@ export class FootnoteRoom implements NoteRoom {
     if (!waits && box.height <= below(floor, kept) + SAME_HEIGHT)
       return added(box.take(null, box.height, box.height), kept);
 
-    const split = waits ? null : this.split(box, place, floor, below);
+    const split = waits ? null : this.split(box, place, floor, state.fit, below);
     // A note that goes on from this line or one above it has ended the text of the page.
     const isLeast = state.rest.length > this.first.rest.length;
     if (!isLeast && place.movable && !place.isPair && place.top >= MIN_FOOTNOTE_BODY_BAND_PT) {
@@ -258,16 +282,19 @@ export class FootnoteRoom implements NoteRoom {
   /**
    * The lines that a note can open with below the text that has to stay, or null. At the top of a
    * page the note comes before the lines that keep with its own, because no page has more room.
+   * Beside other columns it first takes the room below their text (`columns`).
    */
   private split(
     box: NoteBox,
     { opening, isRow, movable }: ReferencePlace,
     floor: number,
+    columns: number,
     below: (from: number, notice: number) => number
   ): { readonly piece: NotePiece; readonly notice: number; readonly end: number } | null {
     const { height, separators, notice, oneColumn } = this.notes;
-    const least = oneColumn && !isRow ? Math.max(floor, opening) : floor;
-    for (const from of movable || least === floor ? [least] : [least, floor])
+    const least = Math.max(floor, oneColumn && !isRow ? opening : columns);
+    const mayTake = least > floor && (!oneColumn || !movable);
+    for (const from of mayTake ? [least, floor] : [least])
       for (const kept of notice > 0 ? [notice, 0] : [0]) {
         const whole = height - separators.separator - kept;
         const piece = box.take(null, Math.max(0, below(from, kept)), whole);
@@ -292,20 +319,36 @@ export interface PageWithNotes<Text> {
 
 /**
  * Fills a page whose text shares it with footnotes. `fill` runs the text; it runs again only when
- * a note took the room of a block that keeps with a block above it, each time with less text.
+ * a note took the room of a block that keeps with a block above it, or of text in an earlier
+ * column. Each time the text has less room, or one more note goes to the next page, so it ends.
  */
 export function fillBesideNotes<Text extends { readonly why: ColumnFill['why'] }>(
   notes: PageNotes,
   start: readonly CarriedNote[],
   fill: (room: NoteRoom) => Text
 ): PageWithNotes<Text> {
-  for (let limit = notes.height; ;) {
-    const room = new FootnoteRoom(notes, start, limit);
+  const refused = new Set<string>();
+  let limit = notes.height;
+  let crossing: NoteState['crossing'] | null = null;
+  for (;;) {
+    const room = new FootnoteRoom(notes, start, limit, refused);
     const text = fill(room);
-    if (text.why !== 'refill') return { text, ...room.close() };
-    // A float can ask for it too: the page then starts with that float in its place.
-    if (room.refill === null) continue;
-    if (room.refill >= limit) throw new Error('Notes ask for a page again only with less text.');
-    limit = room.refill;
+    if (text.why === 'refill') {
+      // A float can ask for it too: the page then starts with that float in its place.
+      if (room.refill === null) continue;
+      if (room.refill >= limit) throw new Error('Notes ask for a page again only with less text.');
+      limit = room.refill;
+      continue;
+    }
+    if (crossing && !refused.has(crossing.note) && !room.holds(crossing.note)) {
+      // Shorter columns sent the line of that note on, so they need not be shorter for it.
+      refused.add(crossing.note);
+      limit = notes.height;
+      crossing = null;
+      continue;
+    }
+    if (!room.crossing) return { text, ...room.close() };
+    crossing = room.crossing;
+    limit = crossing.bottom;
   }
 }
