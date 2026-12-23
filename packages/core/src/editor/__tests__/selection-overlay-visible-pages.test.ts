@@ -46,12 +46,14 @@ function mountInViewport(): {
   return { surface, host, scroller };
 }
 
-/** The pages the surface built, from their elements. */
+/** The pages the surface built, from their elements. One that rests away from the view shows no marks. */
 const builtPages = (host: HTMLElement): ReadonlySet<number> =>
   new Set(
-    [...host.querySelectorAll<HTMLElement>('.docx-page[data-materialized="true"]')].map((page) =>
-      Number(page.dataset.pageIndex)
-    )
+    [
+      ...host.querySelectorAll<HTMLElement>(
+        '.docx-page[data-materialized="true"]:not([data-docx-rests])'
+      ),
+    ].map((page) => Number(page.dataset.pageIndex))
   );
 
 const marks = (host: HTMLElement) => [
@@ -79,12 +81,17 @@ test('select all paints paragraph marks only on the materialized pages', async (
   const last = layout.pages[pageCount - 1]!;
   scroller.scrollTop = last.box.y;
   scroller.dispatchEvent(new Event('scroll'));
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  const nowMaterialized = builtPages(host);
-  expect(nowMaterialized.has(pageCount - 1)).toBe(true);
-  expect(marks(host).length).toBe(
-    everyPage.filter((rect) => nowMaterialized.has(rect.pageIndex)).length
-  );
+  // The page before it is built in steps, one after each frame, and has its marks when it is whole.
+  const expectedMarks = (): number => {
+    const built = builtPages(host);
+    return everyPage.filter((rect) => built.has(rect.pageIndex)).length;
+  };
+  for (let step = 0; step < 400; step += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (builtPages(host).has(pageCount - 1) && marks(host).length === expectedMarks()) break;
+  }
+  expect(builtPages(host).has(pageCount - 1)).toBe(true);
+  expect(marks(host).length).toBe(expectedMarks());
   expect(marks(host).length).toBeGreaterThan(0);
 });
 

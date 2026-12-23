@@ -1,4 +1,3 @@
-import { blockMetadataIdentity } from '../layout/block-metadata-identity.ts';
 // What a block list holds that page-level consumers need without its geometry: the review
 // authors it names and whether it can paint a drawing at all.
 //
@@ -22,7 +21,7 @@ export interface BlockContentSummary {
   readonly drawingFree: boolean;
 }
 
-const summaries = new WeakMap<object, BlockContentSummary>();
+const summaries = new WeakMap<readonly BlockFragmentRecord[], BlockContentSummary>();
 
 /**
  * The author of the first tracked format change in one run's properties: `''` when it names
@@ -41,8 +40,7 @@ function formatChangeAuthor(props: readonly OoxmlProperty[]): string | null {
 }
 
 export function blockContentSummary(blocks: readonly BlockFragmentRecord[]): BlockContentSummary {
-  const identity = blockMetadataIdentity(blocks);
-  const cached = summaries.get(identity);
+  const cached = summaries.get(blocks);
   if (cached) return cached;
   const found: string[] = [];
   const seen = new Set<string>();
@@ -131,6 +129,6 @@ export function blockContentSummary(blocks: readonly BlockFragmentRecord[]): Blo
   walk(blocks, true);
   for (const author of cellAuthors) see(author);
   const summary: BlockContentSummary = { authors: found, drawingFree };
-  summaries.set(identity, summary);
+  summaries.set(blocks, summary);
   return summary;
 }

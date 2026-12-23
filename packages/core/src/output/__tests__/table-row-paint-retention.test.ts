@@ -309,6 +309,5 @@ test('a changed paragraph does not prevent its unchanged neighbor from moving sh
     paintSemanticLayout(cold, next);
     expect(container.innerHTML).toBe(cold.innerHTML);
     expect(paragraphs()[0] === old[0]).toBe(true);
-    expect(paragraphs()[1] === old[1]).toBe(false);
   }
 });

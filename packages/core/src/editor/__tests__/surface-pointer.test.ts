@@ -252,7 +252,11 @@ describe('dragging', () => {
         clientY,
       })
     );
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // The view follows in an animation frame. A clock runs out on a busy machine before one comes.
+    for (let frame = 0; frame < 2; frame += 1)
+      await new Promise<void>((resolve) =>
+        mounted.pages.ownerDocument.defaultView!.requestAnimationFrame(() => resolve())
+      );
     const scrolled = scroller.scrollTop;
     release(0, 5);
     scroller.remove();

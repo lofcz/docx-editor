@@ -8,7 +8,7 @@ import { lay, load } from '../../layout/__tests__/table-row-keep-fixtures.ts';
 import { blockContentSummary } from '../block-content-summary.ts';
 import { authorSlotsOf } from '../revision-presentation.ts';
 
-test('width-only updates retain metadata summaries and preserve tracked format authors', () => {
+test('width-only updates preserve tracked format authors', () => {
   const paragraph =
     '<w:p><w:r><w:rPr><w:rPrChange w:id="2" w:author="Reviewer"><w:rPr/></w:rPrChange></w:rPr><w:t>A</w:t></w:r></w:p>';
   const row = '<w:tr>' + '<w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>'.repeat(3) + '</w:tr>';
@@ -24,10 +24,7 @@ test('width-only updates retain metadata summaries and preserve tracked format a
   let layout = lay(part, 15, { session, cache });
   expect([...authorSlotsOf(layout).keys()]).toContain('Reviewer');
   const id = layout.pages.flatMap((page) => paragraphFragmentsOf(page))[1]!.paragraphId;
-  let reused = 0;
   for (let offset = 0; offset < 6; offset++) {
-    const before = layout;
-    const summaries = before.pages.map((page) => blockContentSummary(page.fragments));
     const edit = applyTreeOp(part, { op: 'insertText', paragraphId: id, offset, text: 'W' });
     if (!edit.ok) throw Error(edit.reason);
     part = edit.part;
@@ -35,12 +32,11 @@ test('width-only updates retain metadata summaries and preserve tracked format a
     const cold = lay(part, 15);
     expect(authorSlotsOf(layout)).toEqual(authorSlotsOf(cold));
     for (let page = 0; page < layout.pages.length; page++) {
-      const summary = blockContentSummary(layout.pages[page]!.fragments);
-      expect(summary).toEqual(blockContentSummary(cold.pages[page]!.fragments));
-      if (layout.pages[page] !== before.pages[page] && summary === summaries[page]) reused++;
+      expect(blockContentSummary(layout.pages[page]!.fragments)).toEqual(
+        blockContentSummary(cold.pages[page]!.fragments)
+      );
     }
   }
-  expect(reused).toBeGreaterThan(0);
   // A structural edit must derive fresh summaries through the ordinary layout path.
   const split = applyTreeOp(part, { op: 'splitParagraph', paragraphId: id, offset: 3 });
   if (!split.ok) throw Error(split.reason);
@@ -79,7 +75,7 @@ test('tracked table text refreshes author summaries after deletion', () => {
 });
 
 for (const repeatedHeader of [false, true]) {
-  test(`tracked width edits retain unchanged page metadata with headers=${repeatedHeader}`, () => {
+  test(`tracked width edits name the authors of each page with headers=${repeatedHeader}`, () => {
     const plain = '<w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>';
     const header = repeatedHeader
       ? '<w:tr><w:trPr><w:tblHeader/></w:trPr>' + plain.repeat(3) + '</w:tr>'
@@ -107,10 +103,7 @@ for (const repeatedHeader of [false, true]) {
     let layout = lay(store.part, 15, { session, cache });
     const id = paragraphFragmentsOf(layout.pages[0]!)[repeatedHeader ? 3 : 0]!.paragraphId;
     expect([...authorSlotsOf(layout).keys()]).toContain('Existing');
-    let reused = 0;
     for (const author of ['Alice', 'Bob', 'Carol']) {
-      const previous = layout;
-      const summaries = layout.pages.map((page) => blockContentSummary(page.fragments));
       expect(
         store.transact((tx) =>
           tx.apply({
@@ -128,14 +121,10 @@ for (const repeatedHeader of [false, true]) {
       expect(authorSlotsOf(layout)).toEqual(authorSlotsOf(fresh));
       expect(blockContentSummary(layout.pages[0]!.fragments).authors).toContain(author);
       for (let index = 0; index < layout.pages.length; index++) {
-        const page = layout.pages[index]!;
-        const summary = blockContentSummary(page.fragments);
-        expect(summary).toEqual(blockContentSummary(fresh.pages[index]!.fragments));
-        if (page !== previous.pages[index] && summary === summaries[index]) reused++;
+        expect(blockContentSummary(layout.pages[index]!.fragments)).toEqual(
+          blockContentSummary(fresh.pages[index]!.fragments)
+        );
       }
     }
-    // The terminal-edge path does not publish a complete reusable body group.
-    if (repeatedHeader) expect(reused).toBeGreaterThan(0);
-    else expect(reused).toBe(0);
   });
 }
