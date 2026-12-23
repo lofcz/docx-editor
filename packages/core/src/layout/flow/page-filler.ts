@@ -13,7 +13,6 @@
 // 5. Honest reads. Every block it looked at, before the start or ahead of the end, is inside
 //    `reads`. Every fact is in the token, the environment or the box.
 
-import type { StoryFacts } from '../../store/story-index/story-facts.ts';
 import type { BlockBox, BoxPart, LineProfile } from '../boxes/block-box.ts';
 import type { PreparedParagraph } from '../boxes/paragraph-lines.ts';
 import type { ExclusionZone } from '../drawing-exclusion.ts';
@@ -107,16 +106,6 @@ export interface FlowFacts {
   footnotes?(environment: PageEnvironment, height: number): PageNotes;
   /** What the pictures of a page are placed with. Absent for a story without any. */
   floats?(environment: PageEnvironment, height: number): FloatLayout;
-  /** The sums before a block: list numbers, note numbers, sections. */
-  before(block: string): StoryFacts;
-  /** The paragraph that a table positioned on the page or margin is anchored to. */
-  anchorOfPositionedTable(table: string): string | undefined;
-  /** A float is anchored somewhere in the keep chain that this block opens. */
-  keepChainHoldsAnchor(block: string): boolean;
-  /** Tables of the next continuous section that this section's last page lays out. */
-  hostedTables(section: string): readonly string[];
-  /** The run of empty section marks at this block that share one sheet. */
-  sectionMarkRun(block: string): number;
 }
 
 /** All that a page takes from its place among the pages, and nothing about earlier results. */

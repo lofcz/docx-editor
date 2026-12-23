@@ -51,25 +51,15 @@ export function flowBlocks(
 }
 
 /** One section with one column. The filler of plain text asks for nothing else. */
-const factsOf = (width: number): FlowFacts => {
-  const unread = (): never => {
-    throw new Error('Plain text asks only for its section');
-  };
-  return {
-    section: () => ({
-      columns: [{ x: 0, width }],
-      separator: false,
-      left: 0,
-      sharesSheet: false,
-      balances: false,
-    }),
-    before: unread,
-    anchorOfPositionedTable: unread,
-    keepChainHoldsAnchor: unread,
-    hostedTables: unread,
-    sectionMarkRun: unread,
-  };
-};
+const factsOf = (width: number): FlowFacts => ({
+  section: () => ({
+    columns: [{ x: 0, width }],
+    separator: false,
+    left: 0,
+    sharesSheet: false,
+    balances: false,
+  }),
+});
 
 export function cursorAt(
   blocks: readonly FlowBlock[],
