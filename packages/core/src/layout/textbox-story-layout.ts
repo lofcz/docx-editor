@@ -37,7 +37,12 @@ import {
 import type { NumberingIndex } from './numbering-index.ts';
 import type { PendingLine } from './paragraph-flow.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
-import { flowBlocksInBox, type HostedStoryFlowDeps } from './semantic-table-layout.ts';
+import {
+  flowBlocksInBox,
+  flowPartInBox,
+  type HostedStoryFlowDeps,
+  type TableFlowDeps,
+} from './semantic-table-layout.ts';
 import type { BlockFragmentRecord, TextMeasurer } from './semantic-records.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 import { drawingTextCascade } from './drawing-text-cascade.ts';
@@ -50,6 +55,8 @@ import {
 import { fitTextboxFrame, textboxContentFrame } from './textbox-frame-layout.ts';
 import { stackLinesFromBottom } from './textbox-line-stack.ts';
 import type { TextboxOutlineProjection } from '../store/package/legacy-vml-textbox-geometry.ts';
+import type { TextboxStoryProjection } from '../store/package/drawing-shape-projection.ts';
+import type { TextboxChain } from '../store/package/linked-textboxes.ts';
 
 /** Layout passes a box that fits its text takes for its line width to settle. */
 const MAX_FIT_PASSES = 4;
@@ -105,6 +112,8 @@ export interface TextboxStoryLayout {
   readonly contentHeight: number;
   /** Solid fill of the hosting shape, painted behind the story; null for no fill. */
   readonly fillHex: string | null;
+  /** RRGGBB of text without a colour of its own, from the shape's style; absent for automatic. */
+  readonly textHex?: string;
   /** Solid outline of the hosting shape; null for no outline. */
   readonly strokeHex: string | null;
   /** Outline width in points; 0 when absent. */
@@ -569,19 +578,8 @@ function dashLengths(
   });
 }
 
-/**
- * Lay a drawing's textbox story out inside its extent.
- *
- * Returns null when the projection carries no textbox story. Never throws: bound hits
- * produce a truncated layout with a named {@link TextboxStoryFallbackReason}.
- */
-export function layoutTextboxStory(
-  projection: DrawingProjection,
-  options: TextboxStoryLayoutOptions
-): TextboxStoryLayout | null {
-  const story = projection.textboxStory;
-  if (!story) return null;
-
+/** The extent of a text box in points, and the frame that its text lays out in. */
+function storyFrameOf(projection: DrawingProjection, story: TextboxStoryProjection) {
   const extentWidth = emuToPoints(textboxWidthEmu(projection));
   const extentHeight = emuToPoints(projection.extentEmu.cy);
   const strokeWidthPt = emuToPoints(story.strokeWidthEmu);
@@ -609,17 +607,55 @@ export function layoutTextboxStory(
   const insetRight = sideInset('right');
   const insetTop = emuToPoints(story.insetsEmu.top + (area?.top ?? 0)) + outlineInset;
   const insetBottom = emuToPoints(story.insetsEmu.bottom + (area?.bottom ?? 0)) + outlineInset;
-  const frame = textboxContentFrame(
-    extentWidth,
-    extentHeight,
-    { top: insetTop, right: insetRight, bottom: insetBottom, left: insetLeft },
-    legacy
+  const insets = { top: insetTop, right: insetRight, bottom: insetBottom, left: insetLeft };
+  const frame = textboxContentFrame(extentWidth, extentHeight, insets, legacy);
+  return { extentWidth, extentHeight, strokeWidthPt, insets, area, frame };
+}
+
+/**
+ * What a box shows of a story that runs through several: what the boxes before it leave, up to its
+ * height. The last box takes all the rest, which it clips as a box of its own does.
+ */
+function flowThroughBoxes(
+  blocks: readonly OoxmlElement[],
+  { before, isLast }: TextboxChain,
+  { width, height }: Readonly<{ width: number; height: number }>,
+  depsNow: () => TableFlowDeps
+): { readonly blocks: BlockFragmentRecord[]; readonly bottom: number } {
+  let from: ReturnType<typeof flowPartInBox> | null = null;
+  for (const box of before) {
+    const { frame } = storyFrameOf(box, box.textboxStory!);
+    from = flowPartInBox(blocks, frame.width, frame.height, depsNow(), from?.cursor ?? null);
+    if (from.complete) return { blocks: [], bottom: 0 };
+  }
+  const room = isLast ? Number.POSITIVE_INFINITY : height;
+  return flowPartInBox(blocks, width, room, depsNow(), from?.cursor ?? null);
+}
+
+/**
+ * Lay a drawing's textbox story out inside its extent.
+ *
+ * Returns null when the projection carries no textbox story. Never throws: bound hits
+ * produce a truncated layout with a named {@link TextboxStoryFallbackReason}.
+ */
+export function layoutTextboxStory(
+  projection: DrawingProjection,
+  options: TextboxStoryLayoutOptions
+): TextboxStoryLayout | null {
+  const story = projection.textboxStory;
+  if (!story) return null;
+
+  const { extentWidth, extentHeight, strokeWidthPt, insets, area, frame } = storyFrameOf(
+    projection,
+    story
   );
+  const { top: insetTop, right: insetRight, bottom: insetBottom, left: insetLeft } = insets;
+  const legacy = story.legacyFrame;
   const extentContentWidth = frame.width;
   const contentHeight = frame.height;
-
   const chrome = {
     fillHex: story.fillHex,
+    ...(story.textHex ? { textHex: story.textHex } : {}),
     strokeHex: story.strokeHex,
     strokeWidthPt,
     contentWidth: extentContentWidth,
@@ -685,10 +721,10 @@ export function layoutTextboxStory(
   const prefix = textboxLineIdPrefix(projection.drawingNodeId);
   let lineCounter = 0;
 
-  // Every pass numbers its lines from zero, so line ids do not depend on the pass count.
-  const flowAt = (width: number) => (
-    (lineCounter = 0),
-    flowBlocksInBox(blocks, 0, width, 0, 0, {
+  const depsNow = (): TableFlowDeps => {
+    // Every pass numbers its lines from zero, so line ids do not depend on the pass count.
+    lineCounter = 0;
+    return {
       measurer: options.measurer,
       cache: options.cache,
       producer: `${withFieldResultsProducer(options.producer)}${options.showFieldCodes ? '|field-codes' : ''}|txbx:${projection.drawingNodeId}`,
@@ -722,8 +758,13 @@ export function layoutTextboxStory(
       ...(options.projectionTokenForTable
         ? { projectionTokenForTable: options.projectionTokenForTable }
         : {}),
-    })
-  );
+    };
+  };
+  const { chain } = story;
+  const flowAt = (width: number) =>
+    chain
+      ? flowThroughBoxes(blocks, chain, { width, height: contentHeight }, depsNow)
+      : flowBlocksInBox(blocks, 0, width, 0, 0, depsNow());
 
   // Unwrapped text lays out once at an unbounded measure to find its widest line, then again
   // at that width, so paragraph alignment places each line inside the widest line's column.
@@ -732,6 +773,7 @@ export function layoutTextboxStory(
   // A turned frame keeps its extent: its line width comes from the box's other side.
   const noWrap =
     story.noWrap === true &&
+    !chain &&
     projection.wrap !== 'inline' &&
     !frame.rotationDegrees &&
     !(legacy && legacy.rotationDegrees !== 0);
@@ -758,6 +800,7 @@ export function layoutTextboxStory(
   // (`withFittedInlineTextboxes`).
   const fits =
     story.fitHeightToText === true &&
+    !chain &&
     (story.drawingFit === true || (projection.wrap !== 'inline' && !legacy?.rotationDegrees));
   const fitFor = (height: number) =>
     fitTextboxFrame(

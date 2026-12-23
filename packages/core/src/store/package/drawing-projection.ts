@@ -75,6 +75,7 @@ import {
 } from './drawing-shape-projection.ts';
 
 export type { TextboxStoryProjection, VectorShapeProjection } from './drawing-shape-projection.ts';
+import { linkTextboxes } from './linked-textboxes.ts';
 export type { GroupPictureProjection } from './drawing-group-picture.ts';
 
 export type { DrawingDiagnostic, DrawingProjectionLimits };
@@ -1740,6 +1741,7 @@ function collectDrawingsInPartBounded(
       }
     }
   }
+  linkTextboxes(out, atomIndex);
 }
 
 export function projectDrawingsInPart(

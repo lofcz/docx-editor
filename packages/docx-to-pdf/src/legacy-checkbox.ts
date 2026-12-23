@@ -3,7 +3,7 @@ Copyright (c) 2026 Eigenpal, Inc. All rights reserved.
 Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/docx-to-pdf/LICENSE.md.
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
-import { automaticTextColor, type SemanticSpanVisit } from '@docx-editor.dev/core/layout';
+import { type SemanticSpanVisit } from '@docx-editor.dev/core/layout';
 import { color, number as n } from './context.ts';
 
 /** The border of the box, as a share of its side (the editor's 0.0625em). */
@@ -27,7 +27,7 @@ export function legacyCheckboxOperators(
   if (field?.kind !== 'checkbox') return undefined;
   const side = span.style.fontSizePt;
   if (!(side > 0)) return undefined;
-  const ink = color(span.style.color ?? automaticTextColor(visit.paragraph.shading ?? null));
+  const ink = color(span.style.color ?? visit.automaticText ?? null);
   const centerX = storyOrigin.x - visit.page.box.x + span.box.x + span.box.width / 2;
   const centerY =
     pageHeightPt - (storyOrigin.y - visit.page.box.y + span.box.y + span.box.height / 2);

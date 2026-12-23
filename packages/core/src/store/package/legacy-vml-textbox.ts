@@ -203,6 +203,8 @@ export function legacyTextboxStory(
         ...(geometry.textAreaRule ? { textAreaRule: geometry.textAreaRule } : {}),
       })
     : null;
+  // The box where the text goes on, by the id of its shape.
+  const [name, next] = [a(root, 'id'), textboxStyle.get('mso-next-textbox')];
   return Object.freeze({
     contentNodeId: box.content.id,
     content: box.content,
@@ -225,6 +227,7 @@ export function legacyTextboxStory(
     ...(dash && stroke && strokeWidth > 0 ? { strokeDash: dash } : {}),
     ...(cap && stroke && strokeWidth > 0 ? { strokeCap: cap } : {}),
     ...(shadow && !geometry.invisible ? { shadow } : {}),
+    ...(name ? { link: { name: `#${name}`, ...(next ? { next } : {}) } } : {}),
   });
 }
 

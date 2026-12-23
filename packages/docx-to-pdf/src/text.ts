@@ -215,7 +215,8 @@ export class TextWriter {
     // Automatic text takes white on dark run shading, else on dark paragraph shading. A named
     // highlight replaces the run shading behind the text, so only the paragraph's counts then.
     const shading = HIGHLIGHT_NAME.test(style.highlight ?? '') ? null : style.shading;
-    const authored = style.color ?? automaticTextColor(shading ?? visit.paragraph.shading ?? null);
+    const authored =
+      style.color ?? (shading ? automaticTextColor(shading) : (visit.automaticText ?? null));
     let foreground = authored;
     const row = marker ? undefined : this.rowRevisions.get(visit.paragraph);
     const markup = this.showRevisionMarkup ? spanMarkup(visit, this.revisionMarkup, row) : null;

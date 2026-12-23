@@ -8,6 +8,7 @@ import { parseEmu, findDirectChild } from './drawing-shape-readers.ts';
 export { MAX_EMU, parseEmu, findDirectChild } from './drawing-shape-readers.ts';
 import { isElement } from './drawing-projection-walk.ts';
 import { findGraphicData, supportedGroupVisuals, schemaFlagIsSet } from './drawing-group-frame.ts';
+import { drawingTextboxLink, type TextboxChain, type TextboxLink } from './linked-textboxes.ts';
 import { schemaAttributeValue, WPS_NAMESPACE_URI } from './ooxml-drawing-rules.ts';
 import { WML_NAMESPACE_URI } from './ooxml-shared.ts';
 import { projectLineArrowheads } from './drawing-line-arrowheads.ts';
@@ -232,6 +233,12 @@ export interface TextboxStoryProjection {
   readonly noWrap?: true;
   /** Solid fill of the hosting shape, painted behind the story; null for no fill. */
   readonly fillHex: string | null;
+  /**
+   * RRGGBB of the text that has no colour of its own: `a:fontRef` of the shape's style (CT_ShapeStyle,
+   * ECMA-376 Part 1, 20.1.2.2.37), such as white in the blue shape that an author inserts. Absent
+   * for black, which the fill decides as for all automatic text.
+   */
+  readonly textHex?: string;
   /** Solid outline of the hosting shape; null for no outline. */
   readonly strokeHex: string | null;
   /** Outline width in EMU; 0 when absent. */
@@ -274,6 +281,10 @@ export interface TextboxStoryProjection {
    * only its text. The fill and outline fields stay for the text insets they give.
    */
   readonly chromeByVector?: true;
+  /** The name of the box in its part, for a story that runs through several. */
+  readonly link?: TextboxLink;
+  /** What the box shows of a story that runs through several. */
+  readonly chain?: TextboxChain;
 }
 
 /** Shape geometry, turn and text flow of a text box: a legacy VML one, or a DrawingML one. */
@@ -416,7 +427,30 @@ function shapePaint(
 }
 
 function hasTextbox(wsp: OoxmlElement): boolean {
-  return !!findDirectChild(wsp.children, { namespaceUri: WPS_NAMESPACE_URI, localName: 'txbx' });
+  return ['txbx', 'linkedTxbx'].some((localName) =>
+    findDirectChild(wsp.children, { namespaceUri: WPS_NAMESPACE_URI, localName })
+  );
+}
+
+/**
+ * The text of a `wps:wsp`: the `w:txbxContent` that it holds, or for a box that shows more of the
+ * text of another (`wps:linkedTxbx`) its own empty element until `linkTextboxes` finds that text.
+ */
+function textOf(wsp: OoxmlElement): { content: OoxmlElement; link?: TextboxLink } | null {
+  const own = (localName: string) =>
+    findDirectChild(wsp.children, { namespaceUri: WPS_NAMESPACE_URI, localName });
+  const [txbx, linked] = [own('txbx'), own('linkedTxbx')];
+  const content = txbx
+    ? findDirectChild(txbx.children, {
+        namespaceUri: WML_NAMESPACE_URI,
+        localName: 'txbxContent',
+      })
+    : linked;
+  if (!content) return null;
+  const id = schemaAttributeValue((txbx ?? linked)!.attributes, 'id');
+  if (id === undefined) return { content };
+  const seq = txbx ? 0 : Number(schemaAttributeValue(linked!.attributes, 'seq'));
+  return Number.isInteger(seq) ? { content, link: drawingTextboxLink(id, seq) } : { content };
 }
 
 /** The fill and outline colours a `wps:wsp` paints with, or null without `spPr`. @internal */
@@ -856,16 +890,9 @@ export function projectWspTextboxStory(
   resolveStyleMatrixReference?: ShapeStyleMatrixResolver
 ): TextboxStoryProjection | null {
   if (extent.cx <= 0 || extent.cy <= 0) return null;
-  const txbx = findDirectChild(wsp.children, {
-    namespaceUri: WPS_NAMESPACE_URI,
-    localName: 'txbx',
-  });
-  if (!txbx) return null;
-  const content = findDirectChild(txbx.children, {
-    namespaceUri: WML_NAMESPACE_URI,
-    localName: 'txbxContent',
-  });
-  if (!content) return null;
+  const text = textOf(wsp);
+  if (!text) return null;
+  const { content, link } = text;
 
   const bodyPr = findDirectChild(wsp.children, {
     namespaceUri: WPS_NAMESPACE_URI,
@@ -914,6 +941,18 @@ export function projectWspTextboxStory(
       : null;
   const strokeWidthEmu = outline?.widthEmu ?? 0;
   const unpaintedWidth = strokeHex === null ? unpaintedLineWidthEmu(ln) : null;
+  const style = findDirectChild(wsp.children, {
+    namespaceUri: WPS_NAMESPACE_URI,
+    localName: 'style',
+  });
+  const fontRef = style
+    ? findDirectChild(style.children, {
+        namespaceUri: DRAWINGML_MAIN_NAMESPACE_URI,
+        localName: 'fontRef',
+      })
+    : null;
+  const fontColor = fontRef?.children.find(isElement);
+  const textHex = fontColor ? resolveColorNode(fontColor, resolveSchemeColor)?.hex : undefined;
 
   return {
     contentNodeId: content.id,
@@ -929,10 +968,12 @@ export function projectWspTextboxStory(
     autofit,
     ...(noWrap ? { noWrap: true as const } : {}),
     fillHex,
+    ...(textHex && textHex !== '000000' ? { textHex } : {}),
     strokeHex,
     strokeWidthEmu,
     ...(unpaintedWidth !== null ? { unpaintedStrokeWidthEmu: unpaintedWidth } : {}),
     ...(outline?.dash ? { strokeDash: outline.dash } : {}),
+    ...(link ? { link } : {}),
   };
 }
 

@@ -190,3 +190,26 @@ export function automaticTextColor(background: string | null | undefined): 'FFFF
   const luma = 0.299 * channel(0) + 0.587 * channel(2) + 0.114 * channel(4);
   return luma < 59.5 ? 'FFFFFF' : null;
 }
+
+/**
+ * The colour of text without one of its own in a text box: that of the shape's style, else the
+ * automatic one over the fill of the box. A box that paints as vector components has the fill of
+ * the first of them. Null for black.
+ *
+ * @internal
+ */
+export function storyTextColor(
+  story: Readonly<{
+    textHex?: string;
+    fillHex: string | null;
+    chromeByVector?: true;
+  }>,
+  shape?: {
+    readonly components: readonly { readonly fillHex: string | null; readonly shadowOnly?: true }[];
+  } | null
+): string | null {
+  const chrome = story.chromeByVector
+    ? shape?.components.find((component) => !component.shadowOnly)?.fillHex
+    : null;
+  return story.textHex ?? automaticTextColor(story.fillHex ?? chrome);
+}

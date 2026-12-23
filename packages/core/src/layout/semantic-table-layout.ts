@@ -1024,6 +1024,21 @@ export function flowBlocksInBox(
   return { blocks: bounded.blocks, bottom: bounded.bottom };
 }
 
+/**
+ * The part of a story that a box of `height` holds, from where the box before it ended, and where
+ * the next one goes on. A line that is too tall for any box stands in the first one.
+ */
+export function flowPartInBox(
+  blocks: readonly OoxmlElement[],
+  width: number,
+  height: number,
+  deps: TableFlowDeps,
+  from: CellPlaceCursor | null
+): ReturnType<typeof flowBlocksInBoxBounded> {
+  const own = { ...deps, rowAtPageStart: true };
+  return flowBlocksInBoxBounded(blocks, 0, width, 0, height, 0, own, from ?? initialCellCursor());
+}
+
 function flowBlocksInBoxBounded(
   blocks: readonly OoxmlElement[],
   left: number,

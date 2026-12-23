@@ -267,3 +267,23 @@ test('automatic text on a dark gradient text box fill paints white', () => {
   const [run] = paintedTextboxRuns(xml);
   expect(WHITE).toContain(colorOf(run!));
 });
+
+/** A shape as an author inserts it: its text has the colour that the style of the shape names. */
+const styled = (fill: string, text: string, story: string) =>
+  paintedTextboxRuns(
+    textboxXml(fill, story).replace(
+      '</wps:spPr>',
+      '</wps:spPr><wps:style><a:lnRef idx="2"><a:srgbClr val="1F3763"/></a:lnRef><a:fillRef idx="1"><a:srgbClr val="4472C4"/></a:fillRef>' +
+        `<a:effectRef idx="0"><a:srgbClr val="4472C4"/></a:effectRef><a:fontRef idx="minor"><a:srgbClr val="${text}"/></a:fontRef></wps:style>`
+    )
+  );
+
+test('text without a colour takes that of the shape style, white in a blue shape', () => {
+  const plain = '<w:p><w:r><w:t>Heading</w:t></w:r></w:p>';
+  expect(WHITE).toContain(colorOf(styled('4472C4', 'FFFFFF', plain)[0]!));
+  // Black there is the automatic colour, which a dark fill turns white.
+  expect(WHITE).toContain(colorOf(styled('000000', '000000', plain)[0]!));
+  expect(BLACK).toContain(colorOf(styled('FFFFFF', '000000', plain)[0]!));
+  const own = '<w:p><w:r><w:rPr><w:color w:val="FFFF00"/></w:rPr><w:t>Heading</w:t></w:r></w:p>';
+  expect(['#ffff00', 'rgb(255, 255, 0)']).toContain(colorOf(styled('4472C4', 'FFFFFF', own)[0]!));
+});

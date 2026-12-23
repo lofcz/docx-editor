@@ -10,15 +10,20 @@ import type {
   ResolvedRevisionMarkup,
   RevisionMarkupNamedColor,
 } from '../contracts/revision-markup.ts';
-import { automaticTextColor } from '../layout/ooxml-shading.ts';
+import { automaticTextColor, storyTextColor } from '../layout/ooxml-shading.ts';
 import { reviewAuthorSlotColor, type RevisionStyleContext } from './revision-presentation.ts';
 
 /** A CSS colour automatic text paints in. */
-export type AutomaticTextCss = '#FFFFFF' | '#000000';
+export type AutomaticTextCss = `#${string}`;
 
 /** The CSS colour of automatic text on a six-digit hex `background`: white on dark, else black. */
 export function automaticTextCss(background: string | null | undefined): AutomaticTextCss {
   return automaticTextColor(background) ? '#FFFFFF' : '#000000';
+}
+
+/** The CSS colour of text without one of its own in a text box (`storyTextColor`). */
+export function storyTextCss(...story: Parameters<typeof storyTextColor>): AutomaticTextCss {
+  return `#${storyTextColor(...story) ?? '000000'}`;
 }
 
 /** A paint context that knows the automatic text colour its elements inherit. */

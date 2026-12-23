@@ -37,5 +37,14 @@ export function textboxLayoutToken(story: NonNullable<DrawingProjection['textbox
     ...(story.shadow ? ['shadow', JSON.stringify(story.shadow)] : []),
     ...(story.drawingText ? ['drawing-text'] : []),
     ...(story.unpaintedStrokeWidthEmu ? ['unpainted', String(story.unpaintedStrokeWidthEmu)] : []),
+    ...(story.textHex ? ['text', story.textHex] : []),
+    ...(story.chain
+      ? [
+          story.chain.isLast ? 'last' : 'chained',
+          ...story.chain.before.map(({ extentEmu: { cx, cy }, textboxStory }) =>
+            framedTokenJoin([String(cx), String(cy), textboxLayoutToken(textboxStory!)])
+          ),
+        ]
+      : []),
   ]);
 }

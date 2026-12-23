@@ -1,6 +1,7 @@
 // Stable, record-only traversal for exporters and other non-DOM consumers.
 
 import type {
+  BlockFragmentRecord,
   LineRecord,
   PageRecord,
   ParagraphFragmentRecord,
@@ -15,11 +16,13 @@ import { lineSegments, type LineSegment } from './line-segments.ts';
 import {
   forEachSemanticStory,
   forEachStoryParagraphFragment,
+  ownedTextboxStories,
   type SemanticRootStoryKind,
   type SemanticStoryKind,
   type SemanticStoryVisit,
   type TextboxOwnerRecord,
 } from './semantic-record-queries.ts';
+import { automaticTextColor, storyTextColor } from './ooxml-shading.ts';
 
 export {
   forEachSemanticDrawing,
@@ -74,11 +77,33 @@ export interface SemanticSpanVisit {
    * their geometry record carries a range used internally by layout.
    */
   readonly sourceRange: SourceRange | null;
+  /**
+   * RRGGBB of text without a colour of its own: white over dark shading of the paragraph, its cell
+   * or the fill of its text box, or the text colour of a shape. Absent for black.
+   */
+  readonly automaticText?: string;
 }
 
 /** Return the model address exporters may use, excluding layout-projected atoms. @public */
 export function exportSourceRangeOf(span: StyleSpanRecord): SourceRange | null {
   return span.projected === true ? null : span.range;
+}
+
+/** The colour of automatic text in each paragraph of `blocks`; null for black. */
+function rememberTextColors(
+  blocks: readonly BlockFragmentRecord[],
+  around: string | null,
+  colors: Map<ParagraphFragmentRecord, string | null>
+): void {
+  const over = (shading: string | null | undefined): string | null =>
+    shading ? automaticTextColor(shading) : around;
+  for (const block of blocks) {
+    if (block.kind === 'paragraph') colors.set(block, over(block.shading));
+    else
+      for (const { cells } of block.rows)
+        for (const cell of cells)
+          rememberTextColors(cell.blocks, cell.revisionShading ? null : over(cell.shading), colors);
+  }
 }
 
 function visitStory(
@@ -88,6 +113,18 @@ function visitStory(
   spanlessMarkers = false
 ): void {
   const { page, story, host, noteScopeId, noteAreaKind } = root;
+  const colors = new Map<ParagraphFragmentRecord, string | null>();
+  rememberTextColors(host.fragments, null, colors);
+  const automaticTextOf = (
+    block: ParagraphFragmentRecord,
+    owner: TextboxOwnerRecord | null
+  ): { readonly automaticText?: string } => {
+    if (owner && !colors.has(block))
+      for (const { story: own } of ownedTextboxStories(owner))
+        rememberTextColors(own.fragments, storyTextColor(own, owner.vectorShape), colors);
+    const color = colors.get(block);
+    return color ? { automaticText: color } : {};
+  };
   const rootDrawingOrigin =
     story === 'header' || story === 'footer'
       ? (drawing: AnchoredDrawingRecord) =>
@@ -101,6 +138,7 @@ function visitStory(
     (block, textboxContext) => {
       const { textboxDepth, textboxOwner, textboxPath, storyOrigin, storyTurns } = textboxContext;
       const visitStoryKind = textboxDepth === 0 ? story : 'textbox';
+      const automaticText = automaticTextOf(block, textboxOwner);
       if (spanlessMarkers && block.marker && !block.lines.some((line) => line.spans.length > 0)) {
         // A marker with no text beside it: one empty span on the first line carries it.
         const first = block.lines[0];
@@ -139,6 +177,7 @@ function visitStory(
           line: first,
           span,
           sourceRange: null,
+          ...automaticText,
         });
         return;
       }
@@ -169,6 +208,7 @@ function visitStory(
               line,
               span,
               sourceRange: exportSourceRangeOf(span),
+              ...automaticText,
             };
             visitor(storyTurns ? { ...visit, storyTurns } : visit);
           }
