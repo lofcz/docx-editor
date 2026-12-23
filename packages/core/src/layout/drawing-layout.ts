@@ -1096,9 +1096,14 @@ export function publishAnchoredDrawingsForParagraph(
     ) {
       continue;
     }
-    const anchorLine = options.lines.find(
-      (line) => start >= line.range.start && start < line.range.end
-    );
+    const last = options.lines.at(-1);
+    const anchorLine =
+      options.lines.find((line) => start >= line.range.start && start < line.range.end) ??
+      // After a last page break no line follows: the mark stays with the break, and so does a
+      // drawing before the mark. The last part of a paragraph has no end.
+      (options.fragmentRange?.end === Infinity && last && start >= last.range.end
+        ? last
+        : undefined);
     if (!anchorLine) continue;
     // Outside any cell box the authored flag is only recorded; nothing reads it.
     const layoutInCell =
