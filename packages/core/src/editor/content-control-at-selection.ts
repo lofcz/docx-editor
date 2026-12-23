@@ -1,6 +1,10 @@
 import { isContentControl } from '../store/package/content-control-walk.ts';
 import { parentNodeOf } from '../store/package/ooxml-edit.ts';
-import { contentControlRecordsInPart } from '../layout/content-control-boundary-layout.ts';
+import {
+  contentControlRecordOf,
+  contentControlRecordsInPart,
+} from '../layout/content-control-boundary-layout.ts';
+import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 // The content control a selection is IN, for the chrome's active state.
 //
 // A caret answers with one point. A range that selects a prompt whole runs from the
@@ -68,13 +72,20 @@ function endingAt(
   position: SemanticPosition
 ): ContentControlBoundaryRecord | null {
   let best: ContentControlBoundaryRecord | null = null;
-  for (const control of layout.contentControls ?? []) {
-    const range = control.range;
-    if (!range || range.paragraphId !== position.paragraphId) continue;
-    if (range.end !== position.offset || range.start === range.end || control.placeholder) continue;
-    if (!best || control.nestingDepth > best.nestingDepth) best = control;
-  }
-  return best;
+  const read = (controls: readonly ContentControlBoundaryRecord[]): void => {
+    for (const control of controls) {
+      const range = control.range;
+      if (!range || range.paragraphId !== position.paragraphId) continue;
+      if (range.end !== position.offset || range.start === range.end || control.placeholder)
+        continue;
+      if (!best || control.nestingDepth > best.nestingDepth) best = control;
+    }
+  };
+  if (!layout.contentControls?.length) return null;
+  for (const at of pagesOf(layout).indexesNaming(position.paragraphId))
+    read(layout.pages[at]!.contentControls ?? []);
+  const found = best as ContentControlBoundaryRecord | null;
+  return found && (contentControlRecordOf(layout, found.id) ?? found);
 }
 
 /**
@@ -124,7 +135,7 @@ export function controlOutsidePrompt(
     if (isContentControl(node)) {
       const id = node.id;
       return (
-        layout.contentControls?.find((record) => record.id === id) ??
+        contentControlRecordOf(layout, id) ??
         contentControlRecordsInPart(part).find((record) => record.id === id) ??
         null
       );

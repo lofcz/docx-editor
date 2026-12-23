@@ -583,6 +583,21 @@ function rememberPlacement(part: OoxmlPart, placement: Placement, layout: Semant
   for (const block of endsOfStory(part)) lastPlacements.set(block, ref);
 }
 
+/** The record of a control over all its pages. */
+export function contentControlRecordOf(
+  layout: SemanticLayout,
+  id: string
+): ContentControlBoundaryRecord | undefined {
+  const { contentControls } = layout;
+  if (!contentControls) return undefined;
+  const index = placementsOf.get(contentControls)?.index;
+  // The places go on with the newest index. An earlier layout is searched.
+  const place =
+    index?.holders.version === index?.version ? index?.holders.places.of(id) : undefined;
+  const found = place === undefined ? undefined : contentControls[place];
+  return found?.id === id ? found : contentControls.find((record) => record.id === id);
+}
+
 function sameBoundaryRecord(
   left: ContentControlBoundaryRecord,
   right: ContentControlBoundaryRecord

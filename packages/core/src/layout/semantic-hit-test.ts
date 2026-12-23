@@ -82,6 +82,7 @@ import { paragraphContentBounds } from './paragraph-content-bounds.ts';
 import { depthBelowGlyphs } from './run-text-effect-extent.ts';
 import { verticalCellCaretInLayout, pointInVerticalCell } from './table-cell-text-direction.ts';
 import { hitIndex, type MergedCellOrigin } from './semantic-hit-index.ts';
+import { contentControlRecordOf } from './content-control-boundary-layout.ts';
 import { inContent, onRecord } from './flow/view/page-place.ts';
 import { pagesOf } from './flow/view/pages-of-layout.ts';
 
@@ -490,16 +491,17 @@ export function contentControlAtPoint(
   pageIndex: number,
   point: HitPoint
 ): ContentControlBoundaryRecord | null {
-  const controls = layout.contentControls ?? [];
+  // The page has the parts of the controls on it. Pages without a list are not from a layout pass.
+  const own = layout.pages[pageIndex]?.contentControls;
   let best: ContentControlBoundaryRecord | null = null;
-  for (const control of controls) {
+  for (const control of own ?? layout.contentControls ?? []) {
     for (const fragment of control.fragments) {
       if (fragment.pageIndex !== pageIndex) continue;
       if (!contains(fragment.box, point)) continue;
       if (!best || control.nestingDepth > best.nestingDepth) best = control;
     }
   }
-  return best;
+  return own && best ? (contentControlRecordOf(layout, best.id) ?? best) : best;
 }
 
 function contentControlIdAtPoint(
