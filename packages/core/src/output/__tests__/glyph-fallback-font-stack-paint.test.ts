@@ -124,7 +124,7 @@ test('the text face for Latin characters leads the glyph fallback faces', () => 
     (family: string) => (family === 'Brand Sans' ? 'docx-brand' : undefined),
     ['docx-symbols', 'docx-math', 'docx-serif'],
     undefined,
-    'docx-serif-latin'
+    ['docx-serif-latin']
   );
   expect(families(paintedStack(lookup, '1.2')).slice(0, 6)).toEqual([
     'docx-brand',
@@ -141,11 +141,12 @@ test('a run of a joining script keeps its script order without the Latin text fa
     (family: string) => (family === 'Brand Sans' ? 'docx-brand' : undefined),
     ['docx-symbols', 'docx-arabic', 'docx-serif'],
     (alias, script) => alias === 'docx-arabic' && script === 'Arab',
-    'docx-serif-latin'
+    ['docx-serif-latin', 'docx-emoji-emoji']
   );
   const arabic = families(paintedStack(lookup, 'مرحبا 12', '<w:rtl/>'));
   expect(arabic.slice(0, 4)).toEqual(['docx-brand', 'docx-arabic', 'docx-symbols', 'docx-serif']);
   expect(arabic).not.toContain('docx-serif-latin');
+  expect(arabic).not.toContain('docx-emoji-emoji');
 });
 
 test('a qualified family paints as a single quoted name', () => {
@@ -192,4 +193,22 @@ test('repeated run boxes keep their own face, text, highlight, and source positi
   expect(third.style.fontFamily).not.toContain('first-font');
   expect(first.dataset.highlight).toBe('yellow');
   expect(first.style.fontFamily).toContain('first-font');
+});
+
+// The shaper gives an emoji to the color face although the symbol face maps some of them (⭐, ⚡).
+// The alias of the color face for emoji only stands before the symbol faces.
+test('the color face for emoji leads the symbol faces', () => {
+  const lookup = withGlyphFallbackAliases(
+    () => undefined,
+    ['docx-symbols', 'docx-emoji'],
+    undefined,
+    ['docx-serif-latin', 'docx-emoji-emoji']
+  );
+  expect(families(paintedStack(lookup, '⭐')).slice(0, 5)).toEqual([
+    'Brand Sans',
+    'docx-serif-latin',
+    'docx-emoji-emoji',
+    'docx-symbols',
+    'docx-emoji',
+  ]);
 });

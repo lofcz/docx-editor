@@ -17,7 +17,9 @@ import {
 import { createShapingEnvironment, type ShapeInput } from '../shaped-run.ts';
 import type { LayoutShapingOptions } from '../shaped-measurer.ts';
 import { withGlyphFallbacks } from '../glyph-fallback-shaper.ts';
+import { clusterAsksForEmoji } from '../color-font-tables.ts';
 import {
+  EMOJI_GLYPH_FALLBACK_RANGE,
   GLYPH_FALLBACK_FAMILIES,
   TEXT_GLYPH_FALLBACK_RANGE,
   takesTextGlyphFallbackFirst,
@@ -165,16 +167,41 @@ test('a mathematical operator or Greek math variant keeps the order of the chain
   }
 });
 
-test('the paint unicode-range and shaper predicate agree on every BMP code point', () => {
-  const ranges = TEXT_GLYPH_FALLBACK_RANGE.split(',').map((part) => {
+/** Whether a `unicode-range` holds a code point. */
+function rangeHolds(range: string): (cp: number) => boolean {
+  const ranges = range.split(',').map((part) => {
     const match = /^U\+([0-9A-F]+)(?:-([0-9A-F]+))?$/i.exec(part.trim());
     if (!match) throw new Error(`Invalid unicode-range entry: ${part}`);
     const lo = Number.parseInt(match[1]!, 16);
     const hi = match[2] ? Number.parseInt(match[2], 16) : lo;
     return [lo, hi] as const;
   });
-  for (let cp = 0; cp <= 0x2fff; cp += 1) {
-    const inCss = ranges.some(([lo, hi]) => cp >= lo && cp <= hi);
-    expect(takesTextGlyphFallbackFirst(String.fromCodePoint(cp))).toBe(inCss);
+  return (cp) => ranges.some(([lo, hi]) => cp >= lo && cp <= hi);
+}
+
+test('the paint unicode-range and shaper predicate agree on every BMP code point', () => {
+  const inCss = rangeHolds(TEXT_GLYPH_FALLBACK_RANGE);
+  for (let cp = 0; cp <= 0x2fff; cp += 1)
+    expect(takesTextGlyphFallbackFirst(String.fromCodePoint(cp))).toBe(inCss(cp));
+});
+
+test('the range of the color face holds what the shaper gives it without a selector', () => {
+  const inCss = rangeHolds(EMOJI_GLYPH_FALLBACK_RANGE);
+  // What joins a sequence is no emoji alone.
+  const joins = (cp: number) =>
+    [0x200d, 0x20e3, 0xfe0f].includes(cp) || (cp >= 0xe0020 && cp <= 0xe007f);
+  const wrong: string[] = [];
+  for (let cp = 0x100; cp <= 0xe007f; cp += 1) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    // Characters newer than the Unicode data of this runtime are not compared.
+    const text = String.fromCodePoint(cp);
+    if (/\p{Cn}/u.test(text)) continue;
+    if (inCss(cp) !== (joins(cp) || clusterAsksForEmoji(text))) wrong.push(cp.toString(16));
   }
+  expect(wrong).toEqual([]);
+});
+
+test('an emoji that the symbol face maps too draws in the color face', () => {
+  for (const emoji of ['⭐', '⚡', '❓', '❌', '✅', '💡'])
+    expect(familiesOf(shape(emoji, 'Latn'))).toEqual(['Twemoji Mozilla']);
 });

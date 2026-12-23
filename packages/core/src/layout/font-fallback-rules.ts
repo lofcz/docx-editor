@@ -95,6 +95,39 @@ export const TEXT_GLYPH_FALLBACK_FAMILY = 'Times New Roman';
 export const TEXT_GLYPH_FALLBACK_RANGE =
   'U+20-7E, U+A0-3CF, U+400-52F, U+1E00-1FFF, U+2000-200A, U+2010, U+2013-2015, U+2018-2022, U+2026, U+202F, U+2039-203A, U+20AC, U+2122';
 
+/** The face that draws a character with emoji presentation first. */
+const EMOJI_GLYPH_FALLBACK_FAMILY = 'Twemoji Mozilla';
+
+/**
+ * The characters that {@link EMOJI_GLYPH_FALLBACK_FAMILY} draws first: those that Unicode shows
+ * as emoji without a selector (`Emoji_Presentation`, Unicode Technical Standard #51), and the
+ * joiner, keycap, selector and tags that hold a sequence of them together.
+ */
+export const EMOJI_GLYPH_FALLBACK_RANGE =
+  'U+200D, U+20E3, U+231A-231B, U+23E9-23EC, U+23F0, U+23F3, U+25FD-25FE, U+2614-2615, ' +
+  'U+2648-2653, U+267F, U+2693, U+26A1, U+26AA-26AB, U+26BD-26BE, U+26C4-26C5, U+26CE, ' +
+  'U+26D4, U+26EA, U+26F2-26F3, U+26F5, U+26FA, U+26FD, U+2705, U+270A-270B, U+2728, ' +
+  'U+274C, U+274E, U+2753-2755, U+2757, U+2795-2797, U+27B0, U+27BF, U+2B1B-2B1C, U+2B50, ' +
+  'U+2B55, U+FE0F, U+1F004, U+1F0CF, U+1F18E, U+1F191-1F19A, U+1F1E6-1F1FF, U+1F201, ' +
+  'U+1F21A, U+1F22F, U+1F232-1F236, U+1F238-1F23A, U+1F250-1F251, U+1F300-1F320, ' +
+  'U+1F32D-1F335, U+1F337-1F37C, U+1F37E-1F393, U+1F3A0-1F3CA, U+1F3CF-1F3D3, ' +
+  'U+1F3E0-1F3F0, U+1F3F4, U+1F3F8-1F43E, U+1F440, U+1F442-1F4FC, U+1F4FF-1F53D, ' +
+  'U+1F54B-1F54E, U+1F550-1F567, U+1F57A, U+1F595-1F596, U+1F5A4, U+1F5FB-1F64F, ' +
+  'U+1F680-1F6C5, U+1F6CC, U+1F6D0-1F6D2, U+1F6D5-1F6D8, U+1F6DC-1F6DF, U+1F6EB-1F6EC, ' +
+  'U+1F6F4-1F6FC, U+1F7E0-1F7EB, U+1F7F0, U+1F90C-1F93A, U+1F93C-1F945, U+1F947-1F9FF, ' +
+  'U+1FA70-1FA7C, U+1FA80-1FA8A, U+1FA8E-1FAC6, U+1FAC8, U+1FACD-1FADC, U+1FADF-1FAEA, ' +
+  'U+1FAEF-1FAF8, U+E0020-E007F';
+
+/**
+ * The fallback faces that lead the others for a range of characters. The shaper chooses by
+ * cluster (`shapeClusterGlyphFallback`). The browser takes the first face of the stack that
+ * covers a character, so a painter names these faces first, each for its range alone.
+ */
+export const LEADING_GLYPH_FALLBACKS = Object.freeze([
+  { family: TEXT_GLYPH_FALLBACK_FAMILY, name: 'latin', range: TEXT_GLYPH_FALLBACK_RANGE },
+  { family: EMOJI_GLYPH_FALLBACK_FAMILY, name: 'emoji', range: EMOJI_GLYPH_FALLBACK_RANGE },
+]);
+
 const TEXT_GLYPH_FALLBACK_CHARACTERS =
   /^[\u0020-\u007E\u00A0-\u03CF\u0400-\u052F\u1E00-\u1FFF\u2000-\u200A\u2010\u2013-\u2015\u2018-\u2022\u2026\u202F\u2039\u203A\u20AC\u2122]+$/u;
 const TEXT_GLYPH_FALLBACK_CHARACTER =
@@ -110,7 +143,7 @@ const TEXT_GLYPH_FALLBACKS = GLYPH_FALLBACK_FAMILIES.slice(0, 5);
 const EAST_ASIAN_GLYPH_FALLBACKS = GLYPH_FALLBACK_FAMILIES.slice(0, 8);
 // For w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31), try the color face first.
 // Only an uncovered cluster needs the second emoji download.
-const COLOR_EMOJI_FALLBACKS = [...TEXT_GLYPH_FALLBACKS, 'Twemoji Mozilla'];
+const COLOR_EMOJI_FALLBACKS = [...TEXT_GLYPH_FALLBACKS, EMOJI_GLYPH_FALLBACK_FAMILY];
 const EMOJI_GLYPH_FALLBACKS = [...TEXT_GLYPH_FALLBACKS, ...GLYPH_FALLBACK_FAMILIES.slice(8)];
 
 /**

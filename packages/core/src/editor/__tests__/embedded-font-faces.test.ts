@@ -9,7 +9,10 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type { FontSource } from '../../contracts/editor.ts';
-import { TEXT_GLYPH_FALLBACK_RANGE } from '../../layout/font-fallback-rules.ts';
+import {
+  EMOJI_GLYPH_FALLBACK_RANGE,
+  TEXT_GLYPH_FALLBACK_RANGE,
+} from '../../layout/font-fallback-rules.ts';
 import { fontFamilyStack, withGlyphFallbackAliases } from '../../layout/glyph-fallback-aliases.ts';
 import { DEFAULT_RUN_STYLE } from '../../layout/run-style.ts';
 import {
@@ -161,7 +164,7 @@ describe('registerEmbeddedFontFaces', () => {
       env.environment
     );
     const alias = registration.alias('Times New Roman')!;
-    const text = registration.textFallbackAlias();
+    const text = registration.leadingFallbackAlias('Times New Roman');
     expect(text).toBe(`${alias}-latin`);
     const ranged = env.added.filter((face) => face.family === text);
     expect(
@@ -182,7 +185,27 @@ describe('registerEmbeddedFontFaces', () => {
   test('a load without the text fallback family has no Latin text alias', async () => {
     const env = fakeEnvironment();
     const registration = await registerEmbeddedFontFaces([source('Brand Sans')], env.environment);
-    expect(registration.textFallbackAlias()).toBeUndefined();
+    expect(registration.leadingFallbackAlias('Times New Roman')).toBeUndefined();
+    expect(registration.leadingFallbackAlias('Twemoji Mozilla')).toBeUndefined();
+  });
+
+  test('registers the color face again for emoji only', async () => {
+    const env = fakeEnvironment();
+    const registration = await registerEmbeddedFontFaces(
+      [source('Twemoji Mozilla')],
+      env.environment
+    );
+    const alias = registration.alias('Twemoji Mozilla')!;
+    expect(registration.leadingFallbackAlias('Twemoji Mozilla')).toBe(`${alias}-emoji`);
+    expect(
+      env.added.map((face) => [
+        face.family,
+        (face.descriptors as { unicodeRange?: string }).unicodeRange,
+      ])
+    ).toEqual([
+      [alias, undefined],
+      [`${alias}-emoji`, EMOJI_GLYPH_FALLBACK_RANGE],
+    ]);
   });
 
   test('background registration yields between expensive families and disposes every alias', async () => {

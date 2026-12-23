@@ -34,10 +34,7 @@ import { isFailedSlotStandIn } from '../layout/failed-slot-stand-ins.ts';
 import { sfntFaceIsBold } from '../layout/synthetic-bold.ts';
 import { readFontVariationAxes, variableFaceIsBold } from '../layout/font-variation-axes.ts';
 import { faceBytesDeclareScript } from '../layout/font-script-support.ts';
-import {
-  TEXT_GLYPH_FALLBACK_FAMILY,
-  TEXT_GLYPH_FALLBACK_RANGE,
-} from '../layout/font-fallback-rules.ts';
+import { LEADING_GLYPH_FALLBACKS } from '../layout/font-fallback-rules.ts';
 import { browserFaceFactory, markAdmittedFace, noteDetachedFace } from './detached-font-face.ts';
 import { materializeCollectionFace } from './font-collection-face.ts';
 
@@ -86,11 +83,11 @@ export interface EmbeddedFontFaceRegistration {
    */
   readonly declaresScript: (alias: string, script: string) => boolean;
   /**
-   * The alias of the text glyph fallback face (`TEXT_GLYPH_FALLBACK_FAMILY`) registered for the
-   * Latin letters, digits, and punctuation only (`TEXT_GLYPH_FALLBACK_RANGE`), or undefined when
-   * no face answers that family. Its faces are the same bytes as the family's own alias.
+   * The alias of a fallback family that leads the others for a range of characters
+   * (`LEADING_GLYPH_FALLBACKS`), registered for that range only, or undefined when no face
+   * answers the family. Its faces are the same bytes as the family's own alias.
    */
-  readonly textFallbackAlias: () => string | undefined;
+  readonly leadingFallbackAlias: (family: string) => string | undefined;
   /** An upright face that covers Arabic where its italic counterpart cannot. */
   readonly arabicUprightAlias?: (alias: string, weight: number) => string | undefined;
   /**
@@ -108,7 +105,7 @@ const NO_REGISTRATION: EmbeddedFontFaceRegistration = Object.freeze({
   installed: 0,
   alias: () => undefined,
   declaresScript: () => false,
-  textFallbackAlias: () => undefined,
+  leadingFallbackAlias: () => undefined,
   showIn() {},
   faces: () => [],
   dispose() {},
@@ -313,37 +310,40 @@ export async function registerEmbeddedFontFaces(
       return false;
     }
   };
+  /** The ranged aliases of {@link LEADING_GLYPH_FALLBACKS}, by family. */
+  const leading = new Map<string, string>();
   /**
-   * Register the faces of the text glyph fallback family once more, under their own alias and
-   * for the Latin letters, digits, and punctuation only (`unicode-range`). The painter names
-   * that alias first among the glyph fallback faces, so a Latin character that a run's face
-   * lacks draws in the text face, as the shaper measured it, while a symbol still reaches the
-   * symbol faces. The family's own alias keeps every character: a run in that family, or a
-   * formula in its math face, paints as before.
+   * Register the faces of a leading fallback family once more, under their own alias and for
+   * its range only (`unicode-range`). The painter names that alias before the other glyph
+   * fallback faces, so a Latin character or an emoji that a run's face lacks draws in the face
+   * that the shaper measured, while a symbol still reaches the symbol faces. The family's own
+   * alias keeps every character: a run in that family, or a formula in its math face, paints as
+   * before.
    */
-  async function registerTextFallbackFaces(): Promise<string | undefined> {
-    const alias = aliases.get(familyKey(TEXT_GLYPH_FALLBACK_FAMILY));
-    if (alias === undefined) return undefined;
+  async function registerLeadingFallback({
+    family,
+    name,
+    range,
+  }: (typeof LEADING_GLYPH_FALLBACKS)[number]): Promise<void> {
+    const alias = aliases.get(familyKey(family));
+    if (alias === undefined) return;
     const faces = accepted.filter(
       (entry) => entry.alias === alias && !entry.descriptors.unicodeRange
     );
-    if (faces.length === 0) return undefined;
-    const textAlias = `${alias}-latin`;
-    let registered = false;
+    const rangedAlias = `${alias}-${name}`;
     for (const { source, descriptors } of faces) {
       try {
-        const ranged: FaceDescriptors = { ...descriptors, unicodeRange: TEXT_GLYPH_FALLBACK_RANGE };
-        const fontFace = createFontFace!(textAlias, browserBytesOf(source), ranged, source);
+        const ranged: FaceDescriptors = { ...descriptors, unicodeRange: range };
+        const fontFace = createFontFace!(rangedAlias, browserBytesOf(source), ranged, source);
         await fontFace.load();
         fontSet!.add(fontFace);
         added.push({ set: fontSet!, face: fontFace });
-        accepted.push({ alias: textAlias, source, descriptors: ranged });
-        registered = true;
+        accepted.push({ alias: rangedAlias, source, descriptors: ranged });
+        leading.set(familyKey(family), rangedAlias);
       } catch {
         // Best-effort, as for every face: without it the stack keeps the family's own order.
       }
     }
-    return registered ? textAlias : undefined;
   }
   /**
    * Hold the slot of each face that failed in the alias that paints its family: a face that a
@@ -458,7 +458,7 @@ export async function registerEmbeddedFontFaces(
     borrowed.set(from, familyKey(substitution.to.family));
   }
   await registerHostFacesOfOwnFamilies(byFamily, aliases, substitutions, register, borrowed);
-  const textAlias = await registerTextFallbackFaces();
+  for (const fallback of LEADING_GLYPH_FALLBACKS) await registerLeadingFallback(fallback);
   const installed = added.length;
   await registerPlaceholders();
 
@@ -468,7 +468,7 @@ export async function registerEmbeddedFontFaces(
   return {
     installed,
     alias: (family) => (disposed ? undefined : aliases.get(familyKey(family))),
-    textFallbackAlias: () => (disposed ? undefined : textAlias),
+    leadingFallbackAlias: (family) => (disposed ? undefined : leading.get(familyKey(family))),
     arabicUprightAlias: (alias, weight) =>
       disposed ? undefined : uprightAliases.get(`${alias}:${weight}`),
     declaresScript(alias, script) {

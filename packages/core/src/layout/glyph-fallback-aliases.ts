@@ -31,11 +31,11 @@ interface HeldAliases {
   readonly declares?: AliasDeclaresScript;
   readonly arabicUpright?: (alias: string, weight: number) => string | undefined;
   /**
-   * The alias of the text face that draws only the Latin letters, digits, and punctuation
-   * (`TEXT_GLYPH_FALLBACK_RANGE`). It leads the glyph fallback faces of a run whose script
-   * falls back per cluster, as the shaper tries the text face first for those characters.
+   * The aliases of the faces that draw only a range of characters (`LEADING_GLYPH_FALLBACKS`).
+   * They lead the glyph fallback faces of a run whose script falls back per cluster, as the
+   * shaper tries the text face first for Latin characters and the color face for emoji.
    */
-  readonly text?: string;
+  readonly leading: readonly string[];
 }
 
 /** The same bound the stack builders apply to an alias: engine-minted, never file-derived. */
@@ -51,24 +51,25 @@ export function withGlyphFallbackAliases<T extends FontAliasLookup>(
   lookup: T,
   aliases: readonly (string | undefined)[],
   declares?: AliasDeclaresScript,
-  text?: string,
+  leading: readonly (string | undefined)[] = [],
   arabicUpright?: HeldAliases['arabicUpright']
 ): T {
-  const held = [...new Set(aliases.filter((alias): alias is string => !!alias))].filter((alias) =>
-    ALIAS_NAME.test(alias)
-  );
+  const held = namedOnce(aliases);
+  const first = namedOnce(leading);
   if (held.length > 0)
     aliasesByLookup.set(lookup, {
       aliases: Object.freeze(held),
-      textStack:
-        (text && ALIAS_NAME.test(text) ? `"${text}", ` : '') +
-        held.map((alias) => `"${alias}", `).join(''),
+      leading: first,
+      textStack: [...first, ...held].map((alias) => `"${alias}", `).join(''),
       ...(declares ? { declares } : {}),
       ...(arabicUpright ? { arabicUpright } : {}),
-      ...(text && ALIAS_NAME.test(text) ? { text } : {}),
     });
   return lookup;
 }
+
+const namedOnce = (aliases: readonly (string | undefined)[]): readonly string[] => [
+  ...new Set(aliases.filter((alias): alias is string => !!alias && ALIAS_NAME.test(alias))),
+];
 
 /**
  * The CSS font-family entries of the glyph fallback faces of `lookup`, each followed by a
@@ -100,11 +101,11 @@ export function glyphFallbackStackOf(
     declaring.length === 0 || declaring.length === aliases.length
       ? aliases
       : [...declaring, ...aliases.filter((alias) => !declaring.includes(alias))];
-  // The shaper tries the text face first for a Latin letter, digit, or punctuation mark when
-  // the run's script falls back per cluster. The text alias covers only those characters, so
-  // every other character still takes the faces after it, in the order above.
-  const text = held.text && (!script || fallsBackPerCluster(script)) ? [held.text] : [];
-  return [...text, ...ordered].map((alias) => `"${alias}", `).join('');
+  // The shaper tries the text face first for a Latin letter, digit, or punctuation mark, and
+  // the color face for an emoji, when the run's script falls back per cluster. The leading
+  // aliases cover only those characters, so every other one still takes the faces after them.
+  const leading = !script || fallsBackPerCluster(script) ? held.leading : [];
+  return [...leading, ...ordered].map((alias) => `"${alias}", `).join('');
 }
 
 function safeDeclares(declares: AliasDeclaresScript, alias: string, script: string): boolean {

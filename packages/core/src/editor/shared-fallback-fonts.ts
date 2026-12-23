@@ -34,7 +34,7 @@ import {
   GLYPH_FALLBACK_FAMILIES,
   glyphFallbackFamiliesFor,
   EMOJI_GLYPH_FALLBACK_FAMILIES,
-  TEXT_GLYPH_FALLBACK_FAMILY,
+  LEADING_GLYPH_FALLBACKS,
   reportsSubstitution,
 } from '../layout/font-fallback-rules.ts';
 import {
@@ -521,8 +521,8 @@ export function createEditorFallbackFonts(request: (held: boolean) => void) {
             alias(family: string): string | undefined;
             /** Whether the face under an alias can shape a script, for the stack order. */
             declaresScript: AliasDeclaresScript;
-            /** The alias of the text face for Latin characters only, which leads the stack. */
-            textFallbackAlias?: () => string | undefined;
+            /** The alias of a face that leads the stack for its range of characters only. */
+            leadingFallbackAlias?: (family: string) => string | undefined;
             arabicUprightAlias?: (alias: string, weight: number) => string | undefined;
           }
         | null
@@ -532,7 +532,9 @@ export function createEditorFallbackFonts(request: (held: boolean) => void) {
         lookup,
         demand.families().map((family) => faces?.alias(family)),
         faces ? (alias, script) => faces.declaresScript(alias, script) : undefined,
-        demand.has(TEXT_GLYPH_FALLBACK_FAMILY) ? faces?.textFallbackAlias?.() : undefined,
+        LEADING_GLYPH_FALLBACKS.map(({ family }) =>
+          demand.has(family) ? faces?.leadingFallbackAlias?.(family) : undefined
+        ),
         faces?.arabicUprightAlias
       ),
     /**
