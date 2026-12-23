@@ -7,6 +7,7 @@
 // authored file content, and downstream sinks (CSS font-family, dropdown labels) must
 // only ever receive names this module has already bounded.
 
+import { ChildFinder } from '../store/package/child-edits.ts';
 import { isFontFamilyName } from '../store/package/font-family-name.ts';
 import { composeFontSubtrees, elementTreeKey } from '../store/package/subtree-memo-policy.ts';
 import type { OoxmlElement, OoxmlNode } from '../store/package/ooxml-tree.ts';
@@ -311,6 +312,19 @@ interface SubtreeSymbolFaces {
 const NO_FACES: ReadonlyMap<string, string> = new Map();
 const NO_SYMBOL_FONTS: SubtreeSymbolFaces = { all: NO_FACES, unmapped: NO_FACES };
 
+/** The few children that name a symbol face, by the depth they are read at. */
+const symbolHolders = new Map<number, ChildFinder>();
+function symbolHoldersAt(depth: number): ChildFinder {
+  let finder = symbolHolders.get(depth);
+  if (!finder) {
+    finder = new ChildFinder(
+      (child) => isElement(child) && subtreeSymbolFontsOf(child, depth).all.size > 0
+    );
+    symbolHolders.set(depth, finder);
+  }
+  return finder;
+}
+
 function subtreeSymbolFontsOf(subtree: OoxmlElement, depth = 0): SubtreeSymbolFaces {
   const key = depth === 0 && subtree.kind === 'body' ? elementTreeKey(subtree) : subtree;
   const cached = subtreeSymbolFontsMemos.get(key);
@@ -340,9 +354,8 @@ function subtreeSymbolFontsOf(subtree: OoxmlElement, depth = 0): SubtreeSymbolFa
     subtree.localName !== 'sym' &&
     subtree.localName !== 'r'
   ) {
-    for (const child of subtree.children) {
-      if (!isElement(child)) continue;
-      const faces = subtreeSymbolFontsOf(child, depth + 1);
+    for (const place of symbolHoldersAt(depth + 1).in(subtree.children)) {
+      const faces = subtreeSymbolFontsOf(subtree.children[place] as OoxmlElement, depth + 1);
       for (const [fold, family] of faces.all) if (!byFold.has(fold)) byFold.set(fold, family);
       for (const [fold, family] of faces.unmapped)
         if (!unmapped.has(fold)) unmapped.set(fold, family);

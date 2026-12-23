@@ -10,6 +10,7 @@ import {
 import { derivedParentId, diffPatch, indexedNode, parentIdOf } from './ooxml-index-patch.ts';
 import { hasParsedPaths, namesParent } from './ooxml-read-metadata.ts';
 import { comparedByWriter, recordChildSplices, type ChildSplices } from './child-edits.ts';
+import { carryParaIds } from './para-id.ts';
 import { carryElementTreeKeys } from './subtree-memo-policy.ts';
 import { carryControlsAcrossSplice, carryControlsAcrossTextEdit } from './content-control-nodes.ts';
 import type { FieldResultsMode } from './field-result-mode.ts';
@@ -505,6 +506,9 @@ function rebuildSpine(
   const root = current as OoxmlElement;
   carryElementTreeKeys(path, rebuilt, replacement);
   carryControlsAcrossTextEdit(path, replacement, root, rebuilt);
+  // The children of a container say for themselves what changed among them (`replaceWindow`).
+  if (path.some(({ kind }) => kind === 'paragraph'))
+    carryParaIds(part.root, root, path.slice(-1), replacement ? [replacement] : []);
   stealSpinePatchedIndex(part.root, root, rebuilt, path[path.length - 1]!, replacement);
   return Object.freeze({ ...part, root });
 }
@@ -728,7 +732,10 @@ function replaceWindow(
   const result = finish(rebuild(part, nodeId, withChildren(target, children)), options);
   if (result.ok) {
     const next = path && pathToNode(result.part.root, nodeId);
-    if (next) carryControlsAcrossSplice(path, next, [...kept, ...normalized]);
+    if (next) {
+      carryControlsAcrossSplice(path, next, [...kept, ...normalized]);
+      carryParaIds(part.root, result.part.root, kept, normalized);
+    }
     captureReplaceChildren(target, children, knownIds);
     retireDropped(nodeId, target.children, children);
   }

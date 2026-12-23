@@ -86,7 +86,7 @@ function toHex8(value: number): string {
  * keeps `splitParagraphMany` byte-identical to its equivalent single splits and
  * a reopened save identical to the session that produced it.
  */
-export function mintParaId(seed: string, used: ReadonlySet<string>): string {
+export function mintParaId(seed: string, used: { has(id: string): boolean }): string {
   let candidate = 0;
   for (let attempt = 0; attempt < 64; attempt += 1) {
     candidate = fnv1a32(attempt === 0 ? seed : `${seed} ${attempt}`) & 0x7fffffff;
@@ -149,43 +149,46 @@ export function usedParaIds(root: OoxmlElement): ReadonlySet<string> {
   return used;
 }
 
-// Only the next split needs this membership test. Keep one private set,
-// never a set returned by usedParaIds: callers can still read the old
-// root, in its original document order, after a split or undo.
-let splitIds = new WeakMap<OoxmlElement, Set<string>>();
+// Only the next split needs this membership test. It counts, because the two copies of a text box
+// (`mc:AlternateContent`) name the same paragraphs. One private count that goes with the newest
+// root, never a set returned by usedParaIds: callers can still read the old root, in its
+// original document order, after a split or undo.
+let splitIds = new WeakMap<OoxmlElement, Map<string, number>>();
 
 export function mintSplitParaId(seed: string, root: OoxmlElement): string {
-  return mintParaId(seed, splitIds.get(root) ?? usedParaIds(root));
+  let ids = splitIds.get(root);
+  if (!ids) {
+    ids = new Map();
+    countParaIds(ids, root, 1);
+    splitIds = new WeakMap([[root, ids]]);
+  }
+  return mintParaId(seed, ids);
 }
 
-/** Splitting w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) adds only the
- * tail's w14:paraId (MS-DOCX §2.6.2.3) when all three paragraphs
- * carry their own id and no descendant has another valid id. */
-export function carrySplitParaIds(
+function countParaIds(ids: Map<string, number>, node: OoxmlNode, by: 1 | -1): void {
+  for (const id of subtreeParaIds(node)) {
+    const count = (ids.get(id) ?? 0) + by;
+    if (count > 0) ids.set(id, count);
+    else ids.delete(id);
+  }
+}
+
+/**
+ * An edit made `after` from `before` by taking `removed` out and putting `added` in. It reads the
+ * ids of those nodes only. A different branch, document, or edit counts the whole root again.
+ */
+export function carryParaIds(
   before: OoxmlElement,
   after: OoxmlElement,
-  original: OoxmlElement,
-  head: OoxmlElement,
-  tail: OoxmlElement
+  removed: Iterable<OoxmlNode>,
+  added: Iterable<OoxmlNode>
 ): void {
-  const headId = paraIdOf(head);
-  const tailId = paraIdOf(tail);
-  if (
-    !headId ||
-    !isValidParaId(headId) ||
-    headId !== paraIdOf(original) ||
-    !tailId ||
-    !isValidParaId(tailId) ||
-    subtreeParaIds(original).length !== 1 ||
-    subtreeParaIds(head).length !== 1 ||
-    subtreeParaIds(tail).length !== 1
-  )
-    return;
-  const ids = splitIds.get(before) ?? new Set(usedParaIds(before));
-  // Transfer exclusive ownership before extending the set. A different
-  // branch, document, or edit falls back to the full root lookup.
+  const ids = splitIds.get(before);
+  if (!ids) return;
+  // Transfer exclusive ownership before changing the count.
   splitIds = new WeakMap([[after, ids]]);
-  ids.add(tailId.toUpperCase());
+  for (const node of added) countParaIds(ids, node, 1);
+  for (const node of removed) countParaIds(ids, node, -1);
 }
 
 /**

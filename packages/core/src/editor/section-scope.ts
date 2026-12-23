@@ -9,15 +9,16 @@
 
 import type { TreeDocxSessionView } from '@docx-editor.dev/core/binding';
 import type { StoryScope } from '@docx-editor.dev/core/store';
-import { bodyParagraphSectionIndexForSession } from './body-paragraph-section-index.ts';
 import {
   enumerateDocumentSections,
+  MAX_DOCUMENT_SECTIONS,
   projectedSectionSourceIndexes,
 } from '../layout/section-properties.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from '../layout/revision-projection.ts';
 import { storyBlocks } from '../layout/story-roots.ts';
 import { collectNoteReferences, resolveNotesPart } from '../store/package/note-references.ts';
 import { noteIdOf, notesOf } from '../store/package/note-nodes.ts';
+import { bodyParagraphSection } from '../store/package/paragraph-section.ts';
 import type { OoxmlNode, OoxmlPart } from '../store/package/ooxml-tree.ts';
 import { findNode } from '../store/package/ooxml-edit.ts';
 import type { SectionStackSpan } from '../layout/layout-session.ts';
@@ -190,19 +191,14 @@ function firstParagraphIn(block: OoxmlNode | undefined): string | null {
   return walk(block, 0);
 }
 
-/**
- * Every body paragraph's section, cached on the session until section structure changes.
- *
- * Warm text edits reuse the map because top-level block ids and section breaks stay
- * unchanged. Structural edits, section-property changes, undo, and redo publish new block
- * ids or section breaks and therefore rebuild safely.
- */
 /** The section index of a BODY paragraph, or `null` when the body does not hold it. */
 export function bodySectionIndexOf(
   session: TreeDocxSessionView,
   paragraphId: string
 ): number | null {
-  return bodyParagraphSectionIndexForSession(session, session.part(), paragraphId);
+  const index = bodyParagraphSection(session.part(), paragraphId);
+  // Marks past the bound close no section of their own.
+  return index === null ? null : Math.min(index, MAX_DOCUMENT_SECTIONS - 1);
 }
 
 /**

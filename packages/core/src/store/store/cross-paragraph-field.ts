@@ -91,23 +91,24 @@ function carriedDepths(part: OoxmlPart): Map<string, number> {
  * w:ins or w:del (CT_RunTrackChange, §§17.13.5.18, 17.13.5.14) leaves the
  * incoming depth intact.
  * Without a w:fldChar (CT_FldChar, §17.16.18) or nested paragraph, this
- * paragraph also contributes no change to any other paragraph's entry.
+ * paragraph also contributes no change to any other paragraph's entry. A split or a join
+ * takes `removed` out of one parent and puts `added` there.
  */
 export function carryFieldDepthsAfterParagraphEdit(
   before: OoxmlPart,
-  paragraph: OoxmlElement,
+  removed: readonly OoxmlElement[],
   after: OoxmlPart,
-  tail?: OoxmlElement
+  added: readonly OoxmlElement[] = removed
 ): void {
   const saved = carriedByRoot.get(elementTreeKey(before.root));
   if (!saved) return;
-  const next = cachedUniqueNode(after.root, paragraph.id);
-  if (next?.kind !== 'paragraph') return;
-  if ((paragraphContentFlags(paragraph) | paragraphContentFlags(next)) & (FIELD | NESTED_PARAGRAPH))
+  const plain = (paragraph: OoxmlNode | null | undefined): boolean =>
+    paragraph?.kind === 'paragraph' &&
+    !(paragraphContentFlags(paragraph) & (FIELD | NESTED_PARAGRAPH));
+  if (!removed.every(plain) || !added.every(({ id }) => plain(cachedUniqueNode(after.root, id))))
     return;
-  // A new w:p inside an open field needs its own entry in the depth map.
-  if (tail && (saved.has(paragraph.id) || paragraphContentFlags(tail) & (FIELD | NESTED_PARAGRAPH)))
-    return;
+  // Another w:p inside an open field needs its own entry in the depth map.
+  if (added !== removed && removed.some(({ id }) => saved.has(id))) return;
   carriedByRoot.set(elementTreeKey(after.root), saved);
 }
 

@@ -30,7 +30,7 @@
 //   the one mark that does NOT count, because layout paints it in that face instead of the
 //   run's — see `GLYPH_MARKS` below. The broad export answer adds marks (`applyMark`).
 
-import { changedChildren } from './child-edits.ts';
+import { childSplices } from './child-edits.ts';
 import { composeFontSubtrees } from './subtree-memo-policy.ts';
 import { isEastAsianCodePoint } from './east-asian-code-points.ts';
 import { defaultParagraphStyleIdOfElements } from './default-paragraph-style.ts';
@@ -476,21 +476,30 @@ function sameThemeFonts(a: DocumentThemeFonts, b: DocumentThemeFonts): boolean {
   );
 }
 
-/** Whether two summaries hold the same profiles: their keys name every profile field. */
-function sameProfiles(a: RenderedFontsSummary | null, b: RenderedFontsSummary | null): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.profiles.size !== b.profiles.size) return false;
-  const previous = b.profiles.keys();
-  for (const key of a.profiles.keys()) if (previous.next().value !== key) return false;
+/** Whether two runs of summaries hold the same profiles: their keys name every profile field. */
+function sameProfiles(
+  a: readonly (RenderedFontsSummary | null)[],
+  b: readonly (RenderedFontsSummary | null)[]
+): boolean {
+  if (a.length === b.length && a.every((summary, at) => summary === b[at])) return true;
+  const keysOf = (summaries: typeof a) =>
+    new Set(summaries.flatMap((summary) => (summary ? [...summary.profiles.keys()] : [])));
+  const previous = keysOf(b);
+  const now = keysOf(a);
+  if (now.size !== previous.size) return false;
+  // In order: the first text of a document decides the order of its families.
+  const keys = previous.values();
+  for (const key of now) if (keys.next().value !== key) return false;
   return true;
 }
 
 /**
  * A wide container's summary from its children's. An edit rebuilds the path to what it
  * changed, so a body of thousands of blocks is new after every keystroke while all but one of
- * its children are the objects it had. Those keep their summaries without a memo lookup, and
- * when the changed ones hold the profiles they replace, the previous composition stands. Only a
- * container that adds nothing of its own (not a run, paragraph or table) reuses it.
+ * its children are the objects it had. Those keep their summaries without a memo lookup. When
+ * the changed ones hold the profiles they replace, also as another number of blocks, the
+ * previous composition stands. Only a container that adds nothing of its own (not a run,
+ * paragraph or table) reuses it.
  */
 function composedSummary(
   subtree: OoxmlElement,
@@ -506,19 +515,23 @@ function composedSummary(
   const reusable =
     previous !== undefined &&
     previousChildren !== undefined &&
-    previousChildren.length === children.length &&
     sameThemeFonts(previous.themeFonts, themeFonts);
   const partOf = (child: OoxmlNode) =>
     isElement(child) ? summaryOf(child, themeFonts, depth + 1) : null;
-  const changed = reusable
-    ? changedChildren(previousChildren, children, children.length)
-    : undefined;
+  let parts: (RenderedFontsSummary | null)[];
   let unchanged = reusable;
-  const parts = changed ? previous!.parts.slice() : children.map(partOf);
-  for (const index of changed ?? []) {
-    parts[index] = partOf(children[index]!);
-    if (!sameProfiles(parts[index]!, previous!.parts[index]!)) unchanged = false;
-  }
+  if (reusable) {
+    parts = [];
+    let at = 0;
+    for (const { from, to, nextFrom, nextTo } of childSplices(previousChildren, children)) {
+      const now = children.slice(nextFrom, nextTo).map(partOf);
+      if (!sameProfiles(now, previous.parts.slice(from, to))) unchanged = false;
+      for (; at < from; at += 1) parts.push(previous.parts[at]!);
+      for (const part of now) parts.push(part);
+      at = to;
+    }
+    for (; at < previous.parts.length; at += 1) parts.push(previous.parts[at]!);
+  } else parts = children.map(partOf);
   let summary: MutableSummary;
   if (unchanged) summary = previous!.summary;
   else {

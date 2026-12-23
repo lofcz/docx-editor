@@ -381,26 +381,19 @@ function carriedTocs(container: OoxmlElement): readonly DetectedToc[] | undefine
 const detectBodyTocsCache = new WeakMap<OoxmlPart, readonly DetectedToc[]>();
 
 /**
- * Splitting a plain w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) directly in
+ * Splitting or joining a plain w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) directly in
  * w:body (CT_Body, §17.2.2) leaves every sibling w:sdt (CT_SdtBlock,
  * §17.5.2.29) intact. A bare TOC (§17.16.5.68) can gain a result
  * paragraph even if neither half has a w:fldChar (CT_FldChar, §17.16.18).
  */
-export function carryTocsAcrossBodySplit(
+export function carryTocsAcrossBodyEdit(
   body: OoxmlElement,
   next: OoxmlElement,
-  original: OoxmlElement,
-  head: OoxmlElement,
-  tail: OoxmlElement
+  /** The paragraphs that went and those that came. */
+  changed: readonly OoxmlElement[]
 ): void {
   const tocs = detectedTocsByContainer.get(body);
-  if (
-    !tocs ||
-    tocs.some((toc) => !toc.contentControlId) ||
-    holdsFieldBoundary(original) ||
-    holdsFieldBoundary(head) ||
-    holdsFieldBoundary(tail)
-  )
+  if (!tocs || tocs.some((toc) => !toc.contentControlId) || changed.some(holdsFieldBoundary))
     return;
   detectedTocsByContainer.set(next, tocs);
   rememberDetection(next, tocs);

@@ -137,6 +137,19 @@ describe('review order index across list edits', () => {
     expect(kept).toBeGreaterThan(5);
   });
 
+  test('Enter and Backspace at one place never use up the room there', () => {
+    const { session, order, fresh } = setup();
+    const before = order.index();
+    for (let at = 0; at < 40; at += 1) {
+      const firstId = session.paragraphIds()[1]!;
+      session.applyTreeOps([{ op: 'splitParagraph', paragraphId: firstId, offset: 1 }]);
+      const secondId = session.paragraphIds()[2]!;
+      session.applyTreeOps([{ op: 'joinParagraphs', firstId, secondId }]);
+    }
+    expect(order.index()).toBe(before);
+    expect(sequence(order.index())).toEqual(fresh());
+  });
+
   test('a split of a paragraph holding a text box rebuilds the index', () => {
     const { session, order, fresh } = setup(TEXT_BOX_BODY);
     const before = order.index();

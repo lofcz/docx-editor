@@ -275,55 +275,50 @@ const projectedNoteScanMemos = new WeakMap<OoxmlNode, Map<string, BudgetedNoteSc
 const MAX_PROJECTED_NOTE_SCANS_PER_NODE = 8;
 
 /**
- * After a text edit in one paragraph, references in other paragraphs keep their offsets.
+ * After an edit in one paragraph, references in other paragraphs keep their offsets.
  * Only reuse a complete unfiltered scan if the changed paragraph still has no
  * w:footnoteReference or w:endnoteReference (CT_FtnEdnRef, ECMA-376 Part 1
- * §§17.11.14, 17.11.7). A split adds a paragraph visit and can split
- * a segment. Charge both new paragraphs exactly as a fresh walk would.
+ * §§17.11.14, 17.11.7). A split or a join replaces paragraphs of one parent: `removed` went and
+ * `added` came. Charge the new paragraphs exactly as a fresh walk would.
  */
 export function carryNoteReferencesAcrossTextEdit(
   before: OoxmlPart,
-  paragraph: OoxmlParagraphNode,
+  removed: readonly OoxmlParagraphNode[],
   after: OoxmlPart,
-  tail?: OoxmlParagraphNode
+  added: readonly OoxmlParagraphNode[] = removed
 ): void {
   const scan = budgetedNoteScanMemos.get(before.root);
   if (!scan || scan.depth !== 0 || scan.partName !== after.name) return;
-  const previous = budgetedNoteScanMemos.get(paragraph);
-  if (!previous || previous.hits.length || previous.partName !== after.name) return;
-  const next = cachedUniqueNode(after.root, paragraph.id);
-  if (next?.kind !== 'paragraph') return;
+  let { visited } = scan;
+  for (const paragraph of removed) {
+    const previous = budgetedNoteScanMemos.get(paragraph);
+    if (!previous || previous.hits.length || previous.partName !== after.name) return;
+    visited -= previous.visited;
+  }
+  const now: OoxmlParagraphNode[] = [];
+  for (const { id } of added) {
+    const next = cachedUniqueNode(after.root, id);
+    if (next?.kind !== 'paragraph') return;
+    now.push(next);
+  }
   // A scan stops at the outermost paragraph, including for nested text boxes.
-  let ancestor = parentNodeOf(after, next.id);
+  let ancestor = now[0] ? parentNodeOf(after, now[0].id) : null;
   for (let depth = 0; ancestor; depth++) {
     if (depth >= 64 || ancestor.kind === 'paragraph') return;
     ancestor = parentNodeOf(after, ancestor.id);
   }
-  const segments = segmentsOf(next);
-  if (tail) {
-    const rest = segmentsOf(tail);
-    if (
-      segments.some((s) => s.node.kind === 'noteReference') ||
-      rest.some((s) => s.node.kind === 'noteReference')
-    )
-      return;
-    const headCost = 1 + segments.length;
-    const tailCost = 1 + rest.length;
-    budgetedNoteScanMemos.set(next, { ...previous, visited: headCost });
-    budgetedNoteScanMemos.set(tail, { ...previous, visited: tailCost });
-    budgetedNoteScanMemos.set(after.root, {
-      ...scan,
-      visited: scan.visited - previous.visited + headCost + tailCost,
-    });
-    return;
-  }
-  if (
-    segments.length + 1 !== previous.visited ||
-    segments.some((s) => s.node.kind === 'noteReference')
-  )
-    return;
-  budgetedNoteScanMemos.set(next, previous);
-  budgetedNoteScanMemos.set(after.root, scan);
+  const costs = now.map((paragraph) => {
+    const segments = segmentsOf(paragraph);
+    return segments.some((s) => s.node.kind === 'noteReference') ? null : 1 + segments.length;
+  });
+  if (costs.includes(null)) return;
+  const depth = budgetedNoteScanMemos.get(removed[0]!)!.depth;
+  now.forEach((paragraph, at) => {
+    visited += costs[at]!;
+    const entry = { hits: NO_NOTE_HITS, visited: costs[at]!, depth, partName: after.name };
+    budgetedNoteScanMemos.set(paragraph, entry);
+  });
+  budgetedNoteScanMemos.set(after.root, { ...scan, visited });
 }
 
 function cacheProjectedNoteScan(node: OoxmlNode, key: string, entry: BudgetedNoteScanEntry): void {

@@ -135,6 +135,8 @@ export function createReviewOrderIndex(
     ) {
       return false;
     }
+    // The next Enter there finds the room of both.
+    if (gaps.has(kept)) gaps.set(kept, gaps.get(kept)! + (gaps.get(removed) ?? STRIDE));
     index.delete(removed);
     return true;
   };

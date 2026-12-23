@@ -12,15 +12,12 @@ import type {
   OoxmlParagraphNode,
   OoxmlPart,
 } from '../package/ooxml-tree.ts';
-import { carrySplitParaIds } from '../package/para-id.ts';
-import { carryTocsAcrossBodySplit } from '../package/toc-detect.ts';
+import { carryTocsAcrossBodyEdit } from '../package/toc-detect.ts';
 import { carryFieldDepthsAfterParagraphEdit } from './cross-paragraph-field.ts';
 
 /**
  * Replace one w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) with two.
- * In the direct w:body (CT_Body, §17.2.2) of w:document (CT_Document,
- * §17.2.3), the other paragraphs keep their ancestry and order.
- * Each scan checks its own dependencies against the actual replacement.
+ * The other paragraphs keep their ancestry and order.
  */
 export function replaceSplitParagraph(
   part: OoxmlPart,
@@ -41,21 +38,27 @@ export function replaceSplitParagraph(
   }
   const place = { from: index, to: index + 1 };
   const result = spliceChildren(part, parent.id, place, [head, tail], options);
-  if (
-    !result.ok ||
-    parent.kind !== 'body' ||
-    part.root.kind !== 'document' ||
-    !part.root.children.includes(parent)
-  )
-    return result;
-  const root = result.part.root;
-  const first = cachedUniqueNode(root, head.id);
-  const second = cachedUniqueNode(root, tail.id);
-  if (first?.kind !== 'paragraph' || second?.kind !== 'paragraph') return result;
-  const body = cachedUniqueNode(root, parent.id);
-  if (body?.kind === 'body') carryTocsAcrossBodySplit(parent, body, original, first, second);
-  carrySplitParaIds(part.root, root, original, first, second);
-  carryFieldDepthsAfterParagraphEdit(part, original, result.part, second);
-  carryNoteReferencesAcrossTextEdit(part, original, result.part, second);
+  if (result.ok && head.kind === 'paragraph' && tail.kind === 'paragraph')
+    carryParagraphScans(part, result.part, parent, [original], [head, tail]);
   return result;
+}
+
+/**
+ * Hand the answers of whole-part scans to a part where `added` paragraphs took the place of
+ * `removed` ones among the children of `parent`. Each scan checks its own dependencies against
+ * the actual paragraphs.
+ */
+export function carryParagraphScans(
+  before: OoxmlPart,
+  after: OoxmlPart,
+  parent: OoxmlElement,
+  removed: readonly OoxmlParagraphNode[],
+  added: readonly OoxmlParagraphNode[]
+): void {
+  if (parent.kind === 'body') {
+    const body = cachedUniqueNode(after.root, parent.id);
+    if (body?.kind === 'body') carryTocsAcrossBodyEdit(parent, body, [...removed, ...added]);
+  }
+  carryFieldDepthsAfterParagraphEdit(before, removed, after, added);
+  carryNoteReferencesAcrossTextEdit(before, removed, after, added);
 }

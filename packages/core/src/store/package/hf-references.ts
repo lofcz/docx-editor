@@ -176,6 +176,16 @@ const bodySectionMarks = new ChildFinder(
   (child) => child.kind !== 'textValue' && child.localName === 'sectPr'
 );
 
+/** How many section marks (`w:sectPr` of a paragraph, §17.6.18) stand in the blocks before one. */
+export function sectionMarksBefore(children: readonly OoxmlNode[], place: number): number {
+  let marks = 0;
+  for (const at of sectionHolders.in(children)) {
+    if (at >= place) break;
+    marks += sectionPropertySummaryOf(children[at]!).sectionProperties.length;
+  }
+  return marks;
+}
+
 /** The first `w:sectPr` child of a body (CT_Body, §17.2.2): the marks of its last section. */
 export function bodySectionPropertiesOf(body: OoxmlElement): OoxmlElement | undefined {
   const at = bodySectionMarks.in(body.children)[0];

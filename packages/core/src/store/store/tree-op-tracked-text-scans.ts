@@ -14,8 +14,8 @@ export function afterTrackedTextEdit(
   result: TreeOpResult
 ): TreeOpResult {
   if (result.ok) {
-    carryFieldDepthsAfterParagraphEdit(before, paragraph, result.part);
-    carryNoteReferencesAcrossTextEdit(before, paragraph, result.part);
+    carryFieldDepthsAfterParagraphEdit(before, [paragraph], result.part);
+    carryNoteReferencesAcrossTextEdit(before, [paragraph], result.part);
   }
   return result;
 }

@@ -5,7 +5,7 @@ import { describe, expect, test } from 'bun:test';
 import { zipSync, strToU8 } from 'fflate';
 import { nodeIndexTestRecorder } from '../../store/package/ooxml-edit.ts';
 import { listResolveBlockVisitTestRecorder } from '../../layout/list-resolve.ts';
-import { bodySectionIndexTestRecorder } from '../body-paragraph-section-index.ts';
+import { childListComparisons } from '../../store/package/child-edits.ts';
 import { contentControlEnumerationTestRecorder, contentControlsOf } from '../content-controls.ts';
 import { bodySectionIndexOf } from '../section-scope.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
@@ -66,7 +66,6 @@ function hostileDocument(paragraphCount: number): Uint8Array {
 describe('combined warm derivation gate', () => {
   test('320-paragraph hostile doc: one text insert keeps all warm derivations idle', () => {
     const nodeRecorder = nodeIndexTestRecorder();
-    const sectionRecorder = bodySectionIndexTestRecorder();
     const controlRecorder = contentControlEnumerationTestRecorder();
     const listRecorder = listResolveBlockVisitTestRecorder();
     const container = document.createElement('div');
@@ -80,11 +79,10 @@ describe('combined warm derivation gate', () => {
       bodySectionIndexOf(surface.session, paragraphId);
       contentControlsOf(surface);
       surface.session.paraIdOf(paragraphId);
-      expect(sectionRecorder.rebuilds).toBeGreaterThan(0);
       expect(controlRecorder.rebuilds).toBeGreaterThan(0);
       expect(nodeRecorder.completeBuilds).toBeGreaterThan(0);
       nodeRecorder.reset();
-      sectionRecorder.reset();
+      const compared = childListComparisons();
       controlRecorder.reset();
       listRecorder.reset();
       surface.session.applyTreeOps([{ op: 'insertText', paragraphId, offset: 0, text: 'x' }]);
@@ -94,8 +92,7 @@ describe('combined warm derivation gate', () => {
       surface.session.paraIdOf(paragraphId);
       expect(nodeRecorder.completeBuilds).toBe(0);
       expect(nodeRecorder.completeVisits).toBe(0);
-      expect(sectionRecorder.rebuilds).toBe(0);
-      expect(sectionRecorder.traversalVisits).toBe(0);
+      expect(childListComparisons()).toEqual(compared);
       expect(controlRecorder.rebuilds).toBe(0);
       expect(listRecorder.blockVisits).toBe(0);
     } finally {

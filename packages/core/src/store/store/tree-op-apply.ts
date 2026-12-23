@@ -13,7 +13,7 @@ import {
 } from './tree-op-tracked-link-structure.ts';
 import { applyTrackedTableStructureOp } from './tree-op-tracked-table-structure.ts';
 import { afterTrackedTextEdit } from './tree-op-tracked-text-scans.ts';
-import { replaceSplitParagraph } from './tree-op-split-scans.ts';
+import { carryParagraphScans, replaceSplitParagraph } from './tree-op-split-scans.ts';
 import { carryNoteReferencesAcrossTextEdit } from '../package/note-references.ts';
 import { mathFormatTarget } from './math-run-format.ts';
 import { insertsBeforePrompt } from './tree-op-prompt-bias.ts';
@@ -878,7 +878,7 @@ function applyInsertContent(
       { ...segment.node, value },
       deferOptions(options, control)
     );
-    if (edited.ok) carryNoteReferencesAcrossTextEdit(part, paragraph, edited.part);
+    if (edited.ok) carryNoteReferencesAcrossTextEdit(part, [paragraph], edited.part);
     return finishContentEdit(fromEdit(edited, effect), control, options);
   };
 
@@ -1448,7 +1448,7 @@ function applyDeleteText(
     const edited = replaceNode(current, segment.node.id, { ...segment.node, value }, editOptions);
     if (!edited.ok) return fromEdit(edited, effect);
     if (value.length && current === part)
-      carryNoteReferencesAcrossTextEdit(part, paragraph, edited.part);
+      carryNoteReferencesAcrossTextEdit(part, [paragraph], edited.part);
     current = edited.part;
     if (value.length === 0) {
       // Publish the source deletion before removing its container. Concurrent formatting
@@ -3109,7 +3109,10 @@ function applyJoin(
   const merged = Object.freeze({ ...kept, children: [...kept.children, ...moved] }) as OoxmlNode;
   const defer = temporaryControls.length > 0 ? { ...options, deferValidation: true } : options;
   const both = { from: pair.index, to: pair.index + 2 };
-  let result = fromEdit(spliceChildren(part, parent.id, both, [merged], defer), effect);
+  const joined = spliceChildren(part, parent.id, both, [merged], defer);
+  if (joined.ok && merged.kind === 'paragraph')
+    carryParagraphScans(part, joined.part, parent, [first, second], [merged]);
+  let result = fromEdit(joined, effect);
   for (const control of temporaryControls) {
     result = finishContentEdit(result, control, options);
   }
