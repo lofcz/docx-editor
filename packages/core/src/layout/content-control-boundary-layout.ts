@@ -292,26 +292,21 @@ function pageContribution(
   return contribution;
 }
 
-/** What stands on each page. A page that `last` had at the same place is not read again. */
+/** What stands on each page. Only the pages `anew` are not those of `last` at their place. */
 function contributionsOf(
   pages: readonly PageRecord[],
   index: ControlIndex,
   last: Placement | undefined,
+  anew: readonly number[],
   change: ControlChange | null,
   work: ContentControlBoundaryWork | undefined
 ): readonly PageGeometryContribution[] {
   const read = (at: number): PageGeometryContribution =>
     pageContribution(pages[at]!, index, last?.index, change, work);
-  const found = new Array<PageGeometryContribution>(pages.length);
-  const fresh = new Set<number>();
-  for (let at = 0; at < pages.length; at += 1) {
-    const page = pages[at]!;
-    if (last && (page === last.given[at] || page === last.shown[at])) found[at] = last.pages[at]!;
-    else {
-      fresh.add(at);
-      found[at] = read(at);
-    }
-  }
+  if (!last) return pages.map((_, at) => read(at));
+  const found = last.pages.slice(0, pages.length);
+  const fresh = new Set(anew);
+  for (const at of anew) found[at] = read(at);
   if (!change || change.come.size === 0 || fresh.size === pages.length) return found;
   // A new control can stand on blocks that the last layout showed already. The pages of a block
   // follow each other, so a block on a page read above goes on at most beside that page.
@@ -529,6 +524,34 @@ interface Placement extends ControlPlacement<PageGeometryContribution> {
   readonly given: readonly PageRecord[];
   /** The same pages with their lists. */
   readonly shown: readonly PageRecord[];
+  /** The parts that the pages draw. The first one is that of the body. */
+  readonly parts: readonly OoxmlPart[];
+}
+
+/** The indexes of the pages that `last` did not have at the same place. */
+function pagesAnew(pages: readonly PageRecord[], last: Placement | undefined): readonly number[] {
+  const anew: number[] = [];
+  const [given, shown] = [last?.given ?? [], last?.shown ?? []];
+  for (let at = 0; at < pages.length; at += 1)
+    if (pages[at] !== given[at] && pages[at] !== shown[at]) anew.push(at);
+  return anew;
+}
+
+/** The parts of `layout`: those of `last` when its new pages draw the same headers and footers. */
+function partsOf(
+  layout: SemanticLayout,
+  part: OoxmlPart,
+  last: Placement | undefined,
+  anew: readonly number[]
+): readonly OoxmlPart[] {
+  const { pages } = layout;
+  const same =
+    last?.given.length === pages.length &&
+    anew.every((at) => {
+      const [old, now] = [last.given[at]!, pages[at]!];
+      return old.header?.part === now.header?.part && old.footer?.part === now.footer?.part;
+    });
+  return same ? [part, ...last.parts.slice(1)] : boundaryParts(layout, part);
 }
 
 /**
@@ -635,7 +658,9 @@ export function attachContentControlBoundaries(
   // part, whose token the body's does not move with — so the authority is derived here, over
   // every story part the layout draws. Each part's own token is memoized, so the extra parts
   // cost a join rather than a walk.
-  const parts = boundaryParts(layout, part);
+  const known = lastPlacementOf(part);
+  const anew = pagesAnew(layout.pages, known);
+  const parts = partsOf(layout, part, known, anew);
   if (parts.length > 1) {
     const perPart = parts.map((storyPart) => contentControlContextToken(storyPart));
     // EMPTY when no part holds a control, not `'|'`. A join of empty strings is truthy, which
@@ -658,10 +683,8 @@ export function attachContentControlBoundaries(
     return { ...layout, pages, contentControls: [], controlContextToken: token };
   }
 
-  const known = lastPlacementOf(part);
-  const last = known?.index;
-  const { index, change } = controlIndexOver(parts, last);
-  const contributions = contributionsOf(layout.pages, index, known, change, work);
+  const { index, change } = controlIndexOver(parts, known?.index);
+  const contributions = contributionsOf(layout.pages, index, known, anew, change, work);
   const placement = placeControls(index, contributions, known, change, {
     geometryOf: placedGeometryOf,
     recordOf: (control, geometry) => boundaryRecordOf(control, geometry, work),
@@ -670,21 +693,13 @@ export function attachContentControlBoundaries(
   });
   const { contentControls, byPage } = placement;
 
-  const given: PageRecord[] = [];
-  const shown: PageRecord[] = [];
+  const { given, shown } = withLists(layout.pages, placement, known, anew);
   let samePages = true;
-  for (let at = 0; at < layout.pages.length; at += 1) {
-    const page = layout.pages[at]!;
-    // A page that a layout already published comes back as the page it was made from.
-    const bare = known && page === known.shown[at] ? known.given[at]! : page;
-    given.push(bare);
-    const stays = known && bare === known.given[at] && byPage[at] === known.byPage[at];
-    const now = stays ? known.shown[at]! : withControls(page, bare, byPage[at] ?? []);
-    if (now !== page) samePages = false;
-    shown.push(now);
-  }
-  const pages = samePages ? layout.pages : shown;
-  rememberPlacement(part, { ...placement, given, shown }, layout);
+  for (let at = 0; samePages && at < shown.length; at += 1)
+    samePages = shown[at] === layout.pages[at];
+  const published = known?.shown === shown;
+  const pages = samePages && !published ? layout.pages : shown;
+  rememberPlacement(part, { ...placement, given, shown: pages, parts }, layout);
 
   if (
     samePages &&
@@ -694,6 +709,25 @@ export function attachContentControlBoundaries(
     return layout;
 
   return { ...layout, pages, contentControls, controlContextToken: token };
+}
+
+/** The pages with their lists of controls. A page that `last` had, with the same list, stays. */
+function withLists(
+  pages: readonly PageRecord[],
+  placement: ControlPlacement<PageGeometryContribution>,
+  last: Placement | undefined,
+  anew: readonly number[]
+): Pick<Placement, 'given' | 'shown'> {
+  if (placement === last && anew.length === 0) return last;
+  // A page that a layout already published comes back as the page it was made from.
+  const given = last?.given.slice(0, pages.length) ?? [];
+  for (const at of anew) given[at] = pages[at]!;
+  const other = new Set(anew);
+  const { byPage } = placement;
+  for (let at = 0; at < pages.length; at += 1) if (byPage[at] !== last?.byPage[at]) other.add(at);
+  const shown = last?.shown.slice(0, pages.length) ?? [];
+  for (const at of other) shown[at] = withControls(pages[at]!, given[at]!, byPage[at] ?? []);
+  return { given, shown };
 }
 
 /**

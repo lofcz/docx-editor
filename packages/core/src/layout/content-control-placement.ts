@@ -54,10 +54,12 @@ function pageChange(
   const pages = new Set<number>();
   const controls = new Set<string>();
   const ids = new Set<string>();
-  for (let at = 0; at < Math.max(before.length, after.length); at += 1) {
+  const end = Math.max(before.length, after.length);
+  for (let at = 0; at < end; at += 1) {
+    if (before[at] === after[at]) continue;
     const [old, now] = [before[at], after[at]];
     // A change outside every control often makes a page anew that holds nothing of one.
-    if (old === now || ((!old || holdsNothing(old)) && (!now || holdsNothing(now)))) continue;
+    if ((!old || holdsNothing(old)) && (!now || holdsNothing(now))) continue;
     pages.add(at);
     for (const { id } of last?.byPage[at] ?? []) controls.add(id);
     for (const { blockId } of now?.blocks ?? []) ids.add(blockId);
@@ -97,31 +99,60 @@ function pageRecordsOf(
   return own;
 }
 
-/** The lists of `pages`, or of every page when they are not named. The others are those of `last`. */
+/** A record on a page, and the place of its control in the document order. */
+interface Entry {
+  readonly place: number;
+  readonly record: ContentControlBoundaryRecord;
+}
+
+/** The part of a control on each of its pages. A control on one page shares its record with it. */
+const partsOf = (record: ContentControlBoundaryRecord): readonly ContentControlBoundaryRecord[] =>
+  record.fragments.length === 1 ? [record] : pageRecordsOf(record);
+
 function recordsByPage(
   records: readonly ContentControlBoundaryRecord[],
-  count: number,
-  last: RecordsByPage,
-  pages: ReadonlySet<number> | null,
   onPage: (() => void) | undefined
 ): RecordsByPage {
-  const byPage: (ContentControlBoundaryRecord[] | undefined)[] = [];
-  const kept = byPage as (readonly ContentControlBoundaryRecord[] | undefined)[];
-  for (let at = 0; at < count; at += 1)
-    kept.push(pages === null || pages.has(at) ? undefined : last[at]);
-  if (pages?.size === 0) return byPage;
-  for (const record of records) {
-    const { fragments } = record;
-    for (let at = 0; at < fragments.length; at += 1) {
-      const { pageIndex } = fragments[at]!;
-      if (pages !== null && !pages.has(pageIndex)) continue;
+  const byPage: ContentControlBoundaryRecord[][] = [];
+  for (const record of records)
+    for (const part of partsOf(record)) {
       onPage?.();
-      // A control on one page shares its record with that page.
-      const own = fragments.length === 1 ? record : pageRecordsOf(record)[at]!;
-      const list = byPage[pageIndex];
-      if (list) list.push(own);
-      else byPage[pageIndex] = [own];
+      (byPage[part.fragments[0]!.pageIndex] ??= []).push(part);
     }
+  return byPage;
+}
+
+/**
+ * The lists of `last` with other ones for the pages `listed`. The controls at the places `open`
+ * have new records. The others on those pages keep theirs.
+ */
+function relisted(
+  { index: { holders }, contentControls: records }: Omit<ControlPlacement, 'byPage'>,
+  count: number,
+  last: RecordsByPage,
+  listed: ReadonlySet<number>,
+  open: readonly number[],
+  onPage: (() => void) | undefined
+): RecordsByPage {
+  const byPage = last.slice(0, count);
+  if (listed.size === 0) return byPage;
+  const entries = new Map<number, Entry[]>();
+  for (const at of listed) if (at < count) entries.set(at, []);
+  const again = new Set<string>();
+  for (const place of open) {
+    const record = records[place]!;
+    again.add(record.id);
+    for (const part of partsOf(record))
+      entries.get(part.fragments[0]!.pageIndex)?.push({ place, record: part });
+  }
+  for (const [at, own] of entries) {
+    for (const record of last[at] ?? []) {
+      const place = again.has(record.id) ? undefined : holders.places.of(record.id);
+      if (place !== undefined) own.push({ place, record });
+    }
+    own.sort((left, right) => left.place - right.place);
+    if (onPage) own.forEach(onPage);
+    byPage[at] = own.map(({ record }) => record);
   }
   return byPage;
 }
@@ -137,45 +168,56 @@ export function placeControls<Page extends PageShare, Geometry>(
   change: ControlChange | null,
   projector: ControlProjector<Page, Geometry>
 ): ControlPlacement<Page> {
-  const { controls, inBody } = index;
+  if (!last) {
+    const geometry = projector.geometryOf(pages);
+    const records = index.controls.map((control) => projector.recordOf(control, geometry));
+    return {
+      index,
+      pages,
+      contentControls: records,
+      byPage: recordsByPage(records, projector.onPage),
+    };
+  }
+  const { controls, inBody, holders } = index;
   const changed = pageChange(index, last, pages);
-  if (last && change === null && changed.pages.size === 0 && last.pages.length === pages.length)
+  if (change === null && changed.pages.size === 0 && last.pages.length === pages.length)
     return last;
 
   const size = controls.length;
-  const none: BlockRun = { from: size, before: size, after: size };
-  const run = !last ? { from: 0, before: 0, after: size } : (change?.run ?? none);
-  const moved = run.before - run.after;
+  const run: BlockRun = change?.run ?? { from: size, before: size, after: size };
+  const inRun = (at: number): boolean => at >= run.from && at < run.after;
   const known = new Map<string, Known>();
   const remember = (at: number): void => {
-    const control = last!.index.controls[at]!;
-    known.set(control.control.id, { control, record: last!.contentControls[at]! });
+    const control = last.index.controls[at]!;
+    known.set(control.control.id, { control, record: last.contentControls[at]! });
   };
   for (let at = run.from; at < run.before; at += 1) remember(at);
-  const records = new Array<ContentControlBoundaryRecord>(size);
-  const open: number[] = [];
-  for (let at = 0; at < size; at += 1) {
-    if (at >= run.from && at < run.after) open.push(at);
-    else {
-      const before = at < run.from ? at : at + moved;
-      // A header shows its controls on every page.
-      const stays =
-        changed.pages.size === 0 ||
-        (at < inBody && !changed.controls.has(controls[at]!.control.id));
-      if (stays) records[at] = last!.contentControls[before]!;
-      else {
-        open.push(at);
-        remember(before);
-      }
+  const places = new Set<number>();
+  for (let at = run.from; at < run.after; at += 1) places.add(at);
+  if (changed.pages.size > 0) {
+    for (const id of changed.controls) {
+      const at = holders.places.of(id);
+      if (at !== undefined) places.add(at);
     }
+    // A header shows its controls on every page.
+    for (let at = inBody; at < size; at += 1) places.add(at);
   }
+  const open = [...places].sort((left, right) => left - right);
+  for (const at of open) if (!inRun(at)) remember(at < run.from ? at : at + run.before - run.after);
 
   // The pages with another list than before.
-  const listed = last ? new Set<number>() : null;
+  const listed = new Set<number>();
   const list = ({ fragments }: ContentControlBoundaryRecord): void => {
-    for (const { pageIndex } of fragments) listed?.add(pageIndex);
+    for (const { pageIndex } of fragments) listed.add(pageIndex);
   };
-  for (let at = run.from; at < run.before; at += 1) list(last!.contentControls[at]!);
+  for (let at = run.from; at < run.before; at += 1) list(last.contentControls[at]!);
+  const records = last.contentControls.slice();
+  // Every place of the run gets its record below.
+  records.splice(
+    run.from,
+    run.before - run.from,
+    ...new Array<ContentControlBoundaryRecord>(run.after - run.from)
+  );
   if (open.length > 0) {
     const near = new Set(changed.pages);
     const isNear = (at: number): boolean =>
@@ -194,14 +236,14 @@ export function placeControls<Page extends PageShare, Geometry>(
       const old = known.get(controls[at]!.control.id)?.record;
       const stays = old !== undefined && projector.same(old, record);
       records[at] = stays ? old : record;
-      if (stays && !(at >= run.from && at < run.after)) continue;
+      if (stays && !inRun(at)) continue;
       if (old) list(old);
       list(records[at]!);
     }
   }
-
-  const byPage = recordsByPage(records, pages.length, last?.byPage ?? [], listed, projector.onPage);
-  return { index, pages, contentControls: records, byPage };
+  const placed = { index, pages, contentControls: records };
+  const byPage = relisted(placed, pages.length, last.byPage, listed, open, projector.onPage);
+  return { ...placed, byPage };
 }
 
 /** A control of the last placement and its record there. */

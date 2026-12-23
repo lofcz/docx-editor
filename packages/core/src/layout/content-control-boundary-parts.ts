@@ -15,6 +15,7 @@ import type {
 } from './semantic-records.ts';
 import { changedRun, type BlockRun } from './block-run.ts';
 import { collectedControlIndexOf, type CollectedControl } from './content-control-collection.ts';
+import { ControlPlaces } from './content-control-places.ts';
 
 /**
  * The body's part, then each distinct HEADER and FOOTER part the layout draws.
@@ -63,6 +64,7 @@ export interface ControlIndex {
 export interface Holders {
   readonly blocks: Map<string, readonly CollectedControl[]>;
   readonly paragraphs: Map<string, readonly CollectedControl[]>;
+  readonly places: ControlPlaces;
   version: number;
 }
 
@@ -81,30 +83,39 @@ function addTo(holders: Holders, list: readonly CollectedControl[]): void {
   }
 }
 
-/** `holders` without the blocks of `list`, which are also put into `gone`. */
-function takeFrom(
-  holders: Holders,
-  list: readonly CollectedControl[],
-  gone: { readonly blocks: Set<string>; readonly paragraphs: Set<string> }
-): void {
-  for (const { blockIds, paragraphId } of list) {
-    for (const id of blockIds) if (holders.blocks.delete(id)) gone.blocks.add(id);
-    if (paragraphId !== undefined && holders.paragraphs.delete(paragraphId))
-      gone.paragraphs.add(paragraphId);
-  }
-}
-
-function holdersOf(lists: readonly (readonly CollectedControl[])[], version: number): Holders {
-  const holders: Holders = { blocks: new Map(), paragraphs: new Map(), version };
+function holdersOf(
+  lists: readonly (readonly CollectedControl[])[],
+  controls: readonly CollectedControl[],
+  version: number
+): Holders {
+  const places = new ControlPlaces(controls);
+  const holders: Holders = { blocks: new Map(), paragraphs: new Map(), places, version };
   for (const list of lists) addTo(holders, list);
   return holders;
 }
 
-const countOf = (lists: readonly (readonly CollectedControl[])[], end: number): number => {
-  let count = 0;
-  for (let at = 0; at < end; at += 1) count += lists[at]!.length;
-  return count;
-};
+/** What the lists `[from, to)` ask for, by its place in {@link Holders}. */
+function idsOf(lists: readonly (readonly CollectedControl[])[], from: number, to: number) {
+  const ids = { blocks: new Set<string>(), paragraphs: new Set<string>(), controls: 0 };
+  for (let at = from; at < to; at += 1)
+    for (const { blockIds, paragraphId } of lists[at]!) {
+      ids.controls += 1;
+      for (const id of blockIds) ids.blocks.add(id);
+      if (paragraphId !== undefined) ids.paragraphs.add(paragraphId);
+    }
+  return ids;
+}
+
+/** Drop from `holders` what no list holds now, and add to `come` what none held before. */
+function moveOn(
+  holders: Map<string, unknown>,
+  old: ReadonlySet<string>,
+  now: ReadonlySet<string>,
+  come: Set<string>
+): void {
+  for (const id of old) if (!now.has(id)) holders.delete(id);
+  for (const id of now) if (!old.has(id)) come.add(id);
+}
 
 let lastVersion = 0;
 
@@ -126,32 +137,33 @@ export function controlIndexOver(
   const controls = own.length === 1 ? own[0]!.controls : own.flatMap((part) => part.controls);
   const version = (lastVersion += 1);
   if (!last) {
-    const index = { version, lists, controls, inBody, holders: holdersOf(lists, version) };
+    const index = {
+      version,
+      lists,
+      controls,
+      inBody,
+      holders: holdersOf(lists, controls, version),
+    };
     return { index, change: null };
   }
   let { holders } = last;
   // An undo can go on from an index that a later one was made from.
-  if (holders.version !== last.version) holders = holdersOf(last.lists, last.version);
-  const gone = { blocks: new Set<string>(), paragraphs: new Set<string>() };
-  for (let at = from; at < before; at += 1) takeFrom(holders, last.lists[at]!, gone);
+  if (holders.version !== last.version)
+    holders = holdersOf(last.lists, last.controls, last.version);
+  const [old, now] = [idsOf(last.lists, from, before), idsOf(lists, from, after)];
   const come = new Set<string>();
-  for (let at = from; at < after; at += 1) {
-    addTo(holders, lists[at]!);
-    for (const { blockIds, paragraphId } of lists[at]!) {
-      for (const id of blockIds) if (!gone.blocks.has(id)) come.add(id);
-      if (paragraphId !== undefined && !gone.paragraphs.has(paragraphId)) come.add(paragraphId);
-    }
-  }
+  moveOn(holders.blocks, old.blocks, now.blocks, come);
+  moveOn(holders.paragraphs, old.paragraphs, now.paragraphs, come);
+  for (let at = from; at < after; at += 1) addTo(holders, lists[at]!);
+  // The first control of a list stands right behind those of the lists before it.
+  let next = from;
+  while (next < last.lists.length && last.lists[next]!.length === 0) next += 1;
+  const first =
+    next < last.lists.length ? last.controls.indexOf(last.lists[next]![0]!) : last.controls.length;
+  const run = { from: first, before: first + old.controls, after: first + now.controls };
+  holders.places.follow(last.controls, controls, run);
   holders.version = version;
-  const first = countOf(lists, from);
-  const rest = countOf(lists, lists.length) - countOf(lists, after);
-  return {
-    index: { version, lists, controls, inBody, holders },
-    change: {
-      run: { from: first, before: last.controls.length - rest, after: controls.length - rest },
-      come,
-    },
-  };
+  return { index: { version, lists, controls, inBody, holders }, change: { run, come } };
 }
 
 /** Whether two fragment lists draw and hit-test the same, so a record can be reused. */
