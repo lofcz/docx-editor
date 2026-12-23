@@ -13,17 +13,16 @@ import {
   isFldSimple,
   isInstrText,
 } from '../store/package/field-nodes.ts';
-import { sha256FontBytes } from '../store/package/sha256.ts';
 import { mayNameDocumentProperty, type DocumentPropertyKey } from './field-doc-property.ts';
 import { piecesOfParagraph } from './field-projection.ts';
 import { framedTokenJoin } from './framed-token.ts';
+import { layoutTokenNames } from './token-names.ts';
 import {
   aggregateParagraphTokensForTableBlock,
   createTableRowTokenStore,
 } from './table-paragraph-tokens.ts';
 import type { HyperlinkProjector } from './field-pieces.ts';
 
-const encoder = new TextEncoder();
 const MAX_MEMOIZED_STORY_OWNERS = 512;
 
 type DocumentPropertyProjectionRole = 'field-projected' | 'reserved';
@@ -227,17 +226,17 @@ function descriptorOf(paragraph: OoxmlNode): ParagraphProjectionDescriptor {
   return descriptor;
 }
 
-function digest(parts: readonly string[]): string {
-  return sha256FontBytes(encoder.encode(framedTokenJoin(parts)));
+const nameOf = (parts: readonly string[]): string => layoutTokenNames.of(framedTokenJoin(parts));
+
+/** An epoch, and the records of the package that it says. An edit of text keeps them all. */
+interface PartEpoch {
+  readonly relationships: unknown;
+  readonly externalTargets: unknown;
+  readonly properties: DocumentProperties;
+  readonly epoch: string;
 }
 
-interface PartEpochMemo {
-  readonly revision: number;
-  readonly pkg: ReturnType<HeadlessDocumentView['currentPackage']>;
-  readonly epochs: Map<string, string>;
-}
-
-const partEpochs = new WeakMap<HeadlessDocumentView, PartEpochMemo>();
+const partEpochs = new WeakMap<HeadlessDocumentView, Map<string, PartEpoch>>();
 
 /** Paired projector/cache identities shared by browser, exporters, and future story hosts. */
 export interface StoryProjectionDependencies {
@@ -270,15 +269,18 @@ export function createStoryProjectionDependencies(
   // Row segments under the same projector and epoch, for a table node a cell edit replaced.
   const tableRowTokens = createTableRowTokenStore();
   const epochForPart = (partName: string): string => {
-    const revision = view.packageRevision();
-    const pkg = view.currentPackage();
-    let memo = partEpochs.get(view);
-    if (!memo || memo.revision !== revision || memo.pkg !== pkg) {
-      memo = { revision, pkg, epochs: new Map() };
-      partEpochs.set(view, memo);
-    }
-    const cached = memo.epochs.get(partName);
-    if (cached !== undefined) return cached;
+    const { externalTargets, relationships: allRelationships } = view.currentPackage();
+    const relationships = allRelationships.get(partName);
+    const properties: DocumentProperties = view.documentProperties();
+    let epochs = partEpochs.get(view);
+    if (!epochs) partEpochs.set(view, (epochs = new Map()));
+    const known = epochs.get(partName);
+    if (
+      known?.relationships === relationships &&
+      known?.externalTargets === externalTargets &&
+      known.properties === properties
+    )
+      return known.epoch;
     const tokens = ['story-projection-part:v1', partName];
     tokens.push(
       framedTokenJoin(
@@ -287,7 +289,7 @@ export function createStoryProjectionDependencies(
         )
       )
     );
-    for (const record of pkg.relationships.get(partName) ?? []) {
+    for (const record of relationships ?? []) {
       tokens.push(
         framedTokenJoin([
           record.id,
@@ -298,21 +300,21 @@ export function createStoryProjectionDependencies(
         ])
       );
     }
-    for (const record of pkg.externalTargets) {
+    for (const record of externalTargets) {
       if (record.ownerPart !== partName) continue;
       tokens.push(
         framedTokenJoin([record.id, record.type, record.rawTarget, record.sinkSafe ? '1' : '0'])
       );
     }
-    const properties: DocumentProperties = view.documentProperties();
     for (const key of PROJECTED_PROPERTY_KEYS) {
       tokens.push(framedTokenJoin([key, properties[key] ?? '']));
     }
-    const epoch = `story-projection-part:${digest(tokens)}`;
+    const epoch = `story-projection-part:${nameOf(tokens)}`;
     // Package parsing already caps part counts, but this API is public and callers may probe
-    // arbitrary future owner names. Keep hostile input from turning the revision memo into an
-    // unbounded string-keyed cache; correctness does not depend on memo admission.
-    if (memo.epochs.size < MAX_MEMOIZED_STORY_OWNERS) memo.epochs.set(partName, epoch);
+    // arbitrary future owner names. Keep hostile input from turning this into an unbounded
+    // string-keyed cache; correctness does not depend on memo admission.
+    if (known || epochs.size < MAX_MEMOIZED_STORY_OWNERS)
+      epochs.set(partName, { relationships, externalTargets, properties, epoch });
     return epoch;
   };
 
@@ -344,7 +346,7 @@ export function createStoryProjectionDependencies(
     for (const key of descriptor.documentProperties) {
       tokens.push(framedTokenJoin([key, properties[key] ?? '']));
     }
-    const token = `story-projection:${digest(tokens)}`;
+    const token = `story-projection:${nameOf(tokens)}`;
     const target = byProjector ?? new WeakMap();
     target.set(projectLink, { epoch, token });
     if (!byProjector) paragraphTokens.set(paragraph, target);

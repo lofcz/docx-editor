@@ -45,6 +45,7 @@ import {
 import { keepsSubtreeMemo } from '../store/package/subtree-memo-policy.ts';
 import { createReparsedBlockMatcher } from './reparsed-block-matcher.ts';
 import { framedTokenJoin } from './framed-token.ts';
+import { layoutTokenNames } from './token-names.ts';
 
 export { framedTokenJoin } from './framed-token.ts';
 export {
@@ -132,11 +133,11 @@ function propertiesToken(properties: readonly OoxmlProperty[]): string {
   return parts.join('');
 }
 
-const immutablePropertyDigests = new WeakMap<readonly OoxmlProperty[], string>();
+const immutablePropertyNames = new WeakMap<readonly OoxmlProperty[], string>();
 
 /** Register properties owned by the internal immutable cell input cache. */
 export function rememberLayoutProperties(properties: readonly OoxmlProperty[]): void {
-  immutablePropertyDigests.set(properties, reusableLayoutTokenDigest(propertiesToken(properties)));
+  immutablePropertyNames.set(properties, layoutTokenNames.of(propertiesToken(properties)));
 }
 
 const layoutTokenEncoder = new TextEncoder();
@@ -155,44 +156,6 @@ function layoutTokenDigest(token: string): string {
   if (token.length > REUSED_ENCODE_UNITS) return sha256FontBytes(layoutTokenEncoder.encode(token));
   const { written } = layoutTokenEncoder.encodeInto(token, encodeBuffer);
   return sha256FontBytes(encodeBuffer.subarray(0, written));
-}
-
-interface CachedLayoutDigest {
-  readonly digest: string;
-  readonly bytes: number;
-}
-
-const MAX_CACHED_LAYOUT_DIGESTS = 2_048;
-const MAX_CACHED_LAYOUT_DIGEST_BYTES = 2 * 1024 * 1024;
-const cachedLayoutDigests = new Map<string, CachedLayoutDigest>();
-let cachedLayoutDigestBytes = 0;
-// Empty optional drawing/projection/exclusion inputs dominate requests. Their digest is
-// constant; do not repeatedly delete and reinsert the same LRU entry for each paragraph.
-let emptyLayoutDigest: string | undefined;
-
-function reusableLayoutTokenDigest(token: string): string {
-  if (token.length === 0) return (emptyLayoutDigest ??= layoutTokenDigest(token));
-  const cached = cachedLayoutDigests.get(token);
-  // Hits do not mutate insertion order. Repeated delete/set operations accumulate
-  // tombstones during table passes; FIFO eviction still bounds this optional memo.
-  if (cached) return cached.digest;
-  const digest = layoutTokenDigest(token);
-  const bytes = token.length * 2;
-  if (bytes <= MAX_CACHED_LAYOUT_DIGEST_BYTES) {
-    cachedLayoutDigests.set(token, { digest, bytes });
-    cachedLayoutDigestBytes += bytes;
-    // One iterator for the sweep; see the paragraph cache's `set`.
-    for (const [oldestToken, oldest] of cachedLayoutDigests) {
-      if (
-        cachedLayoutDigests.size <= MAX_CACHED_LAYOUT_DIGESTS &&
-        cachedLayoutDigestBytes <= MAX_CACHED_LAYOUT_DIGEST_BYTES
-      )
-        break;
-      cachedLayoutDigests.delete(oldestToken);
-      cachedLayoutDigestBytes -= oldest.bytes;
-    }
-  }
-  return digest;
 }
 
 /**
@@ -560,13 +523,13 @@ function paragraphLayoutKeyInScope(
   const projectionToken = inputs.projectionToken ?? '';
   const exclusionToken = inputs.exclusionToken ?? '';
   const properties =
-    immutablePropertyDigests.get(inputs.properties) ??
-    reusableLayoutTokenDigest(propertiesToken(inputs.properties));
+    immutablePropertyNames.get(inputs.properties) ??
+    layoutTokenNames.of(propertiesToken(inputs.properties));
   const nodeIdentity = identityOf(inputs.paragraph, scope);
-  const producerIdentity = reusableLayoutTokenDigest(inputs.producer);
-  const drawingIdentity = reusableLayoutTokenDigest(drawingToken);
-  const projectionIdentity = reusableLayoutTokenDigest(projectionToken);
-  const exclusionIdentity = reusableLayoutTokenDigest(exclusionToken);
+  const producerIdentity = layoutTokenNames.of(inputs.producer);
+  const drawingIdentity = layoutTokenNames.of(drawingToken);
+  const projectionIdentity = layoutTokenNames.of(projectionToken);
+  const exclusionIdentity = layoutTokenNames.of(exclusionToken);
   let memo = scope.paragraphKeys.get(inputs.paragraph);
   const entryIndex = memo?.entries.findIndex(
     (entry) =>

@@ -1,22 +1,21 @@
 import type { SemanticTableCell } from './semantic-table.ts';
-import { sha256FontBytes } from '../store/package/sha256.ts';
+import { layoutTokenNames } from './token-names.ts';
 
 const mapsAsEntries = (_key: string, value: unknown) => (value instanceof Map ? [...value] : value);
 
 /**
- * A fixed-width digest of a value object, once per object. File-controlled property text can
- * run to kilobytes, and the token joins every paragraph's cache key.
+ * A short name for the content of a value object, read once per object. File-controlled property
+ * text can run to kilobytes, and the token joins every paragraph's cache key.
  */
-const valueDigests = new WeakMap<object, string>();
-const digestEncoder = new TextEncoder();
-export function valueDigest(value: object | undefined): string {
+const valueNames = new WeakMap<object, string>();
+export function valueName(value: object | undefined): string {
   if (!value) return '';
-  let digest = valueDigests.get(value);
-  if (digest === undefined) {
-    digest = sha256FontBytes(digestEncoder.encode(JSON.stringify(value, mapsAsEntries)));
-    valueDigests.set(value, digest);
+  let name = valueNames.get(value);
+  if (name === undefined) {
+    name = layoutTokenNames.of(JSON.stringify(value, mapsAsEntries));
+    valueNames.set(value, name);
   }
-  return digest;
+  return name;
 }
 
 /**

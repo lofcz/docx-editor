@@ -3,7 +3,6 @@
 // Document properties and TOC link styles can change measured text without
 // changing a paragraph. Keep those inputs compact in the section and break keys.
 
-import { sha256FontBytes } from '../store/package/sha256.ts';
 import { noteMarksCacheToken, type NoteMarkContext } from './note-projection.ts';
 import {
   DEFAULT_REVISION_DISPLAY_MODE,
@@ -11,51 +10,14 @@ import {
   type RevisionDisplayMode,
 } from './revision-projection.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
+import { layoutTokenNames } from './token-names.ts';
 import { hyphenationPatternsRevision } from './hyphenation/hyphenation-languages.ts';
-
-/**
- * A small retained LRU. Strings only — it pins a bounded set of control tokens, never their
- * trees, and keeps concurrently exported documents warm without an unbounded module cache.
- */
-interface ControlProducerSlot {
-  readonly base: string | undefined;
-  readonly token: string;
-  readonly producer: string;
-}
-
-const MAX_CONTROL_PRODUCER_SLOTS = 8;
-const controlProducerSlots: ControlProducerSlot[] = [];
-const controlProducerEncoder = new TextEncoder();
-
-function controlProducerDigest(base: string | undefined, token: string): string {
-  // Hash the two fields independently, which is an unambiguous framing without constructing a
-  // second multi-megabyte concatenation. SHA-256 keeps paragraph keys compact while preserving
-  // deterministic identity after the exact-match LRU no longer retains the original token.
-  const baseDigest = sha256FontBytes(
-    controlProducerEncoder.encode(base === undefined ? 'undefined' : `string:${base}`)
-  );
-  const tokenDigest = sha256FontBytes(controlProducerEncoder.encode(token));
-  return `control-producer:v1:${baseDigest}:${tokenDigest}`;
-}
 
 /** The document producer with a projection token folded in, stable across passes. */
 export function producerWithControlContext(base: string | undefined, token: string): string {
-  const slotIndex = controlProducerSlots.findIndex(
-    (candidate) => candidate.base === base && candidate.token === token
-  );
-  if (slotIndex >= 0) {
-    const [slot] = controlProducerSlots.splice(slotIndex, 1);
-    controlProducerSlots.push(slot);
-    return slot.producer;
-  }
-  // A long TOC can have a large token. The producer reaches every
-  // paragraph cache key (often more than once at different widths), so retain only its compact
-  // collision-resistant digest there. The LRU avoids rehashing hot contexts; eviction affects
-  // CPU only, never identity or incremental reuse.
-  const producer = controlProducerDigest(base, token);
-  controlProducerSlots.push({ base, token, producer });
-  if (controlProducerSlots.length > MAX_CONTROL_PRODUCER_SLOTS) controlProducerSlots.shift();
-  return producer;
+  // The producer reaches every paragraph key, and the token of a long TOC is large.
+  const named = base === undefined ? '' : `b${layoutTokenNames.of(base)}`;
+  return `control-producer:${named}:${layoutTokenNames.of(token)}`;
 }
 
 /**

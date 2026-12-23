@@ -11,7 +11,6 @@ import {
   readOoxmlPart,
   type OoxmlNode,
   type OoxmlPart,
-  type OoxmlProperty,
 } from '@docx-editor.dev/core/store';
 import {
   createFixedMeasurer,
@@ -25,7 +24,6 @@ import { createLayoutSession } from '../layout-session.ts';
 import { fnv1a32 } from '../../store/package/para-id.ts';
 import { matchingPlainParagraph } from '../paragraph-repeat.ts';
 import { measuredParagraphTestRecorder } from '../paragraph-break-request.ts';
-import { sha256FontBytes } from '../../store/package/sha256.ts';
 import {
   createExportParagraphLayoutCache,
   layoutNodeTokenVisitTestRecorder,
@@ -875,40 +873,28 @@ describe('key memoization over immutable nodes', () => {
   });
 });
 
-test('property key framing preserves the exact digest across attribute orders and values', () => {
+test('a property list has one key in every attribute order, and every list its own', () => {
   const part = load(paragraph('Cache control'));
   const values = ['', 'a=b', 'x,y;z', 'line\nvalue', 'λ漢字', 'nul\0value', '__proto__'];
-  const encoder = new TextEncoder();
-  for (let count = 0; count < 40; count += 1) {
-    const properties: OoxmlProperty[] = Array.from({ length: count }, (_, index) => ({
-      localName: `property${index}`,
-      ...(index % 3 === 0
-        ? {}
-        : {
-            attributes: Object.fromEntries(
-              values.map((value, attribute) => [
-                `attribute${values.length - attribute}`,
-                `${value}${index}`,
-              ])
-            ),
-          }),
-    }));
-    // Independent reference framing: property order matters; attribute order does not.
-    const reference = properties
-      .map((property) => {
-        const attributes = Object.entries(property.attributes ?? {})
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .map(([name, value]) => `${name}=${value}`)
-          .join('\0,');
-        return `${property.localName}(\0${attributes}\0)`;
-      })
-      .join('\0;');
-    const key = paragraphLayoutKey({
+  const keyOf = (count: number, turn: number) =>
+    paragraphLayoutKey({
       paragraph: part.root,
-      properties,
+      properties: Array.from({ length: count }, (_, index) => ({
+        localName: `property${index}`,
+        ...(index % 3 === 0
+          ? {}
+          : {
+              attributes: Object.fromEntries(
+                values
+                  .map((value, at) => [`attribute${at}`, `${value}${index}`] as const)
+                  .sort(([a], [b]) => (a < b ? -turn : turn))
+              ),
+            }),
+      })),
       width: 100,
       producer: 'fixed',
     });
-    expect(key.endsWith(`:${sha256FontBytes(encoder.encode(reference))}`)).toBe(true);
-  }
+  const keys = Array.from({ length: 40 }, (_, count) => keyOf(count, 1));
+  expect(new Set(keys).size).toBe(keys.length);
+  expect(Array.from({ length: 40 }, (_, count) => keyOf(count, -1))).toEqual(keys);
 });

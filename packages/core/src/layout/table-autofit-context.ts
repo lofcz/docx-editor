@@ -4,7 +4,7 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { carryAutofitScope } from './autofit-context-reuse.ts';
 import { currentFieldResultsMode } from '../store/package/field-result-mode.ts';
-import { valueDigest } from './autofit-value-token.ts';
+import { valueName } from './autofit-value-token.ts';
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
 import { tableListItemToken } from './list-marker-reuse.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
@@ -52,8 +52,8 @@ export function autofitContextOf(deps: AutofitFlowDeps): TableAutofitContext {
   const passToken = [
     deps.producer ?? '',
     deps.bodyPageFields ? `body:${deps.bodyPageFields.format ?? ''}` : '',
-    valueDigest(deps.pageContext),
-    valueDigest(deps.documentProperties),
+    valueName(deps.pageContext),
+    valueName(deps.documentProperties),
     deps.showFieldCodes === true ? 'codes' : '',
     // Not the story-wide REF values token: each paragraph's own REF outputs are in its
     // `paragraphToken`, and the story token moved with every slice of an opening, so every
@@ -107,9 +107,9 @@ export function carryTableAutofitScope(
     inputsEqual,
     context,
     [
-      valueDigest(deps.fieldCodeRanges),
-      valueDigest(deps.tocLinkStyleRanges),
-      valueDigest(deps.noteMarks),
+      valueName(deps.fieldCodeRanges),
+      valueName(deps.tocLinkStyleRanges),
+      valueName(deps.noteMarks),
     ].join('\0'),
     onlyListsDiffer
   );
