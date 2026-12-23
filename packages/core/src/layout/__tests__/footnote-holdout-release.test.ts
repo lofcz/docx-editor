@@ -4,21 +4,14 @@
 import { describe, expect, test } from 'bun:test';
 import { zipSync, strToU8 } from 'fflate';
 import { readOoxmlPackage } from '../../store/package/ooxml-package.ts';
-import { collectNoteReferences, resolveNotesPart } from '../../store/package/note-references.ts';
+import { resolveNotesPart } from '../../store/package/note-references.ts';
 import {
   resolveEndnoteProperties,
   resolveFootnoteProperties,
 } from '../../store/package/note-properties.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import { bodyOnlyPage } from '../note-fragment-geometry.ts';
-import {
-  buildPageRefHits,
-  computeFootnoteReserves,
-  provisionalNoteMarks,
-  type NotesLayoutInput,
-} from '../note-pagination.ts';
-import { footnoteReservesEqual } from '../note-reserves.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import type { PageRecord, SemanticLayout } from '../semantic-records.ts';
 
@@ -94,7 +87,7 @@ function layoutProbe(
   probe: Probe,
   session = createLayoutSession(),
   revision = 1
-): { layout: SemanticLayout; fixedPoint: boolean } {
+): { layout: SemanticLayout } {
   const loaded = readOoxmlPackage(probeDocx(probe));
   if (!loaded.ok) throw new Error(loaded.reason);
   const part = loaded.package.parts.get(loaded.package.mainDocumentPart)!;
@@ -117,23 +110,7 @@ function layoutProbe(
     session,
     producer: 'footnote-holdout-release',
   });
-  // The published reserves must reproduce themselves: recomputing them from the layout
-  // they produced gives the same map, and the body already leaves them room.
-  const used = session.notePageBottomReserves ?? new Map<number, number>();
-  const refs = collectNoteReferences(part);
-  const hits = buildPageRefHits(refs, new Map(refs.map((ref) => [ref.paragraphId, 0])));
-  const computed = computeFootnoteReserves(
-    { ...layout, pages: layout.pages.map(bodyOnlyPage) },
-    hits,
-    notes,
-    provisionalNoteMarks(hits, notes),
-    undefined,
-    used
-  );
-  return {
-    layout,
-    fixedPoint: computed.stable && footnoteReservesEqual(computed.reserves, used),
-  };
+  return { layout };
 }
 
 /** `first-last[notes]` per page; `c` marks a note continuation or a two-column page. */
@@ -171,11 +148,10 @@ describe('footnote hold-out behind independent paragraphs', () => {
   };
 
   test('paragraphs ahead of the reference return to the previous page', () => {
-    const { layout, fixedPoint } = layoutProbe(probe);
+    const { layout } = layoutProbe(probe);
     expect(pages(layout)).toEqual(['0-37[1]', '38-87[]', '88-133[2]', '134-149[]']);
     const page = layout.pages[1]!;
     expect(page.contentBox.height - bodyBottom(page)).toBeLessThan(LINE_H);
-    expect(fixedPoint).toBe(true);
   });
 
   test('a warm pass after an edit matches a clean layout', () => {
@@ -185,7 +161,6 @@ describe('footnote hold-out behind independent paragraphs', () => {
     const warm = layoutProbe(edited, session, 2);
     const clean = layoutProbe(edited);
     expect(pages(warm.layout)).toEqual(pages(clean.layout));
-    expect(warm.fixedPoint).toBe(true);
   });
 
   test('a keep-with-next chain returns together above a legal note split', () => {
@@ -202,13 +177,11 @@ describe('footnote hold-out behind independent paragraphs', () => {
       ]),
       keepNext: new Set([78, 79]),
     };
-    const { layout, fixedPoint } = layoutProbe(chained);
+    const { layout } = layoutProbe(chained);
     expect(pages(layout)).toEqual(['0-44[1]', '45-80[2]', '81-127[2c]', '128-149[]']);
-    expect(fixedPoint).toBe(true);
   });
 
-  test('two-column pages keep the hold', () => {
-    // Returning lines may change column, which the release cannot predict.
+  test('two-column pages use the room above their notes', () => {
     const columns: Probe = {
       paragraphs: 150,
       refs: new Map([
@@ -221,9 +194,8 @@ describe('footnote hold-out behind independent paragraphs', () => {
       ]),
       columns: 2,
     };
-    const { layout, fixedPoint } = layoutProbe(columns);
-    expect(pages(layout)).toEqual(['0-73c[1]', '74-149c[2]']);
-    expect(fixedPoint).toBe(true);
+    const { layout } = layoutProbe(columns);
+    expect(pages(layout)).toEqual(['0-79c[1]', '80-149c[2]']);
   });
 });
 
@@ -250,8 +222,6 @@ test('notes in a kept reference opening settle equally after note growth', () =>
   const warm = layoutProbe(after, session, 2);
   const cold = layoutProbe(after);
   expect(pages(warm.layout)).toEqual(pages(cold.layout));
-  expect(warm.fixedPoint).toBe(true);
-  expect(cold.fixedPoint).toBe(true);
   for (const [paragraph, noteId] of after.refs) {
     const referencePage = warm.layout.pages.findIndex((page) =>
       page.fragments.some(

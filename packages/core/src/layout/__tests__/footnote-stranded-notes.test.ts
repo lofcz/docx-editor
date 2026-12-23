@@ -7,21 +7,14 @@ import { zipSync, strToU8 } from 'fflate';
 import { readOoxmlPackage } from '../../store/package/ooxml-package.ts';
 import { normalizeParagraphIdentity } from '../../store/package/para-id.ts';
 import { TreePackageStore } from '../../store/store/tree-package-store.ts';
-import { collectNoteReferences, resolveNotesPart } from '../../store/package/note-references.ts';
+import { resolveNotesPart } from '../../store/package/note-references.ts';
 import {
   resolveEndnoteProperties,
   resolveFootnoteProperties,
 } from '../../store/package/note-properties.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
-import { bodyOnlyPage } from '../note-fragment-geometry.ts';
-import {
-  buildPageRefHits,
-  computeFootnoteReserves,
-  provisionalNoteMarks,
-  type NotesLayoutInput,
-} from '../note-pagination.ts';
-import { footnoteReservesEqual } from '../note-reserves.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import type { LineRecord, PageRecord, SemanticLayout } from '../semantic-records.ts';
 
@@ -123,7 +116,7 @@ function layoutProbe(
   probe: Probe,
   session: LayoutSession = createLayoutSession(),
   revision = 1
-): { layout: SemanticLayout; fixedPoint: boolean } {
+): { layout: SemanticLayout } {
   const loaded = readOoxmlPackage(probeDocx(probe));
   if (!loaded.ok) throw new Error(loaded.reason);
   const part = loaded.package.parts.get(loaded.package.mainDocumentPart)!;
@@ -146,40 +139,18 @@ function layoutProbe(
     session,
     producer: 'footnote-stranded-notes',
   });
-  const used = session.notePageBottomReserves ?? new Map<number, number>();
-  const refs = collectNoteReferences(part);
-  const hits = buildPageRefHits(refs, new Map(refs.map((ref) => [ref.paragraphId, 0])));
-  const computed = computeFootnoteReserves(
-    { ...layout, pages: layout.pages.map(bodyOnlyPage) },
-    hits,
-    notes,
-    provisionalNoteMarks(hits, notes),
-    undefined,
-    used
-  );
-  return {
-    layout,
-    fixedPoint: computed.stable && footnoteReservesEqual(computed.reserves, used),
-  };
+  return { layout };
 }
 
-/**
- * Whether another pass over the same session republishes the same pages and reserves. The
- * strict reserve recomputation in {@link layoutProbe} does not apply once the orphan-pair
- * phase has run, because that phase publishes its own map.
- */
+/** Whether another pass over the same session publishes the same pages. */
 function settles(
   probe: Probe,
   session: LayoutSession,
   layout: SemanticLayout,
   revision = 1
 ): boolean {
-  const reserves = session.notePageBottomReserves;
   const again = layoutProbe(probe, session, revision).layout;
-  return (
-    JSON.stringify(pages(again)) === JSON.stringify(pages(layout)) &&
-    footnoteReservesEqual(session.notePageBottomReserves ?? new Map(), reserves ?? new Map())
-  );
+  return JSON.stringify(pages(again)) === JSON.stringify(pages(layout));
 }
 
 const label = (line: LineRecord) => /^L\d+/.exec(line.spans.map((span) => span.text).join(''));

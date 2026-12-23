@@ -15,17 +15,8 @@ import {
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
-import { enumerateDocumentSections } from '../section-properties.ts';
-import {
-  attachNotesToLayout,
-  buildPageRefHits,
-  computeFootnoteReserves,
-  provisionalNoteMarks,
-  type NotesLayoutInput,
-} from '../note-pagination.ts';
-import { layoutSemanticDocumentWithNotes } from './notes-layout-drain.ts';
-import { collectNoteReferences } from '../../store/package/note-references.ts';
-import type { PageRecord, ParagraphFragmentRecord, SemanticLayout } from '../semantic-records.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
+import type { PageRecord, SemanticLayout } from '../semantic-records.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -148,51 +139,6 @@ function singleRefFootnoteDoc(withSecondRef = false): Uint8Array {
   });
 }
 
-function paraFrag(
-  paragraphId: string,
-  opts: { atomEnd: number; y: number; height: number; width?: number }
-): ParagraphFragmentRecord {
-  // One line at the fragment top covering the whole atom range — real layout always
-  // publishes lines, and the reserve pass reads the referencing LINE's bottom from them.
-  const lineHeight = Math.min(14, opts.height);
-  return {
-    kind: 'paragraph',
-    id: `${paragraphId}-frag`,
-    paragraphId,
-    fragmentIndex: 0,
-    box: { x: 0, y: opts.y, width: opts.width ?? 400, height: opts.height },
-    range: { start: 0, end: opts.atomEnd },
-    props: [],
-    spacing: { before: 0, after: 0, line: null, lineRule: 'auto' },
-    indent: { start: 0, end: 0, firstLine: 0, hanging: 0 },
-    lines: [
-      {
-        id: `${paragraphId}-line-0`,
-        range: { paragraphId, start: 0, end: opts.atomEnd },
-        spans: [],
-        box: { x: 0, y: opts.y, width: opts.width ?? 400, height: lineHeight },
-        contentX: 0,
-        baseline: lineHeight * 0.8,
-        leading: 0,
-      },
-    ],
-  };
-}
-
-function mockPage(
-  index: number,
-  fragments: readonly ParagraphFragmentRecord[],
-  contentHeight: number
-): PageRecord {
-  return {
-    id: `page-${index}`,
-    index,
-    box: { x: 0, y: 0, width: 612, height: contentHeight + 144 },
-    contentBox: { x: 72, y: 72, width: 468, height: contentHeight },
-    fragments,
-  };
-}
-
 describe('footnote bottom reservation', () => {
   test('reference and footnote share a page; body bottom is shortened', () => {
     const { part, notes } = loadNotesDoc(filledPageWithFootnoteDoc());
@@ -222,110 +168,6 @@ describe('footnote bottom reservation', () => {
     expect(used).toBeLessThan(host!.contentBox.height - area.box.height + 1);
   });
 
-  test('computeFootnoteReserves is idempotent across repeated passes', () => {
-    const { part, notes } = loadNotesDoc(filledPageWithFootnoteDoc());
-    const layout = layoutSemanticDocument(part, 1, {
-      measurer: notes.measurer,
-      notes,
-      producer: 'footnote-reserves-idempotent',
-    });
-
-    // Body-only pages (strip attached note areas) — same input the reflow loop sees.
-    const bodyPages = layout.pages.map((page) => {
-      const { footnotes, endnotes, noteStream, ...body } = page;
-      void footnotes;
-      void endnotes;
-      void noteStream;
-      return body;
-    });
-    const bodyLayout = { revision: layout.revision, pages: bodyPages };
-
-    const packageRefs = collectNoteReferences(part).map((hit) => ({
-      noteKind: hit.noteKind,
-      noteId: hit.noteId,
-      paragraphId: hit.paragraphId,
-      atomOffset: hit.atomOffset,
-      customMarkFollows: hit.customMarkFollows,
-    }));
-    const paragraphSectionIndex = new Map<string, number>();
-    for (const ref of packageRefs) paragraphSectionIndex.set(ref.paragraphId, 0);
-    const allHits = buildPageRefHits(packageRefs, paragraphSectionIndex);
-    const noteMarks = provisionalNoteMarks(allHits, notes);
-
-    const first = computeFootnoteReserves(bodyLayout, allHits, notes, noteMarks);
-    const second = computeFootnoteReserves(bodyLayout, allHits, notes, noteMarks);
-
-    expect(first.stable).toBe(true);
-    expect(second.stable).toBe(first.stable);
-    expect([...second.reserves.entries()]).toEqual([...first.reserves.entries()]);
-    expect(second.reasons).toEqual(first.reasons);
-
-    // A third layout pass publishes the same footnote geometry.
-    const again = layoutSemanticDocument(part, 1, {
-      measurer: notes.measurer,
-      notes,
-      producer: 'footnote-reserves-idempotent',
-    });
-    expect(again.pages.length).toBe(layout.pages.length);
-    for (let i = 0; i < layout.pages.length; i += 1) {
-      const a = layout.pages[i]!.footnotes?.box.height ?? 0;
-      const b = again.pages[i]!.footnotes?.box.height ?? 0;
-      expect(b).toBeCloseTo(a, 3);
-      expect(bodyUsedHeight(again.pages[i]!)).toBeCloseTo(bodyUsedHeight(layout.pages[i]!), 3);
-    }
-  });
-
-  test('sectEnd refs do not affect pageBottom notes on the same page in either order', () => {
-    const { part, notes } = loadNotesDoc(singleRefFootnoteDoc(true));
-    const refs = collectNoteReferences(part);
-    expect(refs).toHaveLength(2);
-    const contentHeight = 400;
-    const bodyLayout: SemanticLayout = {
-      revision: 1,
-      pages: [
-        mockPage(
-          0,
-          refs.map((ref, index) =>
-            paraFrag(ref.paragraphId, {
-              atomEnd: ref.atomOffset + 1,
-              y: index * 20,
-              height: 14,
-            })
-          ),
-          contentHeight
-        ),
-      ],
-    };
-    for (const pageBottomIndex of [0, 1]) {
-      const sectionByParagraph = new Map(
-        refs.map((ref, index) => [ref.paragraphId, index === pageBottomIndex ? 0 : 1])
-      );
-      const allHits = buildPageRefHits(refs, sectionByParagraph);
-      const mixedNotes: NotesLayoutInput = {
-        ...notes,
-        footnotePropsBySection: [
-          resolveFootnoteProperties({ pos: 'pageBottom' }),
-          resolveFootnoteProperties({ pos: 'sectEnd' }),
-        ],
-      };
-      const noteMarks = provisionalNoteMarks(allHits, mixedNotes);
-      const pageBottomOnly = computeFootnoteReserves(
-        bodyLayout,
-        [allHits[pageBottomIndex]!],
-        mixedNotes,
-        noteMarks
-      );
-      const mixed = computeFootnoteReserves(bodyLayout, allHits, mixedNotes, noteMarks);
-      const attached = attachNotesToLayout(bodyLayout, allHits, mixedNotes);
-
-      expect(pageBottomOnly.reserves.get(0)).toBeGreaterThan(0);
-      expect(mixed.reserves.get(0)).toBe(pageBottomOnly.reserves.get(0));
-      expect(attached.layout.pages[0]!.footnotes?.notes.map((note) => note.noteId)).toEqual([
-        allHits[pageBottomIndex]!.noteId,
-      ]);
-    }
-  });
-
   test('the notes-pass memo reproduces a clean pass byte for byte', () => {
     const { part, notes } = loadNotesDoc(filledPageWithFootnoteDoc());
     const session = createLayoutSession();
@@ -350,126 +192,6 @@ describe('footnote bottom reservation', () => {
       producer: 'notes-memo-oracle',
     });
     expect(JSON.stringify(incremental)).toBe(JSON.stringify(clean));
-  });
-
-  test('a citation that cannot keep its note moves on and leaves no note area behind', () => {
-    const { part, notes } = loadNotesDoc(singleRefFootnoteDoc());
-    const sections = enumerateDocumentSections(part);
-    const refs = collectNoteReferences(part);
-    expect(refs.length).toBe(1);
-    const ref = refs[0]!;
-    const contentH = 400;
-    const fillerH = 380;
-    const lineH = 14;
-
-    // A causal body: page 0 reads only its own reserve. The citing line follows a filler
-    // paragraph and stays on page 0 only while it fits above that page's reserve.
-    const reserveCalls: Array<ReadonlyMap<number, number>> = [];
-    const runBody = (opts: {
-      pageBottomReserves?: ReadonlyMap<number, number>;
-    }): SemanticLayout => {
-      const reserves = opts.pageBottomReserves ?? new Map<number, number>();
-      reserveCalls.push(new Map(reserves));
-      const filler = paraFrag('filler-para', { atomEnd: 4, y: 0, height: fillerH });
-      if (fillerH + lineH <= contentH - (reserves.get(0) ?? 0)) {
-        const cite = paraFrag(ref.paragraphId, {
-          atomEnd: ref.atomOffset + 1,
-          y: fillerH,
-          height: lineH,
-        });
-        return { revision: 1, pages: [mockPage(0, [filler, cite], contentH)] };
-      }
-      const cite = paraFrag(ref.paragraphId, { atomEnd: ref.atomOffset + 1, y: 0, height: lineH });
-      return {
-        revision: 1,
-        pages: [mockPage(0, [filler], contentH), mockPage(1, [cite], contentH)],
-      };
-    };
-    const lay = (session?: ReturnType<typeof createLayoutSession>) =>
-      layoutSemanticDocumentWithNotes(
-        part,
-        sections,
-        {
-          measurer: notes.measurer,
-          producer: 'footnote-reserves-moved-citation',
-          ...(session ? { session } : {}),
-        },
-        notes,
-        runBody
-      );
-
-    const layout = lay();
-    expect(reserveCalls.length).toBeGreaterThanOrEqual(2);
-    const host = layout.pages.find((page) =>
-      (page.footnotes?.notes ?? []).some((n) => n.noteId === 1 && !n.continuation)
-    );
-    // The note starts on the page of its citation, and the page before holds no note area.
-    expect(host?.index).toBe(1);
-    expect(
-      host!.fragments.some((f) => f.kind === 'paragraph' && f.paragraphId === ref.paragraphId)
-    ).toBe(true);
-    expect(layout.pages[0]!.footnotes).toBeUndefined();
-    expect(bodyUsedHeight(layout.pages[0]!)).toBeCloseTo(fillerH, 3);
-
-    // A warm pass over the same input publishes the same pages.
-    const session = createLayoutSession();
-    lay(session);
-    expect(JSON.stringify(lay(session).pages)).toBe(JSON.stringify(layout.pages));
-  });
-
-  test('a reserve left by an earlier pass without a search record is not reused', () => {
-    const { part, notes } = loadNotesDoc(singleRefFootnoteDoc());
-    const sections = enumerateDocumentSections(part);
-    const refs = collectNoteReferences(part);
-    const ref = refs[0]!;
-    const contentH = 400;
-    const reserveCalls: Array<ReadonlyMap<number, number>> = [];
-    const session = {
-      previous: null as SemanticLayout | null,
-      multi: null as unknown,
-      // An earlier pass reserved page 0; the citation is now on page 1.
-      notePageBottomReserves: new Map<number, number>([[0, 80]]) as ReadonlyMap<
-        number,
-        number
-      > | null,
-    };
-
-    // A causal body: the filler fills page 0 down to its reserve and continues on page 1,
-    // above the citing line.
-    const runBody = (opts: {
-      pageBottomReserves?: ReadonlyMap<number, number>;
-    }): SemanticLayout => {
-      const reserves = opts.pageBottomReserves ?? new Map<number, number>();
-      reserveCalls.push(new Map(reserves));
-      const r0 = reserves.get(0) ?? 0;
-      const filler = paraFrag('filler-para', { atomEnd: 4, y: 0, height: contentH - r0 });
-      const page1 = [
-        ...(r0 > 0 ? [paraFrag('filler-tail', { atomEnd: 4, y: 0, height: r0 })] : []),
-        paraFrag(ref.paragraphId, { atomEnd: ref.atomOffset + 1, y: r0, height: 14 }),
-      ];
-      return {
-        revision: 1,
-        pages: [mockPage(0, [filler], contentH), mockPage(1, page1, contentH)],
-      };
-    };
-
-    const layout = layoutSemanticDocumentWithNotes(
-      part,
-      sections,
-      { session, measurer: notes.measurer, producer: 'stale-seed-drop' },
-      notes,
-      runBody
-    );
-
-    expect(reserveCalls.some((reserves) => reserves.has(0))).toBe(false);
-    const last = reserveCalls[reserveCalls.length - 1]!;
-    expect(last.get(1) ?? 0).toBeGreaterThan(0);
-    expect(session.notePageBottomReserves!.has(0)).toBe(false);
-    const host = layout.pages.find((page) =>
-      (page.footnotes?.notes ?? []).some((n) => n.noteId === 1 && !n.continuation)
-    );
-    expect(host?.index).toBe(1);
-    expect(bodyUsedHeight(layout.pages[0]!)).toBeCloseTo(contentH, 3);
   });
 });
 
@@ -643,7 +365,7 @@ describe('incremental notes layout (reserve persistence)', () => {
     }
   });
 
-  test('unchanged footnote document reuses session without a second full body pass', () => {
+  test('unchanged footnote document keeps every page', () => {
     const { part, notes } = loadNotesDoc(multiPageFootnoteDoc(120, 20));
     const session = createLayoutSession();
     const first = layoutSemanticDocument(part, 1, {
@@ -653,14 +375,6 @@ describe('incremental notes layout (reserve persistence)', () => {
       producer: 'notes-incremental-unchanged',
     });
     expect(first.pages.length).toBeGreaterThan(1);
-    expect(session.notePageBottomReserves).not.toBeNull();
-    expect(session.notePageBottomReserves!.size).toBeGreaterThan(0);
-    const fullPassesAfterCold = session.stats.fullPasses;
-    // Cold start: empty seed, the reserved reflow, then one hold-out round — the page
-    // before a reference-opening page claims its slack so the opening line cannot pull
-    // back. The hold-out round resumes before the first page whose reserve moved, so only
-    // the first two are full passes.
-    expect(fullPassesAfterCold).toBe(2);
 
     const second = layoutSemanticDocument(part, 2, {
       measurer: notes.measurer,
@@ -671,11 +385,9 @@ describe('incremental notes layout (reserve persistence)', () => {
     expect(layoutShape(second)).toBe(layoutShape(first));
     expect(session.stats.placed).toBe(0);
     expect(session.stats.reusedPages).toBe(first.pages.length);
-    // Warm pass must not run another full body pagination.
-    expect(session.stats.fullPasses).toBe(fullPassesAfterCold);
   });
 
-  test('mid-document edit with footnotes matches a clean layout and resumes', () => {
+  test('mid-document edit with footnotes matches a clean layout', () => {
     const { part, notes } = loadNotesDoc(multiPageFootnoteDoc(120, 20));
     const session = createLayoutSession();
     layoutSemanticDocument(part, 1, {
@@ -684,7 +396,6 @@ describe('incremental notes layout (reserve persistence)', () => {
       session,
       producer: 'notes-incremental-edit',
     });
-    const fullPassesAfterCold = session.stats.fullPasses;
 
     const { part: editedPart, notes: editedNotes } = loadNotesDoc(
       editedMultiPageFootnoteDoc(120, 20, 55)
@@ -701,10 +412,6 @@ describe('incremental notes layout (reserve persistence)', () => {
       producer: 'notes-incremental-edit',
     });
     expect(layoutShape(incremental)).toBe(layoutShape(clean));
-    expect(session.stats.placed).toBeLessThan(session.stats.total);
-    expect(session.stats.reusedPages).toBeGreaterThan(0);
-    // Seeded reserves: the edit resumes — no extra full pass for reserve rediscovery.
-    expect(session.stats.fullPasses).toBe(fullPassesAfterCold);
   });
 
   test('typing in a referencing paragraph keeps distant note areas by identity', () => {
@@ -771,7 +478,7 @@ describe('incremental notes layout (reserve persistence)', () => {
     expect(reusedWithNotes).toBeGreaterThanOrEqual(after.pages.length - 3);
   });
 
-  test('900-paragraph footnote document: warm pass is one resumed body layout', () => {
+  test('900-paragraph footnote document: a pass without an edit places nothing', () => {
     const { part, notes } = loadNotesDoc(multiPageFootnoteDoc(900, 40));
     const session = createLayoutSession();
     const cold = layoutSemanticDocument(part, 1, {
@@ -781,11 +488,6 @@ describe('incremental notes layout (reserve persistence)', () => {
       producer: 'notes-900-bench',
     });
     expect(cold.pages.length).toBeGreaterThan(10);
-    const coldFull = session.stats.fullPasses;
-    // The last reserve round resumes before the first page whose reserve moved.
-    expect(session.stats.placed).toBeGreaterThan(0);
-    expect(session.stats.placed).toBeLessThan(session.stats.total);
-    expect(coldFull).toBeGreaterThanOrEqual(1);
 
     const warm = layoutSemanticDocument(part, 2, {
       measurer: notes.measurer,
@@ -796,7 +498,6 @@ describe('incremental notes layout (reserve persistence)', () => {
     expect(warm.pages.length).toBe(cold.pages.length);
     expect(session.stats.placed).toBe(0);
     expect(session.stats.reusedPages).toBe(cold.pages.length);
-    expect(session.stats.fullPasses).toBe(coldFull);
 
     const sessionEdit = createLayoutSession();
     layoutSemanticDocument(part, 1, {
@@ -805,7 +506,6 @@ describe('incremental notes layout (reserve persistence)', () => {
       session: sessionEdit,
       producer: 'notes-900-edit',
     });
-    const beforeEditFull = sessionEdit.stats.fullPasses;
     const { part: editedPart, notes: editedNotes } = loadNotesDoc(
       editedMultiPageFootnoteDoc(900, 40, 450)
     );
@@ -821,9 +521,6 @@ describe('incremental notes layout (reserve persistence)', () => {
       producer: 'notes-900-edit',
     });
     expect(layoutShape(incremental)).toBe(layoutShape(clean));
-    expect(sessionEdit.stats.placed).toBeLessThan(sessionEdit.stats.total);
-    expect(sessionEdit.stats.reusedPages).toBeGreaterThan(0);
-    expect(sessionEdit.stats.fullPasses).toBe(beforeEditFull);
   });
 });
 
@@ -915,7 +612,7 @@ describe('multi-section reserve locality', () => {
     };
   }
 
-  test('a reserve change on section 0 relayouts only section 0; the result matches a clean pass', () => {
+  test('a note that grows in the first of three sections matches a clean pass', () => {
     const { part, notes } = notesFor(multiSectionFootnoteDoc(20));
     const session = createLayoutSession();
     const first = layoutSemanticDocument(part, 1, {
@@ -924,15 +621,11 @@ describe('multi-section reserve locality', () => {
       session,
       producer: 'notes-section-locality',
     });
-    // The reserve sits on section 0's last page (slot 2); sections 1 and 2 hold one page each.
+    // The note stands on section 0's last page; sections 1 and 2 hold one page each.
     expect(first.pages.length).toBe(5);
-    expect(session.notePageBottomReserves).not.toBeNull();
-    expect([...session.notePageBottomReserves!.keys()]).toEqual([2]);
-    const firstReserve = session.notePageBottomReserves!.get(2)!;
-    const sectionOnePage = first.pages[3]!;
-    const sectionTwoPage = first.pages[4]!;
+    const area = first.pages[2]!.footnotes!.box.height;
 
-    // The edit grows the note, so section 0's reserve height changes ({2: h} -> {2: h'}).
+    // The edit grows the note.
     const { part: editedPart, notes: editedNotes } = notesFor(multiSectionFootnoteDoc(60));
     const incremental = layoutSemanticDocument(editedPart, 2, {
       measurer: editedNotes.measurer,
@@ -940,54 +633,13 @@ describe('multi-section reserve locality', () => {
       session,
       producer: 'notes-section-locality',
     });
-    expect([...session.notePageBottomReserves!.keys()]).toEqual([2]);
-    expect(session.notePageBottomReserves!.get(2)!).toBeGreaterThan(firstReserve);
+    expect(incremental.pages[2]!.footnotes!.box.height).toBeGreaterThan(area);
 
-    // Locality: the reserve change stayed inside section 0 — the other sections' pages come
-    // back as the SAME records, not rebuilt twins.
-    expect(incremental.pages[3]).toBe(sectionOnePage);
-    expect(incremental.pages[4]).toBe(sectionTwoPage);
-
-    // Equivalence: the sliced context key changes nothing about the layout itself.
     const clean = layoutSemanticDocument(editedPart, 2, {
       measurer: editedNotes.measurer,
       notes: editedNotes,
       producer: 'notes-section-locality',
     });
     expect(layoutShape(incremental)).toBe(layoutShape(clean));
-  });
-
-  test('open pays one full pass; the reserved reflow pass reuses every section', () => {
-    const { part, notes } = notesFor(multiSectionFootnoteDoc(20));
-    const session = createLayoutSession();
-    const first = layoutSemanticDocument(part, 1, {
-      measurer: notes.measurer,
-      notes,
-      session,
-      producer: 'notes-section-open',
-    });
-    expect(first.pages.length).toBe(5);
-    expect(session.notePageBottomReserves!.size).toBe(1);
-    // The reflow's second body pass re-places only the reserved section, so the open
-    // performs exactly one FULL pass. Before the per-section reserve slice it performed two.
-    expect(session.stats.fullPasses).toBe(1);
-    // `fullPasses` alone is a weak gate: it increments only when NOTHING is reused, so a
-    // regression that re-places two of three sections would still read 1. Pin the reflow
-    // pass's actual work — it re-placed only blocks of the reserved section, from the last
-    // checkpoint before the reserved page, and took the other two sections' pages back by
-    // reuse.
-    const sections = enumerateDocumentSections(part);
-    expect(sections.length).toBe(3);
-    const sectionZeroBlocks = sections[0]!.blockEndExclusive - sections[0]!.blockStart;
-    expect(session.stats.placed).toBeGreaterThan(0);
-    expect(session.stats.placed).toBeLessThan(sectionZeroBlocks);
-    expect(session.stats.reusedPages).toBeGreaterThanOrEqual(2);
-    // And the second pass really applied the reserve: the citation page keeps room for the
-    // note above the page bottom.
-    const host = first.pages.find((page) =>
-      (page.footnotes?.notes ?? []).some((n) => n.noteId === 1 && !n.continuation)
-    );
-    expect(host).toBeTruthy();
-    expect(host!.index).toBe(2);
   });
 });

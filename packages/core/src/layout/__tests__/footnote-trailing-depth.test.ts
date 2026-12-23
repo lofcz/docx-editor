@@ -5,21 +5,14 @@
 import { describe, expect, test } from 'bun:test';
 import { zipSync, strToU8 } from 'fflate';
 import { readOoxmlPackage } from '../../store/package/ooxml-package.ts';
-import { collectNoteReferences, resolveNotesPart } from '../../store/package/note-references.ts';
+import { resolveNotesPart } from '../../store/package/note-references.ts';
 import {
   resolveEndnoteProperties,
   resolveFootnoteProperties,
 } from '../../store/package/note-properties.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import { bodyOnlyPage } from '../note-fragment-geometry.ts';
-import {
-  buildPageRefHits,
-  computeFootnoteReserves,
-  provisionalNoteMarks,
-  type NotesLayoutInput,
-} from '../note-pagination.ts';
-import { footnoteReservesEqual } from '../note-reserves.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import type { LineRecord, PageRecord, SemanticLayout } from '../semantic-records.ts';
 
@@ -114,7 +107,7 @@ function layoutProbe(
   probe: Probe,
   session = createLayoutSession(),
   compatibilityMode?: number
-): { layout: SemanticLayout; fixedPoint: boolean } {
+): { layout: SemanticLayout } {
   const loaded = readOoxmlPackage(probeDocx(probe));
   if (!loaded.ok) throw new Error(loaded.reason);
   const part = loaded.package.parts.get(loaded.package.mainDocumentPart)!;
@@ -139,21 +132,7 @@ function layoutProbe(
     session,
     producer: 'footnote-trailing-depth',
   });
-  const used = session.notePageBottomReserves ?? new Map<number, number>();
-  const refs = collectNoteReferences(part);
-  const hits = buildPageRefHits(refs, new Map(refs.map((ref) => [ref.paragraphId, 0])));
-  const computed = computeFootnoteReserves(
-    { ...layout, pages: layout.pages.map(bodyOnlyPage) },
-    hits,
-    notes,
-    provisionalNoteMarks(hits, notes),
-    undefined,
-    used
-  );
-  return {
-    layout,
-    fixedPoint: computed.stable && footnoteReservesEqual(computed.reserves, used),
-  };
+  return { layout };
 }
 
 const label = (line: LineRecord) =>
@@ -189,7 +168,7 @@ describe('footnote area beside the last line trailing spacing', () => {
   test('a line whose trailing depth would reach into the note area moves on', () => {
     // 17 note lines: the area would rise above L14's box bottom, below its glyph band.
     // The line's full box must fit above the area, so L14 starts the next page.
-    const { layout, fixedPoint } = layoutProbe(
+    const { layout } = layoutProbe(
       { paragraphs: [{ lines: 30 }], refs: { 1: [1] }, notes: { 1: 17 } },
       createLayoutSession(),
       15
@@ -199,13 +178,12 @@ describe('footnote area beside the last line trailing spacing', () => {
     const last = pageLines(page).at(-1)!;
     expect(last.trailingSpacing ?? 0).toBeGreaterThan(0);
     expect(areaTop(page)).toBeGreaterThanOrEqual(last.box.y + last.box.height - 0.01);
-    expect(fixedPoint).toBe(true);
   });
 
   test('a legacy mode lets that trailing depth reach into the note area', () => {
     // Without a declaration the document lays out in a legacy mode: L14 stays, and the area
     // rises above its box bottom but stays below its glyph band.
-    const { layout, fixedPoint } = layoutProbe({
+    const { layout } = layoutProbe({
       paragraphs: [{ lines: 30 }],
       refs: { 1: [1] },
       notes: { 1: 17 },
@@ -217,17 +195,15 @@ describe('footnote area beside the last line trailing spacing', () => {
     expect(areaTop(page)).toBeGreaterThanOrEqual(
       last.box.y + last.box.height - (last.trailingSpacing ?? 0)
     );
-    expect(fixedPoint).toBe(true);
   });
 
   test('a reference line whose glyph band fits but whose box does not moves with its note', () => {
-    const { layout, fixedPoint } = layoutProbe({
+    const { layout } = layoutProbe({
       paragraphs: [{ lines: 30 }],
       refs: { 1: [1], 15: [2] },
       notes: { 1: 13, 2: 1 },
     });
     expect(pages(layout)).toEqual(['L01..L14 | 1', 'L15..L30 | 2']);
-    expect(fixedPoint).toBe(true);
   });
 
   test('a split note starts below the full box of its reference line', () => {
@@ -246,8 +222,8 @@ describe('footnote area beside the last line trailing spacing', () => {
 
   test('the hold-out measures a returning line below the full box of the line above it', () => {
     // Returning lines start below the preceding full box, including trailing depth.
-    // The resulting note split must preserve that clearance and a stable reserve map.
-    const { layout, fixedPoint } = layoutProbe({
+    // The resulting note split must preserve that clearance.
+    const { layout } = layoutProbe({
       paragraphs: [
         {
           lines: 5,
@@ -270,7 +246,6 @@ describe('footnote area beside the last line trailing spacing', () => {
         .flatMap((fragment) => (fragment.kind === 'paragraph' ? fragment.lines : []));
     expect(noteLines(first)).toHaveLength(18);
     expect(noteLines(layout.pages[1]!)).toHaveLength(2);
-    expect(fixedPoint).toBe(true);
   });
 });
 
@@ -297,7 +272,5 @@ test('continuation openings retain cold geometry after body and reference edits'
     const warm = layoutProbe(probe, session);
     const cold = layoutProbe(probe);
     expect(warm.layout.pages).toEqual(cold.layout.pages);
-    expect(warm.fixedPoint).toBe(true);
-    expect(cold.fixedPoint).toBe(true);
   }
 });

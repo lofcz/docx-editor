@@ -1,8 +1,7 @@
 // A warm footnote pass after an edit to a note, or to the page size, matches a fresh pass.
 //
-// The reserve search keeps the previous walk's decisions for the pages an edit did not move.
-// A note edit changes the reserve of the page that cites the note, also when the citation is
-// in a table cell; a page size edit changes every page's note area limit.
+// A note edit changes the room of the page that cites the note, also when the citation is in a
+// table cell; a page size edit changes the room of the notes on every page.
 
 import { describe, expect, test } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
@@ -112,12 +111,8 @@ describe('a warm footnote pass matches a fresh one', () => {
       lay(before.part, before.footnotesPart, mode, 1, session);
       // The same body part, so only the note changed.
       const warm = lay(before.part, after.footnotesPart, mode, 2, session);
-      const freshSession = createLayoutSession();
-      const fresh = lay(before.part, after.footnotesPart, mode, 2, freshSession);
+      const fresh = lay(before.part, after.footnotesPart, mode, 2);
       expect(JSON.stringify(warm.pages)).toBe(JSON.stringify(fresh.pages));
-      expect([...session.notePageBottomReserves!]).toEqual([
-        ...freshSession.notePageBottomReserves!,
-      ]);
     });
 
     test(`after a note grows that a joined paragraph cites, mode ${mode}`, () => {
@@ -133,12 +128,8 @@ describe('a warm footnote pass matches a fresh one', () => {
       const session = createLayoutSession();
       lay(before.part, before.footnotesPart, mode, 1, session, 'proposed');
       const warm = lay(before.part, after.footnotesPart, mode, 2, session, 'proposed');
-      const freshSession = createLayoutSession();
-      const fresh = lay(before.part, after.footnotesPart, mode, 2, freshSession, 'proposed');
+      const fresh = lay(before.part, after.footnotesPart, mode, 2, undefined, 'proposed');
       expect(JSON.stringify(warm.pages)).toBe(JSON.stringify(fresh.pages));
-      expect([...session.notePageBottomReserves!]).toEqual([
-        ...freshSession.notePageBottomReserves!,
-      ]);
     });
 
     test(`after the page grows taller, mode ${mode}`, () => {
@@ -151,12 +142,8 @@ describe('a warm footnote pass matches a fresh one', () => {
       const session = createLayoutSession();
       lay(before.part, before.footnotesPart, mode, 1, session);
       const warm = lay(after.part, before.footnotesPart, mode, 2, session);
-      const freshSession = createLayoutSession();
-      const fresh = lay(after.part, before.footnotesPart, mode, 2, freshSession);
+      const fresh = lay(after.part, before.footnotesPart, mode, 2);
       expect(JSON.stringify(warm.pages)).toBe(JSON.stringify(fresh.pages));
-      expect([...session.notePageBottomReserves!]).toEqual([
-        ...freshSession.notePageBottomReserves!,
-      ]);
     });
   }
 });

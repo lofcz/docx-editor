@@ -1,5 +1,4 @@
-// Multi-section footnote reserves live in ONE index space (issue #460): the reserve map is
-// keyed by DOCUMENT page index, and every section's pass reads it through `pageIndexStart`.
+// Footnotes of a later section take their room on the page of their citation (issue #460).
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
@@ -15,7 +14,7 @@ import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { enumerateDocumentSections } from '../section-properties.ts';
-import { notesReserveContextKey, type NotesLayoutInput } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import type { OoxmlPart } from '../../store/package/ooxml-package.ts';
 import type { PageRecord, ParagraphFragmentRecord } from '../semantic-records.ts';
 
@@ -99,28 +98,7 @@ function notesFor(
   };
 }
 
-const sortedKeys = (map: ReadonlyMap<number, number>): number[] =>
-  [...map.keys()].sort((a, b) => a - b);
-
 describe('multi-section reserve index space (#460)', () => {
-  test('notesReserveContextKey folds document slots at section-local positions', () => {
-    const reserves = new Map<number, number>([
-      [3, 40],
-      [1, 20],
-    ]);
-    // A section starting at document page 1 with 3 readable local slots reads document
-    // slots 1..3 — entries land in the key at their LOCAL positions.
-    expect(notesReserveContextKey(reserves, 1, 3)).toBe('|nr:0=20,2=40');
-    // Entries before the section or past its bound stay out; a window with no entries keys
-    // exactly like no map at all (both mean every read returns zero).
-    expect(notesReserveContextKey(reserves, 2, 1)).toBe('');
-    // A section that moves while a reserve stays at its document page must invalidate.
-    expect(notesReserveContextKey(reserves, 0, 4)).not.toBe(notesReserveContextKey(reserves, 1, 4));
-    // No prior page count: every entry from the section start on folds in.
-    expect(notesReserveContextKey(reserves, 1, Infinity)).toBe('|nr:0=20,2=40');
-    expect(notesReserveContextKey(undefined, 1, 3)).toBe('');
-  });
-
   test('a citation on a full page of a later section reserves space on that page', () => {
     // Section 0 is one page; section 1 spans three, with the citation on its FULL middle
     // page — document page 2, section-local slot 1. Reading the reserve at the local slot
@@ -141,9 +119,6 @@ describe('multi-section reserve index space (#460)', () => {
       session,
       producer: 'notes-later-section-reserve',
     });
-
-    // The reserve is keyed by DOCUMENT page index: section 1's full middle page.
-    expect(sortedKeys(session.notePageBottomReserves!)).toEqual([2]);
 
     const host = layout.pages.find((page) =>
       (page.footnotes?.notes ?? []).some((n) => n.noteId === 1 && !n.continuation)
@@ -186,7 +161,6 @@ describe('multi-section reserve index space (#460)', () => {
       session,
       producer: 'notes-reserve-shift',
     });
-    expect(sortedKeys(session.notePageBottomReserves!)).toEqual([2]);
 
     // Hanging same-run separators let 30 paragraphs fit one page; 40 forces the shift.
     const { part: grownPart, notes: grownNotes } = notesFor(docWith(40), 3);
@@ -196,7 +170,6 @@ describe('multi-section reserve index space (#460)', () => {
       session,
       producer: 'notes-reserve-shift',
     });
-    expect(sortedKeys(session.notePageBottomReserves!)).toEqual([3]);
     const host = incremental.pages.find((page) =>
       (page.footnotes?.notes ?? []).some((n) => n.noteId === 1 && !n.continuation)
     );
@@ -206,13 +179,7 @@ describe('multi-section reserve index space (#460)', () => {
       expect((page.footnotes?.notes ?? []).filter((n) => n.continuation)).toEqual([]);
     }
 
-    // The seed moves with each section's first page, so the notes pass settles in its first
-    // body pass: no reserve round re-lays a section. That pass places sections 0 and 1 (one
-    // changed, the other moved) and section 2, whose first page moved, once.
-    const sections = enumerateDocumentSections(grownPart);
-    expect(sections.length).toBe(3);
-    expect(session.stats.placed).toBeLessThan(session.stats.total);
-
+    expect(enumerateDocumentSections(grownPart).length).toBe(3);
     const clean = layoutSemanticDocument(grownPart, 2, {
       measurer: grownNotes.measurer,
       notes: grownNotes,

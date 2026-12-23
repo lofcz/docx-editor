@@ -20,8 +20,7 @@ import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { enumerateDocumentSections } from '../section-properties.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
-import { layoutSemanticDocumentWithNotes } from './notes-layout-drain.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import type { SemanticLayout } from '../semantic-records.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -66,13 +65,14 @@ function doc(): Uint8Array {
 }
 
 const measurer = createFixedMeasurer();
+/** Every pass is over the same document, so only the marks differ. */
+const loaded = readOoxmlPackage(doc());
 
 function layWith(
   numFmt: string,
   session?: ReturnType<typeof createLayoutSession>,
   cache?: ReturnType<typeof createParagraphLayoutCache>
 ): SemanticLayout {
-  const loaded = readOoxmlPackage(doc());
   if (!loaded.ok) throw new Error(loaded.reason);
   const part = loaded.package.parts.get(loaded.package.mainDocumentPart)!;
   const sections = enumerateDocumentSections(part);
@@ -94,9 +94,7 @@ function layWith(
     ...(session ? { session } : {}),
     ...(cache ? { cache } : {}),
   };
-  return layoutSemanticDocumentWithNotes(part, sections, options as never, notes, (opts) =>
-    layoutSemanticDocument(part, 1, opts as never)
-  );
+  return layoutSemanticDocument(part, 1, { ...options, notes });
 }
 
 const citations = (l: SemanticLayout) =>
@@ -148,11 +146,9 @@ describe('a renumbered note is measured, not just relettered', () => {
     // pass and pay for this fix with the whole of incremental layout.
     const session = createLayoutSession();
     layWith('decimal', session);
-    const before = session.stats.fullPasses;
     layWith('decimal', session);
     expect(session.stats.placed).toBe(0);
     expect(session.stats.reusedPages).toBeGreaterThan(0);
-    expect(session.stats.fullPasses).toBe(before);
   });
 });
 
