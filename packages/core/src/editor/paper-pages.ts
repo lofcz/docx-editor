@@ -88,6 +88,8 @@ const URGENT_SLICE_MS = 40;
 /** The slice where the browser has no idle callback, and the longest wait for idle time. */
 const QUIET_SLICE_MS = 8;
 const IDLE_WAIT_MS = 1000;
+/** Without a reader who waits, an edited document has to rest this long before work goes on. */
+const REST_MS = 1000;
 /** How often to look whether the document's fonts have arrived. */
 const FONT_POLL_MS = 30;
 /** Layout time is not a stuck picture: the export session's own limit covers both. */
@@ -139,15 +141,37 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
     },
   });
 
+  /** Ends the waits that only somebody who needs the pages now has no time for. */
+  const waits = new Set<() => void>();
+  const rest = async (): Promise<void> => {
+    // Each look at another version of the document projects it, so nobody looks while keys come.
+    for (let seen: OoxmlPackage | null = null; urgent === 0 && !disposed;) {
+      const from = session.currentPackage();
+      if (from === projected?.from || from === seen) return;
+      seen = from;
+      await new Promise<void>((resolve) => {
+        const go = () => {
+          waits.delete(go);
+          view().clearTimeout(timer);
+          resolve();
+        };
+        const timer = view().setTimeout(go, REST_MS);
+        waits.add(go);
+      });
+    }
+  };
+
   let sliceEnd = 0;
   const now = () => performance.now();
   const pause = (): Promise<void> | null => {
     if (now() < sliceEnd) return null;
-    return new Promise((resolve) => {
+    return new Promise<number>((resolve) => {
       const go = (ms: number) => {
-        sliceEnd = now() + ms;
-        resolve();
+        waits.delete(hurry);
+        resolve(ms);
       };
+      const hurry = () => go(URGENT_SLICE_MS);
+      if (urgent === 0) waits.add(hurry);
       const win = view();
       if (urgent > 0) win.setTimeout(() => go(URGENT_SLICE_MS), 0);
       else if (typeof win.requestIdleCallback === 'function')
@@ -158,6 +182,9 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
           }
         );
       else win.setTimeout(() => go(QUIET_SLICE_MS), 30);
+    }).then(async (ms) => {
+      await rest();
+      sliceEnd = now() + ms;
     });
   };
 
@@ -276,7 +303,10 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
   let working: Promise<PaperLayout> | null = null;
   const settled = async (soon: boolean, reader?: PaperReader): Promise<PaperLayout> => {
     let hurry = soon;
-    if (hurry) urgent += 1;
+    if (hurry) {
+      urgent += 1;
+      for (const go of [...waits]) go();
+    }
     const calm = () => {
       if (hurry) urgent -= 1;
       hurry = false;

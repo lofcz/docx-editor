@@ -314,3 +314,38 @@ test('the print view of a long document names the number of pages once it is kno
   view.destroy();
   scroller.remove();
 });
+
+test('pages that are prepared in idle time leave a writer alone, and a reader ends the wait', async () => {
+  const { surface, pages } = open(BOOK);
+  let projected = 0;
+  let last = 0;
+  pages.setProjection((pkg) => {
+    projected += 1;
+    last = performance.now();
+    return capitals(pkg);
+  });
+  const ahead = pages.layout();
+  const moment = () => new Promise((resolve) => setTimeout(resolve, 60));
+  await moment();
+  for (let key = 0; key < 6; key += 1) {
+    surface.type('x');
+    await moment();
+  }
+  // No key made the paper look at the document again.
+  expect(projected).toBe(1);
+  const asked = performance.now();
+  const layout = await pages.layout({ urgent: true });
+  expect(projected).toBe(2);
+  expect(last - asked).toBeLessThan(500);
+  expect(textOf(layout)[0]).toStartWith('XXXXXXPARAGRAPH 0|');
+  expect(await ahead).toBe(layout);
+});
+
+test('a document that rests after an edit is prepared without anybody asking', async () => {
+  const { surface, pages } = open(BOOK);
+  pages.setProjection(capitals);
+  const ahead = pages.layout();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  surface.type('Later ');
+  expect(textOf(await ahead)[0]).toStartWith('LATER PARAGRAPH 0|');
+});
