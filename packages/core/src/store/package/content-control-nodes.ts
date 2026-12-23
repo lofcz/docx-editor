@@ -685,10 +685,11 @@ export function carryEmptyContentControlsAcrossRunPropertyEdit(
 }
 
 /**
- * Editing w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) or replacing a control-free
- * w:p (CT_P, §17.3.1.22) preserves sibling w:sdt nodes (CT_SdtBlock or
- * CT_SdtRun, §§17.5.2.29 and 17.5.2.31). A rebuilt ancestor control gets
- * a fresh entry in the same place. Use only on the unique-id path, where siblings keep identity.
+ * Editing w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) or replacing a node without controls, such as
+ * a w:p (CT_P, §17.3.1.22) or the w:pPr that an Enter writes (CT_PPr, §17.3.1.26), preserves
+ * sibling w:sdt nodes (CT_SdtBlock or CT_SdtRun, §§17.5.2.29 and 17.5.2.31). A rebuilt ancestor
+ * control gets a fresh entry in the same place. Use only on the unique-id path, where siblings
+ * keep identity.
  * @internal
  */
 export function carryControlsAcrossTextEdit(
@@ -703,10 +704,11 @@ export function carryControlsAcrossTextEdit(
   const old = path[path.length - 1]!;
   if (
     (old.kind === 'textValue' && replacement?.kind === 'textValue') ||
-    (old.kind === 'paragraph' &&
-      replacement?.kind === 'paragraph' &&
-      defaultContentControlsInCache.get(old)?.length === 0 &&
-      contentControlsIn(replacement).length === 0)
+    (replacement &&
+      // The children of a control are its properties and its content.
+      path[path.length - 2]?.kind !== 'contentControl' &&
+      holdsNoControl(old) &&
+      holdsNoControl(replacement))
   ) {
     const next = entriesAcrossPath(entries, path, rebuilt);
     if (next) defaultContentControlsInCache.set(root, next);
@@ -728,17 +730,16 @@ export function carryControlsAcrossSplice(
     !entries ||
     // Its children are its properties and its content.
     path[path.length - 1]!.kind === 'contentControl' ||
-    !changed.every(
-      (node) =>
-        node.kind === 'textValue' ||
-        (node.localName !== 'sdt' && contentControlsIn(node).length === 0)
-    )
+    !changed.every((node) => node.kind === 'textValue' || holdsNoControl(node))
   )
     return;
   const rebuilt = [...next].reverse() as OoxmlElement[];
   const carried = entriesAcrossPath(entries, [...path, changed[0] ?? path[0]!], rebuilt);
   if (carried) defaultContentControlsInCache.set(next[0]!, carried);
 }
+
+const holdsNoControl = (node: OoxmlNode): boolean =>
+  node.kind !== 'textValue' && node.localName !== 'sdt' && contentControlsIn(node).length === 0;
 
 /** `entries` with the controls on `path` replaced by those that the edit rebuilt. */
 function entriesAcrossPath(

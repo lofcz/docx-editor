@@ -127,11 +127,22 @@ describe('contentControlsIn default-option cache', () => {
       expect(scans).toBe(0);
       expect(contentControlsIn(part.root)).toEqual(contentControlsIn(part.root, {}));
     }
-    // Enter and Backspace change the children of a control, and none of its properties.
+    // Enter and Backspace change the children of a control, and none of its properties. Enter
+    // also writes the format of the new paragraph mark.
     for (const paragraphId of paragraphs) {
       const siblings = () => storyParagraphs(bodyStoryRoot(part)!).map(({ id }) => id);
       const edits: (() => TreeDocOp)[] = [
         () => ({ op: 'splitParagraph', paragraphId, offset: 1 }),
+        () => ({
+          op: 'setParagraphMarkProperties',
+          paragraphId,
+          properties: [{ localName: 'b', attributes: {} }],
+        }),
+        () => ({
+          op: 'setParagraphMarkProperties',
+          paragraphId,
+          properties: [{ localName: 'i', attributes: {} }],
+        }),
         () => ({
           op: 'joinParagraphs',
           firstId: paragraphId,
