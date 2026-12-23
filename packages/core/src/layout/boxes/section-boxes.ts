@@ -29,6 +29,7 @@ export function enterSectionBoxes(
   const environment = boxEnvironment(
     prepass,
     inputs.context.options.inlineDrawingLayout !== undefined,
+    inputs.cache,
     epochsKnown
   );
   paragraphs.enter({ ...inputs, environment });
@@ -65,17 +66,20 @@ function nameOf(table: object | undefined): number {
 /**
  * The environment of a section's boxes: the epochs that its prepass compares. What a block shows of
  * the drawings, links and references is in the environment of its own box (`block-tokens.ts`), as
- * is the room that the view keeps around it. Folds are not part of it: they move blocks and change no box. Unless the epochs are `known`, nothing says that two passes have the same
- * inputs.
+ * is the room that the view keeps around it. Folds are not part of it: they move blocks and
+ * change no box. Unless the epochs are `known`, nothing says that two passes have the same inputs.
  */
 const boxEnvironment = (
   prepass: SectionPrepassInputs,
   drawingContext: boolean,
+  cache: ParagraphBoxInputs['cache'],
   known: boolean
 ): string =>
   [
     known ? 0 : (unknownPasses += 1),
     prepass.producer,
+    // A caller without a cache of its own gets another one with another measurer.
+    nameOf(cache),
     // The line grid of the section, and how its mark ends.
     prepass.framePolicy,
     nameOf(prepass.styleCascade),

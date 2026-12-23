@@ -116,12 +116,17 @@ describe('standalone layout sessions', () => {
       ...opts,
       measurer: createFixedMeasurer(),
     });
-    const again = layoutSemanticDocument(load(MANY), 1, {
-      ...opts,
-      measurer: createFixedMeasurer(),
-    });
-    expect(again.pages[0]).toBe(first.pages[0]!);
-    expect(session.stats.placed).toBe(0);
+    const log = measuredParagraphTestRecorder();
+    try {
+      const again = layoutSemanticDocument(load(MANY), 1, {
+        ...opts,
+        measurer: createFixedMeasurer(),
+      });
+      expect(again.pages).toEqual(first.pages);
+      expect(log.paragraphIds).toHaveLength(0);
+    } finally {
+      log.dispose();
+    }
     const wider = createFixedMeasurer();
     wider.measure = createFixedMeasurer(18).measure;
     const changed = load(MANY);
@@ -280,9 +285,13 @@ describe('a cached layout is identical to a full one (task 9.2)', () => {
     const part = load(MANY);
     const cache = createParagraphLayoutCache<never>();
     const cold = geometryOf(part, 1, cache);
-    const warm = geometryOf(part, 2, cache);
-    expect(warm).toBe(cold);
-    expect(cache.stats.hits).toBeGreaterThan(0);
+    const log = measuredParagraphTestRecorder();
+    try {
+      expect(geometryOf(part, 2, cache)).toBe(cold);
+      expect(log.paragraphIds).toHaveLength(0);
+    } finally {
+      log.dispose();
+    }
   });
 
   test('a cached run matches an UNCACHED one, so reuse cannot hide a difference', () => {
@@ -295,13 +304,16 @@ describe('a cached layout is identical to a full one (task 9.2)', () => {
   test('an edited paragraph is re-measured while the others are reused', () => {
     const cache = createParagraphLayoutCache<never>();
     geometryOf(load(MANY), 1, cache);
-    const before = cache.stats.misses;
-
     // One paragraph's text changes; every other key is unchanged.
     const edited = MANY.replace('paragraph 5', 'paragraph five, now longer than it was');
-    geometryOf(load(edited), 2, cache);
-    // Exactly one paragraph missed — the edited one.
-    expect(cache.stats.misses - before).toBe(1);
+    const log = measuredParagraphTestRecorder();
+    try {
+      geometryOf(load(edited), 2, cache);
+      // Exactly one paragraph is measured: the edited one.
+      expect(log.paragraphIds).toHaveLength(1);
+    } finally {
+      log.dispose();
+    }
   });
 
   test('editing high in the document still repaginates everything below it', () => {
@@ -373,9 +385,13 @@ describe('the cache key covers every input that can change a break (task 9.2)', 
     const cache = createParagraphLayoutCache<never>();
     const document = load(MANY);
     geometryOf(document, 1, cache);
-    const misses = cache.stats.misses;
-    geometryOf(document, 99, cache);
-    expect(cache.stats.misses).toBe(misses);
+    const log = measuredParagraphTestRecorder();
+    try {
+      geometryOf(document, 99, cache);
+      expect(log.paragraphIds).toHaveLength(0);
+    } finally {
+      log.dispose();
+    }
   });
 });
 

@@ -3,6 +3,12 @@ import { unsupportedContentOf } from './unsupported-content.ts';
 import { enableParagraphReuse, clearParagraphReuse } from './paragraph-reuse-index.ts';
 import { registerWidthAlternativeReader } from './paragraph-cache-width-reuse.ts';
 import { ParagraphCacheLru } from './paragraph-cache-lru.ts';
+import {
+  RETAIN_GENERATION_TTL,
+  RETAIN_PASS_TTL,
+  strideDue,
+  sweepDue,
+} from './paragraph-cache-retention.ts';
 import { estimatedParagraphCacheEntryBytes } from './paragraph-cache-weight.ts';
 import { registerParagraphCachePeek } from './paragraph-cache-peek.ts';
 // Cache line breaks separately from placement across revisions. Recompute
@@ -684,40 +690,6 @@ export function retainPassBreakKeys<T>(
   retainLiveBreakKeys(cache, retainKeys, blockKeys(), tables());
 }
 
-/**
- * Passes between document-wide retention sweeps.
- *
- * Retention only trims memory — the generation TTL tolerates deferral — while the union of
- * live keys it builds costs real time on a large document. So it runs on a stride of
- * published passes instead of on every keystroke; between sweeps the cache grows by at most
- * one re-keyed paragraph per pass. A pass that re-keys much of the document asks for its
- * sweep at once instead (see `retentionPassDue`). The tick lives on each cache instance
- * ({@link ParagraphLayoutCache.retentionPassDue}), so interleaved editors in one process
- * cannot starve each other's sweeps.
- */
-const RETENTION_PASS_STRIDE = 8;
-
-/**
- * The share of the live entries that has to be new before a sweep on the stride. A sweep reads
- * every live key, and one key press adds an entry or two: in a long document the sweep waits until
- * there is something to trim, so its cost follows what the edits added.
- */
-const RETENTION_NEW_SHARE = 1 / 16;
-
-/**
- * How many retain generations an entry survives without being listed or touched.
- *
- * `retain` receives the keys a pass can NAME cheaply — the top-level block keys plus the
- * registered table-cell keys. Lanes that mint keys the pass cannot enumerate up front
- * (notes, textbox stories) live on this grace period instead: touched entries re-stamp, so
- * only keys no pass has wanted for this many retains are dropped. One retain runs per
- * published layout pass, so the window is "recent passes", not wall time.
- */
-const RETAIN_GENERATION_TTL = 8;
-
-/** The same window in passes, for a cache whose sweeps lie further apart than the stride. */
-const RETAIN_PASS_TTL = RETAIN_GENERATION_TTL * RETENTION_PASS_STRIDE;
-
 /** @internal Retention budgets of one paragraph cache, in estimated retained bytes. */
 export interface ParagraphLayoutCacheBudget {
   /** Above this, entries outside the current working set are evicted. */
@@ -895,12 +867,14 @@ export function createBudgetedParagraphLayoutCache<T>(
 
     retentionPassDue() {
       retentionTick += 1;
-      if (retentionTick % RETENTION_PASS_STRIDE === 0)
-        return !retainAcrossPasses || admittedBytes >= namedBytes * RETENTION_NEW_SHARE;
+      if (!retainAcrossPasses) return strideDue(retentionTick);
+      const sweptAt = began.get(generation) ?? 0;
+      const counted = { passes: retentionTick, sweptAt, admittedBytes, namedBytes };
+      if (sweepDue({ ...counted, entries: entries.size })) return true;
       // A re-keying pass (fonts, zoom, a wholesale property change) left about a document's
       // worth of entries the next pass will never ask for. Sweep now rather than strides
       // later, so they do not hold memory or crowd out the new working set meanwhile.
-      return retainAcrossPasses && admittedBytes > Math.max(softBytes, namedBytes / 2);
+      return admittedBytes > Math.max(softBytes, namedBytes / 2);
     },
 
     retain(keys) {

@@ -226,6 +226,11 @@ export function measuredParagraphTestRecorder(): {
   };
 }
 
+/** @internal No kept break served the paragraph, so its lines are broken now. */
+export function noteMeasuredParagraph(id: string): void {
+  measuredParagraphs?.push(id);
+}
+
 /** Build placement-dependent flow options only when the measured break is absent. */
 export function breakPreparedParagraphLazily(
   cache: ParagraphLayoutCache<readonly PendingLine[]> | undefined,
@@ -249,7 +254,7 @@ export function breakPreparedParagraphLazily(
       return repeated;
     }
   }
-  if (measuredParagraphs) measuredParagraphs.push(request.paragraphId);
+  noteMeasuredParagraph(request.paragraphId);
   if (cache && cacheKey !== null) {
     const edited = editedParagraphLines(cache, cacheKey, request, (tail) =>
       breakPreparedParagraph({ ...tail, cache: undefined, cacheKey: null })

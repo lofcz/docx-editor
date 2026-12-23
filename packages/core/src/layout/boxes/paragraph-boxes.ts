@@ -13,8 +13,9 @@ import { anchoredDrawingAtomsInParagraph } from '../drawing-atom-walk.ts';
 import type { ParagraphLayoutCache } from '../layout-cache.ts';
 import { readOnlyBreakCache } from '../paragraph-cache-peek.ts';
 import { storePendingLines } from '../paragraph-break-cache-store.ts';
-import { breakPreparedParagraph } from '../paragraph-break-request.ts';
+import { breakPreparedParagraph, noteMeasuredParagraph } from '../paragraph-break-request.ts';
 import { linesAfterEdit } from '../paragraph-edit-reuse.ts';
+import { repeatedParagraphLines } from '../paragraph-repeat.ts';
 import { frozenLine, type PendingLine } from '../pending-line.ts';
 import { listLayoutToken } from '../list-marker-reuse.ts';
 import type { ResolvedListItem } from '../list-resolve.ts';
@@ -160,6 +161,13 @@ export class ParagraphBoxes {
     const cached = entry.key === NO_KEY ? undefined : readOnlyBreakCache(cache)?.get(entry.key);
     if (cached) return cached;
     const request = paragraphLinesRequest(context, entry);
+    const repeated =
+      cache && entry.key !== NO_KEY ? repeatedParagraphLines(cache, entry.key, request) : undefined;
+    if (repeated) {
+      cache!.set(entry.key, repeated);
+      return repeated;
+    }
+    noteMeasuredParagraph(entry.paragraph.id);
     const above = before && this.lines.get(before);
     const breakRequest = (from: typeof request): readonly PendingLine[] =>
       breakPreparedParagraph({ ...from, cache: undefined, cacheKey: null });
