@@ -30,8 +30,14 @@ import type { TablePageOpening } from '../../table-flow-cursor.ts';
 import { leadingHeaderRows, type HeaderGroupStart } from '../../table-header-group-start.ts';
 import { rowKeepsWithNext as recordKeepsWithNext } from '../../note-table-reference-band.ts';
 import { rowKeepsWithNext, rowStartsPage, tableKeepOpening } from '../../table-row-keeps.ts';
-import { sameFlowPlace, type FlowPlace, type TableCarry, type TableSince } from '../flow-token.ts';
-import { contentBeside } from './floats/table-beside.ts';
+import {
+  sameFlowPlace,
+  type FlowPlace,
+  type RowsBeside,
+  type TableCarry,
+  type TableSince,
+} from '../flow-token.ts';
+import { contentBeside, type TableBeside } from './floats/table-beside.ts';
 import { contentInRun, type PositionedRun } from './floats/table-positioned.ts';
 import type { FlowRules } from './flow-rules.ts';
 import type { TablePlaced, TableRoom, TableRules } from './table-parts.ts';
@@ -277,10 +283,11 @@ function openedAt(
   const since = row?.carried?.since;
   const first = since ? since.from : row;
   const pages = tablePages(content, first ? startOf(content, first) : null);
-  for (const [at, { sentOn, endsBefore, ...place }] of (since?.pages ?? []).entries()) {
+  for (const [at, { sentOn, endsBefore, beside, ...place }] of (since?.pages ?? []).entries()) {
+    content.among?.(beside?.zones ?? []);
     const run = pages.page(
       {
-        ...{ ...place, x, column },
+        ...{ ...place, x, column, ...(beside && { x: beside.x, column: beside.column }) },
         ...(frames && verticalFrames ? { frames, verticalFrames } : {}),
         pageHoldsContent: at === 0 && since!.pageHoldsContent,
         following: () => null,
@@ -293,6 +300,7 @@ function openedAt(
     if (endsBefore && at !== told && !opens(run, endsBefore))
       return openedAt(content, from, room, at);
   }
+  content.among?.(null);
   return pages;
 }
 
@@ -338,12 +346,16 @@ function startOf(
 const holdsMerge = (row: SemanticTableRow): boolean =>
   row.cells.some((cell) => cell.vMergeContinue || cell.headsVerticalMerge === true);
 
+const rowsBeside = ({ deps, column }: TableBeside, x: number): RowsBeside => ({
+  ...{ zones: deps.pageExclusionZones?.() ?? [], x, column },
+});
+
 function rowPlace(
   content: TableContent,
   next: TablePageOpening,
   from: FlowPlace | null,
   placed: TableFragmentRecord | null,
-  { y, bottom, pageBottom, pageHoldsContent, endsBefore }: TableRoom & RowLimit,
+  { x, y, bottom, pageBottom, pageHoldsContent, endsBefore, beside }: TableRoom & RowLimit,
   rules: FlowRules
 ): NonNullable<FlowPlace['row']> {
   const { row, cursors } = next;
@@ -360,6 +372,7 @@ function rowPlace(
       ...(bottom === pageBottom ? {} : { pageBottom }),
       ...(cursors ? {} : { endsBefore: row.id }),
       ...(endsBefore === row.id && !cursors ? { sentOn: true as const } : {}),
+      ...(beside ? { beside: rowsBeside(beside, x + content.insetPt) } : {}),
     };
     since = { ...before, pages: [...before.pages, page] };
   }

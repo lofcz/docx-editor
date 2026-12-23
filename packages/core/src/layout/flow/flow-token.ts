@@ -5,6 +5,7 @@
 // that is neither here, nor in a block box, nor in the environment is a defect of the filler:
 // the page would then depend on how it was reached.
 
+import type { ExclusionZone } from '../drawing-exclusion.ts';
 import type { AnchoredDrawingRecord } from '../drawing-layout.ts';
 import type { HeaderGroupStart } from '../table-header-group-start.ts';
 
@@ -44,6 +45,15 @@ export interface TablePageRoom {
   readonly endsBefore?: string;
   /** A footnote sent that row on. Its own rules may have kept it. */
   readonly sentOn?: true;
+  /** Set where the rows stood beside floats, or anchored some. */
+  readonly beside?: RowsBeside;
+}
+
+/** The floats that the rows of a page made room for, and the column that the rows stood in. */
+export interface RowsBeside {
+  readonly zones: readonly ExclusionZone[];
+  readonly x: number;
+  readonly column: number | undefined;
 }
 
 export interface TableCellPlace {

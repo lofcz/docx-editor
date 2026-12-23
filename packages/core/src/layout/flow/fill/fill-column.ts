@@ -331,10 +331,12 @@ class ColumnRun {
     const mark = notes?.mark();
     let beside: TableBeside | null = null;
     let positioned: PositionedRun | null = null;
+    const earlier = from?.row?.carried?.since?.pages;
+    const wasBeside = earlier?.some((page) => page.beside) === true;
     /** Text goes on beside this part of the table, and does not wait for its last one. */
     let hasText = false;
     const fill = (): TablePlaced => {
-      beside = floats?.tableBeside(block, this.region) ?? null;
+      beside = floats?.tableBeside(block, this.region, wasBeside) ?? null;
       positioned = floats?.positionedRun(block, this.y, this.region) ?? null;
       const placed = this.tables!.fill(block, profile, from?.row ? from : null, {
         y: this.y,

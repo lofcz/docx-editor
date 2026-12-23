@@ -8,6 +8,7 @@ import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { PersistentSequence, type Measure } from '../../store/story-index/persistent-sequence.ts';
 import { numberedParagraphsOfBlock } from '../list-block-paragraphs.ts';
 import { tableListItemToken } from '../list-marker-reuse.ts';
+import type { ExclusionZone } from '../drawing-exclusion.ts';
 import { readTableStructure, type SemanticTableStructure } from '../semantic-table.ts';
 import { autofitContextOf } from '../table-autofit-widths.ts';
 import { createTableBorderOwnershipBudget } from '../table-borders.ts';
@@ -40,6 +41,11 @@ export interface TableContent {
   readonly memory: TableMemory;
   /** Starts another placement: its bounds are whole again, and `part` names its line ids. */
   begin(part: string): void;
+  /**
+   * Set beside floats: the rows of an earlier page are placed again, among the floats of that page.
+   * Null for the page itself.
+   */
+  among?(zones: readonly ExclusionZone[] | null): void;
 }
 
 export interface TableBox extends BlockBox {

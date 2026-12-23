@@ -242,9 +242,10 @@ export interface FloatRoom {
   ): 'stays' | 'again' | 'refill';
   /**
    * What a table needs beside the floats of the page, or for those that its cells anchor. Null
-   * when it stands as on a page without any.
+   * when it stands as on a page without any. `wasBeside`: rows that stood beside floats on earlier
+   * pages have to be placed again.
    */
-  tableBeside(block: FlowBlock, region: ColumnRegion): TableBeside | null;
+  tableBeside(block: FlowBlock, region: ColumnRegion, wasBeside: boolean): TableBeside | null;
   /** Where a table of the run starts: below floats that measure from the page and cross it. */
   startOfTable(block: FlowBlock, y: number): number;
   /** What a positioned table needs that stays in the run at `y`, or null for another table. */

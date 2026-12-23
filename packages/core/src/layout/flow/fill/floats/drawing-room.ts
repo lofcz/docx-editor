@@ -800,7 +800,7 @@ class DrawingRoom implements FloatRoom {
     return this.asksAgain ? 'refill' : 'stays';
   }
 
-  tableBeside(block: FlowBlock, region: ColumnRegion): TableBeside | null {
+  tableBeside(block: FlowBlock, region: ColumnRegion, wasBeside: boolean): TableBeside | null {
     this.openTable = null;
     const { layout } = this;
     const entry = layout.blockAt(layout.positionOf(block.id));
@@ -808,7 +808,8 @@ class DrawingRoom implements FloatRoom {
     const zones = [...own, ...this.zones()];
     const drawings = layout.context.options.inlineDrawingLayout;
     if (entry?.kind !== 'table') return null;
-    if (zones.length === 0 && !(drawings && anchorsDrawings(entry.table, drawings))) return null;
+    const anchors = !!drawings && anchorsDrawings(entry.table, drawings);
+    if (zones.length === 0 && !anchors && !wasBeside) return null;
     const state = this.mark();
     this.openTable = { state, before: this.standing() };
     return this.besideTable(entry.table, region, zones, () => this.reset(state));

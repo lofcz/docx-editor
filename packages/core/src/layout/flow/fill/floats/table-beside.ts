@@ -6,6 +6,7 @@
 import { emptyMemory } from '../../../boxes/table-memory.ts';
 import { TableRowBoxes } from '../../../boxes/table-row-boxes.ts';
 import type { TableContent } from '../../../boxes/table-boxes.ts';
+import type { ExclusionZone } from '../../../drawing-exclusion.ts';
 import type { TableFlowDeps } from '../../../table-flow-deps.ts';
 
 /** What the page gives a table that stands beside its floats. */
@@ -42,15 +43,23 @@ class PlacedRowsOnly extends TableRowBoxes {
   }
 }
 
-export const contentBeside = (
-  content: TableContent,
-  { deps, begin }: TableBeside
-): TableContent => ({
-  ...content,
-  deps: { ...content.deps, ...deps },
-  memory: { ...emptyMemory(), rowBoxes: new PlacedRowsOnly() },
-  begin(part) {
-    begin();
-    content.begin(part);
-  },
-});
+/** The rows of a table for the page that gives `beside`. */
+export function contentBeside(content: TableContent, { deps, begin }: TableBeside): TableContent {
+  let earlier: readonly ExclusionZone[] | null = null;
+  return {
+    ...content,
+    deps: {
+      ...content.deps,
+      ...deps,
+      pageExclusionZones: () => earlier ?? deps.pageExclusionZones?.() ?? [],
+    },
+    memory: { ...emptyMemory(), rowBoxes: new PlacedRowsOnly() },
+    begin(part) {
+      begin();
+      content.begin(part);
+    },
+    among(zones) {
+      earlier = zones;
+    },
+  };
+}
