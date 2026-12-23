@@ -122,19 +122,21 @@ export function* sectionPass(
     options.bodyPageNumberFormat,
     options.compatibilityMode
   );
-  // A paragraph without a tracked change (17.13.5) looks the same whoever's changes are shown.
-  const producerOfAll = authorFilter
-    ? passProducerOf(
-        options.producer,
-        styleCascade,
-        options.noteMarks,
-        defaultTabStopPt,
-        displayMode,
-        undefined,
-        options.bodyPageNumberFormat,
-        options.compatibilityMode
-      )
-    : producer;
+  // In All Markup a paragraph without a tracked change (17.13.5) looks the same whoever's changes
+  // are shown. Every other view has taken the changes out of the paragraph, which then does not tell.
+  const producerOfAll =
+    authorFilter && displayMode === 'all-markup'
+      ? passProducerOf(
+          options.producer,
+          styleCascade,
+          options.noteMarks,
+          defaultTabStopPt,
+          displayMode,
+          undefined,
+          options.bodyPageNumberFormat,
+          options.compatibilityMode
+        )
+      : producer;
 
   // The flow prepares a block again when it enters a column of another width.
   const contentWidth = columns.widths[0]!;

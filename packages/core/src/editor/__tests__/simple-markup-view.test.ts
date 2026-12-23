@@ -141,6 +141,20 @@ describe('Simple Markup', () => {
     ).toBe('simple-markup');
   });
 
+  test('a hidden reviewer has no bar, also beside formatting', () => {
+    const formatted = (author: string, text: string) =>
+      `<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="${author.length}" w:author="${author}" w:date="2026-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+    const { editor, container } = mount(
+      formatted('QA', 'first') + `<w:p>${run('between')}</w:p>` + formatted('Other', 'last')
+    );
+    expect(editor.exec({ type: 'setReviewDisplayMode', mode: 'simple-markup' }).ok).toBe(true);
+    expect(bars(container)).toHaveLength(2);
+    editor.setReviewAuthorVisible('QA', false);
+    expect(bars(container)).toHaveLength(1);
+    editor.setReviewAuthorVisible('QA', true);
+    expect(bars(container)).toHaveLength(2);
+  });
+
   test('All Markup keeps the grey bar and the inline markup', () => {
     const { editor, container } = mount(REDLINE);
     expect(editor.snapshot().reviewDisplayMode).toBe('all-markup');
