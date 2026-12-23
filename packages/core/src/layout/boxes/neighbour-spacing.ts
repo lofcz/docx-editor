@@ -33,8 +33,9 @@ export function paragraphOwnSpacing(
 ): OwnSpacing {
   const fixedAutoSpacing = styles?.fixedParagraphSpacing === true;
   const context = { fixedAutoSpacing, ...(lineUnitPt === undefined ? {} : { lineUnitPt }) };
-  const own = paragraphSpacing(props, context);
-  const inList = listItem ? paragraphSpacing(props, { ...context, inList: true }) : own;
+  const said = props.filter(({ localName }) => localName === 'spacing');
+  const own = paragraphSpacing(said, context);
+  const inList = listItem ? paragraphSpacing(said, { ...context, inList: true }) : own;
   // Paragraphs that a style separator joins stand as one block. It ends as the last one does.
   const members = paragraph && styleSeparatorMembersOf(paragraph);
   const [first, last] = [members?.[0]?.paragraph, members?.at(-1)?.paragraph];
@@ -53,7 +54,7 @@ export function paragraphOwnSpacing(
       list: listItem?.numId ?? null,
       endsInList: listItem !== undefined && members === undefined,
       inList: { before: inList.before, after: lastAfter ?? inList.after },
-      automaticBefore: paragraphAutoSpacingSides(props, { fixedAutoSpacing }).before,
+      automaticBefore: paragraphAutoSpacingSides(said, { fixedAutoSpacing }).before,
       floats: false,
     },
   };

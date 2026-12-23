@@ -250,7 +250,8 @@ export function paragraphFragment(
   const placeholder = isContentControlPlaceholder(paragraph);
   const kept =
     placed.keptBelow === undefined ? undefined : { y: placed.keptBelow, clip: place.pageClip() };
-  const frame: FragmentFrame = {
+  // Written field by field: a layout makes a frame for every part of every page.
+  const frame: { -readonly [Field in keyof FragmentFrame]: FragmentFrame[Field] } = {
     kind: 'paragraph',
     id: `${paragraphId}#f${place.index}`,
     paragraphId,
@@ -268,24 +269,7 @@ export function paragraphFragment(
     alignment,
     spacing: { before: placed.spaceBefore, after },
     indent,
-    ...(bottomBorder && !isFlat ? { bottomBorder } : {}),
-    ...(strokes.length > 0 && !isFlat ? { borders: strokes } : {}),
-    ...(kept || placed.outOfFlow ? { outOfFlow: true as const } : {}),
-    ...(shading === undefined || isFlat
-      ? {}
-      : { shading, shadingBox: atKeptBreakY(fillBox, kept) }),
     tabStops: entry.tabStops,
-    ...(marker ? { marker } : {}),
-    ...(isLast ? { paragraphEnd: true as const } : {}),
-    ...(isLast && showsMarkup ? markRevisionFields(revisions, formatRevision) : {}),
-    ...(changeSites.length > 0 ? { markChangeSites: changeSites } : {}),
-    ...(placeholder ? { localPlaceholder: true as const } : {}),
-    ...emptyParagraphStyleFields(
-      lines.slice(from, to),
-      entry.markRunProperties,
-      styleCascade?.themeFonts,
-      isLast
-    ),
     box: {
       x: place.columnLeft + indent.left,
       y: placed.y,
@@ -293,6 +277,30 @@ export function paragraphFragment(
       height,
     },
   };
+  if (!isFlat) {
+    if (bottomBorder) frame.bottomBorder = bottomBorder;
+    if (strokes.length > 0) frame.borders = strokes;
+    if (shading !== undefined) {
+      frame.shading = shading;
+      frame.shadingBox = atKeptBreakY(fillBox, kept);
+    }
+  }
+  if (kept || placed.outOfFlow) frame.outOfFlow = true;
+  if (marker) frame.marker = marker;
+  if (isLast) {
+    frame.paragraphEnd = true;
+    if (showsMarkup) Object.assign(frame, markRevisionFields(revisions, formatRevision));
+  }
+  if (changeSites.length > 0) frame.markChangeSites = changeSites;
+  if (placeholder) frame.localPlaceholder = true;
+  const mark = emptyParagraphStyleFields(
+    lines.slice(from, to),
+    entry.markRunProperties,
+    styleCascade?.themeFonts,
+    isLast
+  );
+  if (mark.emptyParagraphStyle) frame.emptyParagraphStyle = mark.emptyParagraphStyle;
+  if (mark.paragraphMarkSizePt !== undefined) frame.paragraphMarkSizePt = mark.paragraphMarkSizePt;
   if (merged) return { ...frame, lines: placeholder ? [] : merged };
   const fragment = placeholder
     ? { ...frame, lines: [] }

@@ -53,6 +53,8 @@ let nextPage = 1;
 
 export class PageFlow<Content> {
   private sequence: PersistentSequence<FlowEntry<Content>, PageSums>;
+  /** The frontier of a version. It is asked for a few times between two steps. */
+  private front: { readonly of: unknown; readonly at: number } = { of: null, at: -1 };
 
   /** `of`: goes on from the pages of another flow, which keeps them. */
   constructor(
@@ -77,7 +79,12 @@ export class PageFlow<Content> {
 
   /** The first entry that is not settled, or -1. Everything before it is final. */
   frontier(): number {
-    return this.sequence.find((sums) => unsettledIn(sums) > 0)?.index ?? -1;
+    if (this.front.of !== this.sequence)
+      this.front = {
+        of: this.sequence,
+        at: this.sequence.find((sums) => unsettledIn(sums) > 0)?.index ?? -1,
+      };
+    return this.front.at;
   }
 
   /**

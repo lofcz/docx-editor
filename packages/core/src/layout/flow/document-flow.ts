@@ -987,10 +987,16 @@ class Source implements RecordSource {
         : (section.prepare(first, column.width) as PreparedParagraph));
     const bottom = this.heightOn(page);
     const { box } = block;
+    const { lines, from, to, skips } = partLines(placed, profile, () =>
+      boxes.linesOf(box as ParagraphBox, first)
+    );
     return paragraphFragment(
       {
         entry,
-        ...partLines(placed, profile, () => boxes.linesOf(box as ParagraphBox, first)),
+        lines,
+        from,
+        to,
+        skips: skips ?? null,
         placed,
         spaceAfter: isFlat ? 0 : block.space.after,
         isFlat,
@@ -998,7 +1004,10 @@ class Source implements RecordSource {
       },
       {
         index,
-        ...neighbours,
+        continuesAbove: neighbours.continuesAbove,
+        continuesBelow: neighbours.continuesBelow,
+        fillContinuesAbove: neighbours.fillContinuesAbove,
+        fillContinuesBelow: neighbours.fillContinuesBelow,
         columnLeft: column.x,
         columnWidth: column.width,
         bottom,
