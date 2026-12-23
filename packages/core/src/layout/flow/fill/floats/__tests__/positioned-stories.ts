@@ -1,6 +1,16 @@
 // Random documents with positioned tables (`w:tblpPr`), for the layout entry.
 
+import { load } from '../../../../__tests__/anchored-drawing-test-fixtures.ts';
+import type { NotesLayoutInput } from '../../../../note-layout-input.ts';
+import {
+  resolveEndnoteProperties,
+  resolveFootnoteProperties,
+} from '../../../../../store/package/note-properties.ts';
 import { randomFrom } from '../../../__tests__/toy-story.ts';
+import { picture } from './float-stories.ts';
+import { document } from './frame-stories.ts';
+
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
 export interface Wanted {
   /** What the tables measure their height from. */
@@ -13,6 +23,10 @@ export interface Wanted {
   readonly pairs?: boolean;
   /** Tables of the run between the text. */
   readonly tables?: boolean;
+  /** Pictures that the cells anchor. */
+  readonly pictures?: boolean;
+  /** Footnotes, in the cells and in the text. */
+  readonly notes?: boolean;
 }
 
 const words = (count: number): string =>
@@ -20,15 +34,59 @@ const words = (count: number): string =>
 const paragraph = (content: string, properties = ''): string =>
   `<w:p><w:pPr>${properties}</w:pPr>${content}</w:p>`;
 
-export function randomBody(seed: number, { from, tall, raised, pairs, tables }: Wanted): string {
+/** A document of {@link randomBody} with a footnote for each of its references. */
+export function documentWithNotes(body: string, seed: number, compatibilityMode: number) {
+  const random = randomFrom(seed + 500);
+  const { part, options } = document(body, compatibilityMode);
+  const count = body.split('<w:footnoteReference').length - 1;
+  const notes = Array.from(
+    { length: count },
+    (_, at) =>
+      `<w:footnote w:id="${at + 1}">${paragraph(words(1 + random(random(5) ? 6 : 50)))}</w:footnote>`
+  );
+  const footnotesPart = load(`<w:footnotes xmlns:w="${W}">${notes.join('')}</w:footnotes>`);
+  const [footnotes, endnotes] = [resolveFootnoteProperties(), resolveEndnoteProperties()];
+  const input: NotesLayoutInput = {
+    footnotesPart,
+    endnotesPart: null,
+    documentFootnoteProps: footnotes,
+    documentEndnoteProps: endnotes,
+    footnotePropsBySection: [footnotes],
+    endnotePropsBySection: [endnotes],
+    measurer: options.measurer,
+    compatibilityMode,
+    producer: 'notes',
+  };
+  return { part, options: { ...options, notes: input } };
+}
+
+export function randomBody(
+  seed: number,
+  { from, tall, raised, pairs, tables, notes, pictures }: Wanted
+): string {
   const random = randomFrom(seed);
   const share = (percent: number): boolean => random(100) < percent;
   const one = <T>(...of: readonly T[]): T => of[random(of.length)]!;
+  let cited = 0;
+  const reference = (percent: number): string =>
+    notes && share(percent) ? `<w:r><w:footnoteReference w:id="${(cited += 1)}"/></w:r>` : '';
+  let drawings = 0;
+  const drawing = (): string =>
+    pictures && share(20)
+      ? picture((drawings += 1), {
+          wrap: one('square', 'square', 'topAndBottom', 'none'),
+          from: one('paragraph', 'paragraph', 'line'),
+          x: random(4) * 10,
+          y: random(4) * 6,
+          width: 15 + random(3) * 10,
+          height: 10 + random(4) * 8,
+        })
+      : '';
   const spacing = (): string =>
     `<w:spacing w:before="${random(3) * 60}" w:after="${random(4) * 60}"/>`;
   const table = (position: string, rows: number, columns: number, width: number): string => {
     const cell = (): string =>
-      `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/></w:tcPr>${paragraph(words(1 + random(3)))}</w:tc>`;
+      `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/></w:tcPr>${paragraph(drawing() + words(1 + random(3)) + reference(12))}</w:tc>`;
     const row = (at: number): string =>
       `<w:tr><w:trPr>${at === 0 && share(20) ? '<w:tblHeader/>' : ''}${share(15) ? '<w:cantSplit/>' : ''}</w:trPr>${Array.from({ length: columns }, cell).join('')}</w:tr>`;
     const borders = share(50)
@@ -82,7 +140,7 @@ export function randomBody(seed: number, { from, tall, raised, pairs, tables }: 
       share(20) ? '<w:widowControl w:val="0"/>' : '',
       spacing(),
     ].join('');
-    blocks.push(paragraph(words(1 + random(18)), properties));
+    blocks.push(paragraph(words(1 + random(18)) + reference(20), properties));
   }
   blocks.push(paragraph(words(2)));
   return blocks.join('');

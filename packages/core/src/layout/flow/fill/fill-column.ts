@@ -15,6 +15,7 @@ import { keepsWithNext, paragraphOf, type BlockReader } from './block-reader.ts'
 import { chainNeed, chainTailLines, openingAfter, type ChainSource } from './keep-chain.ts';
 import type { TableBeside } from './floats/table-beside.ts';
 import type { PositionedRun } from './floats/table-positioned.ts';
+import type { RowReference } from './table-notes.ts';
 import type { FlowRules } from './flow-rules.ts';
 import { plainTextOf } from './plain-text.ts';
 import {
@@ -57,6 +58,8 @@ const startOf = ({ id, box: { profile } }: FlowBlock): FlowPlace => ({
 
 /** The room above the first line of a paragraph, and what opens it. */
 type Opening = Pick<PlacedBox, 'spaceBefore' | 'opensWith' | 'ruleRoom'>;
+/** Room that lacks this much does not hold a row. */
+const LESS = 0.01;
 const NO_OPENING: Opening = { spaceBefore: 0, opensWith: null, ruleRoom: 0 };
 
 type HostRoom = NonNullable<FlowBlock['room']>;
@@ -154,6 +157,7 @@ class ColumnRun {
       const block = this.reader.peek(1);
       const { floats } = this.room;
       if (block?.section !== this.region.section) {
+        this.admitTables('');
         const refills = floats?.settle('', this.y, this.region) === 'refill';
         if (!block) return { end: token(null, this.after), why: refills ? 'refill' : 'story' };
         const end = token(startOf(block), this.after, true);
@@ -166,7 +170,7 @@ class ColumnRun {
       }
       this.reader.next();
       const starts = !from || (!from.row && from.offset === startOf(block).offset);
-      const taken = starts && floats?.takes(block, this.y, this.region);
+      const taken = starts && floats?.takes(block, this.y, this.region, this.bottomWith);
       if (taken) {
         if (taken === 'cut') [this.after, this.opensSection] = [0, false];
         from = null;
@@ -291,6 +295,7 @@ class ColumnRun {
     from: FlowPlace | null
   ): Ended | undefined {
     if (!this.tables) throw new Error('The filler was made without table rules');
+    this.admitTables(block.id);
     if (this.room.floats?.settle(block.id, this.y, this.region) === 'refill')
       return { end: token(startOf(block)), why: 'refill' };
     const { floats, notes } = this.room;
@@ -431,20 +436,27 @@ class ColumnRun {
         ? lineFrom(clear, place.offset).line
         : lineAt(clear, place);
     const offset = place?.offset ?? clear.offsets[0] ?? 0;
-    const { bottom } = this;
     const opens = offset === (clear.offsets[0] ?? 0);
     const origin = this.y;
     /** Its positioned tables can stay when the paragraph goes. */
+    const before = this.room.notes?.mark();
     const partsWith = (y: number, lead: number, parted: boolean): boolean => {
+      this.room.notes?.reset(before);
       const extent = lead + (clear.heights[0] ?? 0);
       const place = { y, lead, extent, bottom: this.bottom, parted };
-      return this.room.floats?.leaveBehind(block, place, this.region) === 'refill';
+      const { floats } = this.room;
+      const cited = floats?.cites(block.id, y, this.region) ?? [];
+      const answer = floats?.leaveBehind(block, place, this.region) ?? 'nothing';
+      if (answer !== 'nothing') this.admitAll(cited);
+      return answer === 'refill';
     };
     if (opens && breaksBefore(block) && !this.pageIsEmpty) {
       const why = partsWith(origin, 0, true) ? 'refill' : 'page-break';
       return { end: token(startOf(block)), why };
     }
     if (lineCount(clear) === 0) return undefined;
+    if (opens) this.admitTables(block.id);
+    const { bottom } = this;
 
     let opening = NO_OPENING;
     let carried = 0;
@@ -659,6 +671,29 @@ class ColumnRun {
     this.y += host.after;
     this.after = this.rules.spacesAddUp || breaksInText(clear) ? 0 : block.space.after;
     return undefined;
+  }
+
+  /** The notes of the positioned tables that stand with `anchor` take their room first. */
+  private admitTables(anchor: string): void {
+    const { floats, notes } = this.room;
+    if (floats && notes) this.admitAll(floats.cites(anchor, this.y, this.region));
+  }
+
+  private readonly bottomWith = (cited: readonly RowReference[]): number => {
+    const { notes } = this.room;
+    if (!notes || cited.length === 0) return this.bottom;
+    const mark = notes.mark();
+    const refused = cited.find(
+      ({ references, place }) => notes.admit(references, { ...place, movable: true }) === 'move'
+    );
+    const { bottom } = this;
+    notes.reset(mark);
+    // The table then has to break above the end of that row.
+    return refused ? Math.min(bottom, refused.place.bottom - LESS) : bottom;
+  };
+
+  private admitAll(cited: readonly RowReference[]): void {
+    for (const { references, place } of cited) this.room.notes?.admit(references, place);
   }
 
   /** What the space before a block adds below the space after the block above. */

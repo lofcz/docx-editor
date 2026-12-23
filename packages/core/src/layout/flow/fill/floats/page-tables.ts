@@ -7,10 +7,11 @@
 //
 // Where a table stands and which tables break are the rules of the modules imported here.
 
-import { tableContentOf } from '../../../boxes/table-boxes.ts';
-import { wholeTable } from '../../../boxes/table-run.ts';
+import { tableContentOf, type TableContent } from '../../../boxes/table-boxes.ts';
+import { wholeTable, type WholeTablePlace } from '../../../boxes/table-run.ts';
 import { ownTableStaysForAnchor } from '../../../earlier-line-push.ts';
 import type { ExclusionColumnLayout, ExclusionZone } from '../../../drawing-exclusion.ts';
+import { isOutOfFlowFragment } from '../../../fragment-flow.ts';
 import type { BlockFragmentRecord, TableFragmentRecord } from '../../../semantic-records.ts';
 import type { TableFlowDeps } from '../../../table-flow-deps.ts';
 import {
@@ -26,8 +27,10 @@ import { positionedTableDeps, type PinnedBreakDeps } from '../../../table-pinned
 import { bandRisesAboveText } from '../../../table-wrap-zone.ts';
 import type { CarriedFloat } from '../../flow-token.ts';
 import type { FlowBlock } from '../../page-filler.ts';
-import type { ColumnRegion, LeftPlace } from '../page-parts.ts';
+import type { BottomWithNotes, ColumnRegion, LeftPlace } from '../page-parts.ts';
+import { citesNotes, noteReferencesOfRow, type RowReference } from '../table-notes.ts';
 import type { FloatLayout } from './float-layout.ts';
+import { contentBeside, type TableBeside } from './table-beside.ts';
 import type { PositionedRun } from './table-positioned.ts';
 
 /** What a positioned table reads of its page. */
@@ -41,6 +44,17 @@ export interface PageAroundTables {
    * The table keeps that place, and its anchor moves down with the text.
    */
   anchorTop(table: string): number | undefined;
+  /** What the cells of a table need that anchor drawings; null for other tables. */
+  cellsOf(table: string, region: ColumnRegion): CellsOfTable | null;
+}
+
+/** The cells of a table that stands whole, and the drawings that they put on the page. */
+export interface CellsOfTable {
+  readonly beside: TableBeside;
+  /** Whether the text in the cells has made room for the drawings; else it is placed again. */
+  settles(): boolean;
+  /** The table was only asked where it would stand. */
+  forget(): void;
 }
 
 interface Waiting {
@@ -90,6 +104,11 @@ export class PageTables {
     return this.inFlow.map(({ fragment }) => fragment);
   }
 
+  /** The tables that stand outside the run now, also those whose rows were placed with it. */
+  get standing(): readonly TableFragmentRecord[] {
+    return [...this.placed, ...this.parts.filter(isOutOfFlowFragment)];
+  }
+
   /** Where the anchor of a placed table stood. */
   topOf(table: string): number | undefined {
     return this.tops.get(table);
@@ -99,23 +118,36 @@ export class PageTables {
    * Takes a table out of the run, to stand at its anchor. 'text' when it measures from the text:
    * then it ends the space after the block above.
    */
-  take(block: FlowBlock, y: number, region: ColumnRegion): 'text' | 'page' | null {
+  take(
+    block: FlowBlock,
+    y: number,
+    region: ColumnRegion,
+    bottomWith: BottomWithNotes
+  ): 'text' | 'page' | null {
     const own = this.anchorOf(block.id);
     if (!own) return null;
     const { layout } = this;
     const columns = layout.columnsOf(region.section);
     const { anchors } = layout.positionedTables(layout.positionOf(block.id));
-    const stands = admitsAtAnchor(own.table, this.depsAt(own.sourceIndex), {
+    const flow = {
       allowBreak: columns.count === 1,
       zones: new Map([[0, this.page.zones()]]),
       page: 0,
       width: Math.min(...columns.widths),
       ...layout.tableFrames(region, y),
-      bottom: region.bottom,
       sharesAnchor: sharesAnchor(anchors, own.table.id),
-    });
-    if (!stands) return null;
-    this.waiting = [...this.waiting, { block, own }];
+    };
+    const standsAbove = (bottom: number): boolean =>
+      admitsAtAnchor(own.table, this.depsAt(own.sourceIndex), { ...flow, bottom });
+    if (!standsAbove(bottomWith([]))) return null;
+    const { waiting } = this;
+    this.waiting = [...waiting, { block, own }];
+    // A table that leaves its notes no room breaks over pages, as one that is too tall does.
+    const cited = this.cites(own.anchorId, y, region);
+    if (cited.length > 0 && !standsAbove(bottomWith(cited))) {
+      this.waiting = waiting;
+      return null;
+    }
     return own.float.vertAnchor === 'text' ? 'text' : 'page';
   }
 
@@ -208,6 +240,11 @@ export class PageTables {
     return known.deps;
   }
 
+  /** The tables that wait for an anchor, by name. */
+  waitingAt(anchor: string): readonly string[] {
+    return anchor === '' ? [] : this.waitingFor(anchor).map(({ own }) => own.table.id);
+  }
+
   private waitingFor(anchor: string): readonly Waiting[] {
     return this.waiting.filter(({ own }) => anchor === '' || own.anchorId === anchor);
   }
@@ -271,8 +308,16 @@ export class PageTables {
     });
   }
 
-  /** The tables of an anchor where they stand when it starts at `y`, in the order of the story. */
-  private standAt(anchor: string, y: number, region: ColumnRegion): readonly TableFragmentRecord[] {
+  /**
+   * The tables of an anchor where they stand when it starts at `y`, in the order of the story.
+   * The drawings in their cells go on the page with 'publish'.
+   */
+  private standAt(
+    anchor: string,
+    y: number,
+    region: ColumnRegion,
+    purpose: 'ask' | 'publish' = 'ask'
+  ): readonly TableFragmentRecord[] {
     const { layout, page } = this;
     const stand: TableFragmentRecord[] = [];
     for (const item of this.waitingFor(anchor)) {
@@ -296,12 +341,13 @@ export class PageTables {
         region.bottom
       );
       const stackTop = stackedTop(anchors, own, others);
-      const fragment = wholeTable(tableContentOf(profile), {
+      const place = {
         ...layout.tableFrames(region, stackTop === undefined ? start.anchorY : y),
         y: stackTop === undefined ? start.anchorY : y,
         x: region.x,
         ...(stackTop === undefined ? { shiftX: start.dx } : { stackTop }),
-      });
+      };
+      const fragment = this.wholeAt(tableContentOf(profile), place, region, purpose);
       if (!fragment) continue;
       stand.push({
         ...fragment,
@@ -309,6 +355,41 @@ export class PageTables {
       });
     }
     return stand;
+  }
+
+  /** The note references in the tables that stand with an anchor at `y`. */
+  cites(anchor: string, y: number, region: ColumnRegion): readonly RowReference[] {
+    const { compatibilityMode } = this.layout.context.options;
+    if (!this.waitingFor(anchor).some(({ own }) => citesNotes(own.table))) return [];
+    const height = this.layout.tableFrames(region, y).verticalFrames.margin.height;
+    // The anchor decides where such a table stands, so no note can move one of its rows.
+    return this.standAt(anchor, y, region).flatMap(({ rows, box }) =>
+      rows.flatMap((row) =>
+        noteReferencesOfRow(row, {
+          blockTop: box.y,
+          movable: false,
+          pageHeight: height,
+          compatibilityMode,
+        })
+      )
+    );
+  }
+
+  /** One table at its place, with room in its cells for the drawings that they anchor. */
+  private wholeAt(
+    content: TableContent,
+    place: WholeTablePlace,
+    region: ColumnRegion,
+    purpose: 'ask' | 'publish'
+  ): TableFragmentRecord | null {
+    for (;;) {
+      const cells = this.page.cellsOf(content.table.id, region);
+      if (!cells) return wholeTable(content, place);
+      const fragment = wholeTable(contentBeside(content, cells.beside), place);
+      const settles = cells.settles();
+      if (!settles || purpose === 'ask') cells.forget();
+      if (settles) return fragment;
+    }
   }
 
   /** The zones around an anchor that starts at `y`, with those of the tables that wait for it. */
@@ -327,7 +408,7 @@ export class PageTables {
 
   /** The anchor stands at `y`, so the tables that wait for it go on the page. */
   publish(anchor: string, y: number, region: ColumnRegion): void {
-    const stand = this.standAt(anchor, y, region);
+    const stand = this.standAt(anchor, y, region, 'publish');
     for (const fragment of stand) {
       this.placed.push(fragment);
       this.sections.push(region.section);

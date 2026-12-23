@@ -318,8 +318,10 @@ export function rowsOpening(
 export function headerGroupMoves(body: KeptRowSource, room: number, freshRoom: number): boolean {
   const opens = (space: number) => (rowsOpening(body, 0, space) ?? 0) <= space + 0.001;
   if (opens(room)) return false;
+  if (opens(freshRoom)) return true;
+  // Header rows alone, taller than a page, have no row below them to keep with.
+  if (body.rows.length === 0) return false;
   return (
-    opens(freshRoom) ||
     body.movesToFreshPage?.(0) === true ||
     keptRowGroup(body, 0, room)?.successorStartsFreshPage === true
   );

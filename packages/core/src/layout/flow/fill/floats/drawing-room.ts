@@ -65,13 +65,15 @@ import type {
   ColumnRegion,
   FloatRoom,
   LeftPlace,
+  BottomWithNotes,
   NoteRoom,
   ParagraphBeside,
 } from '../page-parts.ts';
 import { lineFrom } from '../line-runs.ts';
 import type { FloatLayout } from './float-layout.ts';
 import { PageFrames, type FramePictures } from './page-frames.ts';
-import { PageTables, tableZoneName } from './page-tables.ts';
+import { PageTables, tableZoneName, type CellsOfTable } from './page-tables.ts';
+import type { RowReference } from '../table-notes.ts';
 import type { PositionedRun } from './table-positioned.ts';
 import type { TableBeside } from './table-beside.ts';
 
@@ -110,6 +112,8 @@ interface Known {
   readonly refused: Set<string>;
   /** Where the anchors stood of positioned tables that moved text above them. */
   readonly tops: Map<string, number>;
+  /** Positioned tables that moved text above them from the run, by the name of their zone. */
+  readonly running: Map<string, string>;
   /** The place of paragraphs in cells among the blocks of the story, for the tables of the page. */
   readonly cells: Map<string, number>;
 }
@@ -120,6 +124,7 @@ const nothingKnown = (): Known => ({
   barred: new Set(),
   refused: new Set(),
   tops: new Map(),
+  running: new Map(),
   cells: new Map(),
 });
 
@@ -220,6 +225,7 @@ class DrawingRoom implements FloatRoom {
       zones: () => this.zones(),
       earlier: () => this.earlier(),
       anchorTop: (table) => known.tops.get(table),
+      cellsOf: (table, region) => this.cellsOf(table, region),
     });
     for (const float of carried)
       if (float.kind === 'drawing') this.arrive(float);
@@ -269,12 +275,31 @@ class DrawingRoom implements FloatRoom {
     },
   };
 
-  leaveBehind(block: FlowBlock, place: LeftPlace, region: ColumnRegion): 'stays' | 'refill' {
-    if (!this.positioned.stayBehind(block.id, place, region)) return 'stays';
+  cites(anchor: string, y: number, region: ColumnRegion): readonly RowReference[] {
+    if (!this.positioned.waits) return [];
+    const shared = this.positioned.textAnchorOf(anchor);
+    return [anchor, ...(shared === undefined ? [] : [shared])].flatMap((id) =>
+      this.positioned.cites(id, y, region)
+    );
+  }
+
+  leaveBehind(
+    block: FlowBlock,
+    place: LeftPlace,
+    region: ColumnRegion
+  ): 'nothing' | 'stays' | 'refill' {
+    if (this.hasLeft(block.id)) return 'nothing';
+    if (!this.positioned.stayBehind(block.id, place, region)) return 'nothing';
     const before = this.standing();
     this.positioned.publish(block.id, place.y, region);
     this.askFor(this.arrivals(before));
     return this.asksAgain ? 'refill' : 'stays';
+  }
+
+  /** Text had no room for a table of this anchor: with it, the anchor did not fit. */
+  private hasLeft(anchor: string): boolean {
+    const { gone } = this.known;
+    return this.positioned.waitingAt(anchor).some((table) => gone.has(tableZoneName(table)));
   }
 
   coversTop(block: FlowBlock, y: number, region: ColumnRegion): boolean {
@@ -285,9 +310,14 @@ class DrawingRoom implements FloatRoom {
     return this.known.barred.has(block.id);
   }
 
-  takes(block: FlowBlock, y: number, region: ColumnRegion): 'aside' | 'cut' | null {
+  takes(
+    block: FlowBlock,
+    y: number,
+    region: ColumnRegion,
+    bottomWith: BottomWithNotes
+  ): 'aside' | 'cut' | null {
     if (block.box.profile.kind === 'table') {
-      const table = this.positioned.take(block, y, region);
+      const table = this.positioned.take(block, y, region, bottomWith);
       return table && (table === 'text' ? 'cut' : 'aside');
     }
     const { refused } = this.known;
@@ -308,10 +338,10 @@ class DrawingRoom implements FloatRoom {
     const before = this.standing();
     this.frames.publish({ id: anchor, y, lines: [], region }, this.framePictures(region));
     this.seen = null;
-    this.positioned.publish(anchor, y, region);
+    if (!this.hasLeft(anchor)) this.positioned.publish(anchor, y, region);
     // A table that measures from the text and breaks stands where the others of its anchor do.
     const shared = this.positioned.textAnchorOf(anchor);
-    if (shared !== undefined) this.positioned.publish(shared, y, region);
+    if (shared !== undefined && !this.hasLeft(shared)) this.positioned.publish(shared, y, region);
     this.askFor(this.arrivals(before));
     return this.asksAgain ? 'refill' : 'stays';
   }
@@ -319,7 +349,7 @@ class DrawingRoom implements FloatRoom {
   holds(drawing: string): boolean {
     return (
       this.frames.holds(drawing) ||
-      this.positioned.fragments.some(({ tableId }) => tableZoneName(tableId) === drawing) ||
+      this.positioned.standing.some(({ tableId }) => tableZoneName(tableId) === drawing) ||
       this.pending.some(({ drawingNodeId }) => drawingNodeId === drawing) ||
       this.deferred.some(({ drawingNodeId }) => drawingNodeId === drawing)
     );
@@ -666,15 +696,57 @@ class DrawingRoom implements FloatRoom {
 
   tableBeside(block: FlowBlock, region: ColumnRegion): TableBeside | null {
     this.openTable = null;
-    const { layout, known, frame } = this;
-    const { options, styleCascade, displayMode, authorFilter } = layout.context;
-    const index = layout.positionOf(block.id);
-    const entry = layout.blockAt(index);
+    const { layout } = this;
+    const entry = layout.blockAt(layout.positionOf(block.id));
     const own = this.own.get(block.id)?.zones ?? [];
     const zones = [...own, ...this.zones()];
-    const drawings = options.inlineDrawingLayout;
+    const drawings = layout.context.options.inlineDrawingLayout;
     if (entry?.kind !== 'table') return null;
     if (zones.length === 0 && !(drawings && anchorsDrawings(entry.table, drawings))) return null;
+    const state = this.mark();
+    this.openTable = { state, before: this.standing() };
+    return this.besideTable(entry.table, region, zones, () => this.reset(state));
+  }
+
+  /**
+   * A positioned table that stands whole and anchors drawings in its cells, or null for another.
+   * `settles` says whether its cells have made room for them; else the table is placed again.
+   */
+  private cellsOf(table: string, region: ColumnRegion): CellsOfTable | null {
+    const { layout } = this;
+    const entry = layout.blockAt(layout.positionOf(table));
+    const drawings = layout.context.options.inlineDrawingLayout;
+    if (entry?.kind !== 'table' || !drawings || !anchorsDrawings(entry.table, drawings))
+      return null;
+    const state = this.mark();
+    const before = this.standing();
+    // The paragraph that asks where its tables stand is still open.
+    const forget = (): void => {
+      const { open } = this;
+      this.reset(state);
+      this.open = open;
+    };
+    return {
+      beside: this.besideTable(entry.table, region, this.own.get(table)?.zones ?? [], forget),
+      settles: () => {
+        const zones = this.arrivals(before);
+        return zones.length === 0 || !this.breaksAnew(table, zones, true);
+      },
+      forget,
+    };
+  }
+
+  /** What a table gets whose cells look at the page. */
+  private besideTable(
+    table: OoxmlElement,
+    region: ColumnRegion,
+    zones: readonly ExclusionZone[],
+    begin: () => void
+  ): TableBeside {
+    const { layout, known, frame } = this;
+    const { options, styleCascade, displayMode, authorFilter } = layout.context;
+    const index = layout.positionOf(table.id);
+    const entry = layout.blockAt(index)!;
     const within = paragraphDocumentOrderOf(
       [entry],
       region.width,
@@ -684,16 +756,14 @@ class DrawingRoom implements FloatRoom {
       options.compatibilityMode
     );
     for (const [id, place] of within)
-      if (id !== block.id) known.cells.set(id, index + place / (within.size + 1));
-    const state = this.mark();
-    this.openTable = { state, before: this.standing() };
+      if (id !== table.id) known.cells.set(id, index + place / (within.size + 1));
     const collect = (records: readonly AnchoredDrawingRecord[]): void => {
       for (const { drawingNodeId: id } of records)
-        this.homes.set(id, { anchor: entry.table, section: region.section });
+        this.homes.set(id, { anchor: table, section: region.section });
       this.collect(records);
     };
     return {
-      begin: () => this.reset(state),
+      begin,
       deps: {
         anchorFrameBase: frame,
         pageContentClip: () => pageClipRegion(frame()),
@@ -744,8 +814,10 @@ class DrawingRoom implements FloatRoom {
     }
     this.region = region;
     if (rows?.floatingWrap) {
+      const before = this.standing();
       this.positioned.ran(rows, region);
       this.seen = null;
+      this.askFor(this.arrivals(before));
     } else if (bottom > top)
       this.tables.push({ block: block.id, x: region.x, width: region.width, top, bottom });
     return this.asksAgain ? 'refill' : 'stays';
@@ -756,7 +828,7 @@ class DrawingRoom implements FloatRoom {
     return new Set([
       ...this.pending.map(({ drawingNodeId }) => drawingNodeId),
       ...this.frames.fragments.map(({ positionedFrame }) => `frame:${positionedFrame!.groupId}`),
-      ...this.positioned.fragments.map(({ tableId }) => tableZoneName(tableId)),
+      ...this.positioned.standing.map(({ tableId }) => tableZoneName(tableId)),
     ]);
   }
 
@@ -782,8 +854,10 @@ class DrawingRoom implements FloatRoom {
       const { drawingNodeId: id } = zone;
       if (known.zones.has(id) || known.gone.has(id) || !this.reachesBack(zone)) continue;
       known.zones.set(id, zone);
-      const table = this.positioned.fragments.find(({ tableId }) => tableZoneName(tableId) === id);
-      if (table) known.tops.set(table.tableId, this.positioned.topOf(table.tableId)!);
+      const table = this.positioned.standing.find(({ tableId }) => tableZoneName(tableId) === id);
+      const top = table && this.positioned.topOf(table.tableId);
+      if (table && top !== undefined) known.tops.set(table.tableId, top);
+      else if (table) known.running.set(id, table.tableId);
       this.asksAgain = true;
     }
   }
@@ -1086,7 +1160,7 @@ export function fillBesideDrawings<Text extends { readonly why: ColumnFill['why'
     for (const [id, zone] of gone) {
       known.zones.delete(id);
       known.gone.add(id);
-      known.barred.add(zone.anchorParagraphId);
+      known.barred.add(known.running.get(id) ?? zone.anchorParagraphId);
       known.barred.add(chainHead(layout, zone.anchorParagraphId));
     }
     if (!room.asksAgain && gone.length === 0) return result();

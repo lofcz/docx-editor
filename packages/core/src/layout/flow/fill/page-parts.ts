@@ -16,6 +16,7 @@ import type {
 import type { LineProfile, NoteReference } from '../../boxes/block-box.ts';
 import type { TableBeside } from './floats/table-beside.ts';
 import type { PositionedRun } from './floats/table-positioned.ts';
+import type { RowReference } from './table-notes.ts';
 import type { PendingLine } from '../../pending-line.ts';
 
 /** Where text runs, relative to the page's content box. */
@@ -127,6 +128,9 @@ export interface BesidePlace {
   readonly joined: number;
 }
 
+/** Where text has to end once the page holds these notes as well. */
+export type BottomWithNotes = (cited: readonly RowReference[]) => number;
+
 /** Where a paragraph would have started that moves on as a whole. */
 export interface LeftPlace {
   /** The top above its space. */
@@ -177,7 +181,13 @@ export interface FloatRoom {
    * The paragraph moves on as a whole. A positioned table that pushed it out stays where it stood,
    * and so do those that a page break or a keep rule parts from it.
    */
-  leaveBehind(block: FlowBlock, place: LeftPlace, region: ColumnRegion): 'stays' | 'refill';
+  leaveBehind(
+    block: FlowBlock,
+    place: LeftPlace,
+    region: ColumnRegion
+  ): 'nothing' | 'stays' | 'refill';
+  /** The note references in the positioned tables that would stand here with `anchor` at `y`. */
+  cites(anchor: string, y: number, region: ColumnRegion): readonly RowReference[];
   /** A positioned table of the paragraph covers the page top, so it keeps its space there. */
   coversTop(block: FlowBlock, y: number, region: ColumnRegion): boolean;
   /** The paragraph left this page with its float once, so it does not come back. */
@@ -186,7 +196,12 @@ export interface FloatRoom {
    * The block is a frame or a positioned table, so it leaves the text run. The run goes on with
    * the next block at the same place. 'cut': the space after the block above ends here.
    */
-  takes(block: FlowBlock, y: number, region: ColumnRegion): 'aside' | 'cut' | null;
+  takes(
+    block: FlowBlock,
+    y: number,
+    region: ColumnRegion,
+    bottomWith: BottomWithNotes
+  ): 'aside' | 'cut' | null;
   /**
    * A part of a paragraph stands on the page, and the floats that its lines anchor go with it.
    * - 'again': the part has to break around its own floats, so the paragraph is placed again.

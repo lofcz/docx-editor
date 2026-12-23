@@ -1,7 +1,7 @@
 // A commit of the body as published pages, through the page flow alone.
 //
-// The story is prepared section by section and filled in one page tree. A story with something
-// that the filler does not place yet goes to the old driver as a whole (`legacy-routes.ts`).
+// The story is prepared section by section and filled in one page tree. The old driver runs only
+// where a test compares with it (`comparedDriver`).
 
 import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
 import { visibleBody } from '../content-control-collapse-flow.ts';
@@ -22,7 +22,7 @@ import { DEFAULT_REVISION_DISPLAY_MODE } from '../revision-projection.ts';
 import { samePageSize } from '../continuous-section-sheet.ts';
 import { endnotesFollowTable, sectionEndnoteContext } from '../section-endnotes.ts';
 import { sectionMarksJoiningBreakSheet } from '../section-mark-break.ts';
-import { sectionPass, type PassedSection } from '../section-pass.ts';
+import { sectionPass } from '../section-pass.ts';
 import {
   DEFAULT_SECTION_PROPERTIES,
   sectionLineGridPt,
@@ -37,7 +37,7 @@ import {
 } from '../semantic-records.ts';
 import { DocumentFlow, type DocumentSection, type FlowDocument } from './document-flow.ts';
 import { endNoteRuns } from './end-notes.ts';
-import { countRoute, type LegacyFlowFeature } from './legacy-routes.ts';
+import { countRoute } from './legacy-routes.ts';
 import { NoteStories } from './note-stories.ts';
 import { sameSection, type PageSection } from './page-environment.ts';
 import { PageNoteMarks } from './page-note-marks.ts';
@@ -65,11 +65,6 @@ export interface StoryInput {
   readonly sections: readonly SectionOfPart[];
   readonly options: SemanticLayoutOptions;
   readonly notes: NotesLayoutInput | undefined;
-}
-
-/** The first thing in the section that the page flow does not place yet, or null. */
-function legacyFeatureOf({ features }: PassedSection): LegacyFlowFeature | null {
-  return features.floatingTables > 0 ? 'positioned-tables' : null;
 }
 
 /** Short data that is read from the document for every version. */
@@ -129,16 +124,11 @@ function notesOf({ part, sections, options, notes }: StoryInput): StoryNotes | n
   };
 }
 
-/** The layout of the body, or null when the old driver has to make it. */
+/** The layout of the body, or null when a test asks for the old driver. */
 export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | null> {
   const { revision, options, notes } = input;
   const { session } = options;
   if (options.comparedDriver) return null;
-  const refuse = (feature: LegacyFlowFeature): null => {
-    countRoute(feature);
-    if (session) session.story = null;
-    return null;
-  };
   const cited = notesOf(input);
   const [blocks, sections] = visibleBody(input.part, input.blocks, input.sections, options);
   const count = Math.max(1, sections.length);
@@ -204,8 +194,6 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
         ? { sectionMarkCollapses: true }
         : {}),
     });
-    const legacy = legacyFeatureOf(pass.section);
-    if (legacy) return refuse(legacy);
     nameLive.push(pass.driver.publishRetainedKeys);
     const { widths } = pass.section.columns;
     prepared.push({
