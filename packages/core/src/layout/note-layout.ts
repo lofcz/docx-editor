@@ -105,6 +105,8 @@ export interface NoteSeparatorLayout {
   readonly kind: 'separator' | 'continuationSeparator';
   readonly fragments: readonly BlockFragmentRecord[];
   readonly flowHeight: number;
+  /** The space after its last paragraph, which `flowHeight` holds. */
+  readonly spaceAfter?: number;
   /** True when the engine synthesized a default rule (document had none). */
   readonly synthetic: boolean;
   /**
@@ -589,10 +591,12 @@ export function layoutNoteSeparator(
           fallbackReason: 'note-separator-height-cap',
         };
       }
+      const last = laid.fragments[laid.fragments.length - 1];
       return {
         kind,
         fragments: markerOnly && singleRule ? [] : laid.fragments,
         flowHeight,
+        ...(last?.kind === 'paragraph' ? { spaceAfter: last.spacing.after } : {}),
         synthetic: false,
         ...(markerOnly && singleRule
           ? {

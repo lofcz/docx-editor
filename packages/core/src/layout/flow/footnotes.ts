@@ -37,6 +37,8 @@ export class Footnotes {
     const isBeneath = this.positionIn(page.section) === 'beneathText';
     const heightOf = (kind: PlacedNotes['separator']) =>
       stories.separator(kind, 'footnote', page).flowHeight;
+    const spaceAfterOf = (kind: PlacedNotes['separator']) =>
+      stories.separator(kind, 'footnote', page).spaceAfter ?? 0;
     return {
       height: page.height,
       oneColumn: page.oneColumn,
@@ -45,6 +47,11 @@ export class Footnotes {
         separator: heightOf('separator'),
         continuationSeparator: heightOf('continuationSeparator'),
       },
+      separatorSpaceAfter: {
+        separator: spaceAfterOf('separator'),
+        continuationSeparator: spaceAfterOf('continuationSeparator'),
+      },
+      spacesAddUp: stories.input.styleCascade?.fixedParagraphSpacing === true,
       separatorBelowTable: (kind, closingRule) => {
         const separator = stories.separator(kind, 'footnote', page);
         const rule = isBeneath ? undefined : closingRule;

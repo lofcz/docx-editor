@@ -76,6 +76,18 @@ export class NoteBox {
     return this.laid.flowHeight;
   }
 
+  /** The space before its first paragraph, which the one after the note above takes in. */
+  get spaceBefore(): number {
+    const [first] = this.laid.fragments;
+    return first?.kind === 'paragraph' ? first.spacing.before : 0;
+  }
+
+  /** The space after its last paragraph. */
+  get spaceAfter(): number {
+    const last = this.laid.fragments[this.laid.fragments.length - 1];
+    return last?.kind === 'paragraph' ? last.spacing.after : 0;
+  }
+
   /**
    * A line of the note can open it on the page of its reference. Notes with a table or with
    * paragraphs that keep with the next one (`w:keepNext`, ECMA-376 Part 1, 17.3.1.15) open
