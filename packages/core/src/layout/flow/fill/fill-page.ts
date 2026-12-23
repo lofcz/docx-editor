@@ -78,8 +78,8 @@ export const pageFiller: PageFiller<FlowRules> = (rules) => {
     // A section that restarts the numbers on a sheet it shares moves those of the later sheets.
     const restarted = regions
       .slice(1)
-      .map((region) => reader.facts.section(region.section).restart)
-      .findLast((number) => number !== undefined);
+      .flatMap((region) => reader.facts.section(region.section).restart ?? [])
+      .at(-1);
     return {
       start,
       end: rest.length > 0 || owed.length > 0 ? { ...end, notes: rest, floats: owed } : end,
