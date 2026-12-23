@@ -188,12 +188,13 @@ function createStyleClasses(): StyleClasses {
       return name;
     },
     // Inline style beat every rule, the painted text rules with their two ids included. Three
-    // ids that no element has keep that order for the class.
+    // ids that no element has keep that order for the class. The class stays outside `:not()`, so
+    // the browser finds the rules of an element by its class instead of trying all of them.
     css: () =>
       [...names]
         .map(
           ([declarations, name]) =>
-            `:is(#docx-print#docx-print#docx-print, .${name}) { ${declarations} }`
+            `.${name}:not(#docx-print#docx-print#docx-print) { ${declarations} }`
         )
         .join('\n'),
   };
