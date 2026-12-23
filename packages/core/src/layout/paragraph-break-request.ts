@@ -1,9 +1,4 @@
 import { repeatedParagraphLines } from './paragraph-repeat.ts';
-import {
-  editedParagraphLines,
-  noteCachedParagraphLines,
-  rememberEditedParagraph,
-} from './paragraph-edit-reuse.ts';
 import { storePendingLines } from './paragraph-break-cache-store.ts';
 import { paragraphAlignment } from './paragraph-alignment.ts';
 import { centersLineRuns } from './run-vertical-alignment.ts';
@@ -184,11 +179,7 @@ export function breakPreparedParagraphLazily(
   reuse?: () => readonly PendingLine[] | undefined
 ): readonly PendingLine[] {
   const cached = cache && cacheKey !== null ? cache.get(cacheKey) : undefined;
-  if (cached) {
-    // After Undo, the edit index compares the next edit with these lines.
-    if (cache) noteCachedParagraphLines(cache, cached);
-    return cached;
-  }
+  if (cached) return cached;
   const reused = reuse?.();
   if (reused) return reused;
   const request = prepare();
@@ -200,21 +191,10 @@ export function breakPreparedParagraphLazily(
     }
   }
   noteMeasuredParagraph(request.paragraphId);
-  if (cache && cacheKey !== null) {
-    const edited = editedParagraphLines(cache, cacheKey, request, (tail) =>
-      breakPreparedParagraph({ ...tail, cache: undefined, cacheKey: null })
-    );
-    if (edited) {
-      cache.set(cacheKey, edited);
-      return edited;
-    }
-  }
   const lines = breakPreparedParagraph({ ...request, cache: undefined, cacheKey: null });
   // Preserve the breaker's snapshot ownership and single lookup on a cache miss. The caller
   // takes the snapshot the cache holds, which is what every later pass reads back.
-  const stored = storePendingLines(cache, cacheKey, lines);
-  if (cache && cacheKey !== null) rememberEditedParagraph(cache, cacheKey, request, stored);
-  return stored;
+  return storePendingLines(cache, cacheKey, lines);
 }
 
 /**

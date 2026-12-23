@@ -853,7 +853,6 @@
     "src/layout/paragraph-repeat-link.ts": 0.33,
     "src/layout/paragraph-repeat-tracked.ts": 0.34,
     "src/layout/paragraph-repeat.ts": 0.8,
-    "src/layout/paragraph-reuse-index.ts": 0.43,
     "src/layout/paragraph-roles.ts": 0.06,
     "src/layout/paragraph-space-shrink.ts": 0.35,
     "src/layout/paragraph-span-metadata.ts": 0.9,

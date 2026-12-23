@@ -17,104 +17,25 @@
 import type { OoxmlProperty } from '@docx-editor.dev/core/store';
 import type { OoxmlElement, OoxmlNode } from '../store/package/ooxml-tree.ts';
 import { sameOrderedChildren } from '../store/package/same-ordered-children.ts';
-import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 import { modelTextOfRunChild } from './field-run-text.ts';
 import { paragraphHyphenation } from './hyphenation/automatic-hyphen-break.ts';
-import type { ParagraphKeyMemoEntry, ParagraphLayoutCache } from './layout-cache.ts';
 import {
   copyLineHangingPunctuation,
   lineHangingPunctuationAdvance,
 } from './line-hanging-punctuation.ts';
 import type { ParagraphBreakRequest } from './paragraph-break-request.ts';
-import { readOnlyBreakCache } from './paragraph-cache-peek.ts';
 import { frozenLine, type PendingLine } from './pending-line.ts';
 import { paragraphMergeGroupOf } from './story-roots.ts';
 import { styleSeparatorMembersOf } from './style-separator-group.ts';
 import { paragraphIsRtl } from './rtl-paragraph.ts';
 import { editableTableParagraph, ordinaryBreakParagraph } from './table-ordinary-paragraph.ts';
 
-type Variant = (node: OoxmlNode, key: string) => ParagraphKeyMemoEntry | undefined;
-type Revision = {
-  readonly paragraph: WeakRefOf<OoxmlElement>;
-  readonly key: string;
-  readonly id: string;
-  readonly tag: string;
-};
 type Request = Omit<ParagraphBreakRequest, 'cache' | 'cacheKey'>;
 
-interface EditIndex {
-  readonly variant: Variant;
-  /** The last break of each context tag, least recently stored first. */
-  readonly revisions: Map<string, Revision>;
-  /**
-   * The tag of the paragraph whose content changed most recently. Eviction
-   * skips it, so the other paragraphs of a pass cannot evict the paragraph
-   * that you type in.
-   */
-  editedTag: string | undefined;
-  /**
-   * The paragraph of the entry of `editedTag`. Each entry holds its paragraph
-   * weakly, and a typing burst can drop the previous revision before the next
-   * key. This one strong reference keeps the next edit able to compare. It
-   * holds one paragraph only, and a replacement or `clearEditedParagraphs`
-   * releases it.
-   */
-  editedParagraph: OoxmlElement | undefined;
-  /** Entries for each paragraph id. A lookup for any other paragraph costs one check. */
-  readonly ids: Map<string, number>;
-  /** The revision that made each line array that the main cache can return. */
-  readonly breaks: WeakMap<readonly PendingLine[], Revision>;
-}
-
-const indexes = new WeakMap<object, EditIndex>();
-// One entry for each paragraph and layout context that was broken recently:
-// 256 entries and the edited paragraph. A miss only costs a full break.
-const MAX_REVISIONS = 257;
 // A line ends where the next word does not fit, and the last word of a paragraph can
 // have rules of its own. So the text after a kept line has a whole word and the start of
 // another one before the edit.
 const WORD_AND_NEXT = /[^ ] +[^ ]/;
-// A shorter paragraph breaks fast enough in full.
-const MIN_KEPT_LINES = 8;
-
-function emptyIndex(variant: Variant): EditIndex {
-  return {
-    variant,
-    revisions: new Map(),
-    editedTag: undefined,
-    editedParagraph: undefined,
-    ids: new Map(),
-    breaks: new WeakMap(),
-  };
-}
-
-export function enableEditedParagraphs(cache: object, variant: Variant): void {
-  indexes.set(cache, emptyIndex(variant));
-}
-
-export function clearEditedParagraphs(cache: object): void {
-  const index = indexes.get(cache);
-  if (index) indexes.set(cache, emptyIndex(index.variant));
-}
-
-/**
- * @internal The entries of the index of `cache`, and whether its count for
- * each paragraph id agrees with them.
- */
-export function editedParagraphIndexTestState(cache: object): {
-  readonly entries: number;
-  readonly consistent: boolean;
-} {
-  const index = indexes.get(cache);
-  if (!index) return { entries: 0, consistent: true };
-  const counts = new Map<string, number>();
-  for (const { id } of index.revisions.values()) counts.set(id, (counts.get(id) ?? 0) + 1);
-  const consistent =
-    counts.size === index.ids.size &&
-    [...counts].every(([id, count]) => index.ids.get(id) === count) &&
-    (index.editedTag === undefined || index.revisions.has(index.editedTag));
-  return { entries: index.revisions.size, consistent };
-}
 
 let observed: { kept: number; broken: number } | null = null;
 
@@ -151,20 +72,6 @@ function complexRunProperty(property: OoxmlProperty): boolean {
   );
 }
 
-/**
- * Where the paragraph sits. An eligible request has the plain prepass key (the
- * variant lookup matches `key` exactly): a paragraph beside exclusions or with an
- * own band breaks without the cache. The break cache then returns the same lines
- * at any of these values, so the tag does not hold them either. Each other scalar stays in the tag, so a new flow input
- * stops reuse until it is reviewed, and never changes a kept line.
- */
-const PLACEMENT_SCALARS = new Set([
-  'paragraphStartY',
-  'anchorParagraphStartY',
-  'regionBottomY',
-  'paragraphSpaceBefore',
-]);
-
 /** Whether a line can only move the lines after it, for the inputs other than the content. */
 function breaksLineByLine({ flow, formatting, styleCascade }: Request): boolean {
   if (
@@ -189,35 +96,6 @@ function breaksLineByLine({ flow, formatting, styleCascade }: Request): boolean 
     formatting.inheritedRunProperties.some(complexRunProperty) ||
     formatting.markRunProperties.some(complexRunProperty)
   );
-}
-
-/** Every input of the break except the paragraph's content, or undefined to refuse. */
-function contextTag(v: ParagraphKeyMemoEntry, request: Request): string | undefined {
-  if (!breaksLineByLine(request)) return;
-  const { flow } = request;
-  const scalars: unknown[] = [];
-  for (const [name, value] of Object.entries(flow)) {
-    if (typeof value === 'object' || typeof value === 'function') continue;
-    if (PLACEMENT_SCALARS.has(name)) continue;
-    scalars.push(name, value);
-  }
-  return JSON.stringify([
-    request.paragraphId,
-    v.producerIdentity,
-    v.drawingIdentity,
-    v.projectionIdentity,
-    v.exclusionIdentity,
-    v.propertiesToken,
-    request.producer,
-    request.compatibilityMode ?? null,
-    request.bodyLineUnit ?? null,
-    request.available,
-    request.indentLeft,
-    flow.marginExtent?.left ?? null,
-    flow.marginExtent?.right ?? null,
-    flow.cellAnchorScope?.inTableCell ?? null,
-    scalars,
-  ]);
 }
 
 // Run properties (w:rPr, CT_RPr, ECMA-376 Part 1 §17.3.2.28) that change
@@ -507,16 +385,8 @@ function plainLine(line: PendingLine): boolean {
   );
 }
 
-/**
- * How many leading lines of `lines` (the break of `before`) the break of
- * `after` keeps, or undefined to break in full.
- */
-function keptLines(
-  lines: readonly PendingLine[],
-  after: OoxmlElement,
-  edit: number,
-  least: number
-): number | undefined {
+/** How many leading lines of `lines` (the break before the edit) the break of `after` keeps. */
+function keptLines(lines: readonly PendingLine[], after: OoxmlElement, edit: number): number {
   // The line that holds the first changed character, or the last line.
   let low = 0;
   let high = lines.length - 1;
@@ -527,19 +397,19 @@ function keptLines(
   }
   let kept = low;
   // Each kept line ends where the next one starts, at an ordinary wrap.
-  for (let text = ''; kept >= least && kept > 0; kept--) {
+  for (let text = ''; kept > 0; kept--) {
     const last = lines[kept - 1]!;
     const next = lines[kept]!;
     text = lineTextBefore(next, edit) + text;
     if (WORD_AND_NEXT.test(text) && last.end === next.start && plainLineEnd(last)) break;
   }
-  if (kept < least) return;
+  if (kept === 0) return 0;
   // A kept line holds no tracked change: a view or author filter can show
   // it another way. Both revisions are the same before the edit.
-  if (kept > 0 && lines[kept]!.start > firstRevision(after)) return;
+  if (lines[kept]!.start > firstRevision(after)) return 0;
   for (let i = 0; i < kept; i++) {
     const line = lines[i]!;
-    if (!plainLine(line) || (i > 0 && lines[i - 1]!.end !== line.start)) return;
+    if (!plainLine(line) || (i > 0 && lines[i - 1]!.end !== line.start)) return 0;
   }
   return kept;
 }
@@ -602,123 +472,26 @@ function eligible(paragraph: OoxmlNode): paragraph is OoxmlElement {
   );
 }
 
-/** The context tag of an eligible paragraph, or undefined. */
-function eligibleTag(index: EditIndex, key: string, request: Request): string | undefined {
-  const paragraph = request.paragraph;
-  if (!eligible(paragraph)) return;
-  const v = index.variant(paragraph, key);
-  return v && contextTag(v, request);
-}
-
-function countId(index: EditIndex, id: string, delta: number): void {
-  const count = (index.ids.get(id) ?? 0) + delta;
-  if (count > 0) index.ids.set(id, count);
-  else index.ids.delete(id);
-}
-
 /**
- * Store `revision` of `paragraph` as the newest entry of its tag. `edited`
- * gives it the edited slot, which holds `paragraph` strongly. A full index
- * evicts its oldest entry other than that slot.
+ * The lines of a paragraph after an edit: those of the break before that the edit leaves, and new
+ * ones between them. `lines` broke `before` with the inputs of `request`, and only the content of
+ * the paragraph is another one. The lines must be frozen, as {@link frozenLine} leaves them.
+ * Undefined to break in full. `breakTail` breaks the request from its `flow.startOffset`.
  */
-function remember(
-  index: EditIndex,
-  revision: Revision,
-  paragraph: OoxmlElement,
-  edited: boolean
-): void {
-  const { revisions } = index;
-  // The tag starts with the paragraph id, so a replaced entry has the same id.
-  if (!revisions.delete(revision.tag)) countId(index, revision.id, 1);
-  revisions.set(revision.tag, revision);
-  if (edited) index.editedTag = revision.tag;
-  // The slot follows the entry of its tag, also when an unchanged copy
-  // replaces it, so it never keeps a paragraph that no entry names.
-  if (revision.tag === index.editedTag) index.editedParagraph = paragraph;
-  if (revisions.size <= MAX_REVISIONS) return;
-  for (const [tag, oldest] of revisions) {
-    if (tag === index.editedTag) continue;
-    revisions.delete(tag);
-    countId(index, oldest.id, -1);
-    return;
-  }
-}
-
-function revisionOf(
-  index: EditIndex,
-  tag: string,
-  request: Request,
-  key: string,
-  lines: readonly PendingLine[]
-): Revision {
-  const id = request.paragraphId;
-  const revision = { paragraph: weakRefOf(request.paragraph as OoxmlElement), key, id, tag };
-  index.breaks.set(lines, revision);
-  return revision;
-}
-
-/**
- * The main cache returned `lines` for a paragraph. After Undo or Redo these
- * are the lines of an earlier revision, so that revision becomes the entry of
- * its tag again, and the next edit compares with it. Only a tag that still
- * has an entry changes: an evicted paragraph stays out.
- */
-export function noteCachedParagraphLines(
-  cache: ParagraphLayoutCache<readonly PendingLine[]>,
-  lines: readonly PendingLine[]
-): void {
-  const index = indexes.get(cache);
-  const revision = index?.breaks.get(lines);
-  if (!index || !revision) return;
-  const current = index.revisions.get(revision.tag);
-  if (!current || current === revision) return;
-  const paragraph = revision.paragraph.deref();
-  if (paragraph && paragraph !== current.paragraph.deref())
-    remember(index, revision, paragraph, true);
-}
-
-/**
- * Remember a complete break of `request` under `key`, for the next revision of
- * the same paragraph. Only a paragraph long enough to keep lines takes an entry.
- */
-export function rememberEditedParagraph(
-  cache: ParagraphLayoutCache<readonly PendingLine[]>,
-  key: string,
-  request: Request,
-  lines: readonly PendingLine[]
-): void {
-  const index = indexes.get(cache);
-  if (!index || lines.length < MIN_KEPT_LINES + 2) return;
-  const tag = eligibleTag(index, key, request);
-  if (!tag) return;
-  // A full break after a change to the content, for example an edit before
-  // the kept lines, still marks the paragraph as the one being edited. An
-  // entry whose paragraph was collected was another node, so it counts as an
-  // edit too: the next key then has a strong previous revision.
-  const paragraph = request.paragraph as OoxmlElement;
-  const previous = index.ids.has(request.paragraphId) ? index.revisions.get(tag) : undefined;
-  const before = previous?.paragraph.deref();
-  const edited =
-    previous !== undefined &&
-    before !== paragraph &&
-    (before === undefined || !sameNode(before, paragraph));
-  remember(index, revisionOf(index, tag, request, key, lines), paragraph, edited);
-}
-
-/** The lines of the break before that the edit at `edit` keeps, and new ones between them. */
-function linesFromEdit(
+export function linesAfterEdit(
   before: OoxmlElement,
   lines: readonly PendingLine[],
   request: Request,
-  edit: number,
-  breakTail: (request: Request) => readonly PendingLine[],
-  least: number
+  breakTail: (request: Request) => readonly PendingLine[]
 ): readonly PendingLine[] | undefined {
-  const after = request.paragraph as OoxmlElement;
-  const above = keptLines(lines, after, edit, least);
+  const after = request.paragraph;
+  if (!eligible(before) || !eligible(after) || !breaksLineByLine(request)) return;
+  const [old, now] = [paragraphPropertiesOf(before), paragraphPropertiesOf(after)];
+  if (old !== now && !(old && now && sameNode(old, now))) return;
+  const edit = firstDifference(before, after);
+  const kept = keptLines(lines, after, edit);
   const below = linesBelow(lines, before, after, edit);
-  if (!above && !below) return;
-  const kept = above ?? 0;
+  if (kept === 0 && !below) return;
   const startOffset = kept > 0 ? lines[kept]!.start : 0;
   const stopsAfter = (line: PendingLine): boolean =>
     below !== null && below.at.has(line.end) && plainLineEnd(line);
@@ -744,54 +517,4 @@ function linesFromEdit(
     ...broken.map(frozenLine),
     ...lines.slice(from).map((line) => movedLine(line, below!.by)),
   ];
-}
-
-/**
- * The same without a cache, for a caller that holds the break before: `lines` broke `before`
- * with the inputs of `request`, and only the content of the paragraph is another one. The lines
- * must be frozen, as {@link frozenLine} leaves them.
- */
-export function linesAfterEdit(
-  before: OoxmlElement,
-  lines: readonly PendingLine[],
-  request: Request,
-  breakTail: (request: Request) => readonly PendingLine[]
-): readonly PendingLine[] | undefined {
-  const after = request.paragraph;
-  if (!eligible(before) || !eligible(after) || !breaksLineByLine(request)) return;
-  const [old, now] = [paragraphPropertiesOf(before), paragraphPropertiesOf(after)];
-  if (old !== now && !(old && now && sameNode(old, now))) return;
-  return linesFromEdit(before, lines, request, firstDifference(before, after), breakTail, 1);
-}
-
-/**
- * Lines for `request` that keep the start of the previous revision's break of
- * the same paragraph, or undefined. `breakTail` breaks the request from its
- * `flow.startOffset`. The result becomes the entry for the next revision.
- */
-export function editedParagraphLines(
-  cache: ParagraphLayoutCache<readonly PendingLine[]>,
-  key: string,
-  request: Request,
-  breakTail: (request: Request) => readonly PendingLine[]
-): readonly PendingLine[] | undefined {
-  const index = indexes.get(cache);
-  if (!index?.ids.has(request.paragraphId)) return;
-  const tag = eligibleTag(index, key, request);
-  const previous = tag === undefined ? undefined : index.revisions.get(tag);
-  const before = previous?.paragraph.deref();
-  if (!tag || !previous || !before || before === request.paragraph) return;
-  const lines = readOnlyBreakCache(cache)?.get(previous.key);
-  // The lines must be the break that `previous` stored. Another break stored
-  // under the same key later has no known relation to `before`.
-  if (!lines || index.breaks.get(lines) !== previous) return;
-  const after = request.paragraph as OoxmlElement;
-  const edit = firstDifference(before, after);
-  const result = linesFromEdit(before, lines, request, edit, breakTail, MIN_KEPT_LINES);
-  if (!result) return;
-  // An unchanged copy of the paragraph (a new node with the same content)
-  // differs nowhere before its end, and takes no edited slot.
-  const edited = Number.isFinite(edit);
-  remember(index, revisionOf(index, tag, request, key, result), after, edited);
-  return result;
 }
