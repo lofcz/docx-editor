@@ -650,7 +650,7 @@ export function replaceChildren(
     ? comparedWindow(target.children, children)
     : { first: 0, oldPast: target.children.length, newPast: children.length };
   return replaceWindow(part, target, children, window, options, (next) =>
-    comparedByWriter(`replaceChildren of ${target.localName}`, target.children, next)
+    comparedByWriter(target.children, next)
   );
 }
 

@@ -73,18 +73,17 @@ export function recordChildSplices(
   to.depth = cut ? 0 : from.depth + 1;
 }
 
-const comparisons = new Map<string, number>();
+let comparisons = 0;
 /**
- * How often two long lists were compared, by who asked. The edit primitives that know the place
- * of their edit are not here; tests hold which edits stay out.
+ * How often two long lists were compared because no writer said what changed. The edit primitives
+ * know the place of their edit; tests hold which edits stay out.
  * @internal
  */
-export const childListComparisons = (): ReadonlyMap<string, number> => new Map(comparisons);
+export const childListComparisons = (): number => comparisons;
 
 /** The splices of a writer that built its list itself and does not say what changed in it. */
-export function comparedByWriter(writer: string, previous: Children, next: Children): ChildSplices {
-  if (Math.max(previous.length, next.length) >= MIN_RECORDED_CHILDREN)
-    comparisons.set(writer, (comparisons.get(writer) ?? 0) + 1);
+export function comparedByWriter(previous: Children, next: Children): ChildSplices {
+  if (Math.max(previous.length, next.length) >= MIN_RECORDED_CHILDREN) comparisons += 1;
   return comparedChildren(previous, next);
 }
 
@@ -100,7 +99,7 @@ export function childSplices(previous: Children, next: Children): ChildSplices {
   const found = pathBetween(to, from) ?? reversed(pathBetween(from, to));
   const splices = found
     ? exact(found, previous, next)
-    : comparedByWriter('without a record', previous, next);
+    : comparedByWriter(previous, next);
   addStep(to, from, splices);
   return splices;
 }

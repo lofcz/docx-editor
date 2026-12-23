@@ -47,9 +47,6 @@ function edited(part: OoxmlPart, index: number): OoxmlPart {
   return result.part;
 }
 
-const compared = (): number =>
-  [...childListComparisons().values()].reduce((sum, count) => sum + count, 0);
-
 /** The answer of a plain comparison of the two lists. */
 const different = (previous: readonly OoxmlNode[], next: readonly OoxmlNode[]) =>
   next.flatMap((node, index) => (node === previous[index] ? [] : [index]));
@@ -149,6 +146,7 @@ describe('splices of a child list', () => {
     if (!result.ok) throw new Error('The edit was refused');
     return result.part;
   };
+  let wholeLists = 0;
   /** One edit through a random primitive. */
   function step(part: OoxmlPart): OoxmlPart {
     const blocks = blocksOf(part);
@@ -172,6 +170,7 @@ describe('splices of a child list', () => {
         );
       case 3: {
         // A writer that hands over a whole list, changed at both ends.
+        wholeLists += 1;
         const list = blocks.slice(2);
         list.splice(random(list.length), 1 + random(3), paragraph(blocks[0]!));
         return taken(replaceChildren(part, body, [paragraph(blocks[1]!), ...list], defer));
@@ -182,8 +181,8 @@ describe('splices of a child list', () => {
   }
 
   test('random edits, commits and undone states give the change between any two of them', () => {
-    const before = compared();
-    const wholeBefore = childListComparisons().get('replaceChildren of body') ?? 0;
+    const before = childListComparisons();
+    wholeLists = 0;
     const committed = [document(260)];
     for (let commit = 0; commit < 120; commit += 1) {
       const base = committed[random(5) === 0 ? random(committed.length) : committed.length - 1]!;
@@ -199,8 +198,8 @@ describe('splices of a child list', () => {
       committed.push(part);
     }
     // Only the writer that hands over a whole list compares.
-    const whole = childListComparisons().get('replaceChildren of body') ?? 0;
-    expect(compared() - before).toBe(whole - wholeBefore);
+    expect(wholeLists).toBeGreaterThan(0);
+    expect(childListComparisons() - before).toBe(wholeLists);
     for (let pair = 0; pair < 200; pair += 1) {
       const a = blocksOf(committed[random(committed.length)]!);
       const b = blocksOf(committed[random(committed.length)]!);
@@ -219,10 +218,10 @@ describe('splices of a child list', () => {
           ? removeNode(part, blocks[at]!.id, defer)
           : insertChildren(part, part.root.children[0]!.id, at, [paragraph(blocks[0]!)], defer)
       );
-      const before = compared();
+      const before = childListComparisons();
       const { first, oldPast, newPast } = changedWindow(blocks, blocksOf(part));
       expect({ first, oldPast, newPast }).toEqual(comparedWindow(blocks, blocksOf(part)));
-      expect(compared()).toBe(before);
+      expect(childListComparisons()).toBe(before);
     }
     expect(changedWindow(blocksOf(part), [...blocksOf(part)])).toEqual({
       first: blocksOf(part).length,
@@ -295,24 +294,24 @@ describe('splices of a child list', () => {
   test('a list without a record is compared once', () => {
     const list = blocksOf(document(100));
     const other = [...list.slice(0, 20), paragraph(list[0]!), ...list.slice(40), list[30]!];
-    const before = compared();
+    const before = childListComparisons();
     const splices = childSplices(list, other);
     expect(splices).toEqual([
       { from: 20, to: 40, nextFrom: 20, nextTo: 21 },
       { from: 100, to: 100, nextFrom: 81, nextTo: 82 },
     ]);
     expect(childSplices(other, list)).toEqual(reverseSplices(splices));
-    expect(compared()).toBe(before + 1);
+    expect(childListComparisons()).toBe(before + 1);
   });
 
   test('three thousand edits of one transaction are one step after the commit', () => {
     const base = document(3000);
     let part = base;
     for (let at = 0; at < 3000; at += 1) part = edited(part, (at * 7) % 3000);
-    const before = compared();
+    const before = childListComparisons();
     expect(commitChildSplices(blocksOf(base), blocksOf(part))).toEqual([
       { from: 0, to: 3000, nextFrom: 0, nextTo: 3000 },
     ]);
-    expect(compared()).toBe(before);
+    expect(childListComparisons()).toBe(before);
   });
 });

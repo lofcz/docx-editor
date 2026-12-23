@@ -4,7 +4,7 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 import { expect, test } from 'bun:test';
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import { openTreeSessionView } from '../../binding/tree-session.ts';
-import { rowBoxesTestRecorder } from '../../layout/boxes/table-row-boxes.ts';
+import { watchedRows } from '../../layout/boxes/__tests__/watched-rows.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
 import { declaredFontFamilies, firstOpeningLimit } from '../resolver-glyph-font-families.ts';
 import {
@@ -139,12 +139,12 @@ function mount(progressiveOpen: boolean, prefix = cover) {
 }
 
 test('the cover takes input before any row is laid out and yields the same complete pages', () => {
-  const laidOut = rowBoxesTestRecorder();
+  const laidOut = watchedRows();
   try {
     const sliced = mount(true);
     try {
       expect(progressiveOpenPending(sliced)).toBe(true);
-      expect(laidOut.rows).toBe(0);
+      expect(laidOut).not.toHaveBeenCalled();
       expect(
         sliced
           .layout()
@@ -154,13 +154,13 @@ test('the cover takes input before any row is laid out and yields the same compl
       putCaret(sliced, 8);
       sliced.type('!');
       expect(sliced.session.bodyText()).toContain('Contract!');
-      expect(laidOut.rows).toBe(0);
+      expect(laidOut).not.toHaveBeenCalled();
       expect(continueProgressiveOpen(sliced, 0)).toBe(false);
       sliced.undo();
       expect(sliced.session.bodyText()).not.toContain('Contract!');
       sliced.redo();
       expect(completeProgressiveOpen(sliced)).toBe(true);
-      expect(laidOut.rows).toBeGreaterThan(0);
+      expect(laidOut).toHaveBeenCalled();
       const full = mount(false);
       try {
         putCaret(full, 8);
@@ -175,6 +175,6 @@ test('the cover takes input before any row is laid out and yields the same compl
       sliced.destroy();
     }
   } finally {
-    laidOut.dispose();
+    laidOut.mockRestore();
   }
 }, 30_000);

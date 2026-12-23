@@ -12,7 +12,6 @@ import {
   type SemanticLayout,
 } from '../index.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
-import { cellParagraphUpdateTestRecorder } from '../table-paragraph-update.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const measurer = createFixedMeasurer(6, 14);
@@ -124,9 +123,8 @@ test('a letter in a cell that moves no line fills no page', () => {
 }, 60_000);
 
 test('letters in the cells of any table give the pages of a fresh layout', () => {
-  const recorder = cellParagraphUpdateTestRecorder();
   const cache = createParagraphLayoutCache<never>({ maxEntries: 2000 });
-  let keys = 0;
+  let [keys, still] = [0, 0];
   for (let seed = 1; seed <= 12; seed += 1) {
     const random = randomFrom(seed);
     const xml = `<w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>Before</w:t></w:r></w:p>${table(random)}<w:p/></w:body></w:document>`;
@@ -149,9 +147,10 @@ test('letters in the cells of any table give the pages of a fresh layout', () =>
       part = applied.part;
       keys += 1;
       const { pages } = lay(revision, { session, cache });
+      if (session.story!.flow.filled === 0) still += 1;
       expect({ seed, revision, pages }).toEqual({ seed, revision, pages: lay(revision).pages });
     }
   }
-  expect(recorder.updates).toBeGreaterThan(keys / 3);
-  recorder.dispose();
+  // The new text of the cell took the place of the old one.
+  expect(still).toBeGreaterThan(keys / 3);
 }, 60_000);

@@ -104,22 +104,6 @@ const asksHeightAlone = ({ cells }: SemanticTableRow): boolean =>
       !blocks.some((block) => paragraphContentFlags(block) & DRAWING)
   );
 
-let laidOut: { rows: number } | null = null;
-
-/** @internal Counts the whole rows that are laid out, for tests that must see them kept. */
-export function rowBoxesTestRecorder(): { readonly rows: number; dispose(): void } {
-  const counts = { rows: 0 };
-  laidOut = counts;
-  return {
-    get rows() {
-      return counts.rows;
-    },
-    dispose() {
-      if (laidOut === counts) laidOut = null;
-    },
-  };
-}
-
 export class TableRowBoxes {
   private readonly boxes = new Map<string, RowBox[]>();
   /** The names of the lines of the row that is laid out now. */
@@ -196,6 +180,19 @@ export class TableRowBoxes {
     for (const id of this.boxes.keys()) if (!rows.has(id)) this.boxes.delete(id);
   }
 
+  /** The whole row with its top at 0, and the names of its lines. */
+  private layOut(
+    row: SemanticTableRow,
+    { cols, left, cellSpacingPt }: RowGrid,
+    deps: TableFlowDeps,
+    asRepeat: boolean
+  ) {
+    const breakKeys: string[] = (this.heard = []);
+    const at0 = layoutRowFragment(row, cols, left, 0, asRepeat, 0, deps, cellSpacingPt);
+    this.heard = null;
+    return { at0, breakKeys };
+  }
+
   private boxOf(
     row: SemanticTableRow,
     grid: RowGrid,
@@ -217,11 +214,7 @@ export class TableRowBoxes {
         (box.row === row || sameTableRow(box.row, row))
     );
     if (known) return known;
-    const { cols, left, cellSpacingPt } = grid;
-    if (laidOut) laidOut.rows += 1;
-    const breakKeys: string[] = (this.heard = []);
-    const at0 = layoutRowFragment(row, cols, left, 0, asRepeat, 0, deps, cellSpacingPt);
-    this.heard = null;
+    const { at0, breakKeys } = this.layOut(row, grid, deps, asRepeat);
     if (at0.remainder) return null;
     const box: RowBox = { ...grid, row, asRepeat, own, breakKeys, at0, placed: at0 };
     // Another way of the same row stays; the same way of a row that changed goes.

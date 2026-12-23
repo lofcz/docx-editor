@@ -138,22 +138,6 @@ function inPlaceOf(
   };
 }
 
-let observer: { updates: number } | null = null;
-
-/** @internal Counts the paragraphs that took the place of the old one, for tests. */
-export function cellParagraphUpdateTestRecorder(): { readonly updates: number; dispose(): void } {
-  const counts = { updates: 0 };
-  observer = counts;
-  return {
-    get updates() {
-      return counts.updates;
-    },
-    dispose() {
-      if (observer === counts) observer = null;
-    },
-  };
-}
-
 /** The part of the table with the new paragraph where the old one stood, or null. */
 function textInPlace(
   fragment: TableFragmentRecord,
@@ -193,7 +177,6 @@ function textInPlace(
   );
   const next = placed && inPlaceOf(old, placed);
   if (!next) return null;
-  if (observer) observer.updates += 1;
   const cells = oldRow.cells.slice();
   const blocks = oldCell.blocks.slice();
   blocks[at] = next;

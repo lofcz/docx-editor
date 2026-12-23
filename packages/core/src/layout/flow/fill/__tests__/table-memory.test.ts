@@ -4,7 +4,7 @@ import { expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlElement, type OoxmlNode } from '@docx-editor.dev/core/store';
 import { applyTreeOp } from '../../../../store/store/tree-op-apply.ts';
 import type { TreeDocOp } from '../../../../store/store/tree-ops.ts';
-import { rowBoxesTestRecorder } from '../../../boxes/table-row-boxes.ts';
+import { watchedRows } from '../../../boxes/__tests__/watched-rows.ts';
 import {
   createFixedMeasurer,
   createLayoutSession,
@@ -122,11 +122,12 @@ test('another value of one cell, and another paragraph in one, leave the other r
   };
   for (const [name, edit] of Object.entries(edits)) {
     edit();
-    const recorder = rowBoxesTestRecorder();
+    const rows = watchedRows();
     const { pages } = document.live();
-    recorder.dispose();
+    const laidOut = rows.mock.calls.length;
+    rows.mockRestore();
     expect(plain(pages)).toEqual(plain(document.fresh().pages));
-    expect([name, recorder.rows]).toEqual([name, 1]);
+    expect([name, laidOut]).toEqual([name, 1]);
     for (let index = 0; index < at; index += 1)
       expect([name, index, pages[index] === before[index]]).toEqual([name, index, true]);
     before = pages;
@@ -149,10 +150,11 @@ function rowsLaidOut(rows: number): { readonly key: number; readonly enter: numb
   const paragraphs = paragraphsOf(document.root());
   const counted = (op: TreeDocOp): number => {
     document.edit(op);
-    const recorder = rowBoxesTestRecorder();
+    const watched = watchedRows();
     document.live();
-    recorder.dispose();
-    return recorder.rows;
+    const laidOut = watched.mock.calls.length;
+    watched.mockRestore();
+    return laidOut;
   };
   const inCell = paragraphs.filter(({ inTable }) => inTable)[10]!.id;
   const text = 'a longer text that takes one more line in its cell ';
