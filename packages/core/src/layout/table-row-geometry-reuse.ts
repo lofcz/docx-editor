@@ -54,18 +54,10 @@ import { MIN_CELL_BOX_PT, sumCols, type TableFlowDeps } from './semantic-table-l
 import type { ParagraphLayoutInputs } from './style-cascade.ts';
 import { sharedCellContentInsets } from './cell-content-insets-memo.ts';
 import { cellFlowBox } from './table-cell-text-direction.ts';
-import { loneRestartFloorsRow } from './table-unsized-row-floor.ts';
 import { cellReservedMarkHeights } from './table-cell-end-mark.ts';
-import { authoredRowMinimumFloorPt } from './table-row-minimum-insets.ts';
-import { shiftBlocks } from './table-fragment-finalize.ts';
-import {
-  cellAlignmentRoom,
-  cellAlignmentShift,
-  cellParagraphFirstTop,
-} from './table-row-vertical.ts';
+import { cellParagraphFirstTop } from './table-row-vertical.ts';
 import type { CellContentInsets } from './table-cell-geometry.ts';
 import type {
-  BlockFragmentRecord,
   LineRecord,
   ParagraphFragmentRecord,
   TableCellFragmentRecord,
@@ -821,177 +813,9 @@ export function moveRowToWidths(
     movedRowsObserver.moved += 1;
     if (compact) movedRowsObserver.compact += 1;
   }
-  return { ...placed, cells, box: { ...placed.box, x: left, width: geometry.total } };
-}
-
-/** Why a row at a new top was placed fresh; see `shiftedRowsTestRecorder`. */
-export type ShiftedRowRefusal = 'fields' | 'record' | 'row' | 'height' | 'cell' | 'floor';
-
-let shiftedRowsObserver: {
-  moved: number;
-  compact: number;
-  refused: Record<ShiftedRowRefusal, number>;
-} | null = null;
-
-/** @internal Counts rows rebuilt at a new top and refusals by first reason, for tests and probes. */
-export function shiftedRowsTestRecorder(): {
-  readonly moved: number;
-  readonly compact: number;
-  readonly refused: Readonly<Record<ShiftedRowRefusal, number>>;
-  dispose(): void;
-} {
-  const observer = {
-    moved: 0,
-    compact: 0,
-    refused: { fields: 0, record: 0, row: 0, height: 0, cell: 0, floor: 0 },
-  };
-  shiftedRowsObserver = observer;
   return {
-    get moved() {
-      return observer.moved;
-    },
-    get compact() {
-      return observer.compact;
-    },
-    get refused() {
-      return observer.refused;
-    },
-    dispose() {
-      if (shiftedRowsObserver === observer) shiftedRowsObserver = null;
-    },
-  };
-}
-
-/** Count one refusal; returns null for the caller to return. */
-export function noteShiftedRowRefusal(reason: ShiftedRowRefusal): null {
-  if (shiftedRowsObserver) shiftedRowsObserver.refused[reason] += 1;
-  return null;
-}
-
-/**
- * `placed` (a row of an earlier layout) at new widths and the new row top `top`: the record and
- * bottom a fresh complete `layoutRowFragment(row, cols, left, top)` gives, or null.
- *
- * Each cell comes from `moveCellParagraph` at `top`. The row then repeats the vertical steps of
- * `layoutRowFragmentBounded` for an unbounded row with no merge, no wrap zones and no spacing:
- * each cell's bottom from its mark floor and content, the row bottom, the `w:trHeight` atLeast
- * floor (`authoredRowMinimumFloorPt`), the row height, and vertical alignment through
- * `shiftBlocks`. Multi-term expressions come from `table-row-vertical.ts`, shared with row
- * placement; the rest are single operations or `Math.min`/`Math.max`.
- */
-export function moveRowToTop(
-  row: SemanticTableRow,
-  placed: TableRowFragmentRecord,
-  cols: readonly number[],
-  left: number,
-  top: number,
-  deps: TableFlowDeps,
-  compact?: readonly CellWidthPlacement[]
-): { readonly record: TableRowFragmentRecord; readonly bottom: number } | null {
-  if (
-    row.isHeader ||
-    placed.isHeaderRepeat ||
-    placed.isContinuation ||
-    placed.hasContinuation ||
-    row.cells.length === 0 ||
-    row.cells.length !== placed.cells.length ||
-    (compact && compact.length !== row.cells.length) ||
-    !deps.cache
-  )
-    return noteShiftedRowRefusal('row');
-  // An exact row clips to its authored box, a branch this does not repeat.
-  if (row.height.rule === 'exact') return noteShiftedRowRefusal('height');
-  // A lone merge restart can floor its row above the content (`unsizedRowFloorPt`).
-  if (loneRestartFloorsRow(row)) return noteShiftedRowRefusal('floor');
-  const geometry = columnGeometryOf(cols);
-  const context: MoveContext = {
-    deps,
-    cache: deps.cache,
-    measurer: identityOf(deps.measurer),
-    styleCascade: identityOf(deps.styleCascade),
-    revisionAuthorFilter: identityOf(deps.revisionAuthorFilter),
-    cols,
-    geometry,
-    left,
-  };
-  const entries: { cell: SemanticTableRow['cells'][number]; moved: MovedParagraph }[] = [];
-  const bottoms: number[] = [];
-  let rowBottom = top;
-  for (let index = 0; index < row.cells.length; index += 1) {
-    const cell = row.cells[index]!;
-    const before = placed.cells[index]!;
-    if (
-      cell.id !== before.id ||
-      cell.vMergeContinue ||
-      cell.textDirection !== 'horizontal' ||
-      before.rowSpan !== 1 ||
-      before.paintInert
-    )
-      return noteShiftedRowRefusal('cell');
-    const moved = moveCellParagraph(cell, before, context, top, compact?.[index]);
-    if (!moved) return noteShiftedRowRefusal('cell');
-    // A complete paragraph cell: its mark floor applies when its box has height.
-    const { markFloor } = cellReservedMarkHeights(cell, moved.flowWidth, deps, {
-      vertical: false,
-      markSizedRow: false,
-    });
-    const appliedMarkFloor = moved.block.box.height > 0 ? markFloor : 0;
-    const cellBottom = Math.min(
-      Number.POSITIVE_INFINITY,
-      Math.max(top + appliedMarkFloor, moved.contentBottom + moved.insets.bottom)
-    );
-    if (cellBottom > rowBottom) rowBottom = cellBottom;
-    entries.push({ cell, moved });
-    bottoms.push(cellBottom);
-  }
-  rowBottom = Math.min(Number.POSITIVE_INFINITY, Math.max(rowBottom, top));
-  for (const needed of bottoms)
-    if (needed > rowBottom && needed <= Number.POSITIVE_INFINITY + 0.001) rowBottom = needed;
-  // Placement gives a row nothing raised its floor (`unsizedRowFloorPt`); this does not repeat it.
-  if (rowBottom <= top + 0.001) return noteShiftedRowRefusal('floor');
-  rowBottom = Math.min(Number.POSITIVE_INFINITY, rowBottom);
-  const authoredFloorPt =
-    row.height.rule === 'atLeast'
-      ? authoredRowMinimumFloorPt(
-          row.height.valuePt,
-          entries.map((entry) => ({ cell: entry.cell, insets: entry.moved.insets })),
-          deps.cellMinimumContentInsets
-        )
-      : 0;
-  const minBottom = top + Math.max(authoredFloorPt, 0);
-  if (minBottom > rowBottom && minBottom <= Number.POSITIVE_INFINITY + 0.001) rowBottom = minBottom;
-  rowBottom = Math.min(Number.POSITIVE_INFINITY, rowBottom);
-  const rowHeight = Math.max(0, rowBottom - top);
-  const cells = entries.map(({ cell, moved }, index): TableCellFragmentRecord => {
-    let blocks: BlockFragmentRecord[] = [moved.block];
-    if (cell.vAlign !== 'top') {
-      const contentHeight = moved.contentBottom - moved.contentTop;
-      const available = cellAlignmentRoom(
-        rowHeight,
-        moved.insets.top,
-        moved.insets.bottom,
-        contentHeight
-      );
-      if (available > 0) blocks = shiftBlocks(blocks, cellAlignmentShift(cell.vAlign, available));
-    }
-    // A fresh placement has no borders yet; finalize adds them, at the end, as it does there.
-    const { borders: _borders, ...unresolved } = placed.cells[index]!;
-    return {
-      ...unresolved,
-      blocks,
-      box: { x: moved.x, y: top, width: moved.width, height: rowHeight },
-    };
-  });
-  if (shiftedRowsObserver) {
-    shiftedRowsObserver.moved += 1;
-    if (compact) shiftedRowsObserver.compact += 1;
-  }
-  return {
-    record: {
-      ...placed,
-      cells,
-      box: { x: left, y: top, width: geometry.total, height: rowHeight },
-    },
-    bottom: rowBottom,
+    ...placed,
+    cells,
+    box: { ...placed.box, x: left, width: geometry.total },
   };
 }

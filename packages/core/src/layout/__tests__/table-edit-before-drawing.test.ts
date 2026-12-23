@@ -4,13 +4,12 @@ import { readTableStructure } from '../semantic-table.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { applyTreeOp } from '../../store/index.ts';
-import { tablePageRestartTestRecorder } from '../table-page-restart.ts';
 import { expect, test } from 'bun:test';
 import type { OoxmlElement } from '../../store/index.ts';
 
 for (const at of [0, 36, 51, 'after'] as const)
   for (const wraps of [true, false]) {
-    test(`a table restart before drawing ${at} preserves the anchor (wrap ${wraps})`, () => {
+    test(`an edit in a table with drawing ${at} preserves the anchor (wrap ${wraps})`, () => {
       const anch = squareAnchorAtLeft({ text: 'A' });
       const xml = wraps ? anch : anch.replace(/<wp:wrapSquare [^>]*\/>/, '<wp:wrapNone/>');
       const anchor = xml.split('<w:body>')[1]!.split('</w:body>')[0]!;
@@ -41,13 +40,8 @@ for (const at of [0, 36, 51, 'after'] as const)
         text: 'grows '.repeat(34),
       });
       if (!edit.ok) throw Error(edit.reason);
-      const rec = tablePageRestartTestRecorder();
       let warm;
-      try {
-        warm = lay(edit.part, 15, opt);
-      } finally {
-        rec.dispose();
-      }
+      warm = lay(edit.part, 15, opt);
       const expected = lay(edit.part, 15, {
         inlineDrawingLayout: layoutContext(edit.part),
         drawingLayoutEpoch: 'constant',
@@ -57,8 +51,5 @@ for (const at of [0, 36, 51, 'after'] as const)
       expect(warm.pages.length).toBeGreaterThan(initial.pages.length);
       const firstDrawingPage = initial.pages.findIndex((page) => page.anchoredDrawings?.length);
       expect(firstDrawingPage).toBeGreaterThanOrEqual(0);
-      expect(rec.keptPages).toBeLessThanOrEqual(firstDrawingPage);
-      expect(rec.restarts).toBe(wraps || at === 0 ? 0 : 1);
-      expect(rec.fallbacks).toBe(0);
     });
   }

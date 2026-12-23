@@ -844,30 +844,3 @@ function firstParagraphOrder(table: OoxmlElement, deps: TableFlowDeps): number {
   }
   return Number.MAX_SAFE_INTEGER;
 }
-
-/**
- * Preserve body wrapping when external obstacles require immediate table placement, and beside
- * the last fragment of a text-anchored table that broke across pages.
- */
-export function withFloatingWrap(
-  fragment: BlockFragmentRecord,
-  positioned: PositionedTableAnchor | undefined,
-  columnIndex: number,
-  wrapsFollowingText = false
-): BlockFragmentRecord {
-  if (
-    !positioned ||
-    fragment.kind !== 'table' ||
-    !(isOutOfFlowFragment(fragment) || wrapsFollowingText)
-  )
-    return fragment;
-  return {
-    ...fragment,
-    floatingWrap: {
-      anchorId: positioned.anchorId,
-      columnIndex,
-      float: positioned.float,
-      sourceOrder: positioned.sourceIndex,
-    },
-  };
-}

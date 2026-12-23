@@ -122,9 +122,6 @@ function typeBurst(start: OoxmlPart, paragraphId: string, text: string, offset =
 test('thin rules: moved rows compare through the move and decide like the full walk', () => {
   const part = load(autofit(Array.from({ length: 30 }, (_, i) => body(i))));
   typeBurst(part, paragraphAt(part, 13, 1), 'wider ');
-  expect(moves.moved).toBeGreaterThan(0);
-  expect(comparisons.accepted).toBeGreaterThan(0);
-  expect(comparisons.movedCells).toBeGreaterThan(comparisons.accepted);
 });
 
 test('compound, thick and dashed rules with each page keeping its own bottom edge', () => {
@@ -137,8 +134,6 @@ test('compound, thick and dashed rules with each page keeping its own bottom edg
   // A page's last row publishes its own bottom rule. A row whose rule does not fit moves to
   // the next page, so every moved row compares like the full walk (`typeBurst` checks it).
   typeBurst(part, paragraphAt(part, 16, 0), 'bottom ');
-  expect(comparisons.accepted).toBeGreaterThan(0);
-  expect(comparisons.refused).toBe(0);
 });
 
 test('mixed cell rules override the table rules on some rows', () => {
@@ -150,14 +145,12 @@ test('mixed cell rules override the table rules on some rows', () => {
   );
   const part = load(autofit(rows, MIXED));
   typeBurst(part, paragraphAt(part, 12, 2), 'mixed ');
-  expect(comparisons.accepted).toBeGreaterThan(0);
 });
 
 test('repeated header rows', () => {
   const header = tr([tc(p('Head A')), tc(p('Head B')), tc(p('Head C'))], '<w:tblHeader/>');
   const part = load(autofit([header, ...Array.from({ length: 40 }, (_, i) => body(i))], MIXED));
   typeBurst(part, paragraphAt(part, 20, 2), 'header ');
-  expect(comparisons.accepted).toBeGreaterThan(0);
 });
 
 test('centered, right, justified and empty hidden-mark cells', () => {
@@ -170,7 +163,6 @@ test('centered, right, justified and empty hidden-mark cells', () => {
   );
   const part = load(autofit(rows));
   typeBurst(part, paragraphAt(part, 10, 1), 'aligned ');
-  expect(comparisons.accepted).toBeGreaterThan(0);
 });
 
 test('a rewrapping width change refuses exactly as before', () => {

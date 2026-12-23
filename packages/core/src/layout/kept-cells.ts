@@ -20,7 +20,6 @@ import {
 import { carryPageParagraphNames } from './story-fragments.ts';
 import { carryTableAutofitScope } from './table-autofit-context.ts';
 import { carryPageTableContributions } from './table-caret-context.ts';
-import { carryTableTextUpdate } from './table-page-restart.ts';
 import { updateTableText } from './table-text-update.ts';
 import { registerTableWidthReuseScope } from './table-width-reuse-scope.ts';
 
@@ -77,7 +76,6 @@ export function pagesWithCellText(
   const width = blocks.contentWidth;
   const update = updateTableText(before, after, near, width, deps, undefined, false, true);
   if (!update || update.lineDelta !== 0) return null;
-  carryTableTextUpdate(near, after.id, update.replacements, update.textStructure, 0);
   const changed = new Map<number, PageRecord>();
   for (const [at, page] of update.pages.entries()) {
     const old = near[at]!;

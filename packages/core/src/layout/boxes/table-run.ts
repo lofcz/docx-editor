@@ -2,10 +2,9 @@
 // (`table-flow-pagination.ts`). It opens where the page starts and pauses where the page ends.
 
 import type { BlockFragmentRecord, TableFragmentRecord } from '../semantic-records.ts';
-import type { TableFlowCursor, TablePageOpening } from '../table-flow-cursor.ts';
+import type { TableFlowCursor, TablePageOpening, TableResume } from '../table-flow-cursor.ts';
 import { paginateTableInFlowSteps } from '../table-flow-pagination.ts';
 import { leadingHeaderRows } from '../table-header-group-start.ts';
-import type { TableResume } from '../table-page-restart.ts';
 import type { ReadHorizon } from '../table-read-horizon.ts';
 import type { TableAnchorFrames } from '../semantic-table.ts';
 import type { TableVerticalAnchorFrames } from '../table-float-position.ts';
@@ -33,7 +32,7 @@ export interface TableRunRoom extends Partial<TableFrames> {
 }
 
 /** The rows that opened on earlier pages, by what the token says of them. */
-export type TableRunStart = Omit<TableResume, 'ordinals' | 'readThrough' | 'fragmentsForRow'>;
+export type TableRunStart = Omit<TableResume, 'ordinals'>;
 
 export interface TableRun {
   /** Null when no row stands on this page. */
@@ -203,16 +202,7 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     readsRows: (read) => {
       horizon = read;
     },
-    ...(start
-      ? {
-          resume: {
-            ...start,
-            ordinals: rowOrdinals(structure),
-            readThrough: -1,
-            fragmentsForRow: 0,
-          },
-        }
-      : {}),
+    ...(start ? { resume: { ...start, ordinals: rowOrdinals(structure) } } : {}),
   };
   const steps = paginateTableInFlowSteps(table, flow);
   const run = (): TableRun['next'] => {

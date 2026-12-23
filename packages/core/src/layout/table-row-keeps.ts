@@ -39,7 +39,6 @@ import {
   type SemanticTableStructure,
 } from './semantic-table.ts';
 import {
-  DEFAULT_REVISION_DISPLAY_MODE,
   type RevisionAuthorFilter,
   type RevisionDisplayMode,
 } from './revision-projection.ts';
@@ -473,7 +472,7 @@ export function tableKeptRowSource(measure: KeptRowMeasure): KeptRowSource {
   return measure.horizon?.track(source, structure.rows.length - rows.length) ?? source;
 }
 
-/** How a body flow reads its tables, for {@link tableEndsKept} and {@link tableKeepOpening}. */
+/** How a body flow reads its tables, for {@link tableKeepOpening}. */
 export interface TableKeepFlow {
   readonly width: number;
   readonly styleCascade: StyleCascadeTable | undefined;
@@ -497,14 +496,6 @@ const structureOf = (table: OoxmlElement, at: TableKeepFlow, deps?: TableFlowDep
     // Priced at the widths placement lays it out at: the same autofit inputs.
     deps ? autofitContextOf(deps) : undefined
   );
-
-/** Whether a body table's last row keeps with the body content after the table. */
-export function tableEndsKept(block: FlowBlock, at: TableKeepFlow): boolean {
-  if (block?.kind !== 'table' || !block.table) return false;
-  const structure = structureOf(block.table, at);
-  const last = structure?.rows.at(-1);
-  return !!last && !structure!.float && rowKeepsWithNext(last, at.styleCascade);
-}
 
 interface OpeningMemo {
   readonly at: TableKeepFlow;
@@ -623,43 +614,6 @@ function measureTableKeepOpening(
   // `following` is read only when the first group reaches the end, so this group is priced.
   const group = keptRowGroup({ ...source, following: () => 0 }, 0);
   return group ? { height, throughHeight: header + group.kept } : { height };
-}
-
-/** A body flow's table keep answers, bound to its revision view and compatibility mode. */
-export interface TableKeepDecisions {
-  /** {@link tableEndsKept} at the flow's first column width. */
-  endsKept(block: FlowBlock): boolean;
-  /** {@link tableKeepOpening} at the width of the column being filled. */
-  opening(
-    block: FlowBlock,
-    width: number,
-    pageHeight: number,
-    deps: TableFlowDeps
-  ): TableKeepOpening | null;
-}
-
-/** Bind {@link tableEndsKept} and {@link tableKeepOpening} to one body flow. */
-export function tableKeepFlow(
-  options: {
-    readonly displayMode?: RevisionDisplayMode;
-    readonly revisionAuthorFilter?: RevisionAuthorFilter;
-    readonly compatibilityMode?: number;
-  },
-  width: number,
-  styleCascade: StyleCascadeTable | undefined
-): TableKeepDecisions {
-  const flow: TableKeepFlow = {
-    width,
-    styleCascade,
-    displayMode: options.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
-    authorFilter: options.revisionAuthorFilter,
-    compatibilityMode: options.compatibilityMode,
-  };
-  return {
-    endsKept: (block) => tableEndsKept(block, flow),
-    opening: (block, columnWidth, pageHeight, deps) =>
-      tableKeepOpening(block, { ...flow, width: columnWidth }, pageHeight, deps),
-  };
 }
 
 /**

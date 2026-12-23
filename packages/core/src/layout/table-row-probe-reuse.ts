@@ -14,12 +14,6 @@ import {
   type TableFlowDeps,
 } from './semantic-table-layout.ts';
 import type { SemanticTableRow } from './semantic-table.ts';
-import {
-  placementFromPrevious,
-  rememberRowPlacement,
-  previousRowRecord,
-  type PreviousRow,
-} from './table-row-placement-reuse.ts';
 import { withLines } from './table-row-geometry-reuse.ts';
 import { noteRowFactRead, rowFacts } from './table-row-facts.ts';
 
@@ -221,8 +215,6 @@ export interface RowBoxesOfTable {
 export function createRowProbeReuse(
   cols: readonly number[],
   cellSpacingPt: number,
-  /** The previous layout's rows of this table, offered after a refused table update. */
-  previous?: ReadonlyMap<string, PreviousRow>,
   /** The rows as boxes apart from the page, for a flow that fills one page. */
   boxes?: RowBoxesOfTable
 ) {
@@ -258,7 +250,6 @@ export function createRowProbeReuse(
   // In particular, preserve explicit false where no page position was supplied.
   let latest: { source: TableFlowDeps; placed: TableFlowDeps } | undefined;
   const reuse = {
-    boxes,
     placementDeps(source: TableFlowDeps, rowAtPageStart: boolean): TableFlowDeps {
       if (source.rowAtPageStart === rowAtPageStart) return source;
       if (latest?.source === source && latest.placed.rowAtPageStart === rowAtPageStart)
@@ -272,8 +263,7 @@ export function createRowProbeReuse(
       const boxed = boxes?.heightOf(row, left, deps);
       if (boxed !== undefined && boxed !== null) return boxed;
       const zones = deps.pageExclusionZones?.();
-      const reusable = !zones?.length && ordinary(row, deps);
-      if (!reusable && !singlePassRow(row)) {
+      if ((zones?.length || !ordinary(row, deps)) && !singlePassRow(row)) {
         return measureRowHeight(
           row,
           cols,
@@ -285,34 +275,22 @@ export function createRowProbeReuse(
           zones?.length ? top : undefined
         );
       }
-      // An unchanged row at its old top: the exact probe result, rebuilt for the new widths.
-      const before = reusable && cellSpacingPt === 0 ? previous?.get(row.id) : undefined;
-      const reused = before ? placementFromPrevious(row, before, cols, left, top, deps) : null;
       // Keep the real origin: translating a zero-origin probe changes floating-point geometry.
-      const result =
-        reused ??
-        layoutRowFragment(
-          row,
-          cols,
-          left,
-          top,
-          false,
-          0,
-          // An inline-only w:tr (CT_Row, ECMA-376 Part 1 §17.4.78) publishes no
-          // anchors. Keep the wp:anchor (CT_Anchor, §20.4.2.3) wrap zones at
-          // its measured origin. Only this placement can use the result.
-          measuringFlowDeps(deps, !!zones?.length),
-          cellSpacingPt
-        );
-      // A row rebuilt at a new top is remembered there, so the next pass can move it in place.
-      if (reusable && cellSpacingPt === 0 && (!reused || previousRowRecord(before!).box.y !== top))
-        rememberRowPlacement(row, result, top, deps);
+      const result = layoutRowFragment(
+        row,
+        cols,
+        left,
+        top,
+        false,
+        0,
+        // An inline-only w:tr (CT_Row, ECMA-376 Part 1 §17.4.78) publishes no
+        // anchors. Keep the wp:anchor (CT_Anchor, §20.4.2.3) wrap zones at
+        // its measured origin. Only this placement can use the result.
+        measuringFlowDeps(deps, !!zones?.length),
+        cellSpacingPt
+      );
       if (result.remainder === null) probe = { row, result, deps, left, top, zones };
       return result.record.box.height;
-    },
-    /** What a `measure` call that keeps no probe leaves behind: no probe to take. */
-    forget(): void {
-      probe = undefined;
     },
     /** The kept probe of `row` at `top` as its placement, or null when it does not match. */
     take: takeKept,

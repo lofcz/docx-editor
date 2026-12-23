@@ -5,13 +5,11 @@ import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { movedRowsTestRecorder } from '../table-row-geometry-reuse.ts';
-import { tablePageRestartTestRecorder } from '../table-page-restart.ts';
 import type { SemanticLayout } from '../semantic-records.ts';
 
 // A 468pt column, four AutoFit columns of unbreakable tokens, and one note cell that grows.
 // Typing a long spaced note widens the table to the column and then wraps the note: its row
-// really grows, so the table is paginated again and only unmoved rows may be reused.
+// really grows.
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const p = (text: string) =>
   '<w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>' +
@@ -56,14 +54,9 @@ const rowHeights = (layout: SemanticLayout): string =>
     .flatMap((fragment) => (fragment.kind === 'table' ? fragment.rows : []))
     .map((row) => row.box.height)
     .join(',');
+afterEach(() => {});
 
-let recorder = movedRowsTestRecorder();
-afterEach(() => {
-  recorder.dispose();
-  recorder = movedRowsTestRecorder();
-});
-
-test('a text edit that grows a row reuses unmoved rows in the full pagination, exactly', () => {
+test('typing that widens a table and grows a row gives the pages of a fresh layout', () => {
   let part = load();
   const note = readTableStructure(tableNode(part), 468, 0)!.rows[NOTE_ROW]!.cells[3]!.blocks[0]!.id;
   const session = createLayoutSession();
@@ -80,26 +73,22 @@ test('a text edit that grows a row reuses unmoved rows in the full pagination, e
     });
     if (!edit.ok) throw Error(edit.reason);
     part = edit.part;
-    const before = recorder.moved;
     const updated = lay(part, { session, cache });
     expect(JSON.stringify(updated.pages)).toBe(JSON.stringify(lay(part).pages));
     if (rowHeights(previous) !== rowHeights(updated)) {
       grown += 1;
-      // Rows above the note keep their tops, so most of them are reused.
-      expect(recorder.moved - before).toBeGreaterThan(NOTE_ROW / 2);
     }
     previous = updated;
   }
   expect(grown).toBeGreaterThan(0);
 });
 
-test('a cell property edit places only the edited row again, exactly', () => {
+test('a cell fill gives the pages of a fresh layout', () => {
   let part = load();
   const structure = readTableStructure(tableNode(part), 468, 0)!;
   const session = createLayoutSession();
   const cache = createParagraphLayoutCache();
   lay(part, { session, cache });
-  const before = recorder.moved;
   // A moved row keeps its old cell fill, so the edited row must be placed again.
   const edit = applyTreeOp(part, {
     op: 'setTableCellFill',
@@ -109,20 +98,6 @@ test('a cell property edit places only the edited row again, exactly', () => {
   });
   if (!edit.ok) throw Error(edit.reason);
   part = edit.part;
-  const restarts = tablePageRestartTestRecorder();
   const updated = lay(part, { session, cache });
-  restarts.dispose();
   expect(JSON.stringify(updated.pages)).toBe(JSON.stringify(lay(part).pages));
-  // The pages above the edited row stay. Every other row from the restart page on keeps its
-  // place and is reused there; the filled one is not.
-  expect(restarts.restarts).toBe(1);
-  const placed = updated.pages
-    .slice(restarts.keptPages)
-    .flatMap((page) => page.fragments)
-    .flatMap((fragment) => (fragment.kind === 'table' ? fragment.rows : []));
-  const body = placed.filter((row) => !row.isHeaderRepeat).length;
-  expect(body).toBeLessThan(ROWS);
-  // Header repeats may be reused too, so the count lies between the body rows and every row.
-  expect(recorder.moved - before).toBeGreaterThanOrEqual(body - 1);
-  expect(recorder.moved - before).toBeLessThan(placed.length);
 });

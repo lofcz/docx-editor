@@ -1,8 +1,7 @@
 // Rows that an edit shifted move again on the next edit.
 //
 // Typing in a narrow cell grows its row by a line every few keys, and every later row of the
-// table moves down each time. Each pass must rebuild those rows from the previous layout, the
-// rows that open a page included, or every key lays out the rest of the table afresh.
+// table moves down each time, the rows that open a page included.
 
 import { expect, test } from 'bun:test';
 import { applyTreeOp } from '../../store/store/tree-ops.ts';
@@ -16,23 +15,10 @@ import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { createFixedMeasurer } from '../semantic-layout.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { moveRowToTop, shiftedRowsTestRecorder } from '../table-row-geometry-reuse.ts';
-import { placementFromPrevious, rememberRowPlacement } from '../table-row-placement-reuse.ts';
-import { layoutRowFragment, type TableFlowDeps } from '../semantic-table-layout.ts';
-import { bodyLineId } from '../body-line-id.ts';
 import type { SemanticLayout, TableFragmentRecord } from '../semantic-records.ts';
 import { lay, load, styleCascade } from './table-row-keep-fixtures.ts';
 
 const measurer = createFixedMeasurer(6, 13.37);
-const flowDeps = (): TableFlowDeps => ({
-  measurer,
-  styleCascade,
-  producer: 'repeat-shift',
-  nextLineId: bodyLineId,
-  displayMode: 'all-markup',
-  compatibilityMode: 15,
-  cache: createParagraphLayoutCache(),
-});
 const p = (text: string) =>
   '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="274" w:lineRule="exact"/></w:pPr>' +
   `<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
@@ -94,30 +80,8 @@ test('rows an edit shifted, page openers included, move again on the next edit',
   };
   for (let edit = 0; edit < 3; edit += 1) {
     grow();
-    const recorder = shiftedRowsTestRecorder();
     const updated = lay(part, 15, { session, cache, measurer });
-    recorder.dispose();
     expect(updated.pages).toEqual(lay(reparsed(part), 15, { measurer }).pages);
     expect(pageOpeningRows(updated).length).toBeGreaterThan(3);
-    // Only a row that closed a page stays out: its final height carries the page's bottom
-    // rule, which no probe gives. Every other shifted row moves.
-    expect(recorder.moved).toBeGreaterThan(edit === 0 ? 30 : 5);
-    if (edit > 0) expect(recorder.refused.record).toBeLessThan(pageOpeningRows(updated).length);
   }
-});
-
-test('a placement recorded by a pass that never published does not hide the published one', () => {
-  const structure = readTableStructure(tableNode(load(table(1))), 310, 0, styleCascade)!;
-  const row = structure.rows[0]!;
-  const cols = structure.columnWidthsPt;
-  const deps = flowDeps();
-  // The published pass placed the row at 40; a later pass probed it at 55 and was superseded.
-  const published = layoutRowFragment(row, cols, 0, 40, false, 0, deps);
-  rememberRowPlacement(row, published, 40, deps);
-  const superseded = moveRowToTop(row, published.record, cols, 0, 55, deps)!;
-  rememberRowPlacement(row, { ...published, ...superseded, remainder: null }, 55, deps);
-  // The next pass starts from the published row and moves it to 70.
-  const moved = placementFromPrevious(row, published.record, cols, 0, 70, deps);
-  expect(moved).not.toBeNull();
-  expect(moved!.record).toEqual(layoutRowFragment(row, cols, 0, 70, false, 0, deps).record);
 });

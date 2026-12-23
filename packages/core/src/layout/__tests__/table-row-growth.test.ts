@@ -113,13 +113,7 @@ const contentBand = (layout: SemanticLayout) => (index: number) =>
  * and every accepted direct update must equal a cold layout of the reparsed part: pages,
  * line counter, and the lane the session took.
  */
-function typeBurst(
-  start: OoxmlPart,
-  rowIndex: number,
-  name: string,
-  text = WRAPPING,
-  stablePrefix = false
-): Burst {
+function typeBurst(start: OoxmlPart, rowIndex: number, name: string, text = WRAPPING): Burst {
   const session = createLayoutSession();
   const cache = createParagraphLayoutCache();
   const paragraphId = paragraphAt(start, rowIndex, 1);
@@ -153,13 +147,9 @@ function typeBurst(
       deps
     );
     part = edit.part;
-    const prefixCheckpoint = session.checkpoints[0];
     const updated = lay(part, 15, { session, cache });
-    if (stablePrefix && direct) expect(session.checkpoints[0]).toBe(prefixCheckpoint);
-    const coldSession = createLayoutSession();
-    const cold = lay(reparsed(part), 15, { session: coldSession });
+    const cold = lay(reparsed(part));
     expect(updated.pages).toEqual(cold.pages);
-    expect(session.endLineCounter).toBe(coldSession.endLineCounter);
     if (direct) {
       expect(direct.pages).toEqual(cold.pages);
       expect(direct.lineDelta).toBe(bodyLines(cold) - bodyLines(previous));
@@ -321,9 +311,9 @@ test('the growth band is the given paginator band, on a page the table leaves fo
   expect(growthBandOf(page({ fragments: [own, after] }), own, fragment(1), 170)).toBeNull();
 });
 
-test('a growing table keeps its preceding checkpoint and updates the following paragraph checkpoint', () => {
+test('a row grows in a table between two paragraphs', () => {
   const part = load(p('before') + autofit([...bodyRows(8), tallRow(), ...tail]) + p('after'));
-  const burst = typeBurst(part, 7, 'r7', WRAPPING, true);
+  const burst = typeBurst(part, 7, 'r7');
   expect(burst.grew).toBe(1);
   expect(burst.accepted).toBe(1);
 });

@@ -9,12 +9,17 @@ import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { DRAWING, paragraphContentFlags } from '../../store/package/paragraph-content-flags.ts';
 import { sharedCellContentInsets } from '../cell-content-insets-memo.ts';
 import { breakCacheOver } from '../paragraph-cache-peek.ts';
-import type { TableRowFragmentRecord } from '../semantic-records.ts';
+import type {
+  BlockFragmentRecord,
+  LineRecord,
+  TableCellFragmentRecord,
+  TableRowFragmentRecord,
+} from '../semantic-records.ts';
 import { layoutRowFragment, type TableFlowDeps } from '../semantic-table-layout.ts';
 import type { SemanticTableRow } from '../semantic-table.ts';
 import { shiftBlocks } from '../table-fragment-finalize.ts';
-import { restamped } from '../table-header-flow-reuse.ts';
-import { sameTableRow } from '../table-page-restart.ts';
+import { sameTableRow } from '../table-row-changes.ts';
+import { withLines } from '../table-row-geometry-reuse.ts';
 import type { RowStartProbe } from '../table-row-probe-reuse.ts';
 
 export type PlacedRow = ReturnType<typeof layoutRowFragment>;
@@ -174,7 +179,8 @@ export class TableRowBoxes {
     base: TableFlowDeps,
     asRepeat = false
   ): RowBox | null {
-    if (deps.pageExclusionZones?.().length || !holdsText(row) || turnsWithRowsBelow(row)) return null;
+    if (deps.pageExclusionZones?.().length || !holdsText(row) || turnsWithRowsBelow(row))
+      return null;
     const own = ownInputs(row, deps, base, grid.cellSpacingPt === 0);
     const ways = this.boxes.get(row.id) ?? [];
     const known = ways.find(
@@ -236,4 +242,33 @@ export function movedTo<Row extends Pick<PlacedRow, 'record' | 'bottom'>>(
     })),
   };
   return { ...row, record: moved, bottom: row.bottom + top };
+}
+
+/**
+ * `record` with each line's id made by `deps.nextLineId` for this occurrence, in placement
+ * order: cells, then blocks, then lines, as row placement assigns them.
+ */
+function restamped(
+  record: TableRowFragmentRecord,
+  deps: TableFlowDeps,
+  occurrence: string
+): TableRowFragmentRecord {
+  const cells: TableCellFragmentRecord[] = [];
+  for (const cell of record.cells) {
+    const blocks: BlockFragmentRecord[] = [];
+    for (const block of cell.blocks) {
+      if (block.kind !== 'paragraph') throw new Error('A kept header row holds only paragraphs');
+      const lines: LineRecord[] = [];
+      for (let index = 0; index < block.lines.length; index += 1) {
+        const line = block.lines[index]!;
+        lines.push({
+          ...line,
+          id: deps.nextLineId(line.range.paragraphId, line.range.start, index, occurrence),
+        });
+      }
+      blocks.push(withLines(block, lines));
+    }
+    cells.push({ ...cell, blocks });
+  }
+  return { ...record, cells };
 }

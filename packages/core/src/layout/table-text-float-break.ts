@@ -33,7 +33,7 @@
 //   the page, so its space before collapses. A page- or margin-positioned table that breaks
 //   (`table-pinned-break.ts`) resumes the text by the same rule.
 // - With `textBesideBrokenFloatingTable`, the text starts beside the first fragment instead, and
-//   every fragment wraps text on its page (`table-text-carry.ts`).
+//   every fragment wraps text on its page (`flow/fill/table-rows.ts`).
 // - An earlier floating table that waits for the same anchor paragraph is placed where the body
 //   reached this table (`noteAnchor` in `semantic-layout.ts`), even when the table then moves on.
 //

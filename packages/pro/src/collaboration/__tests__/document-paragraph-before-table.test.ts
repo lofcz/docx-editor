@@ -11,16 +11,14 @@ import { caretAt } from '@docx-editor.dev/core/layout';
 import { collaborationModule } from '../collaboration-module.ts';
 import { createPeerHarness, zipDocument } from './document-peer-support.ts';
 import { packageFingerprint, saveReopenDigest } from './document-support.ts';
-import { shiftedRowsTestRecorder } from '../../../../core/src/layout/table-row-geometry-reuse.ts';
 
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
-const harness = createPeerHarness('paragraph-before-table-room', { offlineEditing: true });
+const harness = createPeerHarness('paragraph-before-table-room', {
+  offlineEditing: true,
+});
 type Editor = ReturnType<typeof createDocxEditor>;
 const editors: Editor[] = [];
-let rowRecorder: ReturnType<typeof shiftedRowsTestRecorder> | undefined;
 afterEach(() => {
-  rowRecorder?.dispose();
-  rowRecorder = undefined;
   for (const editor of editors.splice(0)) editor.destroy();
   harness.cleanup();
 });
@@ -35,7 +33,12 @@ function checkCaret(editor: Editor, paragraphId: string, offset = 0) {
   expect(caret.height).toBeGreaterThan(0);
   expect(caret.pageIndex).toBe(0);
   expect(caret.y).toBeGreaterThanOrEqual(0);
-  return { x: caret.x, y: caret.y, height: caret.height, pageIndex: caret.pageIndex };
+  return {
+    x: caret.x,
+    y: caret.y,
+    height: caret.height,
+    pageIndex: caret.pageIndex,
+  };
 }
 
 test.each([false, true])(
@@ -99,7 +102,6 @@ test.each([false, true])(
       });
     }
     select(alice, alice.surface!.session.paragraphIds()[0]!, numbered ? 3 : 7);
-    rowRecorder = shiftedRowsTestRecorder();
     for (let index = 0; index < 3; index += 1) {
       alice.surface!.splitParagraph();
       converged();
@@ -108,7 +110,6 @@ test.each([false, true])(
         checkCaret(alice, head.paragraphId)
       );
     }
-    expect(rowRecorder.moved).toBeGreaterThan(0);
     const empty = alice.surface!.state().selection.head;
     applyAwarenessUpdate(
       peers.bob.awareness,

@@ -7,7 +7,6 @@
 
 import { finalizeTableRows, type TableFlowDeps } from './semantic-table-layout.ts';
 import { fragmentClosingGapPt } from './table-cell-spacing.ts';
-import { isSettledPreviousRow } from './table-row-placement-reuse.ts';
 import { fragmentCloseDeps, refreshTerminalRow } from './table-flow-row-state.ts';
 import { annotateTableFragmentGeometry } from './semantic-table-interaction.ts';
 import { shiftTableFragment } from './table-fragment-finalize.ts';
@@ -84,12 +83,7 @@ export function closeTableFragmentRows(input: TableFragmentClose): {
       undefined,
       input.shiftAnchor,
       closeDeps,
-      occurrenceInsets,
-      new Set(
-        rows.filter((row, index) =>
-          isSettledPreviousRow(row, index === 0, index === rows.length - 1)
-        )
-      )
+      occurrenceInsets
     )
   );
   if (fragmentCarry) finalized = fragmentCarry.finish(finalized);

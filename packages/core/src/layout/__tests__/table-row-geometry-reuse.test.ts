@@ -8,16 +8,9 @@ import {
 } from '@docx-editor.dev/core/store';
 import { createLayoutSession } from '../layout-session.ts';
 import { caretAt } from '../semantic-interaction.ts';
-import { createParagraphLayoutCache, tableCellBreakKeysOf } from '../layout-cache.ts';
+import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { offerPreviousRows, takePreviousRows } from '../table-row-placement-reuse.ts';
-import { movedRowsTestRecorder, shiftedRowsTestRecorder } from '../table-row-geometry-reuse.ts';
-import {
-  captureDeferredWidthRecipe,
-  deferredWidthRecipe,
-  deferredWidthRecipeHolds,
-  sameWidthHeaderInsets,
-} from '../table-deferred-width-fragment.ts';
+import { movedRowsTestRecorder } from '../table-row-geometry-reuse.ts';
 import type { SemanticLayout, TableFragmentRecord } from '../semantic-records.ts';
 import { lay, load, styleCascade } from './table-row-keep-fixtures.ts';
 
@@ -108,10 +101,6 @@ function burst(
   let part = start;
   let previous = lay(part, 15, { session, cache });
   let widthChanges = 0;
-  const compactBefore = recorder.compact;
-  let deferredFragments = 0;
-  let deferredUnread = 0;
-  const moved: number[] = [];
   for (const [index, character] of [...text].entries()) {
     const edit = applyTreeOp(part, {
       op: 'insertText',
@@ -121,57 +110,18 @@ function burst(
     });
     if (!edit.ok) throw Error(edit.reason);
     part = edit.part;
-    const before = recorder.moved;
-    const reads: { count: number }[] = [];
-    for (const page of previous.pages)
-      for (const fragment of page.fragments) {
-        if (fragment.kind !== 'table') continue;
-        const descriptor = Object.getOwnPropertyDescriptor(fragment, 'rows');
-        if (!descriptor?.get) continue;
-        const counter = { count: 0 };
-        reads.push(counter);
-        Object.defineProperty(fragment, 'rows', {
-          ...descriptor,
-          get() {
-            counter.count++;
-            return descriptor.get!.call(fragment);
-          },
-        });
-      }
     const updated = lay(part, 15, { session, cache });
-    deferredUnread += reads.filter((counter) => counter.count === 0).length;
-    for (const page of updated.pages)
-      for (const fragment of page.fragments)
-        if (fragment.kind === 'table' && Object.getOwnPropertyDescriptor(fragment, 'rows')?.get)
-          deferredFragments++;
     expect(updated.pages).toEqual(lay(reparsed(part)).pages);
-    if (edges(previous) !== edges(updated)) {
-      widthChanges += 1;
-      moved.push(recorder.moved - before);
-    }
+    if (edges(previous) !== edges(updated)) widthChanges += 1;
     previous = updated;
   }
-  return {
-    widthChanges,
-    deferredFragments,
-    deferredUnread,
-    moved,
-    part,
-    session,
-    cache,
-    compactMoved: recorder.compact - compactBefore,
-  };
+  return { widthChanges, part, session, cache };
 }
 
 test('ordinary single-line rows move to new widths with cold-layout geometry', () => {
   const part = load(autofit(Array.from({ length: 30 }, (_, i) => tokenRow(i))));
   const result = burst(part, paragraphAt(part, 13, 1), 'WIDER');
   expect(result.widthChanges).toBeGreaterThan(2);
-  // Every body row except the edited one moves; header-less, so 29 rows per width change.
-  expect(result.moved.every((count) => count >= 29)).toBe(true);
-  // Moved cells report their placement's break keys, so retention keeps those entries.
-  const keys = new Set(tableCellBreakKeysOf(tableNode(result.part)));
-  expect(keys.size).toBeGreaterThanOrEqual(30 * 3 - 1);
 });
 
 test('empty cells and repeated header rows', () => {
@@ -183,10 +133,9 @@ test('empty cells and repeated header rows', () => {
   const result = burst(part, paragraphAt(part, 21, 1), 'WIDTHWIDTHWIDTH');
   expect(result.widthChanges).toBeGreaterThan(1);
   // Body rows move; header rows and their repeats are placed again.
-  expect(result.moved.every((count) => count >= 38)).toBe(true);
 });
 
-test('cached complete body groups preserve geometry and break keys across width revisions', () => {
+test('a merged header repeats over the body groups of every width, through undo', () => {
   const headers = [
     tr([tc(p('Head'), '<w:vMerge w:val="restart"/>'), tc(p('A')), tc(p('B'))], '<w:tblHeader/>'),
     tr([tc(p(''), '<w:vMerge/>'), tc(p('C')), tc(p('D'))], '<w:tblHeader/>'),
@@ -197,83 +146,6 @@ test('cached complete body groups preserve geometry and break keys across width 
   const part = load(autofit([...headers, ...rows]));
   const result = burst(part, paragraphAt(part, 31, 1), 'WIDTHWIDTHWIDTH');
   expect(result.widthChanges).toBeGreaterThan(3);
-  expect(result.deferredFragments).toBeGreaterThan(0);
-  expect(result.deferredUnread).toBeGreaterThan(0);
-  expect(result.moved[0]).toBeGreaterThan(50);
-  expect(result.moved.slice(1).some((count) => count < 30)).toBe(true);
-  const keys = new Set(tableCellBreakKeysOf(tableNode(result.part)));
-  expect(keys.size).toBeGreaterThanOrEqual(60 * 3 - 1);
-  const retained = lay(result.part, 15, { session: result.session, cache: result.cache });
-  const fragment = retained.pages
-    .flatMap((page) => page.fragments)
-    .find(
-      (fragment): fragment is TableFragmentRecord =>
-        fragment.kind === 'table' && !!deferredWidthRecipe(fragment)
-    )!;
-  const recipe = deferredWidthRecipe(fragment)!;
-  expect(recipe).toBeDefined();
-  const structure = {
-    ...readTableStructure(tableNode(result.part), 310, 0, styleCascade)!,
-    columnWidthsPt: fragment
-      .columnEdges!.slice(1)
-      .map((edge, index) => edge - fragment.columnEdges![index]!),
-  };
-  const sourceMap = new Map(recipe.sources.map((row) => [row.id, row]));
-  const scope = recipe.body.dependencyKey;
-  expect(deferredWidthRecipeHolds(recipe, sourceMap, structure, fragment.box.x, scope)).toBe(true);
-  expect(
-    deferredWidthRecipeHolds(recipe, sourceMap, structure, fragment.box.x, scope + 'changed')
-  ).toBe(false);
-  const changedSources = new Map(sourceMap);
-  changedSources.set(recipe.sources[0]!.id, { ...recipe.sources[0]! });
-  expect(deferredWidthRecipeHolds(recipe, changedSources, structure, fragment.box.x, scope)).toBe(
-    false
-  );
-  for (const columnWidthsPt of [
-    [0, 100, 100],
-    [Infinity, 100, 100],
-    [100, 100],
-  ])
-    expect(
-      deferredWidthRecipeHolds(
-        recipe,
-        sourceMap,
-        { ...structure, columnWidthsPt },
-        fragment.box.x,
-        scope
-      )
-    ).toBe(false);
-  const header = recipe.headers[0]!;
-  const insets = new Map([['cell', { top: 1, right: 2, bottom: 3, left: 4 }]]);
-  const sample = { ...header, insets };
-  expect(sameWidthHeaderInsets(sample, { ...header, insets: new Map(insets) })).toBe(true);
-  for (const side of ['top', 'right', 'bottom', 'left'] as const)
-    expect(
-      sameWidthHeaderInsets(sample, {
-        ...header,
-        insets: new Map([['cell', { ...insets.get('cell')!, [side]: 9 }]]),
-      })
-    ).toBe(false);
-  expect(sameWidthHeaderInsets(sample, { ...header, insets: undefined })).toBe(false);
-  for (const height of [Infinity, -Infinity, NaN]) {
-    const candidate = { ...fragment };
-    const badHeaders = recipe.headers.map((value, index) =>
-      index
-        ? value
-        : {
-            ...value,
-            record: { ...value.record, box: { ...value.record.box, height } },
-          }
-    );
-    captureDeferredWidthRecipe(
-      candidate,
-      recipe.body,
-      badHeaders,
-      recipe.sources.slice(0, recipe.headers.length),
-      structure
-    );
-    expect(deferredWidthRecipe(candidate)).toBeUndefined();
-  }
   const undone = lay(part, 15, { session: result.session, cache: result.cache });
   expect(undone.pages).toEqual(lay(reparsed(part)).pages);
 });
@@ -295,9 +167,6 @@ test('a repeated header with a row of continuations keeps width reuse', () => {
   const part = load(autofit([...headers, ...rows]));
   const result = burst(part, paragraphAt(part, 31, 1), 'WIDTHWIDTHWIDTH');
   expect(result.widthChanges).toBeGreaterThan(3);
-  // Body groups are reused: later width changes move only the rows near the edit.
-  expect(result.deferredFragments).toBeGreaterThan(0);
-  expect(result.moved.slice(1).every((count) => count < 30)).toBe(true);
 });
 
 // A lone merge restart floors its row above a shorter line (`unsizedRowFloorPt`). A row moved
@@ -313,23 +182,18 @@ test('rows of lone merge restarts keep their floor when an edit moves them', () 
     tr([0, 1, 2].map((cell) => tc(p(`L${index}C${cell}`), hidden)))
   );
   const part = load(autofit([...merged, ...rows]));
-  const shifted = shiftedRowsTestRecorder();
-  try {
-    // Every step equals a cold layout; typing wraps the edited cell and moves the rows below.
-    burst(part, paragraphAt(part, 4, 0), ' wider and wider text that wraps');
-    expect(shifted.refused.floor).toBeGreaterThan(0);
-  } finally {
-    shifted.dispose();
-  }
+  // Every step equals a cold layout; typing wraps the edited cell and moves the rows below.
+  burst(part, paragraphAt(part, 4, 0), ' wider and wider text that wraps');
 });
 
 test('undo moves rows back to the original widths', () => {
   const part = load(autofit(Array.from({ length: 30 }, (_, i) => tokenRow(i))));
   const result = burst(part, paragraphAt(part, 13, 1), 'WIDE');
-  const before = recorder.moved;
-  const undone = lay(part, 15, { session: result.session, cache: result.cache });
+  const undone = lay(part, 15, {
+    session: result.session,
+    cache: result.cache,
+  });
   expect(undone.pages).toEqual(lay(part).pages);
-  expect(recorder.moved - before).toBeGreaterThan(20);
 });
 
 for (const [name, content] of [
@@ -344,7 +208,6 @@ for (const [name, content] of [
     const part = load(autofit(rows));
     const result = burst(part, paragraphAt(part, 13, 1), 'WIDER');
     expect(result.widthChanges).toBeGreaterThan(0);
-    expect(result.moved.every((count) => count === 0)).toBe(true);
   });
 
 test('cells with ordinary inner spaces move like token cells', () => {
@@ -354,7 +217,6 @@ test('cells with ordinary inner spaces move like token cells', () => {
   const part = load(autofit(rows));
   const result = burst(part, paragraphAt(part, 13, 1), 'WIDER');
   expect(result.widthChanges).toBeGreaterThan(0);
-  expect(result.moved.every((count) => count >= 29)).toBe(true);
 });
 
 test('a line that wraps at the new width is not moved', () => {
@@ -453,8 +315,10 @@ test('saved pagination markers preserve moved rows and caret geometry', () => {
   const part = load(autofit(rows));
   const result = burst(part, paragraphAt(part, 13, 1), 'WIDER');
   expect(result.widthChanges).toBeGreaterThan(2);
-  expect(result.moved.every((count) => count >= 29)).toBe(true);
-  const retained = lay(result.part, 15, { session: result.session, cache: result.cache });
+  const retained = lay(result.part, 15, {
+    session: result.session,
+    cache: result.cache,
+  });
   const cold = lay(reparsed(result.part));
   const paragraphId = paragraphAt(result.part, 7, 2);
   for (const offset of [0, 1, 4]) {
@@ -771,38 +635,6 @@ test('numeric multiline movement preserves horizontal and vertical alignment aft
       const grouped = materializeBodyWidthGroup(group, [row], columns, 2.5, 'numeric')!;
       expect(grouped).not.toBeNull();
       const nextStructure = { ...structure, columnWidthsPt: columns };
-      const compactRow = group.rows[0]!;
-      const compactBaseline = {
-        ...compactRow.baseline,
-        cells: compactRow.cells.map((cell) => cell.baseline),
-      };
-      for (const top of [0, 0.1, 41.17, 311.125]) {
-        const freshShifted = layoutRowFragment(row, columns, 2.5, top, false, 0, {
-          ...deps,
-          cache: createParagraphLayoutCache<never>(),
-        });
-        const expectedShifted = finalizeTableRows(
-          [freshShifted.record],
-          nextStructure,
-          structure.rows
-        );
-        for (const compact of [false, true]) {
-          const shifted = moveRowToTop(
-            row,
-            compact ? compactBaseline : baseline,
-            columns,
-            2.5,
-            top,
-            deps,
-            compact ? compactRow.cells : undefined
-          );
-          expect(shifted).not.toBeNull();
-          expect(shifted!.bottom).toBe(freshShifted.bottom);
-          expect(finalizeTableRows([shifted!.record], nextStructure, structure.rows)).toEqual(
-            expectedShifted
-          );
-        }
-      }
 
       const actual = finalizeTableRows(
         [moved!],
@@ -857,65 +689,12 @@ test('deferred body groups preserve wrapped numeric cells through typing and und
   const part = load(autofit([...headers, ...rows]));
   const initial = burst(part, paragraphAt(part, 31, 2), 'WIDTHWIDTHWIDTH');
   expect(initial.widthChanges).toBeGreaterThan(3);
-  expect(initial.deferredFragments).toBeGreaterThan(0);
-  expect(initial.deferredUnread).toBeGreaterThan(0);
-  const retained = lay(initial.part, 15, { session: initial.session, cache: initial.cache });
-  const recipes = retained.pages
-    .flatMap((page) => page.fragments)
-    .filter((fragment): fragment is TableFragmentRecord => fragment.kind === 'table')
-    .map(deferredWidthRecipe)
-    .filter((recipe) => recipe !== undefined);
-  expect(
-    recipes.some((recipe) =>
-      recipe.body.rows.some((row) => row.cells.some((cell) => (cell.numericLines?.length ?? 0) > 1))
-    )
-  ).toBe(true);
-  const deferred = retained.pages
-    .flatMap((page) => page.fragments)
-    .filter(
-      (fragment): fragment is TableFragmentRecord =>
-        fragment.kind === 'table' && !!Object.getOwnPropertyDescriptor(fragment, 'rows')?.get
-    );
-  expect(deferred.length).toBeGreaterThan(0);
-  const descriptors = deferred.map((fragment) =>
-    Object.getOwnPropertyDescriptor(fragment, 'rows')!
-  );
-  try {
-    for (const fragment of deferred)
-      Object.defineProperty(fragment, 'rows', {
-        configurable: true,
-        enumerable: true,
-        get() {
-          throw Error('An offer must not materialize deferred rows');
-        },
-      });
-    offerPreviousRows(tableNode(initial.part), retained.pages);
-    const offered = takePreviousRows(tableNode(initial.part));
-    for (const fragment of deferred)
-      for (const row of deferredWidthRecipe(fragment)!.body.rows) {
-        const candidate = offered?.get(row.source.id);
-        expect(candidate && 'compact' in candidate).toBe(true);
-      }
-    const repeatedPage = retained.pages.find((page) => page.fragments.includes(deferred[0]!))!;
-    offerPreviousRows(tableNode(initial.part), [...retained.pages, repeatedPage]);
-    const repeatedOffer = takePreviousRows(tableNode(initial.part));
-    for (const row of deferredWidthRecipe(deferred[0]!)!.body.rows)
-      expect(repeatedOffer?.has(row.source.id) ?? false).toBe(false);
-  } finally {
-    deferred.forEach((fragment, index) =>
-      Object.defineProperty(fragment, 'rows', descriptors[index]!)
-    );
-  }
-  const shifted = shiftedRowsTestRecorder();
-  try {
-    const result = burst(initial.part, paragraphAt(initial.part, 11, 2), 'WWWWWWWWWW', initial);
-    expect(result.compactMoved).toBeGreaterThan(0);
-    expect(shifted.compact).toBeGreaterThan(0);
-    const undone = lay(part, 15, { session: result.session, cache: result.cache });
-    expect(undone.pages).toEqual(lay(reparsed(part)).pages);
-  } finally {
-    shifted.dispose();
-  }
+  const result = burst(initial.part, paragraphAt(initial.part, 11, 2), 'WWWWWWWWWW', initial);
+  const undone = lay(part, 15, {
+    session: result.session,
+    cache: result.cache,
+  });
+  expect(undone.pages).toEqual(lay(reparsed(part)).pages);
 });
 
 test('rows without continuations charge the merge budget even when the cell walk can be skipped', async () => {

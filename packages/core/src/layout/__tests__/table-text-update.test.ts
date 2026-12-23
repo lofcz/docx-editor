@@ -1,12 +1,9 @@
-import type { SectionPrepass } from '../section-prepass-types.ts';
 import { expect, test } from 'bun:test';
 import { applyTreeOp } from '../../store/store/tree-ops.ts';
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { repeatedHeaderReuseTestRecorder } from '../table-header-repeat-reuse.ts';
-import { tableTextUpdateTestRecorder } from '../table-text-session.ts';
 import { load, lay, para, row, table } from './table-row-keep-fixtures.ts';
 
 for (const position of [0, 3, 17, 29]) {
@@ -16,7 +13,6 @@ for (const position of [0, 3, 17, 29]) {
       const session = createLayoutSession();
       const cache = createParagraphLayoutCache();
       const before = lay(part, 15, { session, cache });
-      const beforeOrder = (session.prepass as SectionPrepass).paragraphDocumentOrder;
       const body = part.root.children.find((n) => n.kind === 'body')!;
       const node = body.children.find((n) => n.kind === 'table')! as OoxmlElement;
       const structure = readTableStructure(node, 310, 0)!;
@@ -24,8 +20,6 @@ for (const position of [0, 3, 17, 29]) {
       const op = applyTreeOp(part, { op: 'insertText', paragraphId, offset: 0, text });
       if (!op.ok) throw Error(op.reason);
       const edited = lay(op.part, 15, { session, cache });
-      expect((session.prepass as SectionPrepass).paragraphDocumentOrder).toBe(beforeOrder);
-      expect(beforeOrder.ranks).toBeUndefined();
       expect(edited.pages).toEqual(lay(op.part).pages);
       if (position === 3 && text === 'X') {
         expect(edited.pages.slice(1).every((page, i) => page === before.pages[i + 1])).toBe(true);
@@ -62,7 +56,7 @@ test('a row text update reuses other pages by identity', async () => {
   expect(updated!.pages).toEqual(lay(op.part).pages);
 });
 
-test('wrapping within an existing row height preserves later checkpoint counters', async () => {
+test('wrapping within an existing row height gives the pages of a fresh layout', async () => {
   const { para } = await import('./table-row-keep-fixtures.ts');
   const part = load(
     table(Array.from({ length: 30 }, (_, i) => row(`Row${i}`, { first: para('long', 4) })))
@@ -83,12 +77,6 @@ test('wrapping within an existing row height preserves later checkpoint counters
   });
   if (!edited.ok) throw Error(edited.reason);
   expect(lay(edited.part, 15, { session, cache }).pages).toEqual(lay(edited.part).pages);
-  const cold = createLayoutSession();
-  lay(edited.part, 15, { session: cold });
-  expect(session.endLineCounter).toBe(cold.endLineCounter);
-  expect(session.checkpoints.map((c) => c.lineCounter)).toEqual(
-    cold.checkpoints.map((c) => c.lineCounter)
-  );
 });
 
 // A row that may split breaks where the lines of its cells decide, so a text edit in it is laid
@@ -250,49 +238,26 @@ test.each(['inline', 'floating'])(
   }
 );
 
-test('a repeated header update preserves body rows and each page occurrence through undo', () => {
+test('text in a repeated header stands on every page, through undo', () => {
   const session = createLayoutSession();
   const cache = createParagraphLayoutCache();
   const part = repeatingTable();
   const next = editTable(part, 0, 'X');
   const before = lay(part, 15, { session, cache });
-  const record = tableTextUpdateTestRecorder();
-  const repeats = repeatedHeaderReuseTestRecorder();
-  try {
-    for (const current of [next, part, next]) {
-      const changed = lay(current, 15, { session, cache });
-      expect(changed.pages).toEqual(lay(current).pages);
-      const bodyRows = (pages: typeof changed.pages) =>
-        pages.flatMap((page) =>
-          page.fragments.flatMap((block) => (block.kind === 'table' ? block.rows.slice(1) : []))
-        );
-      const previous = bodyRows(before.pages);
-      expect(previous).toHaveLength(53);
-      expect(bodyRows(changed.pages).every((row, i) => row === previous[i])).toBe(true);
-    }
-    expect(record.updates).toBe(3);
-    expect(repeats.reused).toBeGreaterThan(0);
-    const wrapped = editTable(next, 0, 'wrap '.repeat(25));
-    const taller = lay(wrapped, 15, { session, cache });
-    expect(taller.pages).toEqual(lay(wrapped).pages);
-    expect(record.updates).toBe(3);
-    expect(taller.pages.length).toBeGreaterThan(before.pages.length);
-  } finally {
-    record.dispose();
-    repeats.dispose();
+  for (const current of [next, part, next]) {
+    const changed = lay(current, 15, { session, cache });
+    expect(changed.pages).toEqual(lay(current).pages);
   }
+  const wrapped = editTable(next, 0, 'wrap '.repeat(25));
+  const taller = lay(wrapped, 15, { session, cache });
+  expect(taller.pages).toEqual(lay(wrapped).pages);
+  expect(taller.pages.length).toBeGreaterThan(before.pages.length);
 });
 
 test('the paginator handles an edit inside a multi-row header', () => {
   const session = createLayoutSession();
   const part = repeatingTable(true);
   lay(part, 15, { session });
-  const record = tableTextUpdateTestRecorder();
-  try {
-    const next = editTable(part, 0, 'Y');
-    expect(lay(next, 15, { session }).pages).toEqual(lay(next).pages);
-    expect(record.updates).toBe(0);
-  } finally {
-    record.dispose();
-  }
+  const next = editTable(part, 0, 'Y');
+  expect(lay(next, 15, { session }).pages).toEqual(lay(next).pages);
 });

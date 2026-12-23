@@ -8,7 +8,7 @@ import type { TableFragmentRecord } from '../semantic-records.ts';
 import type { SemanticTableStructure } from '../semantic-table.ts';
 import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { leadingHeaderRows } from '../table-header-group-start.ts';
-import { changedRows } from '../table-page-restart.ts';
+import { changedRows } from '../table-row-changes.ts';
 import { partWithCellText } from '../table-paragraph-update.ts';
 import { TableRowBoxes } from './table-row-boxes.ts';
 import type { TableRun, TableRunRoom } from './table-run.ts';

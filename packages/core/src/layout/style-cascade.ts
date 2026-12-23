@@ -109,7 +109,7 @@ export interface StyleCascadeTable extends AutoHyphenationSettings {
   /** Keep floating tables that fit a full page together under the compatibility flag. */
   readonly doNotBreakWrappedTables?: true;
   /**
-   * Text after a broken text-anchored float starts beside its first fragment (`table-text-carry.ts`).
+   * Text after a broken text-anchored float starts beside its first fragment (`flow/fill/table-rows.ts`).
    * @internal
    */
   readonly textBesideBrokenFloatingTable?: true;

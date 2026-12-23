@@ -1,4 +1,3 @@
-import { takePreviousRows } from './table-row-placement-reuse.ts';
 import { createRowProbeReuse } from './table-row-probe-reuse.ts';
 import { clippedExactRow, overheightRowError } from './table-exact-row-clip.ts';
 // Placing ONE top-level table into the body flow, row by row, across page breaks.
@@ -28,7 +27,7 @@ import {
   terminalBorderPlanAt,
   type TerminalRowAt,
 } from './table-terminal-border-plan.ts';
-import { fragmentRowContentDeps } from './table-fragment-content-insets.ts';
+import { firstRowContentDeps, fragmentRowContentDeps } from './table-fragment-content-insets.ts';
 import { tableRowRules, tallRowRunsPastPage } from './table-flow-row-rules.ts';
 import {
   headerGroupMoves,
@@ -42,8 +41,7 @@ import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
 import type { RepeatedHeaderBorderPlan } from './repeated-header-border-metrics.ts';
 import type { CellContentInsets } from './table-cell-geometry.ts';
 import { admitVMergeSpansAt, type RowVMergeLayoutOptions } from './table-vmerge-heights.ts';
-import type { HeaderGroupPlan } from './table-header-vmerge.ts';
-import { createFlowHeaderReuse } from './table-header-flow-reuse.ts';
+import { planHeaderGroup, type HeaderGroupPlan } from './table-header-vmerge.ts';
 import {
   headerGroupStart,
   keepsHeaderWhole,
@@ -64,12 +62,6 @@ import { splitHead } from './table-fragment-finalize.ts';
 import { closeTableFragmentRows } from './table-fragment-close.ts';
 import { planOutOfCellFloats } from './table-out-of-cell-floats.ts';
 import { tableFloatClearance } from './table-float-collision.ts';
-import {
-  noteTableFragment,
-  tablePageStarts,
-  type TableFlowPageState,
-  type TablePageStart,
-} from './table-page-restart.ts';
 import type { TableRowFragmentRecord } from './semantic-records.ts';
 import { createReadHorizon } from './table-read-horizon.ts';
 import { TABLE_ROWS_PER_STEP, type LayoutSteps } from './layout-steps.ts';
@@ -120,7 +112,7 @@ export function* paginateTableInFlowSteps(
   const read = yield* readFlowTable(table, flow);
   if (!read) return { outOfFlow: false };
   const { structure, pinnedBreak, outOfFlow, textFlow, cellDeps } = read;
-  // A restart opens a table at the top of a page (`table-page-restart.ts`).
+  // The row that opens this page, when earlier pages hold the ones before it.
   const resume = flow.resume;
   if (pinnedBreak) flow.cursorY = pinnedBreak.top;
   // Only a table without `w:tblpPr` honors `w:pageBreakBefore` rows (`table-row-page-break.ts`).
@@ -164,7 +156,6 @@ export function* paginateTableInFlowSteps(
   const rowProbes = createRowProbeReuse(
     structure.columnWidthsPt,
     structure.cellSpacingPt,
-    flow.leavesPage ? undefined : takePreviousRows(table, flowDeps),
     flow.rowBoxes
   );
   // Out-of-cell floats (`layoutInCell="0"` before mode 15) keep the place the unpushed table
@@ -182,17 +173,9 @@ export function* paginateTableInFlowSteps(
   const headerRows = leadingHeaderRows(structure);
   closingReserve = closingReservePt(structure.cellSpacingPt, headerRows.at(-1), pageBottom());
   // A merge inside the header rows is planned where the group is about to be placed, and the
-  // same plan places it (`table-header-vmerge.ts`); a repeat at a kept top reuses both.
-  const headers = createFlowHeaderReuse({
-    structure,
-    headerRows,
-    deps: tableDeps,
-    left: () => tableLeft,
-    rowHeightOf,
-    rowProbes,
-    admitted: !outOfFlow && !structure.float && !pinnedBreak,
-  });
-  const headerPlanAt = (top: number): HeaderGroupPlan => headers.plan(top);
+  // same plan places it (`table-header-vmerge.ts`).
+  const headerPlanAt = (top: number): HeaderGroupPlan =>
+    planHeaderGroup(structure, headerRows, () => tableLeft, top, tableDeps, rowHeightOf);
   // A header prefix taller than a true fresh page lays out as ordinary rows; a note reservation
   // only shrinks an advisory band and must never split an otherwise valid prefix.
   const { heightPt: headerGroupHeight, planned: headerMerged } =
@@ -250,9 +233,6 @@ export function* paginateTableInFlowSteps(
     if (deps.cellContentInsets) occurrenceInsets.set(record, deps.cellContentInsets);
   };
   let wrapsBeside = false;
-  let pendingStart: TablePageStart | undefined;
-  let pageStartAt:
-    ((repeat: boolean, flow?: TableFlowPageState) => TablePageStart | undefined) | undefined;
   let openingRow: ((repeat: boolean) => TablePageOpening) | undefined;
   const closeTableFragment = (): void => {
     const frameBottom = pageBottom();
@@ -261,7 +241,6 @@ export function* paginateTableInFlowSteps(
     // At a break or the table's end, finalize the fragment and republish floats before unpinning.
     if (rows.length === 0) {
       floats?.end();
-      pendingStart = undefined;
       return;
     }
     const closed = closeTableFragmentRows({
@@ -288,8 +267,6 @@ export function* paginateTableInFlowSteps(
     });
     flow.cursorY += closed.cursorDelta;
     publishFragment(closed.fragment, wrapsBeside);
-    noteTableFragment(closed.fragment, structure, pendingStart);
-    pendingStart = undefined;
     floats?.end();
     fragmentIndex += 1;
     rows = [];
@@ -345,19 +322,27 @@ export function* paginateTableInFlowSteps(
 
     const headerDeps = candidate
       ? fragmentRowContentDeps(structure, headerRows[0]!, candidate.deps, [], false)
-      : headers.headerDeps();
+      : firstRowContentDeps(structure, headerRows[0]!, tableDeps);
 
     for (const [index, headerRow] of headerRows.entries()) {
       const options = plan?.optionsAt(index, flow.cursorY);
-      const placed = headers.place(
-        asRepeat,
-        !!candidate,
-        index,
-        headerRow,
-        flow.cursorY,
-        headerDeps,
-        options
-      );
+      // A row that a merge of the group sizes has no box of its own.
+      const boxed = options
+        ? null
+        : flow.rowBoxes?.place(headerRow, tableLeft, flow.cursorY, headerDeps, asRepeat);
+      const placed =
+        boxed ??
+        layoutRowFragment(
+          headerRow,
+          structure.columnWidthsPt,
+          tableLeft,
+          flow.cursorY,
+          asRepeat,
+          0,
+          headerDeps,
+          structure.cellSpacingPt,
+          options
+        );
       if (placed.bottom > placementBottom + 0.001) {
         throw overheightError(`Table header row ${headerRow.id} overflowed the page content box`);
       }
@@ -389,20 +374,18 @@ export function* paginateTableInFlowSteps(
     admitsBodyAfter: RepeatAdmission | undefined,
     repeat: boolean
   ): Generator<void> {
-    const flowState = flow.pageStartState?.();
     tableLeft = originX();
     fragmentTop = flow.cursorY;
     clearance?.clearPending(repeat && headerRows.length > 0 ? headerGroupHeight : 0);
     if (repeat) yield* placeHeaderGroup(true, admitsBodyAfter);
     // A fragment opens with only its repeat, so no rows here means the repeat was left out.
     repeatOmitted = repeatsEnabled && headerRows.length > 0 && rows.length === 0;
-    pendingStart = pageStartAt?.(repeat, flowState);
   };
 
   /** Whole band of a fresh page: a note reserve yields to a kept row. */
   const pageBand = () => Math.max(contentHeight(), flow.unreservedContentHeight?.() ?? 0);
-  // The rows read so far, recorded at each page start (`table-read-horizon.ts`).
-  const horizon = createReadHorizon(structure, resume?.readThrough);
+  // The rows read so far, which decide what edits this page follows (`table-read-horizon.ts`).
+  const horizon = createReadHorizon(structure);
   flow.readsRows?.(horizon);
   /** Kept-row pricing over `candidates` (`table-row-keeps.ts`); `first` overrides one row's height. */
   const keptSource = (
@@ -521,14 +504,6 @@ export function* paginateTableInFlowSteps(
         : baselineBodyHeight;
   };
 
-  const pageStarts = tablePageStarts({
-    structure,
-    start,
-    headerGroupHeight,
-    headerMerged,
-    deps: tableDeps,
-    horizon,
-  });
   for (
     let bodyRowIndex = resume?.bodyRowIndex ?? 0;
     bodyRowIndex < bodyRows.length;
@@ -537,7 +512,7 @@ export function* paginateTableInFlowSteps(
     const authoredRow = bodyRows[bodyRowIndex]!;
     const rowIndex = structure.rows.length - bodyRows.length + bodyRowIndex;
     horizon.row(rowIndex);
-    // The restart row opens its page as the break that moved it there did.
+    // This row opens its page as the break that moved it there did.
     const resumed = bodyRowIndex === resume?.bodyRowIndex;
     if (bodyRowIndex > 0 && bodyRowIndex % TABLE_ROWS_PER_STEP === 0) yield;
     closingReserve = closingReservePt(structure.cellSpacingPt, authoredRow, pageBottom());
@@ -582,7 +557,7 @@ export function* paginateTableInFlowSteps(
     const continued = resumed ? resume.cursors : undefined;
     let cursors: readonly CellPlaceCursor[] = continued ?? initialCellCursors(row);
     let isContinuation = continued !== undefined;
-    let fragmentsForRow = resumed ? resume.fragmentsForRow : 0;
+    let fragmentsForRow = 0;
     let movedToFreshPage = false;
     const rowDeps = (): TableFlowDeps =>
       rowProbes.placementDeps(
@@ -735,13 +710,6 @@ export function* paginateTableInFlowSteps(
       ...{ naturalHeight, baselineBodyHeight, plain: plain() },
       cursors: isContinuation ? cursors : undefined,
     });
-    pageStartAt = (repeat, flowState) =>
-      pageStarts.at(flowState, {
-        ...{ repeat, repeatsEnabled, headerGroupDegraded, naturalHeight, baselineBodyHeight },
-        ...{ rows, rowIndex, bodyRowIndex, fragmentIndex, fragmentsForRow },
-        open: !isContinuation && plain(),
-        top: fragmentTop,
-      });
     if (!resumed && !forceBreak && !startsPage && !keptMoves) tryTerminalFit();
 
     // Ordinary rows may break between lines, but their first fragment must have room

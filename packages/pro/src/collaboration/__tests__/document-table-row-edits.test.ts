@@ -3,8 +3,7 @@ Copyright (c) 2026 Eigenpal, Inc. All rights reserved.
 Licensed under the EigenPal Pro Evaluation License 1.0 — see packages/pro/LICENSE.md.
 Production use requires a commercial agreement: licensing@eigenpal.com
 */
-// A long table's row edits restart its pagination at a kept page, and its rows are reused
-// across structure reads. Between two participants, each keeps a layout session over its own
+// Row edits in a long table between two participants. Each keeps a layout session over its own
 // store: remote row inserts and deletes arrive between local layout passes, concurrent with
 // local row edits, with typing in a row the other peer deletes, and with undo and redo. After each step both
 // peers' layouts equal a fresh layout of the same document, and the documents converge.
@@ -17,10 +16,9 @@ import {
   createFixedMeasurer,
   layoutSemanticDocument,
 } from '../../../../core/src/layout/semantic-layout.ts';
-import { tablePageRestartTestRecorder } from '../../../../core/src/layout/table-page-restart.ts';
 import { createPeerHarness, walk, zipDocument, type Peer } from './document-peer-support.ts';
 
-const harness = createPeerHarness('table-restart-layout-room');
+const harness = createPeerHarness('table-row-edits-layout-room');
 afterEach(() => harness.cleanup());
 
 const ROWS = 120;
@@ -135,74 +133,72 @@ test('remote row edits between local layout passes keep both peers equal to a fr
     harness.expectConverged(alice, bob);
     return layout;
   };
-  const restarts = tablePageRestartTestRecorder();
-  try {
-    // One peer edits, and the other lays out after the edit arrives.
-    harness.apply(alice, [insertRow(alice, 80, 'below')]);
-    checkBoth('remote insert');
-    harness.apply(bob, [deleteRow(bob, 60)]);
-    const layout = checkBoth('remote delete');
-    // The rows beside rows that open a page decide those breaks.
-    const openers = layout.pages
-      .flatMap((page) => page.fragments)
-      .flatMap((fragment) => (fragment.kind === 'table' ? [fragment.rows[0]!.id] : []))
-      .slice(1, 6);
-    for (const opener of openers) {
-      const at = rows(alice).findIndex((row) => row.id === opener);
-      harness.apply(alice, [rowHeight(alice, at + 1, 200)]);
-      checkBoth(`remote height after row ${at}`);
-      harness.apply(bob, [rowHeight(bob, at - 1, 200)]);
-      checkBoth(`remote height before row ${at}`);
-    }
-
-    // Both edit rows at once: each lays out its own edit before the other's arrives.
-    pair.pause();
-    harness.apply(alice, [insertRow(alice, 30, 'above')]);
-    harness.apply(bob, [deleteRow(bob, 90), insertRow(bob, 95, 'below')]);
-    views.alice.check('alice local before merge');
-    views.bob.check('bob local before merge');
-    pair.resume();
-    checkBoth('concurrent row edits');
-
-    // One peer types in a row the other deletes.
-    const target = 70;
-    const paragraph = firstParagraph(rows(alice)[target]!);
-    pair.pause();
-    harness.apply(alice, [
-      { op: 'insertText', paragraphId: paragraph.id, offset: 0, text: 'typed while deleted ' },
-    ]);
-    harness.apply(bob, [deleteRow(bob, target)]);
-    views.alice.check('alice typing before merge');
-    views.bob.check('bob delete before merge');
-    pair.resume();
-    checkBoth('typing in a deleted row');
-
-    // A row near the end and the first row.
-    harness.apply(bob, [insertRow(bob, rows(bob).length - 1, 'below'), deleteRow(bob, 0)]);
-    checkBoth('end and start');
-
-    // Undo and redo of row edits, each laid out by both peers between the steps.
-    harness.apply(alice, [insertRow(alice, 50, 'below')]);
-    checkBoth('insert before undo');
-    expect(alice.room.session.undo()).toBe(true);
-    checkBoth('undo of an insert');
-    expect(alice.room.session.redo()).toBe(true);
-    checkBoth('redo of an insert');
-    harness.apply(bob, [deleteRow(bob, 45)]);
-    checkBoth('delete before undo');
-    expect(bob.room.session.undo()).toBe(true);
-    checkBoth('undo of a delete');
-    // One peer undoes while the other deletes rows near the restored row.
-    pair.pause();
-    expect(alice.room.session.undo()).toBe(true);
-    harness.apply(bob, [deleteRow(bob, 52), deleteRow(bob, 48)]);
-    views.alice.check('alice undo before merge');
-    views.bob.check('bob delete before merge');
-    pair.resume();
-    checkBoth('undo concurrent with deletes');
-  } finally {
-    restarts.dispose();
+  // One peer edits, and the other lays out after the edit arrives.
+  harness.apply(alice, [insertRow(alice, 80, 'below')]);
+  checkBoth('remote insert');
+  harness.apply(bob, [deleteRow(bob, 60)]);
+  const layout = checkBoth('remote delete');
+  // The rows beside rows that open a page decide those breaks.
+  const openers = layout.pages
+    .flatMap((page) => page.fragments)
+    .flatMap((fragment) => (fragment.kind === 'table' ? [fragment.rows[0]!.id] : []))
+    .slice(1, 6);
+  for (const opener of openers) {
+    const at = rows(alice).findIndex((row) => row.id === opener);
+    harness.apply(alice, [rowHeight(alice, at + 1, 200)]);
+    checkBoth(`remote height after row ${at}`);
+    harness.apply(bob, [rowHeight(bob, at - 1, 200)]);
+    checkBoth(`remote height before row ${at}`);
   }
-  // The checks cover passes that restart at a kept page.
-  expect(restarts.restarts).toBeGreaterThan(0);
+
+  // Both edit rows at once: each lays out its own edit before the other's arrives.
+  pair.pause();
+  harness.apply(alice, [insertRow(alice, 30, 'above')]);
+  harness.apply(bob, [deleteRow(bob, 90), insertRow(bob, 95, 'below')]);
+  views.alice.check('alice local before merge');
+  views.bob.check('bob local before merge');
+  pair.resume();
+  checkBoth('concurrent row edits');
+
+  // One peer types in a row the other deletes.
+  const target = 70;
+  const paragraph = firstParagraph(rows(alice)[target]!);
+  pair.pause();
+  harness.apply(alice, [
+    {
+      op: 'insertText',
+      paragraphId: paragraph.id,
+      offset: 0,
+      text: 'typed while deleted ',
+    },
+  ]);
+  harness.apply(bob, [deleteRow(bob, target)]);
+  views.alice.check('alice typing before merge');
+  views.bob.check('bob delete before merge');
+  pair.resume();
+  checkBoth('typing in a deleted row');
+
+  // A row near the end and the first row.
+  harness.apply(bob, [insertRow(bob, rows(bob).length - 1, 'below'), deleteRow(bob, 0)]);
+  checkBoth('end and start');
+
+  // Undo and redo of row edits, each laid out by both peers between the steps.
+  harness.apply(alice, [insertRow(alice, 50, 'below')]);
+  checkBoth('insert before undo');
+  expect(alice.room.session.undo()).toBe(true);
+  checkBoth('undo of an insert');
+  expect(alice.room.session.redo()).toBe(true);
+  checkBoth('redo of an insert');
+  harness.apply(bob, [deleteRow(bob, 45)]);
+  checkBoth('delete before undo');
+  expect(bob.room.session.undo()).toBe(true);
+  checkBoth('undo of a delete');
+  // One peer undoes while the other deletes rows near the restored row.
+  pair.pause();
+  expect(alice.room.session.undo()).toBe(true);
+  harness.apply(bob, [deleteRow(bob, 52), deleteRow(bob, 48)]);
+  views.alice.check('alice undo before merge');
+  views.bob.check('bob delete before merge');
+  pair.resume();
+  checkBoth('undo concurrent with deletes');
 }, 60_000);

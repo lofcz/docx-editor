@@ -1,5 +1,5 @@
-// A table restart keeps the pages before its page only when every row a decision for those
-// pages read is unchanged (`table-read-horizon.ts`). The row that opens a page moved there
+// A page of a table is filled again when an edit changes any row that a decision for it read
+// (`table-read-horizon.ts`). The row that opens a page moved there
 // because of the row after it: a row that ends a page closes it with the table's bottom rule,
 // and with a thick compound rule that row fits only when the next row follows it. So an edit
 // to the row after a page-opening row can pull that row back onto the page above.
@@ -12,7 +12,6 @@ import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { buildStyleCascadeTable } from '../style-cascade.ts';
-import { tablePageRestartTestRecorder } from '../table-page-restart.ts';
 import { load, read, W } from './table-row-keep-fixtures.ts';
 
 const styleCascade = buildStyleCascadeTable(
@@ -68,7 +67,6 @@ const elements = (node: OoxmlNode, kind: string): OoxmlElement[] =>
 
 test('an edit to the row after a page-opening row lays out as the whole table again', () => {
   let cases = 0;
-  let restarts = 0;
   const mismatches: string[] = [];
   // Seeds and leading paragraphs the reviewer's sweep found differences with.
   for (const [seed, before] of [
@@ -113,22 +111,17 @@ test('an edit to the row after a page-opening row lays out as the whole table ag
                   };
         const applied = applyTreeOp(base, op);
         if (!applied.ok) continue;
-        const recorder = tablePageRestartTestRecorder();
         const incremental = lay(applied.part, { session, cache });
-        recorder.dispose();
         cases += 1;
-        restarts += recorder.restarts;
         if (JSON.stringify(incremental.pages) !== JSON.stringify(lay(applied.part).pages))
           mismatches.push(`seed ${seed}, ${before} before, row ${at}, ${edit}`);
       }
   }
   expect(mismatches).toEqual([]);
-  // The sweep must still exercise restarts, not refuse them all.
   expect(cases).toBeGreaterThan(100);
-  expect(restarts).toBeGreaterThan(cases / 2);
 }, 60_000);
 
-test('a restart opens its page with the heights the row had where it stood before', () => {
+test('a page opens with the heights its first row had on the page above', () => {
   // The repeat admission at a page opening reads the opening row's height as measured on the
   // page above, below the thick top rule's narrower inside rule. Measured again at the new
   // page top, the tall `w:cantSplit` row no longer fits below the repeat.
@@ -165,10 +158,6 @@ test('a restart opens its page with the heights the row had where it stood befor
     where: 'below',
   });
   if (!applied.ok) throw new Error(applied.reason);
-  const recorder = tablePageRestartTestRecorder();
   const incremental = lay(applied.part, { session, cache });
-  recorder.dispose();
-  expect(recorder.restarts).toBe(1);
-  expect(recorder.fallbacks).toBe(0);
   expect(JSON.stringify(incremental.pages)).toBe(JSON.stringify(lay(applied.part).pages));
 });

@@ -8,7 +8,7 @@ import type { TableVerticalAnchorFrames } from './table-float-position.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
 import type { BlockFragmentRecord } from './semantic-records.ts';
-import type { TableFlowPageState, TableResume } from './table-page-restart.ts';
+import type { HeaderGroupPlan } from './table-header-vmerge.ts';
 
 /** The row that opens the next page, and what this page knows of it. */
 export interface TablePageOpening {
@@ -25,6 +25,27 @@ export interface TablePageOpening {
   readonly baselineBodyHeight: number;
   /** False when merged text or a rule of this page goes with the row: more than this says. */
   readonly plain: boolean;
+}
+
+/** What the earlier pages of a table left for the row that opens this one. */
+export interface TableResume extends Pick<
+  TablePageOpening,
+  | 'repeat'
+  | 'repeatsEnabled'
+  | 'headerGroupDegraded'
+  | 'start'
+  | 'naturalHeight'
+  | 'baselineBodyHeight'
+> {
+  /** Index into the paginator's body rows of the row the page opens with. */
+  readonly bodyRowIndex: number;
+  readonly fragmentIndex: number;
+  /** The header group's height and whether a merge plans it. Absent: planned at the page top. */
+  readonly headerPlan?: Pick<HeaderGroupPlan, 'heightPt' | 'planned'>;
+  /** The opening row's cells where the page before cut them. Absent: the row starts here. */
+  readonly cursors?: readonly CellPlaceCursor[] | undefined;
+  /** Row ordinals of the rows placed on the earlier pages; the paginator adds to it. */
+  readonly ordinals: Map<string, number>;
 }
 
 /** The body flow a table is placed into: the cursor it moves, and what it publishes to. */
@@ -93,10 +114,7 @@ export interface TableFlowCursor {
    * nothing follows; null when it cannot be priced.
    */
   readonly followingKeepOpening?: (room: number) => number | null | undefined;
-  /**
-   * Restart the pagination at the top of the page the flow stands at, with this row next
-   * (`table-page-restart.ts`). The flow keeps the earlier pages.
-   */
+  /** Open at the top of the page the flow stands at, with this row next. */
   readonly resume?: TableResume;
   /**
    * The rows of this page are placed and published, and `next` opens the page after it: a row,
@@ -111,8 +129,6 @@ export interface TableFlowCursor {
   readonly readsRows?: (horizon: Pick<ReadHorizon, 'through'>) => void;
   /** The row that opens the next page, where that is known: a page whose rows are placed again. */
   readonly endsBefore?: string | undefined;
-  /** The flow state a page start records, so that a later pass can restart there. */
-  readonly pageStartState?: () => TableFlowPageState | undefined;
 }
 
 export interface TableFlowPlacementResult {

@@ -4,13 +4,6 @@
 // then exercise the full, width and text paths.
 
 import { expect, test } from 'bun:test';
-import { applyTreeOp } from '../../store/store/tree-ops.ts';
-import {
-  readOoxmlPart,
-  serializeOoxmlPart,
-  type OoxmlElement,
-  type OoxmlPart,
-} from '@docx-editor.dev/core/store';
 import {
   createTableCellBreakKeyCollector,
   registerEditedTableCellBreakKeys,
@@ -19,10 +12,6 @@ import {
   tableCellBreakKeysOf,
 } from '../table-cell-break-keys.ts';
 import { createParagraphLayoutCache, retainLiveBreakKeys } from '../layout-cache.ts';
-import { createLayoutSession } from '../layout-session.ts';
-import { readTableStructure } from '../semantic-table.ts';
-import type { SemanticLayout } from '../semantic-records.ts';
-import { lay, load, styleCascade } from './table-row-keep-fixtures.ts';
 
 const MAX_CHUNK_KEYS = 512;
 const MIN_CHUNK_KEYS = 64;
@@ -179,112 +168,6 @@ const p = (text: string) =>
   '<w:spacing w:before="0" w:after="0" w:line="280" w:lineRule="exact"/></w:pPr>' +
   `<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 const tc = (text: string) => `<w:tc><w:tcPr/>${p(text)}</w:tc>`;
-const ZERO_MARGINS =
-  '<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/>' +
-  '<w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>';
-function tableXml(rows: number, columns: number, fixed: boolean): string {
-  const width = Math.floor(6000 / columns);
-  const layout = fixed ? '<w:tblLayout w:type="fixed"/>' : '';
-  const body = Array.from(
-    { length: rows },
-    (_, row) =>
-      `<w:tr>${Array.from({ length: columns }, (_, c) => tc(`r${row}c${c}`)).join('')}</w:tr>`
-  ).join('');
-  return (
-    `<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/>${layout}${ZERO_MARGINS}</w:tblPr>` +
-    `<w:tblGrid>${`<w:gridCol w:w="${width}"/>`.repeat(columns)}</w:tblGrid>${body}</w:tbl>`
-  );
-}
-const tableNode = (part: OoxmlPart): OoxmlElement =>
-  part.root.children
-    .find((node) => node.kind === 'body')!
-    .children.find((node) => node.kind === 'table')! as OoxmlElement;
-const reparsed = (part: OoxmlPart): OoxmlPart => {
-  const result = readOoxmlPart(serializeOoxmlPart(part), {
-    name: '/word/document.xml',
-    contentType: 'app/xml',
-  });
-  if (!result.ok) throw Error(result.reason);
-  return result.part;
-};
-
-interface Revision {
-  readonly table: OoxmlElement;
-  readonly keys: readonly string[];
-  readonly shared: number;
-}
-
-/** Type `text` into one cell through a retained session; each layout must equal a cold one. */
-function typeInto(
-  xml: string,
-  row: number,
-  column: number,
-  text: string
-): { readonly revisions: Revision[]; readonly part: OoxmlPart } {
-  let part = load(xml);
-  const paragraphId = readTableStructure(tableNode(part), 310, 0, styleCascade)!.rows[row]!.cells[
-    column
-  ]!.blocks[0]!.id;
-  const session = createLayoutSession();
-  const cache = createParagraphLayoutCache();
-  let layout: SemanticLayout = lay(part, 15, { session, cache });
-  const revisions: Revision[] = [
-    { table: tableNode(part), keys: [...tableCellBreakKeysOf(tableNode(part))!], shared: 0 },
-  ];
-  for (const [index, character] of [...text].entries()) {
-    const edit = applyTreeOp(part, {
-      op: 'insertText',
-      paragraphId,
-      offset: `r${row}c${column}`.length + index,
-      text: character,
-    });
-    if (!edit.ok) throw Error(edit.reason);
-    const previous = tableCellBreakKeyChunksOf(tableNode(part)) ?? [];
-    part = edit.part;
-    layout = lay(part, 15, { session, cache });
-    expect(layout.pages).toEqual(lay(reparsed(part)).pages);
-    const chunks = tableCellBreakKeyChunksOf(tableNode(part))!;
-    revisions.push({
-      table: tableNode(part),
-      keys: [...tableCellBreakKeysOf(tableNode(part))!],
-      shared: chunks.filter((chunk) => previous.includes(chunk)).length,
-    });
-  }
-  // Undo liveness: every revision's table still answers the keys it recorded.
-  for (const revision of revisions)
-    expect(tableCellBreakKeysOf(revision.table)).toEqual(revision.keys);
-  return { revisions, part };
-}
-
-/** The cell keys a cold full layout of the same tree records. */
-function coldKeys(part: OoxmlPart): Set<string> {
-  // Keep canonical node identities: reparsing assigns different paragraph cache tokens.
-  const cold = part;
-  lay(cold, 15, { cache: createParagraphLayoutCache() });
-  return new Set(tableCellBreakKeysOf(tableNode(cold)));
-}
-
-test('text edits in a fixed table share untouched chunks and keep every live key', () => {
-  // 100 rows of 6 cells: 600 keys, more than one chunk.
-  const { revisions, part } = typeInto(tableXml(100, 6, true), 3, 2, 'ab');
-  for (const revision of revisions.slice(1)) {
-    // Shared chunks show the text update recorded the list from the one before it.
-    expect(revision.shared).toBeGreaterThan(0);
-    expect(revision.keys.length).toBeGreaterThanOrEqual(600);
-  }
-  // The text update's list names the same keys as a cold layout of the final tree.
-  expect(new Set(revisions.at(-1)!.keys)).toEqual(coldKeys(part));
-});
-
-test('width edits and full table layouts record exact lists per revision', () => {
-  // AutoFit: typing widens a column, so the width update records the keys.
-  const widened = typeInto(tableXml(30, 3, false), 13, 1, 'wider').revisions;
-  expect(widened.length).toBe(6);
-  // Fixed and narrow: the cell wraps, the row grows, and the table is laid out again.
-  const wrapped = typeInto(tableXml(30, 6, true), 4, 1, ' grows past its column').revisions;
-  expect(wrapped.length).toBe(23);
-  for (const revision of [...widened, ...wrapped]) expect(revision.keys.length).toBeGreaterThan(0);
-});
 
 test('an interrupted table keeps its own keys after a floating table completes or fails', () => {
   const collector = createTableCellBreakKeyCollector();

@@ -1,6 +1,5 @@
-// Regression cases for the shifted-row replay (`moveRowToTop`), beyond the base suite in
-// `table-row-shifted-replay.test.ts` and the centred AutoFit growth of
-// `table-row-placement-reuse.test.ts`.
+// Rows that an edit moves up or down, beyond `table-row-growth-below.test.ts` and the centred
+// AutoFit growth of `table-row-growth-and-fill.test.ts`.
 //
 // Every session step is compared with a fresh layout of the same tree by `JSON.stringify`, so
 // finalized records must match in key order too, not only by value. Each test checks the
@@ -12,15 +11,8 @@ import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { layoutRowFragment, type TableFlowDeps } from '../semantic-table-layout.ts';
-import { bodyLineId } from '../body-line-id.ts';
-import {
-  moveRowToTop,
-  movedRowsTestRecorder,
-  shiftedRowsTestRecorder,
-} from '../table-row-geometry-reuse.ts';
 import type { SemanticLayout, TableFragmentRecord } from '../semantic-records.ts';
-import { lay, load, measurer, styleCascade } from './table-row-keep-fixtures.ts';
+import { lay, load, styleCascade } from './table-row-keep-fixtures.ts';
 
 // Page body: 310pt wide, 170pt tall. Fractional spacing (3.3pt before, 2.35pt after), exact
 // 13.7pt lines, 5.4pt side margins, a 1.85pt bottom margin and NO top margin, so a row's top
@@ -106,18 +98,11 @@ function session(xml: string) {
       if (!edit.ok) throw Error(edit.reason);
       part = edit.part;
       const previous = layout;
-      const shifted = shiftedRowsTestRecorder();
-      const inPlace = movedRowsTestRecorder();
       layout = lay(part, 15, { session: retained, cache });
-      shifted.dispose();
-      inPlace.dispose();
       // Finalized records, key order included, equal a fresh layout of the same tree.
       expect(JSON.stringify(layout.pages)).toBe(JSON.stringify(lay(part).pages));
       return {
         previous,
-        shifted: shifted.moved,
-        refused: { ...shifted.refused },
-        inPlace: inPlace.moved,
       };
     },
   };
@@ -142,10 +127,9 @@ test('mixed alignments and heights: shifted finalized rows match a fresh layout 
     return place.page > old.page || (place.page === old.page && place.y > old.y);
   });
   expect(lower.length).toBeGreaterThan(10);
-  expect(step.shifted).toBeGreaterThan(0);
 });
 
-test('deleting the growth moves rows back up, and the replay rebuilds them', () => {
+test('deleting the growth moves rows back up', () => {
   const run = session(table(30));
   const original = JSON.stringify(run.layout.pages);
   const paragraphId = paragraphAt(run.part, 2, 1);
@@ -159,12 +143,11 @@ test('deleting the growth moves rows back up, and the replay rebuilds them', () 
     return place.page < old.page || (place.page === old.page && place.y < old.y);
   });
   expect(higher.length).toBeGreaterThan(10);
-  expect(step.shifted).toBeGreaterThan(0);
   // Back to the geometry the session started from.
   expect(JSON.stringify(run.layout.pages)).toBe(original);
 });
 
-test('a second edit moves rows from the tops the first replay remembered', () => {
+test('a second edit moves the rows that the first one moved', () => {
   // Five rows stay on one page: no row changes fragment, so no inset changes with its top.
   const run = session(table(5));
   expect(tables(run.layout)).toHaveLength(1);
@@ -180,14 +163,9 @@ test('a second edit moves rows from the tops the first replay remembered', () =>
     );
     expect(moved.length).toBeGreaterThanOrEqual(3);
   }
-  expect(first.shifted).toBeGreaterThanOrEqual(3);
-  // Without the probe remembering each rebuilt row at its new top, the second edit would find
-  // every moved row's record at a top the memo no longer names, and refuse it as 'record'.
-  expect(second.shifted).toBeGreaterThanOrEqual(3);
-  expect([first.refused.record, second.refused.record]).toEqual([0, 0]);
 });
 
-test('a row that moves to or from a fragment top changes its insets and is placed fresh', () => {
+test('a row that moves to or from a fragment top changes its insets', () => {
   const run = session(table(30));
   const step = run.apply({
     op: 'insertText',
@@ -201,9 +179,6 @@ test('a row that moves to or from a fragment top changes its insets and is place
   const was = firstRows(step.previous);
   const now = firstRows(run.layout);
   expect([...now].some((id) => !was.has(id))).toBe(true);
-  // With no top margin, a fragment's first row reserves its whole top rule and any other row
-  // half of it: the remembered vertical inputs differ, so the replay refuses by its record.
-  expect(step.refused.record).toBeGreaterThan(0);
 });
 
 test('a body row that moves below a repeated header is exact either way', () => {
@@ -223,24 +198,6 @@ test('a body row that moves below a repeated header is exact either way', () => 
   const now = belowRepeats(run.layout);
   expect(now.length).toBeGreaterThan(0);
   expect(now.some((id) => !was.includes(id))).toBe(true);
-  // Rebuilt or refused, the step was already compared with a fresh layout in `apply`.
-  expect(step.shifted + step.refused.record + step.inPlace).toBeGreaterThan(0);
-});
-
-// A paragraph mark much larger than its text: the cell's end-mark floor, not its line, sizes it.
-// Single (auto) spacing: an exact line rule would also fix the mark's line (`endMarkBox`).
-const BIG_MARK = '<w:rPr><w:sz w:val="72"/></w:rPr>';
-const pAuto = (text: string, pPr = '') =>
-  `<w:p><w:pPr>${pPr}<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>` +
-  `</w:pPr><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
-const cellDeps = (): TableFlowDeps => ({
-  measurer,
-  styleCascade,
-  producer: 'shifted-replay-mark-floor',
-  nextLineId: bodyLineId,
-  displayMode: 'all-markup',
-  compatibilityMode: 15,
-  cache: createParagraphLayoutCache(),
 });
 
 /** Every number by `Object.is`, every key list in order. */
@@ -261,50 +218,3 @@ function expectSame(actual: unknown, expected: unknown, path: string): void {
       `${path}.${key}`
     );
 }
-
-test('a row under a large paragraph mark rebuilds exactly at new tops', () => {
-  const rowOf = (pPr: string) =>
-    readTableStructure(
-      tableNode(
-        load(
-          `<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/><w:tblLayout w:type="fixed"/>` +
-            `${BORDERS}${MARGINS}</w:tblPr><w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}` +
-            `</w:tblGrid>${tr(
-              ALIGNS.map((vAlign, c) => tc(pAuto(`m${c}`, pPr), vAlign)),
-              HEIGHTS[0]!
-            )}</w:tbl>`
-        )
-      ),
-      310,
-      0,
-      styleCascade
-    )!;
-  const big = rowOf(BIG_MARK);
-  const plain = rowOf('');
-  const cols = big.columnWidthsPt;
-  // The large mark leaves the paragraph's own box alone, and under text it sets no row
-  // minimum either: the text line sizes the row.
-  const placedAtZero = (structure: typeof big) =>
-    layoutRowFragment(structure.rows[0]!, cols, 0, 0, false, 0, cellDeps()).record;
-  const bigRow = placedAtZero(big);
-  const plainRow = placedAtZero(plain);
-  expect(bigRow.cells[2]!.blocks[0]!.box.height).toBe(plainRow.cells[2]!.blocks[0]!.box.height);
-  expect(bigRow.box.height).toBe(plainRow.box.height);
-  const row = big.rows[0]!;
-  const deps = cellDeps();
-  const base = layoutRowFragment(row, cols, 3.25, 41.3, false, 0, deps);
-  const tops = [0, 0.1 + 0.2, 1e-9, 12.345678, 99.99999999, 170.0000001, 3.3 + 2.35, 41.3 - 1e-7];
-  for (const at of [cols, cols.map((column) => column * 1.1)]) {
-    // Rebuild first: a fresh placement at other widths transfers the cache entry.
-    const recorder = shiftedRowsTestRecorder();
-    const rebuilt = tops.map((top) => moveRowToTop(row, base.record, at, 3.25, top, deps));
-    recorder.dispose();
-    expect(recorder.moved).toBe(tops.length);
-    tops.forEach((top, index) => {
-      const fresh = layoutRowFragment(row, at, 3.25, top, false, 0, deps);
-      expect(rebuilt[index]).not.toBeNull();
-      expectSame(rebuilt[index]!.bottom, fresh.bottom, `@${top} bottom`);
-      expectSame(rebuilt[index]!.record, fresh.record, `@${top}`);
-    });
-  }
-});

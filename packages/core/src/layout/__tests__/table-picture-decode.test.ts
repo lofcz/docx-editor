@@ -6,11 +6,10 @@ import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import type { SemanticLayout } from '../semantic-records.ts';
-import { tablePageRestartTestRecorder } from '../table-page-restart.ts';
 
 // A picture in a long table decodes after the first layout. The decode moves the drawing
-// epoch, so the table is the first changed block of the next pass, while its rows read as
-// before: the structure rows do not hold the picture's resource. That pass must not keep
+// epoch, while the rows of the table read as before: they do not hold the picture's resource.
+// The next pass must not keep
 // the table's earlier pages, or the picture on them stays pending.
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -134,14 +133,9 @@ test('a picture that decodes after the first pass shows ready on the kept table 
     for (let turn = 0; turn < 50 && bundle.pendingResourceCount() > 0; turn += 1)
       await new Promise((resolve) => setTimeout(resolve, 0));
     expect(bundle.pendingResourceCount()).toBe(0);
-
-    const restarts = tablePageRestartTestRecorder();
     const next = lay(retained);
-    restarts.dispose();
     expect(pictureResources(next)).toEqual(['ready']);
     expect(JSON.stringify(next.pages)).toBe(JSON.stringify(lay().pages));
-    // The resource change paginates the table whole: no page is kept.
-    expect(restarts.restarts).toBe(0);
   } finally {
     bundle.dispose();
   }

@@ -1,4 +1,3 @@
-import { rememberRowPlacement } from './table-row-placement-reuse.ts';
 import {
   captureDeferredWidthRecipe,
   deferredWidthRecipe,
@@ -706,7 +705,6 @@ export function updateTableWidths(
         0
       );
       if (result.remainder !== null) return null;
-      rememberRowPlacement(source, result, old.box.y, placementDeps);
       return { record: result.record, insets: rowDeps.cellContentInsets };
     };
     let grown = false;

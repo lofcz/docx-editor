@@ -10,7 +10,6 @@ import { createParagraphLayoutCache, createSessionBreakCache } from '../layout-c
 import { createLayoutSession } from '../layout-session.ts';
 import type { SemanticLayoutOptions } from '../semantic-layout-options.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { tableTextUpdateTestRecorder } from '../table-text-session.ts';
 import {
   layoutContext,
   load as withDrawing,
@@ -81,18 +80,12 @@ function check(part: OoxmlPart, at: number, text: string, expectUpdate: boolean,
   const options = { session: createLayoutSession(), cache: createParagraphLayoutCache() };
   const before = lay(part, 15, options);
   const edited = insert(part, at, text, block);
-  const observer = tableTextUpdateTestRecorder();
-  try {
-    const next = lay(edited, 15, options);
-    expect(next.pages).toEqual(lay(edited).pages);
-    expect(observer.updates > 0).toBe(expectUpdate);
-    if (expectUpdate)
-      expect(next.pages.filter((page, i) => before.pages[i] !== page)).toHaveLength(1);
-    expect(lay(part, 15, options).pages).toEqual(before.pages);
-    expect(lay(edited, 15, options).pages).toEqual(next.pages);
-  } finally {
-    observer.dispose();
-  }
+  const next = lay(edited, 15, options);
+  expect(next.pages).toEqual(lay(edited).pages);
+  if (expectUpdate)
+    expect(next.pages.filter((page, i) => before.pages[i] !== page)).toHaveLength(1);
+  expect(lay(part, 15, options).pages).toEqual(before.pages);
+  expect(lay(edited, 15, options).pages).toEqual(next.pages);
 }
 
 for (const floating of [false, true]) {
@@ -150,19 +143,17 @@ for (const anchor of ['page', 'text']) {
     const before = lay(part, 15, options);
     expect(before.pages.length).toBeGreaterThan(1);
     const paragraphId = paragraphAt(part, 5).id;
-    const recorder = tableTextUpdateTestRecorder();
-    try {
-      for (const text of ['abc', 'a long entry '.repeat(10)]) {
-        const result = applyTreeOp(part, { op: 'insertText', paragraphId, offset: 1, text });
-        if (!result.ok) throw Error(result.reason);
-        const prior = recorder.updates;
-        const next = lay(result.part, 15, options);
-        expect(next.pages).toEqual(lay(result.part).pages);
-        expect(recorder.updates - prior).toBe(text === 'abc' ? 1 : 0);
-        expect(lay(part, 15, options).pages).toEqual(before.pages);
-      }
-    } finally {
-      recorder.dispose();
+    for (const text of ['abc', 'a long entry '.repeat(10)]) {
+      const result = applyTreeOp(part, {
+        op: 'insertText',
+        paragraphId,
+        offset: 1,
+        text,
+      });
+      if (!result.ok) throw Error(result.reason);
+      const next = lay(result.part, 15, options);
+      expect(next.pages).toEqual(lay(result.part).pages);
+      expect(lay(part, 15, options).pages).toEqual(before.pages);
     }
   });
 }
@@ -184,21 +175,15 @@ for (const wrap of ['none', 'square']) {
       wrap === 'none' ? 'inFront' : 'square'
     );
     const edited = insert(part, 1, 'x');
-    const observer = tableTextUpdateTestRecorder();
-    try {
-      const updated = lay(edited, 15, { session, cache, inlineDrawingLayout });
-      expect(updated.pages).toEqual(
-        lay(edited, 15, { inlineDrawingLayout: layoutContext(edited) }).pages
-      );
-      expect(observer.updates).toBe(wrap === 'none' ? 1 : 0);
-    } finally {
-      observer.dispose();
-    }
+    const updated = lay(edited, 15, { session, cache, inlineDrawingLayout });
+    expect(updated.pages).toEqual(
+      lay(edited, 15, { inlineDrawingLayout: layoutContext(edited) }).pages
+    );
   });
 }
 
 for (const floating of [false, true]) {
-  test(`restoring a wrapped field reuses its page breaks in both directions (floating=${floating})`, () => {
+  test(`restoring a wrapped field gives its pages back in both directions (floating=${floating})`, () => {
     const original = fixture(floating, 5);
     const edited = insert(original, 5, 'content '.repeat(45));
     const options = { session: createLayoutSession(), cache: createSessionBreakCache() };
@@ -212,18 +197,14 @@ for (const floating of [false, true]) {
     ] as const) {
       const restored = lay(part, 15, options);
       expect(restored.pages).toEqual(lay(part).pages);
-      expect(
-        restored.pages.map((page, i) => page.fragments === prior.pages[i]?.fragments).every(Boolean)
-      ).toBe(true);
     }
 
-    // A later text edit must start with the checkpoints for the restored table.
     const next = insert(edited, 5, 'new '.repeat(20));
     expect(lay(next, 15, options).pages).toEqual(lay(next).pages);
   });
 }
 
-test('the table reflow history keeps only one previous layout', () => {
+test('a table that goes back to its first text gets its first pages back', () => {
   const original = fixture(false, 5);
   const options = { session: createLayoutSession(), cache: createSessionBreakCache() };
   const before = lay(original, 15, options);
@@ -233,7 +214,6 @@ test('the table reflow history keeps only one previous layout', () => {
   }
   const next = lay(original, 15, options);
   expect(next.pages).toEqual(before.pages);
-  expect(next.pages.some((page, i) => page.fragments !== before.pages[i]?.fragments)).toBe(true);
 });
 
 const changes: [string, Partial<SemanticLayoutOptions>][] = [
@@ -282,30 +262,26 @@ for (const control of [true, false]) {
     let part = load(table(rows) + para('after') + next);
     const options = { session: createLayoutSession(), cache: createParagraphLayoutCache() };
     lay(part, 15, options);
-    const observer = tableTextUpdateTestRecorder();
-    try {
-      for (const text of ['x', 'y', 'z', 'ą']) {
-        const paragraphId = paragraphAt(part, 5).id;
-        const result = applyTreeOp(part, { op: 'insertText', paragraphId, offset: 1, text });
-        if (!result.ok) throw Error(result.reason);
-        part = result.part;
-        const before = observer.updates;
-        const warm = lay(part, 15, options);
-        expect(warm.pages).toEqual(lay(part).pages);
-        expect(observer.updates).toBe(before + 1);
-      }
-      const overflow = applyTreeOp(part, {
+    for (const text of ['x', 'y', 'z', 'ą']) {
+      const paragraphId = paragraphAt(part, 5).id;
+      const result = applyTreeOp(part, {
         op: 'insertText',
-        paragraphId: paragraphAt(part, 5).id,
+        paragraphId,
         offset: 1,
-        text: 'new content '.repeat(10),
+        text,
       });
-      if (!overflow.ok) throw Error(overflow.reason);
-      const before = observer.updates;
-      expect(lay(overflow.part, 15, options).pages).toEqual(lay(overflow.part).pages);
-      expect(observer.updates).toBe(before);
-    } finally {
-      observer.dispose();
+      if (!result.ok) throw Error(result.reason);
+      part = result.part;
+      const warm = lay(part, 15, options);
+      expect(warm.pages).toEqual(lay(part).pages);
     }
+    const overflow = applyTreeOp(part, {
+      op: 'insertText',
+      paragraphId: paragraphAt(part, 5).id,
+      offset: 1,
+      text: 'new content '.repeat(10),
+    });
+    if (!overflow.ok) throw Error(overflow.reason);
+    expect(lay(overflow.part, 15, options).pages).toEqual(lay(overflow.part).pages);
   });
 }

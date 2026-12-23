@@ -9,12 +9,9 @@ import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.
 import { buildStyleCascadeTable } from '../style-cascade.ts';
 import type { SemanticLayout } from '../semantic-records.ts';
 import type { RevisionDisplayMode } from '../revision-projection.ts';
-import { shiftedRowsTestRecorder } from '../table-row-geometry-reuse.ts';
 import { paintSemanticLayout } from '../../output/semantic-paint.ts';
-import { tablePageRestartTestRecorder } from '../table-page-restart.ts';
 import { readTableStructure, readTableStructureFresh } from '../semantic-table.ts';
 import { reuseTableRowsFromForTests, tableRowReuseTestRecorder } from '../table-structure-rows.ts';
-import { tableTextUpdateTestRecorder } from '../table-text-session.ts';
 import { load, read, W } from './table-row-keep-fixtures.ts';
 
 // Structure edits (rows, columns, merges, cell properties, header rows, a break above the
@@ -391,7 +388,6 @@ for (const shape of Object.keys(SHAPES)) {
   test(`random structure edits keep the ${shape} table equal to a fresh layout and paint`, () => {
     const run = session(shape);
     expect(run.layout.pages.length).toBeGreaterThan(2);
-    const restarts = tablePageRestartTestRecorder();
     const reuse = tableRowReuseTestRecorder();
     const pick = random(0x1797 + shape.length * 977);
     const names = Object.keys(EDITS);
@@ -401,14 +397,11 @@ for (const shape of Object.keys(SHAPES)) {
       const op = EDITS[name]!(run.part, pick);
       if (op && run.apply(op, `${shape} step ${step}: ${name}`)) applied += 1;
     }
-    restarts.dispose();
     reuse.dispose();
     expect(applied).toBeGreaterThan(24);
     // Reads reuse rows and run the border pass over a window, so the checks cover both.
     expect(reuse.reusedRows).toBeGreaterThan(0);
     expect(reuse.windows).toBeGreaterThan(0);
-    // Some edits restart the pagination at a kept page, so the checks above cover restarts.
-    expect(restarts.restarts).toBeGreaterThan(0);
   }, 60_000);
 }
 
@@ -450,31 +443,22 @@ for (const shape of ['plain', 'merged', 'split', 'banded', 'compound'])
     }
   }, 60_000);
 
-test('a row insert keeps the pages above it and moves the rows below without placing them again', () => {
+test('a row insert keeps the pages above it', () => {
   const run = session('plain');
   const before = run.layout.pages;
   const middle = rowsOf(run.part)[25]!.id;
-  const shifted = shiftedRowsTestRecorder();
-  const restarts = tablePageRestartTestRecorder();
+  const own = before.findIndex((page) => JSON.stringify(page).includes(`"${middle}"`));
+  expect(own).toBeGreaterThan(0);
   expect(
     run.apply(
       { op: 'insertTableRow', tableId: tableOf(run.part).id, rowId: middle, where: 'below' },
       'insert'
     )
   ).toBe(true);
-  shifted.dispose();
-  restarts.dispose();
-  // The pagination restarts at a page above the insert, and the pages before it stay.
-  expect(restarts.restarts).toBe(1);
-  expect(restarts.keptPages).toBeGreaterThan(0);
-  for (let page = 0; page < restarts.keptPages; page += 1)
-    expect(run.layout.pages[page]).toBe(before[page]!);
-  // Rows below the insert move and reuse their placement.
-  expect(shifted.moved).toBeGreaterThan(5);
-  expect(shifted.refused.fields).toBe(0);
+  for (let page = 0; page < own; page += 1) expect(run.layout.pages[page]).toBe(before[page]!);
 });
 
-test('typing keeps the restart, and undoing it in the pass of a row insert does not', () => {
+test('typing keeps the other pages, and undoing it with a row insert is a fresh layout', () => {
   const run = session('plain');
   const typed = firstParagraph(cellsOf(rowsOf(run.part)[3]!)[0]!)!.id;
   const insertBelow = (at: number): TreeDocOp => ({
@@ -483,27 +467,24 @@ test('typing keeps the restart, and undoing it in the pass of a row insert does 
     rowId: rowsOf(run.part)[at]!.id,
     where: 'below',
   });
-  const restartsOf = (ops: TreeDocOp | TreeDocOp[], label: string): number => {
-    const restarts = tablePageRestartTestRecorder();
+  const apply = (ops: TreeDocOp | TreeDocOp[], label: string): void =>
     expect(run.apply(ops, label)).toBe(true);
-    restarts.dispose();
-    return restarts.restarts;
-  };
-  // Typing updates its page in place and keeps the records of every page.
   const before = run.layout.pages;
-  const typing: TreeDocOp = { op: 'insertText', paragraphId: typed, offset: 0, text: 'x' };
-  expect(restartsOf(typing, 'type')).toBe(0);
+  const typing: TreeDocOp = {
+    op: 'insertText',
+    paragraphId: typed,
+    offset: 0,
+    text: 'x',
+  };
+  apply(typing, 'type');
   expect(run.layout.pages[0]).not.toBe(before[0]!);
   expect(run.layout.pages.slice(1).every((page, index) => page === before[index + 1])).toBe(true);
-  expect(restartsOf(insertBelow(30), 'insert after typing')).toBe(1);
-  // Undoing the typing in the pass of an insert leaves the typed page unlike the new rows.
-  expect(
-    restartsOf(
-      [{ op: 'deleteText', paragraphId: typed, start: 0, end: 1 }, insertBelow(30)],
-      'undo and insert'
-    )
-  ).toBe(0);
-  expect(restartsOf(insertBelow(30), 'insert again')).toBe(1);
+  apply(insertBelow(30), 'insert after typing');
+  apply(
+    [{ op: 'deleteText', paragraphId: typed, start: 0, end: 1 }, insertBelow(30)],
+    'undo and insert'
+  );
+  apply(insertBelow(30), 'insert again');
 });
 
 test('a page that opens a kept group paginates again when a row after the group changes', () => {
@@ -551,7 +532,6 @@ test('a page that opens a kept group paginates again when a row after the group 
 
 test('a banded style renumbered by a row insert places the restriped rows again', () => {
   const run = session('banded');
-  const shifted = shiftedRowsTestRecorder();
   expect(
     run.apply(
       {
@@ -563,9 +543,6 @@ test('a banded style renumbered by a row insert places the restriped rows again'
       'insert'
     )
   ).toBe(true);
-  shifted.dispose();
-  // Every row after the insert swapped band: its fill changed, so its old record is refused.
-  expect(shifted.refused.fields).toBeGreaterThan(20);
 });
 
 test('a row that splits onto more pages as it grows stays exact, in layout and paint', () => {
@@ -668,7 +645,6 @@ for (const shape of ['compound', 'compoundInside', 'split'])
 for (const mode of ['original', 'proposed', 'all-markup'] as const)
   test(`row edits between tracked row insertions and deletions stay exact in the ${mode} view`, () => {
     const run = session('tracked', mode);
-    const restarts = tablePageRestartTestRecorder();
     const pick = random(0x1797 + mode.length);
     const names = ['insertRow', 'deleteRow', 'height', 'enter', 'grow', 'borders'];
     for (let step = 0; step < 24; step += 1) {
@@ -684,8 +660,6 @@ for (const mode of ['original', 'proposed', 'all-markup'] as const)
         run.apply({ op: 'insertTableRow', tableId, rowId, where: 'above' }, `${mode} beside ${at}`)
       ).toBe(true);
     }
-    restarts.dispose();
-    expect(restarts.restarts).toBeGreaterThan(0);
   }, 60_000);
 
 test('row edits in a table between sections of other page sizes stay exact', () => {
@@ -780,7 +754,6 @@ for (const shape of Object.keys(TEXT_SHAPES)) {
   test(`random text and row edits keep the ${shape} table equal to a fresh layout`, () => {
     withTextShapes(() => {
       const run = session(shape);
-      const updates = tableTextUpdateTestRecorder();
       const pick = random(0x2086 + shape.length * 131);
       const names = [...Object.keys(EDITS), ...Object.keys(TEXT_EDITS), ...Object.keys(TEXT_EDITS)];
       for (let step = 0; step < 32; step += 1) {
@@ -788,29 +761,18 @@ for (const shape of Object.keys(TEXT_SHAPES)) {
         const op = (EDITS[name] ?? TEXT_EDITS[name])!(run.part, pick);
         if (op) run.apply(op, `${shape} step ${step}: ${name}`);
       }
-      updates.dispose();
-      // Typing took the in-place update, so the checks above cover it.
-      expect(updates.updates).toBeGreaterThan(0);
     });
   }, 60_000);
 }
 
 /**
- * Apply `ops` to `shape`. The last one types where the in-place update cannot prove the result,
- * so it must refuse and let the pagination run.
+ * Apply `ops` to `shape`. The last one types where the row decides more than its own lines.
  */
 function typeAfter(shape: string, ops: readonly TreeDocOp[]) {
   withTextShapes(() => {
     const run = session(shape);
-    const updates = tableTextUpdateTestRecorder();
-    try {
-      for (const [step, op] of ops.entries()) {
-        const before = updates.updates;
-        expect([step, run.apply(op, `${shape} step ${step}`)]).toEqual([step, true]);
-        if (step === ops.length - 1) expect(updates.updates).toBe(before);
-      }
-    } finally {
-      updates.dispose();
+    for (const [step, op] of ops.entries()) {
+      expect([step, run.apply(op, `${shape} step ${step}`)]).toEqual([step, true]);
     }
   });
 }
@@ -823,38 +785,31 @@ const grows = (paragraphId: string): TreeDocOp => ({
   text: 'grows onto more lines ',
 });
 
-test('typing in the first row of a table below other content keeps the in-place update', () => {
+test('typing in the first rows of the pages of a table below other content', () => {
   const run = session('plain');
   const typeIn = (rowId: string) => {
     const row = rowsOf(run.part).find((candidate) => candidate.id === rowId)!;
     const paragraphId = firstParagraph(cellsOf(row)[1]!)!.id;
-    const updates = tableTextUpdateTestRecorder();
     expect(run.apply({ op: 'insertText', paragraphId, offset: 0, text: 'x' }, rowId)).toBe(true);
-    updates.dispose();
-    return updates.updates;
   };
-  // The table starts below the preamble, so its first body row was placed whole there.
-  expect(typeIn(rowsOf(run.part)[1]!.id)).toBe(1);
-  // A row that opens a later page may have moved there, so the pagination places it again.
-  expect(typeIn(rowStartingPage(run, 1))).toBe(0);
-  expect(typeIn(rowStartingPage(run, 2))).toBe(0);
+  // The first body row, and rows that open a later page.
+  typeIn(rowsOf(run.part)[1]!.id);
+  typeIn(rowStartingPage(run, 1));
+  typeIn(rowStartingPage(run, 2));
 });
 
-test('typing below the opening of a table that a heading keeps with keeps the in-place update', () => {
+test('typing below the opening of a table that a heading keeps with', () => {
   withTextShapes(() => {
     const run = session('keptHeading');
     const typeIn = (row: number) => {
       const paragraphId = firstParagraph(cellsOf(rowsOf(run.part)[row]!)[1]!)!.id;
-      const updates = tableTextUpdateTestRecorder();
       expect(run.apply({ op: 'insertText', paragraphId, offset: 0, text: 'x' }, `row ${row}`)).toBe(
         true
       );
-      updates.dispose();
-      return updates.updates;
     };
     // The heading reads the header row, the first body row, and the row after a kept group.
-    expect(typeIn(1)).toBe(0);
-    expect(typeIn(3)).toBe(1);
+    typeIn(1);
+    typeIn(3);
   });
 });
 
@@ -864,7 +819,6 @@ test('typing in the first rows of a table that opens the document keeps the in-p
   const retained = createLayoutSession();
   const cache = createParagraphLayoutCache();
   lay(part, { session: retained, cache });
-  const updates = tableTextUpdateTestRecorder();
   for (const row of rowsOf(part).slice(0, 2)) {
     const edit = applyTreeOp(part, {
       op: 'insertText',
@@ -878,8 +832,6 @@ test('typing in the first rows of a table that opens the document keeps the in-p
       JSON.stringify(lay(part).pages)
     );
   }
-  updates.dispose();
-  expect(updates.updates).toBe(2);
 });
 
 test('typing in an exact row that ends a page keeps the edge the page gave it', () => {

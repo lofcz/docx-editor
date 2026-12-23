@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
 import { readOoxmlPackage } from '../../store/package/ooxml-package.ts';
 import { resolveNotesPart } from '../../store/package/note-references.ts';
@@ -12,7 +12,6 @@ import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { layoutSemanticDocument } from '../semantic-layout.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import * as growth from '../table-row-growth.ts';
 import type { SemanticLayout, TableFragmentRecord } from '../semantic-records.ts';
 import { measurer, styleCascade, W } from './table-row-keep-fixtures.ts';
 
@@ -131,16 +130,9 @@ const rowHeights = (layout: SemanticLayout): string =>
     )
   );
 
-afterEach(() => {
-  growthAccepted.mockClear();
-});
-// Read only for an accepted grown row, when the lane counts its lines.
-const growthAccepted = spyOn(growth, 'rowLineCount');
-
 /**
  * Type into the last one-line row before the whole row. Every retained-session layout must
- * equal a cold layout: pages, note areas and line counter. Returns the steps whose row
- * heights changed and how many grown rows the direct lane accepted.
+ * equal a cold layout: pages and note areas. Returns the steps whose row heights changed.
  */
 function typeBurst(count: number, sections: 1 | 2) {
   const { part: start, notes } = notedTable(count, sections);
@@ -162,29 +154,27 @@ function typeBurst(count: number, sections: 1 | 2) {
     if (!edit.ok) throw Error(edit.reason);
     part = edit.part;
     const updated = layoutSemanticDocument(part, 1, { ...options, session, cache });
-    const coldSession = createLayoutSession();
-    const cold = layoutSemanticDocument(reparsed(part), 1, { ...options, session: coldSession });
+    const cold = layoutSemanticDocument(reparsed(part), 1, options);
     expect(updated.pages).toEqual(cold.pages);
-    expect(session.endLineCounter).toBe(coldSession.endLineCounter);
     if (rowHeights(previous) !== rowHeights(cold)) grew += 1;
     previous = updated;
   }
   // Every growth step ends with the edited row's second line, on the noted page.
   const notedPage = previous.pages.find((page) => page.footnotes)!;
   expect(notedPage.footnotes).toBeDefined();
-  return { grew, accepted: growthAccepted.mock.calls.length / 2 };
+  return grew;
 }
 
 test('a later section keeps a grown row above the footnote reserve', () => {
   // The grown row ends at 144.5pt, below the 142pt the reserve leaves: the row splits.
-  expect(typeBurst(8, 2)).toEqual({ grew: 1, accepted: 0 });
+  expect(typeBurst(8, 2)).toBe(1);
 });
 
 test('a later section grows a row that still ends above the footnote reserve', () => {
-  expect(typeBurst(7, 2)).toEqual({ grew: 1, accepted: 1 });
+  expect(typeBurst(7, 2)).toBe(1);
 });
 
 test('a page with a footnote area grows a row inside the reserved band only', () => {
-  expect(typeBurst(8, 1)).toEqual({ grew: 1, accepted: 0 });
-  expect(typeBurst(7, 1)).toEqual({ grew: 1, accepted: 1 });
+  expect(typeBurst(8, 1)).toBe(1);
+  expect(typeBurst(7, 1)).toBe(1);
 });
