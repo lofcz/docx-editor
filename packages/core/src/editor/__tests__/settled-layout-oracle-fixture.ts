@@ -200,11 +200,16 @@ function nextAction(
   return { kind: roll < 0.98 ? 'undo' : 'redo' };
 }
 
-/** Properties in name order: an engine may build equal records in another order. */
-const ordered = (_: string, value: unknown): unknown =>
-  value && typeof value === 'object' && !Array.isArray(value)
+/**
+ * Properties in name order: an engine may build equal records in another order. Numbers count to a
+ * millionth of a point: a part that stays was added up at another height on its page.
+ */
+const ordered = (_: string, value: unknown): unknown => {
+  if (typeof value === 'number') return Math.round(value * 1e6) / 1e6;
+  return value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
     : value;
+};
 
 const pageText = (reader: PublishedReader, position: number): string =>
   JSON.stringify(reader.page(position), ordered);
