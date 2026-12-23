@@ -2,19 +2,24 @@ import type { LayoutBox, ParagraphFragmentRecord } from './semantic-records.ts';
 
 /** Include hanging markers and tabbed text outside the paragraph's wrapping column. */
 export function paragraphContentBounds(fragment: ParagraphFragmentRecord): LayoutBox {
-  if (fragment.clipToBox) return fragment.box;
-  let left = fragment.box.x;
-  let right = left + fragment.box.width;
-  const include = (box: LayoutBox): void => {
-    left = Math.min(left, box.x);
-    right = Math.max(right, box.x + box.width);
-  };
-  if (fragment.marker) include(fragment.marker.box);
-  for (const line of fragment.lines) {
-    for (const span of line.spans) include(span.box);
-    for (const drawing of line.drawings ?? []) include(drawing);
+  const { box, marker } = fragment;
+  if (fragment.clipToBox) return box;
+  const end = box.x + box.width;
+  let left = box.x;
+  let right = end;
+  if (marker) {
+    left = Math.min(left, marker.box.x);
+    right = Math.max(right, marker.box.x + marker.box.width);
   }
-  return left === fragment.box.x && right === fragment.box.x + fragment.box.width
-    ? fragment.box
-    : { ...fragment.box, x: left, width: right - left };
+  for (const line of fragment.lines) {
+    for (const { box: span } of line.spans) {
+      if (span.x < left) left = span.x;
+      if (span.x + span.width > right) right = span.x + span.width;
+    }
+    for (const drawing of line.drawings ?? []) {
+      left = Math.min(left, drawing.x);
+      right = Math.max(right, drawing.x + drawing.width);
+    }
+  }
+  return left === box.x && right === end ? box : { ...box, x: left, width: right - left };
 }

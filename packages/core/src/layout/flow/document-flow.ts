@@ -22,6 +22,7 @@ import { columnSeparatorBoxes, resolveSectionColumns } from '../section-columns.
 import { SHEET_GUTTER_PT } from '../section-page-furniture.ts';
 import type { PreparedBlock } from '../section-prepass-types.ts';
 import type { BlockFragmentRecord, LayoutBox, PageRecord } from '../semantic-records.ts';
+import type { ParagraphBox } from '../boxes/paragraph-boxes.ts';
 import type { PreparedParagraph } from '../boxes/paragraph-lines.ts';
 import { sectionFlow } from './fill/columns/section-flow.ts';
 import { pageFiller } from './fill/fill-page.ts';
@@ -564,6 +565,7 @@ export class DocumentFlow {
 /** What records are made from, for the pages of one version. */
 class Source implements RecordSource {
   private readonly environmentsOf = new Map<number, PageEnvironment>();
+  private readonly heights = new Map<number, number>();
   private readonly entries;
 
   constructor(
@@ -610,7 +612,12 @@ class Source implements RecordSource {
   }
 
   private heightOn(page: number): number {
-    return this.entries[page]!.content.area?.height ?? heightIn(this.environmentOn(page));
+    let own = this.heights.get(page);
+    if (own === undefined) {
+      own = this.entries[page]!.content.area?.height ?? heightIn(this.environmentOn(page));
+      this.heights.set(page, own);
+    }
+    return own;
   }
 
   private clipOn(page: number): LayoutBox {
@@ -770,10 +777,11 @@ class Source implements RecordSource {
         ? first
         : (section.prepare(first, column.width) as PreparedParagraph));
     const bottom = this.heightOn(page);
+    const { box } = block;
     return paragraphFragment(
       {
         entry,
-        ...partLines(placed, profile, () => boxes.linesOf(boxes.boxOf(first), first)),
+        ...partLines(placed, profile, () => boxes.linesOf(box as ParagraphBox, first)),
         placed,
         spaceAfter: isFlat ? 0 : block.space.after,
         isFlat,

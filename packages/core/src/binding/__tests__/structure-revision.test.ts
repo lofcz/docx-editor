@@ -1,7 +1,7 @@
 // What a session keeps while only characters change is what a fresh session reads.
 
 import { describe, expect, test } from 'bun:test';
-import { strToU8, zipSync } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { TreeDocOp } from '@docx-editor.dev/core/store';
 import { openTreeSession, type TreeDocxSession } from '../index.ts';
 
@@ -83,5 +83,65 @@ describe('the structure revision', () => {
         expect(session.structureRevision() === kept ? 'stands' : 'moves').toBe(expected);
         expect(reads(session)).toEqual(reads(open(session.save())));
       }
+    });
+});
+
+describe('the headers of the sections', () => {
+  const HEADER = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/header';
+  const section = (id: string, title = '') =>
+    `<w:sectPr><w:headerReference w:type="default" r:id="${id}"/>${title}</w:sectPr>`;
+  const twoSections = (): Uint8Array => {
+    const parts = unzipSync(
+      docx(
+        paragraph(run('First section')) +
+          paragraph(`<w:pPr>${section('rId1', '<w:titlePg/>')}</w:pPr>${run('Its last')}`) +
+          paragraph(run('Second section')) +
+          section('rId2')
+      )
+    );
+    const header = (text: string) =>
+      strToU8(`<w:hdr xmlns:w="${W}">${paragraph(run(text))}</w:hdr>`);
+    return zipSync({
+      ...parts,
+      'word/document.xml': strToU8(
+        strFromU8(parts['word/document.xml']!).replace(
+          '<w:document ',
+          () =>
+            '<w:document xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        )
+      ),
+      'word/header1.xml': header('One'),
+      'word/header2.xml': header('Two'),
+      'word/_rels/document.xml.rels': strToU8(
+        `<Relationships xmlns="${PACKAGE}/relationships">` +
+          [1, 2]
+            .map((at) => `<Relationship Id="rId${at}" Type="${HEADER}" Target="header${at}.xml"/>`)
+            .join('') +
+          '</Relationships>'
+      ),
+    });
+  };
+  const shown = (session: TreeDocxSession) =>
+    session.headerFooterPartsBySection().map(({ headers, titlePage }) => ({
+      headers: [...headers].map(([variant, part]) => [variant, part.name]),
+      titlePage,
+    }));
+
+  const edits: readonly (readonly [string, (ids: readonly string[]) => TreeDocOp, number])[] = [
+    ['a letter', ([id]) => ({ op: 'insertText', paragraphId: id!, offset: 2, text: 'x' }), 2],
+    ['an Enter', ([id]) => ({ op: 'splitParagraph', paragraphId: id!, offset: 5 }), 2],
+    ['an Enter in the last paragraph', ([, id]) => ({ op: 'splitParagraph', paragraphId: id!, offset: 3 }), 2],
+    ['a join', ([firstId, secondId]) => ({ op: 'joinParagraphs', firstId: firstId!, secondId: secondId! }), 2],
+    ['a join over the end of a section', ([, firstId, secondId]) => ({ op: 'joinParagraphs', firstId: firstId!, secondId: secondId! }), 1],
+  ];
+  for (const [name, edit, sections] of edits)
+    test(`after ${name} they are those of the saved file`, () => {
+      const session = open(twoSections());
+      expect(shown(session)).toHaveLength(2);
+      expect(session.applyTreeOps([edit(session.paragraphIds())]).committed).toBe(true);
+      expect(shown(session)).toHaveLength(sections);
+      expect(shown(session)).toEqual(shown(open(session.save())));
+      session.undo();
+      expect(shown(session)).toEqual(shown(open(session.save())));
     });
 });

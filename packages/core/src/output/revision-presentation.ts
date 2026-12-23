@@ -494,6 +494,9 @@ const documentAuthors = pageFold({ empty: NO_AUTHORS, of: pageAuthors, join: joi
 /** One map for a list of authors, for the whole engine: painter, roster and review rail. */
 const slotsByAuthors = new WeakMap<readonly string[], ReadonlyMap<string, number>>();
 
+/** The slots of a document without tracked changes, whose pages need no reading. */
+export const NO_TRACKED_CHANGES: ReadonlyMap<string, number> = new Map();
+
 /**
  * Which colour slot each author gets, by ORDER OF FIRST APPEARANCE in the document.
  *

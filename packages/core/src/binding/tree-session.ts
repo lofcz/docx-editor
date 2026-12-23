@@ -295,11 +295,7 @@ export function openSession<Extension extends object>(
       lastChangePackage === pkg &&
       headerFooterBySection.packageRevision === lastChange.fromRevision &&
       packageStore.packageRevision === lastChange.toRevision &&
-      lastChange.story?.kind === 'body' &&
-      lastChange.impact === 'text-local' &&
-      lastChange.created.length === 0 &&
-      lastChange.deleted.length === 0 &&
-      lastChange.splitJoin.length === 0 &&
+      lastChange.document?.stories.every(({ facts }) => !facts.has('sections')) &&
       headerFooterReadSetMatches(headerFooterBySection, pkg, mainRelationships)
     ) {
       headerFooterBySection = {

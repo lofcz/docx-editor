@@ -1305,6 +1305,7 @@ export function mountPaginatedSurface(
   const reviewAuthors = createSurfaceReviewAuthors({
     layout: editingLayout,
     items: () => session.reviewItems(),
+    reviewed: () => session.hasReviewContent(),
     structure: () => session.structureRevision(),
     styles: () => revisionStyles,
     slots: stableAuthorSlots,

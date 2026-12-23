@@ -3,6 +3,7 @@ import { reviewRangeIndex } from '../store/store/review-items.ts';
 import type { ReviewItem, SemanticLayout } from '../layout/index.ts';
 import {
   authorSlotsOf,
+  NO_TRACKED_CHANGES,
   reviewAuthorsOf,
   type ReviewAuthorInfo,
   type RevisionStyles,
@@ -46,6 +47,8 @@ function queueAuthors(items: readonly ReviewItem[]): ReadonlySet<string> {
 export function createSurfaceReviewAuthors(input: {
   readonly layout: () => SemanticLayout;
   readonly items: () => readonly ReviewItem[];
+  /** Whether the document holds a comment or a tracked change at all. */
+  readonly reviewed: () => boolean;
   /** The session's `structureRevision`: typing adds no author. */
   readonly structure: () => number;
   readonly styles: () => RevisionStyles | undefined;
@@ -64,7 +67,8 @@ export function createSurfaceReviewAuthors(input: {
       const items = input.items();
       if (prior?.layout === layout && prior.items === items && prior.styles === styles)
         return prior;
-      const next = input.slots.resolve(authorSlotsOf(layout), queueAuthors(items));
+      const inPages = input.reviewed() ? authorSlotsOf(layout) : NO_TRACKED_CHANGES;
+      const next = input.slots.resolve(inPages, queueAuthors(items));
       const previous = prior?.value;
       const unchanged =
         previous !== undefined &&
