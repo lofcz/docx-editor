@@ -1,6 +1,7 @@
 import { ChildCounter } from '../package/child-edits.ts';
 import { isContentRevisionKind, WML_NAMESPACE_URI } from '../package/ooxml-shared.ts';
 import type { OoxmlElement, OoxmlNode } from '../package/ooxml-tree.ts';
+import { holdsNone, REVISION } from '../package/paragraph-content-flags.ts';
 import { keepsSubtreeMemo } from '../package/subtree-memo-policy.ts';
 import { REVISION_PROPERTY_CONTAINERS } from './revision-property-records.ts';
 import { CELL_REVISION_NAMES } from './revision-table-plan.ts';
@@ -44,6 +45,7 @@ export function mayHaveRevisionSite(node: OoxmlNode, depth = 0): boolean {
   if (node.kind === 'textValue') return false;
   const children = node.children;
   if (children.length === 0) return isPotentialRevisionElement(node);
+  if (holdsNone(node, REVISION)) return false;
   const cached = candidates.get(node);
   if (cached !== undefined) return cached;
   // Let the ordinary classifier decide deeply nested content. It owns all positive answers.

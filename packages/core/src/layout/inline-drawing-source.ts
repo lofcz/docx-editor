@@ -1,4 +1,8 @@
-import { DRAWING, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
+import {
+  DRAWING,
+  holdsNone,
+  paragraphContentFlags,
+} from '../store/package/paragraph-content-flags.ts';
 import { sameResourceSubstrate } from './package-resource-substrate.ts';
 import { stylesPartOf } from '../store/package/ooxml-indexes.ts';
 import { drawingInputsUnchangedByParagraphEdit } from './drawing-paragraph-change.ts';
@@ -156,7 +160,11 @@ export function knownDrawingFreeBlocks(blocks: readonly OoxmlNode[]): boolean {
   return true;
 }
 
+/** A paragraph or a row without a drawing: its content holds no atom and needs no visit. */
+const NO_DRAWING_ATOMS: SubtreeDrawingAtoms = { atoms: EMPTY_ATOMS, visited: 1, deepest: 0 };
+
 function subtreeDrawingAtoms(node: OoxmlNode, composeDepth: number): SubtreeDrawingAtoms {
+  if (holdsNone(node, DRAWING)) return NO_DRAWING_ATOMS;
   const cached = subtreeDrawingAtomMemos.get(node);
   if (cached) return cached;
   let result: SubtreeDrawingAtoms;
@@ -205,7 +213,7 @@ function subtreeDrawingAtoms(node: OoxmlNode, composeDepth: number): SubtreeDraw
         atoms.set(current.id, current);
         continue;
       }
-      if (!('children' in current)) continue;
+      if (!('children' in current) || holdsNone(current, DRAWING)) continue;
       for (let index = current.children.length - 1; index >= 0; index -= 1) {
         stack.push({ node: current.children[index]!, depth: frame.depth + 1 });
       }

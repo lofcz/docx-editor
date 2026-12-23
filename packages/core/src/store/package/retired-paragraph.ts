@@ -8,6 +8,7 @@ import {
 } from './ooxml-tree.ts';
 import { ChildCounter } from './child-edits.ts';
 import { WML_NAMESPACE_URI } from './ooxml-shared.ts';
+import { paragraphContentFlags, RETIRED } from './paragraph-content-flags.ts';
 import type { OoxmlPackage } from './ooxml-package.ts';
 import { mergeMarkedParagraphs } from '../store/paragraph-mark-merge.ts';
 import { rootWithoutProvenanceNamespaces } from '../store/run-origin-export-namespaces.ts';
@@ -45,7 +46,7 @@ interface ParagraphState {
 }
 const stateByParagraph = new WeakMap<OoxmlNode, ParagraphState>();
 function paragraphState(node: OoxmlNode): ParagraphState {
-  if (node.kind !== 'paragraph') return NO_STATE;
+  if (node.kind !== 'paragraph' || !(paragraphContentFlags(node) & RETIRED)) return NO_STATE;
   const cached = stateByParagraph.get(node);
   if (cached) return cached;
   let retired = false,

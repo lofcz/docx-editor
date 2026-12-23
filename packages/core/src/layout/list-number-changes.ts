@@ -18,6 +18,7 @@
 
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { WML_NAMESPACE_URI } from '../store/package/ooxml-shared.ts';
+import { holdsNone, REVISION } from '../store/package/paragraph-content-flags.ts';
 import { holdsRevisionContainer } from '../store/store/revision-container-presence.ts';
 import { revisionMarkupStyle, type ResolvedRevisionMarkup } from '../contracts/revision-markup.ts';
 import { carryListMarkerSource, listItemNumberSource } from './cell-list-marker.ts';
@@ -70,6 +71,7 @@ export interface TrackedListNumbersContext {
 
 /** Whether a paragraph's mark, or its own properties, is a tracked change. */
 function paragraphChangesItsPlace(paragraph: OoxmlElement): boolean {
+  if (holdsNone(paragraph, REVISION)) return false;
   if (paragraphMarkRevisionsOf(paragraph).length) return true;
   const pPr = paragraph.children.find((child) => child.kind === 'paragraphProperties');
   return (
@@ -106,6 +108,7 @@ function movesListNumbers(node: OoxmlNode): boolean {
 
 /** Whether a paragraph anywhere in `node`, a table or a part of one, changes its place. */
 function tableMovesListNumbers(node: OoxmlElement): boolean {
+  if (holdsNone(node, REVISION)) return false;
   let known = movingContainers.get(node);
   if (known === undefined) {
     known = node.children.some((child) =>

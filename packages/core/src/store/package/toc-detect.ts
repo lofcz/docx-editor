@@ -13,6 +13,7 @@ import {
 } from './field-nodes.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from './ooxml-tree.ts';
 import { MAX_INLINE_CONTAINER_DEPTH, nextInlineContainerDepth } from './ooxml-shared.ts';
+import { FIELD, paragraphContentFlags } from './paragraph-content-flags.ts';
 import {
   TOC_MAX_FIELD_NESTING,
   TOC_MAX_INSTRUCTION_CHARS,
@@ -76,6 +77,7 @@ const fieldBoundaries = new WeakMap<OoxmlElement, boolean>();
  * @internal
  */
 export function holdsFieldBoundary(paragraph: OoxmlElement): boolean {
+  if (!(paragraphContentFlags(paragraph) & FIELD)) return false;
   let holds = fieldBoundaries.get(paragraph);
   if (holds === undefined) {
     holds = fieldTokens(paragraph).some((token) => token.kind !== 'text' && token.kind !== 'tab');

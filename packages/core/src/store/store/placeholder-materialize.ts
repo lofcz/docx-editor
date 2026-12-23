@@ -17,6 +17,7 @@ import {
 } from '../package/content-control-nodes.ts';
 import { createNodeIdAllocator, replaceChildren } from '../package/ooxml-edit.ts';
 import type { OoxmlPackage } from '../package/ooxml-package.ts';
+import { CONTROL, holdsNone } from '../package/paragraph-content-flags.ts';
 import { WML_NAMESPACE_URI } from '../package/ooxml-shared.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { usedParaIds, w14PrefixInScopeAt, withFreshParaIds } from '../package/para-id.ts';
@@ -90,6 +91,7 @@ function collectEmptyControls(root: OoxmlNode): EmptyControl[] {
   const visit = (node: OoxmlNode, inline: boolean, depth: number): void => {
     if (node.kind === 'textValue' || depth > MAX_DEPTH) return;
     if (cannotContainContentControl(node.kind)) return;
+    if (holdsNone(node, CONTROL)) return;
     if (isContentControlNode(node)) {
       const content = contentControlContentOf(node);
       const summary = contentControlSummaryOf(node);

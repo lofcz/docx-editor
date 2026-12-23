@@ -6,6 +6,7 @@
 import { paragraphTextOf } from '@docx-editor.dev/core/store';
 import { ChildCounter } from '../store/package/child-edits.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../store/package/ooxml-tree.ts';
+import { COMMENT, holdsNone } from '../store/package/paragraph-content-flags.ts';
 import { keepsSubtreeMemo } from '../store/package/subtree-memo-policy.ts';
 import { allParagraphs } from './story-paragraphs.ts';
 
@@ -45,7 +46,9 @@ const commentAnchorPresenceCache = new WeakMap<OoxmlElement, boolean>();
 const isOrHoldsAnchor = (child: OoxmlNode, depth: number): boolean =>
   child.kind === 'commentRangeStart' ||
   child.kind === 'commentReference' ||
-  (child.kind !== 'textValue' && storyCarriesCommentAnchor(child, depth));
+  (child.kind !== 'textValue' &&
+    !holdsNone(child, COMMENT) &&
+    storyCarriesCommentAnchor(child, depth));
 
 /** A long list near the top keeps its count, so an edit reads the children that it changed. */
 const COUNTED_CHILDREN = 64;

@@ -31,6 +31,7 @@ import { storedDateDay } from './bound-date-time.ts';
 import { withPart, type OoxmlPackage } from '../package/ooxml-package.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { resolveInternalTarget } from '../package/opc-names.ts';
+import { CONTROL, holdsNone } from '../package/paragraph-content-flags.ts';
 import { checkboxContent, isInlineControl } from './content-control-checkbox.ts';
 import {
   contentWithText,
@@ -85,6 +86,7 @@ function boundControls(root: OoxmlNode): OoxmlElement[] {
   const visit = (node: OoxmlNode, depth: number): void => {
     if (node.kind === 'textValue' || depth > MAX_DEPTH) return;
     if (cannotContainContentControl(node.kind)) return;
+    if (holdsNone(node, CONTROL)) return;
     // A bound control's content is rebuilt whole, so nothing inside it is visited.
     if (isContentControlNode(node) && contentControlSummaryOf(node).dataBinding) {
       found.push(node);

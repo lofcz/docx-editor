@@ -56,6 +56,7 @@ import {
   type OoxmlNode,
   type OoxmlPart,
 } from './ooxml-tree.ts';
+import { DRAWING, holdsNone } from './paragraph-content-flags.ts';
 import { readEffectExtentFromNode, readExtent } from './drawing-anchor-extent.ts';
 import type { GroupPictureProjection } from './drawing-group-picture.ts';
 import { createDiagramPartResolver, type DiagramPartResolver } from './diagram-parts.ts';
@@ -1674,6 +1675,7 @@ function collectDrawingsInPartBounded(
     // here silently dropped every drawing past the first few thousand elements.
     if (visited > MAX_PART_SCAN_ELEMENTS) break;
     if (frame.depth > MAX_XML_DEPTH) continue;
+    if (holdsNone(frame.node, DRAWING)) continue;
 
     const scope = namespaceScopeForNode(frame.namespaceScope, frame.node);
 

@@ -43,6 +43,7 @@ import {
 } from '../package/comment-lifecycle-scan.ts';
 import { paragraphOffsetIndex, transientParagraphOffsetIndex } from './tree-op-segments.ts';
 import { contentControlContentOf, isContentControlNode } from './tree-op-nodes.ts';
+import { COMMENT, holdsNone } from '../package/paragraph-content-flags.ts';
 import { createRecentRootCache } from './recent-root-cache.ts';
 import { createSubtreeAggregateMemo, keepsSubtreeMemo } from '../package/subtree-memo-policy.ts';
 
@@ -367,6 +368,7 @@ function markedParagraphsIn(
   insideParagraph: boolean
 ): readonly OoxmlParagraphNode[] {
   if (node.kind === 'textValue' || depth > MAX_STORY_WALK_DEPTH) return NO_PARAGRAPHS;
+  if (holdsNone(node, COMMENT)) return NO_PARAGRAPHS;
   // A node of leaves answers from its children again; an entry per one costs more.
   const memoize = !insideParagraph && depth >= MIN_MEMOIZED_DEPTH && keepsSubtreeMemo(node);
   const cached = memoize ? markedParagraphsCache.get(node) : undefined;

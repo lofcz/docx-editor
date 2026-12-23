@@ -29,6 +29,12 @@ import {
 import { carryIndexToRebuiltRoot, parentNodeOf } from './ooxml-edit.ts';
 import type { OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart } from './ooxml-tree.ts';
 import { validateOoxmlPart, validateOoxmlPartDelta } from './ooxml-validate.ts';
+import {
+  carryParagraphFlags,
+  NAMESPACE,
+  NESTED_PARAGRAPH,
+  paragraphContentFlags,
+} from './paragraph-content-flags.ts';
 import { createSubtreeAggregateMemo, keepsSubtreeMemo } from './subtree-memo-policy.ts';
 import { createRecentRootCache } from '../store/recent-root-cache.ts';
 
@@ -491,10 +497,13 @@ function normalizeUncached(part: OoxmlPart): OoxmlPart {
           spine.add(path[index]!);
       }
     }
-    const children = node.children;
-    for (let index = 0; index < children.length; index += 1) {
-      const child = children[index]!;
-      if (child.kind !== 'textValue') visit(child);
+    // Below a paragraph only a nested paragraph and a rebound prefix matter here.
+    if (node.kind !== 'paragraph' || paragraphContentFlags(node) & (NESTED_PARAGRAPH | NAMESPACE)) {
+      const children = node.children;
+      for (let index = 0; index < children.length; index += 1) {
+        const child = children[index]!;
+        if (child.kind !== 'textValue') visit(child);
+      }
     }
     path.pop();
   };
@@ -539,11 +548,13 @@ function normalizeUncached(part: OoxmlPart): OoxmlPart {
       }
     }
     if (!attributes && !children) return node;
-    return freezeElement({
+    const next = freezeElement({
       ...node,
       ...(children ? { children } : {}),
       ...(attributes ? { attributes } : {}),
     } as OoxmlElement);
+    carryParagraphFlags(node, next);
+    return next;
   };
 
   let root = rebuild(part.root) as OoxmlElement;

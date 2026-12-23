@@ -4,7 +4,7 @@
 // their own tokens through edits in other parts of the document.
 
 import { ChildText } from '../store/package/child-edits.ts';
-import { CONTROL, paragraphContentFlags } from '../store/package/paragraph-content-flags.ts';
+import { CONTROL, holdsNone } from '../store/package/paragraph-content-flags.ts';
 import { elementTreeKey } from '../store/package/subtree-memo-policy.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import {
@@ -60,7 +60,7 @@ function tokensIn(children: readonly OoxmlNode[], depth: number): string {
 
 export function contentControlSubtreeToken(node: OoxmlNode, depth: number): string {
   if (node.kind === 'textValue') return '';
-  if (node.kind === 'paragraph' && !(paragraphContentFlags(node) & CONTROL)) return '';
+  if (holdsNone(node, CONTROL)) return '';
   // Paragraph, table and control wrappers are immutable and structurally shared across
   // text edits. Caching only at depth zero left every paragraph INSIDE a block control
   // (a TOC wrapped in `w:sdt` is the common shape) re-walked per part revision.

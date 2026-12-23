@@ -2,6 +2,14 @@ import { expect, test } from 'bun:test';
 import { readOoxmlPart, WML_NAMESPACE_URI, type OoxmlElement } from '../package/ooxml-tree.ts';
 import {
   BOOKMARK,
+  carryParagraphFlags,
+  COMMENT,
+  FORMAT_CHANGE,
+  holdsNone,
+  NAMESPACE,
+  NOTE,
+  RETIRED,
+  REVISION,
   BREAK,
   CONTROL,
   DRAWING,
@@ -14,6 +22,9 @@ import {
   paragraphContentFlags,
   SYMBOL,
 } from '../package/paragraph-content-flags.ts';
+import { isPotentialRevisionElement } from '../store/revision-site-candidates.ts';
+import { CELL_REVISION_NAMES } from '../store/revision-table-plan.ts';
+import { REVISION_PROPERTY_CONTAINERS } from '../store/revision-property-records.ts';
 
 const ALL_SCANS =
   FIELD |
@@ -26,7 +37,13 @@ const ALL_SCANS =
   MOVE_NODE |
   CONTROL |
   BREAK |
-  SYMBOL;
+  SYMBOL |
+  NOTE |
+  FORMAT_CHANGE |
+  COMMENT |
+  REVISION |
+  NAMESPACE |
+  RETIRED;
 
 function paragraph(inner: string): OoxmlElement {
   const result = readOoxmlPart(
@@ -124,4 +141,86 @@ test('a symbol character anywhere in the paragraph sets the symbol flag', () => 
 test('a text box content with no paragraph still counts as a nested story', () => {
   const empty = paragraph('<w:r><x:wrap><w:txbxContent/></x:wrap><w:t>odd</w:t></w:r>');
   expect(paragraphContentFlags(empty) & NESTED_PARAGRAPH).toBe(NESTED_PARAGRAPH);
+});
+
+test('every element that can record a revision has the revision flag', () => {
+  const names = [
+    ...CELL_REVISION_NAMES,
+    ...REVISION_PROPERTY_CONTAINERS.keys(),
+    ...['ins', 'del', 'moveFrom', 'moveTo', 'moveFromRangeStart', 'moveToRangeStart'],
+    'numberingChange',
+  ];
+  for (const name of names) {
+    const holder = paragraph(`<w:r><w:rPr><w:${name}/></w:rPr></w:r>`);
+    const [run] = holder.children;
+    const element = run!.kind !== 'textValue' && run!.children[0];
+    const record = element && element.kind !== 'textValue' && element.children[0];
+    if (!record) throw new Error(`Missing ${name}`);
+    expect([name, isPotentialRevisionElement(record)]).toEqual([name, true]);
+    expect([name, paragraphContentFlags(holder) & REVISION]).toEqual([name, REVISION]);
+  }
+});
+
+test('comment marks, bound prefixes and retired paragraphs are told apart from plain text', () => {
+  for (const mark of [
+    '<w:commentRangeStart w:id="1"/>',
+    '<w:commentRangeEnd w:id="1"/>',
+    '<w:r><w:commentReference w:id="1"/></w:r>',
+  ])
+    expect(paragraphContentFlags(paragraph(mark)) & COMMENT).toBe(COMMENT);
+  expect(paragraphContentFlags(paragraph('<w:r xmlns:y="urn:y"><w:t>a</w:t></w:r>'))).toBe(
+    NAMESPACE
+  );
+  const marker = { ...paragraph('<w:r/>').children[0]!, localName: 'retired', children: [] };
+  const retired = { ...paragraph('<w:r/>'), children: [marker] } as OoxmlElement;
+  expect(paragraphContentFlags(retired) & RETIRED).toBe(RETIRED);
+});
+
+test('a copy takes over the flags only with the same children', () => {
+  const field = paragraph('<w:fldSimple w:instr="PAGE"/>');
+  expect(paragraphContentFlags(field)).toBe(FIELD);
+  const copy = { ...field, attributes: [] } as OoxmlElement;
+  carryParagraphFlags(field, copy);
+  expect(paragraphContentFlags(copy)).toBe(FIELD);
+  const other = { ...field, children: [] } as OoxmlElement;
+  carryParagraphFlags(field, other);
+  expect(paragraphContentFlags(other)).toBe(0);
+});
+
+function firstTable(rows: string): OoxmlElement {
+  const result = readOoxmlPart(
+    `<w:document xmlns:w="${WML_NAMESPACE_URI}"><w:body><w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>${rows}</w:tbl></w:body></w:document>`,
+    { name: '/word/document.xml', contentType: 'application/xml' }
+  );
+  if (!result.ok) throw new Error('Invalid fixture');
+  const body = result.part.root.children[0];
+  const table = body?.kind === 'body' && body.children[0];
+  if (!table || table.kind !== 'table') throw new Error('Missing table');
+  return table;
+}
+
+test('a table row answers for its properties, its cells, and tables inside them', () => {
+  const cell = (inner: string) => `<w:tc><w:tcPr/>${inner}<w:p/></w:tc>`;
+  const nested = (inner: string) =>
+    `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr>${cell(inner)}</w:tr></w:tbl>`;
+  const control = '<w:sdt><w:sdtContent><w:p/></w:sdtContent></w:sdt>';
+  const rowOf = (row: string) => firstTable(row).children.find(({ kind }) => kind === 'tableRow')!;
+  const every = [COMMENT, REVISION, CONTROL, NOTE, DRAWING, FIELD];
+  const found = (row: string) => every.filter((flag) => !holdsNone(rowOf(row), flag));
+  expect(found(`<w:tr>${cell('<w:p><w:r><w:t>a</w:t></w:r></w:p>')}</w:tr>`)).toEqual([]);
+  expect(found(`<w:tr><w:trPr><w:ins w:id="1"/></w:trPr>${cell('')}</w:tr>`)).toEqual([REVISION]);
+  expect(found(`<w:tr><w:tc><w:tcPr><w:cellIns w:id="1"/></w:tcPr><w:p/></w:tc></w:tr>`)).toEqual([
+    REVISION,
+  ]);
+  expect(found(`<w:tr>${cell('<w:commentRangeStart w:id="1"/>')}</w:tr>`)).toEqual([COMMENT]);
+  for (const wrap of [(inner: string) => inner, nested, (inner: string) => nested(nested(inner))]) {
+    expect(found(`<w:tr>${cell(wrap(control))}</w:tr>`)).toEqual([CONTROL]);
+    const note = '<w:p><w:r><w:footnoteReference w:id="2"/></w:r></w:p>';
+    expect(found(`<w:tr>${cell(wrap(note))}</w:tr>`)).toEqual([NOTE]);
+    expect(found(`<w:tr>${cell(wrap('<w:p><w:r><w:drawing/></w:r></w:p>'))}</w:tr>`)).toEqual([
+      DRAWING,
+    ]);
+  }
+  // Every other element has to be read by the walk itself.
+  expect(holdsNone(firstTable(`<w:tr>${cell('')}</w:tr>`), COMMENT)).toBe(false);
 });

@@ -11,6 +11,7 @@ import { cachedUniqueNode, parentNodeOf } from './ooxml-edit.ts';
 import { WML_NAMESPACE_URI } from './ooxml-shared.ts';
 import type { OoxmlNode, OoxmlParagraphNode, OoxmlPart } from './ooxml-tree.ts';
 import type { OoxmlPackage } from './ooxml-package.ts';
+import { holdsNone, NOTE } from './paragraph-content-flags.ts';
 import { resolveRelationship } from './relationships.ts';
 import {
   findNoteById,
@@ -265,7 +266,11 @@ const NO_NOTE_HITS: readonly NoteReferenceHit[] = Object.freeze([]);
  */
 interface BudgetedNoteScanEntry {
   readonly hits: readonly NoteReferenceHit[];
-  readonly visited: number;
+  /**
+   * Undefined when a budget-free walk passed over paragraphs without a reference
+   * (`paragraphContentFlags`): their charge is not known, and only a budgeted walk needs it.
+   */
+  readonly visited: number | undefined;
   readonly depth: number;
   readonly partName: string;
 }
@@ -289,12 +294,16 @@ export function carryNoteReferencesAcrossTextEdit(
 ): void {
   const scan = budgetedNoteScanMemos.get(before.root);
   if (!scan || scan.depth !== 0 || scan.partName !== after.name) return;
-  let { visited } = scan;
-  for (const paragraph of removed) {
-    const previous = budgetedNoteScanMemos.get(paragraph);
-    if (!previous || previous.hits.length || previous.partName !== after.name) return;
-    visited -= previous.visited;
-  }
+  let visited = scan.visited;
+  if (visited === undefined) {
+    if (!removed.every((paragraph) => holdsNone(paragraph, NOTE))) return;
+  } else
+    for (const paragraph of removed) {
+      const previous = budgetedNoteScanMemos.get(paragraph);
+      if (!previous || previous.hits.length || previous.partName !== after.name) return;
+      if (previous.visited === undefined) return;
+      visited -= previous.visited;
+    }
   const now: OoxmlParagraphNode[] = [];
   for (const { id } of added) {
     const next = cachedUniqueNode(after.root, id);
@@ -307,6 +316,11 @@ export function carryNoteReferencesAcrossTextEdit(
     if (depth >= 64 || ancestor.kind === 'paragraph') return;
     ancestor = parentNodeOf(after, ancestor.id);
   }
+  if (visited === undefined) {
+    if (!now.every((paragraph) => holdsNone(paragraph, NOTE))) return;
+    budgetedNoteScanMemos.set(after.root, scan);
+    return;
+  }
   const costs = now.map((paragraph) => {
     const segments = segmentsOf(paragraph);
     return segments.some((s) => s.node.kind === 'noteReference') ? null : 1 + segments.length;
@@ -314,7 +328,7 @@ export function carryNoteReferencesAcrossTextEdit(
   if (costs.includes(null)) return;
   const depth = budgetedNoteScanMemos.get(removed[0]!)!.depth;
   now.forEach((paragraph, at) => {
-    visited += costs[at]!;
+    visited! += costs[at]!;
     const entry = { hits: NO_NOTE_HITS, visited: costs[at]!, depth, partName: after.name };
     budgetedNoteScanMemos.set(paragraph, entry);
   });
@@ -421,6 +435,8 @@ function collectNoteReferencesWithProjection(
   // prune happened under is incomplete and must not be memoized: a budgeted walk
   // reusing it would report hits and accounting the plain fail-closed walk never would.
   let prunes = 0;
+  // Subtrees passed over without counting their nodes, budget-free mode only.
+  let uncounted = 0;
   const ancestors: OoxmlNode[] = [];
 
   const walk = (node: OoxmlNode, depth: number): void => {
@@ -451,17 +467,27 @@ function collectNoteReferencesWithProjection(
       cached !== undefined &&
       (cached.depth === depth || node.kind === 'paragraph') &&
       cached.partName === part.name &&
-      cached.visited <= budget.maxVisited - budget.visited &&
+      (cached.visited === undefined
+        ? pruneDeep
+        : cached.visited <= budget.maxVisited - budget.visited) &&
       hits.length + cached.hits.length < maxHits
     ) {
-      budget.visited += cached.visited;
+      budget.visited += cached.visited ?? 1;
+      if (cached.visited === undefined) uncounted += 1;
       for (const hit of cached.hits) hits.push(hit);
       if (pruneDeep) budgetedNoteScanMemoStats.budgetFreeReuses += 1;
       else budgetedNoteScanMemoStats.reuses += 1;
       return;
     }
 
+    if (pruneDeep && holdsNone(node, NOTE)) {
+      budget.visited += 1;
+      uncounted += 1;
+      return;
+    }
+
     const startVisited = budget.visited;
+    const startUncounted = uncounted;
     const startHits = hits.length;
     const startPrunes = prunes;
     if (!charge(budget)) return;
@@ -501,8 +527,14 @@ function collectNoteReferencesWithProjection(
       return;
     }
     const entry = {
-      hits: gotHits ? Object.freeze(hits.slice(startHits)) : NO_NOTE_HITS,
-      visited,
+      // An entry that only lacked its charge keeps its hits, which readers compare by identity.
+      hits:
+        cached && cached.depth === depth && cached.partName === part.name
+          ? cached.hits
+          : gotHits
+            ? Object.freeze(hits.slice(startHits))
+            : NO_NOTE_HITS,
+      visited: uncounted > startUncounted ? undefined : visited,
       depth,
       partName: part.name,
     };
