@@ -128,6 +128,41 @@ test('execution refusal reports the admitted request and original cause while wi
   expect(error.actual).toBe(limit + 1);
 });
 
+test('with and without an error report a width is summed without a run, when the shaper can', () => {
+  for (const onError of [undefined, () => {}]) {
+    const asked: string[] = [];
+    const f = fixture({
+      shape(input) {
+        asked.push(`run ${input.text}`);
+        return shaped(input);
+      },
+      advance(input) {
+        asked.push(`sum ${input.text}`);
+        return input.text === 'CD' ? undefined : 6000;
+      },
+    });
+    const { measurer } = f.measure(onError);
+    expect(measurer.measure('AB', f.style)).toBe(6);
+    expect(measurer.measure('CD', f.style)).toBe(6);
+    expect(asked).toEqual(['sum AB', 'sum CD', 'run CD']);
+  }
+});
+
+test('a face that the sum refuses is reported once, and its width falls back', () => {
+  const error = refusal();
+  const observed: EditorFontError[] = [];
+  const f = fixture({
+    shape: shaped,
+    advance() {
+      throw error;
+    },
+  });
+  const { measurer } = f.measure((reported) => observed.push(reported));
+  expect(measurer.measure('AB', f.style)).toBe(f.fallback.measurer.measure('AB', f.style));
+  measurer.measure('CD', f.style);
+  expect(observed.map(({ code, cause }) => [code, cause])).toEqual([['overLimit', error]]);
+});
+
 test('width, caret, ink, and face metrics report one refusal per admitted face', () => {
   const observed: EditorFontError[] = [];
   const f = fixture({

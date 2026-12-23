@@ -6,7 +6,12 @@ import {
   fontRequestKey,
   resolveDefaultSurfaceMeasurer,
 } from '../layout/index.ts';
-import type { LayoutShapingOptions, ResolvedFont, ShapeInput } from '../layout/index.ts';
+import type {
+  LayoutShapingOptions,
+  ResolvedFont,
+  ShapeInput,
+  TextShaper,
+} from '../layout/index.ts';
 import { forwardMeasuredFaceRefresh } from '../layout/measured-face-refresh-port.ts';
 import {
   markFacePreservingShaper,
@@ -111,37 +116,41 @@ export function resolvedFontMeasurement(
     }
     return true;
   };
-  const observed = onFontError
-    ? {
-        shape(input: ShapeInput) {
+  const reporting =
+    <Answer>(ask: (input: ShapeInput) => Answer) =>
+    (input: ShapeInput): Answer => {
+      try {
+        return ask(input);
+      } catch (error) {
+        const font = input.environment.font;
+        if (
+          error instanceof HarfBuzzShapingError &&
+          error.code === 'fontOverLimit' &&
+          !reportedFonts.has(reportKey(font))
+        ) {
+          reportedFonts.add(reportKey(font));
+          // The face's own bytes exceed a limit: the same answer as an admission cap, not
+          // a shaper that failed to initialize.
+          const { family, weight, style } = font.request;
           try {
-            return shaping.shaper.shape(input);
-          } catch (error) {
-            const font = input.environment.font;
-            if (
-              error instanceof HarfBuzzShapingError &&
-              error.code === 'fontOverLimit' &&
-              !reportedFonts.has(reportKey(font))
-            ) {
-              reportedFonts.add(reportKey(font));
-              // The face's own bytes exceed a limit: the same answer as an admission cap, not
-              // a shaper that failed to initialize.
-              const { family, weight, style } = font.request;
-              try {
-                onFontError(
-                  new EditorFontError('overLimit', error.message, {
-                    request: Object.freeze({ family, weight, style }),
-                    diagnostic: error.diagnostic ?? error.message,
-                    cause: error,
-                  })
-                );
-              } catch {
-                // A host diagnostic callback must not replace a shaping refusal.
-              }
-            }
-            throw error;
+            onFontError?.(
+              new EditorFontError('overLimit', error.message, {
+                request: Object.freeze({ family, weight, style }),
+                diagnostic: error.diagnostic ?? error.message,
+                cause: error,
+              })
+            );
+          } catch {
+            // A host diagnostic callback must not replace a shaping refusal.
           }
-        },
+        }
+        throw error;
+      }
+    };
+  const observed: TextShaper = onFontError
+    ? {
+        shape: reporting((input) => shaping.shaper.shape(input)),
+        advance: reporting((input) => shaping.shaper.advance?.(input)),
       }
     : shaping.shaper;
   // It only reports a refusal and rethrows it, so its runs are the wrapped shaper's.
