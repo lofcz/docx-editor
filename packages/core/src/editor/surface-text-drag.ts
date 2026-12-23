@@ -26,6 +26,7 @@ import type { PaginatedSurface } from './paginated-surface-contract.ts';
 import type { CopyFlavours } from './clipboard-copy-payload.ts';
 import { placeholderAtHit } from './surface-point.ts';
 import type { SurfaceHostListeners } from './surface-host-listeners.ts';
+import { dropPointAt } from './host-text.ts';
 import { clearSurfaceDrop, previewSurfaceDrop } from './surface-drop.ts';
 import type { SurfacePointHit } from './surface-pointer.ts';
 import type { DropRejectionReason } from './surface-drop-feedback.ts';
@@ -175,7 +176,9 @@ export function createTextDrag(host: TextDragHost) {
       if (up.type !== 'pointerup') return;
       up.preventDefault();
       // The release point, read now: a collaborator's edit can move text during the hold.
-      const point = surface.pointAt(up.clientX, up.clientY);
+      const point = moved
+        ? dropPointAt(surface, up.clientX, up.clientY)
+        : surface.pointAt(up.clientX, up.clientY);
       if (!moved) {
         // A click inside the selection places the caret, as a press outside it does.
         if (point) host.placeCaret(point.hit);

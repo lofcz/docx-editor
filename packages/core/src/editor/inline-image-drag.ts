@@ -9,6 +9,7 @@ import { findDrawingOverlayFrameInLayout } from '../layout/semantic-hit-test.ts'
 import { validateMoveInlineDrawing } from '../store/store/tree-op-move-inline-drawing.ts';
 import { diagramDrawingOf } from '../store/store/tree-op-diagram-drawing.ts';
 import { capturePointPosition, pointTargetRefusal } from './editor-point-target.ts';
+import { dropPointAt } from './host-text.ts';
 import { clearSurfaceDrop, previewSurfaceDrop } from './surface-drop.ts';
 import { isElementNode } from './host-realm.ts';
 
@@ -175,7 +176,7 @@ export function createInlineImageDrag(
       if (up.pointerId !== pointerId) return;
       const point =
         dragging && up.type === 'pointerup' && valid()
-          ? surface.pointAt(up.clientX, up.clientY)
+          ? dropPointAt(surface, up.clientX, up.clientY)
           : null;
       cancel();
       if (!point) return;

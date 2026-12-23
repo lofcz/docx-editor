@@ -27,6 +27,7 @@ import { withDisplayedHyphens } from '../store/package/hyphen-text.ts';
 import { paragraphTextOf } from '../store/store/paragraph-model-text.ts';
 import { searchStoriesForSurface } from './docx-editor-story-navigation.ts';
 import { runWithHistoryGroup, takeHistoryGroup } from './history-group-scope.ts';
+import { hostTextOf } from './host-text.ts';
 import type { PaginatedSurface, ScaleMutableSurface } from './paginated-surface-contract.ts';
 import { mapSelectionAcrossText } from './surface-remote-caret.ts';
 import { replacementOps } from './replacement-ops.ts';
@@ -197,6 +198,7 @@ function planReplaceAll(
   const stories = new Map<string, { scope: StoryScope; planned: PlannedMatch[] }>();
   let skipped = 0;
   let firstRefusal: WriteRefusal | undefined;
+  const isHostText = hostTextOf(surface);
   const texts = new Map<string, string | undefined>();
   const textOf = (paragraphId: string) => {
     if (!texts.has(paragraphId)) texts.set(paragraphId, modelTextOf(surface, paragraphId));
@@ -210,6 +212,8 @@ function planReplaceAll(
     const key = `${match.blockId}\u0000${match.start}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    // The host's own text is no match of the reader's, so it does not count as skipped either.
+    if (isHostText?.(match.blockId)) continue;
     if (!matchStillHolds(textOf, match)) {
       skipped += 1;
       continue;

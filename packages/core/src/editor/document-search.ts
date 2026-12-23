@@ -13,6 +13,7 @@ import type { ExecResult } from '../contracts/types.ts';
 import { searchResultTruncated } from './document-search-result.ts';
 import { searchWithoutWalk } from './document-search-refresh.ts';
 import { hostElementOfEditor, hostTimers } from './host-realm.ts';
+import { outsideHostText } from './host-text.ts';
 import { focusedElement } from './surface-selection-owner.ts';
 import { writerRestOf } from './writer-rest.ts';
 
@@ -287,10 +288,11 @@ export function createDocumentSearch(editor: Editor): DocumentSearch {
 
   function derive(query = searched, options: DocumentSearchOptions = state): readonly TextMatch[] {
     if (query.length === 0) return EMPTY_MATCHES;
-    return editor.findMatches(query, {
+    const matches = editor.findMatches(query, {
       matchCase: options.matchCase ?? false,
       wholeWord: options.wholeWord ?? false,
     });
+    return outsideHostText(editor, matches);
   }
 
   function cancelDebounce(): void {
@@ -336,7 +338,8 @@ export function createDocumentSearch(editor: Editor): DocumentSearch {
     const budget = ((now - refreshedAt) * SEARCH_MATCH_LIMIT) / SEARCH_REFRESH_MAX_WAIT_MS;
     if (state.matches.length > budget) return;
     // The session refuses a longer new list before it builds it.
-    const matches = early(searched, state, Math.floor(budget));
+    const found = early(searched, state, Math.floor(budget));
+    const matches = found && found !== 'unchanged' ? outsideHostText(editor, found) : found;
     // An unchanged set of matches can still have different offsets.
     // Leave the scheduled refresh in place until we publish a complete update.
     if (

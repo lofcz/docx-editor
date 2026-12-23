@@ -619,6 +619,7 @@ export {
 } from './line-spacing-menu.ts';
 export { createDocumentRefresh, DocumentRefreshError } from './document-refresh.ts';
 export { HIGHLIGHT_REFRESH_MS, refreshAtRest, watchHighlights } from './watch-highlights.ts';
+export { keepOutOfHostText } from './host-text.ts';
 export { whenWriterRests } from './writer-rest.ts';
 export {
   acceptedOffsetFromText,

@@ -9,6 +9,7 @@ import type { SurfacePointHit } from './surface-pointer.ts';
 import type { SurfaceHostListeners } from './surface-host-listeners.ts';
 import { plainTextFromTransfer } from './clipboard-plain-text.ts';
 import { hostTimers, isDomNode } from './host-realm.ts';
+import { dropPointAt } from './host-text.ts';
 
 /**
  * Image file types a drop accepts: the formats the adapters' picture insert takes. A TIFF
@@ -266,7 +267,7 @@ export function bindSurfaceDrop(
     translate,
     version: () =>
       `${surface.session.packageRevision()}:${JSON.stringify(surface.activeScope())}:${surface.editingMode()}`,
-    pointAt: (x, y) => surface.pointAt(x, y),
+    pointAt: (x, y) => dropPointAt(surface, x, y),
     notify: (kind, event, point) => notify?.(kind, event, point.hit.position),
     insertText: (text, point, html) => {
       select({ anchor: point.hit.position, head: point.hit.position }, point.hit.caret);

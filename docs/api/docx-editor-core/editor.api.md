@@ -3784,6 +3784,11 @@ export function isTextNode(value: unknown): value is Text;
 // @public
 export function isUnchangedNumberingValueDraft(read: ListNumberingValue, draft: NumberingValueDraft): boolean;
 
+// @public
+export function keepOutOfHostText(editor: Editor & {
+    readonly surface: PaginatedSurface | null;
+}, isHostText: (paragraphId: string) => boolean): () => void;
+
 // @internal
 export function keepScrollAtInlineEnd(scroller: HTMLElement): () => void;
 
