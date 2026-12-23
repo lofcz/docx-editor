@@ -15,7 +15,11 @@ import { serializeOoxmlPart } from '@docx-editor.dev/core/store';
 import { paragraphTextOf } from '../../store/store/paragraph-model-text.ts';
 import { mountPaginatedSurface, type PaginatedSurface } from '../paginated-surface.ts';
 import type { PaginatedSurfaceRuntimeOptions } from '../surface-runtime-options.ts';
-import { completeProgressiveOpen, progressiveOpenPending } from '../surface-progressive-open.ts';
+import {
+  completeProgressiveOpen,
+  PROGRESSIVE_OPEN_FIRST_BLOCKS,
+  progressiveOpenPending,
+} from '../surface-progressive-open.ts';
 import { documentOrder } from '../../layout/document-order.ts';
 import { docx } from './paginated-surface-fixtures.ts';
 import { DEFAULT_REVISION_MARKUP } from '../../contracts/revision-markup.ts';
@@ -355,7 +359,6 @@ function sequence(target: string, offset: number, steps: readonly Step[], settle
   const length = paragraphTextOf(surface.session.part(), id)?.length ?? 0;
   const caret = { paragraphId: id, offset: Math.min(offset, length) };
   surface.setSelection({ anchor: caret, head: caret });
-  const pages = surface.layout().pages.length;
   const history = [serializeOoxmlPart(surface.session.part())];
   const results: { xml: string; selection: unknown }[] = [];
   for (const step of steps) {
@@ -372,13 +375,13 @@ function sequence(target: string, offset: number, steps: readonly Step[], settle
     results.push({ xml: undated(xml), selection: surface.state().selection });
   }
   const pending = progressiveOpenPending(surface);
-  const grown = surface.layout().pages.length - pages;
+  const placed = new Set(documentOrder(surface.layout())).size;
   for (let i = 0; i < steps.length + 2; i += 1) surface.undo();
   const undone = serializeOoxmlPart(surface.session.part());
   for (let i = 0; i < steps.length + 2; i += 1) surface.redo();
   const redone = undated(serializeOoxmlPart(surface.session.part()));
   unmount(surface);
-  return { results, pending, grown, undone, first: history[0], redone };
+  return { results, pending, placed, undone, first: history[0], redone };
 }
 
 for (const [name, target] of [
@@ -404,7 +407,7 @@ for (const [name, target] of [
       // deletion in a w:p with deleted text is the exception: it reads the laid-out spans.
       const words = steps.some((step) => step.startsWith('word'));
       expect(fast.pending, label).toBe(!words);
-      if (!words) expect(fast.grown, label).toBeLessThanOrEqual(0);
+      if (!words) expect(fast.placed, label).toBeLessThanOrEqual(PROGRESSIVE_OPEN_FIRST_BLOCKS);
     }
   }, 120_000);
 }
