@@ -47,6 +47,11 @@ export interface LayoutProgress {
    */
   readonly inTable?: boolean;
   /**
+   * The first pass of an opening over its first blocks, and `pages` stand as they are: what
+   * comes below changes none of them. The opening shows them as soon as they fill the view.
+   */
+  readonly opening?: boolean;
+  /**
    * The pages on the screen stand (`SemanticLayoutOptions.pageAfterView`) and later ones are
    * still open. A pass that goes on after a pause fills none of the pages again.
    */

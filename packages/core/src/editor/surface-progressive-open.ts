@@ -294,16 +294,16 @@ export interface PausedOpeningPass {
 }
 
 /**
- * Run the first prefix pass of an opening until it has completed
- * {@link OPENING_FIRST_SCREEN_PAGES} pages, or to its end. A pass that reports no completed
- * pages from inside a long table, such as one of short paragraphs, runs to its end as before.
+ * Run the first prefix pass of an opening until its completed pages fill the view, or there are
+ * {@link OPENING_FIRST_SCREEN_PAGES} of them, or to its end.
  * The interim layout holds only completed pages: the pass places nothing on them again, so the
  * final layout shows the same pages. Fields that count pages show their final values when the
  * pass ends.
  */
 export function firstOpeningLayout<T>(
   steps: LayoutSteps<T>,
-  restore: () => void
+  restore: () => void,
+  fillsView: (pages: LayoutProgress['pages']) => boolean = () => false
 ): { readonly layout: T; readonly paused: PausedOpeningPass | null } {
   let restorable = true;
   for (;;) {
@@ -314,12 +314,13 @@ export function firstOpeningLayout<T>(
     if (
       restorable &&
       progress?.finalize &&
-      progress.inTable &&
+      (progress.inTable || progress.opening) &&
       !progress.settled &&
       !progress.wrapUp
     ) {
       const shownPages = progress.pages.length;
-      if (shownPages >= OPENING_FIRST_SCREEN_PAGES) {
+      const isEnough = progress.opening && fillsView(progress.pages);
+      if (isEnough || shownPages >= OPENING_FIRST_SCREEN_PAGES) {
         const layout = progress.finalize([...progress.pages]) as T;
         return { layout, paused: { steps, restore, shownPages } };
       }
@@ -341,14 +342,18 @@ export function createOpeningFirstPass(session: LayoutSession) {
   };
   return {
     /** The first layout, to the opening's block `limit` or, without one, of the whole body. */
-    layout<T>(limit: number | null, steps: (limit?: number) => LayoutSteps<T>): T {
+    layout<T>(
+      limit: number | null,
+      steps: (limit?: number) => LayoutSteps<T>,
+      fillsView?: (pages: LayoutProgress['pages']) => boolean
+    ): T {
       if (limit === null) return drainLayoutSteps(steps());
       // This is the first pass. There is no earlier body cut or list count
       // to restore. Keep the completed w:numPr (CT_NumPr, ECMA-376 Part 1
       // §17.3.1.19) count for the blocks already on screen. The next edit
       // validates it against its scope, numbering definitions, and styles.
       const restore = snapshotLayoutSession(session);
-      const first = firstOpeningLayout(steps(limit), restore);
+      const first = firstOpeningLayout(steps(limit), restore, fillsView);
       paused = first.paused;
       return first.layout;
     },

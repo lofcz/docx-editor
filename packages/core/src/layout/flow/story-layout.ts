@@ -206,6 +206,8 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
   const { pageAfterView } = options;
   // Its pages are final once they stand. Notes and floats can wait for what comes below them.
   const isPlain = !cited && prepared.every(({ floats }) => !floats);
+  // The first pass of an opening shows its pages as soon as they fill the view.
+  const opening = options.bodyBlockLimit !== undefined && !session?.previous;
   let reported = 0;
   // An edit can leave the pages near the view as they stand. They show before the first step.
   for (let stood = true; stood || flow.step(); stood = false) {
@@ -221,7 +223,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
     const reachesView = inTable && (!pageAfterView || ready === afterView);
     // A report lists every page that stands, so the pages between two of them grow as well.
     const enough = Math.max(coversView || reachesView ? 1 : PAGES_PER_REPORT, reported);
-    const isDue = stood ? coversView || reachesView : flow.filled - reported >= enough;
+    const isDue = stood ? coversView || reachesView : opening || flow.filled - reported >= enough;
     if (!isAwaited || settled || ready === 0 || !isDue) {
       if (!stood) yield;
       continue;
@@ -233,6 +235,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
       open,
       ...(coversView ? { coversView } : {}),
       ...(inTable ? { inTable } : {}),
+      ...(opening ? { opening } : {}),
     };
   }
   const pages = flow.pages();
@@ -254,7 +257,10 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
         placed: flow.made,
         total: flow.blocks,
         reusedPages: flow.kept,
-        fullPasses: session.stats.fullPasses + (flow.kept === 0 && flow.filled > 0 ? 1 : 0),
+        // A pass that paused has listed its own pages before. Without a last layout it kept none.
+        fullPasses:
+          session.stats.fullPasses +
+          ((!session.previous || flow.kept === 0) && flow.filled > 0 ? 1 : 0),
       },
     } satisfies Partial<LayoutSession>);
   }

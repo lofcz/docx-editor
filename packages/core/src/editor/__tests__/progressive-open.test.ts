@@ -16,6 +16,7 @@ import { setDeferredLayoutForTest } from '../surface-deferred-layout.ts';
 import {
   completeProgressiveOpen,
   continueProgressiveOpen,
+  PROGRESSIVE_OPEN_FIRST_BLOCKS,
   progressiveOpenPending,
   progressiveOpenStepCount,
 } from '../surface-progressive-open.ts';
@@ -652,7 +653,17 @@ describe('a large open laid out in slices', () => {
     const bytes = pagePerParagraphDocx(300);
     const surface = slicedMount(bytes);
     try {
+      // The first layout shows the pages that fill the view. A key lays out all its blocks.
+      const [first] = surface.session.paragraphIds();
+      surface.setSelection({
+        anchor: { paragraphId: first!, offset: 0 },
+        head: { paragraphId: first!, offset: 0 },
+      });
+      const restore = setDeferredLayoutForTest(Number.MAX_SAFE_INTEGER);
+      surface.type('a');
+      restore();
       const laidOut = signature(surface.layout()).map((row) => row.split('|')[1]!);
+      expect(laidOut).toHaveLength(PROGRESSIVE_OPEN_FIRST_BLOCKS);
       const last = laidOut[laidOut.length - 1]!;
       const text = surface.session.storyText({ kind: 'body' })!.split('\n');
       const end = {

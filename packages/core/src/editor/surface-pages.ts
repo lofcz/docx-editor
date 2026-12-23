@@ -224,6 +224,17 @@ export function viewportInLayout(
   return { top: topPx / scale, height: height / scale };
 }
 
+/** Whether `pages` reach the end of the view of a surface that shows nothing yet. */
+export function fillsFirstView(
+  container: HTMLElement,
+  pages: SemanticLayout['pages'],
+  scale: number
+): boolean {
+  const height = surfaceScroller(container)?.clientHeight ?? 0;
+  const last = pages.at(-1)?.box;
+  return height > 0 && last !== undefined && (last.y + last.height) * scale >= height;
+}
+
 export function viewportPage(
   container: HTMLElement,
   layout: SemanticLayout,
