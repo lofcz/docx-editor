@@ -1,4 +1,4 @@
-import type { NoteKind } from '../store/package/note-nodes.ts';
+import { formatNoteScopeId, type NoteKind } from '../store/package/note-nodes.ts';
 
 export interface PageRefHit {
   readonly noteKind: NoteKind;
@@ -9,6 +9,15 @@ export interface PageRefHit {
   readonly customMarkFollows: boolean;
   readonly sectionIndex: number;
 }
+
+/** The section that refers to each note, by note scope. */
+export const noteReferenceSections = (hits: readonly PageRefHit[]): ReadonlyMap<string, number> =>
+  new Map(
+    hits.map(({ noteKind, noteId, sectionIndex }) => [
+      formatNoteScopeId(noteKind, noteId),
+      sectionIndex,
+    ])
+  );
 
 /** ONE key for each hit, shared by every note-reference cache comparison. */
 function hitIdentityKey(hit: PageRefHit): string {

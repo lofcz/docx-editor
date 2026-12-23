@@ -45,15 +45,8 @@ import {
   resolveEndnoteProperties,
   resolveFootnoteProperties,
   type FootnotePosition,
-  type ResolvedEndnoteProperties,
-  type ResolvedFootnoteProperties,
 } from '../store/package/note-properties.ts';
-import { formatNumFmt } from './numbering-format.ts';
-import {
-  deriveNoteDisplayMarksResolved,
-  noteDisplayMarkMap,
-  type NoteReferenceSite,
-} from './note-numbering.ts';
+import { noteDisplayMarkMap, type NoteReferenceSite } from './note-numbering.ts';
 import {
   layoutNoteCached,
   noteSeparatorAreaBox,
@@ -62,7 +55,6 @@ import {
   type NoteStoryLayoutCache,
   type NoteLayoutFallbackReason,
   type NoteSeparatorLayout,
-  type NoteStoryDrawings,
 } from './note-layout.ts';
 import { noteMarkKey, type NoteMarkContext } from './note-projection.ts';
 import { noteBodyGeometryChanged } from './note-body-geometry.ts';
@@ -101,20 +93,14 @@ import { fingerprintNotesInput } from './note-input-fingerprint.ts';
 import { reindexAndRestackPages } from './page-restacking.ts';
 import type {
   BlockFragmentRecord,
-  LineRecord,
   NoteAreaRecord,
   NoteStoryRecord,
   PageNoteStream,
   PageRecord,
   ParagraphFragmentRecord,
   SemanticLayout,
-  StyleSpanRecord,
   TextMeasurer,
 } from './semantic-records.ts';
-import type { ParagraphLayoutCache } from './layout-cache.ts';
-import type { PendingLine } from './paragraph-flow.ts';
-import { cascadeRunProperties, type StyleCascadeTable } from './style-cascade.ts';
-import { DEFAULT_RUN_STYLE, resolveRunStyle, type ResolvedRunStyle } from './run-style.ts';
 import { finalizePageFieldProjection } from './field-projection.ts';
 import type { LayoutSteps } from './layout-steps.ts';
 import { withNoteAreasOnProgress, type NotesBodyOptions } from './note-progress.ts';
@@ -139,6 +125,20 @@ import {
   type PageRefHit,
 } from './note-ref-hit.ts';
 export type { PageRefHit } from './note-ref-hit.ts';
+import type { NotesLayoutInput } from './note-layout-input.ts';
+import {
+  buildPageRefHits,
+  footnotePropsFor,
+  buildMarkContext,
+  provisionalNoteMarks,
+} from './note-marks.ts';
+import { blocksWithNoteMarks } from './note-mark-projection.ts';
+export type { NotesLayoutInput } from './note-layout-input.ts';
+export {
+  MAX_EACH_PAGE_MARK_CANDIDATES,
+  buildPageRefHits,
+  provisionalNoteMarks,
+} from './note-marks.ts';
 
 /**
  * Former bound on whole-document footnote reserve rounds. The reserve search decides one page
@@ -159,17 +159,6 @@ interface NoteOverflowBudget {
   remaining: number;
 }
 /**
- * Cap on synthetic eachPage mark candidates measured per section (plus actual marks).
- *
- * eachPage sequences restart every page, so a page almost never carries more than a
- * handful of auto-numbered notes. Measuring `numStart .. numStart + N - 1` covers
- * single→double digit decimal growth and typical roman width peaks (e.g. `viii` vs `ix`)
- * without scanning hostile `numStart` ranges unboundedly. Derived marks already assigned
- * for the pass are always included in addition to this window.
- */
-export const MAX_EACH_PAGE_MARK_CANDIDATES = 12;
-
-/**
  * Why note PAGINATION fell back, widening {@link NoteLayoutFallbackReason} with the reasons that
  * only arise while distributing notes across pages.
  */
@@ -185,108 +174,6 @@ export type NotePaginationFallbackReason =
   | 'note-overflow-stalled'
   /** A single note line exceeds the full content column; content is not placed overflowing. */
   | 'note-line-exceeds-page';
-
-/**
- * Everything note pagination needs: the note parts, and the per-section properties governing
- * them.
- *
- * Per-SECTION because numbering, restart rules and placement are all section properties — one
- * document can restart footnote numbering at every section and end notes at the document end.
- */
-export interface NotesLayoutInput {
-  readonly footnotesPart: OoxmlPart | null;
-  readonly endnotesPart: OoxmlPart | null;
-  /**
-   * The ids in the special footnote list of settings.xml (`w:footnotePr/w:footnote`,
-   * CT_FtnEdnSepRef; ECMA-376 Part 1, 17.11.9). A continuation notice footnote applies only
-   * when the list names its id. `createDocumentNotesInput` always sets it; an input without
-   * it applies the continuation notice of the footnotes part.
-   * @internal
-   */
-  readonly listedSpecialFootnoteIds?: readonly number[];
-  /** Per-section resolved footnote properties (index-aligned with document sections). */
-  readonly footnotePropsBySection: readonly ResolvedFootnoteProperties[];
-  /** Per-section resolved endnote properties. */
-  readonly endnotePropsBySection: readonly ResolvedEndnoteProperties[];
-  /**
-   * Properties of a section with none of its own: the defaults, plus the settings.xml endnote
-   * position. The fallback when the document has no enumerated sections.
-   */
-  readonly documentFootnoteProps: ResolvedFootnoteProperties;
-  readonly documentEndnoteProps: ResolvedEndnoteProperties;
-  readonly measurer: TextMeasurer;
-  readonly producer: string;
-  readonly cache?: ParagraphLayoutCache<readonly PendingLine[]>;
-  readonly styleCascade?: StyleCascadeTable;
-  /** `numbering.xml`, so a `w:numPr` paragraph inside a note resolves a marker. */
-  readonly numberingIndex?: import('./numbering-index.ts').NumberingIndex;
-  /** Per-section active line-grid pitch in points; note lines snap to their section's grid. */
-  readonly lineGridPitchBySection?: readonly (number | undefined)[];
-  readonly defaultTabStopPt?: number;
-  readonly compatibilityMode?: number;
-  readonly displayMode?: RevisionDisplayMode;
-  readonly revisionAuthorFilter?: RevisionAuthorFilter;
-  /**
-   * Link projector seams, same as the body walk's. Normally injected by `semantic-layout`
-   * from its own options, so a note's `w:hyperlink` / HYPERLINK field carries the same
-   * sanitized record a body one does instead of painting dead text.
-   */
-  readonly projectLink?: import('./field-pieces.ts').HyperlinkProjector;
-  /**
-   * Per notes-part link projector, preferred over `projectLink`: a `w:hyperlink` inside
-   * `/word/footnotes.xml` or `/word/endnotes.xml` declares its `r:id` in that part's own
-   * `.rels`, not the body part's. The surface supplies this; the inherited body projector
-   * remains only a fallback for callers without per-part resolution.
-   */
-  readonly projectLinkForPart?: (
-    ownerPartName: string
-  ) => import('./field-pieces.ts').HyperlinkProjector | undefined;
-  /**
-   * Content token over the notes parts' relationship records, standing in for
-   * {@link projectLinkForPart}'s closure in the notes-pass memo. The projector reads
-   * relationship state the pinned part identity cannot see move: a replicated rels-only
-   * change lands without splicing the notes part, so only a content token catches it.
-   * Required whenever `projectLinkForPart` is supplied — without it the memo is disabled,
-   * the same fail-closed rule `drawingsForPart` follows through `drawingLayoutEpoch`.
-   */
-  readonly linkRelsEpoch?: string;
-  /** Per-notes-part paragraph identity for projected links and metadata fields. */
-  readonly projectionTokenForParagraphForPart?: (
-    ownerPartName: string,
-    paragraph: import('@docx-editor.dev/core/store').OoxmlNode
-  ) => string;
-  /** Memoized table aggregate counterpart to `projectionTokenForParagraphForPart`. */
-  readonly projectionTokenForTableForPart?: (
-    ownerPartName: string,
-    table: import('@docx-editor.dev/core/store').OoxmlNode
-  ) => string;
-  /** Combined notes-part freshness signal; outer memo only, never a paragraph producer. */
-  readonly projectionEpoch?: string;
-  readonly projectFieldLink?: import('./field-pieces.ts').FieldLinkProjector;
-  /** Field-code inspection projection. @internal */
-  readonly showFieldCodes?: boolean;
-  /** Document properties for a document-property field inside a note story. */
-  readonly documentProperties?: import('@docx-editor.dev/core/store').DocumentProperties;
-  /**
-   * The document's resolved REF inputs, so a footnote's cross-reference paints the live
-   * value the body paints. Normally injected by `semantic-layout` from the context it built
-   * over the body and note stories; its values token joins the notes-pass fingerprint so a
-   * renumbering edit repaints the notes that cite the renumbered target.
-   */
-  readonly refFields?: import('./field-ref.ts').RefFieldContext;
-  /**
-   * Inline drawing support per notes part. Absent means note paragraphs flow without
-   * drawing records, which is what a headless caller with no image port wants.
-   */
-  readonly drawingsForPart?: (ownerPartName: string) => NoteStoryDrawings | undefined;
-  /**
-   * Part-level drawing epoch covering the notes parts, standing in for
-   * {@link drawingsForPart}'s closure in the notes-pass memo (the closure is rebuilt per
-   * pass, so only an epoch can say "the drawing state did not move"). A caller that
-   * supplies `drawingsForPart` without this keeps the rebuild path.
-   */
-  readonly drawingLayoutEpoch?: string;
-}
 
 // ---------------------------------------------------------------------------------------
 // Notes-pass memo (session-carried)
@@ -576,146 +463,6 @@ function collectsAtEnd(pos: FootnotePosition): boolean {
   return pos === 'sectEnd' || pos === 'docEnd';
 }
 
-/** Scan an OOXML part's laid-out paragraph ids → refs already collected from the package. */
-export function buildPageRefHits(
-  refs: readonly {
-    readonly noteKind: NoteKind;
-    readonly noteId: number;
-    readonly paragraphId: string;
-    readonly atomOffset: number;
-    readonly customMarkFollows: boolean;
-  }[],
-  paragraphSectionIndex: ReadonlyMap<string, number>
-): readonly PageRefHit[] {
-  const hits: PageRefHit[] = [];
-  for (const ref of refs) {
-    if (hits.length >= MAX_NOTES_LAID_OUT) break;
-    hits.push({
-      ...ref,
-      sectionIndex: paragraphSectionIndex.get(ref.paragraphId) ?? 0,
-    });
-  }
-  return hits;
-}
-
-function footnotePropsFor(
-  input: NotesLayoutInput,
-  sectionIndex: number
-): ResolvedFootnoteProperties {
-  return (
-    input.footnotePropsBySection[sectionIndex] ??
-    input.footnotePropsBySection[0] ??
-    input.documentFootnoteProps
-  );
-}
-
-function effectiveNoteMarkStyle(
-  noteKind: NoteKind,
-  styleCascade: StyleCascadeTable | undefined
-): ResolvedRunStyle {
-  const styleId = noteKind === 'footnote' ? 'FootnoteReference' : 'EndnoteReference';
-  if (!styleCascade) {
-    return { ...DEFAULT_RUN_STYLE, verticalAlign: 'superscript' };
-  }
-  const props = cascadeRunProperties(
-    [],
-    [{ localName: 'rStyle', attributes: { val: styleId } }],
-    styleCascade
-  );
-  return resolveRunStyle(props, styleCascade.themeFonts);
-}
-
-/**
- * Pick the widest-measuring eachPage reservation string across actual marks and a bounded
- * window of per-section candidate values/formats. Selection is by measured width under the
- * effective mark style — not string length — so proportional fonts where a shorter glyph
- * run is wider (e.g. `ii` vs `10`) reserve correctly.
- */
-function selectEachPageReservedMarkText(
-  marks: ReadonlyMap<string, string | null>,
-  input: NotesLayoutInput,
-  footnoteSites: readonly NoteReferenceSite[],
-  endnoteSites: readonly NoteReferenceSite[]
-): string | undefined {
-  // ECMA-376 Part 1 §17.11.19, w:numRestart (CT_NumRestart, ST_RestartNumber
-  // §17.18.74). A page can contain at most the automatic references seen so far
-  // for that kind, even if it spans sections. Count w:footnoteReference and
-  // w:endnoteReference (CT_FtnEdnRef, §§17.11.14, 17.11.7) separately.
-  const limits = new Map<ResolvedFootnoteProperties | ResolvedEndnoteProperties, number>();
-  const collect = (
-    sites: readonly NoteReferenceSite[],
-    properties: typeof footnotePropsFor | typeof endnotePropsFor
-  ) => {
-    let count = 0;
-    for (const site of sites) {
-      if (site.customMarkFollows) continue;
-      count = Math.min(count + 1, MAX_EACH_PAGE_MARK_CANDIDATES);
-      const props = properties(input, site.sectionIndex);
-      if (props.numRestart === 'eachPage') limits.set(props, count);
-    }
-  };
-  collect(footnoteSites, footnotePropsFor);
-  collect(endnoteSites, endnotePropsFor);
-  if (!limits.size) return undefined;
-
-  // Format the reachable window from w:numStart (CT_DecimalNumber, §17.11.20)
-  // using w:numFmt (CT_NumFmt, §§17.11.17–17.11.18). Keep actual marks beyond it.
-  const candidates = new Set<string>();
-  for (const mark of marks.values()) if (mark) candidates.add(mark);
-  for (const [props, limit] of limits) {
-    for (let i = 0; i < limit; i++) {
-      const text = formatNumFmt(props.numFmt, props.numStart + i, props.format);
-      if (text) candidates.add(text);
-    }
-  }
-
-  const style = effectiveNoteMarkStyle('footnote', input.styleCascade);
-  let best: string | undefined;
-  let bestWidth = -1;
-  for (const text of candidates) {
-    const width = input.measurer.measure(text, style);
-    if (
-      width > bestWidth + 0.001 ||
-      (Math.abs(width - bestWidth) <= 0.001 && text.length > (best?.length ?? 0))
-    ) {
-      best = text;
-      bestWidth = width;
-    }
-  }
-  return best;
-}
-
-function buildMarkContext(
-  footnoteSites: readonly NoteReferenceSite[],
-  endnoteSites: readonly NoteReferenceSite[],
-  input: NotesLayoutInput
-): NoteMarkContext {
-  const fnMarks = deriveNoteDisplayMarksResolved('footnote', footnoteSites, (sectionIndex) =>
-    footnotePropsFor(input, sectionIndex)
-  );
-  const enMarks = deriveNoteDisplayMarksResolved('endnote', endnoteSites, (sectionIndex) =>
-    endnotePropsFor(input, sectionIndex)
-  );
-  const marks = new Map<string, string | null>();
-  for (const entry of fnMarks) {
-    marks.set(noteMarkKey('footnote', entry.noteId), entry.mark);
-  }
-  for (const entry of enMarks) {
-    marks.set(noteMarkKey('endnote', entry.noteId), entry.mark);
-  }
-
-  const reservedMarkText = selectEachPageReservedMarkText(
-    marks,
-    input,
-    footnoteSites,
-    endnoteSites
-  );
-  return {
-    marks,
-    ...(reservedMarkText ? { reservedMarkText } : {}),
-  };
-}
-
 /**
  * Replace provisional body citation digits with page-aware marks after attach.
  *
@@ -739,7 +486,7 @@ export function reprojectBodyNoteMarks(
     // are identity-stable across passes, so the answer memoizes and the reprojection walk
     // skips them in O(1) instead of visiting every span per keystroke.
     if (!blocksCarryNoteNav(page.fragments)) return page;
-    const fragments = reprojectBodyBlocks(page.fragments, noteMarks);
+    const fragments = blocksWithNoteMarks(page.fragments, noteMarks.marks);
     if (fragments === page.fragments) return page;
     recordNoteMarkProjection(page.fragments, fragments);
     anyPageChanged = true;
@@ -777,74 +524,6 @@ function blocksCarryNoteNav(blocks: readonly BlockFragmentRecord[]): boolean {
   visit(blocks);
   blocksNoteNavMemos.set(blocks, found);
   return found;
-}
-
-function reprojectBodyBlocks(
-  blocks: readonly BlockFragmentRecord[],
-  noteMarks: NoteMarkContext
-): readonly BlockFragmentRecord[] {
-  let changed = false;
-  const next = blocks.map((block) => {
-    if (block.kind === 'paragraph') {
-      const updated = reprojectParagraphFragment(block, noteMarks);
-      if (updated !== block) changed = true;
-      return updated;
-    }
-    let rowsChanged = false;
-    const rows = block.rows.map((row) => {
-      let cellsChanged = false;
-      const cells = row.cells.map((cell) => {
-        const nested = reprojectBodyBlocks(cell.blocks, noteMarks);
-        if (nested === cell.blocks) return cell;
-        cellsChanged = true;
-        return { ...cell, blocks: nested };
-      });
-      if (!cellsChanged) return row;
-      rowsChanged = true;
-      return { ...row, cells };
-    });
-    if (!rowsChanged) return block;
-    changed = true;
-    return { ...block, rows };
-  });
-  return changed ? next : blocks;
-}
-
-function reprojectParagraphFragment(
-  fragment: ParagraphFragmentRecord,
-  noteMarks: NoteMarkContext
-): ParagraphFragmentRecord {
-  let linesChanged = false;
-  const lines = fragment.lines.map((line) => {
-    const updated = reprojectLine(line, noteMarks);
-    if (updated !== line) linesChanged = true;
-    return updated;
-  });
-  return linesChanged ? { ...fragment, lines } : fragment;
-}
-
-function reprojectLine(line: LineRecord, noteMarks: NoteMarkContext): LineRecord {
-  let spansChanged = false;
-  const spans = line.spans.map((span) => {
-    const updated = reprojectBodyCitationSpan(span, noteMarks);
-    if (updated !== span) spansChanged = true;
-    return updated;
-  });
-  return spansChanged ? { ...line, spans } : line;
-}
-
-function reprojectBodyCitationSpan(
-  span: StyleSpanRecord,
-  noteMarks: NoteMarkContext
-): StyleSpanRecord {
-  if (!span.projected || span.noteNav?.direction !== 'to-note') return span;
-  const mark = noteMarks.marks.get(span.noteNav.scopeId);
-  // Absent key: leave provisional text (dangling / unknown). null = customMarkFollows.
-  if (mark === undefined) return span;
-  const text = mark ?? '';
-  if (span.text === text) return span;
-  // Keep box.width — eachPage reserved measurement already sized for the widest mark.
-  return { ...span, text };
 }
 
 /**
@@ -2660,29 +2339,6 @@ export function* layoutSemanticDocumentWithNotesSteps<Opts extends NotesBodyOpti
     if (notesMemo) optionsWithLists.session.notes = notesMemo;
   }
   return attached.layout;
-}
-
-/**
- * Build a continuous (pre-page) mark context for the first body layout pass.
- * eachPage reserves digit width; {@link reprojectBodyNoteMarks} publishes final marks
- * onto body citations after page assignment in {@link attachNotesToLayout}.
- */
-export function provisionalNoteMarks(
-  refs: readonly PageRefHit[],
-  input: NotesLayoutInput
-): NoteMarkContext {
-  const footnoteSites: NoteReferenceSite[] = [];
-  const endnoteSites: NoteReferenceSite[] = [];
-  for (const ref of refs) {
-    const site: NoteReferenceSite = {
-      noteId: ref.noteId,
-      sectionIndex: ref.sectionIndex,
-      customMarkFollows: ref.customMarkFollows,
-    };
-    if (ref.noteKind === 'footnote') footnoteSites.push(site);
-    else endnoteSites.push(site);
-  }
-  return buildMarkContext(footnoteSites, endnoteSites, input);
 }
 
 export { inheritNotesLayoutInput } from './note-layout-input.ts';

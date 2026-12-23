@@ -5,6 +5,7 @@ import { parseNoteScopeId } from '../../store/package/note-nodes.ts';
 import type { NoteReference } from '../boxes/block-box.ts';
 import { hasCompatibilityRule } from '../compatibility/compatibility-rules.ts';
 import { noteAreaKeepsNoticeRoom, placeContinuationNotice } from '../note-continuation-notice.ts';
+import { blocksWithNoteMarks, type NoteMarks } from '../note-mark-projection.ts';
 import type { LayoutBox, NoteAreaRecord } from '../semantic-records.ts';
 import type { PlacedNotes } from './page-filler.ts';
 import type { PageNotes } from './fill/note-room.ts';
@@ -44,11 +45,15 @@ export class Footnotes {
     };
   }
 
-  /** The records of a page's notes. `contentBox` is the text area on the sheet. */
+  /**
+   * The records of a page's notes. `contentBox` is the text area on the sheet, and `marks` the
+   * numbers that restart on this page (`page-note-marks.ts`).
+   */
   record(
     { separator, top, height, notice, pieces }: PlacedNotes,
     page: NotesPage,
-    contentBox: LayoutBox
+    contentBox: LayoutBox,
+    marks: NoteMarks = new Map()
   ): NoteAreaRecord {
     const { stories } = this;
     const { x, y, width } = contentBox;
@@ -63,10 +68,13 @@ export class Footnotes {
         noteKind: 'footnote' as const,
         noteId: parseNoteScopeId(piece.scope)!.noteId,
         scopeId: piece.scope,
-        mark: piece.opened ? null : stories.markOf(piece.scope),
+        mark: piece.opened ? null : (marks.get(piece.scope) ?? stories.markOf(piece.scope)),
         ...(piece.opened ? { continuation: true as const } : {}),
         box: { x, y: y + piece.y, width, height: piece.height },
-        fragments: stories.boxOf(piece.scope, page)!.fragments(piece.from, piece.to),
+        fragments: blocksWithNoteMarks(
+          stories.boxOf(piece.scope, page)!.fragments(piece.from, piece.to),
+          marks
+        ),
       })),
       ...placeContinuationNotice(
         notice ? stories.notice(page) : undefined,

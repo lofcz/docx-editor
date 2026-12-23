@@ -1,7 +1,7 @@
 // Note story layout options for one page's note area.
 
 import type { LayoutNoteStoryOptions } from './note-layout.ts';
-import type { NotesLayoutInput } from './note-pagination.ts';
+import type { NotesLayoutInput } from './note-layout-input.ts';
 import type { NoteMarkContext } from './note-projection.ts';
 
 /**

@@ -14,6 +14,7 @@ import type {
   ParagraphProfile,
   SpacingFacts,
 } from '../boxes/block-box.ts';
+import { blocksWithNoteMarks, type NoteMarks } from '../note-mark-projection.ts';
 import type { NoteBox } from '../boxes/note-boxes.ts';
 import { paragraphKeeps } from '../pagination-keeps.ts';
 import type {
@@ -184,7 +185,9 @@ export class EndNotes {
     runs: ReadonlyMap<string, EndNoteRun>,
     page: NotesPage,
     contentBox: LayoutBox,
-    shift: number
+    shift: number,
+    /** Numbers that restart on the page of their reference (`page-note-marks.ts`). */
+    marks: NoteMarks = new Map()
   ): NoteAreaRecord | null {
     const { x, y, width } = contentBox;
     const notes: NoteStoryRecord[] = [];
@@ -239,10 +242,10 @@ export class EndNotes {
       notes.push({
         ...parseNoteScopeId(scope)!,
         scopeId: scope,
-        mark: opens ? this.stories.markOf(scope) : null,
+        mark: opens ? (marks.get(scope) ?? this.stories.markOf(scope)) : null,
         ...(opens ? {} : { continuation: true as const }),
         box: { x, y: y + noteTop, width, height },
-        fragments,
+        fragments: blocksWithNoteMarks(fragments, marks),
       });
       top = Math.min(top, noteTop);
       bottom = Math.max(bottom, noteTop + height);

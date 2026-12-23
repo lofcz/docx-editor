@@ -22,7 +22,7 @@ import type { DocumentLinkProjectors } from './document-link-projector.ts';
 import { layoutHeaderFooterStory } from './hf-layout.ts';
 import { enumerateDocumentSectionsBounded, sectionLineGridPt } from './section-properties.ts';
 import { withHyphenationProducer } from './pass-producer.ts';
-import type { NotesLayoutInput } from './note-pagination.ts';
+import type { NotesLayoutInput } from './note-layout-input.ts';
 import {
   bodySectionNode,
   paragraphSectionNode,

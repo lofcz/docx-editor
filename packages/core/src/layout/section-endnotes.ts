@@ -1,7 +1,7 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { wmlChildNamed } from '../store/store/tree-op-table-shared.ts';
 import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
-import type { NotesLayoutInput } from './note-pagination.ts';
+import type { NotesLayoutInput } from './note-layout-input.ts';
 import type { PageRefHit } from './note-ref-hit.ts';
 
 export function endnotePropsFor(input: NotesLayoutInput, sectionIndex: number) {

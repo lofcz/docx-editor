@@ -29,7 +29,8 @@ import {
   type NoteStoryLayout,
   type NoteStoryLayoutCache,
 } from './note-layout.ts';
-import type { NotePaginationFallbackReason, NotesLayoutInput } from './note-pagination.ts';
+import type { NotesLayoutInput } from './note-layout-input.ts';
+import type { NotePaginationFallbackReason } from './note-pagination.ts';
 import { MIN_FOOTNOTE_BODY_BAND_PT } from './note-reserves.ts';
 import type { NoteAreaRecord, NoteStoryRecord } from './semantic-records.ts';
 

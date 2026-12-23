@@ -18,7 +18,7 @@ import {
   type NoteStoryLayout,
   type NoteStoryLayoutCache,
 } from '../note-layout.ts';
-import type { NotesLayoutInput } from '../note-pagination.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
 import type { NoteMarkContext } from '../note-projection.ts';
 import { noteStoryOptions } from '../note-story-options.ts';
 import type { NoteAreaRecord } from '../semantic-records.ts';

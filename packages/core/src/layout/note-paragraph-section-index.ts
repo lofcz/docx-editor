@@ -4,7 +4,7 @@ import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/s
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
 import type { DocumentSection } from './section-properties.ts';
 import { paragraphMergeGroupOf, storyBlockChange, storyBlocks } from './story-roots.ts';
-import type { NotesLayoutInput } from './note-pagination.ts';
+import type { NotesLayoutInput } from './note-layout-input.ts';
 
 interface ParagraphSectionIndexMemo {
   blocks: readonly OoxmlElement[];
