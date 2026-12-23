@@ -340,6 +340,15 @@ function lineHasBodyPageField(line: LineRecord): boolean {
  * the same across every sheet.
  */
 function blockHasBodyPageField(block: BlockFragmentRecord): boolean {
+  let known = blocksWithPageField.get(block);
+  if (known === undefined) blocksWithPageField.set(block, (known = readsBodyPageField(block)));
+  return known;
+}
+
+/** A page that a letter makes anew holds the records of its other blocks. */
+const blocksWithPageField = new WeakMap<BlockFragmentRecord, boolean>();
+
+function readsBodyPageField(block: BlockFragmentRecord): boolean {
   if (block.kind === 'paragraph') {
     for (const line of block.lines) {
       if (lineHasBodyPageField(line)) return true;

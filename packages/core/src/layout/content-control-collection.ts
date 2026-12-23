@@ -68,6 +68,22 @@ export function sameRefs<T>(left: readonly T[], right: readonly T[]): boolean {
   return true;
 }
 
+/** Both say the same of one control. Its content can differ: a letter makes its node anew. */
+export function sameControl(left: CollectedControl, right: CollectedControl): boolean {
+  return (
+    left === right ||
+    (left.control.id === right.control.id &&
+      left.nestingDepth === right.nestingDepth &&
+      left.level === right.level &&
+      left.paragraphId === right.paragraphId &&
+      left.range?.start === right.range?.start &&
+      left.range?.end === right.range?.end &&
+      sameRefs(left.blockIds, right.blockIds) &&
+      sameRefs(left.lockStack, right.lockStack) &&
+      contentControlPropertiesOf(left.control) === contentControlPropertiesOf(right.control))
+  );
+}
+
 export function collectedControlIndexOf(part: OoxmlPart): PartControls {
   const cached = partControls.get(part);
   if (cached !== undefined) return cached;

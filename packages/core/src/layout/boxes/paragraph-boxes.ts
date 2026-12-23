@@ -163,13 +163,6 @@ export class ParagraphBoxes {
     const cached = entry.key === NO_KEY ? undefined : readOnlyBreakCache(cache)?.get(entry.key);
     if (cached) return cached;
     const request = paragraphLinesRequest(context, entry);
-    const repeated =
-      cache && entry.key !== NO_KEY ? repeatedParagraphLines(cache, entry.key, request) : undefined;
-    if (repeated) {
-      cache!.set(entry.key, repeated);
-      return repeated;
-    }
-    noteMeasuredParagraph(entry.paragraph.id);
     const above = before && this.lines.get(before);
     const breakRequest = (from: typeof request): readonly PendingLine[] =>
       breakPreparedParagraph({ ...from, cache: undefined, cacheKey: null });
@@ -178,9 +171,17 @@ export class ParagraphBoxes {
     // The lines of a paragraph as it was prepared stay in the cache, for a later pass and for
     // other paragraphs with the same content.
     if (edited) {
+      noteMeasuredParagraph(entry.paragraph.id);
       if (entry.key !== NO_KEY) cache?.set(entry.key, edited);
       return edited;
     }
+    const repeated =
+      cache && entry.key !== NO_KEY ? repeatedParagraphLines(cache, entry.key, request) : undefined;
+    if (repeated) {
+      cache!.set(entry.key, repeated);
+      return repeated;
+    }
+    noteMeasuredParagraph(entry.paragraph.id);
     const lines = breakRequest(request);
     return cache && entry.key !== NO_KEY
       ? storePendingLines(cache, entry.key, lines)

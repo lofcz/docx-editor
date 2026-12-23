@@ -7,8 +7,7 @@
 
 import { spliced, type BlockRun } from './block-run.ts';
 import type { ControlChange, ControlIndex } from './content-control-boundary-parts.ts';
-import { sameRefs, type CollectedControl } from './content-control-collection.ts';
-import { contentControlPropertiesOf } from './content-control-properties.ts';
+import { sameControl, type CollectedControl } from './content-control-collection.ts';
 import type { ContentControlBoundaryRecord } from './semantic-records.ts';
 
 /** What one page holds of the blocks that controls stand on. */
@@ -259,21 +258,6 @@ export function placeControls<Page extends PageShare, Geometry>(
   const placed = { index, pages, contentControls: records };
   const byPage = relisted(placed, pages.length, last.byPage, listed, open, projector.onPage);
   return { ...placed, byPage };
-}
-
-/** The record of both follows from the pages alone: nothing that it says of the control differs. */
-function sameControl(left: CollectedControl, right: CollectedControl): boolean {
-  return (
-    left === right ||
-    (left.nestingDepth === right.nestingDepth &&
-      left.level === right.level &&
-      left.paragraphId === right.paragraphId &&
-      left.range?.start === right.range?.start &&
-      left.range?.end === right.range?.end &&
-      sameRefs(left.blockIds, right.blockIds) &&
-      sameRefs(left.lockStack, right.lockStack) &&
-      contentControlPropertiesOf(left.control) === contentControlPropertiesOf(right.control))
-  );
 }
 
 /** A control of the last placement and its record there. */

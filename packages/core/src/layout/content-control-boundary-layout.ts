@@ -31,6 +31,7 @@ import {
   type LayoutBox,
   type PageRecord,
   type SemanticLayout,
+  type ParagraphFragmentRecord,
   type TableFragmentRecord,
 } from './semantic-records.ts';
 
@@ -153,6 +154,17 @@ function showsAny(page: PageRecord, ids: ReadonlySet<string>): boolean {
   );
 }
 
+/** Where a paragraph of a block control stands, kept with its record. */
+const placedParagraphs = new WeakMap<
+  ParagraphFragmentRecord,
+  {
+    readonly pageIndex: number;
+    readonly offsetX: number;
+    readonly offsetY: number;
+    readonly placed: PlacedBlockBox;
+  }
+>();
+
 function pageContribution(
   page: PageRecord,
   index: ControlIndex,
@@ -183,26 +195,34 @@ function pageContribution(
   const visit = (pageIndex: number, fragment: BlockFragmentRecord): void => {
     if (fragment.kind === 'paragraph') {
       if (blockIds.has(fragment.paragraphId)) {
-        work && (work.geometryEntries += 1);
-        const box = shift(paragraphContentBounds(fragment));
-        blocks.push({
-          pageIndex,
-          blockId: fragment.paragraphId,
-          box,
-          ...paragraphPaintField(fragment, box, offsetX, offsetY),
-        });
+        // The other paragraphs of a page that a letter makes anew are the same records.
+        const known = placedParagraphs.get(fragment);
+        if (known?.pageIndex === pageIndex && known.offsetX === offsetX && known.offsetY === offsetY)
+          blocks.push(known.placed);
+        else {
+          work && (work.geometryEntries += 1);
+          const box = shift(paragraphContentBounds(fragment));
+          const placed = {
+            pageIndex,
+            blockId: fragment.paragraphId,
+            box,
+            ...paragraphPaintField(fragment, box, offsetX, offsetY),
+          };
+          placedParagraphs.set(fragment, { pageIndex, offsetX, offsetY, placed });
+          blocks.push(placed);
+        }
       }
-      const needSpans = paragraphIds.has(fragment.paragraphId);
+      const lastOrdinal = page.index * PAGE_LINE_ORDINAL_SPAN + PAGE_LINE_ORDINAL_SPAN - 1;
+      if (!paragraphIds.has(fragment.paragraphId)) {
+        lineOrdinal = Math.min(lineOrdinal + fragment.lines.length, lastOrdinal);
+        return;
+      }
       for (const line of fragment.lines) {
         const lineKey = lineOrdinal;
         // Clamped inside the page's key band: a hostile page with a million zero-height
         // lines must not spill ordinals into the next page's space (the tail lines then
         // share one union box, which degrades gracefully and stays page-local).
-        lineOrdinal = Math.min(
-          lineOrdinal + 1,
-          page.index * PAGE_LINE_ORDINAL_SPAN + PAGE_LINE_ORDINAL_SPAN - 1
-        );
-        if (!needSpans) continue;
+        lineOrdinal = Math.min(lineOrdinal + 1, lastOrdinal);
         // The glyph band: the box less the spacing on BOTH sides of it. Subtracting only
         // `leading` was right while every rule put its extra above the text; `auto`/`atLeast`
         // put it below and leave `leading` at zero, which handed a double-spaced line a
@@ -302,6 +322,7 @@ function sameContribution(
     return false;
   for (let at = 0; at < left.blocks.length; at += 1) {
     const [old, now] = [left.blocks[at]!, right.blocks[at]!];
+    if (old === now) continue;
     if (old.blockId !== now.blockId || old.pageIndex !== now.pageIndex) return false;
     if (!sameLayoutBox(old.box, now.box) || !sameLayoutBox(old.paintBox, now.paintBox))
       return false;

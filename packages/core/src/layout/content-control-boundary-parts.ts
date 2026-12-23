@@ -14,7 +14,11 @@ import type {
   SemanticLayout,
 } from './semantic-records.ts';
 import { changedRun, withRun, type BlockRun } from './block-run.ts';
-import { collectedControlIndexOf, type CollectedControl } from './content-control-collection.ts';
+import {
+  collectedControlIndexOf,
+  sameControl,
+  type CollectedControl,
+} from './content-control-collection.ts';
 import { ControlPlaces } from './content-control-places.ts';
 
 /**
@@ -125,6 +129,24 @@ function moveOn(
   for (const id of now) if (!old.has(id)) come.add(id);
 }
 
+/** Whether the lists that differ say the same of the same controls, as after a letter in one. */
+function saySame(
+  old: readonly (readonly CollectedControl[])[],
+  now: readonly (readonly CollectedControl[])[],
+  from: number,
+  before: number,
+  after: number
+): boolean {
+  if (before !== after) return false;
+  for (let at = from; at < after; at += 1) {
+    const [left, right] = [old[at]!, now[at]!];
+    if (left.length !== right.length) return false;
+    for (let each = 0; each < left.length; each += 1)
+      if (!sameControl(left[each]!, right[each]!)) return false;
+  }
+  return true;
+}
+
 let lastVersion = 0;
 
 /**
@@ -140,7 +162,7 @@ export function controlIndexOver(
   const lists = own.length === 1 ? own[0]!.lists : own.flatMap((part) => part.lists);
   const inBody = own[0]!.count;
   const { from, before, after } = changedRun(last?.lists ?? [], lists);
-  if (last && from === before && from === after && last.inBody === inBody) {
+  if (last && last.inBody === inBody && saySame(last.lists, lists, from, before, after)) {
     ownHolders(last);
     return { index: last, change: null };
   }
