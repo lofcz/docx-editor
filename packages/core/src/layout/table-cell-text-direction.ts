@@ -1,5 +1,5 @@
 import { paragraphFragmentsOfBlocks } from './semantic-records.ts';
-import { pageNamedParagraphs } from './story-fragments.ts';
+import { pageNamesParagraph } from './story-fragments.ts';
 import { noteAreaSeparators } from './note-area-boxes.ts';
 import type {
   BlockFragmentRecord,
@@ -349,7 +349,7 @@ function locationFor(
   const page = layout.pages[pageIndex];
   if (page?.index === pageIndex) {
     const local = pageVerticalCellLocations(page).get(paragraphId);
-    if (local || pageNamedParagraphs(page).has(paragraphId)) return local;
+    if (local || pageNamesParagraph(page, paragraphId)) return local;
   }
   const locations = verticalCellLocations(layout).get(paragraphId) ?? [];
   return locations.find((location) => location.pageIndex === pageIndex) ?? locations[0];

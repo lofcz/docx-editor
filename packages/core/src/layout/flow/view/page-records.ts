@@ -27,18 +27,21 @@ export interface PlacedPart {
   /** The number of the part among the parts of its block. */
   readonly index: number;
   readonly neighbours: PartNeighbours;
-  /** The page it stands on, and whether nothing stands above it there. */
-  readonly page: number;
+  /** Nothing stands above it on its page. */
   readonly opensPage: boolean;
 }
 
 export interface RecordSource {
   neighboursOf(position: number): PartNeighbours;
   /**
-   * Null for a part that the page shows elsewhere, as endnotes in their area. `before` is the
-   * record of the same part at another height, when only that differs.
+   * Null for a part that the page shows elsewhere, as endnotes in their area. `page` is the index
+   * of the page, and `before` the record of the same part at another height, when only that differs.
    */
-  fragment(part: PlacedPart, before?: BlockFragmentRecord | null): BlockFragmentRecord | null;
+  fragment(
+    part: PlacedPart,
+    page: number,
+    before?: BlockFragmentRecord | null
+  ): BlockFragmentRecord | null;
   /** The record of a page with its fragments. */
   page(index: number, fragments: readonly BlockFragmentRecord[], content: PageContent): PageRecord;
 }
@@ -46,6 +49,8 @@ export interface RecordSource {
 interface MadePart {
   readonly part: PlacedPart;
   readonly fragment: BlockFragmentRecord | null;
+  /** All parts of its page. A page that only goes to another index keeps this list. */
+  readonly onPage: readonly MadePart[];
 }
 
 interface MadePage {
@@ -138,6 +143,15 @@ const sameEach = (left: readonly unknown[], right: readonly unknown[]): boolean 
   left.length === right.length && left.every((item, at) => item === right[at]);
 
 /**
+ * A page that only goes to another index keeps the list of its blocks. What readers know of the
+ * text of a page is kept with that list.
+ */
+const keepList = (page: PageRecord, before: PageRecord['fragments'] | undefined): PageRecord =>
+  before && before !== page.fragments && sameEach(before, page.fragments)
+    ? { ...page, fragments: before }
+    : page;
+
+/**
  * Two versions of a page with the same fragments and drawings, and the same boxes around them.
  * Notes are laid beside the record: a page has to hold the same footnotes, and no endnotes.
  */
@@ -194,11 +208,11 @@ class KnownParts {
   /** All `pages` stand: forget the parts that none of them holds, and the blocks that went. */
   settle(pages: readonly MadePage[], went: Iterable<string>): void {
     for (const block of went) this.byBlock.delete(block);
+    const standing = new Set(pages.map(({ parts }) => parts));
     for (const block of this.renewed) {
       const own = this.byBlock.get(block);
       if (!own) continue;
-      // A page keeps its index as long as it keeps its parts.
-      const held = own.filter((made) => pages[made.part.page]?.parts.includes(made));
+      const held = own.filter(({ onPage }) => standing.has(onPage));
       if (held.length === 0) this.byBlock.delete(block);
       else if (held.length < own.length) this.byBlock.set(block, held);
     }
@@ -272,7 +286,6 @@ export class PageRecords {
       if (
         sameShell &&
         old !== undefined &&
-        old.record.index === index &&
         (old.parts.length > 0 ? old.parts[0]!.part.index : 0) === first
       ) {
         const [from, to] = [firsts[was!]!, lasts[was!]!];
@@ -283,9 +296,11 @@ export class PageRecords {
         // Pages made since the last whole version can hold blocks that this run does not name.
         if (ofOneVersion) near ??= this.blocksNear(flow, run, earlier);
         if (!reached || this.stands(flow, source, old, near)) {
-          this.kept += 1;
-          made[index] = old;
-          records[index] = old.record;
+          const stays = old.record.index === index;
+          if (stays) this.kept += 1;
+          const own = stays ? old : this.moveTo(index, old, source);
+          made[index] = own;
+          records[index] = own.record;
           // Behind the changed run the places move with it. In the run they are not known.
           const known = !isWhole || from >= run.before || to < run.from;
           const by = isWhole && known && from >= run.before && from !== UNKNOWN ? moved : 0;
@@ -321,24 +336,24 @@ export class PageRecords {
             ofOneVersion && !isBesideRun && same?.part.block === block
               ? same.part.neighbours
               : source.neighboursOf(position),
-          page: index,
           opensPage: at === 0,
         };
         const isMoved = same !== undefined && sameButHeight(same.part, part);
         if (isMoved && same.part.placed.y === placed.y) {
-          add({ part, fragment: same.fragment });
+          add({ part, fragment: same.fragment, onPage: parts });
           continue;
         }
         this.made += 1;
-        const fragment = source.fragment(part, isMoved && sameShell ? same.fragment : null);
-        if (isMoved && sameShell && same.part.page === index && same.fragment && fragment)
+        const fragment = source.fragment(part, index, isMoved && sameShell ? same.fragment : null);
+        const stoodHere = same !== undefined && same.onPage === before[index]?.parts;
+        if (isMoved && sameShell && stoodHere && same.fragment && fragment)
           rememberMoved(same.fragment, fragment);
         if (same?.fragment?.kind === 'table' && fragment?.kind === 'table')
           carryTableFragmentFacts(same.fragment, fragment);
-        add({ part, fragment });
+        add({ part, fragment, onPage: parts });
       }
       const fragments = parts.flatMap(({ fragment }) => fragment ?? []);
-      const filled = source.page(index, fragments, content);
+      const filled = keepList(source.page(index, fragments, content), old?.record.fragments);
       // A page is filled again also for a line below it that it only looked at.
       const stood = sameShell ? before[index] : undefined;
       const inText = fragments.length === parts.length;
@@ -373,6 +388,13 @@ export class PageRecords {
       isSame = records[at] === this.records[at];
     if (!isSame) this.records = records;
     return this.records;
+  }
+
+  /** The page at another index. Its text and all that it shows of its blocks stay. */
+  private moveTo(index: number, page: MadePage, source: RecordSource): MadePage {
+    const text = page.parts.flatMap(({ fragment }) => fragment ?? []);
+    const record = source.page(index, text, page.content);
+    return { ...page, record: keepList(record, page.record.fragments) };
   }
 
   /** Write down where a page stands that was made or changed before all pages stood. */

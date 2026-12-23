@@ -2,10 +2,16 @@
 // layout, also where only the block below the page changed and its border or its colour goes on there.
 
 import { expect, setDefaultTimeout, test } from 'bun:test';
-import { readOoxmlPart, type OoxmlElement, type OoxmlPart } from '@docx-editor.dev/core/store';
+import {
+  readOoxmlPart,
+  type OoxmlElement,
+  type OoxmlNode,
+  type OoxmlPart,
+} from '@docx-editor.dev/core/store';
 import { applyTreeOp } from '../../../store/store/tree-ops.ts';
 import { createFixedMeasurer, createLayoutSession, layoutSemanticDocument } from '../../index.ts';
 import { layoutSemanticDocumentSteps } from '../../semantic-layout.ts';
+import type { SemanticLayout } from '../../semantic-records.ts';
 import { randomFrom } from './toy-story.ts';
 
 setDefaultTimeout(60_000);
@@ -76,6 +82,70 @@ test('edits anywhere leave the pages with the records of a fresh layout', () => 
     }
   }
   expect(kept).toBeGreaterThan(pagesOfAll * 0.5);
+});
+
+/** Versions of one body that share their blocks, as the store makes them. */
+function sharedBlocks(xml: string) {
+  const read = readOoxmlPart(`<w:document xmlns:w="${W}"><w:body>${xml}</w:body></w:document>`, {
+    name: '/word/document.xml',
+    contentType: 'application/xml',
+  });
+  if (!read.ok) throw new Error(read.reason);
+  const { part } = read;
+  const body = part.root.children[0] as OoxmlElement;
+  const version = (children: readonly OoxmlNode[]): OoxmlPart =>
+    ({ ...part, root: { ...part.root, children: [{ ...body, children }] } }) as OoxmlPart;
+  return { blocks: body.children, version };
+}
+
+const PAGE_END = '<w:r><w:br w:type="page"/></w:r>';
+
+test('pages behind a new page keep the lists of their blocks', () => {
+  const page = `<w:p><w:r><w:t>text</w:t></w:r></w:p><w:p>${PAGE_END}</w:p>`;
+  const { blocks, version } = sharedBlocks(page.repeat(12));
+  const session = createLayoutSession();
+  const before = layoutSemanticDocument(version(blocks.slice(2)), 1, { ...options, session });
+  const { pages } = layoutSemanticDocument(version(blocks), 2, { ...options, session });
+  expect(pages).toHaveLength(before.pages.length + 1);
+  for (let at = 1; at < before.pages.length; at += 1)
+    expect(pages[at + 1]!.fragments).toBe(before.pages[at]!.fragments);
+});
+
+test('controls that come and go on moved pages stand as in a fresh layout', () => {
+  let shown = 0;
+  for (let seed = 1; seed <= 12; seed += 1) {
+    const random = randomFrom(seed);
+    const text = Array.from(
+      { length: 60 },
+      () => `<w:p><w:r><w:t>words</w:t></w:r>${random(4) === 0 ? PAGE_END : ''}</w:p>`
+    );
+    const { blocks, version } = sharedBlocks(
+      text.map((own) => `<w:sdt><w:sdtPr/><w:sdtContent>${own}</w:sdtContent></w:sdt>`).join('')
+    );
+    const inside = (control: OoxmlNode): OoxmlNode =>
+      ((control as OoxmlElement).children[1] as OoxmlElement).children[0]!;
+    // The same paragraphs, with and without the control around them.
+    const held = new Set<number>();
+    const session = createLayoutSession();
+    for (let revision = 1; revision <= 12; revision += 1) {
+      const toggled = random(blocks.length);
+      if (!held.delete(toggled)) held.add(toggled);
+      const from = random(3);
+      const part = version(
+        blocks.flatMap((own, at) => (at < from ? [] : [held.has(at) ? own : inside(own)]))
+      );
+      const read = ({ pages, contentControls }: SemanticLayout): string =>
+        JSON.stringify([contentControls, pages.map((page) => page.contentControls)]);
+      const kept = layoutSemanticDocument(part, revision, { ...options, session });
+      shown += kept.contentControls?.length ?? 0;
+      expect({ seed, revision, controls: read(kept) }).toEqual({
+        seed,
+        revision,
+        controls: read(layoutSemanticDocument(part, revision, options)),
+      });
+    }
+  }
+  expect(shown).toBeGreaterThan(100);
 });
 
 test('a page that only looked at the line of a letter keeps its record', () => {

@@ -6,7 +6,7 @@
 
 import { paragraphFragmentsOf, paragraphFragmentsOfBlocks } from './semantic-records.ts';
 import type { SheetRecord } from './flow/layout-reader.ts';
-import type { ParagraphFragmentRecord } from './semantic-records.ts';
+import type { BlockFragmentRecord, ParagraphFragmentRecord } from './semantic-records.ts';
 
 /**
  * Every paragraph fragment a page DRAWS, in any story.
@@ -63,25 +63,23 @@ export function hasSingleOwner(fragment: ParagraphFragmentRecord): boolean {
 }
 
 /**
- * Every w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) named by a fragment, line, span or drawing.
+ * Every w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) named by a fragment, line, span or drawing, for
+ * each story of the page: its text, its header, its footer and its notes.
  *
  * A superset of the paragraphs the page draws. A read for a paragraph the page never names,
  * such as the one Enter just created, then skips the page in one lookup. Without it, each new
  * paragraph walked every line of every page before the caret could be placed.
+ *
+ * The names of a story are kept with the list of its blocks, which a page that only moves keeps.
  */
-const namedParagraphsCache = new WeakMap<SheetRecord, ReadonlySet<string>>();
+const pageNamesCache = new WeakMap<SheetRecord, readonly ReadonlySet<string>[]>();
+const storyNamesCache = new WeakMap<readonly BlockFragmentRecord[], ReadonlySet<string>>();
 
-/** @internal Caller proves that all fragments and lines name the same paragraphs on this page. */
-export function carryPageParagraphNames(from: SheetRecord, to: SheetRecord): void {
-  const named = namedParagraphsCache.get(from);
-  if (named) namedParagraphsCache.set(to, named);
-}
-
-export function pageNamedParagraphs(page: SheetRecord): ReadonlySet<string> {
-  const cached = namedParagraphsCache.get(page);
+function storyNames(blocks: readonly BlockFragmentRecord[]): ReadonlySet<string> {
+  const cached = storyNamesCache.get(blocks);
   if (cached) return cached;
   const named = new Set<string>();
-  for (const fragment of paragraphFragmentsOnPage(page)) {
+  for (const fragment of paragraphFragmentsOfBlocks(blocks)) {
     named.add(fragment.paragraphId);
     if (hasSingleOwner(fragment)) continue;
     for (const line of fragment.lines ?? []) {
@@ -90,11 +88,42 @@ export function pageNamedParagraphs(page: SheetRecord): ReadonlySet<string> {
       for (const drawing of line.drawings ?? []) named.add(drawing.paragraphId);
     }
   }
-  namedParagraphsCache.set(page, named);
+  storyNamesCache.set(blocks, named);
   return named;
+}
+
+/** @internal Caller proves that all fragments and lines name the same paragraphs on this page. */
+export function carryPageParagraphNames(from: SheetRecord, to: SheetRecord): void {
+  const names = pageNamesCache.get(from);
+  if (names) pageNamesCache.set(to, names);
+}
+
+/** The names on a page, a set for each story that shows text. The page's own text is the first. */
+export function pageStoryNames(page: SheetRecord): readonly ReadonlySet<string>[] {
+  const cached = pageNamesCache.get(page);
+  if (cached) return cached;
+  const names = [
+    page.fragments,
+    ...[page.header, page.footer].flatMap((story) => (story ? [story.fragments] : [])),
+    ...[page.footnotes, page.endnotes].flatMap(
+      (area) => area?.notes.map(({ fragments }) => fragments) ?? []
+    ),
+  ].map(storyNames);
+  pageNamesCache.set(page, names);
+  return names;
+}
+
+export function pageNamedParagraphs(page: SheetRecord): ReadonlySet<string> {
+  const names = pageStoryNames(page);
+  return names.length === 1 ? names[0]! : new Set(names.flatMap((story) => [...story]));
+}
+
+/** Whether a story of the page names the paragraph. */
+export function pageNamesParagraph(page: SheetRecord, id: string): boolean {
+  return pageStoryNames(page).some((story) => story.has(id));
 }
 
 /** Use a known absence without reading deferred rows just to populate the cache. */
 export function pageMayNameParagraph(page: SheetRecord, id: string): boolean {
-  return namedParagraphsCache.get(page)?.has(id) ?? true;
+  return pageNamesCache.get(page)?.some((story) => story.has(id)) ?? true;
 }

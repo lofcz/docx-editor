@@ -165,6 +165,9 @@ describe('the pages of a layout', () => {
     expect(after.page(20)!.record).toBe(before.page(19)!.record);
     expect(after.page(20)!.id).toBe(before.page(19)!.id);
     expect(after.page(20)!.top).toBeCloseTo(before.page(20)!.top, 6);
+    // A page is found by its id without an index of the paragraphs on all pages.
+    expect(after.pageById(before.page(19)!.id)).toBe(after.page(20)!);
+    expect(after.knownIndexesNaming('a19')).toBeNull();
   });
 
   test('a page put in between is the new sheet, also when the pages after it are new records', () => {

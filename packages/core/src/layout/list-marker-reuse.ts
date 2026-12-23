@@ -36,7 +36,6 @@ import type {
   PageRecord,
   SemanticLayout,
   TextMeasurer,
-  TableFragmentRecord,
 } from './semantic-records.ts';
 
 /** Each item's `cacheToken` without its marker text; recorded where the token is built. */
@@ -202,23 +201,27 @@ function relabeledMarker(
   };
 }
 
-const tablesWithoutMarkers = new WeakSet<TableFragmentRecord>();
+/** Lists of blocks without a marker, in cells too. A page that only moves keeps its list. */
+const withoutMarkers = new WeakSet<readonly BlockFragmentRecord[]>();
 
 function relabeledBlocks(
   blocks: readonly BlockFragmentRecord[],
   listItems: ReadonlyMap<string, ResolvedListItem>,
   measurer: TextMeasurer
 ): readonly BlockFragmentRecord[] {
+  if (withoutMarkers.has(blocks)) return blocks;
+  let hasMarkers = false;
   let next: BlockFragmentRecord[] | null = null;
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index]!;
     let replaced: BlockFragmentRecord = block;
     if (block.kind === 'paragraph') {
+      hasMarkers ||= block.marker !== undefined;
       const item = block.marker ? listItems.get(block.paragraphId) : undefined;
       const marker =
         item && block.marker ? relabeledMarker(block.marker, item, measurer, block.props) : null;
       if (marker && marker !== block.marker) replaced = { ...block, marker };
-    } else if (!tablesWithoutMarkers.has(block)) {
+    } else {
       let rows: (typeof block.rows)[number][] | null = null;
       for (let rowIndex = 0; rowIndex < block.rows.length; rowIndex += 1) {
         const row = block.rows[rowIndex]!;
@@ -226,6 +229,7 @@ function relabeledBlocks(
         for (let cellIndex = 0; cellIndex < row.cells.length; cellIndex += 1) {
           const cell = row.cells[cellIndex]!;
           const cellBlocks = relabeledBlocks(cell.blocks, listItems, measurer);
+          hasMarkers ||= !withoutMarkers.has(cell.blocks);
           if (cellBlocks === cell.blocks) continue;
           cells ??= [...row.cells];
           cells[cellIndex] = { ...cell, blocks: cellBlocks };
@@ -240,6 +244,7 @@ function relabeledBlocks(
     next ??= [...blocks];
     next[index] = replaced;
   }
+  if (!hasMarkers) withoutMarkers.add(blocks);
   return next ?? blocks;
 }
 

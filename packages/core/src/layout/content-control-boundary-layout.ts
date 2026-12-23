@@ -136,8 +136,14 @@ interface PageGeometryContribution {
  */
 const pageGeometryContributions = new WeakMap<PageRecord, PageGeometryContribution>();
 
-/** Whether a page shows one of the blocks, in its text, its header or its footer. */
-function showsAny(page: PageRecord, ids: ReadonlySet<string>): boolean {
+/** The lists of blocks on a page that controls can stand on: its text, its header, its footer. */
+const listsOn = ({ fragments, header, footer }: PageRecord): PageRecord['fragments'][] => [
+  fragments,
+  ...[header, footer].flatMap((story) => (story ? [story.fragments] : [])),
+];
+
+/** Whether a list of blocks shows one of them. */
+function showsAny(blocks: PageRecord['fragments'], ids: ReadonlySet<string>): boolean {
   if (ids.size === 0) return false;
   const inTable = (table: TableFragmentRecord): boolean => {
     if (ids.has(table.tableId)) return true;
@@ -147,11 +153,36 @@ function showsAny(page: PageRecord, ids: ReadonlySet<string>): boolean {
   };
   const shows = (fragment: BlockFragmentRecord): boolean =>
     fragment.kind === 'table' ? inTable(fragment) : ids.has(fragment.paragraphId);
-  return (
-    page.fragments.some(shows) ||
-    page.header?.fragments.some(shows) === true ||
-    page.footer?.fragments.some(shows) === true
-  );
+  return blocks.some(shows);
+}
+
+const pageShowsAny = (page: PageRecord, ids: ReadonlySet<string>): boolean =>
+  listsOn(page).some((list) => showsAny(list, ids));
+
+/**
+ * The lists of blocks on which no control stands, with the version of the index that says so and
+ * the number of their lines. A page that goes to another index keeps its list, and then nobody
+ * reads its blocks again.
+ */
+const withoutControls = new WeakMap<
+  PageRecord['fragments'],
+  { version: number; readonly lines: number }
+>();
+
+/** The lines of a list on which no control stands. Null when its blocks have to be read. */
+function linesWithoutControl(
+  blocks: PageRecord['fragments'],
+  index: ControlIndex,
+  last: ControlIndex | undefined,
+  change: ControlChange | null
+): number | null {
+  const known = withoutControls.get(blocks);
+  if (!known) return null;
+  if (known.version !== index.version) {
+    if (!change || known.version !== last?.version || showsAny(blocks, change.come)) return null;
+    known.version = index.version;
+  }
+  return known.lines;
 }
 
 /** Where a paragraph of a block control stands, kept with its record. */
@@ -174,7 +205,7 @@ function pageContribution(
 ): PageGeometryContribution {
   const cached = pageGeometryContributions.get(page);
   if (cached?.version === index.version) return cached;
-  if (cached && change && cached.version === last?.version && !showsAny(page, change.come)) {
+  if (cached && change && cached.version === last?.version && !pageShowsAny(page, change.come)) {
     cached.version = index.version;
     return cached;
   }
@@ -182,6 +213,7 @@ function pageContribution(
   const blocks: PlacedBlockBox[] = [];
   const spans: PlacedSpanBox[] = [];
   let lineOrdinal = page.index * PAGE_LINE_ORDINAL_SPAN;
+  const lastOrdinal = lineOrdinal + PAGE_LINE_ORDINAL_SPAN - 1;
   // Boxes are stored in the BODY's content-box space, because that is the space the painter
   // and the hit test read them in. A story's fragments are laid out relative to the story's
   // own box, so a story is walked with the offset that carries it into that shared space.
@@ -197,7 +229,11 @@ function pageContribution(
       if (blockIds.has(fragment.paragraphId)) {
         // The other paragraphs of a page that a letter makes anew are the same records.
         const known = placedParagraphs.get(fragment);
-        if (known?.pageIndex === pageIndex && known.offsetX === offsetX && known.offsetY === offsetY)
+        if (
+          known?.pageIndex === pageIndex &&
+          known.offsetX === offsetX &&
+          known.offsetY === offsetY
+        )
           blocks.push(known.placed);
         else {
           work && (work.geometryEntries += 1);
@@ -212,7 +248,6 @@ function pageContribution(
           blocks.push(placed);
         }
       }
-      const lastOrdinal = page.index * PAGE_LINE_ORDINAL_SPAN + PAGE_LINE_ORDINAL_SPAN - 1;
       if (!paragraphIds.has(fragment.paragraphId)) {
         lineOrdinal = Math.min(lineOrdinal + fragment.lines.length, lastOrdinal);
         return;
@@ -284,8 +319,7 @@ function pageContribution(
     // Nothing inside is needed: count its lines as the walk below would, one clamp per line.
     const lines = linesOfUnneededTable(fragment, blockIds, paragraphIds);
     if (lines !== null) {
-      const cap = page.index * PAGE_LINE_ORDINAL_SPAN + PAGE_LINE_ORDINAL_SPAN - 1;
-      lineOrdinal = Math.min(lineOrdinal + lines, cap);
+      lineOrdinal = Math.min(lineOrdinal + lines, lastOrdinal);
       return;
     }
     for (const row of fragment.rows) {
@@ -295,15 +329,25 @@ function pageContribution(
       }
     }
   };
-  for (const fragment of page.fragments) visit(page.index, fragment);
+  const visitAll = (list: PageRecord['fragments']): void => {
+    const known = linesWithoutControl(list, index, last, change);
+    if (known !== null) {
+      lineOrdinal = Math.min(lineOrdinal + known, lastOrdinal);
+      return;
+    }
+    const [from, found] = [lineOrdinal, blocks.length + spans.length];
+    for (const fragment of list) visit(page.index, fragment);
+    // A page that is out of line numbers does not tell how many lines the list has.
+    if (blocks.length + spans.length === found && lineOrdinal < lastOrdinal)
+      withoutControls.set(list, { version: index.version, lines: lineOrdinal - from });
+  };
+  visitAll(page.fragments);
   for (const story of [page.header, page.footer]) {
     if (!story) continue;
     offsetX = story.box.x - page.contentBox.x;
     offsetY = story.box.y - page.contentBox.y;
-    for (const fragment of story.fragments) visit(page.index, fragment);
+    visitAll(story.fragments);
   }
-  offsetX = 0;
-  offsetY = 0;
   const contribution: PageGeometryContribution = {
     version: index.version,
     blocks,
@@ -378,7 +422,7 @@ function contributionsOf(
   for (const from of beside)
     for (const step of [-1, 1])
       for (let at = from + step; at >= 0 && at < pages.length && !fresh.has(at); at += step) {
-        if (!showsAny(pages[at]!, change.come)) break;
+        if (!pageShowsAny(pages[at]!, change.come)) break;
         fresh.add(at);
         found[at] = read(at);
       }

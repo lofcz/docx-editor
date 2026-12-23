@@ -10,7 +10,7 @@ import { lineSegments } from './line-segments.ts';
 import {
   carryPageParagraphNames,
   hasSingleOwner,
-  pageNamedParagraphs,
+  pageNamesParagraph,
   paragraphFragmentsOnPage,
 } from './story-fragments.ts';
 import type { LayoutBox, LineRecord, SemanticLayout } from './semantic-records.ts';
@@ -126,7 +126,7 @@ function pageLinesFor(page: SheetRecord, paragraphId: string): readonly PageLine
   if (complete) return complete.get(paragraphId);
   // Page membership already records misses. Counting them toward the
   // threshold would index distant pages when the next layout reuses them.
-  if (!pageNamedParagraphs(page).has(paragraphId)) return undefined;
+  if (!pageNamesParagraph(page, paragraphId)) return undefined;
   let requested = requestedPageLines.get(page);
   if (requested?.has(paragraphId)) return requested.get(paragraphId);
   if (requested && requested.size >= SPARSE_READS) return pageLines(page).get(paragraphId);

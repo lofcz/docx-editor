@@ -13,7 +13,11 @@ import { sequenceChanges, type SequenceChange } from '../../../store/story-index
 import { SequenceLocator } from '../../../store/story-index/sequence-locator.ts';
 import { SHEET_GUTTER_PT } from '../../section-page-furniture.ts';
 import type { BlockFragmentRecord, PageRecord } from '../../semantic-records.ts';
-import { pageNamedParagraphs, paragraphFragmentsOnPage } from '../../story-fragments.ts';
+import {
+  pageNamesParagraph,
+  pageStoryNames,
+  paragraphFragmentsOnPage,
+} from '../../story-fragments.ts';
 import { numberAfter, PAGE_SUMS, type PageEntry, type PageSums } from '../page-entry.ts';
 import type { LayoutReader, PageView, SettleScope, Settling } from '../layout-reader.ts';
 import type { FlowPlace } from '../flow-token.ts';
@@ -58,12 +62,24 @@ function entryOf(page: PageRecord, before: PageRecord | undefined, id?: string):
 /** A control's name among the names on a page. Paragraph ids never start like this. */
 const controlName = (controlId: string): string => `\0control ${controlId}`;
 
-/** The paragraphs and content controls on a page. */
-function namesOn(page: PageRecord): ReadonlySet<string> {
-  const paragraphs = pageNamedParagraphs(page);
-  if (!page.contentControls?.length) return paragraphs;
-  return new Set([...paragraphs, ...page.contentControls.map(({ id }) => controlName(id))]);
+/** The paragraphs of each story on a page, and its content controls. */
+type PageNameSets = readonly ReadonlySet<string>[];
+
+function namesOn(page: PageRecord): PageNameSets {
+  const stories = pageStoryNames(page);
+  if (!page.contentControls?.length) return stories;
+  return [...stories, new Set(page.contentControls.map(({ id }) => controlName(id)))];
 }
+
+/** The names that `names` has and `others` has not. A set in both is not read. */
+function* namesBeyond(names: PageNameSets, others: PageNameSets = []): Generator<string> {
+  for (const own of names) {
+    if (others.includes(own)) continue;
+    for (const name of own) if (!others.some((other) => other.has(name))) yield name;
+  }
+}
+
+const NO_IDS: ReadonlySet<string> = new Set();
 
 /**
  * Which pages name a paragraph or a control, for the versions of one document. It answers for one version at
@@ -71,7 +87,6 @@ function namesOn(page: PageRecord): ReadonlySet<string> {
  */
 class PageNames {
   private at: LayoutPages | null = null;
-  private readonly locator = new SequenceLocator<SheetEntry, PageSums>((entry) => entry.id);
   private readonly sheets = new Map<string, Set<string>>();
 
   go(pages: LayoutPages): void {
@@ -83,25 +98,18 @@ class PageNames {
       : [{ from: 0, to: 0, nextFrom: 0, nextTo: sheets.size }];
     // A sheet that stays changes only the names that came or went. After an Enter in a list, all
     // later sheets have other markers and the same names.
-    const now = new Map<string, ReadonlySet<string>>();
+    const now = new Map<string, PageNameSets>();
     for (const { nextFrom, nextTo } of changes)
       for (const { id, content } of sheets.iterate(nextFrom, nextTo)) now.set(id, namesOn(content));
-    const known = new Map<string, ReadonlySet<string>>();
+    const known = new Map<string, PageNameSets>();
     for (const { from, to } of changes)
       for (const { id, content } of at?.sheets.iterate(from, to) ?? []) {
         const names = namesOn(content);
-        const after = now.get(id);
-        if (after === names) now.delete(id);
-        else {
-          known.set(id, names);
-          for (const name of names) if (!after?.has(name)) this.remove(name, id);
-        }
+        known.set(id, names);
+        for (const name of namesBeyond(names, now.get(id))) this.remove(name, id);
       }
-    for (const [id, names] of now) {
-      const before = known.get(id);
-      for (const name of names) if (!before?.has(name)) this.add(name, id);
-    }
-    this.locator.adopt(sheets);
+    for (const [id, names] of now)
+      for (const name of namesBeyond(names, known.get(id))) this.add(name, id);
     this.at = pages;
   }
 
@@ -116,19 +124,16 @@ class PageNames {
     else this.sheets.set(name, new Set([id]));
   }
 
-  indexOf(id: string): number {
-    return this.locator.indexOf(id);
-  }
-
-  indexesOf(name: string): number[] {
-    const ids = this.sheets.get(name);
-    if (!ids) return [];
-    return [...ids].map((id) => this.locator.indexOf(id)).sort((left, right) => left - right);
+  /** The ids of the pages with a name, in no order. */
+  idsOf(name: string): ReadonlySet<string> {
+    return this.sheets.get(name) ?? NO_IDS;
   }
 }
 
 /** What all versions of one document share. */
 interface Lineage {
+  /** Where a page is, by id. It answers for one version at a time, as the names do. */
+  readonly places: SequenceLocator<SheetEntry, PageSums>;
   names: PageNames | null;
   /** Name lookups so far that read the pages, because there is no index yet. */
   scans: number;
@@ -187,7 +192,7 @@ export class LayoutPages implements LayoutReader {
   }
 
   pageById(id: string): PageView | undefined {
-    const index = this.names().indexOf(id);
+    const index = this.indexOfSheet(id);
     return index < 0 ? undefined : this.page(index);
   }
 
@@ -210,7 +215,7 @@ export class LayoutPages implements LayoutReader {
   }
 
   indexesNaming(paragraphId: string): readonly number[] {
-    return this.indexesWith(paragraphId, (page) => pageNamedParagraphs(page).has(paragraphId));
+    return this.indexesWith(paragraphId, (page) => pageNamesParagraph(page, paragraphId));
   }
 
   /**
@@ -218,7 +223,7 @@ export class LayoutPages implements LayoutReader {
    * that can stop at an early page does not read the later ones to build the index.
    */
   knownIndexesNaming(paragraphId: string): readonly number[] | null {
-    return this.lineage.names ? this.names().indexesOf(paragraphId) : null;
+    return this.lineage.names ? this.indexesOf(paragraphId) : null;
   }
 
   /** The pages with a part of a content control, in order. */
@@ -231,7 +236,7 @@ export class LayoutPages implements LayoutReader {
 
   private indexesWith(name: string, names: (page: PageRecord) => boolean): readonly number[] {
     const { lineage } = this;
-    if (lineage.names || lineage.scans >= SCANS) return this.names().indexesOf(name);
+    if (lineage.names || lineage.scans >= SCANS) return this.indexesOf(name);
     lineage.scans += 1;
     const found: number[] = [];
     let index = 0;
@@ -266,10 +271,18 @@ export class LayoutPages implements LayoutReader {
     return this.settled;
   }
 
-  private names(): PageNames {
+  private indexesOf(name: string): number[] {
     const names = (this.lineage.names ??= new PageNames());
     names.go(this);
-    return names;
+    return [...names.idsOf(name)]
+      .map((id) => this.indexOfSheet(id))
+      .sort((left, right) => left - right);
+  }
+
+  private indexOfSheet(id: string): number {
+    const { places } = this.lineage;
+    places.adopt(this.sheets);
+    return places.indexOf(id);
   }
 
   private view({ index, item, before }: SequencePosition<SheetEntry, PageSums>): PageView {
@@ -312,6 +325,7 @@ export function pagesFrom(
     return entry;
   });
   return new LayoutPages(revision, PersistentSequence.from(SHEET_SUMS, entries), driver, settled, {
+    places: new SequenceLocator(({ id }) => id),
     names: null,
     scans: 0,
     versions: 0,

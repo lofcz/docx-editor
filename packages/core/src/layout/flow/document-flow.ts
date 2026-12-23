@@ -899,7 +899,7 @@ class Source implements RecordSource {
       content.notes && footnotes?.record(content.notes, notesPage, page.contentBox, marks);
     const top = isEndNoteRun(section) && !opens ? endNotes!.topOf(version.notesPage(section)) : 0;
     const ends =
-      runs.size > 0
+      runs.size > 0 && content.regions.some((region) => isEndNoteRun(region.section))
         ? endNotes!.record(
             content.placed,
             (id) => version.blocks[flow.positionOf(id)]!,
@@ -926,7 +926,8 @@ class Source implements RecordSource {
 
   /** Null for blocks without text of the story: the note area holds records of its own. */
   fragment(
-    { block, position, placed, index, neighbours, page, opensPage }: PlacedPart,
+    { block, position, placed, index, neighbours, opensPage }: PlacedPart,
+    page: number,
     before?: BlockFragmentRecord | null
   ): BlockFragmentRecord | null {
     if (isPlainBox(block.box)) return null;
