@@ -58,17 +58,14 @@ for (const mark of ['', '<w:specVanish/>', '<w:vanish w:val="0"/>'])
     expect(linesOf(layout(paragraph('Lead', mark) + paragraph('Body')).result)).toHaveLength(2);
   });
 test('inherited marks accept a direct false override', () => {
-  expect(
-    linesOf(layout(paragraph('Lead', '', 'Lead') + paragraph('Body'), styles(true)).result)
-  ).toHaveLength(1);
-  expect(
-    linesOf(
-      layout(
-        paragraph('Lead', '<w:specVanish w:val="0"/>', 'Lead') + paragraph('Body'),
-        styles(true)
-      ).result
-    )
-  ).toHaveLength(2);
+  const lines = (mark: string) =>
+    linesOf(layout(paragraph('Lead', mark, 'Lead') + paragraph('Body'), styles(true)).result);
+  expect(lines('')).toHaveLength(1);
+  expect(lines('<w:vanish w:val="0"/>')).toHaveLength(2);
+  // `w:specVanish` only keeps a mark hidden while hidden text is displayed (17.3.2.36). Without
+  // it the `w:vanish` of the style still hides the text and the mark (17.3.2.41), so nothing of
+  // the paragraph is on the page.
+  expect(lines('<w:specVanish w:val="0"/>').map((line) => line.spans[0]?.text)).toEqual(['Body']);
 });
 test('warm edits retain source ranges and unchanged page identity', () => {
   let part = loadBody(paragraph('Lead', both, 'Lead') + paragraph('. Body', '', 'Body'));
