@@ -6,9 +6,16 @@
 // more than once, and that search stays inside its region (`balance.ts`).
 
 import type { FlowToken } from '../../flow-token.ts';
-import type { PageContent, PageRegion, PlacedBox, SectionFlow } from '../../page-filler.ts';
+import type {
+  FlowBlock,
+  PageContent,
+  PageRegion,
+  PlacedBox,
+  SectionFlow,
+} from '../../page-filler.ts';
 import type { BlockReader } from '../block-reader.ts';
 import type { ColumnFill, ColumnRegion, PageRoom } from '../page-parts.ts';
+import { sectionMarkOf } from '../section-mark.ts';
 import { balancedColumns } from './balance.ts';
 
 /** The text run of the document, over the reader of the page. */
@@ -69,15 +76,17 @@ export function fillRegions(
     const edge = sheet.edge ?? sheet.bottom;
     const runColumns: RunColumns = (bottom) =>
       fillColumns(run, from, reader, { ...place, bottom, edge }, room);
-    const fill = flow.balances
-      ? balancedColumns(runColumns, {
-          top,
-          bottom: sheet.bottom,
-          columns: columns.length,
-          room,
-          reader,
-        })
-      : runColumns(sheet.bottom);
+    // A section that holds nothing but its mark has no text to balance.
+    const fill =
+      flow.balances && !isMarkAlone(reader.peek(1))
+        ? balancedColumns(runColumns, {
+            top,
+            bottom: sheet.bottom,
+            columns: columns.length,
+            room,
+            reader,
+          })
+        : runColumns(sheet.bottom);
     const bottom = lowest(top, fill.bottoms);
     regions.push({ ...place, first: placed.length, bottom, separator: flow.separator });
     placed.push(...fill.placed);
@@ -92,6 +101,9 @@ export function fillRegions(
     top = Math.max(bottom, room.floats?.capsBottom ?? 0);
   }
 }
+
+const isMarkAlone = (block: FlowBlock | undefined): boolean =>
+  block?.opensSection === true && sectionMarkOf(block) !== null;
 
 /** The section that the flow goes on in, and the reader at its first block. */
 function sectionOf(reader: BlockReader, { at }: FlowToken): string | undefined {

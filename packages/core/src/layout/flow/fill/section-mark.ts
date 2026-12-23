@@ -2,7 +2,7 @@
 // Part 1, 17.6.18): when it takes no room, and where it stays.
 
 import type { OoxmlElement } from '../../../store/package/ooxml-tree.ts';
-import type { BlockRules } from '../../boxes/block-box.ts';
+import { LINE_FLAGS, type BlockRules } from '../../boxes/block-box.ts';
 import { markKeepsSpaceBefore, markStaysAfterTable } from '../../section-mark-break.ts';
 import type { FlowBlock, SectionFlow } from '../page-filler.ts';
 import { paragraphOf } from './block-reader.ts';
@@ -58,6 +58,20 @@ export function collapses(
   const frame = paragraphOf(above)?.rules.frame;
   if (frame && !frame.isDropCap) return false;
   return !breaksBefore(block) && !closesTable(block, above, flow, rules);
+}
+
+/**
+ * Whether the block is the empty mark of a section that stays on the sheet which a page break right
+ * above it ends. It shows nothing there.
+ */
+export function staysBelowBreak(
+  block: FlowBlock,
+  above: FlowBlock | undefined,
+  { markJoinsBreak }: SectionFlow
+): boolean {
+  if (!markJoinsBreak || above?.section !== block.section || !sectionMarkOf(block)) return false;
+  const flags = paragraphOf(above)?.lines.flags;
+  return !!flags && (flags[flags.length - 1]! & LINE_FLAGS.pageBreakAfter) !== 0;
 }
 
 /** Whether the mark stands right below the table it closes, without its space before. */
