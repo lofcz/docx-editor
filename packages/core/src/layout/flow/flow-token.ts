@@ -51,6 +51,11 @@ export interface TableCellPlace {
   readonly at: FlowPlace | null;
   /** As in `FlowToken`, for the paragraphs of this cell: 0 where the cut is inside one. */
   readonly spaceAfter: number;
+  /**
+   * How many lines and parts of the block at `at` stand on earlier pages; absent for none. They
+   * give the lines and the parts that follow their names, and place nothing.
+   */
+  readonly above?: { readonly lines: number; readonly parts: number };
 }
 
 /** A place in a table: the row to go on with, and how far each of its cells has been placed. */
@@ -145,6 +150,7 @@ function sameRow(left: TableRowPlace | undefined, right: TableRowPlace | undefin
       return (
         cell.cell === other.cell &&
         cell.spaceAfter === other.spaceAfter &&
+        sameData(cell.above, other.above) &&
         sameFlowPlace(cell.at, other.at)
       );
     })

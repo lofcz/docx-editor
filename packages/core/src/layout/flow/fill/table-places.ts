@@ -18,11 +18,14 @@ function cellPlace(
   nested: NestedRows
 ): TableCellPlace {
   const block = blocks[cursor.blockIndex];
-  const goesOn = block && (cursor.startOffset !== undefined || cursor.nestedTable !== undefined);
+  const { startOffset, nestedTable, lineIndex, paragraphFragmentIndex } = cursor;
+  const goesOn = block && (startOffset !== undefined || nestedTable !== undefined);
+  const parts = nestedTable ? nestedTable.fragmentIndex : paragraphFragmentIndex;
   return {
     cell: id,
     at: block ? blockPlace(block, cursor, nested) : null,
     spaceAfter: block && !goesOn ? cursor.previousSpaceAfter : 0,
+    ...(goesOn ? { above: { lines: nestedTable ? 0 : lineIndex, parts } } : {}),
   };
 }
 
@@ -46,7 +49,7 @@ export const rowPlaces = (
 
 function cellCursor(
   { blocks }: SemanticTableRow['cells'][number],
-  { at, spaceAfter }: TableCellPlace,
+  { at, spaceAfter, above: placed }: TableCellPlace,
   nested: NestedRows
 ): CellPlaceCursor {
   if (!at) return { ...initialCellCursor(), blockIndex: blocks.length };
@@ -59,9 +62,9 @@ function cellCursor(
     previousSpaceAfter: spaceAfter,
     precededByEmittedTable: above?.kind === 'table' && nested(above).length > 0,
   };
-  // The lines above are on earlier pages. How many they are names lines, and decides nothing.
+  const { lines, parts } = placed ?? { lines: 1, parts: 1 };
   if (at.offset > 0)
-    return { ...place, lineIndex: 1, startOffset: at.offset, paragraphFragmentIndex: 1 };
+    return { ...place, lineIndex: lines, startOffset: at.offset, paragraphFragmentIndex: parts };
   if (!at.row) return place;
   const rows = nested(blocks[blockIndex]!);
   const nextRowIndex = rows.findIndex(({ id }) => id === at.row!.row);
@@ -71,7 +74,7 @@ function cellCursor(
     ...place,
     nestedTable: {
       nextRowIndex,
-      fragmentIndex: 1,
+      fragmentIndex: parts,
       ...(cells.length ? { rowCursors: rowCursors(rows[nextRowIndex]!, cells, nested) } : {}),
     },
   };
