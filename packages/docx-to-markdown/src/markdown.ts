@@ -865,6 +865,7 @@ export function exportMarkdownLayout(
     ...(codeCharacterStyles ? { codeCharacterStyles } : {}),
     ...(inlineControlRanges.size ? { inlineControlRanges } : {}),
     ...(options.underlineTags ? { underlineTags: true } : {}),
+    ...(options.scriptTags ? { scriptTags: true } : {}),
     ...(options.styledEmphasis?.bold ? { styledEmphasis: true } : {}),
     ...(styledBoldParagraphs ? { styledBoldParagraphs } : {}),
     ...(styledItalicParagraphs ? { styledItalicParagraphs } : {}),

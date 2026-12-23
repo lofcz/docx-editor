@@ -551,6 +551,7 @@ export async function exportMarkdownFrom(
     horizontalRuleParagraphStyles: options.horizontalRuleParagraphStyles,
     styledEmphasis: options.styledEmphasis,
     underlineTags: options.underlineTags,
+    scriptTags: options.scriptTags,
   });
   return withFontResolution(
     result,
@@ -572,6 +573,7 @@ export function exportMarkdownLayout(
     horizontalRuleParagraphStyles: options.horizontalRuleParagraphStyles,
     styledEmphasis: options.styledEmphasis,
     underlineTags: options.underlineTags,
+    scriptTags: options.scriptTags,
   });
 }
 
@@ -602,6 +604,7 @@ export async function exportMarkdown(
     horizontalRuleParagraphStyles,
     styledEmphasis,
     underlineTags,
+    scriptTags,
     ...openOptions
   } = options;
   const opened = await openDocumentForExport(source, openOptions);
@@ -636,6 +639,7 @@ export async function exportMarkdown(
     horizontalRuleParagraphStyles,
     styledEmphasis,
     underlineTags,
+    scriptTags,
   };
   const result = images
     ? translateMarkdownLayout(

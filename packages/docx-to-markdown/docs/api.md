@@ -362,6 +362,10 @@ Eligible paragraphs become `---`. With `sourceMap: true`, the generated syntax b
 
 Markdown has no underline. `underlineTags?: boolean` writes text that its own run underlines as `<u>text</u>`. A link and an underline from a style stay plain. The default is `false`.
 
+### Raised and lowered text
+
+Markdown has no marks for it. `scriptTags?: boolean` writes text that its own run raises or lowers as `<sup>text</sup>` or `<sub>text</sub>`. The default is `false`.
+
 ### Emphasis that a style gives
 
 `styledEmphasis?: { bold?: readonly string[]; italic?: readonly string[] }` names the paragraphs whose emphasis comes only from a style. `italic` applies to headings: `#### Heading` instead of `#### *Heading*`. `bold` applies to headings and to table cells, such as the header row of a table style. Without `bold`, every heading that is bold as a whole is written plain. The emphasis is left out when the whole paragraph has it. Layout records hold only the resulting look, so the caller compares the runs with the style definitions and passes paragraph IDs. The default is no paragraphs.

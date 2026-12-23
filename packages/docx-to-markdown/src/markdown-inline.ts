@@ -15,7 +15,15 @@ import {
 
 // `code` is always innermost and literal: its content is never escaped and it opens with a
 // content-dependent backtick fence rather than a fixed delimiter.
-type MarkdownInlineStyle = 'underline' | 'strike' | 'italic' | 'bold' | 'code' | 'codeHtml';
+type MarkdownInlineStyle =
+  | 'underline'
+  | 'superscript'
+  | 'subscript'
+  | 'strike'
+  | 'italic'
+  | 'bold'
+  | 'code'
+  | 'codeHtml';
 
 export interface MarkdownTextToken {
   readonly span: StyleSpanRecord;
@@ -47,6 +55,8 @@ interface MarkdownInlineContext {
   readonly suppressItalic?: boolean;
   /** Write a run's own underline as `<u>`. */
   readonly underlineTags?: boolean;
+  /** Write a run's own raised or lowered text as `<sup>` or `<sub>`. */
+  readonly scriptTags?: boolean;
   readonly displayMode: SemanticLayout['displayMode'];
   readonly sourceScope: string;
   readonly sourceCapture?: MarkdownSourceCapture;
@@ -436,6 +446,7 @@ function markdownInlineStyles(
   // delimiter, while `*~~text~~*` and `**~~text~~**` remain valid in every transition direction.
   return [
     ...(context.underlineTags && isUnderlinedByRun(span) ? (['underline'] as const) : []),
+    ...(context.scriptTags ? scriptOfRun(span) : []),
     ...(span.style.italic && !context.suppressItalic ? (['italic'] as const) : []),
     ...(span.style.bold && !context.suppressBold ? (['bold'] as const) : []),
     ...(span.style.strike || span.style.doubleStrike || deleted ? (['strike'] as const) : []),
@@ -450,6 +461,14 @@ function isUnderlinedByRun(span: StyleSpanRecord): boolean {
     span.link === undefined &&
     span.props.some((property) => property.localName === 'u')
   );
+}
+
+/** The run raises or lowers its text itself, as in an exponent or a formula. */
+function scriptOfRun(span: StyleSpanRecord): readonly ('superscript' | 'subscript')[] {
+  const place = span.style.verticalAlign;
+  return place !== 'baseline' && span.props.some((property) => property.localName === 'vertAlign')
+    ? [place]
+    : [];
 }
 
 /** An explicit application code identity: the run's own `w:rStyle`, never its font. */
@@ -601,6 +620,10 @@ function markdownStyleDelimiter(style: MarkdownInlineStyle, edge: 'open' | 'clos
   switch (style) {
     case 'underline':
       return edge === 'open' ? '<u>' : '</u>';
+    case 'superscript':
+      return edge === 'open' ? '<sup>' : '</sup>';
+    case 'subscript':
+      return edge === 'open' ? '<sub>' : '</sub>';
     case 'strike':
       return '~~';
     case 'italic':
@@ -620,6 +643,10 @@ function markdownStyleTag(style: MarkdownInlineStyle): string {
   switch (style) {
     case 'underline':
       return 'u';
+    case 'superscript':
+      return 'sup';
+    case 'subscript':
+      return 'sub';
     case 'strike':
       return 'del';
     case 'italic':
