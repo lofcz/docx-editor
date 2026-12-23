@@ -281,13 +281,24 @@ describe('metadata-only invalidation', () => {
     const session = createLayoutSession();
     const options = { measurer, geometry: GEOMETRY };
     const around = p('stable').repeat(36);
-    const form = (placeholder: boolean) =>
+    const loaded = (placeholder: boolean) =>
       load(
         around +
           sdt(placeholder ? '<w:showingPlcHdr/>' : '', p(placeholder ? 'Enter text' : 'Ada')) +
           around
       );
-    const first = layoutSemanticDocument(form(true), 1, { ...options, session });
+    const start = loaded(true);
+    // An edit makes the field anew and shares every other block, as the store does.
+    const form = (placeholder: boolean): OoxmlPart => {
+      const { root, ...part } = loaded(placeholder);
+      const [body] = root.children;
+      const [old] = start.root.children;
+      if (body?.kind === 'textValue' || old?.kind === 'textValue' || !body || !old)
+        throw new Error('expected a body');
+      const children = body.children.map((child, at) => (at === 36 ? child : old.children[at]!));
+      return { ...part, root: { ...root, children: [{ ...body, children }] } };
+    };
+    const first = layoutSemanticDocument(start, 1, { ...options, session });
     const filled = form(false);
     const next = layoutSemanticDocument(filled, 2, { ...options, session });
     expect(next.controlContextToken).not.toBe(first.controlContextToken);
