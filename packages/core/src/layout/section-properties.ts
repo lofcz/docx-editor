@@ -671,33 +671,40 @@ function carryDocumentSections(
   if (!change || !previous) return;
   const cached = sectionsCache.get(previous);
   if (!cached || bodySectionNode(cached.part) !== bodySectionNode(part)) return;
-  for (const index of change.replaced) {
-    const before = previous[index]!;
-    const after = blocks[index]!;
-    if (before.kind !== after.kind) return;
-    if (before.kind === 'paragraph' && paragraphSectionNode(before) !== paragraphSectionNode(after))
-      return;
+  let { result } = cached;
+  // From the end, so the places of the earlier splices stay valid.
+  for (const splice of [...change.splices].reverse()) {
+    const { from, to, nextFrom, nextTo } = splice;
+    const moved = nextTo - nextFrom - (to - from);
+    for (let at = 0; at < Math.max(to - from, nextTo - nextFrom); at += 1) {
+      const before = from + at < to ? previous[from + at] : undefined;
+      const after = nextFrom + at < nextTo ? blocks[nextFrom + at] : undefined;
+      if (moved === 0 && before!.kind !== after!.kind) return;
+      const marks = [before, after].map((block) =>
+        block?.kind === 'paragraph' ? paragraphSectionNode(block) : undefined
+      );
+      if (moved === 0 ? marks[0] !== marks[1] : (marks[0] ?? marks[1])) return;
+    }
+    if (moved === 0) continue;
+    const last = result.sections.length - 1;
+    // The last section ends with the story. At its end a block can open or empty it.
+    const atEnd = to === result.sections[last]?.blockEndExclusive;
+    if (result.truncated || (atEnd && (from === to || nextFrom === nextTo))) return;
+    const placed = (bound: number): number => (bound <= from ? bound : bound + moved);
+    result = {
+      truncated: false,
+      sections: result.sections.map((section) =>
+        section.blockEndExclusive <= from
+          ? section
+          : {
+              ...section,
+              blockStart: placed(section.blockStart),
+              blockEndExclusive: placed(section.blockEndExclusive),
+            }
+      ),
+    };
   }
-  const at = change.inserted;
-  if (at === undefined) return cached.result;
-  if (
-    cached.result.truncated ||
-    paragraphSectionNode(blocks[at - 1]!) ||
-    paragraphSectionNode(blocks[at]!)
-  )
-    return;
-  return {
-    truncated: false,
-    sections: cached.result.sections.map((section) =>
-      section.blockEndExclusive <= at
-        ? section
-        : {
-            ...section,
-            blockStart: section.blockStart > at ? section.blockStart + 1 : section.blockStart,
-            blockEndExclusive: section.blockEndExclusive + 1,
-          }
-    ),
-  };
+  return result;
 }
 
 function enumerateSectionsUncached(

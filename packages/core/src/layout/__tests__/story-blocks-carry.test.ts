@@ -5,13 +5,14 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart } from '../../store/package/ooxml-tree.ts';
+import { replaceChildren } from '../../store/package/ooxml-edit.ts';
 import { detectBodyTocs } from '../../store/package/toc-detect.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../../store/package/ooxml-tree.ts';
 import { applyTreeOp } from '../../store/store/tree-ops.ts';
 import { numberingFlowBlocks } from '../hidden-paragraph-mark.ts';
 import { paragraphSectionIndexOf } from '../note-paragraph-section-index.ts';
 import { enumerateDocumentSectionsBounded } from '../section-properties.ts';
-import { storyBlocks } from '../story-roots.ts';
+import { storyBlockChange, storyBlocks } from '../story-roots.ts';
 import { paragraphsWithOrdinaryMoves } from '../../store/store/revision-move-ranges.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -312,6 +313,78 @@ describe('story blocks inside content controls', () => {
         expect(ids(numberingFlowBlocks(carried))).toEqual(ids(numberingFlowBlocks(fresh)));
       }
     }
+  });
+});
+
+describe('story blocks after a run of blocks is replaced', () => {
+  test('any run in any container gives the list of a story nobody read before', () => {
+    let state = 99;
+    const next = (below: number): number => {
+      state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
+      return Math.floor((state / 0x80000000) * below);
+    };
+    const control = (inside: string) =>
+      `<w:sdt><w:sdtPr/><w:sdtContent>${inside}</w:sdtContent></w:sdt>`;
+    const table = `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>${plain('cell')}</w:tc></w:tr></w:tbl>`;
+    const block = (depth: number): string => {
+      const kind = next(24);
+      if (kind < 4 && depth < 3)
+        return control(Array.from({ length: 1 + next(3) }, () => block(depth + 1)).join(''));
+      if (kind === 4) return hiddenNumbered;
+      if (kind < 8) return table;
+      if (kind === 8) return '<w:bookmarkEnd w:id="1"/>';
+      if (kind === 9)
+        return '<w:p><w:pPr><w:rPr><w:del w:id="5" w:author="A"/></w:rPr></w:pPr></w:p>';
+      return plain('text');
+    };
+    let named = 0;
+    const renamed = (node: OoxmlNode): OoxmlNode => {
+      const id = `/word/document.xml#run:${(named += 1)}`;
+      return node.kind === 'textValue'
+        ? { ...node, id }
+        : ({ ...node, id, children: node.children.map(renamed) } as OoxmlNode);
+    };
+    const bodyOf = (source: OoxmlPart) => source.root.children[0] as OoxmlElement;
+    let carriedLists = 0;
+    for (let document = 0; document < 60; document += 1) {
+      let source = part(Array.from({ length: 2 + next(8) }, () => block(0)).join(''));
+      storyBlocks(source);
+      const versions: OoxmlPart[] = [];
+      for (let step = 0; step < 12; step += 1) {
+        const containers: OoxmlElement[] = [bodyOf(source)];
+        for (const container of containers)
+          for (const child of container.children)
+            if (child.kind === 'contentControl')
+              containers.push(...(child.children.slice(1) as OoxmlElement[]));
+        const container = containers[next(containers.length)]!;
+        const from = next(container.children.length + 1);
+        const to = Math.min(container.children.length, from + next(3));
+        const fresh = bodyOf(part(Array.from({ length: next(3) }, () => block(2)).join('')));
+        const children = [
+          ...container.children.slice(0, from),
+          ...fresh.children.map(renamed),
+          ...container.children.slice(to),
+        ];
+        const edited = replaceChildren(source, container.id, children, { deferValidation: true });
+        if (!edited.ok) throw new Error('refused');
+        const before = storyBlocks(source);
+        source = edited.part;
+        const change = storyBlockChange(storyBlocks(source));
+        if (change?.previous.deref() === before) carriedLists += 1;
+        enumerateDocumentSectionsBounded(source);
+        versions.push(source);
+      }
+      for (const version of versions) {
+        const carried = storyBlocks(version);
+        const fresh = storyBlocks(cold(version));
+        expect(ids(carried)).toEqual(ids(fresh));
+        expect(ids(numberingFlowBlocks(carried))).toEqual(ids(numberingFlowBlocks(fresh)));
+        expect(enumerateDocumentSectionsBounded(version)).toEqual(
+          enumerateDocumentSectionsBounded(cold(version))
+        );
+      }
+    }
+    expect(carriedLists).toBeGreaterThan(100);
   });
 });
 

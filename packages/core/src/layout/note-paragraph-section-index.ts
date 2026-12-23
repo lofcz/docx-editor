@@ -3,6 +3,7 @@ import type { NumberingIndex } from './numbering-index.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
 import type { DocumentSection } from './section-properties.ts';
+import type { ChildSplice } from '../store/package/child-edits.ts';
 import { paragraphMergeGroupOf, storyBlockChange, storyBlocks } from './story-roots.ts';
 import type { NotesLayoutInput } from './note-layout-input.ts';
 
@@ -20,9 +21,11 @@ function sectionBoundsFingerprint(
   sections: readonly DocumentSection[],
   displayMode: RevisionDisplayMode,
   authorFilter?: RevisionAuthorFilter,
-  omit?: number
+  splice?: ChildSplice
 ): string {
-  const bound = (i: number) => (omit !== undefined && i > omit ? i - 1 : i);
+  // Where the bound was before the splice. One inside it has no place there.
+  const bound = (i: number) =>
+    !splice || i <= splice.nextFrom ? i : i < splice.nextTo ? '?' : i - splice.nextTo + splice.to;
   const bounds = sections
     .map((section) => `${bound(section.blockStart)}-${bound(section.blockEndExclusive)}`)
     .join(',');
@@ -97,26 +100,30 @@ export function paragraphSectionIndexOf(
   const boundsFingerprint = sectionBoundsFingerprint(sections, displayMode, authorFilter);
   const memo = memoHost ? indexMemos.get(memoHost) : undefined;
   const change = storyBlockChange(blocks);
+  const follows = memo && change && change.previous.deref() === memo.blocks;
+  const splice = follows && change.splices.length === 1 ? change.splices[0]! : undefined;
   const direct =
-    memo &&
-    change &&
-    change.previous.deref() === memo.blocks &&
-    change.replaced.every((i) => blockParagraphIdsEqual(blocks[i]!, memo.blocks[i]!));
-  // A split shifts section bounds by one. Remove the inserted slot from
-  // the comparison and prove every requested id already had an owner.
+    follows &&
+    change.splices.every(
+      ({ from, to, nextFrom, nextTo }) =>
+        to - from === nextTo - nextFrom &&
+        blocks
+          .slice(nextFrom, nextTo)
+          .every((block, at) => blockParagraphIdsEqual(block, memo.blocks[from + at]!))
+    );
+  // A split or a join shifts the section bounds after it. Compare them at their earlier places
+  // and prove that every requested id already had an owner.
   if (
     memo &&
-    direct &&
-    change.inserted !== undefined &&
+    splice &&
+    !direct &&
     refs &&
-    sectionBoundsFingerprint(sections, displayMode, authorFilter, change.inserted) ===
-      memo.boundsFingerprint
+    sectionBoundsFingerprint(sections, displayMode, authorFilter, splice) === memo.boundsFingerprint
   ) {
-    const tailId = blocks[change.inserted]!.id;
     const subset = new Map<string, number>();
     for (const { paragraphId } of refs) {
       const section = memo.map.get(paragraphId);
-      if (section !== undefined && paragraphId !== tailId) subset.set(paragraphId, section);
+      if (section !== undefined) subset.set(paragraphId, section);
     }
     if (refs.every((ref) => subset.has(ref.paragraphId))) {
       indexMemos.set(memoHost!, { blocks, boundsFingerprint, map: subset, refsOnly: true });

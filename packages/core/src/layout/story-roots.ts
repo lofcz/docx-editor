@@ -1,4 +1,9 @@
-import { changedChildren } from '../store/package/child-edits.ts';
+import {
+  changedChildren,
+  childSplices,
+  type ChildSplice,
+  type ChildSplices,
+} from '../store/package/child-edits.ts';
 import { tableRecoveryParagraphs } from './table-recovery-paragraphs.ts';
 import { isUnsupportedLayoutParagraph, unsupportedBlockParagraph } from './unsupported-content.ts';
 import { currentFieldResultsMode } from '../store/package/field-result-mode.ts';
@@ -33,6 +38,7 @@ import { MAX_CONTENT_CONTROL_NESTING } from '../store/package/content-control-wa
 import { blockStoryContainerChildren } from '../store/package/story-blocks.ts';
 import {
   hiddenRetiredParagraphs,
+  isEmptyRetiredParagraph,
   isJoinedParagraph,
   withoutRetiredParagraphMetadata,
 } from '../store/package/retired-paragraph.ts';
@@ -548,17 +554,16 @@ interface LastBlocks {
   readonly blocks: WeakRefOf<OoxmlElement[]>;
   /** The records the list was projected without; see `carriedBlocks`. */
   readonly unlisted: object | undefined;
-  positions?: Map<string, number>;
 }
 const lastBlocks = new Map<string, LastBlocks>();
 const MAX_LAST_BLOCKS = 32;
 
 // Only the accepted substitutions below establish these positions. Neither a
 // rebuilt projection nor a different part with matching ids proves an edit.
-interface BlockChange {
+export interface BlockChange {
   readonly previous: WeakRefOf<readonly OoxmlElement[]>;
-  readonly replaced: readonly number[];
-  readonly inserted?: number;
+  /** The blocks that differ from the previous list, by their places in both. */
+  readonly splices: ChildSplices;
 }
 const blockChanges = new WeakMap<readonly OoxmlElement[], BlockChange>();
 
@@ -570,15 +575,13 @@ function rememberBlocks(
   key: string,
   children: readonly OoxmlNode[],
   blocks: OoxmlElement[],
-  unlisted: object | undefined,
-  positions?: Map<string, number>
+  unlisted: object | undefined
 ): void {
   lastBlocks.delete(key);
   lastBlocks.set(key, {
     children: weakRefOf(children),
     blocks: weakRefOf(blocks),
     unlisted,
-    ...(positions ? { positions } : {}),
   });
   if (lastBlocks.size > MAX_LAST_BLOCKS) lastBlocks.delete(lastBlocks.keys().next().value!);
 }
@@ -628,15 +631,16 @@ const styleReachesNeighbours = (node: OoxmlNode, styles: StyleCascadeTable | und
 const MAX_CARRIED_CHANGES = 8;
 
 /**
- * An ordinary Enter replaces one top-level w:p (CT_P, ECMA-376 Part 1
- * §17.3.1.22) with two. Check the unchanged prefix and suffix by identity.
- * The two adjacent paragraphs must already stand alone. Check the new
- * local flow too, including w:vanish and w:specVanish (CT_OnOff, §§17.3.2.41,
- * 17.3.2.36). A hidden or merged mark can change either neighbour.
+ * The previous block list with one run of children replaced by another: an Enter, a join, a
+ * deleted or a pasted run of w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) and w:tbl. The new blocks and
+ * the paragraphs beside them must stand alone, before the edit and after it, including
+ * w:vanish and w:specVanish (CT_OnOff, §§17.3.2.41, 17.3.2.36) on their marks. A hidden or
+ * merged mark can change either neighbour. Then no other block can have changed.
  */
-function splitBlocks(
+function splicedBlocks(
   previous: readonly OoxmlNode[],
   children: readonly OoxmlNode[],
+  { from, to, nextFrom, nextTo }: ChildSplice,
   blocks: OoxmlElement[],
   flow: (children: readonly OoxmlNode[]) => OoxmlElement[],
   reachesFields: (before: OoxmlElement, after: OoxmlElement) => boolean,
@@ -644,60 +648,50 @@ function splitBlocks(
 ): OoxmlElement[] | undefined {
   // A separate numbering flow also needs the removed paragraphs in order.
   if (numberingFlowBlocks(blocks) !== blocks) return;
-  const index = previous.findIndex((child, i) => child !== children[i]);
-  if (index < 0) return;
-  const before = previous[index]!;
-  const head = children[index]!;
-  const tail = children[index + 1]!;
+  const isBlock = (node: OoxmlNode | undefined): node is OoxmlElement =>
+    node?.kind === 'paragraph' || node?.kind === 'table';
+  const old = previous.slice(from, to);
+  const now = children.slice(nextFrom, nextTo);
+  if (!old.every(isBlock) || !now.every(isBlock)) return;
+  // Paragraphs join only with their siblings. A control or a table beside the change is a border.
+  const above = previous[from - 1];
+  const below = previous[to];
+  // A hidden mark that ends a control waits for the block after it. It must find the same there.
+  if (!isBlock(above) && (!old[0] || old[0].kind !== now[0]?.kind)) return;
+  const beside = [above, below].filter((node) => node?.kind === 'paragraph') as OoxmlElement[];
+  // An empty resolved paragraph shows only where its siblings have no other paragraph.
+  const holdsParagraph = (nodes: readonly OoxmlElement[]): boolean =>
+    nodes.some(({ kind }) => kind === 'paragraph');
+  if (beside.length === 0 && holdsParagraph(old) !== holdsParagraph(now)) return;
   if (
-    before.kind !== 'paragraph' ||
-    head.kind !== 'paragraph' ||
-    tail.kind !== 'paragraph' ||
-    head.id !== before.id ||
-    paragraphProperties(head) !== paragraphProperties(before) ||
-    insideFieldCodeSpan(blocks, before.id)
-  )
-    return;
-  for (let i = index + 1; i < previous.length; i++) {
-    if (previous[i] !== children[i + 1]) return;
-  }
-  const position = blocks.indexOf(before);
-  // Paragraphs join only with their siblings. A control, a table or the end of the control beside
-  // the paragraph is a border already; the ends of the story have rules of their own.
-  const above = previous[index - 1];
-  const below = previous[index + 1];
-  if (
-    position < 1 ||
-    position + 1 >= blocks.length ||
-    (above?.kind === 'paragraph' && blocks[position - 1] !== above) ||
-    (below?.kind === 'paragraph' && blocks[position + 1] !== below) ||
-    reachesFields(before, head) ||
-    reachesFields(before, tail)
-  )
-    return;
-  const local = children
-    .slice(Math.max(0, index - 1), index + 3)
-    .filter((node) => node === head || node === tail || node === above || node === below)
-    .filter((node): node is OoxmlElement => node.kind === 'paragraph');
-  if (
-    local.some(
+    [...beside, ...old, ...now].some(
       (node) =>
-        markReachesNeighbours(paragraphProperties(node)) ||
-        styleReachesNeighbours(node, styles) ||
-        hiddenStyleSeparatorMark(node, styles, false)
+        isEmptyRetiredParagraph(node) ||
+        reachesFields(node, node) ||
+        insideFieldCodeSpan(blocks, node.id) ||
+        (node.kind === 'paragraph' &&
+          (markReachesNeighbours(paragraphProperties(node)) ||
+            styleReachesNeighbours(node, styles) ||
+            hiddenStyleSeparatorMark(node, styles, false)))
     )
   )
     return;
-  const check = flow(local);
-  if (check.length !== local.length || !check.every((block, i) => block === local[i])) return;
-  const next = blocks.slice();
-  next.splice(position, 1, head, tail);
+  // Where the change is: after the block above it, or else at the first block it took.
+  const at = isBlock(above) ? blocks.indexOf(above) + 1 : blocks.indexOf(old[0]!);
+  if (at < (isBlock(above) ? 1 : 0)) return;
+  if (!old.every((node, index) => blocks[at + index] === node)) return;
+  if (below?.kind === 'paragraph' && blocks[at + old.length] !== below) return;
+  const local = [above, ...now, below].filter((node) => isBlock(node) && node.kind === 'paragraph');
+  for (const run of [local, ...now.filter(({ kind }) => kind === 'table').map((node) => [node])]) {
+    const check = flow(run as OoxmlElement[]);
+    if (check.length !== run.length || !check.every((block, i) => block === run[i])) return;
+  }
+  const next = [...blocks.slice(0, at), ...now, ...blocks.slice(at + old.length)];
   blockChanges.set(next, {
     previous: weakRefOf(blocks),
-    replaced: [position],
-    inserted: position + 1,
+    splices: [{ from: at, to: at + old.length, nextFrom: at, nextTo: at + now.length }],
   });
-  // The split is outside every field. Keep the evidence for later edits.
+  // The change is outside every field. Keep the evidence for later edits.
   carryNumberingFlow(blocks, next, new Map());
   return next;
 }
@@ -758,7 +752,7 @@ function carriedBlocks(
   reachesFields: (before: OoxmlElement, after: OoxmlElement) => boolean,
   unlisted: object | undefined,
   styles: StyleCascadeTable | undefined,
-  allowSplit: boolean
+  allowSplices: boolean
 ): OoxmlElement[] | undefined {
   const last = lastBlocks.get(key);
   const previousStory = last?.children.deref();
@@ -767,20 +761,24 @@ function carriedBlocks(
   if (last.unlisted !== unlisted) return undefined;
   const [previous, children] = innermostChange(previousStory, storyChildren);
   if (previous.length !== children.length) {
-    if (!allowSplit || previous.length + 1 !== children.length) return;
-    const split = splitBlocks(previous, children, lastList, flow, reachesFields, styles);
-    if (split) rememberBlocks(key, storyChildren, split, unlisted);
-    return split;
+    if (!allowSplices) return;
+    const splices = childSplices(previous, children);
+    if (splices.length !== 1) return;
+    const spliced = splicedBlocks(
+      previous,
+      children,
+      splices[0]!,
+      lastList,
+      flow,
+      reachesFields,
+      styles
+    );
+    if (spliced) rememberBlocks(key, storyChildren, spliced, unlisted);
+    return spliced;
   }
   const changed = changedChildren(previous, children, MAX_CARRIED_CHANGES);
   if (!changed) return undefined;
   if (changed.length === 0) return lastList;
-  let positions = last.positions;
-  if (!positions) {
-    positions = new Map();
-    for (const [index, block] of lastList.entries()) positions.set(block.id, index);
-    last.positions = positions;
-  }
   const blocks = [...lastList];
   const replaced = new Map<OoxmlElement, OoxmlElement>();
   const replacedPositions: number[] = [];
@@ -801,20 +799,21 @@ function carriedBlocks(
       )
     )
       return undefined;
-    const position = positions.get(before.id);
-    if (position === undefined) return undefined;
     const alone = flow([before]);
-    if (alone.length !== 1 || alone[0] !== lastList[position]) return undefined;
+    const position = alone.length === 1 ? lastList.indexOf(alone[0]!) : -1;
+    if (position < 0) return undefined;
     const replacement = flow([after]);
     if (replacement.length !== 1 || replacement[0]!.id !== after.id) return undefined;
     replaced.set(lastList[position]!, replacement[0]!);
     replacedPositions.push(position);
     blocks[position] = replacement[0]!;
   }
-  blockChanges.set(blocks, { previous: last.blocks, replaced: replacedPositions });
+  const splices = replacedPositions
+    .sort((left, right) => left - right)
+    .map((at) => ({ from: at, to: at + 1, nextFrom: at, nextTo: at + 1 }));
+  blockChanges.set(blocks, { previous: last.blocks, splices });
   carryNumberingFlow(lastList, blocks, replaced);
-  // The ids stand at the same places, so the positions carry over.
-  rememberBlocks(key, storyChildren, blocks, unlisted, positions);
+  rememberBlocks(key, storyChildren, blocks, unlisted);
   return blocks;
 }
 

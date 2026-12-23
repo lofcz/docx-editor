@@ -132,8 +132,8 @@ function editsMoveNoListNumbers(blocks: readonly OoxmlElement[]): boolean {
     const change = storyBlockChange(list);
     const previous = change?.previous.deref();
     if (!change || !previous) return false;
-    if (change.replaced.some((position) => movesListNumbers(list[position]!))) return false;
-    if (change.inserted !== undefined && movesListNumbers(list[change.inserted]!)) return false;
+    for (const { nextFrom, nextTo } of change.splices)
+      for (let at = nextFrom; at < nextTo; at += 1) if (movesListNumbers(list[at]!)) return false;
     const known = movingStories.get(previous);
     if (known !== undefined) return !known;
     list = previous;
