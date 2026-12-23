@@ -28,6 +28,7 @@ import type { StyleCascadeTable } from '../style-cascade.ts';
 import { styleSeparatorMembersOf } from '../style-separator-group.ts';
 import type { FlowBlock, PlacedBox } from './page-filler.ts';
 import { isPlainBox } from './plain-block.ts';
+import { tableHeldBefore, tableShows } from './table-text.ts';
 
 /** The story as the headers read it. */
 export interface RunningStory {
@@ -44,7 +45,7 @@ interface Query {
   readonly style: string;
 }
 
-/** A text in the offsets of its block, where a page can hold a part of it. */
+/** A text in the offsets of its block, or of its paragraph in a table. */
 type BlockText = Occurrence & { readonly block: string };
 
 /** Text longer than this keeps the result that the file holds. */
@@ -115,19 +116,17 @@ export class RunningHeaders {
     if (!first || !last) return values;
     const from = story.positionOf(first.block);
     const to = story.positionOf(last.block);
-    const parts = new Map<string, PlacedBox>([
-      [last.block, last],
-      [first.block, first],
-    ]);
-    const here = this.occurrencesBetween(story, from, to).filter((occurrence) =>
-      standsIn(occurrence, parts.get(occurrence.block), last)
-    );
+    const here = this.occurrencesBetween(story, from, to).filter((occurrence) => {
+      const parts = placed.filter(({ block }) => block === occurrence.block);
+      return parts.length === 0 || parts.some((part) => shows(part, occurrence));
+    });
+    const before = (one: BlockText): boolean => endsBefore(one, first, story.blockAt(from));
     for (const { field, style } of this.queries) {
       const own = here.filter((occurrence) => occurrence.style === style);
       const occurrence =
         (field.last ? own[own.length - 1] : own[0]) ??
-        this.nearest(story, style, from, -1, (one) => endsBefore(one, first)) ??
-        this.nearest(story, style, to, 1, (one) => !endsBefore(one, first));
+        this.nearest(story, style, from, -1, before) ??
+        this.nearest(story, style, to, 1, (one) => !before(one));
       const text = occurrence && occurrenceValue(occurrence, field, story.listItems);
       if (text === null || text === undefined) continue;
       const value = formatRefText(text, field.textCase);
@@ -241,8 +240,9 @@ export class RunningHeaders {
           end: own.end + base,
         }))
       );
-    return [...walkStoryParagraphs([content])].flatMap((paragraph) =>
-      paragraphOccurrences(paragraph, this.settings).map((own) => ({ ...own, block: '' }))
+    // A cell that continues a vertical merge shows nothing (`w:vMerge`, 17.4.84).
+    return walkStoryParagraphs([content], undefined, true).flatMap((paragraph) =>
+      paragraphOccurrences(paragraph, this.settings).map((own) => ({ ...own, block: id }))
     );
   }
 }
@@ -283,18 +283,17 @@ function firstFrom(places: readonly number[], at: number): number {
   return low;
 }
 
-/** The first or the last paragraph of a page can stand on it in part. */
-function standsIn(
-  { start, end }: BlockText,
-  part: PlacedBox | undefined,
-  last: PlacedBox
-): boolean {
-  if (!part) return true;
-  const to = part.block === last.block ? last.to : part.to;
-  if (start === end) return true;
-  return end > part.from.offset && (to === null || start < to.offset);
+/** Whether the part of a block shows any of the text. An empty text stands with its paragraph. */
+function shows({ from, to, rows }: PlacedBox, text: BlockText): boolean {
+  if (rows) return tableShows(rows, text);
+  const { start, end } = text;
+  return start === end || (end > from.offset && (to === null || start < to.offset));
 }
 
-/** Of the block that the page starts in: an earlier page holds all of it. */
-const endsBefore = ({ block, end }: BlockText, first: PlacedBox): boolean =>
-  block === first.block && end <= first.from.offset;
+/** Of the block that the page starts in: an earlier page holds all of the text. */
+function endsBefore(text: BlockText, first: PlacedBox, block: FlowBlock | undefined): boolean {
+  if (text.block !== first.block) return false;
+  const { from, rows } = first;
+  if (!rows || !block) return text.end <= from.offset;
+  return tableHeldBefore(block.box.input.content as OoxmlElement, from, text);
+}
