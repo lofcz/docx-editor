@@ -209,6 +209,15 @@ export function relationshipIdFromNumber(value: number): string {
  * With an actor: the next unused striped `rId`.
  */
 export function freePackageRelationshipId(pkg: OoxmlPackage, actorId?: string): string {
+  return freePackageRelationshipIds(pkg, 1, actorId)[0]!;
+}
+
+/** The next `count` ids, in one look at the package. */
+export function freePackageRelationshipIds(
+  pkg: OoxmlPackage,
+  count: number,
+  actorId?: string
+): readonly string[] {
   const used = new Set<string>();
   let max = 0;
   for (const records of pkg.relationships.values()) {
@@ -224,13 +233,17 @@ export function freePackageRelationshipId(pkg: OoxmlPackage, actorId?: string): 
     if (value !== null && value > max) max = value;
   }
   const actor = resolveAllocationActor(actorId);
-  if (!actor) return relationshipIdFromNumber(max + 1);
+  if (!actor)
+    return Array.from({ length: count }, (_, at) => relationshipIdFromNumber(max + 1 + at));
   const numbers = new Set<string>();
   for (const id of used) {
     const value = relationshipNumberOf(id);
     if (value !== null) numbers.add(String(value));
   }
-  return relationshipIdFromNumber(
-    Number(nextStripedDecimalId(numbers, actor, MAX_RELATIONSHIP_NUMBER))
-  );
+  const next = stripedDecimalIdSequence(numbers, actor, MAX_RELATIONSHIP_NUMBER);
+  return Array.from({ length: count }, () => {
+    const id = next();
+    if (id === null) throw new TypeError('no free relationship id');
+    return relationshipIdFromNumber(Number(id));
+  });
 }

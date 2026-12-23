@@ -33,7 +33,7 @@ import {
 import { withBinaryParts, validateEmbeddedImageBytes } from '../package/drawing-package-edit.ts';
 import { standardImageType } from '../package/content-types.ts';
 import { sniffImageMime, type SupportedImageMime } from '../package/image-resources.ts';
-import { ensureHyperlinkRelationship } from '../package/hyperlink-part.ts';
+import { ensureHyperlinkRelationships } from '../package/hyperlink-part.ts';
 import { ensureNotesPart } from '../package/note-lifecycle.ts';
 import { resolveNotesPart } from '../package/note-references.ts';
 import { resolveInternalTarget } from '../package/opc-names.ts';
@@ -480,23 +480,26 @@ export function mergePasteResources(
     const pendingRelMediaParts: string[] = [];
     const pendingRelByMediaPart = new Map<string, number>();
     const recordPending: Array<{ recordId: string; index: number }> = [];
-    const records = fragment.relationships.get(fragmentOwner) ?? [];
+    const records = (fragment.relationships.get(fragmentOwner) ?? []).filter(({ id }) =>
+      usedIds.has(id)
+    );
+    const external = records.filter(({ targetMode }) => targetMode === 'External');
+    const links = external.filter(({ type }) => type === HYPERLINK_REL);
+    const ensured =
+      links.length > 0
+        ? ensureHyperlinkRelationships(
+            pkg,
+            links.map(({ rawTarget }) => rawTarget),
+            targetOwner
+          )
+        : null;
+    if (ensured) pkg = ensured.pkg;
+    ensured?.relationshipIds.forEach((id, at) => {
+      if (id !== null) relIdMap.set(links[at]!.id, id);
+    });
+    for (const { id } of external) if (!relIdMap.has(id)) dropRelIds.add(id);
     for (const record of records) {
-      if (!usedIds.has(record.id)) continue;
-      if (record.targetMode === 'External') {
-        if (record.type === HYPERLINK_REL) {
-          const ensured = ensureHyperlinkRelationship(pkg, record.rawTarget, targetOwner);
-          if (ensured) {
-            pkg = ensured.pkg;
-            relIdMap.set(record.id, ensured.relationshipId);
-          } else {
-            dropRelIds.add(record.id);
-          }
-        } else {
-          dropRelIds.add(record.id);
-        }
-        continue;
-      }
+      if (record.targetMode === 'External') continue;
       const resolved = resolveInternalTarget(record.ownerPart, record.rawTarget);
       if (!resolved.ok) {
         dropRelIds.add(record.id);

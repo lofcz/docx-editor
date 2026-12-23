@@ -26,7 +26,7 @@ import {
   isHyperlinkNode,
 } from './hyperlink.ts';
 import { DRAWINGML_MAIN_NAMESPACE_URI, RELATIONSHIPS_NAMESPACE_URI } from './ooxml-tree.ts';
-import { freePackageRelationshipId } from './actor-scoped-ids.ts';
+import { freePackageRelationshipIds } from './actor-scoped-ids.ts';
 import { withRelationshipsPartFor } from './package-edit.ts';
 import { recordPutRelationship, runWithoutJournalCapture } from './canonical-primitive-capture.ts';
 
@@ -73,14 +73,6 @@ function relsPartNameFor(partName: string): string {
   return `${partName.slice(0, slash)}/_rels/${partName.slice(slash + 1)}.rels`;
 }
 
-/** An `rIdN` no owner in the package already uses. */
-function freeRelationshipId(pkg: OoxmlPackage): string {
-  // External targets live OUTSIDE `relationships` (that map holds the internal ones), so an
-  // id already spent on a hyperlink would be handed out a second time without this — two
-  // links pointing at one URL, and editing either would silently move the other.
-  return freePackageRelationshipId(pkg);
-}
-
 /** Re-key a grafted subtree so it cannot collide with the part it is joining. */
 function withFreshIds(node: OoxmlNode, nextId: () => string): OoxmlNode {
   if (node.kind === 'textValue') return { ...node, id: nextId() } as OoxmlNode;
@@ -116,86 +108,121 @@ export function ensureHyperlinkRelationship(
   url: string,
   ownerPart: string = pkg.mainDocumentPart
 ): EnsuredHyperlinkRelationship | null {
-  // The same gate the READ side applies, applied on the way in: an authored external relationship
-  // must be an absolute URI. Writing `/admin/delete-account` as `TargetMode="External"` is not a
-  // valid shape, and it would hand the next reader a target that resolves against whatever
-  // origin opens the file.
-  const target = authorableHyperlinkTarget(url);
-  if (target === null) return null;
+  const ensured = ensureHyperlinkRelationships(pkg, [url], ownerPart);
+  const relationshipId = ensured?.relationshipIds[0];
+  return relationshipId ? { pkg: ensured!.pkg, relationshipId } : null;
+}
 
+/** The package with a relationship for each of several URLs, in their order. */
+export interface EnsuredHyperlinkRelationships {
+  readonly pkg: OoxmlPackage;
+  /** Null for a URL that this engine does not write. */
+  readonly relationshipIds: readonly (string | null)[];
+}
+
+/**
+ * {@link ensureHyperlinkRelationship} for many URLs: the part is written and checked once. A
+ * pasted web page has hundreds of links, and each of them used to check all links before it.
+ */
+export function ensureHyperlinkRelationships(
+  pkg: OoxmlPackage,
+  urls: readonly string[],
+  ownerPart: string = pkg.mainDocumentPart
+): EnsuredHyperlinkRelationships | null {
   const owner = ownerPart;
   if (typeof owner !== 'string' || owner.length === 0) return null;
   // Refuse unknown owners rather than inventing a rels part that points at nothing in the
   // package — a scoped insert that cannot name its story must fail atomically.
   if (owner !== pkg.mainDocumentPart && !pkg.parts.has(owner)) return null;
-  const reusable = pkg.externalTargets.find(
-    (entry) =>
-      entry.ownerPart === owner &&
-      entry.type === HYPERLINK_RELATIONSHIP_TYPE &&
-      entry.rawTarget === target
+  // The same gate the READ side applies, applied on the way in: an authored external relationship
+  // must be an absolute URI. Writing `/admin/delete-account` as `TargetMode="External"` is not a
+  // valid shape, and it would hand the next reader a target that resolves against whatever
+  // origin opens the file.
+  const targets = urls.map(authorableHyperlinkTarget);
+  const known = new Map<string, string>();
+  for (const { ownerPart: own, type, rawTarget, id } of pkg.externalTargets)
+    if (own === owner && type === HYPERLINK_RELATIONSHIP_TYPE && !known.has(rawTarget))
+      known.set(rawTarget, id);
+  const missing = [...new Set(targets)].filter(
+    (target): target is string => target !== null && !known.has(target)
   );
-  if (reusable) return { pkg, relationshipId: reusable.id };
+  const idsOf = (): (string | null)[] =>
+    targets.map((target) => (target === null ? null : known.get(target)!));
+  if (missing.length === 0) return { pkg, relationshipIds: idsOf() };
 
   const relsName = relsPartNameFor(owner);
   const prepared = withRelationshipsPartFor(pkg, owner);
   const existing = prepared.parts.get(relsName);
   if (!existing) return null;
-  const id = freeRelationshipId(prepared);
+  // External targets live OUTSIDE `relationships` (that map holds the internal ones), so an
+  // id already spent on a hyperlink would be handed out a second time without a look at both — two
+  // links pointing at one URL, and editing either would silently move the other.
+  const ids = freePackageRelationshipIds(prepared, missing.length);
   const order =
     [...prepared.relationships.values()]
       .flat()
       .reduce((max, entry) => Math.max(max, entry.order), -1) + 1;
   const authored = readOoxmlPart(
     `<Relationships xmlns="${REL}">` +
-      `<Relationship Id="${escapeXmlChecked(id, 'relationship id')}"` +
-      ` Type="${HYPERLINK_RELATIONSHIP_TYPE}"` +
-      ` Target="${escapeXmlChecked(target, 'relationship target')}"` +
-      ' TargetMode="External"/>' +
+      missing
+        .map(
+          (target, at) =>
+            `<Relationship Id="${escapeXmlChecked(ids[at]!, 'relationship id')}"` +
+            ` Type="${HYPERLINK_RELATIONSHIP_TYPE}"` +
+            ` Target="${escapeXmlChecked(target, 'relationship target')}"` +
+            ' TargetMode="External"/>'
+        )
+        .join('') +
       '</Relationships>',
     { name: relsName, contentType: RELS_CONTENT_TYPE }
   );
-  if (!authored.ok) return null;
-
-  // The external record is what `hyperlinkTargetOf` resolves against, so it is added in the
-  // same breath as the tree node. Writing only the tree left the resolver blind to a link
-  // this session had just created: it painted inert until the document was saved and
-  // reopened.
-  const externalTargets = [
-    ...prepared.externalTargets,
-    {
-      ownerPart: owner,
-      id,
-      type: HYPERLINK_RELATIONSHIP_TYPE,
-      rawTarget: target,
-      sinkSafe: true,
-    },
-  ];
-  const node = authored.part.root.children[0];
-  if (!node) return null;
+  if (!authored.ok || authored.part.root.children.length !== missing.length) return null;
+  const nextId = createNodeIdAllocator(existing);
   const inserted = runWithoutJournalCapture(() =>
-    insertChildren(existing, existing.root.id, existing.root.children.length, [
-      withFreshIds(node, createNodeIdAllocator(existing)),
-    ])
+    insertChildren(
+      existing,
+      existing.root.id,
+      existing.root.children.length,
+      authored.part.root.children.map((node) => withFreshIds(node, nextId))
+    )
   );
   if (!inserted.ok) return null;
-  const owned = prepared.relationships.get(owner) ?? [];
-  const record = {
+  const records = missing.map((target, at) => ({
     ownerPart: owner,
-    id,
+    id: ids[at]!,
     type: HYPERLINK_RELATIONSHIP_TYPE,
     rawTarget: target,
     targetMode: 'External' as const,
-    order,
-  };
-  recordPutRelationship(owner, record);
+    order: order + at,
+  }));
+  for (const record of records) {
+    recordPutRelationship(owner, record);
+    known.set(record.rawTarget, record.id);
+  }
   return {
     pkg: Object.freeze({
       ...prepared,
       parts: new Map([...prepared.parts, [relsName, inserted.part]]),
-      externalTargets,
-      relationships: new Map([...prepared.relationships, [owner, [...owned, record]]]),
+      // The external record is what `hyperlinkTargetOf` resolves against, so it is added in the
+      // same breath as the tree node. Writing only the tree left the resolver blind to a link
+      // this session had just created: it painted inert until the document was saved and
+      // reopened.
+      externalTargets: [
+        ...prepared.externalTargets,
+        ...records.map(({ ownerPart: own, id, type, rawTarget }) => ({
+          ownerPart: own,
+          id,
+          type,
+          rawTarget,
+          sinkSafe: true,
+        })),
+      ],
+      relationships: new Map([
+        ...prepared.relationships,
+        [owner, [...(prepared.relationships.get(owner) ?? []), ...records]],
+      ]),
     }),
-    relationshipId: id,
+    relationshipIds: idsOf(),
   };
 }
 
