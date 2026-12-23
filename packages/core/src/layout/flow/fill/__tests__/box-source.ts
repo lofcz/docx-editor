@@ -1,11 +1,9 @@
-// The page filler over the boxes of today's section pass: the same lines and rules that the old
-// driver placed, so the two can be compared page by page.
+// The page filler over the boxes of a session that laid the story out.
 
 import type { BlockReservations } from '../../../block-reservations.ts';
 import type { SectionPrepass } from '../../../section-prepass-types.ts';
 import type { LayoutSession } from '../../../layout-session.ts';
 import type { PageGeometry } from '../../../page-geometry.ts';
-import type { SemanticLayout } from '../../../semantic-records.ts';
 import type { BlockBox } from '../../../boxes/block-box.ts';
 import { TableBoxes } from '../../../boxes/table-boxes.ts';
 import { spaceBeside } from '../../../boxes/neighbour-spacing.ts';
@@ -156,12 +154,3 @@ export const filledParts = (
     ])
   );
 };
-
-export const laidParts = (layout: SemanticLayout): Part[][] =>
-  layout.pages.map(({ fragments }) =>
-    fragments.map((fragment) => {
-      if (fragment.kind !== 'paragraph') throw new Error('Paragraphs only');
-      const { paragraphId, range, box, spacing } = fragment;
-      return [paragraphId, range.start, range.end, place(box.y), place(spacing.before)];
-    })
-  );

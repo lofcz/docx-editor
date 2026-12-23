@@ -1,4 +1,5 @@
-// The filler gives the pages of the old driver, for random stories of paragraphs.
+// The pages of the filler for random stories of paragraphs. The stored ones were compared with the
+// pages of the layout engine before this one.
 
 import { expect, test } from 'bun:test';
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
@@ -14,7 +15,8 @@ import {
   type BlockReservations,
 } from '../../../block-reservations.ts';
 import { randomFrom } from '../../__tests__/toy-story.ts';
-import { fillStory, filledParts, flowBlocks, laidParts } from './box-source.ts';
+import { storedPages } from '../../__tests__/stored-pages.ts';
+import { fillStory, filledParts, flowBlocks } from './box-source.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const geometry = {
@@ -23,6 +25,7 @@ const geometry = {
   margin: { top: 10, right: 10, bottom: 10, left: 10 },
 };
 const measurer = createFixedMeasurer(6, 14);
+const stored = storedPages(import.meta.dir, 'fill-paragraphs');
 
 function load(xml: string, name: string) {
   const read = readOoxmlPart(xml, { name, contentType: 'app/xml' });
@@ -70,9 +73,9 @@ const staysWhereItStarts = (paragraph: string): boolean =>
   !paragraph.includes('<w:keepLines/>') && paragraph.includes('<w:widowControl w:val="0"/>');
 
 /**
- * Widgets of a host at some paragraphs: their own height, padding, and groups they cover. The old
- * driver loses the padding above a paragraph that a keep rule moves after its first line stood on
- * the page, so those have none here.
+ * Widgets of a host at some paragraphs: their own height, padding, and groups they cover. The
+ * engine before lost the padding above a paragraph that a keep rule moves after its first line
+ * stood on the page, so those have none here.
  */
 function widgets(seed: number, body: string): BlockReservations | undefined {
   const paragraphs = body.split('</w:p>').slice(0, -1);
@@ -101,44 +104,42 @@ function widgets(seed: number, body: string): BlockReservations | undefined {
   return state.option();
 }
 
-function bothWays(body: string, compatibilityMode: number, blockReservations?: BlockReservations) {
+function filledPages(
+  body: string,
+  compatibilityMode: number,
+  blockReservations?: BlockReservations
+) {
   const part = load(
     `<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`,
     '/word/document.xml'
   );
   const session = createLayoutSession();
-  const layout = layoutSemanticDocument(part, 1, {
+  layoutSemanticDocument(part, 1, {
     measurer,
     geometry,
     session,
     compatibilityMode,
     styleCascade: styles,
-    comparedDriver: true,
     ...(blockReservations ? { blockReservations } : {}),
   });
   const rules = { compatibilityMode, spacesAddUp: false, markFollowsPageBreak: false };
   const blocks = flowBlocks(session, rules, blockReservations);
-  return {
-    old: laidParts(layout),
-    filled: filledParts(fillStory(blocks, rules, geometry), blocks),
-  };
+  return filledParts(fillStory(blocks, rules, geometry), blocks);
 }
 
-test('random stories of paragraphs break where the old driver breaks them', () => {
+test('random stories of paragraphs break where they broke', () => {
   for (let seed = 1; seed <= 60; seed += 1)
     for (const mode of [15, 12]) {
-      const { old, filled } = bothWays(story(seed), mode);
-      expect({ seed, mode, pages: filled }).toEqual({ seed, mode, pages: old });
+      stored.expect(`text ${seed} ${mode}`, filledPages(story(seed), mode));
     }
 }, 120_000);
 
-test('a widget of the host moves with its paragraph as in the old driver', () => {
+test('a widget of the host moves with its paragraph', () => {
   for (let seed = 1; seed <= 60; seed += 1)
     for (const mode of [15, 12]) {
-      // After a break in the text the old driver does not ask which lines a kept paragraph gives.
+      // After a break in the text the engine before did not ask which lines a kept paragraph gives.
       const body = story(seed).replaceAll('<w:r><w:br w:type="page"/></w:r>', '');
-      const { old, filled } = bothWays(body, mode, widgets(seed, body));
-      expect({ seed, mode, pages: filled }).toEqual({ seed, mode, pages: old });
+      stored.expect(`widgets ${seed} ${mode}`, filledPages(body, mode, widgets(seed, body)));
     }
 }, 120_000);
 
@@ -147,7 +148,7 @@ test('a paragraph that a keep rule moves to the next page takes the room above i
     `<w:p><w:pPr>${properties}</w:pPr><w:r><w:t>${'words of text '.repeat(count)}</w:t></w:r></w:p>`;
   const state = createBlockReservationState();
   state.setInsets(new Map([['/word/document.xml#0.0.1', { left: 0, right: 0, top: 16 }]]));
-  const { filled } = bothWays(text(27) + text(12, '<w:keepLines/>'), 15, state.option());
+  const filled = filledPages(text(27) + text(12, '<w:keepLines/>'), 15, state.option());
   expect(
     filled.map((page) => page.map(([id, , , y, before]) => [id.slice(-1), y, before]))
   ).toEqual([[['0', 0, 0]], [['1', 0, 16]]]);
