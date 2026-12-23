@@ -44,6 +44,7 @@ const PROPERTIES: ReadonlySet<string> = new Set<keyof NotesLayoutInput>([
   'endnotePropsBySection',
   'documentFootnoteProps',
   'documentEndnoteProps',
+  'documentProperties',
   'lineGridPitchBySection',
 ]);
 
@@ -56,6 +57,8 @@ export function sameNotesInput(left: NotesLayoutInput, right: NotesLayoutInput):
   const same = (key: string, value: unknown): boolean => {
     const other = after[key];
     if (typeof value === 'function' || Object.is(value, other)) return true;
+    // `producer` names what measures, as it does for the text.
+    if (key === 'measurer') return true;
     if (key === 'footnotesPart') return samePart(left.footnotesPart, right.footnotesPart);
     if (key === 'endnotesPart') return samePart(left.endnotesPart, right.endnotesPart);
     // What the fields inside the notes show. Those of the text do not count here.
