@@ -33,6 +33,7 @@ import type { LineEffectRoom } from './run-text-effect-extent.ts';
 import type { LineMarkerDrop } from './run-vertical-alignment.ts';
 import type { FontSlot } from './script-itemization.ts';
 import type { ResolvedCellBorders } from './table-borders.ts';
+import type { GuidedText } from './text-guides.ts';
 import type { EquationSpanRecord } from './equation-layout.ts';
 import type { PageBorderDisplay, PageBorderSide, PageBorderZOrder } from './page-borders.ts';
 import type { SemanticReviewArtifactRecord } from './review-artifact-records.ts';
@@ -270,6 +271,8 @@ export interface StyleSpanRecord extends SpanPaintMetrics {
    * from the gap alone spread the float's whole width across every space on the line.
    */
   readonly wrapAdvanceBefore?: number;
+  /** The phonetic guide above the text that starts with this span (`text-guides.ts`). */
+  readonly guided?: GuidedText;
   /** Width of this span's end spaces that hang outside its character border at a wrap. @internal */
   readonly borderEndTrimPt?: number;
   /**

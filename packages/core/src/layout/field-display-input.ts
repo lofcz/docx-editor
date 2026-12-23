@@ -11,7 +11,12 @@ import type {
 import type { RefFieldContext } from './field-ref.ts';
 import type { RunPropertyCascader } from './field-run-text.ts';
 import type { NoteMarkContext } from './note-projection.ts';
-import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
+import type { TocParagraphFlowOptions } from './paragraph-flow-options.ts';
+import {
+  DEFAULT_REVISION_DISPLAY_MODE,
+  type RevisionAuthorFilter,
+  type RevisionDisplayMode,
+} from './revision-projection.ts';
 import type { ThemeFonts } from './run-style.ts';
 import type { TocLinkRange } from './toc-link-formatting.ts';
 
@@ -47,4 +52,25 @@ export interface DisplayWalkInput {
   readonly tocLinkStyleRanges: readonly TocLinkRange[] | undefined;
   /** Collects the change sites that removed content leaves. */
   readonly changeSites?: MutableChangeSite[];
+}
+
+/** What every run of a paragraph is read with, from the options of its layout. @internal */
+export function runProjection(
+  flow: TocParagraphFlowOptions,
+  own: Pick<DisplayWalkInput, 'inheritedRunProperties' | 'pageContext' | 'cascadeRuns'>
+): Omit<DisplayWalkInput, 'paragraph' | 'tocLinkStyleRanges'> {
+  return {
+    ...own,
+    projectLink: flow?.projectLink,
+    noteMarks: flow?.noteMarks,
+    displayMode: flow?.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
+    inlineDrawingLayout: flow?.inlineDrawingLayout,
+    themeFonts: flow?.themeFonts,
+    projectFieldLink: flow?.projectFieldLink,
+    documentProperties: flow?.documentProperties,
+    bodyPageFields: flow?.bodyPageFields ?? false,
+    refFields: flow?.refFields,
+    authorFilter: flow?.revisionAuthorFilter,
+    showFieldCodes: flow?.showFieldCodes,
+  };
 }

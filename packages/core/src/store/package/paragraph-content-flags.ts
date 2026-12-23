@@ -24,6 +24,8 @@ export const REVISION = 16384;
 export const NAMESPACE = 32768;
 /** The marker of a paragraph that a review decision removed (`retired-paragraph.ts`). */
 export const RETIRED = 65536;
+/** Text with a phonetic guide: `w:ruby` (CT_Ruby, 17.3.3.25). */
+export const RUBY = 131072;
 /** Every flag: the answer for a node that is not a paragraph, or a scan that gave up. */
 const ALL =
   FIELD |
@@ -42,7 +44,8 @@ const ALL =
   COMMENT |
   REVISION |
   NAMESPACE |
-  RETIRED;
+  RETIRED |
+  RUBY;
 
 /**
  * What an element's name says, in any namespace. One lookup per element: a whole document is
@@ -102,6 +105,7 @@ const FLAGS_BY_NAME: ReadonlyMap<string, number> = new Map([
   ['tblPrExChange', REVISION],
   ['tblGridChange', REVISION],
   ['sectPrChange', REVISION],
+  ['ruby', RUBY],
   ['retired', RETIRED],
   ['joined', RETIRED],
 ]);

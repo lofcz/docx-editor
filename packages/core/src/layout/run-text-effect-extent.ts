@@ -193,6 +193,17 @@ export function combinedTextEffectExtent(
   });
 }
 
+/** The extents of `style` with at least `roomPt` points above its text, or undefined for none. */
+export function extentWithRoomAbove(
+  style: Pick<ResolvedRunStyle, 'textEffectExtent' | 'fontSizePt'>,
+  roomPt: number
+): TextEffectExtent | undefined {
+  const own = style.textEffectExtent;
+  if (!(roomPt > (textEffectReach(style)?.above ?? 0)) || !(style.fontSizePt > 0)) return own;
+  const reach = Math.pow(style.fontSizePt / FULL_REACH_FONT_SIZE_PT, FONT_SIZE_EXPONENT);
+  return Object.freeze({ abovePt: roomPt / reach, belowPt: own?.belowPt ?? 0 });
+}
+
 /** The room a style's text effects take above and below its text, in points at its size. */
 function textEffectReach(
   style: Pick<ResolvedRunStyle, 'textEffectExtent' | 'fontSizePt'> | undefined

@@ -158,6 +158,7 @@ import { mountEquationForSpan } from './semantic-paint-equation.ts';
 import { applyEquationRevision } from './semantic-paint-equation.ts';
 import { prepareTextPaintHost } from './semantic-paint-line-end-whitespace.ts';
 import { lineEndBlankWidth, paintLineEndBlank } from './semantic-paint-line-end-blank.ts';
+import { paintTextGuide } from './semantic-paint-guide.ts';
 
 /**
  * When a field's result is drawn on its grey block, following the standard View option.
@@ -1045,6 +1046,17 @@ function paintLine(
     // advance by its painted overhang.
     if (Math.abs(margin) > 0.001)
       painted.style.marginLeft = `${margin * scale + (parseFloat(painted.style.marginLeft) || 0)}px`;
+    const placed = [painted];
+    if (span.guided) {
+      const above = paintTextGuide(document, span.guided.guide, span, scale, (part) =>
+        paintSpan(document, part, ctx, part.box.height, 0)
+      );
+      // It stands where the text starts, behind the gap that the text keeps before it.
+      above.style.marginLeft = painted.style.marginLeft;
+      if (bidi) above.style.left = painted.style.left;
+      painted.style.marginLeft = '';
+      placed.unshift(above);
+    }
     // A justify gap is drawn INSIDE the span before it wherever that span can stretch its
     // trailing space: the browser highlights a space's advance but never a margin, so a
     // margin gap broke the selection band into one block per word on justified lines.
@@ -1083,7 +1095,7 @@ function paintLine(
       anchor = null;
       anchorLinkId = null;
       anchorFieldStart = null;
-      element.append(painted);
+      element.append(...placed);
       continue;
     }
     // A field atom joins the current anchor only when it is the SAME field: same link id and
@@ -1102,7 +1114,7 @@ function paintLine(
         anchorFieldStart = fieldStart;
         element.append(anchor);
       }
-      anchor!.append(painted);
+      anchor!.append(...placed);
       continue;
     }
     // A typed link never joins a field anchor (`anchorFieldStart !== null`), and a field never
@@ -1113,7 +1125,7 @@ function paintLine(
       anchorFieldStart = null;
       element.append(anchor);
     }
-    anchor.append(painted);
+    anchor.append(...placed);
   }
   // Past the end of the LAST segment, so a trailing image in either half still flushes.
   appendDrawingAdvancesBefore(

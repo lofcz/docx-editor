@@ -65,6 +65,7 @@ const MARKDOWN_SEMANTIC_POLICY_RATCHETS = Object.freeze({
     link: 'represented',
     wrapAdvanceBefore: 'layout-only',
     borderEndTrimPt: 'layout-only',
+    guided: 'explicitly-omitted',
     revisions: 'represented',
     // Simple Markup's margin bar has no Markdown; the revision itself is represented above.
     changeSites: 'explicitly-omitted',

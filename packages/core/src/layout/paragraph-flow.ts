@@ -148,6 +148,8 @@ import {
 } from './text-wrapping-break-clear.ts';
 import { canChopPiece, isLayoutOwnedPiece } from './layout-owned-piece.ts';
 import { fitTextGroups, fittedLineOpenDecision, keepsLineEndSpaces } from './fit-text-groups.ts';
+import { runProjection } from './field-display-input.ts';
+import { withGuideLead, withTextGuides } from './text-guides.ts';
 import {
   hangsWhole,
   isolateFixedWidthSpaces,
@@ -226,23 +228,11 @@ export function breakParagraph(
   // Content a resolved view removed leaves no piece either; its site is collected the same
   // way, for the Simple Markup change bar. Kept content carries its sites on the piece.
   const changeSites: MutableChangeSite[] = [];
+  const projection = runProjection(flow, { inheritedRunProperties, pageContext, cascadeRuns });
   const displayPieces = piecesOfParagraphForDisplay({
+    ...projection,
     paragraph,
-    inheritedRunProperties,
-    pageContext,
-    cascadeRuns,
-    projectLink: flow?.projectLink,
-    noteMarks: flow?.noteMarks,
-    displayMode: flow?.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE,
     deletedRanges,
-    inlineDrawingLayout: flow?.inlineDrawingLayout,
-    themeFonts: flow?.themeFonts,
-    projectFieldLink: flow?.projectFieldLink,
-    documentProperties: flow?.documentProperties,
-    bodyPageFields: flow?.bodyPageFields ?? false,
-    refFields: flow?.refFields,
-    authorFilter: flow?.revisionAuthorFilter,
-    showFieldCodes: flow?.showFieldCodes,
     fieldCodeRanges: flow?.fieldCodeRanges,
     tocLinkStyleRanges: flow?.tocLinkStyleRanges,
     changeSites,
@@ -261,9 +251,12 @@ export function breakParagraph(
     widgets,
     bidiPieces(rawPieces, paragraphRtl, bounds, pageBreaksIgnored, flow?.hyphenation)
   );
-  const allPieces = fitTextGroups(
-    isolateFixedWidthSpaces(sizeScriptRuns(runs, measurer)),
-    measurer
+  const allPieces = withTextGuides(
+    fitTextGroups(isolateFixedWidthSpaces(sizeScriptRuns(runs, measurer)), measurer),
+    paragraph,
+    measurer,
+    projection,
+    available
   );
   const startOffset = Math.max(0, flow?.startOffset ?? 0);
   const carriesSlot = flow?.firstLineAfterLeadingBreaks === true;
@@ -1290,7 +1283,8 @@ export function breakParagraph(
         candidate,
         spanRange.start
       );
-      const automaticGap = borders.gapBefore(cjkGap, piece.style, candidate, spanRange.start);
+      const gapBefore = withGuideLead(cjkGap, piece, spanRange.start);
+      const automaticGap = borders.gapBefore(gapBefore, piece.style, candidate, spanRange.start);
       const measureSource = piece.measureText ?? placeholderMeasureText(piece, candidate);
       let width = piece.noteSeparator
         ? Math.min(piece.noteSeparator === 'separator' ? 144 : lineAvailable(), lineAvailable())

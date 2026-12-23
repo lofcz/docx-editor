@@ -59,6 +59,7 @@ import {
 } from './marker-markup.ts';
 import { cellLabelGap } from './paragraph-grid-origin.ts';
 import { separatorGlyph } from './separator-glyph.ts';
+import { guideGlyphs } from './text-guide.ts';
 import * as pane from './markup-pane.ts';
 import { ImageWriter } from './images.ts';
 import { paintEquation } from './equations.ts';
@@ -761,6 +762,7 @@ export async function paint(
                 composed?.absorbed.has(index)
               )
         );
+        out.push(...guideGlyphs(visit, page, text));
         if (clipping) out.push('Q');
         else if (logicalText && painted && group.length === 1) {
           const gap = cellLabelGap(visit);

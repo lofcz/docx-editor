@@ -36,6 +36,7 @@ import {
   randomBody as tableBody,
 } from '../fill/floats/__tests__/positioned-stories.ts';
 import { document as noteDocument } from './document-stories.ts';
+import { withGuides } from './guide-stories.ts';
 import { changedFurniture, furnitureFault } from './shown-furniture.ts';
 import { textboxDocument } from './textbox-stories.ts';
 import { randomFrom } from './toy-story.ts';
@@ -153,6 +154,17 @@ const STORIES: readonly (readonly [string, number, (seed: number, mode: number) 
     }),
   ],
   ['text boxes', 32, textboxDocument],
+  [
+    'words with phonetic guides',
+    20,
+    (seed, mode) => {
+      const body =
+        seed % 2 === 0
+          ? floatStory(seed, ['after', 'back', 'fixed'])
+          : story(seed, { merges: true, keeps: true, nested: true });
+      return pictureDocument(withGuides(body, seed), mode);
+    },
+  ],
 ];
 
 const childrenOf = (node: OoxmlNode): readonly OoxmlNode[] =>
@@ -195,7 +207,7 @@ function shownParagraphs(part: OoxmlPart, root = named(part.root, 'body')!): rea
     }
   };
   const visitTable = (table: OoxmlElement, inHeader: boolean): void => {
-    const rows = table.children.filter(
+    const rows = childrenOf(table).filter(
       (child): child is OoxmlElement => child.kind !== 'textValue' && child.localName === 'tr'
     );
     const clips = (row: OoxmlElement): boolean => {
@@ -203,7 +215,7 @@ function shownParagraphs(part: OoxmlPart, root = named(part.root, 'body')!): rea
       return attribute(properties && named(properties, 'trHeight'), 'hRule') === 'exact';
     };
     const cellsOf = (row: OoxmlElement): readonly OoxmlElement[] =>
-      row.children.filter(
+      childrenOf(row).filter(
         (child): child is OoxmlElement => child.kind !== 'textValue' && child.localName === 'tc'
       );
     const mergeOf = (cell: OoxmlElement | undefined): 'starts' | 'goes on' | null => {
@@ -247,6 +259,8 @@ interface Shown {
   readonly fullBoxes: ReadonlySet<string>;
   /** A box that takes the height of its text is lower than that. */
   readonly tightBox: string | null;
+  /** The phonetic guides above the text of each paragraph, in order. */
+  readonly guides: ReadonlyMap<string, readonly string[]>;
   /** How often each picture stands on a page. */
   readonly pictures: ReadonlyMap<string, number>;
   /**
@@ -255,13 +269,6 @@ interface Shown {
    */
   readonly offSheet: string | null;
 }
-
-const inlineDrawings = (blocks: readonly BlockFragmentRecord[]): readonly InlineDrawingRecord[] =>
-  blocks.flatMap((block) =>
-    block.kind === 'table'
-      ? block.rows.flatMap(({ cells }) => cells.flatMap((cell) => inlineDrawings(cell.blocks)))
-      : block.lines.flatMap(({ drawings }) => drawings ?? [])
-  );
 
 function shownOn({ pages }: SemanticLayout): Shown {
   const [parts, inNotes, inBoxes] = [
@@ -272,6 +279,7 @@ function shownOn({ pages }: SemanticLayout): Shown {
   const fullBoxes = new Set<string>();
   let tightBox: string | null = null;
   const pictures = new Map<string, number>();
+  const guides = new Map<string, string[]>();
   const [inText, atNotes]: [string[], string[]] = [[], []];
   let offSheet: string | null = null;
   const read = (blocks: readonly BlockFragmentRecord[], into: typeof parts): void => {
@@ -286,6 +294,11 @@ function shownOn({ pages }: SemanticLayout): Shown {
         for (const { noteNav, text } of spans)
           if (noteNav?.direction === 'to-note') inText.push(`${noteNav.scopeId} ${text}`);
         const { paragraphId, start, end } = range;
+        for (const { guided } of spans) {
+          if (!guided) continue;
+          const text = guided.guide.parts.map((part) => part.text).join('');
+          guides.set(paragraphId, [...(guides.get(paragraphId) ?? []), text]);
+        }
         into.set(paragraphId, [...(into.get(paragraphId) ?? []), [start, end]]);
       }
     }
@@ -331,7 +344,8 @@ function shownOn({ pages }: SemanticLayout): Shown {
     anchoredDrawings.forEach(readDrawing);
   }
   const numbers = { inText, atNotes };
-  return { parts, inNotes, inBoxes, shapes, fullBoxes, tightBox, numbers, pictures, offSheet };
+  const boxes = { inBoxes, shapes, fullBoxes, tightBox };
+  return { parts, inNotes, ...boxes, numbers, guides, pictures, offSheet };
 }
 
 /** What the pages miss of a text of `length` that stands there `times`, or show too often. */
@@ -355,6 +369,9 @@ function* within(node: OoxmlNode, name: string): Generator<OoxmlElement> {
   if (node.localName === name) yield node;
   else for (const child of node.children) yield* within(child, name);
 }
+
+const textIn = (node: OoxmlNode): string =>
+  node.kind === 'textValue' ? node.value : node.children.map(textIn).join('');
 
 /** The paragraphs of the text boxes in `node`. */
 const boxParagraphs = (part: OoxmlPart, node: OoxmlNode): readonly Site[] =>
@@ -437,6 +454,9 @@ function faultOf(
   for (const { id, length, node, repeats } of sites) {
     const fault = faultInText(parts, id, length);
     if (fault) return fault;
+    const guides = [...within(node, 'ruby')].map((ruby) => textIn(named(ruby, 'rt')!)).join();
+    const over = (shown.guides.get(id) ?? []).join();
+    if (guides !== over) return `${id} has the guides ${over} of ${guides}`;
     for (const drawing of drawingsIn(node)) {
       const count = pictures.get(drawing.id) ?? 0;
       if (count === 0) return `no page has the picture ${drawing.id}`;

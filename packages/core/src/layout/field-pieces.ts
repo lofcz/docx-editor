@@ -13,6 +13,7 @@ import type { UnsupportedContentRecord } from './unsupported-content.ts';
 
 import { WML_NAMESPACE_URI, type OoxmlNode, type OoxmlProperty } from '@docx-editor.dev/core/store';
 import type { HardBreakKind } from '@docx-editor.dev/core/store';
+import type { GuidedText } from './text-guides.ts';
 import type { TextWrappingBreakClear } from './text-wrapping-break-clear.ts';
 import type { LegacyFormFieldData } from '../store/package/field-nodes.ts';
 import type { InlineDrawingLayoutInput } from './drawing-layout.ts';
@@ -259,6 +260,8 @@ export interface FieldAwarePiece {
    * `styleForFontSlot` while the piece's `style` stays the run's real resolution.
    */
   readonly fontSlot?: FontSlot;
+  /** The phonetic guide above this text. Set by `withTextGuides`. */
+  readonly guided?: GuidedText;
   /** The `w:dir` and `w:bdo` wrappers enclosing this text, outermost first; absent when none. */
   readonly bidiDirectives?: readonly BidiDirective[];
   /**

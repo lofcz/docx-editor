@@ -12,6 +12,7 @@ import { fieldResultMayCut, followsInSource, isFieldResultText } from './field-r
 import type { StyleSpanRecord } from './semantic-records.ts';
 import { styleForFontSlot } from './script-itemization.ts';
 import { NO_SPAN_METADATA, paragraphSpanMetadata } from './paragraph-span-metadata.ts';
+import { guidedAt } from './text-guides.ts';
 import { balancedSpaceWidth, widenBalancedSpaces } from './balanced-space-widths.ts';
 
 interface TextBoundary {
@@ -405,6 +406,8 @@ export function automaticTextSpan(
   if (piece.fontSlot) span.fontSlot = piece.fontSlot;
   if (piece.glyphOffsetPt !== undefined) span.glyphOffsetPt = piece.glyphOffsetPt;
   if (lineEndWhitespace) span.lineEndWhitespace = true;
+  const guided = guidedAt(piece, range.start);
+  if (guided) span.guided = guided;
   const metadata = paragraphSpanMetadata(piece);
   if (metadata !== NO_SPAN_METADATA) Object.assign(span, metadata);
   return withAutomaticTextSpacing(span, gap);

@@ -76,7 +76,7 @@ function fitTextOf(props: readonly OoxmlProperty[]): FitTextSpec | null {
 }
 
 /** Whether a piece that carries `w:fitText` can be a group character. */
-function fittablePiece(piece: FieldAwarePiece): boolean {
+export function fittablePiece(piece: FieldAwarePiece): boolean {
   if (
     piece.text.length === 0 ||
     piece.measureText !== undefined ||
@@ -119,8 +119,12 @@ function withStyle(
   } as FieldAwarePiece;
 }
 
+/** `piece` as text of the group that starts at `groupStart`, in the width that it has. */
+export const inFitTextGroup = (piece: FieldAwarePiece, groupStart: number): FieldAwarePiece =>
+  withStyle(piece, piece.style, groupStart);
+
 /** Cut a literal piece at `at` (a UTF-16 offset); a layout-owned piece is never cut. */
-function cutPiece(piece: FieldAwarePiece, at: number): [FieldAwarePiece, FieldAwarePiece] {
+export function cutPiece(piece: FieldAwarePiece, at: number): [FieldAwarePiece, FieldAwarePiece] {
   return [
     { ...piece, text: piece.text.slice(0, at), end: piece.start + at },
     { ...piece, text: piece.text.slice(at), start: piece.start + at },
