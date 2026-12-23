@@ -7,7 +7,13 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlElement, type OoxmlPart } from '@docx-editor.dev/core/store';
-import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
+import {
+  createFixedMeasurer,
+  layoutSemanticDocument,
+  layoutSemanticDocumentSteps,
+} from '../semantic-layout.ts';
+import { drainLayoutSteps } from '../layout-steps.ts';
+import { applyTreeOp } from '../../store/store/tree-ops.ts';
 import { createLayoutSession, type LayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { resolveStoryListItems } from '../list-resolve.ts';
@@ -249,5 +255,116 @@ describe('a renumbered list is re-placed, not reused', () => {
     const cold = linesOf('72');
     expect(incremental).toEqual(cold);
     expect(incremental[0]!.firstLine).not.toBe(warm[0]!.firstLine);
+  });
+});
+
+describe('a pass that stops below the view', () => {
+  const numbers = buildNumberingIndex(numbering('1').root as OoxmlElement);
+  type Layout = ReturnType<typeof layoutSemanticDocument>;
+  /** What a reader sees of the first `count` pages. */
+  const shown = ({ pages }: Layout, count = pages.length) =>
+    pages
+      .slice(0, count)
+      .map(({ fragments }) =>
+        fragments.map((block) =>
+          block.kind === 'paragraph'
+            ? [
+                block.paragraphId,
+                block.marker?.text,
+                block.marker?.box,
+                block.box,
+                block.lines.length,
+              ]
+            : block.box
+        )
+      );
+  /** The first report that the pages in view stand, as a host shows it before `rest`. */
+  const toView = (steps: ReturnType<typeof layoutSemanticDocumentSteps>, before: Layout) => {
+    for (let next = steps.next(); !next.done; next = steps.next()) {
+      const { coversView, pages, finalize } = next.value ?? {};
+      if (!coversView) continue;
+      const layout = finalize!([...pages!, ...before.pages.slice(pages!.length)]);
+      return { layout, count: pages!.length };
+    }
+    throw new Error('no report');
+  };
+  const texts = Array.from({ length: 1300 }, (_, at) => `item ${at}`);
+
+  // The items near the edit end above the eighth page.
+  test.each([1, 8])('labels the pages up to %d, and at its end all of them', (view) => {
+    const part = document(...texts);
+    const options = { measurer, numberingIndex: numbers };
+    const session = createLayoutSession();
+    const before = layoutSemanticDocument(part, 1, { ...options, session });
+    const typed = applyTreeOp(part, {
+      op: 'splitParagraph',
+      paragraphId: paragraphsOf(part)[3]!.id,
+      offset: 2,
+    });
+    if (!typed.ok) throw new Error(typed.reason);
+    const steps = layoutSemanticDocumentSteps(typed.part, 2, {
+      ...options,
+      session,
+      pageAfterView: () => view,
+    });
+    const { layout, count } = toView(steps, before);
+    expect(count).toBeGreaterThan(view);
+    const expected = layoutSemanticDocument(typed.part, 2, options);
+    expect(shown(layout, count)).toEqual(shown(expected, count));
+    // The pages below keep what they showed.
+    expect(layout.pages.at(-1)).toBe(before.pages.at(-1)!);
+    expect(shown(drainLayoutSteps(steps))).toEqual(shown(expected));
+  });
+
+  test('goes on over further edits before the rest is counted', () => {
+    let seed = 11;
+    const random = (below: number): number => (seed = (seed * 48271) % 2147483647) % below;
+    for (let round = 0; round < 6; round += 1) {
+      let part = document(...texts);
+      const options = { measurer, numberingIndex: numbers };
+      const session = createLayoutSession();
+      let last = layoutSemanticDocument(part, 1, { ...options, session });
+      for (let revision = 2; revision < 12; revision += 1) {
+        const paragraphs = paragraphsOf(part);
+        const at = random(40);
+        const paragraphId = paragraphs[at]!.id;
+        const result = applyTreeOp(
+          part,
+          [
+            { op: 'splitParagraph', paragraphId, offset: 2 } as const,
+            { op: 'insertText', paragraphId, offset: 0, text: 'x' } as const,
+            {
+              op: 'joinParagraphs',
+              firstId: paragraphId,
+              secondId: paragraphs[at + 1]!.id,
+            } as const,
+          ][random(3)]!
+        );
+        if (!result.ok) throw new Error(result.reason);
+        ({ part } = result);
+        const expected = layoutSemanticDocument(part, revision, options);
+        if (random(4) === 0) {
+          last = layoutSemanticDocument(part, revision, { ...options, session });
+          expect(shown(last)).toEqual(shown(expected));
+          continue;
+        }
+        const steps = layoutSemanticDocumentSteps(part, revision, {
+          ...options,
+          session,
+          pageAfterView: () => 1,
+        });
+        // A letter that moves nothing fills no page, so its pass ends without a report.
+        let next = steps.next();
+        while (!next.done && !next.value?.coversView) next = steps.next();
+        if (next.done) {
+          last = next.value;
+          expect(shown(last)).toEqual(shown(expected));
+          continue;
+        }
+        const { pages, finalize } = next.value!;
+        last = finalize!([...pages, ...last.pages.slice(pages.length)]);
+        expect(shown(last, pages.length)).toEqual(shown(expected, pages.length));
+      }
+    }
   });
 });

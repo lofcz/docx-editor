@@ -11,6 +11,7 @@ import { resolveListAutoSpacing } from './list-auto-spacing.ts';
 import { numberedParagraphsOfBlock } from './list-block-paragraphs.ts';
 import { sameListLayout } from './list-marker-reuse.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
+import { changedListItemIds } from './near-list-items.ts';
 import { savedBreakAfterMark } from './saved-page-boundary.ts';
 import { blockReservationToken } from './block-reservations.ts';
 import { sectionPrepassInputsMatch, type SectionPrepassInputs } from './section-prepass-inputs.ts';
@@ -49,12 +50,15 @@ function keepsEntry(
   const [before, after] = [previous.listItems, listItems];
   if (sectionPrepassInputsMatch(previous, inputs)) {
     if (before === after) return 'every';
+    const changed = changedListItemIds(before, after);
+    const sameItem = (id: string, inTable: boolean): boolean =>
+      changed?.has(id) === false || sameListLayout(id, before, after, inTable);
     return (block) =>
       block.kind === 'table'
         ? numberedParagraphsOfBlock(block, inputs.styleCascade).every(({ id }) =>
-            sameListLayout(id, before, after, true)
+            sameItem(id, true)
           )
-        : sameListLayout(block.id, before, after);
+        : sameItem(block.id, false);
   }
   const { blockReservations, projectionEpoch } = previous;
   if (

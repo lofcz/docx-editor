@@ -23,8 +23,9 @@ import { enumerateDocumentSectionsFromBlocks } from './section-properties.ts';
 import { inheritNotesLayoutInput } from './note-layout-input.ts';
 import { documentProjectionOptions } from './document-property-context.ts';
 import { type SemanticLayout } from './semantic-records.ts';
-import { withResolvedListItems, sessionListItemSteps } from './list-resolve.ts';
-import { withTrackedListNumbers } from './list-number-changes.ts';
+import { nearListItems, withResolvedListItems, sessionListItemSteps } from './list-resolve.ts';
+import type { NearListItems } from './near-list-items.ts';
+import { storyMovesListNumbers, withTrackedListNumbers } from './list-number-changes.ts';
 import { relabelListMarkers } from './list-marker-reuse.ts';
 import { limitBodyBlocks } from './body-block-limit.ts';
 import { forgetOpeningPageRefs, checkOpeningRefs } from './field-pageref-opening.ts';
@@ -93,6 +94,69 @@ function* layoutInModeSteps(
   // Full-body list resolve so counters continue across sections and table cells.
   const drawingOptions = withDrawingSourceOrder(projection, part);
   if (blocks.length >= 512) yield;
+  const before = options.session?.previous ?? undefined;
+  type Lists = Pick<SemanticLayoutOptions, 'numberingIndex' | 'listItems'>;
+  /** The body with the list items of `optionsWithLists`. The answer publishes its pages. */
+  const bodySteps = function* (
+    optionsWithLists: typeof drawingOptions & Lists
+  ): LayoutSteps<() => SemanticLayout> {
+    // Resolve REF targets across the whole body, including targets beyond the opening cut.
+    // Share the bookmark and numbering context with sections and notes. It is null without REF.
+    // NOTEREF uses the same section bounds and note properties as the note areas.
+    if (blocks.length >= 512) yield;
+    const refFields = resolveBodyRefFields(
+      part,
+      allBlocks,
+      blocks === allBlocks
+        ? sections
+        : enumerateDocumentSectionsFromBlocks(part, allBlocks).sections,
+      optionsWithLists
+    );
+    const optionsForBody =
+      refFields === null ? optionsWithLists : { ...optionsWithLists, refFields };
+    const check = checkOpeningRefs(part, revision, options, refFields, layoutSemanticDocumentSteps);
+    if (check) yield* check;
+
+    /** `known` is the layout that readers have. */
+    const finish = (layout: SemanticLayout, known: SemanticLayout | undefined): SemanticLayout => {
+      let projected = withLayoutDisplayMode(layout, displayMode);
+      // Reused records keep the labels they were laid out with; renumbered ones get theirs here.
+      // A sliced open's prefix passes only append blocks, which renumber nothing before them.
+      if (options.session && options.bodyBlockLimit === undefined) {
+        forgetOpeningPageRefs(options.session);
+        projected = relabelListMarkers(projected, optionsWithLists.listItems, options.measurer);
+      }
+      const pass = publishLayoutPass(projected, part, controls, allBlocks, sections, blocks, known);
+      carryLayoutReadCaches(layout, pass.published, pass.retained, known);
+      if (options.session) options.session.previous = pass.retained;
+      return pass.published;
+    };
+
+    // Notes inherit the body's projector seams and document properties (link, field link, doc
+    // props) unless the notes input pinned its own — see `inheritNotesLayoutInput`. The REF
+    // context rides along the same way: the note flow folds each paragraph's resolved values
+    // into its break key and the notes-pass fingerprint folds the values token, so a
+    // renumbering edit repaints the notes that cite the renumbered target.
+    const notesInput =
+      options.notes &&
+      inheritNotesLayoutInput(options.notes, refFields ? { ...options, refFields } : options);
+    const controls = controlsForPass(part, options);
+    const publishInterim = interimPublisher(part, controls, allBlocks, sections, blocks);
+    const layout = yield* withAlignedProgress(
+      storyLayout({ part, revision, blocks, sections, options: optionsForBody, notes: notesInput }),
+      publishInterim
+    );
+    return () => finish(layout, before);
+  };
+
+  // The pages in view need the numbers near the edit. The rest of the pass counts all of them.
+  const movesNumbers = displayMode === 'all-markup' && storyMovesListNumbers(allBlocks);
+  const isDeferrable = options.pageAfterView !== undefined && options.bodyBlockLimit === undefined;
+  const near =
+    options.session && isDeferrable && !movesNumbers
+      ? nearListItems(drawingOptions, allBlocks, options.session)
+      : null;
+  if (near) yield* nearSteps(bodySteps(near), near.listItems);
   const optionsWithLists = withTrackedListNumbers(
     options.session
       ? yield* sessionListItemSteps(drawingOptions, allBlocks, options.session)
@@ -100,52 +164,19 @@ function* layoutInModeSteps(
     drawingOptions,
     { part, displayMode, authorFilter, blocks: allBlocks, session: options.session }
   );
+  return (yield* bodySteps(optionsWithLists))();
+}
 
-  // Resolve REF targets across the whole body, including targets beyond the opening cut.
-  // Share the bookmark and numbering context with sections and notes. It is null without REF.
-  // NOTEREF uses the same section bounds and note properties as the note areas.
-  if (blocks.length >= 512) yield;
-  const refFields = resolveBodyRefFields(
-    part,
-    allBlocks,
-    blocks === allBlocks ? sections : enumerateDocumentSectionsFromBlocks(part, allBlocks).sections,
-    optionsWithLists
-  );
-  const optionsForBody = refFields === null ? optionsWithLists : { ...optionsWithLists, refFields };
-  const check = checkOpeningRefs(part, revision, options, refFields, layoutSemanticDocumentSteps);
-  if (check) yield* check;
-
-  /** `known` is the layout that readers have. */
-  const finish = (layout: SemanticLayout, known: SemanticLayout | undefined): SemanticLayout => {
-    let projected = withLayoutDisplayMode(layout, displayMode);
-    // Reused records keep the labels they were laid out with; renumbered ones get theirs here.
-    // A sliced open's prefix passes only append blocks, which renumber nothing before them.
-    if (options.session && options.bodyBlockLimit === undefined) {
-      forgetOpeningPageRefs(options.session);
-      projected = relabelListMarkers(projected, optionsWithLists.listItems, options.measurer);
-    }
-    const pass = publishLayoutPass(projected, part, controls, allBlocks, sections, blocks, known);
-    carryLayoutReadCaches(layout, pass.published, pass.retained, known);
-    if (options.session) options.session.previous = pass.retained;
-    return pass.published;
-  };
-
-  // Notes inherit the body's projector seams and document properties (link, field link, doc
-  // props) unless the notes input pinned its own — see `inheritNotesLayoutInput`. The REF
-  // context rides along the same way: the note flow folds each paragraph's resolved values
-  // into its break key and the notes-pass fingerprint folds the values token, so a
-  // renumbering edit repaints the notes that cite the renumbered target.
-  const notesInput =
-    options.notes &&
-    inheritNotesLayoutInput(options.notes, refFields ? { ...options, refFields } : options);
-  const controls = controlsForPass(part, options);
-  const before = options.session?.previous ?? undefined;
-  const publishInterim = interimPublisher(part, controls, allBlocks, sections, blocks);
-  const layout = yield* withAlignedProgress(
-    storyLayout({ part, revision, blocks, sections, options: optionsForBody, notes: notesInput }),
-    publishInterim
-  );
-  return finish(layout, before);
+/** The steps up to the first report that the pages in view stand, if each has all its numbers. */
+function* nearSteps(steps: LayoutSteps<unknown>, items: NearListItems): LayoutSteps<void> {
+  for (;;) {
+    const { done, value: progress } = steps.next();
+    if (done) return;
+    const covers = progress?.coversView === true;
+    if (covers && !items.stands(progress.pages)) return;
+    yield progress;
+    if (covers) return;
+  }
 }
 
 export * from './semantic-layout-exports.ts';

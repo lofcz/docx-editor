@@ -2,6 +2,8 @@ import { drainLayoutSteps, type LayoutSteps } from './layout-steps.ts';
 import { numberedParagraphsOfBlock } from './list-block-paragraphs.ts';
 export { blockHasNumberedParagraphs } from './list-block-paragraphs.ts';
 import { registerListGeometry, rememberListItemShape } from './list-marker-reuse.ts';
+import { changedRun } from './block-run.ts';
+import { NearListItems } from './near-list-items.ts';
 import { keepsBlockPlaces, numberedAfterEdit } from './numbered-blocks-carry.ts';
 import { walkStoryParagraphs } from './story-paragraph-walk.ts';
 import { mergeListIndent } from './list-indent-merge.ts';
@@ -806,6 +808,8 @@ interface LastStoryResolve {
   readonly blocks: readonly OoxmlElement[];
   readonly numberedByBlock: readonly (readonly OoxmlElement[])[];
   readonly listItems: ReadonlyMap<string, ResolvedListItem>;
+  /** A pass since then counted only the items near its edit ({@link nearListItems}). */
+  readonly behind?: boolean;
   /** The walk behind `listItems` and the numbered paragraphs it walked, for a resume. */
   readonly walk?: {
     readonly paragraphs: readonly OoxmlElement[];
@@ -886,6 +890,7 @@ function* resolveStoryListItemsStable(
   if (
     evidence?.preservesNumberedSequence &&
     last &&
+    !last.behind &&
     // A text edit can change a LISTNUM field's instruction, or give a numbered section mark
     // content or take it away; compare the walked paragraphs.
     !last.walk?.resolve.usesListNum &&
@@ -906,7 +911,12 @@ function* resolveStoryListItemsStable(
     };
     const numberedByBlock = numberedAfterEdit(blocks, last, numberedOf, sameNumberingSequence);
     if (numberedByBlock) {
-      rememberSessionResolve(memoOwner, blocks, { ...last, blocks, numberedByBlock });
+      rememberSessionResolve(memoOwner, blocks, {
+        ...last,
+        behind: false,
+        blocks,
+        numberedByBlock,
+      });
       return last.listItems;
     }
   }
@@ -955,7 +965,8 @@ function* resolveStoryListItemsStable(
     }
     return next.listItems;
   };
-  if (last && numberedSequenceUnchanged) return remember({ ...last, blocks, numberedByBlock });
+  if (last && numberedSequenceUnchanged)
+    return remember({ ...last, behind: false, blocks, numberedByBlock });
   // Resume from the first numbered paragraph that changed: an Enter in a long numbered
   // document otherwise renumbered every list item before it as well.
   const paragraphs = numberedByBlock.flat();
@@ -978,7 +989,7 @@ function* resolveStoryListItemsStable(
   // Keep the session's own map when the complete counter walk still matches.
   // Its identity lets unchanged sections keep their prepared blocks.
   if (last && previous && from === paragraphs.length && from === previous.paragraphs.length) {
-    return remember({ ...last, blocks, numberedByBlock });
+    return remember({ ...last, behind: false, blocks, numberedByBlock });
   }
   const resolve = yield* resolveListSequenceSteps(
     paragraphs,
@@ -999,6 +1010,100 @@ function* resolveStoryListItemsStable(
     walk,
   };
   return remember(next);
+}
+
+/** Items counted below an edit before the rest waits: more than the pages in view hold. */
+const NEAR_ITEMS = 256;
+
+/**
+ * `sessionListItemSteps` for the pages near an edit, or null when the whole count costs little
+ * more: when it is short, when no number moves, and when a number depends on more than the counters
+ * before it. The session still has its last whole count, and the next one goes on from there.
+ */
+export function nearListItems<T extends WithResolvedListItemsOptions>(
+  options: T,
+  flowBlocks: readonly OoxmlElement[],
+  session: LayoutSession
+): (T & { readonly numberingIndex: NumberingIndex; readonly listItems: NearListItems }) | null {
+  const last = lastStoryResolvesBySession.get(session);
+  const { styleCascade } = options;
+  const isFontAvailable = listFontAvailability(options);
+  if (
+    !last?.walk ||
+    options.listItems ||
+    options.listCounterSeed ||
+    last.rawIndex !== options.numberingIndex ||
+    last.styleCascade !== styleCascade ||
+    last.isFontAvailable !== isFontAvailable ||
+    last.walk.resolve.usesListNum ||
+    last.walk.resolve.readsNumberedSectionMarks
+  )
+    return null;
+  const { paragraphs, resolve } = last.walk;
+  if (paragraphs.length < 2 * NEAR_ITEMS) return null;
+  const blocks = listCountingBlocks(flowBlocks);
+  const run = changedRun(last.blocks, blocks);
+  const old = last.numberedByBlock.slice(run.from, run.before).flat();
+  const now = blocks
+    .slice(run.from, run.after)
+    .flatMap((block) => numberedParagraphsOfBlock(block, styleCascade));
+  if (sameNumberingSequence(now, old)) return null;
+  let from = 0;
+  for (let at = 0; at < run.from; at += 1) from += last.numberedByBlock[at]!.length;
+  const below = from + old.length;
+  if (paragraphs.length - below < 2 * NEAR_ITEMS) return null;
+  if (
+    now.some(
+      (paragraph) =>
+        listNumFieldsOf(paragraph).length > 0 ||
+        paragraphListPrelude(paragraph, styleCascade).numberedSectionMark
+    )
+  )
+    return null;
+
+  const linked = withNumberingStyleLinks(
+    options.numberingIndex ?? EMPTY_NUMBERING_INDEX,
+    styleCascade
+  );
+  const counters = createListCounterState(linked);
+  const checkpoint = Math.min(Math.floor(from / LIST_RESUME_STRIDE), resolve.states.length - 1);
+  if (checkpoint > 0) loadListCounters(counters, resolve.states[checkpoint]!);
+  const count = (paragraph: OoxmlElement) => {
+    const { numPr } = paragraphListPrelude(paragraph, styleCascade);
+    return numPr ? counters.advance(numPr.numId, numPr.ilvl) : null;
+  };
+  for (let at = Math.max(0, checkpoint) * LIST_RESUME_STRIDE; at < from; at += 1)
+    count(paragraphs[at]!);
+  const counted = new Map<string, ResolvedListItem>();
+  const near = [...now, ...paragraphs.slice(below, below + NEAR_ITEMS)];
+  for (const paragraph of near) {
+    const advanced = count(paragraph);
+    if (!advanced) continue;
+    const prelude = paragraphListPrelude(paragraph, styleCascade);
+    counted.set(
+      paragraph.id,
+      resolvedListItem(paragraph, prelude, advanced, linked, styleCascade, isFontAvailable)
+    );
+  }
+  const gone = new Set(old.map(({ id }) => id));
+  for (const { id } of near) if (counted.has(id)) gone.delete(id);
+  const listItems = new NearListItems(
+    last.listItems,
+    counted,
+    gone,
+    near[near.length - 1]!.id,
+    paragraphs[below + NEAR_ITEMS]!.id
+  );
+  lastStoryResolvesBySession.set(session, { ...last, behind: true });
+  rememberResolvedListItemsMemo(blocks, session, {
+    rawIndex: options.numberingIndex,
+    styleCascade,
+    isFontAvailable,
+    linkedIndex: linked,
+    listItems,
+  });
+  registerListGeometry(listItems, options.measurer);
+  return { ...options, numberingIndex: linked, listItems };
 }
 
 export {

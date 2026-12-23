@@ -42,6 +42,41 @@ function docx(): Uint8Array {
   });
 }
 
+const NUMBERING_REL =
+  'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering';
+
+/** One numbered list. */
+function numberedDocx(): Uint8Array {
+  const items = Array.from(
+    { length: 1100 },
+    (_, at) =>
+      '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>' +
+      `<w:r><w:t>Item ${at}</w:t></w:r></w:p>`
+  );
+  const main = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  return zipSync({
+    '[Content_Types].xml': strToU8(
+      `<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+        `<Override PartName="/word/document.xml" ContentType="${main}.document.main+xml"/>` +
+        `<Override PartName="/word/numbering.xml" ContentType="${main}.numbering+xml"/></Types>`
+    ),
+    '_rels/.rels': strToU8(
+      `<Relationships xmlns="${REL}"><Relationship Id="rId1" Type="${OD}" Target="word/document.xml"/></Relationships>`
+    ),
+    'word/_rels/document.xml.rels': strToU8(
+      `<Relationships xmlns="${REL}"><Relationship Id="rId2" Type="${NUMBERING_REL}" Target="numbering.xml"/></Relationships>`
+    ),
+    'word/numbering.xml': strToU8(
+      `<w:numbering xmlns:w="${W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>` +
+        '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>' +
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+    ),
+    'word/document.xml': strToU8(
+      `<w:document xmlns:w="${W}"><w:body>${items.join('')}<w:sectPr/></w:body></w:document>`
+    ),
+  });
+}
+
 const FN_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes';
 
 /** Several sections, with a footnote every 40 paragraphs. */
@@ -292,6 +327,50 @@ describe('pages after the screen finish in the background', () => {
       } finally {
         dispose();
       }
+    }
+  }, 60_000);
+
+  test('the numbers in view are right after each key, and all of them after a pause', async () => {
+    let state = 77;
+    const random = (below: number) => (state = (state * 48271) % 2147483647) % below;
+    const { surface, dispose } = mount(numberedDocx());
+    const markers = (of: PaginatedSurface, count: number): string[] =>
+      of
+        .layout()
+        .pages.slice(0, count)
+        .flatMap(({ fragments }) => fragments)
+        .map((block) =>
+          block.kind === 'paragraph'
+            ? `${block.marker?.text} ${block.lines[0]?.spans.map(({ text }) => text).join('')}`
+            : ''
+        );
+    try {
+      let deferred = 0;
+      for (let step = 0; step < 24; step += 1) {
+        const ids = surface.session.paragraphIds();
+        const way = random(7);
+        // At the start of an item Backspace takes its number away.
+        const position = { paragraphId: ids[random(12)]!, offset: way === 6 ? 0 : 1 };
+        surface.setSelection({ anchor: position, head: position });
+        if (way < 3) surface.splitParagraph();
+        else if (way === 3) surface.type('x');
+        else if (way === 4) surface.undo();
+        else if (way === 6) surface.deleteBackward();
+        else surface.type('many more words on this line '.repeat(9));
+        const cold = mount(surface.session.save());
+        try {
+          expect(markers(surface, 2)).toEqual(markers(cold.surface, 2));
+          if (markers(surface, 99).join() !== markers(cold.surface, 99).join()) deferred += 1;
+          if (random(6) > 0) continue;
+          await settled(surface, linesOf(cold.surface));
+          expect(markers(surface, 99)).toEqual(markers(cold.surface, 99));
+        } finally {
+          cold.dispose();
+        }
+      }
+      expect(deferred).toBeGreaterThan(5);
+    } finally {
+      dispose();
     }
   }, 60_000);
 

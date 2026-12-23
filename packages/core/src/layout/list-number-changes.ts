@@ -143,7 +143,7 @@ function editsMoveNoListNumbers(blocks: readonly OoxmlElement[]): boolean {
   }
 }
 
-function storyMovesListNumbers(blocks: readonly OoxmlElement[]): boolean {
+export function storyMovesListNumbers(blocks: readonly OoxmlElement[]): boolean {
   let moves = movingStories.get(blocks);
   if (moves === undefined) {
     // The count reads the paragraphs a hidden mark takes out of the flow, so the check does too.

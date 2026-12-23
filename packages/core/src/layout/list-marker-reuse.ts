@@ -263,18 +263,20 @@ const relabeledPages = new WeakMap<
  *
  * Returns `layout` itself when no label moved. A page that needs no change keeps its identity,
  * and a page already checked against the same list items is not walked again, so an edit that
- * renumbers nothing costs one lookup per page.
+ * renumbers nothing costs one lookup per page. Only the first `count` pages are read.
  */
 export function relabelListMarkers(
   layout: SemanticLayout,
   listItems: ReadonlyMap<string, ResolvedListItem> | undefined,
-  measurer: TextMeasurer | undefined
+  measurer: TextMeasurer | undefined,
+  count = layout.pages.length
 ): SemanticLayout {
   if (!listItems || listItems.size === 0 || !measurer) return layout;
   let checked = relabeledPages.get(listItems);
   if (!checked) relabeledPages.set(listItems, (checked = new WeakMap()));
   let pages: PageRecord[] | null = null;
-  for (let index = 0; index < layout.pages.length; index += 1) {
+  const end = Math.min(count, layout.pages.length);
+  for (let index = 0; index < end; index += 1) {
     const page = layout.pages[index]!;
     let next = checked.get(page);
     if (next === undefined) {

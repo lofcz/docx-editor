@@ -193,11 +193,13 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
   state.pages.length = count;
 
   const { flow } = state;
-  const finalize = (pages: readonly PageRecord[]): SemanticLayout =>
+  /** Pages after `completed` are those of the last layout, and keep its numbers until they stand. */
+  const finalize = (pages: readonly PageRecord[], completed: number): SemanticLayout =>
     relabelListMarkers(
       finalizePageFieldProjection({ revision, pages }),
       options.listItems,
-      options.measurer
+      options.measurer,
+      completed
     );
   flow.follow(documentOf(input, state, prepared, cited, evenAndOddHeaders));
   // A host with a frame to show takes the pages that stand and lets the pass go on after it.
@@ -227,7 +229,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
     reported = flow.filled;
     yield {
       pages: flow.pages(ready),
-      finalize,
+      finalize: (pages) => finalize(pages, ready),
       open,
       ...(coversView ? { coversView } : {}),
       ...(inTable ? { inTable } : {}),
