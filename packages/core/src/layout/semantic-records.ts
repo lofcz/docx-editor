@@ -385,6 +385,12 @@ export interface LineRecord extends LineEffectRoom, LineMarkerDrop {
    */
   readonly hangingMarkBlank?: number;
   /**
+   * The line of a table cell stands over a float, since no page has room for it below.
+   *
+   * @internal
+   */
+  readonly overFloat?: true;
+  /**
    * @internal
    * The band that character highlight (`w:highlight`) and shading (`w:rPr/w:shd`) fill when the
    * line's runs share one, in points from the line box top: the whole box under exact spacing

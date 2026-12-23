@@ -1,5 +1,6 @@
 // What the text run asks of a table, and what it tells it.
 
+import type { TableRowFragmentRecord } from '../../semantic-records.ts';
 import type { TableProfile } from '../../boxes/block-box.ts';
 import type { FlowPlace } from '../flow-token.ts';
 import type { BoxPart } from '../../boxes/block-box.ts';
@@ -67,4 +68,20 @@ export interface TableRules {
   ): TablePlaced;
   /** Null when the table has no price. */
   openingOf(profile: TableProfile, pageHeight: number): TableOpening | null;
+}
+
+/** Whether a line of the rows stands over a float, for want of room below it. */
+export function holdsLineOverFloat(
+  rows: readonly Pick<TableRowFragmentRecord, 'cells'>[] | undefined
+): boolean {
+  return (rows ?? []).some(({ cells }) =>
+    cells.some(({ blocks }) =>
+      blocks.some((block) =>
+        block.kind === 'table'
+          ? holdsLineOverFloat(block.rows)
+          : // Only the first line of a part on a page can: the page has no room for more.
+            block.lines[0]?.overFloat === true
+      )
+    )
+  );
 }

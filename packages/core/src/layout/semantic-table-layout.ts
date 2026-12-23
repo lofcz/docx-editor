@@ -534,6 +534,7 @@ function placeCellParagraph(
   // Decide the cut before publishing line ids or drawings. A widow retreat must not
   // leave side effects from a line that will actually be placed on the following page.
   const lineTops: number[] = [];
+  let isOverFloat = false;
   const hasDrawings = !!(paragraphContentFlags(paragraph) & DRAWING);
   const anchorFit = hasDrawings ? cellAnchorPageFit(paragraph, deps, top, options) : null;
   let probeY = y;
@@ -567,7 +568,10 @@ function placeCellParagraph(
         ? Math.max(lineBottom, options?.cellEndMarkMinBottom ?? lineBottom)
         : lineBottom;
     if (!cellLineFits(requiredBottom, maxBottom, probeY + skipBefore, collapseHeight, options)) {
-      if (placesOversizedLine(options, deps, lineTops.length)) lineTops.push(probeY);
+      if (placesOversizedLine(options, deps, lineTops.length)) {
+        lineTops.push(probeY);
+        isOverFloat = skipBefore > 0;
+      }
       break;
     }
     if (anchorFit?.(pendingLine, probeY + skipBefore, lineTops.length)) break;
@@ -674,6 +678,7 @@ function placeCellParagraph(
       ...(collapsed ? {} : lineEffectRoom(pendingLine)),
       ...lineMarkerDrop(pendingLine),
       ...(pendingLine.hangingMarkBlank ? { hangingMarkBlank: pendingLine.hangingMarkBlank } : {}),
+      ...(isOverFloat ? { overFloat: true as const } : {}),
       ...(pendingLine.characterFillBand && !collapsed
         ? { characterFillBand: pendingLine.characterFillBand }
         : {}),

@@ -34,7 +34,7 @@ import {
 } from './line-runs.ts';
 import type { ColumnFill, ColumnRegion, PageRoom } from './page-parts.ts';
 import { breaksBefore, collapses, dropsSpaceBelowTable, sectionMarkOf } from './section-mark.ts';
-import type { TablePlaced, TableRules } from './table-parts.ts';
+import { holdsLineOverFloat, type TablePlaced, type TableRules } from './table-parts.ts';
 
 type Retreat = PageContent['retreats'][number];
 type Ended = Pick<ColumnFill, 'end' | 'why'>;
@@ -369,6 +369,7 @@ class ColumnRun {
       table = fill();
     }
     if (table.moved) this.retreats.push('keep');
+    if (beside && holdsLineOverFloat(rowsOf(table)?.rows)) this.retreats.push('over');
     if (table.part)
       this.placed.push({
         ...table.part,
