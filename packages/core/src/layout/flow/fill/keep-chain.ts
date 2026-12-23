@@ -25,6 +25,11 @@ export interface ChainSource {
   readonly tables: TableRules | null;
   /** The height of a page's text. */
   readonly page: number;
+  /**
+   * The section has more than one column (`w:cols`, 17.6.4). A chain taller than a column then
+   * stays where it is, and no member gives lines for it.
+   */
+  readonly fitsColumn: boolean;
 }
 
 interface Price {
@@ -32,6 +37,7 @@ interface Price {
   readonly height: number;
   /** The last member that fits whole in the room and may split, in places ahead, or -1. */
   readonly splits: number;
+  readonly endsAtTable?: true;
 }
 
 /** The chain that the block at place `first` opens from its line `line` on, in the room left. */
@@ -64,7 +70,11 @@ function priced(
           ? undefined
           : openingAfter(source, at + 1, room - total - through, tablesRead + 1);
       const goesOn = typeof following === 'number';
-      return { height: total + (goesOn ? through! + following : table.height), splits };
+      return {
+        height: total + (goesOn ? through! + following : table.height),
+        splits,
+        endsAtTable: true,
+      };
     }
     const { rules: own, lines } = box.profile;
     // A forced new page drops the space after the paragraph above it.
@@ -136,10 +146,16 @@ export interface ChainStart {
 export function chainNeed(source: ChainSource, start: ChainStart): number {
   const { y, lead, rule, bottom, line } = start;
   const room = bottom - y - rule;
-  const chain = priced(source, 0, line, lead, room, Math.max(room, source.page - rule + lead));
+  const column = source.page - rule + lead;
+  const chain = priced(source, 0, line, lead, room, Math.max(room, column));
   if (!chain) return 0;
   const need = chain.height + rule;
   if (y + need <= bottom) return need;
+  if (source.fitsColumn) {
+    const alone = priced(source, 0, line, lead, column, Math.max(room, column));
+    if (!alone) return 0;
+    if (alone.height > column) return alone.endsAtTable ? need : 0;
+  }
   const { compatibilityMode } = source.rules;
   const givesLines = hasCompatibilityRule(compatibilityMode, 'keepNextGivesTailLines');
   return givesLines && chain.splits >= 0 ? 0 : need;
@@ -159,5 +175,9 @@ export function chainTailLines(
   const room = bottom - y;
   const chain = priced(source, 0, line, 0, room, Math.max(room, source.page));
   if (!chain || chain.height <= room || chain.splits !== 0) return 0;
+  if (source.fitsColumn) {
+    const alone = priced(source, 0, line, 0, source.page, Math.max(room, source.page));
+    if (!alone || alone.height > source.page) return 0;
+  }
   return widowControl ? WIDOW_LINES : 1;
 }
