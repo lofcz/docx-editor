@@ -198,9 +198,13 @@ test('a large paste paints no sheets where the view was once its caret has a pag
   const restore = setDeferredLayoutForTest(1, 0);
   try {
     const text = Array.from({ length: 900 }, (_, index) => `pasted ${index}`).join('\n');
+    // The observer heard of the sheets that stand already.
+    paints.length = 0;
     expect(surface.pasteRich(text, null)).toBe(true);
     // The pages in view stand first, and the caret is not on one of them.
     expect(paints.at(-1)!.top).toBe(0);
+    // The view is about to leave, so the sheet below it is not built for it.
+    expect(paints.at(-1)!.built).toEqual([0]);
     for (let turn = 0; turn < 2000 && surface.layout().pages.length < before + 10; turn += 1)
       await new Promise((resolve) => setTimeout(resolve, 1));
   } finally {
@@ -209,6 +213,7 @@ test('a large paste paints no sheets where the view was once its caret has a pag
   const whole = surface.layout().pages.length;
   expect(whole).toBeGreaterThan(before + 10);
   expect(scroller.scrollTop).toBeGreaterThan(600);
+  expect(paints.filter(({ top }) => top === 0).every(({ built }) => built.length === 1)).toBe(true);
   const after = paints.filter(({ pages }) => pages === whole);
   expect(after[0]!.top).toBe(scroller.scrollTop);
   expect(Math.min(...after[0]!.built)).toBeGreaterThan(2);

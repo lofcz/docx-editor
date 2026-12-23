@@ -3216,7 +3216,7 @@ export function mountPaginatedSurface(
       caretFollowPending && !disclosureScroll && currentLayout !== paintedLayout && materializedSet
         ? caretView.follow(true, 'caret', materializedSet)
         : undefined;
-    viewportSet = visiblePages(true, disclosureScroll?.top, caretPage);
+    viewportSet = sheetsNearView(disclosureScroll?.top, caretPage);
     const later = sheetsForLater(
       viewportOnly ? scrolledBy() : null,
       disclosureScroll?.top,
@@ -3381,7 +3381,7 @@ export function mountPaginatedSurface(
       canScrollWithoutMeasuringPages(currentLayout, materializedSet)
     )
       return;
-    const nextSet = visiblePages();
+    const nextSet = sheetsNearView();
     if (!step && currentLayout === paintedLayout && materializedExtent && !fontMinimumChanged()) {
       if (equalPageSets(nextSet, viewportSet)) {
         if (!waitingSheets.any()) return;
@@ -3420,6 +3420,13 @@ export function mountPaginatedSurface(
   /** Whether the caret stands on a page that the background pass still has to fill. */
   function caretPageOpen(): boolean {
     return deferredLayout.pending() && caretAt(editingLayout(), selection.head) === null;
+  }
+
+  /** The sheets that a paint is about: those on the screen, and the ones around them. */
+  function sheetsNearView(anchoredTop?: number, caretPage?: number) {
+    // The view goes to the caret once its page stands. Until then nobody gets to the sheets around.
+    const leaves = caretFollowPending && caretPageOpen();
+    return visiblePages(true, anchoredTop, caretPage, leaves ? 0 : undefined);
   }
 
   function followCaretIntoView(force = false, mode: CaretFollowMode = 'caret'): void {
