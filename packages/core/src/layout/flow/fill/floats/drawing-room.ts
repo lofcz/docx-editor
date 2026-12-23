@@ -240,6 +240,8 @@ class DrawingRoom implements FloatRoom {
     null;
   /** The page has to be filled again, because of a drawing. */
   asksAgain = false;
+  /** The paragraphs of frames that left the text run. */
+  private readonly taken = new Set<string>();
 
   constructor(
     private readonly layout: FloatLayout,
@@ -387,21 +389,36 @@ class DrawingRoom implements FloatRoom {
     block: FlowBlock,
     y: number,
     region: ColumnRegion,
-    bottomWith: BottomWithNotes
+    bottomWith: BottomWithNotes,
+    before: () => FlowBlock | undefined
   ): 'aside' | 'cut' | null {
     if (block.box.profile.kind === 'table') {
       const table = this.positioned.take(block, y, region, bottomWith);
       return table && (table === 'text' ? 'cut' : 'aside');
     }
-    const { refused } = this.known;
-    if (refused.has(block.id) || !this.frameAt(this.layout.positionOf(block.id))) return null;
-    return 'aside';
+    if (this.goesOnInText(block, before)) return null;
+    return this.frameAt(this.layout.positionOf(block.id)) ? 'aside' : null;
+  }
+
+  /** The paragraph is of a frame that stays in the text, on this page or from the one before. */
+  private goesOnInText(block: FlowBlock, before: () => FlowBlock | undefined): boolean {
+    const { layout, known } = this;
+    const frameOf = ({ id }: FlowBlock): string | undefined => {
+      const entry = layout.blockAt(layout.positionOf(id));
+      return entry?.kind === 'paragraph' ? entry.frame?.token : undefined;
+    };
+    const frame = frameOf(block);
+    if (frame === undefined || known.refused.has(block.id)) return frame !== undefined;
+    const above = before();
+    if (!above || above.section !== block.section || frameOf(above) !== frame) return false;
+    return known.refused.has(above.id) || !this.taken.has(above.id);
   }
 
   /** Holds the frame of a paragraph for its anchor. False for text that is in no frame. */
   private frameAt(index: number): boolean {
     const entry = this.layout.blockAt(index);
     if (entry?.kind !== 'paragraph' || !entry.frame) return false;
+    this.taken.add(entry.paragraph.id);
     this.frames.take(entry, index, this.layout.spaceAt(index), entry.listItem);
     return true;
   }
@@ -968,17 +985,27 @@ class DrawingRoom implements FloatRoom {
     ]);
   }
 
+  /** Frames that leave their anchor no room stay in the text, so the page is filled again. */
+  private keepInText(paragraphs: ReadonlySet<string>): void {
+    const { refused } = this.known;
+    for (const paragraph of paragraphs)
+      if (!refused.has(paragraph)) {
+        refused.add(paragraph);
+        this.asksAgain = true;
+      }
+  }
+
+  /** The text of the page ends here. A frame goes on with its anchor only where it has room. */
+  end(): void {
+    if (this.region && this.frames.waits) this.keepInText(this.frames.refusedAhead(this.region));
+  }
+
   /** The zones of the floats that came since `before`. A refused frame asks for the page again. */
   private arrivals(before: ReadonlySet<string>): readonly ExclusionZone[] {
     const arrived = new Set([...this.standing()].filter((id) => !before.has(id)));
     if (arrived.size === 0) return [];
     this.seen = null;
-    const { refused } = this.known;
-    for (const paragraph of this.frames.refused)
-      if (!refused.has(paragraph)) {
-        refused.add(paragraph);
-        this.asksAgain = true;
-      }
+    this.keepInText(this.frames.refused);
     return this.zones().filter(({ drawingNodeId: id }) => arrived.has(id));
   }
 
@@ -1321,6 +1348,7 @@ export function fillBesideDrawings<Text extends { readonly why: ColumnFill['why'
   for (;;) {
     const room = new DrawingRoom(layout, known, carried, height);
     const text = fill(room);
+    if (text.why !== 'refill') room.end();
     // Notes ask for the page again as well. That is not for this loop.
     const result = () => ({ text, ...room.close() });
     if (text.why === 'refill' && !room.asksAgain) return result();

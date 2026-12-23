@@ -97,6 +97,18 @@ const STORIES: readonly (readonly [string, number, (seed: number, mode: number) 
       ),
   ],
   [
+    'frames as high as a page',
+    24,
+    (seed, mode) =>
+      frameDocument(
+        frameBody(seed, { from: 'both', caps: true, tables: true }).replace(
+          /w:h="\d+" w:hRule="\w+"/g,
+          'w:h="4900" w:hRule="exact"'
+        ),
+        mode
+      ),
+  ],
+  [
     'pictures in the text',
     16,
     (seed, mode) => pictureDocument(floatStory(seed, ['after', 'back', 'fixed']), mode),

@@ -214,6 +214,16 @@ export class PageFrames {
     ]);
   }
 
+  /** The same, with the frames that wait for an anchor on a later page, as if it opened that. */
+  refusedAhead(region: ColumnRegion): ReadonlySet<string> {
+    if (!this.waits) return this.refused;
+    const state = this.mark();
+    this.publish({ id: 'ahead', y: 0, lines: [], region });
+    const refused = this.refused;
+    this.reset(state);
+    return refused;
+  }
+
   /** A section on the same sheet starts below the drop caps of this one. */
   get capsBottom(): number {
     return positionedFrameBottom(this.placed, this.height);

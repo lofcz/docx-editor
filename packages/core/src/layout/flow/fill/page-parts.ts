@@ -226,7 +226,9 @@ export interface FloatRoom {
     block: FlowBlock,
     y: number,
     region: ColumnRegion,
-    bottomWith: BottomWithNotes
+    bottomWith: BottomWithNotes,
+    /** The block above it. Only a frame asks. */
+    before: () => FlowBlock | undefined
   ): 'aside' | 'cut' | null;
   /**
    * A part of a paragraph stands on the page, and the floats that its lines anchor go with it.

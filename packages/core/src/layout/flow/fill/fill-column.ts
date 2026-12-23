@@ -196,7 +196,8 @@ class ColumnRun {
         !from ||
         from.row?.carried?.unbroken === true ||
         (!from.row && !from.skipped && from.offset === startOf(block).offset);
-      const taken = starts && floats?.takes(block, this.y, this.region, this.bottomWith);
+      const taken =
+        starts && floats?.takes(block, this.y, this.region, this.bottomWith, this.blockBefore);
       if (taken) {
         if (taken === 'cut') [this.after, this.opensSection] = [0, false];
         from = null;
@@ -733,6 +734,8 @@ class ColumnRun {
     const { floats, notes } = this.room;
     if (floats && notes) this.admitAll(floats.cites(anchor, this.y, this.region));
   }
+
+  private readonly blockBefore = (): FlowBlock | undefined => this.reader.peek(-1);
 
   private readonly bottomWith = (cited: readonly RowReference[]): number => {
     const { notes } = this.room;
