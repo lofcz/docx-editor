@@ -50,7 +50,31 @@ export interface BlockCursor {
   readonly facts: FlowFacts;
 }
 
+/** What the pages of a section need to know of it, apart from its blocks. */
+export interface SectionFlow {
+  /** Relative to the content box of a page of this section. */
+  readonly columns: readonly ColumnPlace[];
+  /** Lines between the columns (`w:cols/@w:sep`, ECMA-376 Part 1, 17.6.4). */
+  readonly separator: boolean;
+  /** Its left margin. On a sheet of another section its content moves by the difference. */
+  readonly left: number;
+  /** It goes on below the section before it, on the same sheet. */
+  readonly sharesSheet: boolean;
+  /** Its columns end at one height, because the next section shares the sheet. */
+  readonly balances: boolean;
+}
+
+export interface ColumnPlace {
+  readonly x: number;
+  readonly width: number;
+}
+
+/**
+ * Answers from outside the bounded look-ahead. A changed `w:sectPr` counts as a change of all
+ * blocks of its section and of the block before them, so every page that asked is filled again.
+ */
 export interface FlowFacts {
+  section(section: string): SectionFlow;
   /** The sums before a block: list numbers, note numbers, sections. */
   before(block: string): StoryFacts;
   /** The paragraph that a table positioned on the page or margin is anchored to. */
@@ -68,7 +92,6 @@ export interface PageEnvironment {
   readonly key: string;
   readonly section: string;
   readonly geometry: PageGeometry;
-  readonly columns: readonly { readonly x: number; readonly width: number }[];
   readonly variant: 'first' | 'even' | 'odd' | 'default';
   /** Room that header and footer take beyond the margins, and what they wrap. */
   readonly headerBottom: number;
@@ -95,8 +118,20 @@ export interface PlacedBox extends BoxPart {
   readonly beside?: LinesBeside;
 }
 
+/** A run of text on a page in the columns of one section. */
+export interface PageRegion {
+  readonly section: string;
+  /** Where its parts start in `placed`. */
+  readonly first: number;
+  readonly top: number;
+  readonly bottom: number;
+  readonly columns: readonly ColumnPlace[];
+  readonly separator: boolean;
+}
+
 export interface PageContent {
   readonly placed: readonly PlacedBox[];
+  readonly regions: readonly PageRegion[];
   readonly notes: readonly {
     readonly scope: string;
     readonly from: FlowPlace;
