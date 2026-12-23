@@ -107,9 +107,19 @@ function nextPosition(flow: StoryFlow, block: string, before: number | undefined
   return flow.positionOf(block);
 }
 
+/**
+ * What a part shows of its block is the same. A table shows its rows on the page and no more, so
+ * other text in the rows of another page leaves it.
+ */
+const showsSame = (left: PlacedPart, right: Pick<PlacedPart, 'block' | 'placed'>): boolean =>
+  left.block === right.block ||
+  (left.block.id === right.block.id &&
+    !!left.placed.rows &&
+    left.placed.rows === right.placed.rows);
+
 /** At most the height on the page differs. */
 const sameButHeight = (left: PlacedPart, right: PlacedPart): boolean =>
-  left.block === right.block &&
+  showsSame(left, right) &&
   left.index === right.index &&
   left.opensPage === right.opensPage &&
   sameShape(left.placed, right.placed) &&
@@ -406,8 +416,10 @@ export class PageRecords {
     for (const { part } of parts) {
       if (near && !near.has(part.placed.block)) continue;
       const position = flow.positionOf(part.placed.block);
+      const block = flow.blockAt(position);
       if (
-        flow.blockAt(position) !== part.block ||
+        !block ||
+        !showsSame(part, { block, placed: part.placed }) ||
         !sameNeighbours(source.neighboursOf(position), part.neighbours)
       )
         return false;

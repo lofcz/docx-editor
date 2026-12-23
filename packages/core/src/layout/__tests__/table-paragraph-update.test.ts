@@ -95,6 +95,7 @@ test('a letter in a cell that moves no line fills no page', () => {
     let part = read(xml, '/word/document.xml');
     const session = createLayoutSession();
     const options = { measurer, geometry, numberingIndex, compatibilityMode: seed % 3 ? 15 : 12 };
+    let { pages: before } = layoutSemanticDocument(part, 1, { ...options, session });
     const ids = cellParagraphs(layoutSemanticDocument(part, 1, { ...options, session }));
     for (let revision = 2; revision < 20; revision += 1) {
       const paragraphId = ids[random(ids.length)]!;
@@ -109,7 +110,12 @@ test('a letter in a cell that moves no line fills no page', () => {
       part = applied.part;
       keys += 1;
       const { pages } = layoutSemanticDocument(part, revision, { ...options, session });
-      if (session.story!.flow.filled === 0) still += 1;
+      if (session.story!.flow.filled === 0) {
+        still += 1;
+        // The other pages keep their records, so paint does not look at them.
+        expect(pages.filter((page, at) => page !== before[at]).length).toBeLessThan(2);
+      }
+      before = pages;
       const fresh = layoutSemanticDocument(part, revision, options);
       expect({ seed, revision, pages }).toEqual({ seed, revision, pages: fresh.pages });
     }
