@@ -454,7 +454,7 @@ function summaryOf(
   if (cached && sameThemeFonts(cached, themeFonts)) {
     return cached.summary;
   }
-  let summary: MutableSummary;
+  let summary: RenderedFontsSummary;
   if (composeFontSubtrees(subtree, depth)) {
     summary = composedSummary(subtree, themeFonts, depth);
   } else {
@@ -532,7 +532,7 @@ function composedSummary(
   subtree: OoxmlElement,
   themeFonts: DocumentThemeFonts,
   depth: number
-): MutableSummary {
+): RenderedFontsSummary {
   const children = subtree.children as readonly OoxmlNode[];
   const partOf = (child: OoxmlNode) =>
     isElement(child) ? summaryOf(child, themeFonts, depth + 1) : NO_PROFILES;
@@ -561,6 +561,8 @@ function composedSummary(
     if (compositions.size > MAX_COMPOSITIONS)
       compositions.delete(compositions.keys().next().value!);
   }
+  // Only a paragraph, a run and a table say something of their own.
+  if (subtree.localName !== 'r' && !isStyledBlock(subtree)) return parts.summary;
   const summary: MutableSummary = { profiles: new Map(parts.summary.profiles) };
   applyNode(subtree, summary, themeFonts);
   return summary;
