@@ -83,6 +83,11 @@ export function captureReadingAnchor(
   return lines.length > 0 ? { lines, scrollTop: scroller.scrollTop } : null;
 }
 
+/** Whether `layout` has the first line in view that the anchor names. */
+export function holdsReadingAnchor(layout: SemanticLayout, { lines }: ReadingAnchor): boolean {
+  return lines[0] !== undefined && lineTop(layout, lines[0].position) !== null;
+}
+
 /**
  * Scroll so the first anchored line that still exists is back at its distance from the viewport
  * top, clamped to the scroll range. Does nothing when the reader scrolled since the anchor was

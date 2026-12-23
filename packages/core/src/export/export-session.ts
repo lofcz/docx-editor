@@ -142,6 +142,14 @@ export interface OpenDocumentForExportOptions {
   readonly revisionFilter?: RevisionAuthorFilter;
   /** Line breaks of the live view to read, for a caller that also passes its measurer. @internal */
   readonly warmParagraphCache?: ParagraphLayoutCache<never>;
+  /**
+   * Pages for a reader who does not wait for the whole document: `through` names the last page
+   * they wait for, and `show` gets the layout so far once it stands. Only with `pace`. @internal
+   */
+  readonly early?: {
+    readonly through: () => number | undefined;
+    readonly show: (layout: SemanticLayout) => void;
+  };
   /** Pauses between layout steps. Without it a pass runs to its end. @internal */
   readonly pace?: LayoutPace;
   /**
@@ -731,7 +739,7 @@ export function openDocumentForExport(
           revisionAuthorFilter: effectiveViewFilter,
           showFieldCodes: false,
           bodyBlockLimit: undefined,
-          pageAfterView: undefined,
+          pageAfterView: options.early?.through,
           // Export paints every field as one unit; the painted text is the same in both modes.
           fieldResults: 'atomic',
           // Exported pages follow the document alone, never a live view's widget measurements.
@@ -747,7 +755,17 @@ export function openDocumentForExport(
       const passed = seededLayout
         ? { layout: seededLayout }
         : options.pace
-          ? await pacedLayout(recorded(steps), options.pace, unchanged, recorded)
+          ? await pacedLayout(
+              recorded(steps),
+              options.pace,
+              unchanged,
+              recorded,
+              ({ coversView, finalize, pages }) => {
+                if (!coversView || !finalize || !options.early) return;
+                const soFar = recorded(() => finalize(pages));
+                if (!layoutHasPendingImages(soFar)) options.early.show(soFar);
+              }
+            )
           : { layout: recorded(() => drainLayoutSteps(steps())) };
       if (!passed) {
         // The pass stopped halfway, so its session starts over with the new document.

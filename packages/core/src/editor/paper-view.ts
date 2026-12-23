@@ -8,10 +8,11 @@ import type { SemanticLayout } from '@docx-editor.dev/core/layout';
 import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
 import { detachDrawingUrlRegistry } from '../output/semantic-paint-drawings.ts';
 import { paintSemanticLayoutWithAuthorSlots } from '../output/semantic-paint.ts';
-import type { PaperLayout, PaperPages } from './paper-pages.ts';
+import type { PaperLayout, PaperPages, PaperReader } from './paper-pages.ts';
 import type { PaginatedSurface } from './paginated-surface-contract.ts';
 import {
   captureReadingAnchor,
+  holdsReadingAnchor,
   scrollToReadingAnchor,
   type ReadingAnchor,
 } from './surface-reading-anchor.ts';
@@ -24,10 +25,12 @@ import {
   visiblePageSet,
 } from './surface-pages.ts';
 
-/** Where the reader is: the page in the middle of the view, from 1, and the number of pages. @public */
+/** Where the reader is. @public */
 export interface PaperPlace {
+  /** The page in the middle of the view, from 1. */
   readonly page: number;
-  readonly pages: number;
+  /** The number of pages, or null while the last ones are still laid out. */
+  readonly pages: number | null;
 }
 
 /** @public */
@@ -69,6 +72,8 @@ export function mountPaperView(
   let layer = createLayer();
   let scale = options.scale;
   let shown: PaperLayout | null = null;
+  /** Pages after the shown ones are still laid out. */
+  let open = false;
   let built: ReadonlySet<number> | undefined;
   let destroyed = false;
   let frame = 0;
@@ -121,7 +126,7 @@ export function mountPaperView(
     size(layout, visible);
   }
 
-  function show(next: PaperLayout): void {
+  function show(next: PaperLayout, more = false): void {
     const keep = shown ? captureReadingAnchor(container, shown.layout, scale) : anchor;
     anchor = null;
     if (shown && shown.paint.imageUrlPort !== next.paint.imageUrlPort) {
@@ -131,6 +136,7 @@ export function mountPaperView(
       layer = createLayer();
     }
     shown = next;
+    open = more;
     // The page range exists before the scroll, so the target can be reached, and one paint follows.
     size(next.layout, undefined);
     if (keep) scrollToReadingAnchor(container, next.layout, scale, keep);
@@ -142,17 +148,26 @@ export function mountPaperView(
   let place: PaperPlace | null = null;
   function tellPlace(): void {
     if (!shown) return;
-    const pages = pagesOf(shown.layout).count;
+    const pages = open ? null : pagesOf(shown.layout).count;
     const page = viewportPage(container, shown.layout, scale) ?? 1;
     if (place?.page === page && place.pages === pages) return;
     options.onPages?.((place = { page, pages }));
   }
 
   let wanted = 0;
-  async function refresh(): Promise<void> {
+  /** The place that the reader comes from can stand long before the last page does. */
+  const readerOf = (request: number, seen: () => void): PaperReader => ({
+    holds: (layout) => !anchor || holdsReadingAnchor(layout, anchor),
+    show(paper) {
+      if (destroyed || request !== wanted) return;
+      show(paper, true);
+      seen();
+    },
+  });
+  async function refresh(seen?: () => void): Promise<void> {
     const request = (wanted += 1);
     try {
-      const next = await pages.settled(true);
+      const next = await pages.settled(true, shown || !seen ? undefined : readerOf(request, seen));
       if (!destroyed && request === wanted && next !== shown) show(next);
     } catch (error) {
       if (!destroyed && request === wanted) options.onError?.(error);
@@ -173,7 +188,7 @@ export function mountPaperView(
   const resized = Resize && scroller ? new Resize(onScroll) : null;
   if (scroller) resized?.observe(scroller);
   const unsubscribe = pages.subscribe(() => void refresh());
-  const ready = refresh();
+  const ready = new Promise<void>((resolve) => void refresh(resolve).then(resolve));
 
   return {
     ready,

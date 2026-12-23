@@ -38,6 +38,14 @@ export interface PaperLayout {
   readonly authorSlots: ReadonlyMap<string, number>;
 }
 
+/** A reader who wants to see one place before all pages are laid out. @internal */
+export interface PaperReader {
+  /** Whether the pages so far hold that place. */
+  holds(layout: SemanticLayout): boolean;
+  /** Those pages. More follow with the finished layout. */
+  show(paper: PaperLayout): void;
+}
+
 /** Consecutive pages: the position of the first one, from 0, and how many. @public */
 export interface PaperRange {
   readonly from: number;
@@ -57,8 +65,11 @@ export interface PaperPages {
   layout(options?: { readonly urgent?: boolean }): Promise<SemanticLayout>;
   /** The last finished pages, when they still match the document. */
   current(): SemanticLayout | null;
-  /** The pages with their fonts and pictures, for a view that paints them. @internal */
-  settled(urgent: boolean): Promise<PaperLayout>;
+  /**
+   * The pages with their fonts and pictures, for a view that paints them. A `reader` sees the
+   * place it asks for as soon as that stands; the rest then waits for idle time. @internal
+   */
+  settled(urgent: boolean, reader?: PaperReader): Promise<PaperLayout>;
   /**
    * Build every page, or those of `range`, in `target`, a document that holds nothing else, with
    * the fonts of the editor. Resolves when fonts and pictures are ready to print.
@@ -70,6 +81,8 @@ export interface PaperPages {
   dispose(): void;
 }
 
+/** Pages that a reader waits for at once, when the place is not on the ones so far. */
+const PAGES_FURTHER = 4;
 /** How long one slice of layout may run while somebody waits for the pages. */
 const URGENT_SLICE_MS = 40;
 /** The slice where the browser has no idle callback, and the longest wait for idle time. */
@@ -104,6 +117,7 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
   } | null = null;
   const listeners = new Set<() => void>();
   let urgent = 0;
+  let waiting: { readonly reader: PaperReader; through: number; shown(): void } | null = null;
   let disposed = false;
 
   const paperPackage = (): OoxmlPackage => {
@@ -173,6 +187,20 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       ...(fieldDate ? { fieldDate } : {}),
       resourceTimeoutMs: LAYOUT_LIMIT_MS,
       pace: pause,
+      early: {
+        through: () => waiting?.through,
+        show(layout) {
+          if (!waiting) return;
+          const { reader, shown } = waiting;
+          if (!reader.holds(layout)) {
+            waiting.through = layout.pages.length + PAGES_FURTHER;
+            return;
+          }
+          waiting = null;
+          shown();
+          reader.show(paperOf(layout, exporting?.images ?? null));
+        },
+      },
     });
     if (!opened.ok) throw new Error(`The paper pages did not open: ${opened.reason}`);
     const paper = opened.session;
@@ -246,8 +274,15 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
   };
 
   let working: Promise<PaperLayout> | null = null;
-  const settled = async (soon: boolean): Promise<PaperLayout> => {
-    if (soon) urgent += 1;
+  const settled = async (soon: boolean, reader?: PaperReader): Promise<PaperLayout> => {
+    let hurry = soon;
+    if (hurry) urgent += 1;
+    const calm = () => {
+      if (hurry) urgent -= 1;
+      hurry = false;
+    };
+    const own = reader ? { reader, through: 0, shown: calm } : null;
+    if (own) waiting = own;
     try {
       surface.flushPendingInput();
       working ??= run().finally(() => {
@@ -255,7 +290,8 @@ function createPaperPages(surface: PaginatedSurface, source: PaperSource): Paper
       });
       return await working;
     } finally {
-      if (soon) urgent -= 1;
+      calm();
+      if (waiting === own) waiting = null;
     }
   };
 

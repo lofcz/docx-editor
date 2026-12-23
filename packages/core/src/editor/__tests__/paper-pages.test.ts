@@ -266,3 +266,51 @@ test('fonts that come under new names repaint the paper and keep its lines', asy
   expect(before.paint.fontAlias?.('Inter')).toBe('first');
   expect(after.paint.fontAlias?.('Inter')).toBe('second');
 });
+
+const BOOK = Array.from({ length: 1600 }, (_, index) => paragraph(`Paragraph ${index}`)).join('');
+
+test('a reader sees their place in a long document before its last pages stand', async () => {
+  const { pages } = open(BOOK);
+  pages.setProjection(capitals);
+  const seen: string[][] = [];
+  const whole = await pages.settled(true, {
+    holds: (layout) => textOf(layout).some((text) => text.includes('PARAGRAPH 700')),
+    show: ({ layout }) => void seen.push(textOf(layout)),
+  });
+  const all = textOf(whole.layout);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]!.length).toBeLessThan(all.length);
+  expect(seen[0]!.join()).toContain('PARAGRAPH 700|');
+  // What is shown early is final.
+  expect(all.slice(0, seen[0]!.length)).toEqual(seen[0]!);
+  expect(all.join('|').match(/PARAGRAPH/g)).toHaveLength(1600);
+});
+
+test('a place that is not on paper waits for all pages', async () => {
+  const { pages } = open(BOOK);
+  pages.setProjection(capitals);
+  let shown = 0;
+  await pages.settled(true, { holds: () => false, show: () => (shown += 1) });
+  expect(shown).toBe(0);
+});
+
+test('the print view of a long document names the number of pages once it is known', async () => {
+  const { surface, pages } = open(BOOK);
+  pages.setProjection(capitals);
+  const scroller = document.createElement('div');
+  scroller.className = 'docx-editor__scroll-container';
+  document.body.append(scroller);
+  const counts: (number | null)[] = [];
+  const view = mountPaperView(surface, pages, scroller, {
+    scale: 1,
+    onPages: ({ pages: count }) => void counts.push(count),
+  });
+  await view.ready;
+  expect(counts).toEqual([null]);
+  expect(scroller.querySelector('.docx-page')!.textContent).toContain('PARAGRAPH 0');
+  const { layout } = await pages.settled(true);
+  await Promise.resolve();
+  expect(counts).toEqual([null, layout.pages.length]);
+  view.destroy();
+  scroller.remove();
+});
