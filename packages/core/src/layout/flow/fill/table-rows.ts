@@ -391,7 +391,7 @@ function carriedOf(
 function placedOf(
   block: string,
   from: FlowPlace | null,
-  { fragment, y, next, wraps }: TableRun,
+  { fragment, y, next, wraps, newPage }: TableRun,
   end: FlowPlace | null,
   positioned: PositionedRun | null = null
 ): TablePlaced {
@@ -410,5 +410,6 @@ function placedOf(
     end,
     endsPage: false,
     moved: next !== null && fragment === null,
+    ...(newPage ? { newPage } : {}),
   };
 }

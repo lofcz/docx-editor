@@ -47,6 +47,8 @@ export interface TableRun {
   readonly next: 'table' | TablePageOpening | null;
   /** The last row that the decisions of this page read; no end when they read past the table. */
   readonly through: number;
+  /** What comes next asks for a new page. The next column does not do. */
+  readonly newPage?: true;
   /** Text runs beside the last part of a positioned table that broke. */
   readonly wraps?: true;
 }
@@ -162,6 +164,7 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
   let fragment: BlockFragmentRecord | null = null;
   let next: TableRun['next'] = null;
   let wraps = false;
+  let newPage = false;
   let horizon: Pick<ReadHorizon, 'through'> | null = null;
   // The paginator advances after it paused, so the room is already that of the next page.
   const advance = (): void => {
@@ -176,7 +179,8 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     contentHeight: () => here().bottom,
     unreservedContentHeight: () => here().pageBottom ?? here().bottom,
     advanceColumn: advance,
-    advancePage: advance,
+    // Its own function: `movesOn` tells the two apart.
+    advancePage: () => advance(),
     pageHoldsContent: holdsContent,
     regionHoldsContent: holdsContent,
     anchorFrames: () => framesIn(here()).frames,
@@ -192,8 +196,9 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
     get stackTop() {
       return here().stackTop;
     },
-    leavesPage: (opening) => {
+    leavesPage: (opening, asksPage) => {
       next = opening;
+      newPage = asksPage === true;
     },
     readsRows: (read) => {
       horizon = read;
@@ -232,12 +237,14 @@ export function tablePages(content: TableContent, start: TableRunStart | null): 
       room = given;
       fragment = null;
       wraps = false;
+      newPage = false;
       content.begin(part);
       const opens = run();
       const placed = fragment as TableFragmentRecord | null;
       return {
         ...{ fragment: placed, y: flow.cursorY, next: opens, through: lastRead(placed, opens) },
         ...(wraps ? { wraps: true as const } : {}),
+        ...(opens && newPage ? { newPage: true as const } : {}),
       };
     },
   };

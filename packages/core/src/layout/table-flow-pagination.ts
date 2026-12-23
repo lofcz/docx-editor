@@ -376,7 +376,7 @@ export function* paginateTableInFlowSteps(
   ): Generator<void> {
     closeTableFragment();
     if (flow.leavesPage) {
-      flow.leavesPage(openingRow!(repeat));
+      flow.leavesPage(openingRow!(repeat), newPage);
       yield;
     }
     if (newPage) flow.advancePage();

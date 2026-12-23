@@ -102,8 +102,9 @@ export interface TableFlowCursor {
    * The rows of this page are placed and published, and `next` opens the page after it: a row,
    * or the table as a whole when none of it stands here. The paginator pauses here, before it
    * advances: a flow that fills one page stops, or goes on with the room of the next page.
+   * `newPage`: it asks for a page (`w:pageBreakBefore`), and another column does not do.
    */
-  readonly leavesPage?: (next: TablePageOpening | 'table') => void;
+  readonly leavesPage?: (next: TablePageOpening | 'table', newPage?: boolean) => void;
   /** The rows as boxes apart from the page, for a flow that fills one page. */
   readonly rowBoxes?: RowBoxesOfTable;
   /** How far into the table the decisions read, as the pagination goes on. */

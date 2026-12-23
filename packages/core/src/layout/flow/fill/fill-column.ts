@@ -385,7 +385,7 @@ class ColumnRun {
     }
     this.y = this.lowest = table.y;
     this.rowsEnd = this.endOfRows(table) ?? this.rowsEnd;
-    if (table.end) return { end: token(table.end), why: 'full' };
+    if (table.end) return { end: token(table.end), why: table.newPage ? 'page-break' : 'full' };
     return table.endsPage ? this.afterBlock('full') : undefined;
   }
 

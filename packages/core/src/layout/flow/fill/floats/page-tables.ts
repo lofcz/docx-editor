@@ -541,7 +541,7 @@ export class PageTables {
 const wrapOf = (
   { anchorId, float, sourceIndex }: PositionedTableAnchor,
   { column }: ColumnRegion
-): PositionedRun['wrap'] => ({
+): NonNullable<PositionedRun['wrap']> => ({
   ...{ anchorId, float },
   columnIndex: column,
   sourceOrder: sourceIndex,

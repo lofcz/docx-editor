@@ -10,11 +10,11 @@ import { firstRowContentDeps } from './table-fragment-content-insets.ts';
 
 /** The table moves on to the next column or page before a row of it stands on this one. */
 export function* movesOn(
-  { leavesPage }: Pick<TableFlowCursor, 'leavesPage'>,
+  { leavesPage, advancePage }: Pick<TableFlowCursor, 'leavesPage' | 'advancePage'>,
   advance: () => void
 ): Generator<void> {
   if (leavesPage) {
-    leavesPage('table');
+    leavesPage('table', advance === advancePage);
     yield;
   }
   advance();
