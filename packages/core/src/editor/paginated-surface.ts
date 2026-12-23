@@ -653,6 +653,9 @@ export function mountPaginatedSurface(
         : activeNote
           ? noteCaretHost(pagesLayer, activeNote.id, notePageIndex)
           : null;
+      // A chosen object shows its frame, not an insertion point as tall as itself. Text that is
+      // edited inside a shape keeps its caret.
+      const objectSelected = drawingIntent.kind === 'pointer' && !textboxEditing?.active();
       return {
         layout: editingLayout(),
         selection: hiddenMarks.shownSelection(selection),
@@ -688,8 +691,8 @@ export function mountPaginatedSurface(
         // Viewing selects text but has nowhere to type: the native highlight, never a caret.
         // Selected cells (`w:tc`, 17.4.65) are their own highlight: an insertion point in
         // one of them would claim a text position that the selection does not have.
-        suppress: editingMode === 'view' || cellSelection !== null,
-        hideNativeCaret: cellSelection !== null,
+        suppress: editingMode === 'view' || cellSelection !== null || objectSelected,
+        hideNativeCaret: cellSelection !== null || objectSelected,
       };
     }
   );
@@ -720,7 +723,10 @@ export function mountPaginatedSurface(
   /** Move the intent and report once when it changes — the flip is observable state. */
   function setDrawingIntent(next: DrawingSelectionIntent, report: boolean): void {
     if (drawingSelectionIntentKey(next) === drawingSelectionIntentKey(drawingIntent)) return;
+    const caretMoves = (next.kind === 'pointer') !== (drawingIntent.kind === 'pointer');
     drawingIntent = next;
+    // The selection can keep its offset, and then nothing else repaints the caret.
+    if (caretMoves) caret.update();
     // Some transitions land on the exact offsets the selection already holds — a press on
     // the drawing at the untouched mount caret adopts an equal selection and publishes
     // nothing — so the flip must report itself for hosts to show or hide the ring.
