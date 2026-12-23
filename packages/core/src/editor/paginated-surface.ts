@@ -4775,7 +4775,7 @@ export function mountPaginatedSurface(
       linkedPictures: linkedPictures !== null,
     }),
     loadLinkedPictures: (sources) => linkedPictures?.load(sources),
-    restoreWholeCut(text, html) {
+    restoreWholeCut(text, html, stage) {
       flushPendingInputAndLayout();
       if (bodySelection.sameCopy(text, html)) return true;
       const cut = bodySelection.cutSource(text, html);
@@ -4783,9 +4783,16 @@ export function mountPaginatedSurface(
       const { paragraphId, offset } = cut.end;
       const mark = { paragraphId, start: offset, end: offset };
       const restore = () =>
-        applyOps([], selectionMark(), mark, { kind: 'body' }, true, [
-          (pkg) => withPart(pkg, cut.part),
-        ]);
+        applyOps(
+          [],
+          selectionMark(),
+          mark,
+          { kind: 'body' },
+          true,
+          [(pkg) => withPart(pkg, cut.part)],
+          undefined,
+          stage
+        );
       formatBatch.restored(session.packageRevision() + 1);
       return commit(restore, () => collapsedAt(cut.end)) === null;
     },
@@ -5743,7 +5750,7 @@ export function mountPaginatedSurface(
 
     copyFlavours: () => copyFlavoursNow(),
     ...createFragmentMove({ ...clipboardDeps, moveCut, copyFlavoursNow }),
-    pasteRich: (text: string, html: string | null, rtf?: string) => pasteRichNow(text, html, rtf),
+    pasteRich: pasteRichNow,
     ...refusalLog.reads,
     armForcePlainPaste,
 

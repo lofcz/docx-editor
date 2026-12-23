@@ -841,8 +841,18 @@ export interface PaginatedSurface
    *
    * `rtf` is the `text/rtf` of the same clipboard. A word processor's HTML only names its
    * pictures, and their bytes are in the RTF.
+   *
+   * `stage` completes a pasted fragment inside its own transaction, as
+   * {@link TreeApplyOptions.stage} does for operations: one layout and one undo step hold both.
+   * It does not run when the paste lands as plain text. When it throws, the fragment is refused,
+   * the paste goes on with the next flavour, and the error is thrown once the paste is done.
    */
-  pasteRich(text: string, html: string | null, rtf?: string): boolean;
+  pasteRich(
+    text: string,
+    html: string | null,
+    rtf?: string,
+    stage?: import('@docx-editor.dev/core/binding').TreeApplyOptions['stage']
+  ): boolean;
   /**
    * How many refusals the surface has published. Read it before a call, and pass it to
    * {@link PaginatedSurface.refusalSince} after: the call's own refusal, whatever else
