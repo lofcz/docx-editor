@@ -35,7 +35,7 @@ import {
   findCustomXmlDataPart,
   withCustomXmlDataPart,
 } from '../package/custom-xml-part.ts';
-import { contentControlsIn } from '../package/content-control-nodes.ts';
+import { contentControlsIn, contentControlSummary } from '../package/content-control-nodes.ts';
 import { parentNodeOf } from '../package/ooxml-edit.ts';
 import type { OoxmlPackage } from '../package/ooxml-package.ts';
 import type { TreeDocumentStore, TreeModelChange } from './tree-store.ts';
@@ -540,7 +540,7 @@ export function customNodePayloadsByControl(
 ): ReadonlyMap<string, CustomNodePayloadRead> {
   const found = new Map<string, CustomNodePayloadRead>();
   const story = pkg.parts.get(storyPartName);
-  if (!story) return found;
+  if (!story || !contentControlSummary(story.root).binds) return found;
   const nodesByStore = customXmlStoreNodes(pkg, dataOwnerPartName);
   if (nodesByStore.length === 0) return found;
   for (const entry of contentControlsIn(story.root)) {

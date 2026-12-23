@@ -477,7 +477,7 @@ function rebuildSpine(
   }
   const root = current as OoxmlElement;
   carryElementTreeKeys(path, rebuilt, replacement);
-  carryControlsAcrossTextEdit(path, replacement, root);
+  carryControlsAcrossTextEdit(path, replacement, root, undefined, rebuilt);
   stealSpinePatchedIndex(part.root, root, rebuilt, path[path.length - 1]!, replacement);
   return Object.freeze({ ...part, root });
 }

@@ -4,6 +4,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
   contentControlsIn,
+  contentControlSummary,
+  countContentControlScansForTest,
   MAX_CONTENT_CONTROL_NESTING,
 } from '../package/content-control-nodes.ts';
 import { bodyStoryRoot, readOoxmlPart, storyParagraphs, type OoxmlPart } from '../index.ts';
@@ -104,6 +106,27 @@ describe('contentControlsIn default-option cache', () => {
     expect(next[0]!.node).not.toBe(controls[0]!.node);
     expect(next).toEqual(contentControlsIn(inside.root, {}));
     expect(contentControlsIn(part.root)).toBe(controls);
+  });
+
+  test('typing inside nested controls scans no control again', () => {
+    const control = (properties: string, content: string) =>
+      `<w:sdt><w:sdtPr>${properties}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+    const text = '<w:p><w:r><w:t>text</w:t></w:r></w:p>';
+    let part = parseDoc(
+      control('<w:tag w:val="a"/>', control('<w:lock w:val="sdtLocked"/>', text) + text) +
+        control('<w:tag w:val="b"/>', text)
+    );
+    contentControlsIn(part.root);
+    expect(contentControlSummary(part.root)).toEqual({ binds: false, locks: true });
+    const paragraphs = storyParagraphs(bodyStoryRoot(part)!).map(({ id }) => id);
+    for (const paragraphId of [...paragraphs, ...paragraphs]) {
+      part = apply(part, { op: 'insertText', paragraphId, offset: 1, text: 'x' });
+      const scans = countContentControlScansForTest(() => {
+        expect(contentControlSummary(part.root)).toEqual({ binds: false, locks: true });
+      });
+      expect(scans).toBe(0);
+      expect(contentControlsIn(part.root)).toEqual(contentControlsIn(part.root, {}));
+    }
   });
 
   test('same root returns the cached array on a second default call', () => {

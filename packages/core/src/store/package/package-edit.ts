@@ -979,6 +979,7 @@ export function validatePackageInvariantsSince(
   previous: OoxmlPackage,
   next: OoxmlPackage
 ): PackageInvariantResult {
+  if (sameShell(previous, next)) return { ok: true };
   const result = validatePackageInvariants(next);
   if (result.ok) return result;
   const before = validatePackageInvariants(previous);
@@ -986,6 +987,19 @@ export function validatePackageInvariantsSince(
   const known = new Set(before.issues.map(issueKey));
   const issues = result.issues.filter((issue) => !known.has(issueKey(issue)));
   return issues.length === 0 ? { ok: true } : { ok: false, issues };
+}
+
+/** Whether two versions have the same part names, relationships and content types: text changed. */
+function sameShell(previous: OoxmlPackage, next: OoxmlPackage): boolean {
+  if (
+    previous.relationships !== next.relationships ||
+    previous.contentTypes !== next.contentTypes ||
+    previous.partBytes !== next.partBytes ||
+    previous.parts.size !== next.parts.size
+  )
+    return false;
+  for (const name of next.parts.keys()) if (!previous.parts.has(name)) return false;
+  return true;
 }
 
 function issueKey(issue: PackageInvariantIssue): string {

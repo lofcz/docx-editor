@@ -16,7 +16,11 @@
 // control this engine treats as bound and does not sweep, which is the fail-closed answer: a
 // payload nothing recognizes is left alone rather than deleted.
 
-import { controlAccessProperties, contentControlsIn } from './content-control-nodes.ts';
+import {
+  contentControlsIn,
+  contentControlSummary,
+  controlAccessProperties,
+} from './content-control-nodes.ts';
 import { isValidXmlText } from './sinks.ts';
 import { customXmlLabelXPath, customXmlPrefixMappings } from './custom-xml-nodes.ts';
 import type { CustomXmlDataPart } from './custom-xml-part.ts';
@@ -112,6 +116,7 @@ function sameStore(left: string, right: string): boolean {
  */
 export function boundCustomXmlNodeIds(part: OoxmlPart, storeItemId: string): Set<string> {
   const found = new Set<string>();
+  if (!contentControlSummary(part.root).binds) return found;
   for (const entry of contentControlsIn(part.root)) {
     const id = boundCustomXmlNodeIdOf(entry.node, storeItemId);
     if (id !== null) found.add(id);

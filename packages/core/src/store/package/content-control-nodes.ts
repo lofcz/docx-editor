@@ -675,18 +675,20 @@ export function carryEmptyContentControlsAcrossRunPropertyEdit(
 /**
  * Editing w:t (CT_Text, ECMA-376 Part 1 §17.3.3.31) or splitting a control-free
  * w:p (CT_P, §17.3.1.22) preserves sibling w:sdt nodes (CT_SdtBlock or
- * CT_SdtRun, §§17.5.2.29 and 17.5.2.31). A rebuilt ancestor control needs
- * a fresh entry. Use only on the unique-id path, where siblings keep identity.
+ * CT_SdtRun, §§17.5.2.29 and 17.5.2.31). A rebuilt ancestor control gets
+ * a fresh entry in the same place. Use only on the unique-id path, where siblings keep identity.
  * @internal
  */
 export function carryControlsAcrossTextEdit(
   path: readonly OoxmlNode[],
   replacement: OoxmlNode | null,
   root: OoxmlElement,
-  tail?: OoxmlElement
+  tail?: OoxmlElement,
+  /** The new ancestors of the edited node, from its parent to the root. */
+  rebuilt?: readonly OoxmlElement[]
 ): void {
   const entries = defaultContentControlsInCache.get(path[0]!);
-  if (!entries || path.some((node) => node.kind === 'contentControl')) return;
+  if (!entries) return;
   const old = path[path.length - 1]!;
   if (
     (old.kind === 'textValue' && replacement?.kind === 'textValue') ||
@@ -696,8 +698,67 @@ export function carryControlsAcrossTextEdit(
       contentControlsIn(replacement).length === 0 &&
       (!tail || contentControlsIn(tail).length === 0))
   ) {
-    defaultContentControlsInCache.set(root, entries);
+    const next = entriesAcrossPath(entries, path, rebuilt);
+    if (next) defaultContentControlsInCache.set(root, next);
   }
+}
+
+/** `entries` with the controls on `path` replaced by those that the edit rebuilt. */
+function entriesAcrossPath(
+  entries: readonly ContentControlEntry[],
+  path: readonly OoxmlNode[],
+  ancestors: readonly OoxmlElement[] | undefined
+): readonly ContentControlEntry[] | null {
+  const rebuilt = new Map<OoxmlNode, OoxmlContentControlNode>();
+  for (let depth = 0; depth < path.length - 1; depth += 1) {
+    const before = path[depth]!;
+    if (before.kind === 'contentControlProperties') return null;
+    if (before.kind !== 'contentControl') continue;
+    const after = ancestors?.[path.length - 2 - depth];
+    if (after?.kind !== 'contentControl' || after.id !== before.id) return null;
+    rebuilt.set(before, after);
+  }
+  if (rebuilt.size === 0) return entries;
+  const next = freezeContentControlEntries(
+    entries.map((entry) =>
+      rebuilt.has(entry.node) || entry.ancestors.some((control) => rebuilt.has(control))
+        ? {
+            node: rebuilt.get(entry.node) ?? entry.node,
+            depth: entry.depth,
+            ancestors: entry.ancestors.map((control) => rebuilt.get(control) ?? control),
+          }
+        : entry
+    )
+  );
+  // The edit is inside the content of these controls. Their properties are the same nodes.
+  const summary = controlSummaries.get(entries);
+  if (summary) controlSummaries.set(next, summary);
+  return next;
+}
+
+/** What the properties of a story's controls say together. */
+export interface ContentControlSummary {
+  /** A control states a `w:dataBinding` (CT_DataBinding, §17.5.2.6). */
+  readonly binds: boolean;
+  /** A control states a `w:lock` other than `unlocked` (§17.5.2.23). */
+  readonly locks: boolean;
+}
+
+const controlSummaries = new WeakMap<readonly ContentControlEntry[], ContentControlSummary>();
+
+/** Kept while text changes, so a reader of rare properties does not ask every control. */
+export function contentControlSummary(root: OoxmlNode): ContentControlSummary {
+  const entries = contentControlsIn(root);
+  let summary = controlSummaries.get(entries);
+  if (!summary) {
+    const all = entries.map(({ node }) => controlAccessProperties(node));
+    summary = {
+      binds: all.some(({ dataBinding }) => dataBinding !== undefined),
+      locks: all.some(({ lock }) => lock !== 'unlocked'),
+    };
+    controlSummaries.set(entries, summary);
+  }
+  return summary;
 }
 
 let controlScans: { count: number } | null = null;

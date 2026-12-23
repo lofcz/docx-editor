@@ -11,6 +11,7 @@ import {
   bindingLocksContent,
   controlAccessProperties,
   contentControlsIn,
+  contentControlSummary,
   lockForbidsEdit,
   resolveContentControlLock,
 } from '../store/package/content-control-nodes.ts';
@@ -230,7 +231,8 @@ function storyControlFacts(part: OoxmlPart): StoryControlFacts {
   if (cached) return cached;
   let bound = false;
   let contentLock = false;
-  for (const entry of contentControlsIn(part.root)) {
+  const { binds, locks } = contentControlSummary(part.root);
+  for (const entry of binds || locks ? contentControlsIn(part.root) : []) {
     const properties = controlAccessProperties(entry.node);
     bound ||= bindingLocksContent(properties);
     contentLock ||= lockForbidsEdit(properties.lock);
