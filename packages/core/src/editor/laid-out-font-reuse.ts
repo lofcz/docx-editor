@@ -58,6 +58,9 @@ function answerOf(
  * measured (`usedFontFacesOf`); undefined when they are not known, or when a held pick changes
  * the face of laid-out text (`font-pick-hold.ts`).
  *
+ * The epochs of the two configurations do not count: a resolver's first answer states its own, and
+ * the answers joined to it state the load's. The faces themselves are compared, by their bytes.
+ *
  * Measured the same means: the same shaper, fallback measurer, default font, and language, the same
  * glyph fallback families, and the same face for each laid-out face and for each glyph fallback
  * face in each laid-out weight and style. A face that the shaping has no bytes for is measured
@@ -73,9 +76,8 @@ export function laidOutFontProducer(
 ): string {
   if (!previous || !faces || faces.length >= MAX_USED_FONT_FACES) return next.producer;
   if (sameShaper(previous.producer) !== sameShaper(next.producer)) return next.producer;
-  const { defaultFont, language, epoch } = next.fonts;
+  const { defaultFont, language } = next.fonts;
   if (
-    epoch !== previous.fonts.epoch ||
     language !== previous.fonts.language ||
     defaultFont.family !== previous.fonts.defaultFont.family ||
     defaultFont.sizeHalfPoints !== previous.fonts.defaultFont.sizeHalfPoints

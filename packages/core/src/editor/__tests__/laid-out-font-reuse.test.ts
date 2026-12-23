@@ -56,6 +56,15 @@ describe('laidOutFontProducer', () => {
     expect(laidOutFontProducer(before, next, laidOut)).toBe(before.producer);
   });
 
+  test('answers with different epochs and the same faces keep the producer', () => {
+    const next = {
+      shaping: shapingOf({ 'Base Face': 'base', 'Late Face': 'late' }),
+      fonts: { ...fonts(), epoch: 0 },
+      producer: producer('two', 2),
+    };
+    expect(laidOutFontProducer(before, next, laidOut)).toBe(before.producer);
+  });
+
   test('a new face for laid-out text, or for its default family, takes the new producer', () => {
     const changed = {
       shaping: shapingOf({ 'Base Face': 'other' }),
