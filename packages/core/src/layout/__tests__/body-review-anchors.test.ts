@@ -105,7 +105,7 @@ test('a point at the end of a repeated table heading stays on its first page', (
   expect(reviewPosition(anchors.get('header')!, 'header', 6)).toEqual({ pageIndex: 0, y: 50 });
 });
 
-test('tracked width edits reuse unchanged body anchors without reading table rows', () => {
+test('the body anchors after tracked edits in a table are those of a fresh layout', () => {
   const cell = '<w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>';
   const part = load(
     '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>' +
@@ -123,10 +123,9 @@ test('tracked width edits reuse unchanged body anchors without reading table row
   const cache = createParagraphLayoutCache();
   let layout = lay(part, 15, { session, cache });
   const id = paragraphFragmentsOf(layout.pages[0]!)[3]!.paragraphId;
-  let reused = 0;
   for (const author of ['Alice', 'Bob', 'Carol']) {
-    const before = layout;
-    const previous = before.pages.map(bodyReviewAnchors);
+    // The pages before the edit are read too: what they hold must not reach the pages after it.
+    layout.pages.forEach(bodyReviewAnchors);
     expect(
       store.transact((tx) =>
         tx.apply({
@@ -141,27 +140,9 @@ test('tracked width edits reuse unchanged body anchors without reading table row
     layout = lay(store.part, 15, { session, cache });
     const fresh = lay(store.part, 15);
     for (const [index, page] of layout.pages.entries()) {
-      const known = bodyReviewAnchors(page);
       compare(page, fresh.pages[index]!);
-      if (page !== before.pages[index] && known === previous[index]) {
-        reused++;
-        const table = page.fragments.find((block) => block.kind === 'table')!;
-        const descriptor = Object.getOwnPropertyDescriptor(table, 'rows')!;
-        Object.defineProperty(table, 'rows', {
-          configurable: true,
-          get() {
-            throw Error('Unexpected rows read');
-          },
-        });
-        try {
-          expect(bodyReviewAnchors(page)).toBe(previous[index]);
-        } finally {
-          Object.defineProperty(table, 'rows', descriptor);
-        }
-      }
     }
   }
-  expect(reused).toBeGreaterThan(0);
   expect(
     store.transact((tx) => tx.apply({ op: 'splitParagraph', paragraphId: id, offset: 2 })).ok
   ).toBe(true);

@@ -1,7 +1,7 @@
 // The break-cache key inputs of one cell paragraph, apart from the exclusion token.
 //
-// One builder for cell placement and for row geometry reuse: reuse is sound only while every
-// part here matches the placement that measured the line. Width is the one input left out.
+// One builder for the placement of a cell and for the lines that it remembers: they may stand
+// again only while every part here matches the placement that measured them. Width is left out.
 
 import type { OoxmlElement, OoxmlProperty } from '@docx-editor.dev/core/store';
 import { withDrawingContext, type ParagraphKeyInputs } from './layout-cache.ts';
@@ -39,9 +39,9 @@ export function cellBreakKeyParts(
 }
 
 /**
- * `sameCellBreakKeyParts(cellBreakKeyParts(...), known)` without building the parts. Row
- * geometry reuse asks this for every moved cell. Keep it in step with `cellBreakKeyParts`;
- * `cell-break-key-match.test.ts` fails when a part is added to one and not the other.
+ * Whether `cellBreakKeyParts` would give `known`, without building the parts: every cell of one
+ * line asks. Keep it in step with `cellBreakKeyParts`; `cell-break-key-match.test.ts` fails when
+ * a part is added to one and not the other.
  */
 export function cellBreakKeyPartsMatch(
   paragraph: OoxmlElement,
@@ -61,13 +61,6 @@ export function cellBreakKeyPartsMatch(
     known.cellEndMark === cellEndMark &&
     known.rowsClearOutOfCellFloats === rowsClearOutOfCellFloats
   );
-}
-
-/** True when every part matches; new parts are compared without a change here. */
-export function sameCellBreakKeyParts(a: CellBreakKeyParts, b: CellBreakKeyParts): boolean {
-  for (const key of Object.keys(a) as (keyof CellBreakKeyParts)[])
-    if (a[key] !== b[key]) return false;
-  return true;
 }
 
 export function cellBreakKeyInputs(

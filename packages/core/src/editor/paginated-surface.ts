@@ -1,7 +1,5 @@
 import { createSurfaceAutomation } from './surface-automation.ts';
 import { withParagraphAppearance } from '../layout/paragraph-appearance.ts';
-import { KeptPages } from '../layout/kept-pages.ts';
-import { layoutOfTextChange, type KeptPagesHost } from './surface-kept-pages.ts';
 import { createFrameTurn } from './surface-frame-turn.ts';
 import { createPaintTurn } from './surface-paint-turn.ts';
 import { followLayout, pagesOf } from '../layout/flow/view/pages-of-layout.ts';
@@ -1274,8 +1272,7 @@ export function mountPaginatedSurface(
     partial: () => openingBlockLimit !== null,
     stablePositions: stablePositions.stableAt,
     afterInput: (run) => formatBatch.afterInput(run),
-    again: () =>
-      layoutDocumentSteps(session.packageRevision(), undefined, undefined, undefined, true),
+    restsBelowView: true,
     revision: () => session.packageRevision(),
     publish: (layout) => fieldScope.wrap(() => publishLayout(layout))(),
     snapshot: () => snapshotLayoutSession(layoutSession),
@@ -1286,7 +1283,6 @@ export function mountPaginatedSurface(
     ? firstOpeningLimit(session)
     : null;
   let currentLayout = layoutOnce();
-  let publishedPackage = session.currentPackage();
   stablePositions.noteLayout(currentLayout, openingBlockLimit === null);
   // Declared before the first paint can run — `render` reads it.
   let revisionStyles = options.revisionStyles;
@@ -2031,49 +2027,12 @@ export function mountPaginatedSurface(
     );
   }
 
-  /** Until the next pass, which reads the new texts itself. */
-  let keptSinceLastPass = new KeptPages();
-  const keptPages: KeptPagesHost = {
-    get pages() {
-      return keptSinceLastPass;
-    },
-    session: () => layoutSession,
-    shown: () => currentLayout,
-    shownPackage: () => publishedPackage,
-    package: () => session.currentPackage(),
-    layOut: (body, revision) => {
-      layoutDocument(revision, undefined, {
-        body,
-        layoutSession,
-        furnitureSource,
-        live: true,
-        authorFilter: revisionFilter(),
-      });
-    },
-    busy: () =>
-      formatBatch.pending() ||
-      (deferredLayout.pending() && !deferredLayout.resting()) ||
-      openingBlockLimit !== null,
-    resting: () => deferredLayout.resting(),
-    reservations: () => blockView.reservations(),
-    collapse: () => blockView.collapseOption(),
-    measurer: () => measurer,
-  };
   const scheduler = createLayoutScheduler({
     // Use the same page geometry as the initial layout, including custom paper sizes.
     run: (scope: LayoutScope) => {
       const began = now();
-      const withText = layoutOfTextChange(keptPages, scope);
-      if (withText) {
-        deferredLayout.outdate();
-        bodySelection.beforeLayout(scope.revision);
-        lastLayoutMs = now() - began;
-        options.onTiming?.('layout', lastLayoutMs);
-        return withText;
-      }
       finishOpeningPass('replace');
       deferredLayout.abandon();
-      keptSinceLastPass = new KeptPages();
       blockView.beforePass(paintObservers.beforeLayout);
       bodySelection.beforeLayout(scope.revision);
       const initial = formatBatch.interim(scope);
@@ -2109,7 +2068,6 @@ export function mountPaginatedSurface(
     publish: (layout) => publishLayout(layout),
   });
   function publishLayout(layout: SemanticLayout): void {
-    publishedPackage = session.currentPackage();
     // Release the previous layout BEFORE the new one replaces it: a strong reference would keep
     // a 200-page graph beside the live one. The map stays, so the next read sees a new author.
     reviewAuthors.releaseLayout();

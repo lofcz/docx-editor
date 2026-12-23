@@ -17,7 +17,6 @@ import {
 } from './table-exact-terminal-border.ts';
 import { openingBorderDeltaPt } from './table-fragment-content-insets.ts';
 import { rowResizeBorderFields } from './table-row-record-fields.ts';
-import { rememberMovableCopy } from './table-row-geometry-reuse.ts';
 import { relayOutMergedVerticalCell } from './table-cell-text-direction.ts';
 import { separatedCellBorders, separatedMergedCellBorders } from './table-spacing-frame.ts';
 import { cellDiagonalRecords } from './table-cell-diagonals.ts';
@@ -96,7 +95,7 @@ export function shiftBlocks(
         })),
       });
     }
-    return rememberMovableCopy(block, {
+    return {
       ...block,
       box: { ...block.box, y: block.box.y + dy },
       ...(block.shadingBox
@@ -138,7 +137,7 @@ export function shiftBlocks(
             }
           : {}),
       })),
-    });
+    };
   });
 }
 

@@ -409,14 +409,9 @@ export function* sectionPass(
   });
   const epochsKnown = drawingEpoch !== null && projectionEpoch !== null;
   if (session && epochsKnown) session.prepass = blocks;
-  /** Retain the whole document's live keys — block keys plus recorded table-cell keys. */
+  /** Retain the live keys of the whole document's blocks. */
   const publishRetainedKeys = (): void =>
-    retainPassBreakKeys(
-      cache,
-      options.retainKeys,
-      () => blocks.prepared.map((entry) => entry.key),
-      () => blocks.prepared.flatMap((entry) => (entry.kind === 'table' ? [entry.table] : []))
-    );
+    retainPassBreakKeys(cache, options.retainKeys, () => blocks.prepared.map((entry) => entry.key));
 
   const linesContext: ParagraphLinesContext = {
     options,

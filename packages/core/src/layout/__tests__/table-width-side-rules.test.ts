@@ -5,7 +5,6 @@ import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { updateTableText } from '../table-text-update.ts';
 import type { SemanticLayout, TableFragmentRecord } from '../semantic-records.ts';
 
 // A mode-15 left-aligned AutoFit table with one 6pt side rule on every cell side shares its
@@ -48,13 +47,6 @@ const firstTable = (layout: SemanticLayout): TableFragmentRecord =>
   layout.pages[0]!.fragments.find(
     (fragment): fragment is TableFragmentRecord => fragment.kind === 'table'
   )!;
-const deps = {
-  measurer,
-  producer: 'test',
-  nextLineId: () => '',
-  displayMode: 'all-markup' as const,
-  compatibilityMode: 15,
-};
 
 test('a side-rule geometry switch during a width change keeps the width lane exact', () => {
   const header = tr(['Head one', 'Head two', 'Head three'], '<w:tblHeader/>');
@@ -76,13 +68,6 @@ test('a side-rule geometry switch during a width change keeps the width lane exa
       text: character,
     });
     if (!edit.ok) throw Error(edit.reason);
-    const direct = updateTableText(
-      tableNode(part),
-      tableNode(edit.part),
-      previous.pages,
-      468,
-      deps
-    );
     part = edit.part;
     const updated = lay(part, { session, cache });
     const cold = lay(part);
@@ -92,8 +77,6 @@ test('a side-rule geometry switch during a width change keeps the width lane exa
     // The edit that switches the side-rule geometry, while every cell still holds its line.
     if (before.x !== after.x && after.width < 468) {
       switched += 1;
-      expect(direct).not.toBeNull();
-      expect(direct!.pages).toEqual(cold.pages);
     }
     previous = updated;
   }

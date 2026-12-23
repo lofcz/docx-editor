@@ -19,7 +19,6 @@ import { layoutRowFragment, type TableFlowDeps } from '../semantic-table-layout.
 import type { SemanticTableRow } from '../semantic-table.ts';
 import { shiftBlocks } from '../table-fragment-finalize.ts';
 import { sameTableRow } from '../table-row-changes.ts';
-import { withLines } from '../table-row-geometry-reuse.ts';
 import type { RowStartProbe } from '../table-row-probe-reuse.ts';
 
 export type PlacedRow = ReturnType<typeof layoutRowFragment>;
@@ -293,7 +292,7 @@ function restamped(
           id: deps.nextLineId(line.range.paragraphId, line.range.start, index, occurrence),
         });
       }
-      blocks.push(withLines(block, lines));
+      blocks.push({ ...block, lines });
     }
     cells.push({ ...cell, blocks });
   }

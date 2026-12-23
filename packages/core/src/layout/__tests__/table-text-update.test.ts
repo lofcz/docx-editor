@@ -30,32 +30,6 @@ for (const position of [0, 3, 17, 29]) {
   }
 }
 
-test('a row text update reuses other pages by identity', async () => {
-  const { updateTableText } = await import('../table-text-update.ts');
-  const { measurer, styleCascade } = await import('./table-row-keep-fixtures.ts');
-  const part = load(table(Array.from({ length: 30 }, (_, i) => row(`Row${i}`))));
-  const before = lay(part);
-  const body = part.root.children.find((n) => n.kind === 'body')!;
-  const node = body.children.find((n) => n.kind === 'table')! as OoxmlElement;
-  const structure = readTableStructure(node, 310, 0, styleCascade)!;
-  const paragraphId = structure.rows[3]!.cells[0]!.blocks[0]!.id;
-  const op = applyTreeOp(part, { op: 'insertText', paragraphId, offset: 0, text: 'X' });
-  if (!op.ok) throw Error(op.reason);
-  const next = op.part.root.children
-    .find((n) => n.kind === 'body')!
-    .children.find((n) => n.kind === 'table')! as OoxmlElement;
-  const updated = updateTableText(node, next, before.pages, 310, {
-    measurer,
-    styleCascade,
-    producer: 'test',
-    nextLineId: () => '',
-    displayMode: 'all-markup',
-    compatibilityMode: 15,
-  });
-  expect(updated).not.toBeNull();
-  expect(updated!.pages).toEqual(lay(op.part).pages);
-});
-
 test('wrapping within an existing row height gives the pages of a fresh layout', async () => {
   const { para } = await import('./table-row-keep-fixtures.ts');
   const part = load(
@@ -82,10 +56,10 @@ test('wrapping within an existing row height gives the pages of a fresh layout',
 // A row that may split breaks where the lines of its cells decide, so a text edit in it is laid
 // out again. A `w:cantSplit` row too tall for a page breaks only at each page bottom.
 test('a split row text update matches a cold layout on every continuation page', async () => {
-  const { updateTableText } = await import('../table-text-update.ts');
-  const { measurer, styleCascade } = await import('./table-row-keep-fixtures.ts');
+  const { styleCascade } = await import('./table-row-keep-fixtures.ts');
+  const session = createLayoutSession();
   const part = load(table([row('Long', { lines: 30, cantSplit: true }), row('Tail')]));
-  const before = lay(part);
+  const before = lay(part, 15, { session });
   const node = part.root.children
     .find((n) => n.kind === 'body')!
     .children.find((n) => n.kind === 'table')! as OoxmlElement;
@@ -93,20 +67,8 @@ test('a split row text update matches a cold layout on every continuation page',
   const paragraphId = structure.rows[0]!.cells[0]!.blocks[0]!.id;
   const op = applyTreeOp(part, { op: 'insertText', paragraphId, offset: 0, text: 'X' });
   if (!op.ok) throw Error(op.reason);
-  const next = op.part.root.children
-    .find((n) => n.kind === 'body')!
-    .children.find((n) => n.kind === 'table')! as OoxmlElement;
   expect(before.pages.length).toBeGreaterThan(2);
-  const updated = updateTableText(node, next, before.pages, 310, {
-    measurer,
-    styleCascade,
-    producer: 'test',
-    nextLineId: () => '',
-    displayMode: 'all-markup',
-    compatibilityMode: 15,
-  });
-  expect(updated).not.toBeNull();
-  expect(updated!.pages).toEqual(lay(op.part).pages);
+  expect(lay(op.part, 15, { session }).pages).toEqual(lay(op.part).pages);
 });
 
 test('successive AutoFit width changes match separately parsed layouts', async () => {

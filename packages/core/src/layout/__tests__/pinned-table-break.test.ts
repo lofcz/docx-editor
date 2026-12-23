@@ -7,8 +7,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart } from '../../store/package/ooxml-tree.ts';
 import { floatingTableBand } from '../table-float-exclusion.ts';
-import { carryTableAutofitScope } from '../table-autofit-context.ts';
-import { registerTableWidthReuseScope } from '../table-width-reuse-scope.ts';
 import { leadingPartHeight, openingHeight, probeTable } from '../table-pinned-break.ts';
 import { squareWrapZone } from './float-over-table-harness.ts';
 import { readTableStructure } from '../semantic-table.ts';
@@ -291,72 +289,6 @@ test('a pinned table keeps the first split row and extends the probe for a large
     expect(opening.tallest).toBe(12);
     expect(leadingPartHeight(opening, room)).toBe(leadingPartHeight(whole, room));
   }
-});
-
-test('later rows reuse heights under the same columns and section inputs', () => {
-  const node = part(
-    table({ tblpPr: PAGE, rows: 25, lines: 1 }).replace('<w:tbl>', `<w:tbl xmlns:w="${W}">`),
-    '/word/document.xml'
-  ).root;
-  const structure = readTableStructure(node, 468, 0)!;
-  const fixed = createFixedMeasurer();
-  let reads = 0;
-  const measurer = {
-    ...fixed,
-    lineMetrics(style: Parameters<typeof fixed.lineMetrics>[0]) {
-      reads++;
-      return fixed.lineMetrics(style);
-    },
-  };
-  let previous: object | null = null;
-  const measure = (value = structure, equal = true) => {
-    const deps = {
-      measurer,
-      producer: 'pinned',
-      nextLineId: () => 'unused',
-      tocLinkStyleRanges: undefined,
-    };
-    const next = {};
-    const shared = carryTableAutofitScope(previous, next, equal, deps);
-    registerTableWidthReuseScope(deps, shared);
-    previous = next;
-    reads = 0;
-    const probe = probeTable(node, value, 468, deps, { room: 25 });
-    const count = reads;
-    const whole = probeTable(node, value, 468, { ...deps });
-    expect(probe.box).toEqual(whole.box);
-    expect(probe.rows).toEqual(whole.rows.slice(0, probe.rows.length));
-    return count;
-  };
-  // The first pass already seeds the rows. The second can read them.
-  const all = measure();
-  const reused = measure();
-  expect(reused).toBeLessThan(all / 2);
-  expect(measure()).toBe(reused);
-  const narrow = { ...structure, columnWidthsPt: [48] };
-  const reflow = measure(narrow);
-  expect(reflow).toBeGreaterThan(reused);
-  const taller = { ...narrow, rows: narrow.rows.slice() };
-  taller.rows[0] = { ...taller.rows[0]!, height: { rule: 'atLeast', valuePt: 160 } };
-  // The lower rows move. Replay their vertical additions at the new
-  // origin, still comparing every answer to a full placement above.
-  const shifted = measure(taller);
-  expect(shifted).toBeLessThan(reflow / 2);
-  expect(measure(taller)).toBeLessThanOrEqual(shifted);
-  expect(measure(taller, false)).toBeGreaterThan(reflow / 2);
-
-  // Exact w:trHeight rows (CT_Height, ECMA-376 Part 1 §17.4.80) have
-  // no such proof. A moved row must measure again.
-  const exact = {
-    ...narrow,
-    rows: narrow.rows.map((row) => ({ ...row, height: { rule: 'exact' as const, valuePt: 36 } })),
-  };
-  const exactReads = measure(exact);
-  const repeated = measure(exact);
-  expect(repeated).toBeLessThan(exactReads / 2);
-  const moved = { ...exact, rows: exact.rows.slice() };
-  moved.rows[0] = { ...moved.rows[0]!, height: { rule: 'exact', valuePt: 47 } };
-  expect(measure(moved)).toBeGreaterThan(repeated);
 });
 
 function tableFragments(layout: SemanticLayout) {

@@ -193,15 +193,6 @@ function sameHashedFields(a: BlockFragmentRecord, b: BlockFragmentRecord): boole
   return true;
 }
 
-// A cell comparison needs the complete recorded blocks, including optional
-// fields that do not participate in a flow checkpoint signature.
-export function sameCellBlocks(
-  a: readonly BlockFragmentRecord[],
-  b: readonly BlockFragmentRecord[]
-): boolean {
-  return sameJson(a, b) ?? JSON.stringify(a) === JSON.stringify(b);
-}
-
 // Plain record data. JSON omits undefined object fields, maps non-finite
 // numbers to null, and preserves array length. Defer ambiguous cases.
 function sameJson(a: unknown, b: unknown): boolean | undefined {

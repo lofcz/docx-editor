@@ -646,7 +646,7 @@ describe('the pages below the view', () => {
       pageAfterView: () => 2,
       current: () => current,
       revision: () => 1,
-      again: () => pass('again') as never,
+      restsBelowView: true,
       publish: (layout) => {
         current = layout;
         published.push(made.length);
@@ -666,11 +666,10 @@ describe('the pages below the view', () => {
       deferred.run(pass(name) as never, 1);
       expect(deferred.resting()).toBe(true);
       await wait(30);
-      deferred.outdate();
     }
     expect(published).toEqual([]);
     await wait(600);
-    expect(made).toEqual(['first', 'second', 'third', 'again']);
+    expect(made).toEqual(['first', 'second', 'third']);
     expect(published).toHaveLength(1);
     expect(deferred.pending()).toBe(false);
   });

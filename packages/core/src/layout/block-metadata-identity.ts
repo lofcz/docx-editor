@@ -8,11 +8,3 @@ export function blockMetadataIdentity(blocks: readonly BlockFragmentRecord[]): o
   if (!identity) identities.set(blocks, (identity = {}));
   return identity;
 }
-
-/** Caller proves identical attribution order and drawing presence on every block. */
-export function carryBlockMetadataIdentity(
-  previous: readonly BlockFragmentRecord[],
-  next: readonly BlockFragmentRecord[]
-): void {
-  identities.set(next, blockMetadataIdentity(previous));
-}

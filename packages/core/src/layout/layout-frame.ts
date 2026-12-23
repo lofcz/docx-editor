@@ -24,11 +24,6 @@ export function layoutFrame(layout: SemanticLayout): object {
   return frame;
 }
 
-/** `next` is `previous` with other lines in the same places. */
-export function keepLayoutFrame(previous: SemanticLayout, next: SemanticLayout): void {
-  frames.set(next, layoutFrame(previous));
-}
-
 const sameBox = (left: LayoutBox, right: LayoutBox): boolean =>
   left === right ||
   (left.x === right.x &&
@@ -110,5 +105,5 @@ const pageStands = (left: PageRecord, right: PageRecord): boolean => {
 /** `next` shares the frame of `previous` when nothing on its pages left its place. */
 export function keepFrameInPlace(previous: SemanticLayout, next: SemanticLayout): void {
   if (previous !== next && inPairs(previous.pages, next.pages, pageStands))
-    keepLayoutFrame(previous, next);
+    frames.set(next, layoutFrame(previous));
 }

@@ -2,12 +2,6 @@ import { createParagraphLayoutCache, layoutNodeTokenVisitTestRecorder } from '..
 import { applyTreeOp } from '../../store/index.ts';
 import { revisionAuthorFilter } from '../revision-projection.ts';
 import { createLayoutSession } from '../layout-session.ts';
-import { resolveStoryListItems } from '../list-resolve.ts';
-import { buildNumberingIndex } from '../numbering-index.ts';
-import { carryTableAutofitScope } from '../table-autofit-context.ts';
-import { registerTableWidthReuseScope, tableWidthReuseScope } from '../table-width-reuse-scope.ts';
-import { placeNestedRow } from '../nested-row-reuse.ts';
-import { bodyLineId } from '../body-line-id.ts';
 import { expect, test } from 'bun:test';
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { squareWrapZone } from './float-over-table-harness.ts';
@@ -19,17 +13,7 @@ import {
   type TableFlowDeps,
 } from '../semantic-table-layout.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import {
-  W,
-  read,
-  lay,
-  load,
-  row,
-  table,
-  para,
-  measurer,
-  styleCascade,
-} from './table-row-keep-fixtures.ts';
+import { lay, load, row, table, para, measurer, styleCascade } from './table-row-keep-fixtures.ts';
 
 function fixture(xml = row('text', { first: para('first', 3) + para('second', 2) })) {
   const part = load(table([xml]));
@@ -63,14 +47,12 @@ test('one-line cells keep exact line ids, break keys, and page cuts across repea
     warm: boolean,
     extra: Partial<TableFlowDeps> = {}
   ) => {
-    const keys: string[] = [];
     let ids = 0;
     const d: TableFlowDeps = {
       ...deps(),
       ...extra,
       cache: warm ? cache : createParagraphLayoutCache(),
       nextLineId: () => String(ids++),
-      onCellBreakKey: (key) => keys.push(key),
     };
     const placed = layoutRowFragmentBounded(
       source,
@@ -84,14 +66,13 @@ test('one-line cells keep exact line ids, break keys, and page cuts across repea
       d,
       initialCellCursors(source)
     );
-    return { placed, keys, ids };
+    return { placed, ids };
   };
   const initial = place(0, 80, true);
   const again = place(0, 80, true);
   expect(again).toEqual(initial);
   expect(again.placed.record.cells[0]!.blocks[0]).toBe(initial.placed.record.cells[0]!.blocks[0]);
   expect(again.ids).toBe(2);
-  expect(again.keys).toHaveLength(2);
   for (const height of [80, 14, 1]) {
     const at = 37.123456789;
     expect(place(at, height, true)).toEqual(place(at, height, false));
@@ -296,136 +277,6 @@ test('proofing anchors and optional hyphens keep the same line ranges in the reu
   expect(probe.take(source, 2.25, 7.5, d)).toEqual(
     layoutRowFragment(source, s.columnWidthsPt, 2.25, 7.5, false, 0, deps(), s.cellSpacingPt)
   );
-});
-
-test('complete nested rows replay all break keys and line ids only at a matching origin', () => {
-  const structure = fixture();
-  const source = structure.rows[0]!;
-  const cols = structure.columnWidthsPt;
-  const cache: TableFlowDeps['cache'] = createParagraphLayoutCache();
-  const place = (
-    prefix: string,
-    extra: Partial<TableFlowDeps> = {},
-    top = 18,
-    columns = cols,
-    floor = 0,
-    fresh = false
-  ) => {
-    const keys: string[] = [];
-    let ids = 0;
-    const actual: TableFlowDeps = {
-      ...deps(),
-      cache,
-      parentTableFixed: true,
-      nestedRowScope: 'first',
-      ...extra,
-      onCellBreakKey: (key) => keys.push(key),
-      nextLineId: (id, start, index) => `${prefix}:${id}:${start}:${index}:${ids++}`,
-    };
-    const f = fresh ? layoutRowFragment : placeNestedRow;
-    const result = f(source, columns, 7, top, false, 1, actual, 0, { heightFloorPt: floor });
-    return { result, keys, ids };
-  };
-  const first = place('real');
-  expect(first.keys.length).toBe(3);
-  expect(first.ids).toBeGreaterThan(first.keys.length);
-  expect(place('real').result).toBe(first.result);
-  const probe = place('probe');
-  expect(probe).toEqual(place('probe', {}, 18, cols, 0, true));
-  expect(probe.result).not.toBe(first.result);
-  const insets = new Map([[source.cells[0]!.id, { left: 2, top: 4, right: 3, bottom: 5 }]]);
-  const check = (input: Partial<TableFlowDeps>, y = 18, columns = cols, floor = 0) => {
-    const next = place('real', input, y, columns, floor);
-    expect(next.result).not.toBe(first.result);
-    expect(next).toEqual(place('real', input, y, columns, floor, true));
-  };
-  check({ cellContentInsets: insets });
-  check({ rowAtPageStart: true });
-  check({}, 18, [120, 180]);
-  check({}, 19);
-  check({}, 18, cols, 150);
-  check({ nestedRowScope: 'next' });
-  const last = place('real');
-  // A second pass with its own scope must not evict the first pass.
-  expect(last.result).toBe(first.result);
-  cache.clear();
-  const restored = place('real');
-  expect(restored.result).not.toBe(last.result);
-  expect(restored).toEqual(last);
-
-  const firstCell = source.cells[0]!.id;
-  const inputs = (style: string | undefined, top: number, bottom: number) => ({
-    tableTopLeads: new Map([[source.id, { style }]]),
-    cellContentInsets: new Map([[firstCell, { left: 2, top, right: 3, bottom: 5 }]]),
-    cellMinimumContentInsets: new Map([[firstCell, { top: 3, bottom }]]),
-  });
-  const opening = place('real', inputs('Body', 4, 7));
-  expect(place('real', inputs('Body', 4, 7)).result).toBe(opening.result);
-  for (const changed of [
-    inputs('Next', 4, 7),
-    inputs(undefined, 4, 7),
-    inputs('Body', 5, 7),
-    inputs('Body', 4, 8),
-    { ...inputs(undefined, 4, 7), tableTopLeads: undefined },
-  ]) {
-    const next = place('real', changed);
-    expect(next.result).not.toBe(opening.result);
-    expect(next).toEqual(place('real', changed, 18, cols, 0, true));
-  }
-});
-
-test('a numbered nested row can repeat within one list but follows a new start', () => {
-  const first =
-    '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>' +
-    '<w:r><w:t>Label</w:t></w:r></w:p>';
-  const structure = fixture(row('item', { first }));
-  const source = structure.rows[0]!;
-  const paragraph = source.cells[0]!.blocks[0]! as OoxmlElement;
-  const cache: TableFlowDeps['cache'] = createParagraphLayoutCache();
-  let previous: object | undefined;
-  const place = (start: number) => {
-    const numbering = read(
-      `<w:numbering xmlns:w="${W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">` +
-        `<w:start w:val="${start}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>` +
-        '</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>',
-      '/word/numbering.xml'
-    );
-    const listItems = resolveStoryListItems(
-      [paragraph],
-      buildNumberingIndex(numbering.root),
-      styleCascade
-    );
-    expect(listItems.get(paragraph.id)?.markerText).toBe(`${start}.`);
-    const input: TableFlowDeps = { ...deps(), listItems, cache };
-    const next = {};
-    carryTableAutofitScope(previous, next, true, input);
-    previous = next;
-    registerTableWidthReuseScope(input, true);
-    const nestedRowScope = tableWidthReuseScope(input);
-    expect(nestedRowScope).toBeDefined();
-    const draw = (fresh = false) =>
-      (fresh ? layoutRowFragment : placeNestedRow)(
-        source,
-        structure.columnWidthsPt,
-        7,
-        18,
-        false,
-        1,
-        {
-          ...input,
-          parentTableFixed: true,
-          nestedRowScope,
-          nextLineId: bodyLineId,
-        }
-      );
-    const result = draw();
-    expect(draw()).toBe(result);
-    expect(result).toEqual(draw(true));
-    return result.record;
-  };
-  const original = place(1);
-  expect(place(123)).not.toEqual(original);
-  expect(place(1)).toEqual(original);
 });
 
 test('a nested table that splits after editing retains the lines of a fresh layout', () => {

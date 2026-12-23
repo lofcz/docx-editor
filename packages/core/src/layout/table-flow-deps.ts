@@ -95,8 +95,6 @@ export interface TableFlowDeps {
   readonly noteStory?: true;
   /** The cell content belongs to a fixed-layout table (`nestedAutofitStructure`). */
   readonly parentTableFixed?: true | undefined;
-  /** Section inputs validated for nested rows of a fixed parent. */
-  readonly nestedRowScope?: string;
   /**
    * Turns a typed `w:hyperlink` into the sanitized record its spans carry. A link in a
    * table cell is an ordinary link; without this it would paint its text and be dead.
@@ -202,9 +200,6 @@ export interface TableFlowDeps {
   readonly documentFirstParagraphId?: string;
   /** The cell box whose flow places nested floating tables (`cell-float-tables.ts`). */
   readonly cellFloatBox?: import('./cell-float-tables.ts').CellFloatBox;
-  /**
-   * Reports every break-cache key a cell paragraph is cached under, so the host's
-   * cache retention can name a table's cell entries without laying the table out.
-   */
+  /** Hears the name in the break cache of every line that goes into a cell. */
   readonly onCellBreakKey?: (key: string) => void;
 }

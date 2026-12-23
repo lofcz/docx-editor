@@ -2,7 +2,6 @@ import { expect, test } from 'bun:test';
 import {
   cellBreakKeyParts,
   cellBreakKeyPartsMatch,
-  sameCellBreakKeyParts,
   type CellBreakKeyParts,
 } from '../cell-break-key.ts';
 import type { TableFlowDeps } from '../semantic-table-layout.ts';
@@ -33,7 +32,7 @@ test('the allocation-free key match agrees with building and comparing the parts
   );
   const agree = (known: CellBreakKeyParts, inTable: boolean, endMark: boolean, clear: boolean) =>
     expect(cellBreakKeyPartsMatch(paragraph, deps, inTable, endMark, clear, known)).toBe(
-      sameCellBreakKeyParts(cellBreakKeyParts(paragraph, deps, inTable, endMark, clear), known)
+      Bun.deepEquals(cellBreakKeyParts(paragraph, deps, inTable, endMark, clear), known)
     );
   agree(built, true, false, false);
   for (const key of Object.keys(built) as (keyof CellBreakKeyParts)[]) {

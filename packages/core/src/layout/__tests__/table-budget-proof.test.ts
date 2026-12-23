@@ -1,8 +1,9 @@
 import { afterAll, expect, mock, test } from 'bun:test';
 import * as ownership from '../table-border-ownership.ts';
 
-// The pass-wide border ownership budget is far larger than any fixture. Shrink it for this
-// file only, so a three-page table spends it on its second page. Later files get the default.
+// The border ownership budget is far larger than any fixture. Shrink it for this file only.
+// Every page of a table has a budget of its own, so a long table keeps the borders of its later
+// pages: the layout engine before this one had one budget for the whole pass, and they lost them.
 let limit: number | undefined;
 // Captured before mocking: the namespace binding is live and would point at the wrapper.
 const createBudget = ownership.createTableBorderOwnershipBudget;
@@ -21,9 +22,8 @@ const { readOoxmlPart, serializeOoxmlPart } = await import('@docx-editor.dev/cor
 const { createLayoutSession } = await import('../layout-session.ts');
 const { createParagraphLayoutCache } = await import('../layout-cache.ts');
 const { readTableStructure } = await import('../semantic-table.ts');
-const { updateTableText } = await import('../table-text-update.ts');
 const { finalizedWithHeadroom } = await import('../table-budget-proof.ts');
-const { lay, load, measurer, styleCascade } = await import('./table-row-keep-fixtures.ts');
+const { lay, load, styleCascade } = await import('./table-row-keep-fixtures.ts');
 import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
 import type { SemanticLayout, TableFragmentRecord } from '../semantic-records.ts';
 
@@ -47,14 +47,6 @@ const autofit = (rows: number) =>
   `<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/>${borders}</w:tblPr>` +
   `<w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}</w:tblGrid>` +
   `${Array.from({ length: rows }, (_, i) => row(i)).join('')}</w:tbl>`;
-const deps = {
-  measurer,
-  styleCascade,
-  producer: 'test',
-  nextLineId: () => '',
-  displayMode: 'all-markup' as const,
-  compatibilityMode: 15,
-};
 const tableNode = (part: OoxmlPart): OoxmlElement =>
   part.root.children
     .find((node) => node.kind === 'body')!
@@ -79,41 +71,34 @@ const insert = (part: OoxmlPart, row: number, text: string): OoxmlPart => {
   return edit.part;
 };
 
-test('a spent ownership budget changes borders, and only the fragments before it carry proof', () => {
+test('every page of a table has an ownership budget of its own', () => {
   const part = load(autofit(30));
   limit = undefined;
   const unlimited = lay(part);
   limit = 40;
   const limited = lay(part);
   expect(tables(limited).length).toBeGreaterThan(2);
-  // The same rows finalized after the budget ran out lose border ownership.
-  expect(tables(limited)[0]).toEqual(tables(unlimited)[0]!);
-  expect(tables(limited).slice(1)).not.toEqual(tables(unlimited).slice(1));
-  expect(tables(limited).map(finalizedWithHeadroom)).toEqual(
-    tables(limited).map((_, index) => index === 0)
-  );
-  expect(tables(unlimited).every(finalizedWithHeadroom)).toBe(true);
+  expect(tables(limited)).toEqual(tables(unlimited));
+  expect(tables(limited).every(finalizedWithHeadroom)).toBe(true);
+  // A page that spends it loses border ownership.
+  limit = 5;
+  const spent = lay(part);
+  expect(tables(spent)[0]).not.toEqual(tables(unlimited)[0]!);
+  expect(tables(spent).some(finalizedWithHeadroom)).toBe(false);
   limit = undefined;
 });
 
-test('width and text fast paths refuse fragments finalized after the budget ran out', () => {
-  limit = 40;
+test('edits on pages that spent their budget give the pages of a fresh layout', () => {
+  limit = 5;
   const part = load(autofit(30));
   const before = lay(part);
   const last = 29;
-  // Width change: the whole table re-finalizes, so one cut fragment refuses it.
   const wider = insert(part, last, 'an even wider cell text ');
   expect(tables(lay(wider))[0]!.columnEdges).not.toEqual(tables(before)[0]!.columnEdges);
-  expect(updateTableText(tableNode(part), tableNode(wider), before.pages, 310, deps)).toBeNull();
-  // Same widths, row on a cut page: refused. Row on the proven first page: accepted.
+  // Other text in columns that keep their widths.
   const late = insert(part, last, 'x');
   const early = insert(part, 1, 'x');
   expect(tables(lay(late))[0]!.columnEdges).toEqual(tables(before)[0]!.columnEdges);
-  expect(updateTableText(tableNode(part), tableNode(late), before.pages, 310, deps)).toBeNull();
-  const accepted = updateTableText(tableNode(part), tableNode(early), before.pages, 310, deps);
-  expect(accepted).not.toBeNull();
-  expect(accepted!.pages).toEqual(lay(early).pages);
-  // The retained session falls back to the full layout and still equals a cold one.
   for (const next of [wider, late, early]) {
     const session = createLayoutSession();
     const cache = createParagraphLayoutCache();

@@ -1,7 +1,7 @@
 // A w:tblpPr table (CT_TblPPr, ECMA-376 Part 1 §17.4.57) needs the
 // height of the whole table, but only the opening needs the line positions.
 import type { TableRowFragmentRecord } from './semantic-records.ts';
-import type { SemanticTableRow, SemanticTableStructure } from './semantic-table.ts';
+import type { SemanticTableStructure } from './semantic-table.ts';
 import { measuringFlowDeps } from './table-probe-deps.ts';
 import {
   createTableBorderOwnershipBudget,
@@ -10,9 +10,6 @@ import {
   type TableFlowDeps,
 } from './semantic-table-layout.ts';
 import { placeTableRows } from './table-unpaginated-layout.ts';
-import { inlineCellParagraph } from './table-row-probe-reuse.ts';
-import { rowBottomAt, rowHeightSteps, type RowHeightSteps } from './table-row-height-steps.ts';
-import { tableMeasureSeed, tableWidthReuseScope } from './table-width-reuse-scope.ts';
 
 // A nested w:tr (CT_Row, §17.4.78) cannot split. Vertical alignment
 // translates its contents without changing any row or line heights.
@@ -32,35 +29,6 @@ export function tallestRowPiece(row: TableRowFragmentRecord): number {
   return height;
 }
 
-interface RowMeasure {
-  readonly steps?: RowHeightSteps;
-  readonly scope: string;
-  readonly columns: readonly number[];
-  readonly top: number;
-  readonly bottom: number;
-  readonly tallest: number;
-}
-
-// Retain numbers only. A different origin can change rounding, so
-// replay the vertical additions or take a fresh measurement there.
-const rowMeasures = new WeakMap<SemanticTableRow, RowMeasure>();
-
-function simpleRow(row: SemanticTableRow, deps: TableFlowDeps): boolean {
-  return (
-    !deps.tableTopLeads?.has(row.id) &&
-    row.cells.every(
-      (cell) =>
-        cell.textDirection === 'horizontal' &&
-        cell.blocks.every(
-          (block) =>
-            !deps.listItems?.has(block.id) &&
-            block.id !== deps.documentFirstParagraphId &&
-            inlineCellParagraph(block)
-        )
-    )
-  );
-}
-
 /** Page breaks need no paint borders, row ordinals or column hit targets. */
 export function measureTableForPagination(
   structure: SemanticTableStructure,
@@ -74,28 +42,6 @@ export function measureTableForPagination(
     borderOwnershipBudget: createTableBorderOwnershipBudget(),
     vMergeResolveBudget: createTableVMergeResolveBudget(),
   };
-  // Only the registered outer section flow proves the measurement producer,
-  // drawings, projections, numbering, field ranges and style inputs.
-  const canStore =
-    room !== undefined &&
-    !cellSpacingPt &&
-    !deps.cellContentInsets &&
-    !deps.cellMinimumContentInsets;
-  const scope = canStore ? tableWidthReuseScope(source) : undefined;
-  const seed = scope ?? (canStore ? tableMeasureSeed(source) : undefined);
-  // Rebuilt grids can have the same widths. Compare each prior grid once.
-  const equalGrids = new Map<readonly number[], boolean>();
-  function sameColumns(previous: readonly number[]) {
-    if (previous === columnWidthsPt) return true;
-    let same = equalGrids.get(previous);
-    if (same === undefined) {
-      same =
-        previous.length === columnWidthsPt.length &&
-        previous.every((width, i) => width === columnWidthsPt[i]);
-      equalGrids.set(previous, same);
-    }
-    return same;
-  }
   const first = room === undefined ? -1 : rows.findIndex((row) => !row.isHeader);
   let tallest = -Infinity;
 
@@ -112,31 +58,17 @@ export function measureTableForPagination(
     )
       return;
     for (let i = index; i < rows.length; i++) {
-      const row = rows[i]!;
-      const key = seed && simpleRow(row, deps) ? seed : undefined;
-      const last = scope && key && rowMeasures.get(row);
-      if (last && last.scope === key && sameColumns(last.columns)) {
-        const bottom = last.top === top ? last.bottom : last.steps && rowBottomAt(last.steps, top);
-        if (bottom !== undefined) {
-          tallest = Math.max(tallest, last.tallest);
-          top = bottom;
-          continue;
-        }
-      }
-      const placed = layoutRowFragment(row, columnWidthsPt, 0, top, false, 0, deps, cellSpacingPt);
-      const height = tallestRowPiece(placed.record);
-      if (key) {
-        const steps = rowHeightSteps(row, placed.record, deps);
-        rowMeasures.set(row, {
-          ...(steps && rowBottomAt(steps, top) === placed.bottom ? { steps } : {}),
-          scope: key,
-          columns: columnWidthsPt,
-          top,
-          bottom: placed.bottom,
-          tallest: height,
-        });
-      }
-      tallest = Math.max(tallest, height);
+      const placed = layoutRowFragment(
+        rows[i]!,
+        columnWidthsPt,
+        0,
+        top,
+        false,
+        0,
+        deps,
+        cellSpacingPt
+      );
+      tallest = Math.max(tallest, tallestRowPiece(placed.record));
       top = placed.bottom;
     }
     return top;

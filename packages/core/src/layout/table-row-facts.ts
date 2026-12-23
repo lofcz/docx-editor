@@ -15,10 +15,6 @@ import type { SemanticTableRow } from './semantic-table.ts';
 
 /** Each answer reads the row's cells, their `blocks`, merge and direction facts only. */
 export interface TableRowFacts {
-  /** The table width lane may place the row (`table-width-update.ts`). */
-  eligible: boolean | undefined;
-  /** Identity of a list-item set the row has no paragraph in, or 0 (`table-width-update.ts`). */
-  listFree: number;
   /** The row probe may be reused (`table-row-probe-reuse.ts`). */
   ordinary: boolean | undefined;
   /** `w:keepNext` on the row's first paragraph (`table-row-keeps.ts`). */
@@ -34,8 +30,6 @@ export function rowFacts(row: SemanticTableRow): TableRowFacts {
   let known = families.get(row);
   if (!known) {
     known = {
-      eligible: undefined,
-      listFree: 0,
       ordinary: undefined,
       keepsWithNext: undefined,
       breaksPageBefore: undefined,
@@ -66,20 +60,12 @@ export function rowFactsTestRecorder(): Readonly<Record<keyof TableRowFacts, num
   dispose(): void;
 } {
   const counts = {
-    eligible: 0,
-    listFree: 0,
     ordinary: 0,
     keepsWithNext: 0,
     breaksPageBefore: 0,
   };
   observer = counts;
   return {
-    get eligible() {
-      return counts.eligible;
-    },
-    get listFree() {
-      return counts.listFree;
-    },
     get ordinary() {
       return counts.ordinary;
     },

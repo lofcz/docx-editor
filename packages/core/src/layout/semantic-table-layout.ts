@@ -73,7 +73,7 @@ import {
   rememberSingleCellParagraph,
   repeatSingleCellParagraph,
 } from './single-cell-paragraph.ts';
-import { rememberCellLine } from './table-row-geometry-reuse.ts';
+import { rememberCellLine } from './cell-line-memory.ts';
 import { alignCellLine } from './cell-line-alignment.ts';
 import { inlinePictureClip, withInlinePictureRoom } from './drawing-page-clip.ts';
 import {
@@ -920,7 +920,7 @@ function placeCellParagraph(
     !listItem &&
     !anchorDisplacement
   ) {
-    const movable = rememberCellLine(
+    const isKept = rememberCellLine(
       fragment,
       paragraph,
       lines,
@@ -931,7 +931,7 @@ function placeCellParagraph(
       reportedKey,
       { appliedBefore, topExtent, appliedAfter }
     );
-    if (single && movable && reportedKey)
+    if (single && isKept && reportedKey)
       rememberSingleCellParagraph(paragraph, fragment, lines, reportedKey, originX);
   }
   return {

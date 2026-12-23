@@ -1,8 +1,8 @@
-// Vertical expressions shared by cell row placement and the shifted-row replay.
+// Vertical expressions of cell row placement.
 //
 // `placeCellParagraph` and `layoutRowFragmentBounded` compute these with left-associated
-// floating-point sums. The shifted-row replay (`table-row-geometry-reuse.ts`) calls the same
-// functions, so both paths evaluate the same operations in the same order. Expressions of one
+// floating-point sums. A line that is taken again (`single-cell-paragraph.ts`) calls the same
+// functions, so both evaluate the same operations in the same order. Expressions of one
 // operation, and `Math.min`/`Math.max`, have no order to get wrong and stay inline.
 
 import type { CellVerticalAlign } from './semantic-table.ts';

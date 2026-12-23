@@ -45,7 +45,6 @@ import {
 import { keepsSubtreeMemo } from '../store/package/subtree-memo-policy.ts';
 import { createReparsedBlockMatcher } from './reparsed-block-matcher.ts';
 import { framedTokenJoin } from './framed-token.ts';
-import { tableCellBreakKeyChunksOf } from './table-cell-break-keys.ts';
 
 export { framedTokenJoin } from './framed-token.ts';
 export {
@@ -621,15 +620,9 @@ export interface ParagraphLayoutCacheOptions {
   readonly retainAcrossPasses?: boolean;
 }
 
-// Per table node, the cell keys a pass recorded (`table-cell-break-keys.ts`).
-export {
-  createTableCellBreakKeyCollector,
-  registerTableCellBreakKeys,
-  tableCellBreakKeysOf,
-} from './table-cell-break-keys.ts';
-
 /**
- * Retain a pass's live keys: its block keys plus the recorded cell keys of its tables.
+ * Retain the keys of a pass's blocks. The flow adds those of the lines in table cells
+ * (`flow/story-layout.ts`).
  *
  * With a `collector` (the multi-section orchestrator's shared set) the keys are only
  * ADDED — the orchestrator retains once over the union, because retaining per section
@@ -638,15 +631,11 @@ export {
 export function retainLiveBreakKeys<T>(
   cache: ParagraphLayoutCache<T> | undefined,
   collector: Set<string> | undefined,
-  blockKeys: readonly string[],
-  tables: readonly object[]
+  blockKeys: readonly string[]
 ): void {
   if (!cache) return;
   const retained = collector ?? new Set<string>();
   for (const key of blockKeys) retained.add(key);
-  for (const table of tables)
-    for (const chunk of tableCellBreakKeyChunksOf(table) ?? [])
-      for (const key of chunk) retained.add(key);
   if (!collector) cache.retain(retained);
 }
 
@@ -657,12 +646,11 @@ export function retainLiveBreakKeys<T>(
 export function retainPassBreakKeys<T>(
   cache: ParagraphLayoutCache<T> | undefined,
   retainKeys: Set<string> | false | undefined,
-  blockKeys: () => readonly string[],
-  tables: () => readonly object[]
+  blockKeys: () => readonly string[]
 ): void {
   if (retainKeys === false) return;
   if (retainKeys === undefined && cache && !(cache.retentionPassDue?.() ?? true)) return;
-  retainLiveBreakKeys(cache, retainKeys, blockKeys(), tables());
+  retainLiveBreakKeys(cache, retainKeys, blockKeys());
 }
 
 /** @internal Retention budgets of one paragraph cache, in estimated retained bytes. */

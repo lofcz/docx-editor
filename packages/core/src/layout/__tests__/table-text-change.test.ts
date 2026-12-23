@@ -2,11 +2,7 @@ import { expect, test } from 'bun:test';
 import type { OoxmlElement, OoxmlNode } from '../../store/package/ooxml-tree.ts';
 import { applyTreeOp } from '../../store/index.ts';
 import { readTableStructure, readTableStructureFresh } from '../semantic-table.ts';
-import {
-  inlineControlParagraph,
-  tableInlineEdit,
-  tableTextStructureUnchanged,
-} from '../table-text-change.ts';
+import { inlineControlParagraph, tableTextStructureUnchanged } from '../table-text-change.ts';
 import { editableTableParagraph } from '../table-ordinary-paragraph.ts';
 import { load, row, table } from './table-row-keep-fixtures.ts';
 
@@ -122,7 +118,6 @@ for (const mode of ['all-markup', 'original', 'proposed'] as const) {
       if (!edited.ok) throw Error(edited.reason);
       const next = tableOf(edited.part);
       expect(tableTextStructureUnchanged(before, next)).toBe(true);
-      expect(tableInlineEdit(before, next)).toBeNull();
       const updated = readTableStructure(next, 310, 0, undefined, mode)!;
       expect(updated.rows[0]).toBe(grid.rows[0]);
       expect(updated.rows[1]).not.toBe(grid.rows[1]);

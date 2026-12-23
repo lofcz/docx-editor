@@ -68,11 +68,8 @@ export interface DeferredLayoutHost {
   stablePositions?(): boolean;
   /** A later queued edit supersedes a prepared pass. Resume only the latest. */
   afterInput?(run: () => void): void;
-  /**
-   * A new pass over the document of now. With it, the pages below the view can wait while the
-   * shown pages take further text without a pass ({@link DeferredLayout.outdate}).
-   */
-  again?(): LayoutSteps<SemanticLayout>;
+  /** The pages below the view can wait for a pause in the input. */
+  readonly restsBelowView?: boolean;
   /** The model revision now; a finished pass for an older one is not published. */
   revision(): number;
   /** Publish a finished layout of the current revision. */
@@ -113,10 +110,8 @@ export interface DeferredLayout {
    * reader went to, or undefined.
    */
   pageAfterView(): number | undefined;
-  /** Only pages below the view are open, and the shown ones can take text without a pass. */
+  /** Only pages below the view are open. */
   resting(): boolean;
-  /** The shown pages took new text: the rest is laid out from there, after the next pause. */
-  outdate(): void;
   /** The reader sees a page: when it is still open, it is filled now. */
   show(page: number): void;
   /** Whether a pass is still finishing in the background. */
@@ -209,8 +204,8 @@ function standsOnPage(
 
 export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
   type Paused = {
-    steps: LayoutSteps<SemanticLayout>;
-    revision: number;
+    readonly steps: LayoutSteps<SemanticLayout>;
+    readonly revision: number;
     readonly restore: () => void;
     /** Main-thread milliseconds the pass has taken so far. */
     spent: number;
@@ -223,8 +218,6 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
     settled: boolean;
     /** Only pages below the view are open; see {@link DeferredLayout.resting}. */
     readonly rests: boolean;
-    /** The shown pages have text that the pass does not know. */
-    outdated: boolean;
     /** Pages on screen that stand. */
     shown: number;
   };
@@ -260,13 +253,6 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
     if (host.revision() === revision) host.publish(layout);
   };
 
-  const renew = (pass: Paused): void => {
-    if (!pass.outdated) return;
-    pass.steps = host.again!();
-    pass.revision = host.revision();
-    pass.outdated = false;
-  };
-
   const rest = (): void => {
     (host.view?.() ?? globalThis).setTimeout(inTurn(drive), REST_MS);
   };
@@ -284,7 +270,6 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
   const drive = (): void => {
     const pass = paused;
     if (!pass) return;
-    renew(pass);
     const began = host.now();
     const deadline = began + BACKGROUND_SLICE_MS;
     for (;;) {
@@ -312,7 +297,6 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
     const pass = paused;
     if (!pass) return;
     const began = host.now();
-    renew(pass);
     setPaused(null);
     settle(drainLayoutSteps(pass.steps), pass.revision);
     report(pass.timed, pass.spent + host.now() - began);
@@ -339,7 +323,6 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
           wrapUp: undefined,
           settled: false,
           rests: false,
-          outdated: false,
           shown: initial.pages.length,
         });
         const current = paused;
@@ -426,8 +409,10 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
           settled: progress.settled === true,
           // Below the view, but the view goes to the caret: the rest does not wait for a pause.
           rests:
-            caretStands && progress.coversView === true && !partial && host.again !== undefined,
-          outdated: false,
+            caretStands &&
+            progress.coversView === true &&
+            !partial &&
+            host.restsBelowView === true,
           shown: progress.pages.length,
         });
         if (paused!.rests) rest();
@@ -459,11 +444,6 @@ export function createDeferredLayout(host: DeferredLayoutHost): DeferredLayout {
     },
     pageAfterView: () => (paused ? wanted : pageAfterView()),
     resting: () => paused?.rests === true,
-    outdate() {
-      if (!paused?.rests) return;
-      paused.outdated = true;
-      rest();
-    },
     show(page) {
       if (!paused?.rests || page < paused.shown || page === wanted) return;
       wanted = page;

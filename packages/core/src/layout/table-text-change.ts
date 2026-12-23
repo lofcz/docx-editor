@@ -58,7 +58,7 @@ export function tableTextStructureUnchanged(before: OoxmlNode, after: OoxmlNode)
   // and §17.13.5.14) can split the text of a numbered paragraph. The
   // identical w:pPr retains w:numPr (CT_NumPr, §17.3.1.19). Rebuild the
   // cell content and resolve its list again. Only the structure can carry.
-  return inspectTableEdit(before, after, true) !== null;
+  return onlyTextChanged(before, after);
 }
 
 // Only existing w:t values (CT_Text, §17.3.3.31) in a paragraph with
@@ -112,19 +112,8 @@ export function inlineControlParagraph(next: OoxmlNode, old = next): boolean {
   return found;
 }
 
-/** Keep ordinary text and a single form result separate. Each has a different placement proof. */
-export function tableInlineEdit(
-  before: OoxmlNode,
-  after: OoxmlNode
-): 'text' | 'form' | 'control' | null {
-  return inspectTableEdit(before, after, false);
-}
-
-function inspectTableEdit(
-  before: OoxmlNode,
-  after: OoxmlNode,
-  structureOnly: boolean
-): 'text' | 'form' | 'control' | null {
+/** Whether the texts of one kind, plain, in a form field or in a control, are all that differs. */
+function onlyTextChanged(before: OoxmlNode, after: OoxmlNode): boolean {
   let edit: 'text' | 'form' | 'control' | undefined;
   let visited = 0;
   const visit = (previous: OoxmlNode, next: OoxmlNode, depth: number): boolean => {
@@ -154,10 +143,7 @@ function inspectTableEdit(
         oldProperties.some((node, index) => node !== newProperties[index])
       )
         return false;
-      if (
-        editableTableParagraph(previous, structureOnly) &&
-        editableTableParagraph(next, structureOnly)
-      ) {
+      if (editableTableParagraph(previous, true) && editableTableParagraph(next, true)) {
         if (edit && edit !== 'text') return false;
         edit = 'text';
         return true;
@@ -175,5 +161,5 @@ function inspectTableEdit(
       visit(child, next.children[index]!, depth + 1)
     );
   };
-  return visit(before, after, 0) ? (edit ?? 'text') : null;
+  return visit(before, after, 0);
 }

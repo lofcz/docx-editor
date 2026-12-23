@@ -7,10 +7,6 @@ export interface NumericWidthProof extends WidthComparisonProof {
 
 const proofs = new WeakMap<readonly PendingLine[], NumericWidthProof>();
 
-export function numericWidthProofOf(lines: readonly PendingLine[]): NumericWidthProof | undefined {
-  return proofs.get(lines);
-}
-
 export function numericLinesHoldAtWidth(lines: readonly PendingLine[], available: number): boolean {
   const proof = proofs.get(lines);
   return (

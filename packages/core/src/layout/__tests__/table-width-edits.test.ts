@@ -9,9 +9,8 @@ import {
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { updateTableText } from '../table-text-update.ts';
 import type { SemanticLayout, TableFragmentRecord } from '../semantic-records.ts';
-import { lay, load, measurer, styleCascade } from './table-row-keep-fixtures.ts';
+import { lay, load, styleCascade } from './table-row-keep-fixtures.ts';
 
 // Page body: 310pt wide, 170pt tall, twelve 14pt lines.
 const p = (text: string, pPr = '') =>
@@ -40,14 +39,6 @@ const tableNode = (part: OoxmlPart): OoxmlElement =>
   part.root.children
     .find((node) => node.kind === 'body')!
     .children.find((node) => node.kind === 'table')! as OoxmlElement;
-const deps = {
-  measurer,
-  styleCascade,
-  producer: 'test',
-  nextLineId: () => '',
-  displayMode: 'all-markup' as const,
-  compatibilityMode: 15,
-};
 const reparsed = (part: OoxmlPart): OoxmlPart => {
   const result = readOoxmlPart(serializeOoxmlPart(part), {
     name: '/word/document.xml',
@@ -70,8 +61,6 @@ const paragraphAt = (part: OoxmlPart, row: number, cell: number, block = 0): str
 interface Burst {
   /** Edits whose column widths changed. */
   readonly widthChanges: number;
-  /** Width changes the direct width update accepted. */
-  readonly accepted: number;
   readonly part: OoxmlPart;
 }
 
@@ -85,7 +74,6 @@ function typeBurst(start: OoxmlPart, paragraphId: string, text: string, offset =
   let part = start;
   let previous = lay(part, 15, { session, cache });
   let widthChanges = 0;
-  let accepted = 0;
   for (const [index, character] of [...text].entries()) {
     const edit = applyTreeOp(part, {
       op: 'insertText',
@@ -94,39 +82,21 @@ function typeBurst(start: OoxmlPart, paragraphId: string, text: string, offset =
       text: character,
     });
     if (!edit.ok) throw Error(edit.reason);
-    const direct = updateTableText(
-      tableNode(part),
-      tableNode(edit.part),
-      previous.pages,
-      310,
-      deps,
-      // The paginator supplies the available height for split rows. These pages have no notes.
-      (page) => previous.pages[page]!.contentBox.height
-    );
     part = edit.part;
     const updated = lay(part, 15, { session, cache });
-    const cold = lay(reparsed(part));
-    expect(updated.pages).toEqual(cold.pages);
-    if (edges(previous) !== edges(updated)) {
-      widthChanges += 1;
-      if (direct) {
-        accepted += 1;
-        expect(direct.pages).toEqual(cold.pages);
-        expect(direct.lineDelta).toBe(0);
-      }
-    }
+    expect(updated.pages).toEqual(lay(reparsed(part)).pages);
+    if (edges(previous) !== edges(updated)) widthChanges += 1;
     previous = updated;
   }
-  return { widthChanges, accepted, part };
+  return { widthChanges, part };
 }
 
-test('typing that moves every AutoFit column edge re-places all pages in place', () => {
+test('typing that moves every AutoFit column edge', () => {
   const part = load(autofit(Array.from({ length: 30 }, (_, i) => body(i))));
   const before = lay(part);
   expect(before.pages.length).toBeGreaterThan(2);
   const burst = typeBurst(part, paragraphAt(part, 13, 1), 'wider ');
   expect(burst.widthChanges).toBeGreaterThan(2);
-  expect(burst.accepted).toBe(burst.widthChanges);
 });
 
 test('repeated header rows keep their page occurrence ids', () => {
@@ -140,7 +110,6 @@ test('repeated header rows keep their page occurrence ids', () => {
   expect(repeats.length).toBeGreaterThan(1);
   const burst = typeBurst(part, paragraphAt(part, 20, 2), 'header ');
   expect(burst.widthChanges).toBeGreaterThan(1);
-  expect(burst.accepted).toBe(burst.widthChanges);
 });
 
 test('a vertical merge inside the repeated header group is planned again', () => {
@@ -153,10 +122,9 @@ test('a vertical merge inside the repeated header group is planned again', () =>
   const part = load(autofit([merged, below, ...Array.from({ length: 40 }, (_, i) => body(i))]));
   const burst = typeBurst(part, paragraphAt(part, 25, 0), 'merged ');
   expect(burst.widthChanges).toBeGreaterThan(1);
-  expect(burst.accepted).toBe(burst.widthChanges);
 });
 
-test('a change that rewraps a row falls back to the full table layout', () => {
+test('a change that wraps a row', () => {
   // A single long word sets its column's minimum; narrowing another column wraps text.
   const rows = Array.from({ length: 30 }, (_, i) =>
     i === 4 ? tr([tc(p('alpha beta gamma delta')), tc(p('x')), tc(p('y'))]) : body(i)
@@ -164,7 +132,6 @@ test('a change that rewraps a row falls back to the full table layout', () => {
   const part = load(autofit(rows));
   const burst = typeBurst(part, paragraphAt(part, 10, 2), 'Supercalifragilistic', 5);
   expect(burst.widthChanges).toBeGreaterThan(0);
-  expect(burst.accepted).toBeLessThan(burst.widthChanges);
 });
 
 function wrappedRows(): OoxmlPart {
@@ -174,7 +141,7 @@ function wrappedRows(): OoxmlPart {
   return load(autofit(rows, '', 2));
 }
 
-test('a split row needs the page height to preserve its breaks during a width change', () => {
+test('a row that splits keeps its breaks through a width change', () => {
   const part = wrappedRows();
   const previous = lay(part);
   const first = previous.pages[0]!.fragments[0]!;
@@ -190,17 +157,15 @@ test('a split row needs the page height to preserve its breaks during a width ch
   if (!edit.ok) throw Error(edit.reason);
   const after = lay(reparsed(edit.part));
   expect(edges(after)).not.toBe(edges(previous));
-  const args = [tableNode(part), tableNode(edit.part), previous.pages, 310, deps] as const;
-  expect(updateTableText(...args)).toBeNull();
-  const updated = updateTableText(...args, (page) => previous.pages[page]!.contentBox.height);
-  expect(updated?.pages).toEqual(after.pages);
+  const session = createLayoutSession();
+  lay(part, 15, { session });
+  expect(lay(edit.part, 15, { session }).pages).toEqual(after.pages);
 });
 
 test('wrapped cells keep their line count when breaks move', () => {
   const part = wrappedRows();
   const burst = typeBurst(part, paragraphAt(part, 7, 1), 'Wide', 2);
   expect(burst.widthChanges).toBeGreaterThan(0);
-  expect(burst.accepted).toBeGreaterThan(0);
 });
 
 test('the last row of each page keeps its own bottom edge', () => {
@@ -214,10 +179,9 @@ test('the last row of each page keeps its own bottom edge', () => {
   const part = load(xml);
   const burst = typeBurst(part, paragraphAt(part, 16, 0), 'bottom ');
   expect(burst.widthChanges).toBeGreaterThan(1);
-  expect(burst.accepted).toBe(burst.widthChanges);
 });
 
-test('undo restores the original widths through the same lane', () => {
+test('undo goes back to the original widths', () => {
   const part = load(autofit(Array.from({ length: 30 }, (_, i) => body(i))));
   const paragraphId = paragraphAt(part, 13, 1);
   const session = createLayoutSession();
@@ -227,16 +191,13 @@ test('undo restores the original widths through the same lane', () => {
   if (!edit.ok) throw Error(edit.reason);
   const edited = lay(edit.part, 15, { session, cache });
   expect(edges(edited)).not.toBe(edges(original));
-  const undo = updateTableText(tableNode(edit.part), tableNode(part), edited.pages, 310, deps);
-  expect(undo).not.toBeNull();
-  expect(undo!.pages).toEqual(lay(part).pages);
   // The retained session returns to the original part (the history restores that tree).
   expect(lay(part, 15, { session, cache }).pages).toEqual(lay(part).pages);
   const redo = lay(edit.part, 15, { session, cache });
   expect(redo.pages).toEqual(lay(reparsed(edit.part)).pages);
 });
 
-const widthOnlyRefusal = (xml: string, row: number, cell: number): void => {
+const expectFresh = (xml: string, row: number, cell: number): void => {
   const part = load(xml);
   const before = lay(part);
   const paragraphId = paragraphAt(part, row, cell);
@@ -244,15 +205,12 @@ const widthOnlyRefusal = (xml: string, row: number, cell: number): void => {
   if (!edit.ok) throw Error(edit.reason);
   const after = lay(edit.part);
   expect(edges(after)).not.toBe(edges(before));
-  expect(
-    updateTableText(tableNode(part), tableNode(edit.part), before.pages, 310, deps)
-  ).toBeNull();
   const session = createLayoutSession();
   lay(part, 15, { session });
   expect(lay(edit.part, 15, { session }).pages).toEqual(lay(reparsed(edit.part)).pages);
 };
 
-test('a vertical merge among body rows is refused', () => {
+test('a table with a vertical merge among its rows', () => {
   const rows = Array.from({ length: 30 }, (_, i) =>
     i === 5
       ? tr([tc(p('m'), '<w:vMerge w:val="restart"/>'), tc(p('a')), tc(p('b'))])
@@ -260,11 +218,11 @@ test('a vertical merge among body rows is refused', () => {
         ? tr([tc(p(''), '<w:vMerge/>'), tc(p('c')), tc(p('d'))])
         : body(i)
   );
-  widthOnlyRefusal(autofit(rows), 12, 1);
+  expectFresh(autofit(rows), 12, 1);
 });
 
-test('a right-to-left table is refused', () => {
-  widthOnlyRefusal(
+test('a right-to-left table', () => {
+  expectFresh(
     autofit(
       Array.from({ length: 30 }, (_, i) => body(i)),
       '<w:bidiVisual/>'
@@ -274,7 +232,7 @@ test('a right-to-left table is refused', () => {
   );
 });
 
-test('a nested table is refused', () => {
+test('a table with a table in a cell', () => {
   const nested = autofit([body(90), body(91)]).replace(
     'w:w="6000" w:type="dxa"',
     'w:w="0" w:type="auto"'
@@ -282,10 +240,10 @@ test('a nested table is refused', () => {
   const rows = Array.from({ length: 30 }, (_, i) =>
     i === 3 ? tr([tc(nested + p('')), tc(p('x')), tc(p('y'))]) : body(i)
   );
-  widthOnlyRefusal(autofit(rows), 12, 1);
+  expectFresh(autofit(rows), 12, 1);
 });
 
-test('a field in any cell is refused', () => {
+test('a table with a field in a cell', () => {
   const field =
     '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r>' +
     '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r>' +
@@ -293,13 +251,13 @@ test('a field in any cell is refused', () => {
   const rows = Array.from({ length: 30 }, (_, i) =>
     i === 20 ? tr([tc(field), tc(p('x')), tc(p('y'))]) : body(i)
   );
-  widthOnlyRefusal(autofit(rows), 12, 1);
+  expectFresh(autofit(rows), 12, 1);
 });
 
-test('a row split across pages is refused', () => {
+test('a table with a row split across pages', () => {
   const tall = Array.from({ length: 16 }, (_, i) => p(`tall${i}`)).join('');
   const rows = Array.from({ length: 6 }, (_, i) =>
     i === 2 ? tr([tc(tall), tc(p('x')), tc(p('y'))]) : body(i)
   );
-  widthOnlyRefusal(autofit(rows), 4, 1);
+  expectFresh(autofit(rows), 4, 1);
 });

@@ -43,13 +43,3 @@ export function sessionLayoutOptions(options: SemanticLayoutOptions): SemanticLa
   }
   return { ...options, cache: owner.cache };
 }
-
-/**
- * A measured pass can replace another session's checkpoints. Keep their
- * paragraph key scope together. A speculative pass given the caller's
- * explicit cache has no owner of its own and leaves the caller's in place.
- */
-export function adoptSessionBreakCache(target: LayoutSession, source: LayoutSession): void {
-  const owner = sessionCaches.get(source);
-  if (owner) sessionCaches.set(target, owner);
-}

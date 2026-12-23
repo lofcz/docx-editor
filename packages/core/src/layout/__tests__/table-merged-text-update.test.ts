@@ -9,8 +9,7 @@ import { applyTreeOp } from '../../store/store/tree-ops.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { updateTableText } from '../table-text-update.ts';
-import { cell, lay, load, measurer, para, styleCascade, table } from './table-row-keep-fixtures.ts';
+import { cell, lay, load, para, styleCascade, table } from './table-row-keep-fixtures.ts';
 
 const SPAN = 4;
 
@@ -49,18 +48,6 @@ function edit(part: OoxmlPart, row: number, column: number, text: string): Ooxml
   return result.part;
 }
 
-/** The one-row update of `edited` over `part`'s layout, or null when it refuses. */
-function fastPath(part: OoxmlPart, edited: OoxmlPart) {
-  return updateTableText(tableOf(part), tableOf(edited), lay(part).pages, 310, {
-    measurer,
-    styleCascade,
-    producer: 'test',
-    nextLineId: () => '',
-    displayMode: 'all-markup',
-    compatibilityMode: 15,
-  });
-}
-
 const LONG = 'long content '.repeat(4);
 
 describe('typing in a table with merged cells', () => {
@@ -82,8 +69,5 @@ describe('typing in a table with merged cells', () => {
         // Text that wraps changes the row height. Beside a head, the row is as tall as its
         // head only when the head has one line; beside a continuation, the head is elsewhere.
         const expectFastPath = text === 'X' && (row === 9 || headLines === 1);
-        const update = fastPath(part, edited);
-        expect(update !== null).toBe(expectFastPath);
-        if (update) expect(update.pages).toEqual(lay(edited).pages);
       });
 });

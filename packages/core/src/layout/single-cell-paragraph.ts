@@ -4,6 +4,7 @@
 import type { OoxmlElement } from '../store/package/ooxml-tree.ts';
 import { rowsClearOutOfCellFloats } from './cell-anchor-layout.ts';
 import { cellBreakKeyPartsMatch } from './cell-break-key.ts';
+import { matchingCellLine } from './cell-line-memory.ts';
 import { memoizedCellParagraphBreakInputs } from './cell-paragraph-inputs.ts';
 import { readOnlyBreakCache } from './paragraph-cache-peek.ts';
 import type { PendingLine } from './pending-line.ts';
@@ -13,7 +14,6 @@ import type { ParagraphLayoutInputs } from './style-cascade.ts';
 import type { CellParagraphPlacementOptions } from './table-cell-paragraph-options.ts';
 import { singleCellPlacements } from './single-cell-placement.ts';
 import { ordinaryTableParagraph } from './table-ordinary-paragraph.ts';
-import { matchingCellLine, withLines } from './table-row-geometry-reuse.ts';
 import { cellParagraphFirstTop } from './table-row-vertical.ts';
 
 const lastKey = new WeakMap<OoxmlElement, string>();
@@ -104,10 +104,10 @@ export function repeatSingleCellParagraph(
   const id = deps.nextLineId(paragraph.id, line.range.start, 0);
   let fragment = block;
   if (top !== block.box.y) {
-    fragment = withLines(block, [{ ...line, id, box: { ...line.box, y } }]);
-    fragment = { ...fragment, box: { ...block.box, y: top, height: bottom - top } };
+    const lines = [{ ...line, id, box: { ...line.box, y } }];
+    fragment = { ...block, lines, box: { ...block.box, y: top, height: bottom - top } };
   } else if (line.id !== id) {
-    fragment = withLines(block, [{ ...line, id }]);
+    fragment = { ...block, lines: [{ ...line, id }] };
   }
   return {
     fragment,

@@ -17,7 +17,7 @@ import {
   layoutHeaderFooterStory,
   layoutSemanticDocument,
 } from '../index.ts';
-import { replaceLayoutSession, type LayoutSession } from '../layout-session.ts';
+import type { LayoutSession } from '../layout-session.ts';
 import type { PageFurniture } from '../semantic-layout.ts';
 import type { SemanticLayout } from '../semantic-records.ts';
 
@@ -221,21 +221,6 @@ describe('the boundary walk is skipped only when no drawn part holds a control',
     expect(sliced.controlContextToken).not.toBe('');
     const full = step(session, late, { furniture: header });
     expect(full.layout.contentControls!.map((each) => each.tag)).toEqual(['late']);
-  });
-
-  test('replacing a session takes the proof from the layout that supplies the pages', () => {
-    const target = createLayoutSession();
-    const source = createLayoutSession();
-    const quiet = { furniture: quietHeader() };
-    step(target, plain(), quiet);
-    step(source, plain(), { furniture: controlHeader() });
-    replaceLayoutSession(target, source);
-    expect(provesNoContentControls({ session: target, ...quiet }, '')).toBe(false);
-    const removed = step(target, plain('a'), quiet);
-    expect(removed.layout.contentControls).toEqual([]);
-    expect(provesNoContentControls({ session: target, ...quiet }, '')).toBe(true);
-    replaceLayoutSession(source, target);
-    expect(walked(step(source, plain('ab'), quiet))).toBe(false);
   });
 
   test('sections that share headers and footers check each set once per pass', () => {

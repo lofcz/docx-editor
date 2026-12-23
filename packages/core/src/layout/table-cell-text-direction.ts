@@ -253,14 +253,6 @@ const locationsByPage = new WeakMap<PageRecord, ReadonlyMap<string, VerticalCell
  */
 const horizontalTables = new WeakSet<TableFragmentRecord>();
 
-/**
- * Record that `fragment` has no vertical cell at any depth. Only for a caller that proved it:
- * the table width update, whose structures admit horizontal cells holding paragraphs only.
- */
-export function markHorizontalTableFragment(fragment: TableFragmentRecord): void {
-  horizontalTables.add(fragment);
-}
-
 let scanObserver: { walked: number; skipped: number; skipOff: boolean } | null = null;
 
 /**

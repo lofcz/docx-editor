@@ -22,7 +22,6 @@ import {
   collectNodeIds,
   createNodeIdAllocator,
   findNode,
-  findNodeInEarlier,
   replaceNode,
   nodeIndexSteps,
   nodeIndexTestRecorder,
@@ -207,28 +206,6 @@ test('preview and restored roots never reuse reserved node IDs', () => {
   expect(new Set([reserved, preview, restored, lateOriginal]).size).toBe(4);
   expect(collectNodeIds(result.part).has(restored)).toBe(false);
   expect(collectNodeIds(result.part).has(lateOriginal)).toBe(false);
-});
-
-test('a node of the version before an edit is found without another index', () => {
-  const recorder = nodeIndexTestRecorder();
-  const earlier = load(Array.from({ length: 300 }, (_, at) => `p${at}`));
-  const body = earlier.root.children[0] as Extract<OoxmlNode, { children: unknown }>;
-  const ids = body.children.map((node) => (node as OoxmlNode).id);
-  let part = earlier;
-  for (const op of [
-    { op: 'insertText', paragraphId: ids[200]!, offset: 1, text: 'x' },
-    { op: 'splitParagraph', paragraphId: ids[10]!, offset: 1 },
-  ] as const) {
-    const result = applyTreeOp(part, op);
-    if (!result.ok) throw new Error(result.reason);
-    part = result.part;
-  }
-  const builds = recorder.completeBuilds;
-  // After the split the node stands one place further than before.
-  for (const at of [0, 10, 11, 200, 299])
-    expect(findNodeInEarlier(part, earlier, ids[at]!)).toBe(body.children[at] as OoxmlNode);
-  expect(findNodeInEarlier(part, earlier, 'none')).toBeNull();
-  expect(recorder.completeBuilds).toBe(builds);
 });
 
 test('external root rebuilds retain allocations after a preview steals the index', () => {

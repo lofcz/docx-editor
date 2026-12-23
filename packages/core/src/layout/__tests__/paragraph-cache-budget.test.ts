@@ -490,10 +490,10 @@ test('width transfers move bytes without asking for an early sweep', () => {
   expect(cache.retentionPassDue!()).toBe(true);
 });
 
-test('retainLiveBreakKeys names bytes once even when keys repeat across tables', () => {
+test('retainLiveBreakKeys names bytes once even when keys repeat', () => {
   const cache = createBudgetedParagraphLayoutCache<unknown>({}, DEFAULT_PARAGRAPH_CACHE_BUDGET);
   cache.set('a', cell());
   cache.set('b', cell());
-  retainLiveBreakKeys(cache, undefined, ['a', 'a', 'b'], []);
+  retainLiveBreakKeys(cache, undefined, ['a', 'a', 'b']);
   expect(diagnostics(cache).namedBytes).toBe(bytesOf('a', cell()) + bytesOf('b', cell()));
 });

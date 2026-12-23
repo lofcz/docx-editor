@@ -204,11 +204,6 @@ function relabeledMarker(
 
 const tablesWithoutMarkers = new WeakSet<TableFragmentRecord>();
 
-/** The caller proves no paragraph at any depth publishes a list marker. */
-export function markTableWithoutListMarkers(table: TableFragmentRecord): void {
-  tablesWithoutMarkers.add(table);
-}
-
 function relabeledBlocks(
   blocks: readonly BlockFragmentRecord[],
   listItems: ReadonlyMap<string, ResolvedListItem>,

@@ -14,7 +14,6 @@ import {
   type TableFlowDeps,
 } from './semantic-table-layout.ts';
 import type { SemanticTableRow } from './semantic-table.ts';
-import { withLines } from './table-row-geometry-reuse.ts';
 import { noteRowFactRead, rowFacts } from './table-row-facts.ts';
 
 type Placement = ReturnType<typeof layoutRowFragment>;
@@ -41,17 +40,6 @@ function sameProbeDeps(a: TableFlowDeps, b: TableFlowDeps): boolean {
     )
       return false;
   return true;
-}
-
-// A horizontal w:tr (CT_Row, ECMA-376 Part 1, 17.4.78) can use its probe
-// once, at the same origin. Form fields project their result inside the run:
-// w:fldChar (CT_FldChar, §17.16.18), w:ffData (CT_FFData, §17.16.17) and
-// w:instrText (CT_Text, §17.16.23). They need no anchor publication. Keep
-// their actual text, offsets and properties. Never carry the probe across edits.
-export function inlineCellParagraph(block: OoxmlNode): boolean {
-  if (block.kind !== 'paragraph' || paragraphMergeGroupOf(block) || styleSeparatorMembersOf(block))
-    return false;
-  return inlineCellContent(block.children, 'plain');
 }
 
 /**
@@ -348,7 +336,7 @@ export function stampRowProbe(result: Placement, deps: TableFlowDeps): Placement
         const id = deps.nextLineId(line.range.paragraphId, line.range.start, index);
         if (id !== line.id) (lines ??= block.lines.slice())[index] = { ...line, id };
       }
-      if (lines) (blocks ??= cell.blocks.slice())[blockIndex] = withLines(block, lines);
+      if (lines) (blocks ??= cell.blocks.slice())[blockIndex] = { ...block, lines };
     }
     if (blocks) (cells ??= result.record.cells.slice())[cellIndex] = { ...cell, blocks };
   }

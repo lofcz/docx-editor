@@ -331,33 +331,6 @@ function pathToNode(root: OoxmlNode, nodeId: string): OoxmlNode[] | null {
   return path;
 }
 
-/**
- * The node with `nodeId` in `earlier`, a version of `part` before some edits that kept its
- * containers. The node index follows the newest version, so {@link findNode} would read all of
- * an earlier one again. This goes down the way that the node has in `part`.
- */
-export function findNodeInEarlier(
-  part: OoxmlPart,
-  earlier: OoxmlPart,
-  nodeId: string
-): OoxmlNode | null {
-  const path = pathToNode(part.root, nodeId);
-  if (!path || earlier.root.id !== part.root.id) return null;
-  let at: OoxmlNode = earlier.root;
-  for (let depth = 1; depth < path.length; depth += 1) {
-    if (at.kind === 'textValue') return null;
-    const parent = path[depth - 1] as OoxmlElement;
-    const { id } = path[depth]!;
-    const siblings: readonly OoxmlNode[] = parent.children;
-    const beside: OoxmlNode | undefined = at.children[siblings.indexOf(path[depth]!)];
-    const child: OoxmlNode | undefined =
-      beside?.id === id ? beside : at.children.find((node) => node.id === id);
-    if (!child) return null;
-    at = child;
-  }
-  return at;
-}
-
 /** Whether a node id exists in the part. */
 export function hasNode(part: OoxmlPart, nodeId: string): boolean {
   return indexedNode(nodeIndexFor(part.root), nodeId) !== undefined;

@@ -38,12 +38,6 @@ function entryFor(page: PageRecord): BodyAnchors {
   );
 }
 
-/** Caller proves unchanged body paragraph ranges, order, and vertical geometry. */
-export function carryBodyReviewAnchors(before: PageRecord, after: PageRecord): void {
-  if (before.index === after.index && before.contentBox.y === after.contentBox.y)
-    remember(after, entryFor(before));
-}
-
 type CompactLines = NonNullable<ReviewParagraphAnchor['lines']>;
 type PageRecordLines = ReturnType<typeof paragraphFragmentsOf>[number]['lines'];
 

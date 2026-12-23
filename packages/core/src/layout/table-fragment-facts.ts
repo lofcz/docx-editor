@@ -5,10 +5,9 @@
 // such readers walk them: a repeated header row is skipped at every nesting level (its
 // paragraphs belong to the row's first occurrence), and nested tables are entered.
 //
-// Facts are computed once per immutable fragment. A width-only table update proves that each
-// replacement has the same rows, header-row repeats, cells, paragraphs and line counts as the
-// fragment it replaces (`sameRowHeights` in `table-width-update.ts`), and shares the facts,
-// so the replacement is never walked for them.
+// Facts are computed once per immutable fragment. A page that is filled again takes over the facts
+// of a part whose rows hold the same as before (`carryTableFragmentFacts`), so the new part is
+// never walked for them.
 //
 // `paragraphIds` names each paragraph fragment by its own id. A merged paragraph fragment also
 // draws the paragraphs it absorbed (`fragmentParagraphs`); readers keyed by every drawn

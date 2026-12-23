@@ -10,7 +10,6 @@ import { createDocxEditor } from '@docx-editor.dev/core/editor';
 import { caretAt, type SemanticLayout } from '@docx-editor.dev/core/layout';
 import { writeOoxmlPackage, type OoxmlPackage } from '@docx-editor.dev/core/store';
 import { collaborationModule } from '../collaboration-module.ts';
-import { splitRowWidthTestRecorder } from '../../../../core/src/layout/table-width-split-rows.ts';
 import { createPeerHarness, zipDocument } from './document-peer-support.ts';
 import { packageFingerprint, saveReopenDigest, walk } from './document-support.ts';
 
@@ -18,10 +17,7 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 const harness = createPeerHarness('table-autofit-room', { offlineEditing: true });
 type Editor = ReturnType<typeof createDocxEditor>;
 const editors: Editor[] = [];
-let splitRecorder: ReturnType<typeof splitRowWidthTestRecorder> | undefined;
 afterEach(() => {
-  splitRecorder?.dispose();
-  splitRecorder = undefined;
   for (const editor of editors.splice(0)) editor.destroy();
   harness.cleanup();
 });
@@ -127,7 +123,6 @@ test.each(['whole rows', 'split rows', 'foreign properties'] as const)(
             '<w:tc><w:tcPr><foreign:gridSpan w:val="20"/><w:tcMar><foreign:left w:w="720"/><w:right foreign:w="720"/></w:tcMar></w:tcPr>'
           ) + xml.slice(end);
     }
-    if (shape === 'split rows') splitRecorder = splitRowWidthTestRecorder();
     const peers = await harness.pair(zipDocument(xml));
     const containers: HTMLElement[] = [];
     const mounted = [peers.alice, peers.bob].map((peer) => {
@@ -199,7 +194,6 @@ test.each(['whole rows', 'split rows', 'foreign properties'] as const)(
     select(alice, cellParagraph(alice, 1, 0), 2);
     for (const char of 'Extraordinarily') alice.surface!.type(char);
     converged();
-    if (splitRecorder) expect(splitRecorder.placed).toBeGreaterThan(0);
     const widened = columnWidths(alice.surface!.layout());
     expect(widened[0]!).toBeGreaterThan(before[0]!);
     expect(columnWidths(bob.surface!.layout())).toEqual(widened);

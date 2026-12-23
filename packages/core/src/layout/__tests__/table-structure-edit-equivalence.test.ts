@@ -685,8 +685,7 @@ test('row edits in a table between sections of other page sizes stay exact', () 
   }
 }, 60_000);
 
-// Typing in a cell between row edits. A text edit that keeps its row's height updates the
-// table's pages in place (`table-text-update.ts`); each such pass must equal a fresh layout too.
+// Typing in a cell between row edits: each such pass must equal a fresh layout too.
 
 const typed = (part: OoxmlPart, pick: Pick) => {
   for (let tries = 0; tries < 8; tries += 1) {

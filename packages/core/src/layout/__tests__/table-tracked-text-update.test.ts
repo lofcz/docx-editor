@@ -9,8 +9,7 @@ import { TreeDocumentStore } from '../../store/store/tree-store.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { readTableStructure } from '../semantic-table.ts';
-import { updateTableText } from '../table-text-update.ts';
-import { load, lay, para, row, table, measurer, styleCascade } from './table-row-keep-fixtures.ts';
+import { load, lay, para, row, table } from './table-row-keep-fixtures.ts';
 
 const reparsed = (part: OoxmlPart): OoxmlPart => {
   const result = readOoxmlPart(serializeOoxmlPart(part), {
@@ -107,17 +106,6 @@ for (const action of ['insert', 'delete'] as const) {
         );
         expect(result.ok).toBe(true);
         expect(tableTextStructureUnchanged(source, tableOf(store.part))).toBe(true);
-        const updated = updateTableText(source, tableOf(store.part), before.pages, 310, {
-          measurer,
-          styleCascade,
-          producer: 'test',
-          nextLineId: () => '',
-          displayMode,
-          compatibilityMode: 15,
-        });
-        expect(updated).not.toBeNull();
-        expect(updated!.pages).toEqual(lay(store.part, 15, { displayMode }).pages);
-        expect(updated!.pages.slice(1).every((page, i) => page === before.pages[i + 1])).toBe(true);
         expect(lay(store.part, 15, { session, cache, displayMode }).pages).toEqual(
           lay(store.part, 15, { displayMode }).pages
         );
