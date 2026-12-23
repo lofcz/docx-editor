@@ -11,6 +11,7 @@ import type { FieldAtomMarker, FieldAwarePiece } from './field-pieces.ts';
 import { fieldResultMayCut, followsInSource, isFieldResultText } from './field-result-text.ts';
 import type { StyleSpanRecord } from './semantic-records.ts';
 import { styleForFontSlot } from './script-itemization.ts';
+import { isLatinText } from '../store/package/latin-text.ts';
 import { NO_SPAN_METADATA, paragraphSpanMetadata } from './paragraph-span-metadata.ts';
 import { guidedAt } from './text-guides.ts';
 import { balancedSpaceWidth, widenBalancedSpaces } from './balanced-space-widths.ts';
@@ -176,6 +177,8 @@ export function automaticTextSpacingAdvance(
 const EAST_ASIAN_TEXT =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\p{Script=Yi}]/u;
 const LATIN_OR_DIGIT_TEXT = /[0-9\p{Script=Latin}]/u;
+const hasEastAsianText = (text: string): boolean =>
+  !isLatinText(text) && EAST_ASIAN_TEXT.test(text);
 
 /**
  * Split literal pieces where an automatic advance falls inside them. Line layout prices an
@@ -225,7 +228,7 @@ function automaticSpacingCuts(
     (!literal && piece.projected !== true) ||
     !fieldResultMayCut(piece) ||
     piece.text.length < 2 ||
-    !EAST_ASIAN_TEXT.test(piece.text) ||
+    !hasEastAsianText(piece.text) ||
     !LATIN_OR_DIGIT_TEXT.test(piece.text) ||
     !ordinaryText(piece)
   )
@@ -300,7 +303,7 @@ export function piecesMayTakeAutomaticSpacing(
   policy: CjkParagraphTypography
 ): boolean {
   if (policy.autoSpaceDE === false && policy.autoSpaceDN === false) return false;
-  return pieces.some((piece) => EAST_ASIAN_TEXT.test(piece.text));
+  return pieces.some((piece) => hasEastAsianText(piece.text));
 }
 
 /** What {@link candidateAutomaticGap} needs to price a candidate against its line. */

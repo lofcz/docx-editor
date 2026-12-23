@@ -10,6 +10,8 @@
 // face shapes the mark as its spacing form (U+309B, U+309C) instead, which neither composes
 // nor loses its advance, and the face's own mark glyph and advance then replace that glyph.
 
+import { isLatinText } from '../store/package/latin-text.ts';
+
 const MARK_GLYPH_CLASS = 3;
 const SOUND_MARKS = /[゙゚]/u;
 const SPACING_FORMS: Readonly<Record<string, string>> = { '゙': '゛', '゚': '゜' };
@@ -41,7 +43,7 @@ export function isSoundMark(character: string): boolean {
 
 /** Whether the text holds a combining sound mark. */
 export function hasSoundMark(text: string): boolean {
-  return SOUND_MARKS.test(text);
+  return !isLatinText(text) && SOUND_MARKS.test(text);
 }
 
 /**

@@ -174,10 +174,14 @@ export function withGlyphFallbacks(
       options.onEmojiPresentation();
   };
   // Latin text in its own case, with every glyph in the face, takes no step of the chain below.
+  const isPlain = ({ text, environment }: ShapeInput): boolean =>
+    LATIN_TEXT.test(text) && !environment.features.smcp;
   const advance = (input: ShapeInput): number | undefined =>
-    LATIN_TEXT.test(input.text) && !input.environment.features.smcp
-      ? shaping.shaper.advance?.(input)
-      : undefined;
+    isPlain(input) ? shaping.shaper.advance?.(input) : undefined;
+  const ownAdvance = (input: ShapeInput): number | undefined =>
+    isPlain(input) ? shaping.shaper.ownAdvance?.(input) : undefined;
+  const advances = (input: ShapeInput, ends: readonly number[]): readonly (number | undefined)[] =>
+    (isPlain(input) && shaping.shaper.advances?.(input, ends)) || [];
   // No fallback face resolved: every run keeps its own face. The shaper still substitutes
   // the hyphen and reports what the face lacks, and it stays face preserving, so a measurer
   // reads line metrics from the face alone.
@@ -189,6 +193,8 @@ export function withGlyphFallbacks(
         return run.glyphs.some((glyph) => glyph.id === 0) ? report(input, run) : run;
       },
       advance,
+      ownAdvance,
+      advances,
     };
     return {
       ...shaping,
@@ -223,6 +229,8 @@ export function withGlyphFallbacks(
       return run;
     },
     advance,
+    ownAdvance,
+    advances,
   };
   const shapeWithFallbacks = (input: ShapeInput, compatibleRun: ShapedRun): ShapedRun => {
     const primary = smallCaps(compatible, input, compatibleRun);

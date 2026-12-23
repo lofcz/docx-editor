@@ -59,6 +59,14 @@ export function withFontShapingPolicy(
       admit(input);
       return shaper.advance?.(input);
     },
+    ownAdvance(input: ShapeInput) {
+      admit(input);
+      return shaper.ownAdvance?.(input);
+    },
+    advances(input: ShapeInput, ends: readonly number[]) {
+      admit(input);
+      return shaper.advances?.(input, ends) ?? [];
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

@@ -151,6 +151,9 @@ export function resolvedFontMeasurement(
     ? {
         shape: reporting((input) => shaping.shaper.shape(input)),
         advance: reporting((input) => shaping.shaper.advance?.(input)),
+        ownAdvance: reporting((input) => shaping.shaper.ownAdvance?.(input)),
+        advances: (request, ends) =>
+          reporting((input) => shaping.shaper.advances?.(input, ends) ?? [])(request),
       }
     : shaping.shaper;
   // It only reports a refusal and rethrows it, so its runs are the wrapped shaper's.

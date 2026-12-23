@@ -293,6 +293,17 @@ test('the table covers exactly the five symbol-encoded families', () => {
   expect(wrapped.measure('PUBLIC', style('Calibri'))).toBe(36);
 });
 
+test('the widths of several words of a symbol face come from its table too', () => {
+  const wrapped = withSymbolFaceMetrics({ ...fixed, measureParts: () => [1, 1] });
+  const words = '\uf0b7\uf0b7\uf0b7';
+  expect(wrapped.measureParts!(words, 0, [1, 3], style('Calibri'))).toEqual([1, 1]);
+  expect(wrapped.measureParts!(words, 0, [1, 3], style('Symbol'))).toEqual([
+    wrapped.measure('\uf0b7', style('Symbol')),
+    wrapped.measure('\uf0b7\uf0b7', style('Symbol')),
+  ]);
+  expect(withSymbolFaceMetrics(fixed).measureParts).toBeUndefined();
+});
+
 test('export sizes a translated marker by the symbol face and paints its Unicode twin', async () => {
   const physical: FontSource = {
     request: { family: 'Calibri', weight: 400, style: 'normal' },

@@ -203,8 +203,14 @@ export function withSymbolFaceMetrics(fallback: TextMeasurer): TextMeasurer {
     }
     return face;
   };
-  return {
+  const measurer: TextMeasurer = {
     ...fallback,
+    ...(fallback.measureParts && {
+      measureParts: (text, start, ends, style) =>
+        faceOf(style)
+          ? ends.map((end, at) => measurer.measure(text.slice(ends[at - 1] ?? start, end), style))
+          : fallback.measureParts!(text, start, ends, style),
+    }),
     measure(text, style) {
       const face = faceOf(style);
       const advances = face && faceAdvances(face, style.fontFamily!, text, style);
@@ -231,4 +237,5 @@ export function withSymbolFaceMetrics(fallback: TextMeasurer): TextMeasurer {
       };
     },
   };
+  return measurer;
 }

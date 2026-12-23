@@ -5,6 +5,7 @@
 // up as `paragraphFragment` adds them up: a moved record equals one that is made anew.
 
 import type { BlockFragmentRecord, LineRecord } from '../../semantic-records.ts';
+import { lateLinesOf, lineCountOf, withLateLines, type FragmentFrame } from '../../late-lines.ts';
 import type { PlacedBox } from '../page-filler.ts';
 import { hasSingleOwner, rememberSingleOwner } from '../../story-fragments.ts';
 
@@ -37,20 +38,24 @@ export function movedParagraph(
     fragment.localPlaceholder ||
     fragment.marker?.picture ||
     fragment.box.x !== columnLeft + fragment.indent.left ||
-    fragment.lines.length === 0 ||
-    fragment.lines.some(({ drawings }) => drawings)
+    lineCountOf(fragment) === 0
   )
     return null;
   const { marker, spacing } = fragment;
+  const late = lateLinesOf(fragment);
+  // The lines are at hand where they hold a picture, which the page can cut.
+  if (!late && fragment.lines.some(({ drawings }) => drawings)) return null;
   const top = placed.y + placed.spaceBefore + placed.ruleRoom;
   const lines: LineRecord[] = [];
   let y = top;
-  for (const line of fragment.lines) {
-    lines.push(atTop(line, y));
-    y += line.box.height;
-  }
-  const moved: BlockFragmentRecord = {
-    ...fragment,
+  if (late) y = late.source.bottomFrom(top);
+  else
+    for (const line of fragment.lines) {
+      lines.push(atTop(line, y));
+      y += line.box.height;
+    }
+  const frame: FragmentFrame = {
+    ...(late?.frame ?? fragment),
     ...(marker
       ? {
           marker: {
@@ -67,9 +72,9 @@ export function movedParagraph(
           },
         }
       : {}),
-    lines,
     box: { ...fragment.box, y: placed.y, height: Math.max(y + spacing.after - placed.y, 0) },
   };
+  const moved = late ? withLateLines(frame, late.source, top) : { ...frame, lines };
   if (hasSingleOwner(fragment)) rememberSingleOwner(moved);
   return moved;
 }

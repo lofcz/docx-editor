@@ -19,16 +19,26 @@ import { isPageBreakNode, PAGE_BREAK_CHAR } from '../store/package/hard-break.ts
 import { ordinaryBreakParagraph, ordinaryTableParagraph } from './table-ordinary-paragraph.ts';
 
 type Variant = (node: OoxmlNode, key: string) => ParagraphKeyMemoEntry | undefined;
-type Candidate = { paragraph: WeakRef<OoxmlElement>; key: string };
-const indexes = new WeakMap<object, { variant: Variant; candidates: Map<string, Candidate> }>();
+type Candidate = {
+  readonly paragraph: WeakRef<OoxmlElement>;
+  readonly key: string;
+  /** All that decides its lines beside its content. */
+  readonly inputs: readonly unknown[];
+};
+/** The broken paragraphs with one label, the newest last. */
+type Candidates = Map<string | number, Candidate[]>;
+const indexes = new WeakMap<object, { variant: Variant; candidates: Candidates }>();
 const MAX_CANDIDATES = 2048;
+/** The same text in as many surroundings: cells of other widths, lists, the body. */
+const MAX_WITH_LABEL = 8;
 // Text bounds that only limit the hash scan before an exact comparison.
 // No string is built or kept, so a longer bound adds no retained memory.
 // Table AutoFit reuse keeps its own short bound.
 const MAX_PLAIN_TEXT = 512;
-// A body clause often has 1,000 to 2,000 characters. A miss hashes at most
-// this many UTF-16 units, much less work than one line break of the same text.
+// A body clause often has 1,000 to 2,000 characters.
 const MAX_BREAK_TEXT = 4096;
+/** Of a longer text the label holds its length and this many characters at both ends. */
+const LABEL_END = 64;
 const FNV_OFFSET = 0x811c9dc5;
 // Outside UTF-16, so a boundary never hashes like a character.
 const RUN_BOUNDARY = 0x10000;
@@ -71,9 +81,9 @@ function isBookmark(node: OoxmlNode): boolean {
 // (w:r, CT_R, §17.3.2.25) with one w:t each (CT_Text, §17.3.3.31).
 // The text hash finds a candidate only. sameOrderedChildren also compares
 // every run boundary and property before we copy a break.
-// For one run the hash equals fnv1a32 of its text. Each later run also mixes
-// in a boundary, so the same text with other run boundaries gets its own
-// candidate and cannot replace a reusable one.
+// For one run of no more than two ends the hash equals fnv1a32 of its text.
+// Each later run also mixes in a boundary, so the same text with other run
+// boundaries gets its own candidate and cannot replace a reusable one.
 type PlainLabel = { hash: number; pageBreak: boolean };
 function plainLabel(
   paragraph: OoxmlElement,
@@ -105,7 +115,13 @@ function plainLabel(
     // Check the bound before the scan, so a long w:t costs nothing.
     if (value.length + length > maxText) return;
     length += value.length;
-    for (let c = 0; c < value.length; c++) hash = Math.imul(hash ^ value.charCodeAt(c), 0x01000193);
+    for (let c = 0; c < value.length; c++) {
+      if (c === LABEL_END && value.length > 2 * LABEL_END) {
+        c = value.length - LABEL_END;
+        hash = Math.imul(hash ^ value.length, 0x01000193);
+      }
+      hash = Math.imul(hash ^ value.charCodeAt(c), 0x01000193);
+    }
   }
   return { hash: hash >>> 0, pageBreak };
 }
@@ -201,8 +217,21 @@ export function repeatedParagraphLines(
   // Keep the contents entry's placement inputs exact. For plain text
   // a hash collision only costs a failed sameOrderedChildren comparison.
   const label = toc?.tag ?? plain?.hash ?? `t${tracked}`;
-  const tag = `${v.producerIdentity}:${v.drawingIdentity}:${projection}:${v.exclusionIdentity}:${v.propertiesToken}:${request.available}:${request.indentLeft}:${flow.firstLineOffset ?? 0}:${marker}:${pageBreak}:${label}`;
-  const previous = index.candidates.get(tag);
+  const inputs = [
+    v.producerIdentity,
+    v.drawingIdentity,
+    projection,
+    v.exclusionIdentity,
+    v.propertiesToken,
+    request.available,
+    request.indentLeft,
+    flow.firstLineOffset ?? 0,
+    marker,
+    pageBreak,
+  ];
+  const labelled = index.candidates.get(label);
+  const at = labelled?.findIndex((candidate) => sameInputs(candidate.inputs, inputs)) ?? -1;
+  const previous = labelled?.[at];
   const other = previous?.paragraph.deref();
   const prior = other && breakContent(other);
   const oldLink = toc && prior?.children[1];
@@ -268,7 +297,17 @@ export function repeatedParagraphLines(
       return result;
     }
   }
+  const candidate = { paragraph: new WeakRef(paragraph), key, inputs };
+  if (labelled) {
+    if (at >= 0) labelled.splice(at, 1);
+    else if (labelled.length === MAX_WITH_LABEL) labelled.shift();
+    labelled.push(candidate);
+    return;
+  }
   if (index.candidates.size >= MAX_CANDIDATES) index.candidates.clear();
-  index.candidates.set(tag, { paragraph: new WeakRef(paragraph), key });
+  index.candidates.set(label, [candidate]);
   return;
 }
+
+const sameInputs = (left: readonly unknown[], right: readonly unknown[]): boolean =>
+  left.every((input, at) => input === right[at]);

@@ -6,7 +6,7 @@
 import type { InlineDrawingRecord } from '../drawing-layout.ts';
 import { atKeptBreakY } from '../body-flow-helpers.ts';
 import { insetLeftOf } from '../block-reservations.ts';
-import { placeBodyLine } from '../body-line-placement.ts';
+import { placeBodyLine, type PlacedBodyLine } from '../body-line-placement.ts';
 import { isContentControlPlaceholder } from '../content-control-placeholder.ts';
 import { emptyParagraphStyleFields } from '../empty-paragraph-style.ts';
 import {
@@ -15,6 +15,8 @@ import {
   markerLineStart,
   publishListMarker,
 } from '../list-marker.ts';
+import { withLateLines, type FragmentFrame, type LineSource } from '../late-lines.ts';
+import { lineHangingPunctuationAdvance } from '../line-hanging-punctuation.ts';
 import type { ResolvedListItem } from '../list-resolve.ts';
 import { mergeBoundariesOf, remapMergedLines } from '../merged-paragraph-ranges.ts';
 import { groupOpeningEdge, paragraphFragmentBorders } from '../paragraph-fragment-borders.ts';
@@ -79,9 +81,24 @@ const standsBeforeText = ({ from, to, lines, placed }: ParagraphPart): boolean =
   lines
     .slice(0, to)
     .every(
-      (line) =>
-        holdsOnlyPageBreak(line) || (line.spans.length === 0 && line.drawings.length === 0)
+      (line) => holdsOnlyPageBreak(line) || (line.spans.length === 0 && line.drawings.length === 0)
     );
+
+const uncut = (drawing: InlineDrawingRecord): InlineDrawingRecord => drawing;
+
+/** What the lines of the part hold beside text. */
+function contentOf({ lines, from, to }: ParagraphPart) {
+  let [pictures, equations, pageFields] = [false, false, false];
+  for (let at = from; at < to; at += 1) {
+    const { drawings, spans } = lines[at]!;
+    pictures ||= drawings.length > 0;
+    for (const { equation, fieldAtom } of spans) {
+      equations ||= equation !== undefined;
+      pageFields ||= fieldAtom?.pageField !== undefined || fieldAtom?.pageRef !== undefined;
+    }
+  }
+  return { pictures, equations, pageFields };
+}
 
 export function paragraphFragment(
   part: ParagraphPart,
@@ -96,20 +113,22 @@ export function paragraphFragment(
   const showsMarkup = displayMode === 'all-markup';
 
   const linesTop = placed.y + placed.spaceBefore + placed.ruleRoom;
-  const records: LineRecord[] = [];
-  let y = linesTop;
-  let markerShift = 0;
-  for (let at = from; at < to; at += 1) {
-    if (at > from) y += part.skips?.[at] ?? 0;
-    const opensPage = place.opensPage && at === from && y === 0;
-    const pendingLine = pageTopLine(lines[at]!, entry.lineSpacing, styleCascade, opensPage);
-    const { record, alignOffset } = placeBodyLine({
-      pendingLine,
+  const content = contentOf(part);
+  const { columnLeft, opensPage } = place;
+  const { skips } = part;
+  // The lines can be asked for long after the page: they hold on to nothing else of it. Only a
+  // picture is cut to its page, and is placed with it.
+  const clipDrawing = content.pictures ? place.clipDrawing : uncut;
+  const standing = (at: number, y: number): PendingLine =>
+    pageTopLine(lines[at]!, entry.lineSpacing, styleCascade, opensPage && at === from && y === 0);
+  const placeLine = (at: number, y: number): PlacedBodyLine =>
+    placeBodyLine({
+      pendingLine: standing(at, y),
       paragraphId,
       lineIndex: at,
       isLastLine: at === lines.length - 1,
       y,
-      columnX: place.columnLeft,
+      columnX: columnLeft,
       indentLeft: indent.left,
       available: entry.available,
       rtl,
@@ -117,19 +136,60 @@ export function paragraphFragment(
       props,
       styleCascade,
       measurer,
-      clipDrawing: place.clipDrawing,
+      clipDrawing,
     });
-    if (at === from) {
-      const measure = Math.max(1, entry.available - (pendingLine.firstLineOffset ?? 0));
-      markerShift = listMarkerAlignShift(
-        listMarkerLineOffset(alignOffset, measure),
+  const source: LineSource = {
+    count: to - from,
+    holdsPageField: content.pageFields,
+    bottomFrom(top) {
+      let y = top;
+      for (let at = from; at < to; at += 1) {
+        if (at > from) y += skips?.[at] ?? 0;
+        y += standing(at, y).height;
+      }
+      return y;
+    },
+    at(top) {
+      const records: LineRecord[] = [];
+      let y = top;
+      for (let at = from; at < to; at += 1) {
+        if (at > from) y += skips?.[at] ?? 0;
+        const { record } = placeLine(at, y);
+        records.push(record);
+        y += record.box.height;
+      }
+      return records;
+    },
+    reach() {
+      if (alignment !== 'left' || rtl) return undefined;
+      let left = Infinity;
+      let right = -Infinity;
+      for (let at = from; at < to; at += 1) {
+        const line = lines[at]!;
+        if (line.compressesSpaces || lineHangingPunctuationAdvance(line) > 0) return undefined;
+        for (const { box, style } of line.spans) {
+          if (style.shaping) return undefined;
+          const x = box.x + columnLeft;
+          left = Math.min(left, x);
+          right = Math.max(right, x + box.width);
+        }
+      }
+      return { left, right };
+    },
+  };
+  const linesBottom = source.bottomFrom(linesTop);
+  /** The marker of a list item stands with its first line. */
+  const opening = listItem ? placeLine(from, linesTop) : undefined;
+  const markerShift = opening
+    ? listMarkerAlignShift(
+        listMarkerLineOffset(
+          opening.alignOffset,
+          Math.max(1, entry.available - (lines[from]!.firstLineOffset ?? 0))
+        ),
         alignment,
         rtl
-      );
-    }
-    records.push(record);
-    y += pendingLine.height;
-  }
+      )
+    : 0;
 
   const after = isLast ? part.spaceAfter + place.roomBelow : 0;
   const { strokes, bottomBorder, fillBox, height } = paragraphFragmentBorders({
@@ -148,7 +208,7 @@ export function paragraphFragment(
     appliedAfter: after,
     top: placed.y,
     linesTop,
-    linesBottom: y,
+    linesBottom,
     regionX: place.columnLeft,
     indentLeft: indent.left,
     available: entry.available,
@@ -169,16 +229,16 @@ export function paragraphFragment(
   // document has, or an edit there would address a place that the store does not hold.
   const group = paragraphMergeGroupOf(paragraph);
   const merged = group
-    ? remapMergedLines(records, mergeBoundariesOf(group, displayMode, authorFilter))
+    ? remapMergedLines(source.at(linesTop), mergeBoundariesOf(group, displayMode, authorFilter))
     : null;
   const markerStart = markerLineStart(lines);
   const holdsMarker =
-    markerStart === undefined ? place.index === 0 : records[0]!.range.start === markerStart;
+    markerStart === undefined ? place.index === 0 : lines[from]!.start === markerStart;
   const marker = holdsMarker
     ? publishListMarker(
         listItem,
         measurer,
-        records[0],
+        opening?.record,
         place.columnLeft +
           markerShift +
           insetLeftOf(options.blockReservations, paragraphId, place.columnWidth, rtl),
@@ -190,7 +250,7 @@ export function paragraphFragment(
   const placeholder = isContentControlPlaceholder(paragraph);
   const kept =
     placed.keptBelow === undefined ? undefined : { y: placed.keptBelow, clip: place.pageClip() };
-  const fragment: ParagraphFragmentRecord = {
+  const frame: FragmentFrame = {
     kind: 'paragraph',
     id: `${paragraphId}#f${place.index}`,
     paragraphId,
@@ -200,7 +260,7 @@ export function paragraphFragment(
       : {
           paragraphId,
           start: lines[from]!.start,
-          end: records[records.length - 1]!.range.end,
+          end: lines[to - 1]!.end,
         },
     props,
     styleId: entry.styleId,
@@ -220,9 +280,8 @@ export function paragraphFragment(
     ...(isLast && showsMarkup ? markRevisionFields(revisions, formatRevision) : {}),
     ...(changeSites.length > 0 ? { markChangeSites: changeSites } : {}),
     ...(placeholder ? { localPlaceholder: true as const } : {}),
-    lines: placeholder ? [] : (merged ?? records),
     ...emptyParagraphStyleFields(
-      records,
+      lines.slice(from, to),
       entry.markRunProperties,
       styleCascade?.themeFonts,
       isLast
@@ -234,6 +293,12 @@ export function paragraphFragment(
       height,
     },
   };
-  if (!merged) rememberSingleOwner(fragment);
+  if (merged) return { ...frame, lines: placeholder ? [] : merged };
+  const fragment = placeholder
+    ? { ...frame, lines: [] }
+    : content.pictures || content.equations
+      ? { ...frame, lines: source.at(linesTop) }
+      : withLateLines(frame, source, linesTop);
+  rememberSingleOwner(fragment);
   return fragment;
 }

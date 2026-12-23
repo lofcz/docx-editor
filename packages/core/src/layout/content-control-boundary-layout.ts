@@ -10,6 +10,7 @@ import { withoutContentControls } from './content-control-quiet-pass.ts';
 import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
 import { paragraphContentBounds } from './paragraph-content-bounds.ts';
+import { lineCountOf } from './late-lines.ts';
 import { linesOfUnneededTable, tableFragmentFacts } from './table-fragment-facts.ts';
 import { storyRootsOf } from '../store/package/story-blocks.ts';
 import {
@@ -257,7 +258,7 @@ function pageContribution(
         }
       }
       if (!paragraphIds.has(fragment.paragraphId)) {
-        lineOrdinal = Math.min(lineOrdinal + fragment.lines.length, lastOrdinal);
+        lineOrdinal = Math.min(lineOrdinal + lineCountOf(fragment), lastOrdinal);
         return;
       }
       for (const line of fragment.lines) {

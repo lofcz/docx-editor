@@ -56,12 +56,55 @@ export function plainWordsEnd(piece: FieldAwarePiece): number {
   return text.trimEnd().lastIndexOf(' ') + 1;
 }
 
+/** Words that a line breaker asks about in one step: some lines of text. */
+const WORDS_AHEAD = 64;
+
+/** The widths of the words of a piece up to `end`, read some lines ahead of the line in work. */
+export class PlainWordWidths {
+  private readonly shown: string;
+  private first = 0;
+  private widths: ArrayLike<number> = [];
+
+  constructor(
+    private readonly measurer: TextMeasurer,
+    private readonly face: ResolvedRunStyle,
+    private readonly text: string,
+    private readonly boundaries: readonly number[],
+    private readonly end: number
+  ) {
+    this.shown = displayText(text, face);
+  }
+
+  /** The width of the word that ends at `boundaries[index]`. */
+  at(index: number): number {
+    if (index < this.first || index >= this.first + this.widths.length) this.read(index);
+    return this.widths[index - this.first]!;
+  }
+
+  private read(index: number): void {
+    const { measurer, face, text, shown, boundaries } = this;
+    const start = boundaries[index - 1] ?? 0;
+    let to = index + 1;
+    while (to < index + WORDS_AHEAD && boundaries[to]! <= this.end) to += 1;
+    const ends = boundaries.slice(index, to);
+    this.first = index;
+    // Capital letters can be more characters than the text has.
+    this.widths =
+      measurer.measureParts && shown.length === text.length
+        ? measurer.measureParts(shown, start, ends, face)
+        : ends.map((end, at) =>
+            measurer.measure(displayText(text.slice(ends[at - 1] ?? start, end), face), face)
+          );
+  }
+}
+
 export interface PlainWordPlace {
   readonly line: PendingLine;
   readonly piece: FieldAwarePiece;
   readonly paragraphId: string;
   /** The style that the piece measures in. */
   readonly face: ResolvedRunStyle;
+  readonly widths: PlainWordWidths;
   /** Where the line's width starts. */
   readonly origin: number;
   /** The width that the line may take. */
@@ -90,7 +133,7 @@ export function placePlainWords(
   index: number,
   end: number
 ): { readonly count: number; readonly start: PlainWordStart } | null {
-  const { line, piece, paragraphId, face, origin, room, measurer, typography } = place;
+  const { line, piece, paragraphId, face, widths, origin, room, measurer, typography } = place;
   const { text } = piece;
   let consumed = boundaries[index - 1] ?? 0;
   // A word of this piece and its space stand on the line before the first one.
@@ -111,10 +154,10 @@ export function placePlainWords(
       !opensWord(text.charCodeAt(consumed))
     )
       break;
+    const width = widths.at(index + count);
+    if (line.width + width + CLEAR_ROOM_PT > room) break;
     const word = text.slice(consumed, boundary);
     const shown = displayText(word, face);
-    const width = measurer.measure(shown, face);
-    if (line.width + width + CLEAR_ROOM_PT > room) break;
     const { height, baseline, spans } = line;
     start = { span: spans.length, width: line.width, end: line.end, height, baseline };
     const metrics = measurer.lineMetrics(face, shown);
@@ -143,9 +186,19 @@ export function placePlainWords(
   return start && { count, start };
 }
 
+/** Whether a span holds words of a plain piece and no mark of its own. */
+const isWordOf = (piece: FieldAwarePiece, span: StyleSpanRecord): boolean =>
+  span.style === piece.style &&
+  span.props === piece.props &&
+  span.range.start >= piece.start &&
+  !span.guided &&
+  !span.lineEndWhitespace &&
+  span.caretEdges === undefined &&
+  span.text.charCodeAt(0) !== SPACE;
+
 /** As `placePlainWords`: all words but the last share one span, as a carried word takes its own. */
 function joinedWords(
-  { line, piece, paragraphId, face, origin, room, measurer, typography }: PlainWordPlace,
+  { line, piece, paragraphId, face, widths, origin, room, measurer, typography }: PlainWordPlace,
   boundaries: readonly number[],
   index: number,
   end: number
@@ -166,7 +219,7 @@ function joinedWords(
       !opensWord(text.charCodeAt(consumed))
     )
       break;
-    const next = width + measurer.measure(displayText(text.slice(consumed, boundary), face), face);
+    const next = width + widths.at(index + count);
     if (next + CLEAR_ROOM_PT > room) break;
     last = consumed;
     consumed = boundary;
@@ -175,29 +228,57 @@ function joinedWords(
   }
   if (count === 0) return null;
   const { spans } = line;
-  const place = (first: number, behind: number, x: number, advance: number): StyleSpanRecord => {
-    const word = text.slice(first, behind);
-    const metrics = measurer.lineMetrics(face, displayText(word, face));
+  /** Room for the words from `first` to `behind`; the answer is their height. */
+  const grow = (first: number, behind: number): number => {
+    const metrics = measurer.lineMetrics(face, displayText(text.slice(first, behind), face));
+    growLineMetrics(line, runLineBox(metrics, face));
+    return metrics.height;
+  };
+  const place = (
+    first: number,
+    behind: number,
+    x: number,
+    advance: number,
+    wordHeight: number
+  ): StyleSpanRecord => {
     const span = automaticTextSpan(
       piece,
       { paragraphId, start: piece.start + first, end: piece.start + behind },
-      word,
+      text.slice(first, behind),
       piece.style,
       origin + x,
       advance,
-      metrics.height,
+      wordHeight,
       0,
       false
     );
     spans.push(span);
-    growLineMetrics(line, runLineBox(metrics, face));
     return span;
   };
-  if (last > from) place(from, last, line.width, before - line.width);
+  if (last > from) {
+    const wordHeight = grow(from, last);
+    const word = spans[spans.length - 1]!;
+    const { box, range } = word;
+    // The word before is one of these words where nothing marks it. It takes them in, as
+    // `coalesceIdeographicSpans` would when the line closes.
+    if (
+      isWordOf(piece, word) &&
+      range.end === piece.start + from &&
+      box.height === wordHeight &&
+      Math.abs(box.x + box.width - origin - line.width) <= 0.01
+    )
+      spans[spans.length - 1] = {
+        ...word,
+        range: { paragraphId, start: range.start, end: piece.start + last },
+        text: text.slice(range.start - piece.start, last),
+        box: { x: box.x, y: box.y, width: box.width + (before - line.width), height: wordHeight },
+      };
+    else place(from, last, line.width, before - line.width, wordHeight);
+  }
   const { height, baseline } = line;
   const start = { span: spans.length, width: before, end: piece.start + last, height, baseline };
   line.width = before;
-  const span = place(last, consumed, before, width - before);
+  const span = place(last, consumed, before, width - before, grow(last, consumed));
   rememberLineEndHang(line, span, piece, measurer, false, room, undefined, typography);
   line.width = width;
   line.end = piece.start + consumed;

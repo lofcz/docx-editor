@@ -243,6 +243,16 @@ export interface TextShaper {
    * text then. Optional: without it every width is read from a run.
    */
   advance?(input: ShapeInput): number | undefined;
+  /**
+   * The advance of one character, when no text beside it can change its glyph and it changes
+   * none beside it. The advance of a text of such characters is their sum.
+   */
+  ownAdvance?(input: ShapeInput): number | undefined;
+  /**
+   * The same sum for each part of a left-to-right text, where `ends` tells the end of each part.
+   * Undefined for a part that can shape otherwise when it stands alone: ask for it by itself then.
+   */
+  advances?(input: ShapeInput, ends: readonly number[]): readonly (number | undefined)[];
 }
 
 const facePreservingShapers = new WeakSet<TextShaper>();

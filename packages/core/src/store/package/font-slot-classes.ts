@@ -1,6 +1,8 @@
 // The w:rFonts slot and shaping script of each code point. Layout itemizes text with it, and
 // the equation lane picks the face of a math run with it, so both read one table.
 
+import { isLatinText } from './latin-text.ts';
+
 /**
  * Which `w:rFonts` slot a character resolves its face through.
  *
@@ -224,7 +226,7 @@ const COMPLEX_SCRIPT_TEXT = new RegExp(
  * every run reaches the shaper with the default Latin script.
  */
 export function hasComplexScriptText(text: string): boolean {
-  return COMPLEX_SCRIPT_TEXT.test(text);
+  return !isLatinText(text) && COMPLEX_SCRIPT_TEXT.test(text);
 }
 
 /**
@@ -235,6 +237,6 @@ export function hasComplexScriptText(text: string): boolean {
  * such scripts shapes in the first one; script items split it correctly.
  */
 export function complexScriptOfText(text: string): FontSlotClass['script'] | undefined {
-  const match = COMPLEX_SCRIPT_TEXT.exec(text);
+  const match = isLatinText(text) ? null : COMPLEX_SCRIPT_TEXT.exec(text);
   return match ? complexScriptOf(match[0].codePointAt(0)!) : undefined;
 }

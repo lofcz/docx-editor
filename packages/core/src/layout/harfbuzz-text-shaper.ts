@@ -65,6 +65,9 @@ const HARD_MAX_OUTLINE_BYTES = 4 * 1024 * 1024;
 const HARD_MAX_CACHED_OUTLINE_BYTES = 64 * 1024 * 1024;
 const HARD_MAX_SHAPED_RUN_BYTES = 64 * 1024 * 1024;
 const HARD_MAX_CACHED_SHAPE_BYTES = 256 * 1024 * 1024;
+/** `HB_GLYPH_FLAG_UNSAFE_TO_BREAK` and `HB_GLYPH_FLAG_UNSAFE_TO_CONCAT`. */
+const UNSAFE_TO_BREAK = 1;
+const UNSAFE_TO_CONCAT = 2;
 const COLOR_TABLES = new Set(['COLR', 'CPAL', 'CBDT', 'CBLC', 'sbix', 'SVG ']);
 /**
  * The cache-key suffix of a variation instance: empty for a static face, else `@tag=value` for
@@ -237,6 +240,11 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
   });
   /** Faces with outlines to measure and embed. */
   readonly #drawable = new WeakSet<ResolvedFont>();
+  /** The characters asked about, by environment: null for one that shapes with its neighbours. */
+  readonly #own = new WeakMap<
+    ShapingEnvironment,
+    Map<string, { readonly units: number; readonly perEm: number } | null>
+  >();
   #outlineBytes = 0;
   #buffer: HarfBuzzBuffer | undefined;
 
@@ -539,7 +547,7 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
   }
 
   /** Shape the text of a request. Positions are in font units. */
-  #glyphs(input: ShapeInput, environment: ShapingEnvironment, bytes: Uint8Array) {
+  #glyphs(input: ShapeInput, environment: ShapingEnvironment, bytes: Uint8Array, flags = 0) {
     const { text } = input;
     const before = input.context?.before ?? '';
     const after = input.context?.after ?? '';
@@ -561,17 +569,15 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
     const soundMarks = hasSoundMark(shapedText) ? spacedSoundMarks(active) : undefined;
     const mapped = (value: string) =>
       symbolText(soundMarks ? withSpacingSoundMarks(value, soundMarks) : value);
-    if (before || after)
-      buffer.addText(mapped(before + text + after), before.length, text.length);
+    if (before || after) buffer.addText(mapped(before + text + after), before.length, text.length);
     else buffer.addText(mapped(text));
     buffer.setDirection(
-      environment.direction === 'rtl'
-        ? this.#harfBuzz.Direction.RTL
-        : this.#harfBuzz.Direction.LTR
+      environment.direction === 'rtl' ? this.#harfBuzz.Direction.RTL : this.#harfBuzz.Direction.LTR
     );
     buffer.setScript(environment.script);
     buffer.setLanguage(environment.language);
     buffer.setClusterLevel(this.#harfBuzz.ClusterLevel.MONOTONE_CHARACTERS);
+    if (flags) buffer.setFlags(flags);
     // Only the frozen feature settings can be shared. The w:kern exceptions
     // (CT_HpsMeasure, ECMA-376 Part 1 §17.3.2.19) belong to this text alone.
     let features = this.#features.get(environment.features);
@@ -653,6 +659,77 @@ export class ProductionHarfBuzzTextShaper implements HarfBuzzTextShaper {
         total += convert(xAdvance);
       }
       return total;
+    } catch (error) {
+      throw this.#failure(error);
+    }
+  }
+
+  /**
+   * The advance of one character that stands for itself. HarfBuzz marks the glyphs whose shaping
+   * looks at the text beside them. Two texts without such a mark shape together as they do apart.
+   */
+  ownAdvance(request: ShapeInput): number | undefined {
+    const { input, environment } = this.#admit(request);
+    let own = this.#own.get(environment);
+    if (!own) this.#own.set(environment, (own = new Map()));
+    let glyph = own.get(input.text);
+    if (glyph === undefined) {
+      const bytes = this.#shapableBytes(input, environment);
+      try {
+        const { active, infos, advanceOf } = this.#glyphs(
+          input,
+          environment,
+          bytes,
+          this.#harfBuzz.BufferFlag.PRODUCE_UNSAFE_TO_CONCAT
+        );
+        const [info] = infos;
+        const isOwn =
+          infos.length === 1 &&
+          info!.codepoint !== 0 &&
+          (info!.flags & (UNSAFE_TO_BREAK | UNSAFE_TO_CONCAT)) === 0 &&
+          !hasSoundMark(input.text) &&
+          !input.context;
+        glyph = isOwn ? { units: advanceOf(info!, 0).xAdvance, perEm: active.unitsPerEm } : null;
+      } catch (error) {
+        throw this.#failure(error);
+      }
+      own.set(input.text, glyph);
+    }
+    if (!glyph) return undefined;
+    return fontUnitsConverter(
+      glyph.perEm,
+      input.fontSizeHalfPoints,
+      environment.fixedPointScale,
+      environment.roundingMode
+    )(glyph.units);
+  }
+
+  /**
+   * The same sum for each part of a text, from one shaping call. HarfBuzz marks the glyphs before
+   * which a text cannot be cut without shaping it anew. A part between two cuts that carry no
+   * such mark shapes alone as it does here. For the others, and where the face lacks a glyph, the
+   * answer is undefined.
+   */
+  advances(request: ShapeInput, ends: readonly number[]): readonly (number | undefined)[] {
+    const { input, environment } = this.#admit(request);
+    const bytes = this.#shapableBytes(input, environment);
+    if (environment.direction !== 'ltr' || input.context) return ends.map(() => undefined);
+    try {
+      const { infos, advanceOf, convert } = this.#glyphs(input, environment, bytes);
+      let index = 0;
+      let opens = true;
+      return ends.map((end) => {
+        let total = 0;
+        let isWhole = opens;
+        for (; index < infos.length && infos[index]!.cluster < end; index += 1) {
+          const { soundMark, xAdvance } = advanceOf(infos[index]!, index);
+          if ((soundMark?.glyph ?? infos[index]!.codepoint) === 0) isWhole = false;
+          total += convert(xAdvance);
+        }
+        const next = infos[index];
+        opens = !next || (next.cluster === end && (next.flags & UNSAFE_TO_BREAK) === 0);
+        return isWhole && opens ? total : undefined;
+      });
     } catch (error) {
       throw this.#failure(error);
     }

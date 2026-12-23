@@ -22,10 +22,13 @@ test('records each face the measurer measures, once', () => {
   measurer.lineMetrics(style('arial'));
   measurer.lineMetrics(style(null, true, true));
   measurer.measure('c', style('Arial', true));
+  const parts = { ...createFixedMeasurer(), measureParts: () => [1, 2] };
+  expect(usage.wrap(parts).measureParts!('d e', 0, [2, 3], style('Georgia'))).toEqual([1, 2]);
   expect(usage.faces()).toEqual([
     { family: 'Arial', weight: 400, style: 'normal' },
     { family: null, weight: 700, style: 'italic' },
     { family: 'Arial', weight: 700, style: 'normal' },
+    { family: 'Georgia', weight: 400, style: 'normal' },
   ]);
 });
 

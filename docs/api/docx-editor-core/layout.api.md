@@ -5673,6 +5673,8 @@ export interface TextMeasurer {
     };
     measure(text: string, style: ResolvedRunStyle): number;
     // @internal
+    measureParts?(text: string, start: number, ends: readonly number[], style: ResolvedRunStyle): ArrayLike<number>;
+    // @internal
     scriptMetrics?(style: ResolvedRunStyle): ResolvedRunStyle['scriptMetrics'];
     strikeoutMetrics?(style: ResolvedRunStyle): StrikeoutStrokePt | undefined;
     // @internal
@@ -5701,6 +5703,9 @@ export interface TextOutline {
 
 // @public
 export interface TextShaper {
+    advance?(input: ShapeInput): number | undefined;
+    advances?(input: ShapeInput, ends: readonly number[]): readonly (number | undefined)[];
+    ownAdvance?(input: ShapeInput): number | undefined;
     // (undocumented)
     shape(input: ShapeInput): ShapedRun;
 }

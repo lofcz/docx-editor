@@ -1,11 +1,10 @@
-import { copyLineHangingPunctuation } from './line-hanging-punctuation.ts';
 import { automaticTextSpacingBefore } from './cjk-automatic-spacing.ts';
 // The broken-but-unplaced line: the record breakParagraph accumulates and pagination
 // budgets, before placement publishes a LineRecord from it. Extracted from paragraph-flow
 // so the flow module stays under its line budget; paragraph-flow re-exports everything here.
 
 import type { ResolvedRunStyle } from './run-style.ts';
-import { lineEffectRoom, textEffectLineBox } from './run-text-effect-extent.ts';
+import { textEffectLineBox } from './run-text-effect-extent.ts';
 import { isIdeographicForLineBreak, lastCodePointOf } from './cjk-line-break.ts';
 import type { RevisionAttribution } from './revision-projection.ts';
 import type { LineRecord, StyleSpanRecord } from './semantic-records.ts';
@@ -427,7 +426,6 @@ const isPlaceOfSpan = (key: keyof StyleSpanRecord): boolean =>
 
 const isSoundMark = (codePoint: number) => codePoint === 0x3099 || codePoint === 0x309a;
 
-/** Whether one ideographic seam between two closed spans carries no information. */
 /** Words of Latin text. One that starts with a space keeps its own place: rules count it. */
 const PLAIN_WORDS =
   /^[\u0021-\u007e\u00a1-\u00ac\u00ae-\u024f][\u0020-\u007e\u00a1-\u00ac\u00ae-\u024f]*$/;
@@ -453,25 +451,27 @@ export function isPlainStyle(style: ResolvedRunStyle): boolean {
 const isPlainText = ({ text, range, style }: StyleSpanRecord): boolean =>
   text.length === range.end - range.start && isPlainStyle(style) && PLAIN_WORDS.test(text);
 
+/** Whether the seam between two neighbour spans of a closed line carries no information. */
 function seamIsMergeable(
   previous: StyleSpanRecord,
   current: StyleSpanRecord,
-  joinsWords: boolean
+  /** Both spans are plain words that may share one. */
+  words: boolean
 ): boolean {
+  if (previous.range.end !== current.range.start) return false;
+  if (previous.range.paragraphId !== current.range.paragraphId) return false;
   if (previous.glyphOffsetPt || current.glyphOffsetPt) return false;
   // `caretEdges` is measured against a span's own text, so a merge would invalidate it.
   // Placement attaches it AFTER this runs; the guard keeps that ordering from being load-bearing.
   if (previous.caretEdges !== undefined || current.caretEdges !== undefined) return false;
-  const before = lastCodePointOf(previous.text);
-  const after = current.text.codePointAt(0);
-  if (before === undefined || after === undefined) return false;
-  // A sound mark split into its own span (`sound-mark-pieces.ts`) must not rejoin its base.
-  if (isSoundMark(before) || isSoundMark(after)) return false;
-  const words = joinsWords && isPlainText(previous) && isPlainText(current);
-  if (!words && (!isIdeographicForLineBreak(before) || !isIdeographicForLineBreak(after)))
-    return false;
-  if (previous.range.paragraphId !== current.range.paragraphId) return false;
-  if (previous.range.end !== current.range.start) return false;
+  if (!words) {
+    const before = lastCodePointOf(previous.text);
+    const after = current.text.codePointAt(0);
+    if (before === undefined || after === undefined) return false;
+    // A sound mark split into its own span (`sound-mark-pieces.ts`) must not rejoin its base.
+    if (isSoundMark(before) || isSoundMark(after)) return false;
+    if (!isIdeographicForLineBreak(before) || !isIdeographicForLineBreak(after)) return false;
+  }
   if (Math.abs(previous.box.x + previous.box.width - current.box.x) > 0.01) return false;
   if (previous.box.height !== current.box.height) return false;
   return decorationsMatch(previous, current, words);
@@ -486,62 +486,50 @@ function seamIsMergeable(
  * those seams carry no information, so they merge back.
  *
  * Latin word seams are deliberately left alone: their trailing spaces are where
- * justification stretches, and their span shape predates ideographic breaking.
+ * justification stretches, and their span shape predates ideographic breaking. Where nothing
+ * stretches, `joinsWords` merges the plain words as well.
  */
 export function coalesceIdeographicSpans(line: PendingLine, joinsWords = false): void {
-  if (line.spans.length < 2) return;
-  // A Latin line has no mergeable seam: answer it with one pass and no copy.
-  let firstSeam = 0;
-  while (
-    firstSeam + 1 < line.spans.length &&
-    !seamIsMergeable(line.spans[firstSeam]!, line.spans[firstSeam + 1]!, joinsWords)
-  )
-    firstSeam += 1;
-  if (firstSeam + 1 >= line.spans.length) return;
-  const merged: StyleSpanRecord[] = line.spans.slice(0, firstSeam);
-  for (let index = firstSeam; index < line.spans.length;) {
-    // Scan the whole mergeable group first, then build ONE span from it — merging into a
-    // growing accumulator re-copied every seam, an O(m²) cost per group. Adjacent-pair
-    // seams test the same conditions the accumulator did: the decoration and height
-    // checks are transitive, and the x-abutment check against the true neighbour is
-    // tighter than against an accumulated width.
-    let groupEnd = index;
-    while (
-      groupEnd + 1 < line.spans.length &&
-      seamIsMergeable(line.spans[groupEnd]!, line.spans[groupEnd + 1]!, joinsWords)
-    ) {
-      groupEnd += 1;
-    }
-    const first = line.spans[index]!;
-    if (groupEnd === index) {
-      merged.push(first);
-      index += 1;
-      continue;
-    }
-    const parts: string[] = [];
-    // The merged width is the SUM of the per-ideograph advances the line was broken and
-    // justified against, not a re-measure of the joined text: paint must fill exactly the
-    // box the line reserved, and a face that kerned across ideograph seams would make the
-    // two disagree. CJK faces advance ideographs uniformly, so the sum is also the shape.
-    let width = 0;
-    for (let cursor = index; cursor <= groupEnd; cursor += 1) {
-      parts.push(line.spans[cursor]!.text);
-      width += line.spans[cursor]!.box.width;
-    }
-    merged.push({
-      ...first,
-      range: { ...first.range, end: line.spans[groupEnd]!.range.end },
-      text: parts.join(''),
-      box: { ...first.box, width },
-      ...(line.spans[groupEnd]!.lineEndBlankPt === undefined
-        ? {}
-        : { lineEndBlankPt: line.spans[groupEnd]!.lineEndBlankPt }),
-    });
-    index = groupEnd + 1;
+  const { spans } = line;
+  if (spans.length < 2) return;
+  // Each seam is asked about once, between true neighbours. The spans of a group merge in one
+  // step at its end: merging into a growing span would copy every seam again.
+  let kept = 0;
+  let from = 0;
+  let isPlain = joinsWords && isPlainText(spans[0]!);
+  for (let at = 1; at <= spans.length; at += 1) {
+    const next = spans[at];
+    const wasPlain = isPlain;
+    isPlain = joinsWords && next !== undefined && isPlainText(next);
+    if (next && seamIsMergeable(spans[at - 1]!, next, wasPlain && isPlain)) continue;
+    spans[kept] = at - from === 1 ? spans[from]! : mergedSpan(spans, from, at);
+    kept += 1;
+    from = at;
   }
-  if (merged.length === line.spans.length) return;
-  line.spans.length = 0;
-  for (const span of merged) line.spans.push(span);
+  spans.length = kept;
+}
+
+/** The spans `[from, to)` of a line as one. */
+function mergedSpan(spans: readonly StyleSpanRecord[], from: number, to: number): StyleSpanRecord {
+  const first = spans[from]!;
+  const last = spans[to - 1]!;
+  // The merged width is the SUM of the per-ideograph advances the line was broken and
+  // justified against, not a re-measure of the joined text: paint must fill exactly the
+  // box the line reserved, and a face that kerned across ideograph seams would make the
+  // two disagree. CJK faces advance ideographs uniformly, so the sum is also the shape.
+  let width = 0;
+  let text = '';
+  for (let at = from; at < to; at += 1) {
+    text += spans[at]!.text;
+    width += spans[at]!.box.width;
+  }
+  return {
+    ...first,
+    range: { paragraphId: first.range.paragraphId, start: first.range.start, end: last.range.end },
+    text,
+    box: { x: first.box.x, y: first.box.y, width, height: first.box.height },
+    ...(last.lineEndBlankPt === undefined ? {} : { lineEndBlankPt: last.lineEndBlankPt }),
+  };
 }
 
 /** Keep the line breaker's clearance height when the page moves the line to a different band. */
@@ -586,67 +574,33 @@ export function pendingLineFlowExtentAtPlacement(
 }
 
 /**
- * A cached line, safe to hand back on every later hit.
+ * Freeze a broken line, so that a cache can hand it back on every later hit. The caller has just
+ * broken it and gives it away: the line itself is frozen, not a copy of it.
  *
  * Placement copies span boxes rather than mutating them, but a cache entry outlives the
  * layout that produced it — freezing means a future change to the placement path cannot
  * quietly corrupt every subsequent reuse.
  */
 export function frozenLine(line: PendingLine): PendingLine {
-  return copyLineHangingPunctuation(
-    line,
-    Object.freeze({
-      spans: line.spans.map((span) =>
-        Object.freeze({ ...span, box: Object.freeze({ ...span.box }) })
-      ),
-      drawings: line.drawings.map((drawing) =>
-        Object.freeze({
-          ...drawing,
-          paintBounds: Object.freeze({ ...drawing.paintBounds }),
-          hitBounds: Object.freeze({ ...drawing.hitBounds }),
-        })
-      ),
-      start: line.start,
-      end: line.end,
-      width: line.width,
-      height: line.height,
-      baseline: line.baseline,
-      leading: line.leading,
-      trailingSpacing: line.trailingSpacing,
-      ...(line.wrapHeight !== undefined ? { wrapHeight: line.wrapHeight } : {}),
-      ...lineEffectRoom(line),
-      ...(line.hangingMarkBlank ? { hangingMarkBlank: line.hangingMarkBlank } : {}),
-      ...(line.characterFillBand ? { characterFillBand: line.characterFillBand } : {}),
-      ...(line.sectionMarkOnly ? { sectionMarkOnly: true as const } : {}),
-      ...(line.pageBreakAfter ? { pageBreakAfter: true } : {}),
-      ...(line.columnBreakAfter ? { columnBreakAfter: true } : {}),
-      ...(line.manualBreakAfter ? { manualBreakAfter: true } : {}),
-      ...(line.spacesAreContent ? { spacesAreContent: true } : {}),
-      ...(line.spreadsCharacterGaps ? { spreadsCharacterGaps: true } : {}),
-      ...(line.spaceShrink ? { spaceShrink: true } : {}),
-      ...(line.proportionalStretch ? { proportionalStretch: true } : {}),
-      ...(line.compressesSpaces ? { compressesSpaces: line.compressesSpaces } : {}),
-      ...(line.deletedRanges ? { deletedRanges: Object.freeze(line.deletedRanges) } : {}),
-      ...(line.exclusionSkipBefore ? { exclusionSkipBefore: line.exclusionSkipBefore } : {}),
-      ...(line.breakClearance ? { breakClearance: true } : {}),
-      ...(line.ownBandClearance ? { ownBandClearance: true } : {}),
-      ...(line.anchorClearanceBefore !== undefined
-        ? { anchorClearanceBefore: line.anchorClearanceBefore }
-        : {}),
-      ...(line.firstLineOffset ? { firstLineOffset: line.firstLineOffset } : {}),
-      ...(line.markerDrop ? { markerDrop: line.markerDrop } : {}),
-      ...(line.markerShift ? { markerShift: line.markerShift } : {}),
-      ...(line.wrapSegment ? { wrapSegment: Object.freeze({ ...line.wrapSegment }) } : {}),
-      ...(line.wrapPassages
-        ? {
-            wrapPassages: Object.freeze(line.wrapPassages.map((passage) => Object.freeze(passage))),
-          }
-        : {}),
-      ...(line.wrapMirrored ? { wrapMirrored: true } : {}),
-      ...(line.anchorRevisions ? { anchorRevisions: Object.freeze(line.anchorRevisions) } : {}),
-      ...(line.changeSites ? { changeSites: Object.freeze(line.changeSites) } : {}),
-    }) as PendingLine
-  );
+  for (const span of line.spans) {
+    Object.freeze(span.box);
+    Object.freeze(span);
+  }
+  for (const drawing of line.drawings) {
+    Object.freeze(drawing.paintBounds);
+    Object.freeze(drawing.hitBounds);
+    Object.freeze(drawing);
+  }
+  for (const passage of line.wrapPassages ?? []) Object.freeze(passage);
+  for (const own of [
+    line.wrapSegment,
+    line.wrapPassages,
+    line.deletedRanges,
+    line.anchorRevisions,
+    line.changeSites,
+  ])
+    if (own) Object.freeze(own);
+  return Object.freeze(line) as PendingLine;
 }
 
 /**

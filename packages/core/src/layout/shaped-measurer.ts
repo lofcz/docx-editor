@@ -36,6 +36,7 @@ import {
 
 import { fontTableBytes, type FontResourceSnapshot, type ResolvedFont } from './font-resource.ts';
 import type { TextMeasurer } from './semantic-records.ts';
+import { isLatinText } from '../store/package/latin-text.ts';
 import { shapedRunOutline } from './text-outline.ts';
 import { shapedClusterInkBounds } from './glyph-ink-bounds.ts';
 import { segmentGraphemes } from './grapheme.ts';
@@ -58,6 +59,8 @@ import {
   layoutRunHalfPointsOf,
   layoutRunSizeFactorOf,
   layoutStyleAdvance,
+  layoutStyleAdvances,
+  layoutStyleOwnAdvance,
   shapeLayoutStyleRun,
   type LayoutShapingEnvironment,
 } from './layout-run-shape.ts';
@@ -151,6 +154,9 @@ const MAX_LINE_GAP_FACE_BOXES = 0.5;
 /** Text that can select emoji presentation, which the glyph fallback moves to a color face. */
 const MAY_ASK_FOR_EMOJI = /[\uFE0F\u20E3]/u;
 
+/** The code units that a table of advances holds: the Latin blocks. */
+const LATIN_END = 0x250;
+
 /** Bound on cached coverage answers per face; a file controls which characters are asked. */
 const MAX_COVERAGE_ENTRIES_PER_FONT = 4096;
 
@@ -226,6 +232,14 @@ export function createShapedMeasurer(
     readonly font: ResolvedFont | null;
     /** Its text map in the width cache: undefined until the first `measure`. */
     byText?: Map<string, number>;
+    /**
+     * The advances of the Latin characters, by code unit: NaN for one that was not asked about,
+     * and less than 0 for one that has no advance of its own (`TextShaper.ownAdvance`). Null for a
+     * style whose width asks for more than the sum of the advances.
+     */
+    own?: Float64Array | null;
+    /** The drawn size of the style over the size it is shaped at (`layoutRunSizeFactorOf`). */
+    sizeFactor?: number;
   }
   const entriesByStyle = new WeakMap<ResolvedRunStyle, StyleEntry>();
   // Sampled once: a shaper's runs keep their environment's face for its whole life.
@@ -330,6 +344,61 @@ export function createShapedMeasurer(
   };
   const wordSpacingAdvance = (text: string, style: ResolvedRunStyle): number =>
     style.shaping?.wordSpacingPt ? countAsciiSpaces(text) * style.shaping.wordSpacingPt : 0;
+  // The base-size advance scaled to the drawn size. The cache stays keyed on the base size, so
+  // baseline and super/subscript runs of one face share entries.
+  const drawnWidth = (
+    entry: StyleEntry,
+    advance: number,
+    length: number,
+    style: ResolvedRunStyle
+  ): number =>
+    advance *
+      (entry.sizeFactor ??= layoutRunSizeFactorOf(style)) *
+      (style.horizontalScalePercent / 100) +
+    length * style.characterSpacingPt;
+  /**
+   * The advances of a style by character, or null: small capitals, a synthesized bold, a symbol
+   * face and a run with a script item have rules for a whole text.
+   */
+  const ownAdvancesOf = (entry: StyleEntry, style: ResolvedRunStyle): Float64Array | null =>
+    (entry.own ??=
+      !entry.font ||
+      style.shaping ||
+      style.smallCaps ||
+      isSyntheticBold(style, entry.font) ||
+      isSymbolEncodedFamily(style.fontFamily)
+        ? null
+        : new Float64Array(LATIN_END).fill(NaN));
+  const askOwnAdvance = (font: ResolvedFont, style: ResolvedRunStyle, character: string) => {
+    try {
+      return layoutStyleOwnAdvance(shaper, baseEnvironment, font, style, character) ?? -1;
+    } catch {
+      return -1;
+    }
+  };
+  /**
+   * The base-size advance of `text` from `from` to `to` when every character stands for itself.
+   * Undefined for any other text, which the shaper has to see as a whole.
+   */
+  const summedAdvance = (
+    { font }: StyleEntry,
+    own: Float64Array,
+    style: ResolvedRunStyle,
+    text: string,
+    from: number,
+    to: number
+  ): number | undefined => {
+    let total = 0;
+    for (let at = from; at < to; at += 1) {
+      const unit = text.charCodeAt(at);
+      if (unit >= LATIN_END) return undefined;
+      let advance = own[unit]!;
+      if (Number.isNaN(advance)) advance = own[unit] = askOwnAdvance(font!, style, text[at]!);
+      if (advance < 0) return undefined;
+      total += advance;
+    }
+    return total / baseEnvironment.fixedPointScale;
+  };
   const fallbackWidth = (text: string, style: ResolvedRunStyle): number =>
     fallback.measure(text, withoutWordSpacing(style)) + wordSpacingAdvance(text, style);
 
@@ -407,7 +476,7 @@ export function createShapedMeasurer(
     facePreserving ||
     (missingGlyphFallback &&
       !style.smallCaps &&
-      !MAY_ASK_FOR_EMOJI.test(text) &&
+      (isLatinText(text) || !MAY_ASK_FOR_EMOJI.test(text)) &&
       mapsEveryCharacter(font, text)) ||
     everyCharacterIsFaceByte(text, style.fontFamily);
 
@@ -495,6 +564,9 @@ export function createShapedMeasurer(
       const entry = entryOf(style);
       const font = entry.font;
       if (!font) return fallbackWidth(text, style);
+      const own = ownAdvancesOf(entry, style);
+      const summed = own ? summedAdvance(entry, own, style, text, 0, text.length) : undefined;
+      if (summed !== undefined) return drawnWidth(entry, summed, text.length, style);
       const byText = widthsFor(entry, font, style);
 
       const context = style.shaping?.context;
@@ -538,13 +610,49 @@ export function createShapedMeasurer(
         advance = total / baseEnvironment.fixedPointScale;
         cacheWidth(byText, widthKey, advance);
       }
-      // Base-size advance scaled to the drawn size; the cache stays keyed on the base size,
-      // so baseline and super/subscript runs of one face share entries.
-      return (
-        advance * layoutRunSizeFactorOf(style) * (style.horizontalScalePercent / 100) +
-        text.length * style.characterSpacingPt +
-        wordSpacingAdvance(text, style)
-      );
+      return drawnWidth(entry, advance, text.length, style) + wordSpacingAdvance(text, style);
+    },
+
+    measureParts(text, start, ends, style) {
+      const widths = new Float64Array(ends.length);
+      const entry = entryOf(style);
+      const { font } = entry;
+      const own = ownAdvancesOf(entry, style);
+      const byText = own ? widthsFor(entry, font!, style) : undefined;
+      const unknown = new Map<string, number[]>();
+      let from = start;
+      for (let at = 0; at < ends.length; at += 1) {
+        const end = ends[at]!;
+        let advance = own ? summedAdvance(entry, own, style, text, from, end) : undefined;
+        if (advance === undefined) {
+          const part = text.slice(from, end);
+          advance = byText?.get(part);
+          if (advance === undefined) {
+            const places = unknown.get(part);
+            if (places) places.push(at);
+            else unknown.set(part, [at]);
+          }
+        }
+        if (advance !== undefined) widths[at] = drawnWidth(entry, advance, end - from, style);
+        from = end;
+      }
+      if (unknown.size === 0) return widths;
+      const texts = [...unknown.keys()];
+      if (byText && texts.length > 1) {
+        try {
+          layoutStyleAdvances(shaper, baseEnvironment, font!, style, texts).forEach((total, at) => {
+            if (total !== undefined)
+              cacheWidth(byText, texts[at]!, total / baseEnvironment.fixedPointScale);
+          });
+        } catch {
+          // Each text is asked for by itself below, and falls back there.
+        }
+      }
+      for (const [part, places] of unknown) {
+        const width = measurer.measure(part, style);
+        for (const at of places) widths[at] = width;
+      }
+      return widths;
     },
 
     inkBounds(text, style) {

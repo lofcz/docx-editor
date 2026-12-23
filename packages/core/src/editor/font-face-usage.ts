@@ -107,6 +107,12 @@ export function createFontFaceUsage(): FontFaceUsage {
         note(style),
         lineMetrics(style, text)
       );
+      const measureParts = measurer.measureParts?.bind(measurer);
+      if (measureParts)
+        wrapper.measureParts = (...asked: Parameters<typeof measureParts>) => (
+          note(asked[3]),
+          measureParts(...asked)
+        );
       wrapped.set(measurer, wrapper as unknown as TextMeasurer);
       return wrapper as unknown as TextMeasurer;
     },

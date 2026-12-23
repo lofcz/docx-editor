@@ -159,12 +159,12 @@ describe('a full pass over unchanged content', () => {
       1,
       passOptions(notes, cache, createLayoutSession())
     );
-    // The fresh session holds no page, so its pass places every line at least once.
+    const again = bodyLines(second);
+    // The fresh session holds no page, so each of its lines is placed at least once.
     expect(counts.placed).toBe(0);
     expect(counts.moved + counts.reused).toBeGreaterThanOrEqual(lines.length);
     expect(counts.reused).toBeGreaterThan(0);
     // The published lines are the records the first pass published.
-    const again = bodyLines(second);
     expect(again.length).toBe(lines.length);
     expect(again.every((line, index) => line === lines[index])).toBe(true);
     expect(second).toEqual(first);

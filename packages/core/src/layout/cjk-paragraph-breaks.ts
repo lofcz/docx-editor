@@ -2,6 +2,7 @@
 // not a Unicode boundary: segment the visible text once, then map cuts to pieces.
 import type { FieldAwarePiece } from './field-projection.ts';
 import { segmentGraphemes } from './grapheme.ts';
+import { isLatinText } from '../store/package/latin-text.ts';
 import { isParagraphText, paragraphBreakText, paragraphWordCuts } from './paragraph-word-cuts.ts';
 import { looseMarkWordCuts, paragraphWordBreaks } from './paragraph-word-breaks.ts';
 import { pieceJoins } from './no-break-space-joins.ts';
@@ -161,7 +162,8 @@ export function usesEastAsianParagraphBreaks(
     policy.characterWrap ||
     pieces.some(
       (piece) =>
-        /[\u1100-\u11ff\u2e80-\ud7ff\uf900-\uffef\u{20000}-\u{323af}]/u.test(piece.text) ||
+        (!isLatinText(piece.text) &&
+          /[\u1100-\u11ff\u2e80-\ud7ff\uf900-\uffef\u{20000}-\u{323af}]/u.test(piece.text)) ||
         eastAsianLanguage(piece.props)
     )
   );

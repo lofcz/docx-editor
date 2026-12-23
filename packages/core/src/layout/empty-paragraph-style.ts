@@ -15,7 +15,7 @@ import {
  * the size in `paragraphMarkSizePt`, which sizes the painted pilcrow.
  */
 export function emptyParagraphStyleFields(
-  lines: readonly LineRecord[],
+  lines: readonly Pick<LineRecord, 'spans'>[],
   properties: readonly OoxmlProperty[],
   themeFonts?: ThemeFonts,
   paragraphEnd = false

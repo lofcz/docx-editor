@@ -1395,6 +1395,8 @@ export interface TextMeasurer {
     };
     measure(text: string, style: ResolvedRunStyle): number;
     // @internal
+    measureParts?(text: string, start: number, ends: readonly number[], style: ResolvedRunStyle): ArrayLike<number>;
+    // @internal
     scriptMetrics?(style: ResolvedRunStyle): ResolvedRunStyle['scriptMetrics'];
     strikeoutMetrics?(style: ResolvedRunStyle): StrikeoutStrokePt | undefined;
     // @internal

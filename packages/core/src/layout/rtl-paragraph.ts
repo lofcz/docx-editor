@@ -19,6 +19,7 @@ import type { FieldAwarePiece } from './field-pieces.ts';
 import { isLineEndSpaceSpan } from './line-end-whitespace.ts';
 import { itemizeScriptFontSlots } from './script-itemization.ts';
 import { hasComplexScriptText } from '../store/package/font-slot-classes.ts';
+import { isLatinText } from '../store/package/latin-text.ts';
 import { splitPiecesByScript } from './script-piece-split.ts';
 import { runBorderGapBeside, runBorderGapBetween } from './run-border-advance.ts';
 import type { StyleSpanRecord, TextMeasurer } from './semantic-records.ts';
@@ -143,7 +144,7 @@ export function bidiPieces(
   // Telugu, Khmer, Myanmar and others shape with their own rules, never as Latin).
   if (
     !rtl &&
-    !RIGHT_TO_LEFT_LETTER.test(text) &&
+    (isLatinText(text) || !RIGHT_TO_LEFT_LETTER.test(text)) &&
     !hasRtlBidiDirective(pieces) &&
     !pieces.some((piece) => !isPicture(piece) && runIsRtl(piece.props))
   ) {

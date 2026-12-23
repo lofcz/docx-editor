@@ -34,6 +34,7 @@ import type {
   StyleSpanRecord,
 } from './semantic-records.ts';
 import { isOutOfFlowFragment } from './fragment-flow.ts';
+import { lateLinesOf } from './late-lines.ts';
 import { paragraphStartPages } from './paragraph-start-page.ts';
 import { pageRefCalibrationVerdict, pageRefLatched } from './field-pageref-calibration.ts';
 import { restoredPageRefResult } from './field-pageref-restore.ts';
@@ -349,12 +350,8 @@ function blockHasBodyPageField(block: BlockFragmentRecord): boolean {
 const blocksWithPageField = new WeakMap<BlockFragmentRecord, boolean>();
 
 function readsBodyPageField(block: BlockFragmentRecord): boolean {
-  if (block.kind === 'paragraph') {
-    for (const line of block.lines) {
-      if (lineHasBodyPageField(line)) return true;
-    }
-    return false;
-  }
+  if (block.kind === 'paragraph')
+    return lateLinesOf(block)?.source.holdsPageField ?? block.lines.some(lineHasBodyPageField);
   for (const row of block.rows) {
     for (const cell of row.cells) {
       for (const inner of cell.blocks) {

@@ -10,7 +10,7 @@ import {
   syncPendingDrawingBaselines,
 } from './pending-line-drawings.ts';
 import { numericWidthTrace } from './numeric-width-proof.ts';
-import { placePlainWords, plainWordsEnd } from './plain-line-words.ts';
+import { placePlainWords, plainWordsEnd, PlainWordWidths } from './plain-line-words.ts';
 import { storePendingLines } from './paragraph-break-cache-store.ts';
 import {
   paragraphFinalAt,
@@ -1128,18 +1128,23 @@ export function breakParagraph(
     let consumed = 0;
     const boundaries = cjkBreaks?.boundaries(piece) ?? wordBoundaries(piece.text, !layoutOwned);
     const plainEnd = plainFlow && boundaries.length > 3 ? plainWordsEnd(piece) : 0;
+    const plainWidths =
+      plainEnd > 0
+        ? new PlainWordWidths(measurer, faceStyle, piece.text, boundaries, plainEnd)
+        : undefined;
     for (let boundaryIndex = 0; boundaryIndex < boundaries.length; boundaryIndex += 1) {
       if (stopsAfter && lines.length > asked) {
         asked = lines.length;
         if (stopsAfter(lines[asked - 1]!)) return lines;
       }
-      if (consumed > 0 && consumed < plainEnd && segmentRight === 0) {
+      if (plainWidths && consumed > 0 && consumed < plainEnd && segmentRight === 0) {
         const words = placePlainWords(
           {
             line,
             piece,
             paragraphId,
             face: faceStyle,
+            widths: plainWidths,
             origin: lineOrigin(),
             room: lineAvailable(),
             measurer,

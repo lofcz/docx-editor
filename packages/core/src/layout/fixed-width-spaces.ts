@@ -34,6 +34,7 @@ import { STARTS_WITH_BREAKING_SPACE } from './cjk-line-break.ts';
 import type { FieldAwarePiece } from './field-pieces.ts';
 import { isLayoutOwnedPiece } from './layout-owned-piece.ts';
 import type { StyleSpanRecord } from './semantic-records.ts';
+import { isLatinText } from '../store/package/latin-text.ts';
 
 const EN_SPACE = 0x2002;
 // The line-break and white-space rules read text. A placeholder must read as text that takes
@@ -135,7 +136,8 @@ export function isFixedWidthSpaceRun(text: string): boolean {
   return FIXED_WIDTH_SPACE_RUN.test(text);
 }
 
-const holdsFixedWidthSpace = (text: string): boolean => FIXED_WIDTH_SPACE.test(text);
+const holdsFixedWidthSpace = (text: string): boolean =>
+  !isLatinText(text) && FIXED_WIDTH_SPACE.test(text);
 
 /**
  * Literal text that maps one to one to its model range. A piece that shapes against the text of

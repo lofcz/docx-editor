@@ -13,7 +13,6 @@ import { hidesEmptyLine } from '../body-paragraph-flow.ts';
 import { anchoredDrawingAtomsInParagraph } from '../drawing-atom-walk.ts';
 import type { ParagraphLayoutCache } from '../layout-cache.ts';
 import { readOnlyBreakCache } from '../paragraph-cache-peek.ts';
-import { storePendingLines } from '../paragraph-break-cache-store.ts';
 import { breakPreparedParagraph, noteMeasuredParagraph } from '../paragraph-break-request.ts';
 import { linesAfterEdit } from '../paragraph-edit-reuse.ts';
 import { repeatedParagraphLines } from '../paragraph-repeat.ts';
@@ -112,7 +111,10 @@ export class ParagraphBoxes {
     const { options, styleCascade } = context;
     const drawings = options.inlineDrawingLayout;
     const last = before ?? this.last.get(input.block);
-    const lines = this.breakLines(entry, last && onlyTextDiffers(last, input, reads) ? last : undefined);
+    const lines = this.breakLines(
+      entry,
+      last && onlyTextDiffers(last, input, reads) ? last : undefined
+    );
     const box: ParagraphBox = {
       input,
       reads,
@@ -183,9 +185,9 @@ export class ParagraphBoxes {
     }
     noteMeasuredParagraph(entry.paragraph.id);
     const lines = breakRequest(request);
-    return cache && entry.key !== NO_KEY
-      ? storePendingLines(cache, entry.key, lines)
-      : lines.map(frozenLine);
+    lines.forEach(frozenLine);
+    if (entry.key !== NO_KEY) cache?.set(entry.key, lines);
+    return lines;
   }
 
   private hold(box: ParagraphBox, lines: readonly PendingLine[]): void {

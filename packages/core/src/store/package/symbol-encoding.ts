@@ -293,10 +293,18 @@ export const SYMBOL_ENCODED_FAMILIES: readonly string[] = Object.freeze([
   ...SYMBOL_FAMILIES.keys(),
 ]);
 
+// Layout asks about every span of a line, and the spans of a text share their family.
+let latestFamily = '';
+let latestIsSymbol = false;
+
 /** True when the family is one of the legacy symbol-encoded fonts. */
 export function isSymbolEncodedFamily(fontFamily: string | null | undefined): boolean {
   if (!fontFamily || fontFamily.length > MAX_FAMILY_LENGTH) return false;
-  return SYMBOL_FAMILIES.has(fontFamily.toLowerCase());
+  if (fontFamily !== latestFamily) {
+    latestFamily = fontFamily;
+    latestIsSymbol = SYMBOL_FAMILIES.has(fontFamily.toLowerCase());
+  }
+  return latestIsSymbol;
 }
 
 /** Unicode twin → face byte, per table, built on first use. */

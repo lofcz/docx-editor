@@ -36,6 +36,17 @@ export interface TextMeasurer {
   /** Advance width of `text` in the resolved style. */
   measure(text: string, style: ResolvedRunStyle): number;
   /**
+   * Optional: the width of each part of `text` from `start` on, as {@link measure} tells it for
+   * that part. `ends` holds the end of each part. A line breaker asks for many words at once.
+   * @internal
+   */
+  measureParts?(
+    text: string,
+    start: number,
+    ends: readonly number[],
+    style: ResolvedRunStyle
+  ): ArrayLike<number>;
+  /**
    * Optional whole-span logical caret advances, indexed by UTF-16 offset. Values
    * are nondecreasing, start at zero, and end at the measured advance. Ligature
    * interiors may share an edge. Undefined selects a bounded approximate fallback.

@@ -104,6 +104,54 @@ export function layoutStyleAdvance(
 }
 
 /**
+ * The advance of a character in fixed point, when it is the same in every text
+ * (`TextShaper.ownAdvance`).
+ *
+ * @internal
+ */
+export function layoutStyleOwnAdvance(
+  shaper: TextShaper,
+  environment: LayoutShapingEnvironment,
+  font: ResolvedFont,
+  style: ResolvedRunStyle,
+  character: string
+): number | undefined {
+  return shaper.ownAdvance?.({
+    text: character,
+    fontSizeHalfPoints: layoutRunHalfPointsOf(style),
+    bidiLevel: 0,
+    environment: runShapingEnvironment(environment, font, style),
+  });
+}
+
+/**
+ * The same as {@link layoutStyleAdvance} for several texts, from one shaping call. Undefined for a text that the call cannot
+ * tell: ask {@link layoutStyleAdvance} for it.
+ *
+ * @internal
+ */
+export function layoutStyleAdvances(
+  shaper: TextShaper,
+  environment: LayoutShapingEnvironment,
+  font: ResolvedFont,
+  style: ResolvedRunStyle,
+  texts: readonly string[]
+): readonly (number | undefined)[] {
+  const text = texts.join('');
+  if (!shaper.advances || style.shaping || complexScriptOfText(text)) return [];
+  let end = 0;
+  return shaper.advances(
+    {
+      text,
+      fontSizeHalfPoints: layoutRunHalfPointsOf(style),
+      bidiLevel: 0,
+      environment: runShapingEnvironment(environment, font, style),
+    },
+    texts.map((own) => (end += own.length))
+  );
+}
+
+/**
  * The script the shaper takes for a run: its script item, or else the script of its own
  * complex-script text (see `shapeLayoutStyleRun`). The paint and measure font stacks use it.
  * The text scripts all fall back per cluster, so they keep the stack order; the helper keeps

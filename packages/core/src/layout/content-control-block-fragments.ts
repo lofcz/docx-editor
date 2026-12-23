@@ -7,6 +7,7 @@
 // (`w:tc`, `CT_Tc`, 17.4.65). The frame is drawn around that painted extent (`paintBox`), and hit
 // tests keep the content bounds (`box`).
 import { equationHostPaintBox } from './equation-paint-box.ts';
+import { lateLinesOf } from './late-lines.ts';
 import {
   unionLayoutBoxes,
   type BlockFragmentRecord,
@@ -42,7 +43,8 @@ function addEquationPaints(
   offsetX: number,
   offsetY: number
 ): void {
-  if (fragment.clipToBox) return;
+  // Lines that are still to be made hold no equation.
+  if (fragment.clipToBox || lateLinesOf(fragment)) return;
   for (const line of fragment.lines) {
     for (const span of line.spans) {
       if (!span.equation) continue;

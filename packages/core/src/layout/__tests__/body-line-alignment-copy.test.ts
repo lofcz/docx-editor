@@ -334,12 +334,17 @@ describe('repeated paragraphs in a document', () => {
   };
 
   type Cache = ReturnType<typeof createSessionBreakCache<never>>;
-  const lay = (part: OoxmlPart, revision: number, cache?: Cache): SemanticLayout =>
-    layoutSemanticDocument(part, revision, {
+  const lay = (part: OoxmlPart, revision: number, cache?: Cache): SemanticLayout => {
+    const layout = layoutSemanticDocument(part, revision, {
       measurer,
       geometry: GEOMETRY,
       ...(cache ? { cache, session: createLayoutSession(), producer: 'alignment-copy-test' } : {}),
     });
+    // A paragraph places its lines when they are read: here, under the recorder of the caller.
+    for (const { fragments } of layout.pages)
+      for (const fragment of fragments) if (fragment.kind === 'paragraph') void fragment.lines;
+    return layout;
+  };
 
   for (const [name, copies, content] of CONTENT) {
     test(`${name}: copies give the same pages as full placements, also after an edit`, () => {
