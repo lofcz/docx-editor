@@ -32,6 +32,13 @@ const table =
   text +
   '</w:p><w:p/></w:tc></w:tr></w:tbl>';
 const content = `<w:p>${start}${text}</w:p>${end}${table}<w:p>${text}</w:p>`;
+const by = 'w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z"';
+/** Breaks, a tracked paragraph mark, a tracked format, and a namespace of its own. */
+const everyday =
+  `<w:p>${text}<w:r><w:br/><w:t>line</w:t><w:br w:type="page"/><w:t>page</w:t></w:r></w:p>` +
+  `<w:p><w:pPr><w:rPr><w:del ${by}/></w:rPr></w:pPr>${text}</w:p>` +
+  `<w:p><w:r><w:rPr><w:b/><w:rPrChange ${by}><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r></w:p>` +
+  `<w:p><w:r xmlns:x="urn:x"><w:t>own</w:t></w:r></w:p>${table.replace('<w:t>', '<w:br/><w:t>')}`;
 function planOf(source: OoxmlPart) {
   const plan = wholeBodyRemoval(source);
   if (!plan) throw new Error('Expected complete body removal');
@@ -43,6 +50,7 @@ describe('whole body removal', () => {
     [content, tail],
     [`<w:p>${start}${text}</w:p><w:p>${text}${end}</w:p>${table}`, tail],
     [`<w:p>${text}</w:p>${table}`, tail],
+    [everyday, tail],
     [
       content,
       tail.replace('</w:p>', text + '<w:r><w:rPr><w:b/></w:rPr><w:t>尾😀</w:t></w:r></w:p>'),

@@ -215,6 +215,21 @@ test('copy shows nonbreaking and optional hyphens consistently during and after 
   expect(surface.copyFlavours().text).toBe(early.text);
 });
 
+test('copy keeps line, page and column breaks alike during and after opening', () => {
+  open(
+    'Last',
+    '<w:p><w:r><w:t>a</w:t><w:br/><w:t>b</w:t><w:cr/><w:t>c</w:t><w:br w:type="page"/><w:t>d</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>e</w:t><w:br w:type="column"/><w:t>f</w:t><w:tab/><w:t>g</w:t></w:r></w:p>'
+  );
+  const early = surface.copyFlavours();
+  completeProgressiveOpen(surface);
+  surface.selectAll();
+  const late = surface.copyFlavours();
+  expect(early.text).toBe(late.text);
+  expect(early.html).toBe(late.html);
+  expect(late.text).toContain('a\nb');
+});
+
 test('copy while opening joins paragraphs with a deleted paragraph mark', () => {
   open(
     'Last',

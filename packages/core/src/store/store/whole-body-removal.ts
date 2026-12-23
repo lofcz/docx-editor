@@ -22,9 +22,17 @@ import {
 } from '../package/ooxml-tree.ts';
 import {
   BOOKMARK,
+  CONTROL,
   DESCENDANT_ID,
+  DRAWING,
   FIELD,
+  LINK,
+  MOVE_NODE,
+  MOVE_START,
+  NESTED_PARAGRAPH,
+  NOTE,
   paragraphContentFlags,
+  SYMBOL,
 } from '../package/paragraph-content-flags.ts';
 import { paragraphsRemovableWhole } from './range-paragraph-removal.ts';
 import { retainNegativeRevisionChecks } from './revision-subtree-cache.ts';
@@ -66,11 +74,16 @@ function endpoints(part: OoxmlPart) {
   return { body, first, last, at };
 }
 
+/** A paragraph with any of these can reach other text or parts, or needs its own editor checks. */
+const REACHES_OUT =
+  CONTROL | DRAWING | LINK | MOVE_NODE | MOVE_START | NESTED_PARAGRAPH | NOTE | SYMBOL;
+const NOT_PLAIN = REACHES_OUT | BOOKMARK | DESCENDANT_ID | FIELD;
+
 // While opening, the last line may have no layout yet. Only use the
 // canonical offset for literal w:t (CT_Text, §17.3.3.31) without hidden
 // runs (w:vanish, CT_OnOff, §17.3.2.41) or inline objects.
 function plainEnd(last: OoxmlParagraphNode): number | null {
-  if (paragraphContentFlags(last) !== 0 || !plainParagraph(last, false)) return null;
+  if (paragraphContentFlags(last) & NOT_PLAIN || !plainParagraph(last, false)) return null;
   for (const child of last.children) {
     if (child.kind === 'paragraphProperties') continue;
     if (child.kind !== 'run') return null;
@@ -112,7 +125,7 @@ function tableParagraphs(table: OoxmlTableNode, deleted: string[]): boolean {
       if (cell.kind !== 'tableCell') return false;
       for (const p of cell.children) {
         if (p.localName === 'tcPr' && p.namespaceUri === WML_NAMESPACE_URI) continue;
-        if (p.kind !== 'paragraph' || paragraphContentFlags(p) !== 0) return false;
+        if (p.kind !== 'paragraph' || paragraphContentFlags(p) & NOT_PLAIN) return false;
         if (!plainParagraph(p, false)) return false;
         deleted.push(p.id);
       }
@@ -193,7 +206,7 @@ function plan(
       if (!tableParagraphs(node, deleted)) return null;
     } else if (node.kind === 'paragraph') {
       const flags = paragraphContentFlags(node);
-      if (flags & ~(FIELD | BOOKMARK | DESCENDANT_ID) || !plainParagraph(node, true)) return null;
+      if (flags & REACHES_OUT || !plainParagraph(node, true)) return null;
       positions.set(node.id, i);
       if (flags & (BOOKMARK | DESCENDANT_ID)) {
         const children = node.children.filter((child) => {
@@ -612,7 +625,7 @@ function clearsOnJoin(
   visibleLength: (id: string) => number
 ) {
   if (p.children.every((node) => node.kind === 'paragraphProperties')) return true;
-  if (paragraphContentFlags(p) !== 0) return false;
+  if (paragraphContentFlags(p) & NOT_PLAIN) return false;
   const end = visibleLength(p.id);
   // Only fold a normal full deleteText whose surviving children are
   // w:pPr (CT_PPr, §17.3.1.26). A join drops only those properties.
