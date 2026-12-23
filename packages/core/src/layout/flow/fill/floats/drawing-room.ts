@@ -30,10 +30,13 @@ import {
   exclusionLayoutToken,
   type ExclusionZone,
 } from '../../../drawing-exclusion.ts';
-import type { AnchoredDrawingRecord } from '../../../drawing-layout.ts';
+import {
+  shiftAnchoredDrawingRecords,
+  type AnchoredDrawingRecord,
+  type InlineDrawingLayoutContext,
+} from '../../../drawing-layout.ts';
 import { shiftAnchoredDrawingY } from '../../../drawing-overlap.ts';
 import { anchoredDrawingAtomsInParagraph } from '../../../drawing-atom-walk.ts';
-import type { InlineDrawingLayoutContext } from '../../../inline-drawing-source.ts';
 import { paragraphDocumentOrderOf } from '../../../paragraph-document-order.ts';
 import { columnBoxAt } from '../../../section-columns.ts';
 import { walkStoryParagraphs } from '../../../story-paragraph-walk.ts';
