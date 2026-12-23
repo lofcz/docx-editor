@@ -917,8 +917,6 @@ class DrawingRoom implements FloatRoom {
 
 export interface PageWithFloats<Text> extends ReturnType<DrawingRoom['close']> {
   readonly text: Text;
-  /** Paragraphs that a drawing of theirs moved to the next page, for tests and reports. */
-  readonly barred: readonly string[];
 }
 
 /**
@@ -938,7 +936,7 @@ export function fillBesideDrawings<Text extends { readonly why: ColumnFill['why'
     const room = new DrawingRoom(layout, known, carried, height);
     const text = fill(room);
     // Notes ask for the page again as well. That is not for this loop.
-    const result = () => ({ text, ...room.close(), barred: [...known.barred] });
+    const result = () => ({ text, ...room.close() });
     if (text.why === 'refill' && !room.asksAgain) return result();
     const gone = room.asksAgain ? [] : [...known.zones].filter(([id]) => !room.holds(id));
     for (const [id, zone] of gone) {

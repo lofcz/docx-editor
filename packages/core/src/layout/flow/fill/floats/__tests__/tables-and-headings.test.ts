@@ -1,11 +1,10 @@
 // Tables beside the pictures of their page, with pictures in their cells, and headings that keep
 // with a paragraph whose picture finds no room.
 
-import { expect, setDefaultTimeout, test } from 'bun:test';
+import { setDefaultTimeout, test } from 'bun:test';
 import { layoutSemanticDocument } from '../../../../index.ts';
-import type { SemanticLayoutOptions } from '../../../../semantic-layout-options.ts';
 import { storedPages } from '../../../__tests__/stored-pages.ts';
-import { outlineWithFloats, shown } from './float-outline.ts';
+import { outlineWithFloats } from './float-outline.ts';
 import { paragraph, picture, words } from './float-stories.ts';
 import { document, randomBody, type Wanted } from './frame-stories.ts';
 
@@ -17,16 +16,8 @@ const DIFFERENT: readonly string[] = ['beside 33/12', 'cells 45/12', 'beside 45/
 
 function check(name: string, body: string, mode: number): void {
   const { part, options } = document(body, mode);
-  const layout = layoutSemanticDocument(part, 1, options);
-  const compared: SemanticLayoutOptions = { ...options, comparedDriver: true };
-  const old = layoutSemanticDocument(part, 1, compared);
-  const isDifferent = DIFFERENT.includes(name);
-  expect({ name, same: Bun.deepEquals(shown(layout.pages), shown(old.pages)) }).toEqual({
-    name,
-    same: !isDifferent,
-  });
-  const reason = isDifferent ? 'the picture stood over text' : undefined;
-  stored.expect(name, outlineWithFloats(layout), reason);
+  const reason = DIFFERENT.includes(name) ? 'the picture stood over text' : undefined;
+  stored.expect(name, outlineWithFloats(layoutSemanticDocument(part, 1, options)), reason);
 }
 
 const KINDS: Readonly<Record<string, Wanted>> = {

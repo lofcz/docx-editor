@@ -1,31 +1,9 @@
-// Stories with drawings, filled and laid out by the old driver, as comparable parts.
+// Stories with pictures on small pages.
 
-import { spaceBeside } from '../../../../boxes/neighbour-spacing.ts';
-import type { ParagraphBox } from '../../../../boxes/paragraph-boxes.ts';
 import { layoutContext, load } from '../../../../__tests__/anchored-drawing-test-fixtures.ts';
-import { anchoredDrawingAtomsInParagraph } from '../../../../drawing-atom-walk.ts';
-import {
-  createFixedMeasurer,
-  createLayoutSession,
-  layoutSemanticDocument,
-} from '../../../../index.ts';
-import type { SectionPrepass } from '../../../../section-prepass-types.ts';
+import { createFixedMeasurer } from '../../../../index.ts';
+import type { SemanticLayoutOptions } from '../../../../semantic-layout-options.ts';
 import { randomFrom } from '../../../__tests__/toy-story.ts';
-import { endsFlow, type FlowToken } from '../../../flow-token.ts';
-import type {
-  BlockCursor,
-  FlowBlock,
-  FlowFacts,
-  PageContent,
-  PageEnvironment,
-  PlacedBox,
-} from '../../../page-filler.ts';
-import { BlockReader } from '../../block-reader.ts';
-import { fillRegions } from '../../columns/regions.ts';
-import { columnFiller } from '../../fill-column.ts';
-import { fillBesideDrawings } from '../drawing-room.ts';
-import { floatLayouts } from '../float-layout.ts';
-import { pageFiller } from '../../fill-page.ts';
 
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -39,7 +17,6 @@ const geometry = {
   height: 240,
   margin: { top: 20, right: 20, bottom: 20, left: 20 },
 };
-const TEXT = { width: 280, height: 200 };
 
 export interface Picture {
   readonly wrap: 'square' | 'topAndBottom' | 'none';
@@ -81,268 +58,17 @@ export const words = (count: number): string =>
 export const paragraph = (content: string, properties = ''): string =>
   `<w:p><w:pPr>${properties}</w:pPr>${content}</w:p>`;
 
-const round = (value: number): number => Math.round(value * 1000) / 1000;
-
-export function bothWays(body: string, compatibilityMode: number) {
+export function pictureDocument(body: string, compatibilityMode: number) {
   const part = load(
     `<w:document xmlns:w="${W}" xmlns:wp="${WP}" xmlns:a="${A}" xmlns:pic="${PIC}" xmlns:r="${R}"><w:body>${body}</w:body></w:document>`
   );
-  const session = createLayoutSession();
-  const drawings = layoutContext(part);
-  const layout = layoutSemanticDocument(part, 1, {
+  const options: SemanticLayoutOptions = {
     measurer,
     geometry,
-    session,
     compatibilityMode,
-    inlineDrawingLayout: drawings,
-    comparedDriver: true,
-  });
-  const { prepared } = session.prepass as SectionPrepass;
-  const { paragraphs } = session.boxes!;
-  const entries = prepared.map((entry) => {
-    if (entry.kind !== 'paragraph') throw new Error('Paragraphs only');
-    return entry;
-  });
-  const boxes: ParagraphBox[] = entries.map((entry) => paragraphs.boxOf(entry));
-  const rules = { compatibilityMode, spacesAddUp: false, markFollowsPageBreak: false };
-  const blocks: readonly FlowBlock[] = boxes.map((box, at) => ({
-    id: box.input.block,
-    box,
-    space: spaceBeside(
-      boxes[at - 1]?.profile.rules,
-      box.profile.rules,
-      boxes[at + 1]?.profile.rules,
-      { spacesAddUp: false, opensDocument: at === 0 }
-    ),
-    section: 'section',
-    opensSection: at === 0,
-    closesSection: at === boxes.length - 1,
-  }));
-  const positions = new Map(blocks.map(({ id }, at) => [id, at]));
-  const anchors = new Map(
-    entries.flatMap((entry, at) =>
-      anchoredDrawingAtomsInParagraph(entry.paragraph, drawings).map(
-        (atom) => [atom.projection.drawingNodeId, at] as const
-      )
-    )
-  );
-  const anchorIds = new Map([...anchors].map(([drawing, at]) => [drawing, blocks[at]!.id]));
-  const unread = (): never => {
-    throw new Error('Not read');
+    inlineDrawingLayout: layoutContext(part),
   };
-  const facts: FlowFacts = {
-    section: () => ({
-      columns: [{ x: 0, width: TEXT.width }],
-      separator: false,
-      left: 20,
-      sharesSheet: false,
-      balances: false,
-    }),
-    before: unread,
-    anchorOfPositionedTable: unread,
-    keepChainHoldsAnchor: unread,
-    hostedTables: unread,
-    sectionMarkRun: unread,
-  };
-  const layoutOf = floatLayouts({
-    context: paragraphs.inputs.context,
-    positionOf: (block) => positions.get(block) ?? -1,
-    preparedAt: (position) => entries[position],
-    prepare: unread,
-    prepareUnframed: unread,
-    spaceAt: (position) => blocks[position]!.space,
-    sectionAt: () => 'section',
-    facts,
-  });
-  const environment: PageEnvironment = {
-    key: '',
-    section: 'section',
-    geometry,
-    variant: 'default',
-    headerBottom: 0,
-    footerTop: 0,
-    notesRestart: 'continuous',
-  };
-  const fillPage = pageFiller(rules);
-  const run = columnFiller(rules);
-  const pages: {
-    placed: readonly PlacedBox[];
-    floats: PageContent['floats'];
-    barred: readonly string[];
-  }[] = [];
-  /** The page filler gives each page as the loop of its drawings does. */
-  let connected = true;
-  let start: FlowToken = {
-    at: { block: blocks[0]!.id, offset: 0 },
-    spaceAfter: 0,
-    opensSection: true,
-    notes: [],
-    floats: [],
-  };
-  while (!endsFlow(start)) {
-    const first = start.at ? positions.get(start.at.block)! : blocks.length;
-    const cursorOf = (own: FlowFacts): BlockCursor => {
-      let current = first - 1;
-      return {
-        before: blocks[current],
-        peek: (ahead) => blocks[current + ahead],
-        next: () => blocks[(current += 1)],
-        facts: own,
-      };
-    };
-    const reader = new BlockReader(cursorOf(facts));
-    const page = fillBesideDrawings(
-      layoutOf({ ...environment, sheet: (pages.length % 2) as 0 | 1 }, TEXT.height),
-      start.floats,
-      TEXT.height,
-      null,
-      (floats) =>
-        fillRegions(
-          run,
-          start,
-          reader,
-          { section: 'section', bottom: TEXT.height },
-          { notes: null, floats }
-        )
-    );
-    const whole = fillPage(start, cursorOf({ ...facts, floats: layoutOf }), environment);
-    connected &&= Bun.deepEquals(
-      [whole.content.placed, whole.content.floats, whole.end.floats],
-      [page.text.placed, page.placed, page.rest]
-    );
-    pages.push({ placed: page.text.placed, floats: page.placed, barred: page.barred });
-    if (pages.length > blocks.length * 20) throw new Error('The filler makes no progress');
-    start = { ...page.text.end, floats: page.rest };
-  }
-  const ends = new Map(
-    boxes.map(({ input, profile }) => [input.block, profile.lines.offsets.at(-1)!])
-  );
-  const wrapOf = (drawing: string) => drawings.projectionForAtom?.(drawing)?.wrap;
-  const wraps = (drawing: string): boolean => {
-    const wrap = wrapOf(drawing);
-    return wrap === 'square' || wrap === 'topAndBottom';
-  };
-  const oldPageOf = new Map(
-    layout.pages.flatMap(({ anchoredDrawings = [] }, page) =>
-      anchoredDrawings.map(({ drawingNodeId }) => [drawingNodeId, page] as const)
-    )
-  );
-  type Box = Record<'x' | 'y' | 'width' | 'height', number>;
-  type Text = Box & { readonly block: string };
-  /**
-   * Whether one of the pictures lies over text that has to wrap around it. The lines of its own
-   * paragraph above the anchor do not: the wrap rules leave them where they are.
-   */
-  const lieOver = (pictures: readonly (Box & { readonly id: string })[], text: readonly Text[]) =>
-    pictures.some(
-      ({ id, x, y, width, height }) =>
-        wraps(id) &&
-        text.some(
-          (span) =>
-            span.width > 0 &&
-            span.block !== anchorIds.get(id) &&
-            (wrapOf(id) === 'topAndBottom' ||
-              (span.x < x + width - 0.02 && span.x + span.width > x + 0.02)) &&
-            span.y < y + height - 0.02 &&
-            span.y + span.height > y + 0.02
-        )
-    );
-  /** On this page of the new flow a picture lies over text. */
-  const filledCoversText = (page: number): boolean => {
-    const { placed, floats } = pages[page]!;
-    const text = placed.flatMap((part) => {
-      const at = positions.get(part.block)!;
-      const broken = part.beside?.broken ?? paragraphs.linesOf(boxes[at]!, entries[at]!);
-      const spans: Text[] = [];
-      let y = part.y + part.spaceBefore + part.ruleRoom;
-      const from = broken.findIndex(({ start: offset }) => offset === part.from.offset);
-      for (let line = from; line < broken.length; line += 1) {
-        const { start: offset, height, spans: own } = broken[line]!;
-        if (part.to && offset >= part.to.offset) break;
-        if (line > from) y += part.beside?.skips?.[line] ?? 0;
-        for (const { box } of own)
-          spans.push({ block: part.block, x: box.x, width: box.width, y, height });
-        y += height;
-      }
-      return spans;
-    });
-    return lieOver(
-      floats.map(({ id, x, y, record }) => {
-        const { width, height } = record!;
-        return { id, x, y, width, height };
-      }),
-      text
-    );
-  };
-  /** On this page of the old driver a wrapping picture lies over text. */
-  const coversText = (page: number): boolean => {
-    const { fragments, anchoredDrawings = [] } = layout.pages[page]!;
-    const spans = fragments.flatMap((fragment) =>
-      fragment.kind === 'paragraph'
-        ? fragment.lines.flatMap((line) =>
-            line.spans.map(({ box }) => ({
-              ...box,
-              block: fragment.paragraphId,
-              y: line.box.y,
-              height: line.box.height,
-            }))
-          )
-        : []
-    );
-    return lieOver(
-      anchoredDrawings.map(({ drawingNodeId: id, x, y, width, height }) => ({
-        id,
-        x,
-        y,
-        width,
-        height,
-      })),
-      spans
-    );
-  };
-  /** Pictures that stand on the next page, but whose band crosses this page's text. */
-  const leavesGap = (page: number): boolean =>
-    (layout.pages[page + 1]?.anchoredDrawings ?? []).some(
-      ({ drawingNodeId }) =>
-        wraps(drawingNodeId) &&
-        oldPageOf.get(drawingNodeId) === page + 1 &&
-        pages[page]?.barred.includes(anchorIds.get(drawingNodeId)!)
-    );
-  return {
-    connected,
-    filledCoversText,
-    coversText,
-    leavesGap,
-    old: layout.pages.map(({ fragments, anchoredDrawings = [] }) => ({
-      text: fragments.map((fragment) => {
-        if (fragment.kind !== 'paragraph') throw new Error('Paragraphs only');
-        const { paragraphId, range, lines } = fragment;
-        return [paragraphId, range.start, range.end, ...lines.map(({ box }) => round(box.y))];
-      }),
-      drawings: anchoredDrawings
-        .map(({ drawingNodeId, x, y }) => [drawingNodeId, round(x), round(y)])
-        .sort((left, right) => (left[0]! < right[0]! ? -1 : 1)),
-    })),
-    filled: pages.map(({ placed, floats }) => ({
-      text: placed.map((part) => {
-        const box = boxes[positions.get(part.block)!]!.profile.lines;
-        const { lines, skips } = part.beside ?? { lines: box, skips: null };
-        const from = lines.offsets.indexOf(part.from.offset);
-        const to = part.to ? lines.offsets.indexOf(part.to.offset) : lines.heights.length;
-        const tops: number[] = [];
-        let y = part.y + part.spaceBefore + part.ruleRoom;
-        for (let line = from; line < to; line += 1) {
-          if (line > from) y += skips?.[line] ?? 0;
-          tops.push(round(y));
-          y += lines.heights[line]!;
-        }
-        return [part.block, part.from.offset, part.to?.offset ?? ends.get(part.block)!, ...tops];
-      }),
-      drawings: floats
-        .map(({ id, x, y }) => [id, round(x), round(y)])
-        .sort((left, right) => (left[0]! < right[0]! ? -1 : 1)),
-    })),
-  };
+  return { part, options };
 }
 
 /** Paragraphs of text, some with a picture. `kinds` says which pictures may occur. */

@@ -1,23 +1,31 @@
-// Columns, sections that share a sheet, and balanced columns, page by page against the old driver.
+// Columns, sections that share a sheet, and balanced columns, page by page as stored.
 
-import { expect, test } from 'bun:test';
-import { bothWays, randomStory, sectionProperties } from './column-stories.ts';
+import { expect, setDefaultTimeout, test } from 'bun:test';
+import { layoutSemanticDocument } from '../../../../index.ts';
+import { pageOutline } from '../../../__tests__/page-outline.ts';
+import { storedPages } from '../../../__tests__/stored-pages.ts';
+import { columnDocument, randomStory, sectionProperties } from './column-stories.ts';
 
-test('random sections with columns fill the pages of the old driver', () => {
-  for (let seed = 1; seed <= 40; seed += 1)
-    for (const mode of [15, 12]) {
-      const { old, filled } = bothWays(randomStory(seed), mode);
-      expect({ seed, mode, pages: filled }).toEqual({ seed, mode, pages: old });
-    }
-}, 60_000);
+setDefaultTimeout(120_000);
 
-test('empty marks that end sections take the place of the old driver', () => {
-  for (let seed = 1; seed <= 40; seed += 1)
-    for (const mode of [15, 12]) {
-      const { old, filled } = bothWays(randomStory(seed, { emptyMarks: true }), mode);
-      expect({ seed, mode, pages: filled }).toEqual({ seed, mode, pages: old });
-    }
-}, 60_000);
+const stored = storedPages(import.meta.dir, 'columns');
+
+function layoutOf(body: string, mode: number) {
+  const { part, options } = columnDocument(body, mode);
+  return layoutSemanticDocument(part, 1, options);
+}
+
+for (const [name, kind, emptyMarks] of [
+  ['random sections with columns', 'text', false],
+  ['empty marks that end sections', 'marks', true],
+] as const)
+  test(name, () => {
+    for (let seed = 1; seed <= 40; seed += 1)
+      for (const mode of [15, 12]) {
+        const layout = layoutOf(randomStory(seed, { emptyMarks }), mode);
+        stored.expect(`${kind} ${seed}/${mode}`, pageOutline(layout));
+      }
+  });
 
 test('an empty paragraph crosses the bottom margin only before a recorded page break', () => {
   const line = (run: string) =>
@@ -28,26 +36,21 @@ test('an empty paragraph crosses the bottom margin only before a recorded page b
   for (const [next, count] of [
     [text('<w:lastRenderedPageBreak/>'), 16],
     [text(), 15],
-  ] as const) {
-    const { old, filled } = bothWays(story(next), 15);
-    expect(filled).toEqual(old);
-    expect(filled[0]).toHaveLength(count);
-  }
+  ] as const)
+    expect(layoutOf(story(next), 15).pages[0]!.fragments).toHaveLength(count);
 });
 
 test('one line alone in balanced columns stands in the first column on every page', () => {
   const line = (properties: string) =>
     `<w:p><w:pPr>${properties}</w:pPr><w:r><w:t>words of text</w:t></w:r></w:p>`;
   const balanced = sectionProperties('continuous', { columns: 2 });
-  const { old, filled } = bothWays(
+  const { pages } = layoutOf(
     line('') +
       line(`<w:pageBreakBefore/><w:spacing w:before="180" w:after="80"/>${balanced}`) +
       line('') +
       sectionProperties('continuous'),
     12
   );
-  const columnOf = (pages: typeof filled) => (pages[1]![0]![3] === 0 ? 'first' : 'second');
-  expect(columnOf(filled)).toBe('first');
-  // An intended difference: the old driver leaves the first column empty after its first page.
-  expect(columnOf(old)).toBe('second');
+  // The engine before left the first column empty after its first page.
+  expect(pages[1]!.fragments[0]!.box.x).toBe(0);
 });

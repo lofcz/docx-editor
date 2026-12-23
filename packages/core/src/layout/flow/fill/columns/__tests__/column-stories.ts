@@ -1,30 +1,11 @@
-// Stories of sections with columns, filled and laid out by the old driver, as comparable parts.
+// Stories of sections with columns.
 
 import { readOoxmlPart } from '@docx-editor.dev/core/store';
-import { spaceBeside } from '../../../../boxes/neighbour-spacing.ts';
-import type { ParagraphBox } from '../../../../boxes/paragraph-boxes.ts';
-import {
-  createFixedMeasurer,
-  createLayoutSession,
-  layoutSemanticDocument,
-} from '../../../../index.ts';
-import type { LayoutSession } from '../../../../layout-session.ts';
-import type { SectionPrepass } from '../../../../section-prepass-types.ts';
-import { enumerateDocumentSections, geometryOfSection } from '../../../../section-properties.ts';
-import { savedBreakAfterMark } from '../../../../saved-page-boundary.ts';
-import { sectionMarksJoiningBreakSheet } from '../../../../section-mark-break.ts';
-import { storyBlocks } from '../../../../story-roots.ts';
+import { createFixedMeasurer } from '../../../../index.ts';
+import type { SemanticLayoutOptions } from '../../../../semantic-layout-options.ts';
 import { randomFrom } from '../../../__tests__/toy-story.ts';
-import { endsFlow, type FlowToken } from '../../../flow-token.ts';
-import type { BlockCursor, FlowBlock, FlowFacts, SectionFlow } from '../../../page-filler.ts';
-import { BlockReader } from '../../block-reader.ts';
-import { columnFiller } from '../../fill-column.ts';
-import type { FlowRules } from '../../flow-rules.ts';
-import { fillRegions, type RegionsFill } from '../regions.ts';
-import { sectionFlow } from '../section-flow.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-const TEXT_HEIGHT = 200;
 const measurer = createFixedMeasurer(6, 14);
 
 function load(body: string) {
@@ -36,139 +17,9 @@ function load(body: string) {
   return read.part;
 }
 
-interface Story {
-  readonly blocks: readonly FlowBlock[];
-  readonly flows: ReadonlyMap<string, SectionFlow>;
-}
-
-/** The blocks of the sections that a session laid out, with the boxes it used. */
-function storyOf(part: ReturnType<typeof load>, session: LayoutSession, rules: FlowRules): Story {
-  const enumerated = enumerateDocumentSections(part);
-  const sections = enumerated.map(({ properties }) => ({
-    properties,
-    geometry: geometryOfSection(properties),
-  }));
-  const joins = sectionMarksJoiningBreakSheet(
-    enumerated,
-    storyBlocks(part),
-    (index) => enumerated[index]!.properties.breakType === 'continuous'
-  );
-  const sessions = sections.length > 1 ? session.multi!.sections : [session];
-  const boxes = sessions.flatMap((own, section) => {
-    const { prepared } = own.prepass as SectionPrepass;
-    return prepared.map((entry, at): readonly [ParagraphBox, number, boolean, boolean, boolean] => {
-      if (entry.kind !== 'paragraph') throw new Error('Paragraphs only');
-      const box = own.boxes!.paragraphs.boxOf(entry);
-      const recorded = savedBreakAfterMark(entry, prepared[at + 1], () => entry.spacing.before);
-      return [box, section, at === 0, at === prepared.length - 1, recorded];
-    });
-  });
-  return {
-    // The old driver reads neighbours inside one section only.
-    blocks: boxes.map(([box, section, opensSection, closesSection, recorded], at) => ({
-      id: box.input.block,
-      box,
-      space: spaceBeside(
-        opensSection ? undefined : boxes[at - 1]?.[0].profile.rules,
-        box.profile.rules,
-        closesSection ? undefined : boxes[at + 1]?.[0].profile.rules,
-        { spacesAddUp: rules.spacesAddUp, opensDocument: at === 0 }
-      ),
-      section: String(section),
-      opensSection,
-      closesSection,
-      ...(recorded ? { beforeRecordedBreak: true as const } : {}),
-    })),
-    flows: new Map(
-      sections.map((section, at) => [
-        String(at),
-        sectionFlow(section, sections[at - 1], sections[at + 1], { markJoinsBreak: joins[at]! }),
-      ])
-    ),
-  };
-}
-
-function fillPages({ blocks, flows }: Story, rules: FlowRules): readonly RegionsFill[] {
-  const run = columnFiller(rules);
-  const unread = (): never => {
-    throw new Error('Text in columns asks only for its sections');
-  };
-  const facts: FlowFacts = {
-    section: (section) => flows.get(section)!,
-    before: unread,
-    anchorOfPositionedTable: unread,
-    keepChainHoldsAnchor: unread,
-    hostedTables: unread,
-    sectionMarkRun: unread,
-  };
-  const cursorAt = (first: number): BlockCursor => {
-    let current = first - 1;
-    return {
-      before: blocks[current],
-      peek: (ahead) => blocks[current + ahead],
-      next: () => blocks[(current += 1)],
-      facts,
-    };
-  };
-  const pages: RegionsFill[] = [];
-  let start: FlowToken = {
-    at: { block: blocks[0]!.id, offset: 0 },
-    spaceAfter: 0,
-    opensSection: true,
-    notes: [],
-    floats: [],
-  };
-  while (!endsFlow(start)) {
-    const first = blocks.findIndex(({ id }) => id === start.at!.block);
-    const reader = new BlockReader(cursorAt(first));
-    reader.peek(1);
-    const sheet = { section: blocks[first]!.section, bottom: TEXT_HEIGHT, edge: TEXT_HEIGHT + 10 };
-    const page = fillRegions(run, start, reader, sheet, { notes: null, floats: null });
-    pages.push(page);
-    if (pages.length > blocks.length * 50) throw new Error('The filler makes no progress');
-    start = page.end;
-  }
-  return pages;
-}
-
-const round = (value: number): number => Math.round(value * 1000) / 1000;
-
-export function bothWays(body: string, compatibilityMode: number) {
-  const part = load(body);
-  const session = createLayoutSession();
-  const layout = layoutSemanticDocument(part, 1, {
-    measurer,
-    session,
-    compatibilityMode,
-    comparedDriver: true,
-  });
-  const rules = { compatibilityMode, spacesAddUp: false, markFollowsPageBreak: false };
-  const story = storyOf(part, session, rules);
-  const ends = new Map(
-    story.blocks.map(({ id, box: { profile } }) => [
-      id,
-      profile.kind === 'paragraph' ? profile.lines.offsets.at(-1)! : 0,
-    ])
-  );
-  return {
-    old: layout.pages.map(({ fragments }) =>
-      fragments.map((fragment) => {
-        if (fragment.kind !== 'paragraph') throw new Error('Paragraphs only');
-        const { paragraphId, range, box, outOfFlow } = fragment;
-        const place = [paragraphId, range.start, range.end, round(box.x), round(box.y)];
-        return outOfFlow ? [...place, 'out of flow'] : place;
-      })
-    ),
-    filled: fillPages(story, rules).map(({ placed, regions }) =>
-      placed.map((part, at) => {
-        const region = regions.findLast(({ first }) => first <= at)!;
-        const x = region.columns[part.column]!.x;
-        const end = part.to?.offset ?? ends.get(part.block);
-        const place = [part.block, part.from.offset, end, round(x), round(part.y)];
-        return part.outOfFlow || part.keptBelow !== undefined ? [...place, 'out of flow'] : place;
-      })
-    ),
-  };
+export function columnDocument(body: string, compatibilityMode: number) {
+  const options: SemanticLayoutOptions = { measurer, compatibilityMode };
+  return { part: load(body), options };
 }
 
 /** The properties of a section on a page with 200 points of text height. */
