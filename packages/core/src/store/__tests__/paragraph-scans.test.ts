@@ -6,6 +6,7 @@ import { collectSymbolFontFamilies } from '../../binding/document-catalog.ts';
 import { storyCarriesCommentAnchor } from '../../binding/story-text-reads.ts';
 import { contentControlsIn } from '../package/content-control-nodes.ts';
 import { collectNoteReferences } from '../package/note-references.ts';
+import { ancestorsOf, parentNodeOf } from '../package/ooxml-edit.ts';
 import { readOoxmlPart, type OoxmlElement, type OoxmlPart } from '../package/ooxml-tree.ts';
 import { mintParaId, mintSplitParaId, usedParaIds } from '../package/para-id.ts';
 import { collectRenderedFontFamilies } from '../package/rendered-fonts.ts';
@@ -99,6 +100,15 @@ test('edits of paragraphs carry the scans of a part exactly', () => {
         root: JSON.parse(JSON.stringify(part.root)) as OoxmlElement,
       };
       expect(answers(part)).toEqual(answers(cold));
+      for (const id of [ids[at]!, ids[at + 1]!, ids[at]!]) {
+        const way: string[] = [];
+        for (let node = parentNodeOf(cold, id); node; node = parentNodeOf(cold, node.id))
+          way.push(node.id);
+        expect(ancestorsOf(part, id).map((node) => node.id)).toEqual(way);
+        // From a node on the way that is known already.
+        if (way.length)
+          expect(ancestorsOf(part, way[0]!).map((node) => node.id)).toEqual(way.slice(1));
+      }
       if (step === 30) expect(mayHaveRevisionSite(part.root)).toBe(true);
       // A seed that some paragraph has already must find the same free value.
       for (const id of [...usedParaIds(cold.root)].slice(0, 3))

@@ -26,7 +26,6 @@ import {
   contentControlsIn,
   findNode,
   isContentControl,
-  parentNodeOf,
   validateTreeOp,
   type ContentControlEntry,
   type OoxmlContentControlNode,
@@ -38,6 +37,7 @@ import {
   type StoryScope,
   type TreeDocOp,
 } from '@docx-editor.dev/core/store';
+import { ancestorsOf } from '../store/package/ooxml-edit.ts';
 import { isInlineRunContainer, MAX_INLINE_CONTAINER_DEPTH } from '../store/package/ooxml-shared.ts';
 import { paragraphInlineLengthOf } from '../store/store/tree-op-segments.ts';
 import type { TreeApplyResult, TreeDocxSessionView } from '../binding/tree-session.ts';
@@ -149,14 +149,9 @@ function contentEditingLocked(properties: OoxmlElement | undefined): boolean {
  */
 function effectiveContentLocked(part: OoxmlPart, control: OoxmlElement): boolean {
   if (contentEditingLocked(propertiesOf(control))) return true;
-  let current = parentNodeOf(part, control.id);
-  while (current) {
-    if (isContentControlNode(current) && contentEditingLocked(propertiesOf(current))) {
-      return true;
-    }
-    current = parentNodeOf(part, current.id);
-  }
-  return false;
+  return ancestorsOf(part, control.id).some(
+    (node) => isContentControlNode(node) && contentEditingLocked(propertiesOf(node))
+  );
 }
 
 /**
@@ -191,13 +186,9 @@ const summaryByControlNode = new WeakMap<
 
 function contentLockAncestorKey(part: OoxmlPart, control: OoxmlElement): string {
   const parts: string[] = [];
-  let current = parentNodeOf(part, control.id);
-  while (current) {
-    if (isContentControlNode(current)) {
-      parts.push(`${current.id}:${contentEditingLocked(propertiesOf(current)) ? 1 : 0}`);
-    }
-    current = parentNodeOf(part, current.id);
-  }
+  for (const node of ancestorsOf(part, control.id))
+    if (isContentControlNode(node))
+      parts.push(`${node.id}:${contentEditingLocked(propertiesOf(node)) ? 1 : 0}`);
   return parts.join('|');
 }
 
@@ -333,13 +324,8 @@ export function collectContentControlsOracle(part: OoxmlPart): ContentControlSum
 
 function blockAncestorsOf(part: OoxmlPart, paragraphId: string): ContentControlSummary[] {
   const ancestors: ContentControlSummary[] = [];
-  let current = parentNodeOf(part, paragraphId);
-  while (current) {
-    if (isContentControlNode(current)) {
-      ancestors.push(summaryOf(current, part));
-    }
-    current = parentNodeOf(part, current.id);
-  }
+  for (const node of ancestorsOf(part, paragraphId))
+    if (isContentControlNode(node)) ancestors.push(summaryOf(node, part));
   return ancestors.reverse();
 }
 

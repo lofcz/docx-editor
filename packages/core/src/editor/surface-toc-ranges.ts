@@ -1,6 +1,6 @@
 import { tocContentKey } from '../store/package/toc-content-key.ts';
 import { FieldResultsModeMemo } from '../store/package/field-result-mode.ts';
-import { findNode } from '../store/package/ooxml-edit.ts';
+import { ancestorsOf, findNode } from '../store/package/ooxml-edit.ts';
 // Field boundaries, rather than paragraph ownership, define the generated read-only region.
 import { paragraphOffsetIndex, type OoxmlPart, type TreeDocOp } from '@docx-editor.dev/core/store';
 import type { OoxmlElement } from '../store/package/ooxml-tree.ts';
@@ -453,10 +453,9 @@ export function tocOwningParagraph(part: OoxmlPart, paragraphId: string): Detect
   });
   if (controlled.length === 0) return undefined;
   // A bounded walk up the node index: a body paragraph sits a few levels below the body.
-  for (let node = parentOf(part, paragraphId), depth = 0; node && depth < 64; depth += 1) {
-    const toc = controlled.find((candidate) => candidate.contentControlId === node!.id);
+  for (const { id } of ancestorsOf(part, paragraphId).slice(0, 64)) {
+    const toc = controlled.find((candidate) => candidate.contentControlId === id);
     if (toc) return toc;
-    node = parentOf(part, node.id);
   }
   return undefined;
 }

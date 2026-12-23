@@ -5,7 +5,8 @@ import {
 } from '../package/ooxml-shared.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { mintCheckboxRun } from './content-control-run.ts';
-import { isRunPropertiesNode, parentOf, runPropertiesNodeOf } from './tree-op-nodes.ts';
+import { ancestorsOf } from '../package/ooxml-edit.ts';
+import { isRunPropertiesNode, runPropertiesNodeOf } from './tree-op-nodes.ts';
 
 /** The symbol a checkbox state writes, plus every glyph the control's two states declare. */
 export interface CheckboxSymbol {
@@ -38,11 +39,9 @@ export function decodeCheckboxGlyph(hex: string | undefined): string | null {
  * immediate parent. A control with no paragraph above it is block-level.
  */
 export function isInlineControl(part: OoxmlPart, controlId: string): boolean {
-  let node = parentOf(part, controlId);
-  for (let depth = 0; node && depth < 64; depth++) {
+  for (const node of ancestorsOf(part, controlId).slice(0, 64)) {
     if (node.kind === 'paragraph' || isWml(node, 'p')) return true;
     if (BLOCK_KINDS.has(node.kind)) return false;
-    node = parentOf(part, node.id);
   }
   return false;
 }

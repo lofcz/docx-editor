@@ -1,5 +1,5 @@
 import type { OoxmlPart } from '../package/ooxml-tree.ts';
-import { findNode, parentNodeOf } from '../package/ooxml-edit.ts';
+import { ancestorsOf, findNode, parentNodeOf } from '../package/ooxml-edit.ts';
 import { holdersIn } from './paragraph-holders.ts';
 import { nodeTouchesContentRestriction } from './tree-op-validate-controls.ts';
 import {
@@ -28,9 +28,7 @@ export function namedOwnerRefusal(
   if (isStruckControl(part, inside)) return 'deleted-content-control';
   const paragraph = findNode(part, paragraphId);
   if (!paragraph || !isParagraph(paragraph)) return null;
-  let around = parentNodeOf(part, paragraphId);
-  while (around && around.id !== inside) around = parentNodeOf(part, around.id);
-  const span = around
+  const span = ancestorsOf(part, paragraphId).includes(owner)
     ? { start: 0, end: paragraphLength(paragraph) }
     : holdersIn(paragraph).has(inside)
       ? paragraphOffsetIndex(paragraph).spanOf(owner)

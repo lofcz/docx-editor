@@ -1,7 +1,6 @@
-import { findNode } from '../package/ooxml-edit.ts';
+import { ancestorsOf, findNode } from '../package/ooxml-edit.ts';
 import { MAX_INLINE_CONTAINER_DEPTH } from '../package/ooxml-shared.ts';
 import type { OoxmlPart } from '../package/ooxml-tree.ts';
-import { parentOf } from './tree-op-nodes.ts';
 
 /**
  * Whether a tracked deletion strikes this content control whole.
@@ -19,11 +18,9 @@ import { parentOf } from './tree-op-nodes.ts';
  */
 export function isStruckControl(part: OoxmlPart, controlId: string): boolean {
   if (findNode(part, controlId)?.kind !== 'contentControl') return false;
-  let ancestor = parentOf(part, controlId);
-  for (let depth = 0; ancestor && depth <= MAX_INLINE_CONTAINER_DEPTH; depth += 1) {
-    if (ancestor.kind === 'paragraph') return false;
-    if (ancestor.kind === 'revisionDelete' || ancestor.kind === 'revisionMoveFrom') return true;
-    ancestor = parentOf(part, ancestor.id);
+  for (const { kind } of ancestorsOf(part, controlId).slice(0, MAX_INLINE_CONTAINER_DEPTH + 1)) {
+    if (kind === 'paragraph') return false;
+    if (kind === 'revisionDelete' || kind === 'revisionMoveFrom') return true;
   }
   return false;
 }

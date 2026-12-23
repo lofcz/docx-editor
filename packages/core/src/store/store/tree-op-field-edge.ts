@@ -47,6 +47,7 @@ import {
 import { cloneWithNewIds, isRunPropertiesNode, parentOf } from './tree-op-nodes.ts';
 import { contains } from './tree-op-split-runs.ts';
 import { isInlineContainerProperty } from '../package/inline-container-properties.ts';
+import { FIELD, paragraphContentFlags } from '../package/paragraph-content-flags.ts';
 import { directParentOf } from './paragraph-holders.ts';
 import { inlineContainersOf } from './tree-op-nodes.ts';
 import {
@@ -82,6 +83,7 @@ const orphanBegins = new FieldResultsModeMemo<OoxmlParagraphNode, ReadonlyMap<nu
 
 /** The first begin `w:fldChar` at `offset` whose field ends in a later paragraph. */
 function orphanFieldBeginAt(paragraph: OoxmlParagraphNode, offset: number): string | undefined {
+  if (!(paragraphContentFlags(paragraph) & FIELD)) return undefined;
   let begins = orphanBegins.get(paragraph);
   if (!begins) {
     const found = new Map<number, string>();

@@ -61,6 +61,7 @@ import {
 import {
   createNodeIdAllocator,
   findNode,
+  ancestorsOf,
   parentNodeOf,
   replaceChildren,
   replaceNode,
@@ -187,11 +188,8 @@ export function enclosingContentControls(part: OoxmlPart, nodeId: string): reado
   const target = findNode(part, nodeId);
   if (!target || target.kind === 'textValue') return [];
   const ancestors: OoxmlNode[] = [];
-  let parent = parentNodeOf(part, nodeId);
-  while (parent) {
+  for (const parent of ancestorsOf(part, nodeId))
     if (parent.kind === 'contentControl') ancestors.push(parent);
-    parent = parentNodeOf(part, parent.id);
-  }
   ancestors.reverse();
   if (target.kind === 'contentControl') ancestors.push(target);
   return ancestors;

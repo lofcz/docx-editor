@@ -379,6 +379,38 @@ export function parentNodeOf(part: OoxmlPart, nodeId: string): OoxmlElement | nu
   return parent && parent.kind !== 'textValue' ? (parent as OoxmlElement) : null;
 }
 
+const lastWays = new WeakMap<
+  OoxmlElement,
+  { readonly from: string; readonly way: readonly OoxmlElement[] }
+>();
+
+/**
+ * The elements around a node, the innermost first and the root last. Empty for the root and for
+ * unknown ids. The checks of an edit all ask for the way up from one place, so the last way in
+ * a tree is kept; a node on it has the rest of it.
+ */
+export function ancestorsOf({ root }: OoxmlPart, nodeId: string): readonly OoxmlElement[] {
+  const last = lastWays.get(root);
+  if (last?.from === nodeId) return last.way;
+  if (last)
+    for (let at = 0; at < last.way.length; at += 1)
+      if (last.way[at]!.id === nodeId) return last.way.slice(at + 1);
+  const index = nodeIndexFor(root);
+  const way: OoxmlElement[] = [];
+  let id = indexedNode(index, nodeId) ? nodeId : undefined;
+  while (id !== undefined) {
+    const parentId: string | undefined = index.parents.get(id) ?? derivedParentId(id);
+    const parent =
+      parentId === undefined
+        ? undefined
+        : (index.nodes.get(parentId) ?? indexedNode(index, parentId));
+    if (parent && parent.kind !== 'textValue') way.push(parent);
+    id = parent?.kind === 'textValue' ? undefined : parent?.id;
+  }
+  lastWays.set(root, { from: nodeId, way });
+  return way;
+}
+
 function withChildren(element: OoxmlElement, children: readonly OoxmlNode[]): OoxmlElement {
   // Preserve all element metadata. The invariant validator checks the new children.
   return Object.freeze({ ...element, children }) as OoxmlElement;
@@ -610,13 +642,10 @@ function retireDropped(
 /** In-scope declarations at the destination, nearest ancestor wins. */
 export function namespaceScopeAt(part: OoxmlPart, node: OoxmlNode | null): Map<string, string> {
   const scope = new Map<string, string>();
-  const ancestors: OoxmlElement[] = [];
-  while (node && node.kind !== 'textValue') {
-    ancestors.push(node);
-    node = parentNodeOf(part, node.id);
-  }
-  for (let i = ancestors.length - 1; i >= 0; i -= 1)
-    for (const binding of ancestors[i]!.namespaceBindings)
+  if (!node || node.kind === 'textValue') return scope;
+  const ancestors = ancestorsOf(part, node.id);
+  for (let i = ancestors.length - 1; i >= -1; i -= 1)
+    for (const binding of (ancestors[i] ?? node).namespaceBindings)
       scope.set(binding.prefix, binding.namespaceUri);
   return scope;
 }

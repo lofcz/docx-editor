@@ -8,6 +8,7 @@ import { isCanonicalPrimitiveCaptureActive } from '../package/canonical-primitiv
 import type { Segment } from './tree-op-segments.ts';
 import { withoutRetiredParagraphMetadata } from '../package/retired-paragraph.ts';
 import {
+  ancestorsOf,
   cachedUniqueNode,
   findNode,
   parentNodeOf,
@@ -401,11 +402,8 @@ export function refusesTypedContent(control: OoxmlNode): boolean {
 /** Ancestor content controls of a node, outermost first. */
 export function contentControlAncestorsOf(part: OoxmlPart, nodeId: string): OoxmlElement[] {
   const chain: OoxmlElement[] = [];
-  let current: OoxmlElement | null = parentOf(part, nodeId);
-  while (current) {
-    if (isContentControlNode(current)) chain.push(current);
-    current = parentOf(part, current.id);
-  }
+  for (const ancestor of ancestorsOf(part, nodeId))
+    if (isContentControlNode(ancestor)) chain.push(ancestor);
   return chain.reverse();
 }
 

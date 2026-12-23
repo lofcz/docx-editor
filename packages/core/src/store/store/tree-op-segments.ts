@@ -39,6 +39,7 @@ import {
   inlineContainersOf,
   isContentControlNode,
 } from './tree-op-nodes.ts';
+import { FIELD, paragraphContentFlags } from '../package/paragraph-content-flags.ts';
 import { directParentOf, holdersIn, isInside } from './paragraph-holders.ts';
 import { afterTrailingFieldEnd, insertionSiteAfterAtom } from './tree-op-field-end-site.ts';
 import { continuedRevisionRun } from './same-revision.ts';
@@ -700,6 +701,7 @@ export function orphanFieldEndAt(
   paragraph: OoxmlParagraphNode,
   offset: number
 ): string | undefined {
+  if (!(paragraphContentFlags(paragraph) & FIELD)) return undefined;
   let ends = orphanFieldEnds.get(paragraph);
   if (!ends) {
     const found = new Map<number, string>();
