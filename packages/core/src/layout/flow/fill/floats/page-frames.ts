@@ -21,7 +21,12 @@ import {
 import type { AnchoredDrawingRecord } from '../../../drawing-layout.ts';
 import { collapsingSpaceAfter } from '../../../style-cascade.ts';
 import type { ExclusionColumnLayout } from '../../../drawing-exclusion.ts';
-import type { LayoutBox, LineRecord, ParagraphFragmentRecord } from '../../../semantic-records.ts';
+import type {
+  BlockFragmentRecord,
+  LayoutBox,
+  LineRecord,
+  ParagraphFragmentRecord,
+} from '../../../semantic-records.ts';
 import type { CarriedFloat } from '../../flow-token.ts';
 import type { FlowBlock } from '../../page-filler.ts';
 import type { ColumnRegion } from '../page-parts.ts';
@@ -187,6 +192,12 @@ export class PageFrames {
       zones = addParagraphFrameExclusions([page], known, columnsOf(section)).get(0) ?? zones;
     }
     return zones;
+  }
+
+  /** Puts the same paragraphs where they stand with the tables of their frames. */
+  replaceFrom(first: number, fragments: readonly BlockFragmentRecord[]): void {
+    const own = fragments.flatMap((one) => (one.kind === 'paragraph' ? one : []));
+    this.placed.splice(first, own.length, ...own);
   }
 
   holds(zone: string): boolean {

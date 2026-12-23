@@ -13,6 +13,7 @@ export function withFrames(
   positionOf: (block: string) => number
 ): readonly BlockFragmentRecord[] {
   const frames = floats.flatMap(({ fragment }) => fragment ?? []);
+  const inFrames = new Set(floats.flatMap(({ id, inFrame }) => (inFrame ? id : [])));
   if (frames.length === 0) return fragments;
   /** A table can stand behind a frame or another table of its anchor. */
   const anchorOf = (table: TableFragmentRecord): number =>
@@ -21,14 +22,14 @@ export function withFrames(
     positionOf(fragment.kind === 'table' ? fragment.tableId : fragment.paragraphId);
   const page = [...fragments];
   for (const frame of frames) {
-    const own = frame.kind === 'table' ? anchorOf(frame) : placeOf(frame);
+    const isAnchored =
+      frame.kind === 'table' && !inFrames.has(frame.tableId) && frame.floatingWrap!.anchorId !== '';
+    const own = isAnchored ? anchorOf(frame) : placeOf(frame);
     // Its anchor can be on a later page, and then a later table of that anchor can stand in the run.
     const at = page.findIndex(
       (fragment) =>
         placeOf(fragment) > own ||
-        (frame.kind === 'table' &&
-          fragment.kind === 'table' &&
-          placeOf(fragment) > positionOf(frame.tableId))
+        (isAnchored && fragment.kind === 'table' && placeOf(fragment) > positionOf(frame.tableId))
     );
     page.splice(at < 0 ? page.length : at, 0, frame);
   }

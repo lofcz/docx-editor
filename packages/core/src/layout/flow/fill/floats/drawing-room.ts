@@ -72,6 +72,7 @@ import type {
 import { endAmong, lineFrom, withoutShown } from '../line-runs.ts';
 import type { FloatLayout } from './float-layout.ts';
 import { PageFrames, type FramePictures } from './page-frames.ts';
+import { withSharedFrames } from './shared-frames.ts';
 import { PageTables, tableZoneName, type CellsOfTable } from './page-tables.ts';
 import type { RowReference } from '../table-notes.ts';
 import type { PositionedRun } from './table-positioned.ts';
@@ -203,6 +204,8 @@ class DrawingRoom implements FloatRoom {
   private readonly homes = new Map<string, { anchor: { id: string }; section: string }>();
   private readonly frames: PageFrames;
   private readonly positioned: PageTables;
+  /** Tables that share a text frame with paragraphs. */
+  private readonly inFrames = new Set<string>();
   /** Where the drawings of a paragraph stood when it was broken last, and how often it was. */
   private readonly own = new Map<string, { zones: readonly ExclusionZone[]; rounds: number }>();
   /** The lines of paragraphs ahead, where the keep rules asked for them last. */
@@ -336,14 +339,36 @@ class DrawingRoom implements FloatRoom {
   settle(anchor: string, y: number, region: ColumnRegion): 'stays' | 'refill' {
     if (!this.waits) return 'stays';
     const before = this.standing();
+    const asides = this.asides();
     this.frames.publish({ id: anchor, y, lines: [], region }, this.framePictures(region));
     this.seen = null;
     if (!this.hasLeft(anchor)) this.positioned.publish(anchor, y, region);
     // A table that measures from the text and breaks stands where the others of its anchor do.
     const shared = this.positioned.textAnchorOf(anchor);
     if (shared !== undefined && !this.hasLeft(shared)) this.positioned.publish(shared, y, region);
+    this.shareFrames(asides);
     this.askFor(this.arrivals(before));
     return this.asksAgain ? 'refill' : 'stays';
+  }
+
+  /** How many paragraphs of frames and positioned tables stand on the page. */
+  private asides(): { readonly frames: number; readonly tables: number } {
+    return { frames: this.frames.fragments.length, tables: this.positioned.fragments.length };
+  }
+
+  /** The paragraphs and tables that came since then: those of one text frame share its room. */
+  private shareFrames({ frames, tables }: ReturnType<DrawingRoom['asides']>): void {
+    const paragraphs = this.frames.fragments.slice(frames);
+    if (paragraphs.length === 0 || this.positioned.fragments.length === tables) return;
+    const came = [...paragraphs, ...this.positioned.fragments.slice(tables)];
+    const shared = withSharedFrames(came, this.layout, (paragraph, dy) =>
+      shiftAnchoredDrawingRecords(this.pending, paragraph, dy)
+    );
+    if (!shared) return;
+    this.frames.replaceFrom(frames, shared.asides);
+    this.positioned.replaceFrom(tables, shared.asides);
+    for (const table of shared.tables) this.inFrames.add(table);
+    this.seen = null;
   }
 
   holds(drawing: string): boolean {
@@ -923,9 +948,11 @@ class DrawingRoom implements FloatRoom {
     });
     if (anchorsFrames) {
       const anchor = { id: paragraph.id, y: top, top: top - opening, lines: pending, region };
+      const asides = this.asides();
       this.frames.publish(anchor, this.framePictures(region));
       this.seen = null;
       this.positioned.publish(paragraph.id, top - opening, region);
+      this.shareFrames(asides);
       this.seen = null;
     }
     if (!holdsDrawings) return;
@@ -1130,7 +1157,8 @@ class DrawingRoom implements FloatRoom {
         }),
         ...this.positioned.fragments.map((fragment) => {
           const { x, y } = fragment.box;
-          return { id: fragment.tableId, x, y, fragment };
+          const inFrame = this.inFrames.has(fragment.tableId);
+          return { id: fragment.tableId, x, y, fragment, ...(inFrame ? { inFrame } : {}) };
         }),
       ],
       rest: [...drawings, ...this.frames.rest, ...this.positioned.rest],

@@ -7,17 +7,21 @@ import { expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer, layoutSemanticDocument } from '../semantic-layout.ts';
 import { linesOf } from '../semantic-records.ts';
+import {
+  resolveEndnoteProperties,
+  resolveFootnoteProperties,
+} from '../../store/package/note-properties.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
-function load(body: string): OoxmlPart {
-  const result = readOoxmlPart(`<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`, {
-    name: '/word/document.xml',
-    contentType: 'app/xml',
-  });
+function read(xml: string, name: string): OoxmlPart {
+  const result = readOoxmlPart(xml, { name, contentType: 'app/xml' });
   if (!result.ok) throw new Error(result.reason);
   return result.part;
 }
+
+const load = (body: string): OoxmlPart =>
+  read(`<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`, '/word/document.xml');
 
 const FRAME =
   '<w:framePr w:wrap="around" w:vAnchor="page" w:hAnchor="page" w:x="2400" w:y="2000"/>';
@@ -31,15 +35,36 @@ const table = (first: string, second = first) =>
   '<w:tblGrid><w:gridCol w:w="1200"/><w:gridCol w:w="1200"/></w:tblGrid>' +
   `<w:tr>${cell('Left', first)}${cell('Right', second)}</w:tr></w:tbl>`;
 
+function withNote() {
+  const footnotes = resolveFootnoteProperties(undefined, undefined);
+  const endnotes = resolveEndnoteProperties(undefined, undefined);
+  return {
+    compatibilityMode: 15,
+    footnotesPart: read(
+      `<w:footnotes xmlns:w="${W}"><w:footnote w:id="1">${paragraph('Note').replace('w:line="240"', 'w:line="80"')}</w:footnote></w:footnotes>`,
+      '/word/footnotes.xml'
+    ),
+    endnotesPart: null,
+    documentFootnoteProps: footnotes,
+    footnotePropsBySection: [footnotes],
+    documentEndnoteProps: endnotes,
+    endnotePropsBySection: [endnotes],
+    measurer: createFixedMeasurer(6, 12),
+    producer: 'framed-table-float-test',
+  };
+}
+
 test('a table that fits its exact text frame can reach into the bottom margin', () => {
-  function place(height: number, rule = 'exact', reserve = 0) {
+  function place(height: number, rule = 'exact', cites = false) {
     const frame = `<w:framePr w:hRule="${rule}" w:h="${height}" w:wrap="around" w:vAnchor="text" w:hAnchor="margin" w:x="0" w:y="500"/>`;
     const row = (text: string) =>
       '<w:tr><w:trPr><w:trHeight w:hRule="exact" w:val="620"/></w:trPr>' +
       cell(text, frame) +
       '</w:tr>';
     const body =
-      paragraph('Lead').replace('w:line="240"', 'w:line="2200"') +
+      paragraph('Lead')
+        .replace('w:line="240"', 'w:line="2200"')
+        .replace('</w:p>', cites ? '<w:r><w:footnoteReference w:id="1"/></w:r></w:p>' : '</w:p>') +
       '<w:tbl><w:tblPr><w:tblW w:w="5200" w:type="dxa"/></w:tblPr>' +
       '<w:tblGrid><w:gridCol w:w="5200"/></w:tblGrid>' +
       row('Top') +
@@ -50,7 +75,7 @@ test('a table that fits its exact text frame can reach into the bottom margin', 
     return layoutSemanticDocument(load(body), 1, {
       measurer: createFixedMeasurer(6, 12),
       compatibilityMode: 15,
-      pageBottomReserves: reserve ? new Map([[0, reserve]]) : undefined,
+      notes: cites ? withNote() : undefined,
       geometry: { width: 300, height: 220, margin: { top: 20, bottom: 20, left: 20, right: 20 } },
     });
   }
@@ -67,7 +92,8 @@ test('a table that fits its exact text frame can reach into the bottom margin', 
   expect(place(1280, 'atLeast').pages).toHaveLength(2);
   expect(place(1239).pages).toHaveLength(2);
   expect(place(1301).pages).toHaveLength(2);
-  expect(place(1280, 'exact', 10).pages).toHaveLength(2);
+  // The footnote of the text above takes the room over the bottom margin.
+  expect(place(1280, 'exact', true).pages).toHaveLength(2);
 });
 
 /** The first line box of each text, with its page. */
@@ -193,6 +219,10 @@ test('matching frame paragraphs and tables occupy successive lines in source ord
       expect(boxes.get(text)!.y).toBeCloseTo(100 + index * 12, 3);
     expect(boxes.get('Right')!.y).toBeCloseTo(124, 3);
     expect(boxes.get('Anchor')!.y).toBeCloseTo(0, 3);
+    // A reader and the caret meet them in the same order.
+    expect([...boxes.keys()]).toEqual([
+      ...['First', 'Second', 'Left', 'Right', 'Third', 'Fourth', 'Anchor'],
+    ]);
   }
 });
 

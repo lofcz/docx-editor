@@ -239,6 +239,8 @@ export interface PageContent {
     readonly record?: AnchoredDrawingRecord;
     /** A paragraph of a text frame, or a positioned table. In the order of the page it comes before its anchor. */
     readonly fragment?: ParagraphFragmentRecord | TableFragmentRecord;
+    /** A table between paragraphs of its text frame. It keeps its place among them. */
+    readonly inFrame?: boolean;
   }[];
   /** Why the search moved the page's end back, for tests and for the routes report. */
   readonly retreats: readonly ('notes' | 'wrap' | 'keep' | 'widow' | 'anchor' | 'balance')[];

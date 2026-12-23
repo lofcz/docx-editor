@@ -155,11 +155,11 @@ export function positionedTableAnchors(
     const anchorId =
       (float.vertAnchor === 'text' ? nextFlowId : nextParagraphId) ??
       (float.vertAnchor === 'text' ? undefined : previousParagraphId(blocks, sourceIndex));
-    if (!anchorId) continue;
     result.push({
       table: block.table,
       sourceIndex,
-      anchorId,
+      // Text frames can be all that follows. The end of the section places it then.
+      anchorId: anchorId ?? '',
       float,
     });
   }

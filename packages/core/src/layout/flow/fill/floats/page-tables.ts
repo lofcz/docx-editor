@@ -418,6 +418,12 @@ export class PageTables {
     this.waiting = this.waiting.filter((item) => !here.has(item));
   }
 
+  /** Puts the same tables where they stand with the paragraphs of their frames. */
+  replaceFrom(first: number, fragments: readonly BlockFragmentRecord[]): void {
+    const own = fragments.flatMap((one) => (one.kind === 'table' ? one : []));
+    this.placed.splice(first, own.length, ...own);
+  }
+
   /** `others` with one zone for each table on the page. */
   withZones(others: readonly ExclusionZone[]): readonly ExclusionZone[] {
     let zones = others;
