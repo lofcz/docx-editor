@@ -372,7 +372,6 @@ import {
   surfaceTopInScroller,
   visiblePageSet,
   canScrollWithoutMeasuringPages,
-  retainAdjacentPages,
   viewportPage,
   type SurfaceExtent,
 } from './surface-pages.ts';
@@ -3210,11 +3209,7 @@ export function mountPaginatedSurface(
       caretPage
     );
     if (!later) waitingSheets.done();
-    const painted = later?.painted ?? viewportSet;
-    materializedSet =
-      viewportOnly && currentLayout === paintedLayout
-        ? retainAdjacentPages(currentLayout, painted, materializedSet)
-        : painted;
+    materializedSet = later?.painted ?? viewportSet;
     // Shared furniture: keep the visual occurrence on a built page before paint marks
     // `data-docx-hf-active`, so scroll cannot leave the caret host on a dematerialized sheet.
     hfScope?.reconcileOccurrence();
@@ -3241,6 +3236,7 @@ export function mountPaginatedSurface(
         ...(options.defaultFontFamily ? { defaultFontFamily: options.defaultFontFamily } : {}),
         materialize: materializedSet,
         ...(later?.waiting.size ? { waiting: later.waiting } : {}),
+        ...(later?.resting.size ? { resting: later.resting } : {}),
         ...(later?.growing ? { growing: later.growing } : {}),
         ariaHidden: false,
         drawingStrings,
@@ -3379,9 +3375,9 @@ export function mountPaginatedSurface(
         if (seen && [...seen].every((index) => materializedSet?.has(index)))
           return waitingSheets.scrolled(scrolledBy());
       }
-      const built = retainAdjacentPages(currentLayout, nextSet, materializedSet);
       if (
-        equalPageSets(built, materializedSet) &&
+        nextSet &&
+        [...nextSet].every((index) => materializedSet?.has(index)) &&
         equalSurfaceExtents(surfaceExtent(currentLayout, nextSet), materializedExtent)
       ) {
         viewportSet = nextSet;

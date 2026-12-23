@@ -187,9 +187,12 @@ test('a large paste paints no sheets where the view was once its caret has a pag
       void paints.push({
         top: scroller.scrollTop,
         pages: layout.pages.length,
-        built: [...pagesLayer.querySelectorAll<HTMLElement>('[data-materialized="true"]')].map(
-          (sheet) => Number(sheet.dataset.pageIndex)
-        ),
+        // A sheet that rests stands there from before. No paint touches it.
+        built: [
+          ...pagesLayer.querySelectorAll<HTMLElement>(
+            '[data-materialized="true"]:not([data-docx-rests])'
+          ),
+        ].map((sheet) => Number(sheet.dataset.pageIndex)),
       }),
   });
   const restore = setDeferredLayoutForTest(1, 0);

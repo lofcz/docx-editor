@@ -22,6 +22,8 @@ export interface DrawnSheet {
   readonly materialized: boolean;
   /** The sheet can stay as it was painted, whatever it shows now. */
   readonly waits: boolean;
+  /** The same for a sheet away from the view. It is dropped when it cannot stay. */
+  readonly rests: boolean;
   /** How much a sheet out of view takes on in this paint, in the measure of `weightOf`. */
   readonly grows?: number;
 }
@@ -39,6 +41,22 @@ function weightOf(block: BlockFragmentRecord): number {
     ? [block]
     : paragraphFragmentsOfBlocks([block], true))
     for (const line of lines) weight += 1 + line.spans.length;
+  return weight;
+}
+
+const weights = new WeakMap<PageView['record'], number>();
+
+/** The least that a sheet weighs, for its paper, header and footer. */
+const SHEET_WEIGHT = 100;
+
+/** The weight of a whole sheet, in the measure of `weightOf`. */
+export function sheetWeight(record: PageView['record']): number {
+  let weight = weights.get(record);
+  if (weight === undefined) {
+    const blocks = record.fragments.reduce((sum, block) => sum + weightOf(block), 0);
+    weight = Math.max(SHEET_WEIGHT, blocks);
+    weights.set(record, weight);
+  }
   return weight;
 }
 
@@ -65,7 +83,8 @@ export function sheetsToDraw(
   pages: LayoutPages,
   materialize: ReadonlySet<number> | undefined,
   waiting: ReadonlySet<number> = NONE,
-  growing?: GrowingSheet
+  growing?: GrowingSheet,
+  resting: ReadonlySet<number> = NONE
 ): readonly DrawnSheet[] {
   const all = materialize
     ? new Set<number>()
@@ -75,13 +94,18 @@ export function sheetsToDraw(
     const to = Math.min(pages.count, index + PAPER_AROUND + 1);
     for (let at = from; at < to; at += 1) all.add(at);
   }
+  for (const index of resting) all.add(index);
   return [...all]
     .sort((left, right) => left - right)
     .map((index) => ({
       view: pages.page(index)!,
       materialized:
-        (materialize?.has(index) ?? true) || waiting.has(index) || growing?.index === index,
+        (materialize?.has(index) ?? true) ||
+        waiting.has(index) ||
+        resting.has(index) ||
+        growing?.index === index,
       waits: waiting.has(index),
+      rests: resting.has(index),
       ...(growing?.index === index ? { grows: growing.weight } : {}),
     }));
 }

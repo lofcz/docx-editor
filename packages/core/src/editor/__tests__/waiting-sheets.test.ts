@@ -10,12 +10,13 @@ import type { SurfacePaintObserver } from '../surface-paint-observer.ts';
 import { docx } from './paginated-surface-fixtures.ts';
 
 /** Paragraph 35 stands in a content control on the second sheet. */
-const BODY = Array.from({ length: 200 }, (_, index) => {
-  const paragraph = `<w:p><w:r><w:t>paragraph ${index}</w:t></w:r></w:p>`;
-  return index === 35
-    ? `<w:sdt><w:sdtPr><w:alias w:val="Box"/><w:id w:val="7"/></w:sdtPr><w:sdtContent>${paragraph}</w:sdtContent></w:sdt>`
-    : paragraph;
-}).join('');
+const body = (length: number): string =>
+  Array.from({ length }, (_, index) => {
+    const paragraph = `<w:p><w:r><w:t>paragraph ${index}</w:t></w:r></w:p>`;
+    return index === 35
+      ? `<w:sdt><w:sdtPr><w:alias w:val="Box"/><w:id w:val="7"/></w:sdtPr><w:sdtContent>${paragraph}</w:sdtContent></w:sdt>`
+      : paragraph;
+  }).join('');
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -23,7 +24,7 @@ afterEach(() => {
 });
 
 /** An editor whose view shows the middle of the second sheet, with the caret there. */
-function mount(observer?: SurfacePaintObserver) {
+function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
   const scroller = document.createElement('div');
   scroller.className = 'docx-editor__scroll-container';
   const container = document.createElement('div');
@@ -42,7 +43,7 @@ function mount(observer?: SurfacePaintObserver) {
       configurable: true,
     },
   });
-  const editor = createDocxEditor({ container, document: docx(BODY) });
+  const editor = createDocxEditor({ container, document: docx(body(paragraphs)) });
   const surface = editor.surface!;
   cleanups.push(() => {
     editor.destroy();
@@ -151,9 +152,9 @@ test('a scroll paints what is in view, and the next sheet grows after each frame
   for (const part of parts) expect(whole.startsWith(part)).toBe(true);
   // A host does not hear of the sheet as a finished one before it is.
   expect(frames.some((waiting) => waiting?.has(4))).toBe(true);
-  await pause(100);
-  expect(frames.at(-1)).toBeUndefined();
-  expect(text(2)).toBe(fresh(2));
+  await built(2);
+  // The first sheet, which the view left, rests with what it showed.
+  expect([...frames.at(-1)!]).toEqual([0]);
 
   // Keys go on while a sheet grows, and it ends with the text of the last layout.
   goTo(5);
@@ -196,6 +197,58 @@ test('a view that follows the caret wakes no waiting sheet, and a reader who scr
   scroller.scrollTop += 5;
   for (let step = 0; step < 100 && text(2) === old; step += 1) await pause(5);
   expect(text(2)).toBe(fresh(2));
+});
+
+test('a finished sheet rests away from the view, and a jump back finds it', async () => {
+  const { surface, goTo, sheet, text, fresh, built } = mount(undefined, 170);
+  expect(surface.layout().pages).toHaveLength(7);
+  const jump = async (index: number) => {
+    goTo(index);
+    await frame();
+    await frame();
+    // What is in view is whole and never left out by the browser.
+    expect(text(index)).toBe(fresh(index));
+    expect(sheet(index).hasAttribute('data-docx-rests')).toBe(false);
+  };
+  await jump(5);
+  await built(4);
+  const [body, paragraph] = [sheet(5), sheet(5).querySelector('.docx-paragraph-fragment')!];
+  await jump(1);
+  expect(sheet(5).hasAttribute('data-docx-rests')).toBe(true);
+  // Keys, and controls that change their look, leave it alone. It is current once it is seen.
+  const old = text(5);
+  surface.splitParagraph();
+  surface.type('new');
+  expect(text(1)).toBe(fresh(1));
+  expect(fresh(5)).not.toBe(old);
+  expect(text(5)).toBe(old);
+  await jump(5);
+  expect(sheet(5)).toBe(body);
+  await jump(1);
+  await jump(5);
+  expect(sheet(5)).toBe(body);
+  expect(paragraph.isConnected).toBe(sheet(5).contains(paragraph));
+});
+
+test('a long document keeps the sheets that were seen last, up to a bound', async () => {
+  const { surface, goTo, sheet } = mount(undefined, 1500);
+  const count = surface.layout().pages.length;
+  expect(count).toBeGreaterThan(50);
+  const standing = () =>
+    Array.from({ length: count }, (_, index) => index).filter(
+      (index) => sheet(index)?.dataset.materialized === 'true'
+    );
+  for (const index of [5, 45, 10, 40, 15, 35, 20, 30]) {
+    goTo(index);
+    await frame();
+    await frame();
+    await pause(60);
+  }
+  const kept = standing();
+  expect(kept.length).toBeGreaterThan(8);
+  expect(kept.length).toBeLessThanOrEqual(13);
+  for (const index of [30, 20, 35]) expect(kept).toContain(index);
+  for (const index of [5, 45]) expect(kept).not.toContain(index);
 });
 
 test('a paint that must repaint every sheet names none as waiting', async () => {

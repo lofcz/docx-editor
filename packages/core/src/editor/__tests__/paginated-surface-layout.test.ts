@@ -196,7 +196,7 @@ describe('only the pages on screen are built (task 9.4)', () => {
       expect(target).not.toBeNull();
       await go(3);
       const built = host.querySelectorAll('.docx-page[data-materialized="true"]');
-      expect(built.length).toBeLessThanOrEqual(7); // viewport, overscan, pinned caret, two retained sheets
+      expect(built.length).toBeLessThanOrEqual(12); // what stays built is bounded by its weight
       await go(1);
       expect(host.querySelector('.docx-page[data-page-index="1"] .docx-paragraph-fragment')).toBe(
         target
@@ -836,7 +836,7 @@ test('a long document keeps a bounded viewport and edits text after a distant pa
         host.querySelector(`.docx-page[data-page-index="${index}"] .docx-line`)
       ).not.toBeNull();
       const built = host.querySelectorAll('.docx-page[data-materialized="true"]');
-      expect(built.length).toBeLessThanOrEqual(6); // visible sheet, overscan, caret, two retained
+      expect(built.length).toBeLessThanOrEqual(12); // what stays built is bounded by its weight
     }
     await go(72);
     const paragraphId = surface.session.paragraphIds()[72]!;

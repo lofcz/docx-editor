@@ -66,7 +66,6 @@ interface RetainedPaint {
   readonly layoutPages: LayoutPages;
   /** A zoom or accessibility change rebuilds the materialized pages. */
   readonly parameters: string;
-  readonly chromeKey: string;
   /** The sheets in the DOM, in order: painted ones, and empty paper around them. */
   readonly pages: readonly RetainedPage[];
   readonly byId: ReadonlyMap<string, RetainedPage>;
@@ -81,6 +80,13 @@ interface RetainedPaint {
 export const retainedPaints = new WeakMap<Element, RetainedPaint>();
 
 const NONE: ReadonlySet<number> = new Set();
+
+const RESTS = 'data-docx-rests';
+
+/** The browser leaves out what is in a sheet that rests (`content-visibility` in the engine sheet). */
+export function letSheetRest({ element }: RetainedPage, rests: boolean): void {
+  if (element.hasAttribute(RESTS) !== rests) element.toggleAttribute(RESTS);
+}
 
 /** The sheets that the last paint really left for a later one. It can paint one that could wait. */
 export function waitingPagesOf(root: Element): ReadonlySet<number> {

@@ -11,6 +11,7 @@ import { planParagraphPatch, type RepaintParagraph } from './semantic-paint-para
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
 import {
   finished,
+  letSheetRest,
   retainedPage,
   retainPageTargets,
   retainedPaints,
@@ -90,10 +91,10 @@ export function paintTextOnly(
   const changed = new Set<string>();
   const replaced = new Map<RetainedPage, RetainedPage>();
   for (let at = 0; at < drawn.length; at += 1) {
-    const { view, materialized, waits, grows } = drawn[at]!;
+    const { view, materialized, waits, rests, grows } = drawn[at]!;
     const prior = retained.pages[at]!;
     if (prior.view.id !== view.id || prior.materialized !== materialized) return null;
-    if (waits && materialized) continue;
+    if ((waits || rests) && materialized) continue;
     // A sheet that is painted in part, or was until now, gets more blocks.
     if (grows !== undefined || (prior.materialized && !finished(prior))) return null;
     if (prior.view === view) continue;
@@ -110,6 +111,7 @@ export function paintTextOnly(
     replaced.set(prior, retainPageTargets(prior, retainedPage(view, { ...prior, blocks })));
   }
   for (const write of writes) write();
+  drawn.forEach(({ rests }, at) => letSheetRest(retained.pages[at]!, rests));
   const now = (page: RetainedPage): RetainedPage => replaced.get(page) ?? page;
   const pages = retained.pages.map(now);
   retainedPaints.set(container, {
@@ -118,7 +120,7 @@ export function paintTextOnly(
     pages,
     visible: retained.visible.map(now),
     byId: new Map(pages.map((page) => [page.view.id, page])),
-    waiting: new Set(drawn.flatMap(({ waits, view }) => (waits ? view.index : []))),
+    waiting: new Set(drawn.flatMap(({ waits, rests, view }) => (waits || rests ? view.index : []))),
   });
   return changed;
 }

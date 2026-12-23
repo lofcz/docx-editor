@@ -1876,6 +1876,12 @@ a.docx-hyperlink:focus-visible,
   isolation: isolate;
 }
 
+/* A finished sheet that stays built away from the view. The browser neither styles nor lays out nor
+ * paints what is in it. The sheet has a fixed size, so the place it takes does not depend on that. */
+.docx-page[data-docx-rests] {
+  content-visibility: hidden;
+}
+
 .docx-drawing-placeholder-card {
   display: flex;
   align-items: center;

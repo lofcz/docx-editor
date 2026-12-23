@@ -1,6 +1,7 @@
 import { measureMinimumFont, paragraphPaintFactor } from './browser-font-size.ts';
 import {
   finished,
+  letSheetRest,
   movedPageBodies,
   retainedPage,
   retainPageTargets,
@@ -282,6 +283,9 @@ function aliasIdentity(alias: (family: string) => unknown): string {
  */
 const UNFINISHED = 'data-docx-unfinished';
 
+/** The state of the content controls that a sheet was painted with. A sheet left as it is keeps it. */
+const chromeKeys = new WeakMap<HTMLElement, string>();
+
 export interface PaintOptions {
   readonly unsupportedOwnerPartName?: (nodeId: string) => string;
   readonly includePartial?: boolean;
@@ -310,6 +314,8 @@ export interface PaintOptions {
    * painted with the others when something else than the text of the pages changed.
    */
   readonly waiting?: ReadonlySet<number>;
+  /** The same for sheets away from the view. One that cannot stay is dropped. */
+  readonly resting?: ReadonlySet<number>;
   /** One more sheet, which takes on some of its blocks and stays unfinished until it has all. */
   readonly growing?: GrowingSheet;
   /**
@@ -2039,17 +2045,33 @@ export function paintSemanticLayoutWithAuthorSlots(
     `bars:${resolved.changeBars}:${resolved.changeBarsToggle}|furnitureText:${furnitureText}|${resolved.paper ? 'paper' : ''}`;
   const previous = retainedPaints.get(container);
   const parametersUnchanged = previous?.parameters === parameters;
-  const chromeChanged = previous?.chromeKey !== chromeKey;
   // Without word from the surface, a layout follows the one that this container shows.
   const layoutPages = previous ? pagesAfter(previous.layoutPages, layout) : pagesOf(layout);
-  const drawn = sheetsToDraw(layoutPages, options.materialize, options.waiting, options.growing);
   /** The sheet in the DOM that shows a page, wherever it stood. */
   const priorOf = (id: string): RetainedPage | undefined => previous?.byId.get(id);
-  /** The sheet that stays as it is, for a page that waits. */
-  const leftOf = ({ view, waits }: DrawnSheet): RetainedPage | undefined => {
-    const prior = waits && parametersUnchanged && !chromeChanged ? priorOf(view.id) : undefined;
+  /** The sheet that stays as it is, for a page that waits or rests. */
+  const leftOf = ({ view, waits, rests }: DrawnSheet): RetainedPage | undefined => {
+    const prior = (waits || rests) && parametersUnchanged ? priorOf(view.id) : undefined;
     return prior?.materialized ? prior : undefined;
   };
+  const drawn = sheetsToDraw(
+    layoutPages,
+    options.materialize,
+    options.waiting,
+    options.growing,
+    options.resting
+  ).map((sheet) =>
+    sheet.rests && !leftOf(sheet) ? { ...sheet, materialized: false, rests: false } : sheet
+  );
+  const chromeChanged = drawn.some((sheet) => {
+    const prior = priorOf(sheet.view.id);
+    return (
+      sheet.materialized &&
+      !leftOf(sheet) &&
+      prior?.materialized === true &&
+      chromeKeys.get(prior.element) !== chromeKey
+    );
+  });
   const sameFurniture =
     parametersUnchanged &&
     previous.activeHeaderFooterRId === resolved.activeHeaderFooterRId &&
@@ -2218,13 +2240,14 @@ export function paintSemanticLayoutWithAuthorSlots(
   for (const page of visible) {
     if (page.element.hasAttribute(UNFINISHED) === finished(page))
       page.element.toggleAttribute(UNFINISHED);
+    if (!left.has(page)) chromeKeys.set(page.element, chromeKey);
   }
+  drawn.forEach(({ rests }, at) => letSheetRest(pages[at]!, rests));
   retainedPaints.set(container, {
     visible,
     activeHeaderFooterRId: resolved.activeHeaderFooterRId,
     activeHeaderFooterPageIndex: resolved.activeHeaderFooterPageIndex,
     parameters,
-    chromeKey,
     pages,
     byId: new Map(pages.map((page) => [page.view.id, page])),
     layoutPages,
