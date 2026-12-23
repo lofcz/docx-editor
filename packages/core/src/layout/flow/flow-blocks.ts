@@ -93,16 +93,17 @@ export class FlowBlocks {
     const viewStays = last?.section.context.options.blockReservations === reservations;
     const { changedNotes } = options;
     const refersToChange = ({ box: { profile } }: FlowBlock): boolean =>
-      profile.kind === 'table' || profile.notes.some(({ note }) => changedNotes.has(note));
+      changedNotes.size > 0 &&
+      (profile.kind === 'table' || profile.notes.some(({ note }) => changedNotes.has(note)));
     if (last && viewStays && changedNotes.size === 0 && run.from === run.before && run.from === run.after) {
       this.last = { section, environment: own, blocks: known };
       return known;
     }
 
     const earlier = new Map(known.slice(run.from, run.before).map(({ id, box }) => [id, box]));
-    const boxesOf: BlockBox[] = [
-      ...known.slice(0, run.from).map(({ box }) => box),
-      ...prepared.slice(run.from, run.after).map((entry) =>
+    const made = prepared
+      .slice(run.from, run.after)
+      .map((entry) =>
         entry.kind === 'table'
           ? this.tableBox(section, entry.table)
           : boxes.boxOf(
@@ -110,16 +111,20 @@ export class FlowBlocks {
               undefined,
               earlier.get(entry.paragraph.id) as ParagraphBox | undefined
             )
-      ),
-      ...known.slice(run.before).map(({ box }) => box),
-    ];
-    const count = boxesOf.length;
+      );
+    const count = prepared.length;
+    const moved = run.after - run.before;
+    const oldAt = (at: number): FlowBlock | undefined => {
+      if (at < run.from) return known[at];
+      return at < run.after ? undefined : known[at - moved];
+    };
+    const boxAt = (at: number): BlockBox | undefined => made[at - run.from] ?? oldAt(at)?.box;
     const make = (at: number, old: FlowBlock | undefined): FlowBlock => {
-      const box = boxesOf[at]!;
+      const box = boxAt(at)!;
       const space = spaceBeside(
-        boxesOf[at - 1]?.profile.rules,
+        boxAt(at - 1)?.profile.rules,
         box.profile.rules,
-        boxesOf[at + 1]?.profile.rules,
+        boxAt(at + 1)?.profile.rules,
         { spacesAddUp: options.spacesAddUp, opensDocument: this.opensDocument && at === 0 }
       );
       const room = this.roomOf(section, prepared[at]!, box, options.pageHeight);
@@ -144,18 +149,17 @@ export class FlowBlocks {
             ...(recorded ? { beforeRecordedBreak: true as const } : {}),
           };
     };
-    const blocks = boxesOf.map((_, at) => {
-      const old =
-        at < run.from
-          ? known[at]
-          : at >= run.after
-            ? known[at - run.after + run.before]
-            : undefined;
-      // Only the blocks beside the changed run have new neighbours.
-      const block =
-        old && viewStays && at !== run.from - 1 && at !== run.after ? old : make(at, old);
-      return changedNotes.size > 0 && block === old && refersToChange(block) ? { ...block } : block;
-    });
+    // Only the blocks beside the changed run have new neighbours.
+    const all = !viewStays || changedNotes.size > 0;
+    const from = all ? 0 : Math.max(0, run.from - 1);
+    const to = all ? count : Math.min(count, run.after + 1);
+    const anew: FlowBlock[] = [];
+    for (let at = from; at < to; at += 1) {
+      const old = oldAt(at);
+      const block = make(at, old);
+      anew.push(block === old && refersToChange(block) ? { ...block } : block);
+    }
+    const blocks = all ? anew : known.slice(0, from).concat(anew, known.slice(to - moved));
     this.last = { section, environment: own, blocks };
     return blocks;
   }
