@@ -13,7 +13,7 @@ import {
 } from '../store/store/tree-op-table-shared.ts';
 import { readRowHeight } from './table-row-properties.ts';
 import { readTableBorders } from './table-borders.ts';
-import type { PositionedTableAnchor } from './table-float-position.ts';
+import type { TableFloatPosition } from './table-float-properties.ts';
 import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
 import { paragraphMarkHidden } from './hidden-paragraph-mark.ts';
 import { paragraphSectionNode, type DocumentSection } from './section-properties.ts';
@@ -166,8 +166,8 @@ export function sectionClosing(paragraph: OoxmlElement): 'mark' | 'inert' | 'con
  * line and its space after. See markKeepsSpaceBefore for the gap above it. Mode 15 and
  * later only; in legacy modes the mark takes no room after a table either.
  *
- * For a floating table (`w:tblpPr`, `CT_TblPPr`, §17.4.57) positioned relative to the
- * mark itself, the table occupies its own band. The mark adds no line below that band.
+ * A floating table (`w:tblpPr`, `CT_TblPPr`, §17.4.57) at a place in the text is positioned
+ * relative to the paragraph after it, the mark itself. The table occupies its own band. The mark adds no line below that band.
  * Page and margin anchors keep the normal closing line. A hidden mark
  * (`paragraphMarkHidden`) joins the next paragraph and keeps no line. The line still cannot
  * open a page: at the bottom of a page the mark stays there and the next section starts on the
@@ -175,11 +175,11 @@ export function sectionClosing(paragraph: OoxmlElement): 'mark' | 'inert' | 'con
  */
 export function markStaysAfterTable(
   mark: OoxmlElement,
-  anchor: PositionedTableAnchor | undefined,
+  float: Pick<TableFloatPosition, 'vertAnchor'> | undefined,
   compatibilityMode: number | undefined
 ): boolean {
   return (
-    !(anchor?.float.vertAnchor === 'text' && anchor.anchorId === mark.id) &&
+    float?.vertAnchor !== 'text' &&
     hasCompatibilityRule(compatibilityMode, 'sectionMarkAfterTableKeepsLine') &&
     !paragraphMarkHidden(mark)
   );

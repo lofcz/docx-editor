@@ -6,12 +6,17 @@ import { LINE_FLAGS, type BlockRules } from '../../boxes/block-box.ts';
 import { markKeepsSpaceBefore, markStaysAfterTable } from '../../section-mark-break.ts';
 import type { FlowBlock, SectionFlow } from '../page-filler.ts';
 import { paragraphOf } from './block-reader.ts';
+import { tableContentOf } from '../../boxes/table-boxes.ts';
 import type { FlowRules } from './flow-rules.ts';
 
 const nodeOf = (block: FlowBlock): OoxmlElement => block.box.input.content as OoxmlElement;
 
 const isTable = (block: FlowBlock | undefined): block is FlowBlock =>
   block?.box.profile.kind === 'table';
+
+/** `w:tblpPr` of a table that is placed beside the text. */
+const floatOf = ({ box: { profile } }: FlowBlock) =>
+  profile.kind === 'table' ? tableContentOf(profile).structure?.float : undefined;
 
 /** What an empty mark that ends a section shows, or null for every other block. */
 export function sectionMarkOf(block: FlowBlock | undefined): BlockRules['emptyMark'] {
@@ -40,7 +45,7 @@ function closesTable(
   return (
     flow.markCollapses === true &&
     isTable(above) &&
-    markStaysAfterTable(nodeOf(block), undefined, compatibilityMode)
+    markStaysAfterTable(nodeOf(block), floatOf(above), compatibilityMode)
   );
 }
 
@@ -83,4 +88,5 @@ export const dropsSpaceBelowTable = (
 ): boolean =>
   sectionMarkOf(block) !== null &&
   closesTable(block, above, flow, rules) &&
-  !markKeepsSpaceBefore(nodeOf(block), nodeOf(above));
+  // Only a table in the text closes with an edge above the mark.
+  (!!floatOf(above) || !markKeepsSpaceBefore(nodeOf(block), nodeOf(above)));
