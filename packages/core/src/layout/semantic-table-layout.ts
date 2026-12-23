@@ -567,7 +567,7 @@ function placeCellParagraph(
         ? Math.max(lineBottom, options?.cellEndMarkMinBottom ?? lineBottom)
         : lineBottom;
     if (!cellLineFits(requiredBottom, maxBottom, probeY + skipBefore, collapseHeight, options)) {
-      if (placesOversizedLine(options, deps, lineTops.length, skipBefore)) lineTops.push(probeY);
+      if (placesOversizedLine(options, deps, lineTops.length)) lineTops.push(probeY);
       break;
     }
     if (anchorFit?.(pendingLine, probeY + skipBefore, lineTops.length)) break;

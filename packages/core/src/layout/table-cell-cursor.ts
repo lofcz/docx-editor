@@ -85,19 +85,13 @@ export function unplacedHeldBreak(
 /**
  * Whether the first line of a cell fragment is placed although it passes the band bottom.
  * On a fresh page (`rowAtPageStart`) with nothing placed above it, a line taller than the
- * band can never fit another page, so it is placed once and clipped to the cell. A line
- * pushed down by a wrap exclusion would fit a band without it, so the row still refuses.
+ * band can never fit another page, so it is placed once and clipped to the cell. A line that
+ * no page has room for below its float stands over it, as in the body, where it can be seen.
  */
 export function placesOversizedLine(
   options: { readonly aloneOnPage?: boolean } | undefined,
   deps: { readonly rowAtPageStart?: boolean },
-  placedLines: number,
-  skipBefore: number
+  placedLines: number
 ): boolean {
-  return (
-    options?.aloneOnPage === true &&
-    deps.rowAtPageStart === true &&
-    placedLines === 0 &&
-    skipBefore === 0
-  );
+  return options?.aloneOnPage === true && deps.rowAtPageStart === true && placedLines === 0;
 }

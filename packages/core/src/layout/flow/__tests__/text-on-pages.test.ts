@@ -37,6 +37,7 @@ import {
 } from '../fill/floats/__tests__/positioned-stories.ts';
 import { document as noteDocument } from './document-stories.ts';
 import { changedFurniture, furnitureFault } from './shown-furniture.ts';
+import { textboxDocument } from './textbox-stories.ts';
 import { randomFrom } from './toy-story.ts';
 
 setDefaultTimeout(120_000);
@@ -151,6 +152,7 @@ const STORIES: readonly (readonly [string, number, (seed: number, mode: number) 
       change: changedFurniture,
     }),
   ],
+  ['text boxes', 32, textboxDocument],
 ];
 
 const childrenOf = (node: OoxmlNode): readonly OoxmlNode[] =>
@@ -508,9 +510,16 @@ describe('everything stands on the pages once, after every edit', () => {
                 ...(inlineDrawingLayout ? { inlineDrawingLayout } : {}),
                 ...(kept ? { session: kept } : {}),
               });
-            const fault = faultOf(store.part, options, laidOut(session));
+            const faultIn = (kept?: typeof session): string | null => {
+              try {
+                return faultOf(store.part, options, laidOut(kept));
+              } catch (error) {
+                return `no pages: ${error}`;
+              }
+            };
+            const fault = faultIn(session);
             if (fault) {
-              const fresh = faultOf(store.part, options, laidOut()) ? 'too' : 'does not';
+              const fresh = faultIn() ? 'too' : 'does not';
               throw new Error(
                 `seed ${seed}, mode ${mode}: ${fault}; a new layout ${fresh}\n${steps.join('\n')}`
               );
