@@ -62,6 +62,8 @@ interface NoteState {
   /** Where the text of the page ends, for the bottom margin and with the spacing below it. */
   readonly fit: number;
   readonly flow: number;
+  /** Below the last table rows. */
+  readonly rows: number;
   /** The notes stand over a row that is taller than the page. */
   readonly isOverText?: true;
   /**
@@ -159,9 +161,14 @@ export class FootnoteRoom implements NoteRoom {
     this.state = mark as NoteState;
   }
 
-  textEnds(fit: number, flow: number): void {
+  textEnds(fit: number, flow: number, rows: number): void {
     const { state } = this;
-    this.state = { ...state, fit: Math.max(state.fit, fit), flow: Math.max(state.flow, flow) };
+    this.state = {
+      ...state,
+      fit: Math.max(state.fit, fit),
+      flow: Math.max(state.flow, flow),
+      rows: Math.max(state.rows, rows),
+    };
   }
 
   refillAbove(limit: number): void {
@@ -183,11 +190,11 @@ export class FootnoteRoom implements NoteRoom {
   close(): { readonly placed: PlacedNotes | null; readonly rest: readonly CarriedNote[] } {
     const { height, separators, beneathText } = this.notes;
     let { state } = this;
-    const { fit, flow } = state;
+    const { fit, flow, rows } = state;
     if (this.first.rest.length > 0) {
       // The text took what it needs, and notes that wait take all that is left.
       const waiting = state.rest.slice(this.first.rest.length);
-      const room = height - fit - separators[state.separator];
+      const room = height - Math.max(fit, rows) - separators[state.separator];
       state = this.carry([...this.start, ...waiting], Math.max(0, room));
     }
     const { pieces, rest, separator } = state;
@@ -221,6 +228,7 @@ export class FootnoteRoom implements NoteRoom {
       cites: false,
       fit: 0,
       flow: 0,
+      rows: 0,
     };
     if (notes.length === 0) return none;
     const whole = height - separators[separator];

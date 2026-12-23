@@ -107,9 +107,9 @@ export interface NoteRoom {
   reset(mark: unknown): void;
   /**
    * Text of the page ends here: `fit` for the bottom margin, `flow` with the spacing below it.
-   * Every column says so when it ends.
+   * `rows` is below the last rows of a table. Every column says so when it ends.
    */
-  textEnds(fit: number, flow: number): void;
+  textEnds(fit: number, flow: number, rows: number): void;
   /**
    * The text of this page has to end above `limit`, and the page is filled again. The limit
    * only moves up, so this ends, and it is not known outside the page.

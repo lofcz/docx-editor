@@ -7,6 +7,7 @@
 
 import { adjustedBreakIndex, shortestOpeningLines } from '../../pagination-keeps.ts';
 import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
+import { isOutOfFlowFragment } from '../../fragment-flow.ts';
 import { LINE_FLAGS, type LineProfile, type ParagraphProfile } from '../../boxes/block-box.ts';
 import type { TableProfile } from '../../boxes/block-box.ts';
 import type { FlowPlace, FlowToken } from '../flow-token.ts';
@@ -89,6 +90,8 @@ class ColumnRun {
   private y: number;
   /** Where the text ends for the bottom margin: without the spacing below its last line. */
   private fitBottom = 0;
+  /** Below the last rows. They can stand past the room that notes from earlier pages leave. */
+  private rowsEnd = 0;
   /**
    * Where text could end when the chain above the current block was placed (`w:keepNext`), or
    * null when no chain stands there or when it opens the page.
@@ -139,7 +142,7 @@ class ColumnRun {
       this.tablesGoOn() ??
       (start.at ? this.blocks(start.at) : { end: token(null), why: 'story' as const });
     const { placed, retreats, lowest } = this;
-    this.room.notes?.textEnds(this.fitBottom, lowest);
+    this.room.notes?.textEnds(this.fitBottom, lowest, this.rowsEnd);
     return { ...ended, placed, retreats, bottom: lowest };
   }
 
@@ -376,12 +379,22 @@ class ColumnRun {
     if (hasText) {
       const { box } = rowsOf(table)!;
       this.lowest = Math.max(this.lowest, box.y + box.height);
+      this.rowsEnd = Math.max(this.rowsEnd, box.y + box.height);
       if (table.end) floats!.owe(block, table.end);
       return undefined;
     }
     this.y = this.lowest = table.y;
+    this.rowsEnd = this.endOfRows(table) ?? this.rowsEnd;
     if (table.end) return { end: token(table.end), why: 'full' };
     return table.endsPage ? this.afterBlock('full') : undefined;
+  }
+
+  /** Below the rows of a table on this page. Null for rows that no page can hold. */
+  private endOfRows(table: TablePlaced): number | null {
+    const rows = rowsOf(table);
+    if (!rows || isOutOfFlowFragment(rows)) return null;
+    const bottom = rows.box.y + rows.box.height;
+    return bottom > this.region.bottom ? null : bottom;
   }
 
   /**
