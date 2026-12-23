@@ -1,8 +1,8 @@
-import type { BlockLayoutOptions as ColumnBalanceBlockLayoutOptions } from './column-balance-layout.ts';
 import type { DocumentProperties, OoxmlNode, OoxmlElement } from '@docx-editor.dev/core/store';
 import type { FieldResultsMode } from '../store/package/field-result-mode.ts';
 import type { ExclusionZone } from './drawing-exclusion.ts';
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
+import type { RefFieldContext } from './field-ref.ts';
 import type { FieldLinkProjector, HyperlinkProjector } from './field-projection.ts';
 import type { ParagraphLayoutCache } from './layout-cache.ts';
 import type { LayoutSession } from './layout-session.ts';
@@ -290,16 +290,16 @@ export interface SemanticLayoutOptions {
    * @internal
    */
   readonly pageAfterView?: () => number | undefined;
-  /** Lay out with today's driver alone, to compare the page flow with it. @internal */
-  readonly comparedDriver?: true;
 }
 
-/** Options of one block layout pass of the story loop in `semantic-layout.ts`. */
-export type BlockLayoutOptions = ColumnBalanceBlockLayoutOptions<SemanticLayoutOptions> & {
-  readonly disabledParagraphFrameIds?: ReadonlySet<string>;
-  readonly paragraphFrameFallbackRound?: number;
-  /** Range of pages read, including tentative breaks, in a partial notes pass. */
-  readonly priorZoneReads?: { first: number; last: number };
-  /** Set by the one retry of `layoutBlocksWithGeometry`: blocking unsupported furniture zones yield. */
-  readonly yieldHiddenFurnitureZones?: boolean;
+/** Options of the pass over one section (`section-pass.ts`). */
+export type BlockLayoutOptions = SemanticLayoutOptions & {
+  readonly geometry: PageGeometry;
+  readonly sectionColumns?: SectionColumns;
+  /** A continuous section follows, so an empty section-mark paragraph takes no flow height. */
+  readonly sectionMarkCollapses?: boolean;
+  /** Section page-number format used to measure body page-field placeholders. */
+  readonly bodyPageNumberFormat?: string;
+  /** Story REF inputs built by the document composition root. */
+  readonly refFields?: RefFieldContext;
 };

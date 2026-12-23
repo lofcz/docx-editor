@@ -15,7 +15,7 @@ import { pagesToMaterialize } from '../viewport.ts';
 import { terminalTextTableGroup } from '../terminal-table-anchor.ts';
 import { resolveParagraphLayoutInputs } from '../style-cascade.ts';
 import { isOutOfFlowTableFragment } from '../table-float-position.ts';
-import { createParagraphLayoutCache, tableCellBreakKeysOf } from '../layout-cache.ts';
+import { createParagraphLayoutCache } from '../layout-cache.ts';
 import type {
   ParagraphFragmentRecord,
   SemanticLayout,
@@ -292,17 +292,6 @@ describe('terminal empty text-table anchors', () => {
       expect(warm.pages).toEqual(cold.pages);
       expect(warm.pages).toHaveLength(1);
     }
-  });
-
-  test('retains each table cell cache only under its own table', () => {
-    const source = fixture(table(230) + table(1700), p(31.2), 400);
-    render(source, { cache: createParagraphLayoutCache() });
-    const [first, second] = bodyOf(source).children.filter((node) => node.kind === 'table');
-    const firstKeys = new Set(tableCellBreakKeysOf(first!)!);
-    const secondKeys = new Set(tableCellBreakKeysOf(second!)!);
-    expect(firstKeys.size).toBeGreaterThan(0);
-    expect(secondKeys.size).toBeGreaterThan(0);
-    expect([...firstKeys].some((key) => secondKeys.has(key))).toBe(false);
   });
 
   test('declines the whole group if any table or anchor exceeds the available band', () => {

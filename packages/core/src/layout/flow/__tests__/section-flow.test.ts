@@ -10,7 +10,6 @@ import {
   layoutSemanticDocument,
   type SemanticLayout,
 } from '../../index.ts';
-import { flowRoutes } from '../legacy-routes.ts';
 import { pageOutline } from './page-outline.ts';
 import { storedPages } from './stored-pages.ts';
 import { randomFrom } from './toy-story.ts';
@@ -105,13 +104,11 @@ const shown = ({ pages }: SemanticLayout): unknown =>
   );
 
 test('fresh pages stand where they stood', () => {
-  flowRoutes.clear();
   for (let seed = 1; seed <= 30; seed += 1) {
     const part = load(story(randomFrom(seed)));
     for (const compatibilityMode of [15, 12])
       stored.expect(`${seed}/${compatibilityMode}`, pageOutline(lay(part, { compatibilityMode })));
   }
-  expect([...flowRoutes]).toEqual([['flow', 60]]);
 });
 
 function edit(part: OoxmlPart, random: Random): OoxmlPart {

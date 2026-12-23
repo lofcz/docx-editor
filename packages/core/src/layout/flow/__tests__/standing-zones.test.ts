@@ -6,7 +6,6 @@ import { applyTreeOp } from '../../../store/store/tree-ops.ts';
 import { layoutContext } from '../../__tests__/anchored-drawing-test-fixtures.ts';
 import { furnitureDrawingExclusionsForPage } from '../../furniture-drawing-exclusion.ts';
 import { createLayoutSession, layoutSemanticDocument, type LayoutSession } from '../../index.ts';
-import { flowRoutes } from '../legacy-routes.ts';
 import { shown } from './document-stories.ts';
 import { pageOutline } from './page-outline.ts';
 import { standingDocument } from './standing-stories.ts';
@@ -40,7 +39,6 @@ const lay = (part: OoxmlPart, options: Options, session?: LayoutSession) =>
   });
 
 test('text runs around the objects of the header and footer of its page', () => {
-  flowRoutes.clear();
   let around = 0;
   for (let seed = 1; seed <= 150; seed += 1) {
     const { part, options } = standingDocument(seed);
@@ -49,7 +47,6 @@ test('text runs around the objects of the header and footer of its page', () => 
     stored.expect(seed, pageOutline(layout), DIFFERS[seed]);
   }
   expect(around).toBeGreaterThan(500);
-  expect([...flowRoutes]).toEqual([['flow', 150]]);
 });
 
 test('pages after edits equal fresh pages, also when sheets change sides', () => {

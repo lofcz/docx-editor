@@ -1,7 +1,6 @@
 // A commit of the body as published pages, through the page flow alone.
 //
-// The story is prepared section by section and filled in one page tree. The old driver runs only
-// where a test compares with it (`comparedDriver`).
+// The story is prepared section by section and filled in one page tree.
 
 import type { OoxmlElement, OoxmlPart } from '@docx-editor.dev/core/store';
 import { visibleBody } from '../content-control-collapse-flow.ts';
@@ -37,7 +36,6 @@ import {
 } from '../semantic-records.ts';
 import { DocumentFlow, type DocumentSection, type FlowDocument } from './document-flow.ts';
 import { endNoteRuns } from './end-notes.ts';
-import { countRoute } from './legacy-routes.ts';
 import { NoteStories } from './note-stories.ts';
 import { sameSection, type PageSection } from './page-environment.ts';
 import { PageNoteMarks } from './page-note-marks.ts';
@@ -100,11 +98,10 @@ function notesOf({ part, sections, options, notes }: StoryInput): StoryNotes | n
   };
 }
 
-/** The layout of the body, or null when a test asks for the old driver. */
-export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | null> {
+/** The layout of the body. */
+export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
   const { revision, options, notes } = input;
   const { session } = options;
-  if (options.comparedDriver) return null;
   const cited = notesOf(input);
   const [blocks, sections] = visibleBody(input.part, input.blocks, input.sections, options);
   const count = Math.max(1, sections.length);
@@ -170,7 +167,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
         ? { sectionMarkCollapses: true }
         : {}),
     });
-    nameLive.push(pass.driver.publishRetainedKeys);
+    nameLive.push(pass.publishRetainedKeys);
     const { widths } = pass.section.columns;
     prepared.push({
       ...pass.section,
@@ -190,7 +187,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
         pass.section.features.floatingTables > 0 ||
         widths.some((width) => width !== widths[0]),
       prepare: (block, width, unframed) =>
-        pass.driver.prepareBlock(
+        pass.prepareBlock(
           block.kind === 'table' ? block.table : block.paragraph,
           width,
           unframed
@@ -249,9 +246,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout | nu
     { provisional: options.bodyBlockLimit !== undefined }
   );
   markBodyOnlyPages(layout.pages);
-  countRoute('flow');
   if (session) {
-    // The old driver must not go on from its own state after the flow laid the story out.
     Object.assign(session, {
       story: state,
       previous: layout,

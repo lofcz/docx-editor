@@ -2,8 +2,7 @@
 // and footer, and what its paragraphs and tables are laid out with.
 //
 // The work follows the change: only the blocks that differ from the last pass are prepared. The
-// flow fills pages from the result. Until it lays out every section, the old driver reads the
-// same values (`driver`).
+// flow fills pages from the result.
 
 import { isContentControlPlaceholder } from './content-control-placeholder.ts';
 import { styleSeparatorToken } from './style-separator-group.ts';
@@ -11,9 +10,9 @@ import { drawingTokenOf, projectionTokenOf, refTokenOf } from './boxes/block-tok
 import * as sectionBoxes from './boxes/section-boxes.ts';
 import type { ParagraphLinesContext } from './boxes/paragraph-lines.ts';
 import { resolveParagraphFrame } from './paragraph-drop-cap.ts';
-import { continuedPageZones, continuedWrapFlags } from './continued-page-zones.ts';
-import { retainedFurnitureWrap } from './furniture-drawing-exclusion.ts';
-import { tocIdsToken, type TocIdSets } from './toc-id-sets.ts';
+import { hasFurnitureDrawingExclusions } from './furniture-drawing-exclusion.ts';
+import type { LayoutSteps } from './layout-steps.ts';
+import { tocIdsToken } from './toc-id-sets.ts';
 import * as sectionPrep from './section-preparation.ts';
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import {
@@ -31,19 +30,11 @@ import { paragraphBorderGroupKey, paragraphFillGroupKey } from './cell-border-gr
 import { createLeadingBreakGroups } from './leading-break-border-group.ts';
 import { prepareLargeTableStructures } from './semantic-table.ts';
 import { isBareSectionMark } from './section-mark-break.ts';
-import { tableKeepFlow } from './table-row-keeps.ts';
-import { exclusionLayoutToken } from './drawing-exclusion.ts';
-import { furnitureLayoutContext } from './hf-layout.ts';
 import type { BodyPageFieldContext } from './field-page-furniture.ts';
-import { createSectionPageFurniture } from './section-page-furniture.ts';
-import { createPageContentInsets } from './page-furniture-insets.ts';
-import { layoutPassContextKey } from './layout-pass-context-key.ts';
 import { DEFAULT_SECTION_PROPERTIES } from './section-properties.ts';
-import { geometryOnPage } from './page-geometry.ts';
 import { resolveSectionColumns, type ResolvedSectionColumns } from './section-columns.ts';
 import * as blockSpace from './block-reservations.ts';
 import { passProducerOf } from './pass-producer.ts';
-import type { PageRecord } from './semantic-records.ts';
 import { listItemToken, markerFlowToken } from './list-marker-reuse.ts';
 import { createListFirstLineMetrics } from './list-marker.ts';
 import { hostedStoryFlowDeps, layoutTextboxStory } from './textbox-story-layout.ts';
@@ -64,11 +55,23 @@ export interface PassedSection extends PreparedSection {
   readonly wrapsFurniture: boolean;
 }
 
+/** A section for the flow, and what else the story asks of its pass. */
+export interface SectionPass {
+  readonly section: PassedSection;
+  /** A block for a column of another width; `unframed`: as if it stood in the text. */
+  prepareBlock(block: OoxmlElement, availableWidth: number, unframed?: boolean): PreparedBlock;
+  /** Names the keys of the whole section, so that the cache keeps them. */
+  publishRetainedKeys(): void;
+}
+
 /**
- * The section that `bodies` make up: `section` for the flow, `driver` for the old driver. In steps
- * (`LayoutSteps`), because the first pass over a long section takes long.
+ * The section that `bodies` make up. In steps (`LayoutSteps`), because the first pass over a long
+ * section takes long.
  */
-export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayoutOptions) {
+export function* sectionPass(
+  bodies: readonly OoxmlElement[],
+  options: BlockLayoutOptions
+): LayoutSteps<SectionPass> {
   const geometry = options.geometry;
   const contentWidthForReflow = geometry.width - geometry.margin.left - geometry.margin.right;
   const columns = resolveSectionColumns(
@@ -92,17 +95,12 @@ export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayo
   const defaultTabStopPt = options.defaultTabStopPt;
   const displayMode = options.displayMode ?? DEFAULT_REVISION_DISPLAY_MODE;
   const authorFilter = options.revisionAuthorFilter;
-  const showsMarkup = displayMode === 'all-markup';
-  const tocChromeParagraphIds = options.tocFieldChromeParagraphIds;
-  const emptyTocPlaceholderIds = options.emptyTocPlaceholderParagraphIds;
-  const emptyTocSuppressedResultIds = options.emptyTocSuppressedResultParagraphIds;
-  const tocIds: TocIdSets = {
-    chrome: tocChromeParagraphIds,
-    placeholder: emptyTocPlaceholderIds,
-    suppressed: emptyTocSuppressedResultIds,
-  };
   /** `''` for a part with no TOC, which skips the per-block verdict scan entirely. */
-  const tocToken = tocIdsToken(tocIds);
+  const tocToken = tocIdsToken({
+    chrome: options.tocFieldChromeParagraphIds,
+    placeholder: options.emptyTocPlaceholderParagraphIds,
+    suppressed: options.emptyTocSuppressedResultParagraphIds,
+  });
   // In `producer`, not beside it in the section context: a note mark is measured INTO the
   // broken lines, so the break cache holds the citation's width under a key built from
   // this. Keying only the section left a warm cache serving `1`-wide slots to roman marks.
@@ -114,12 +112,7 @@ export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayo
   // change actually affects is each list paragraph, and each one carries its own
   // `listItem.cacheToken` in its key and in the memo above.
   const producer = passProducerOf(
-    options.disabledParagraphFrameIds?.size
-      ? framedTokenJoin([
-          options.producer ?? '',
-          framedTokenJoin([...options.disabledParagraphFrameIds].sort()),
-        ])
-      : options.producer,
+    options.producer,
     styleCascade,
     options.noteMarks,
     defaultTabStopPt,
@@ -129,44 +122,9 @@ export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayo
     options.compatibilityMode
   );
 
-  // Prepass and incremental keys use the first region. Placement re-prepares a block when it
-  // enters an unequal-width later column; multi-column passes conservatively skip resume.
+  // The flow prepares a block again when it enters a column of another width.
   const contentWidth = columns.widths[0]!;
-  const keptTables = tableKeepFlow(options, contentWidth, styleCascade);
-
-  // PAGE FURNITURE. A header taller than the top-margin remainder pushes that page's content
-  // area down, by the variant the page itself shows (`page-furniture-insets.ts`).
-  const furniture = options.furniture;
-  const headerDistance = geometry.headerDistance ?? 36;
-  const footerDistance = geometry.footerDistance ?? 36;
   const session = options.session;
-  const lineCounterStart = options.lineCounterStart ?? 0;
-  const furniturePageNumberStart =
-    options.furniturePageNumberStart ?? (options.pageIndexStart ?? 0) + 1;
-  const hostNumber = options.continuedPageFurniture?.pageFieldSource?.pageNumber;
-  const furnitureContext =
-    furnitureLayoutContext(furniture, headerDistance, footerDistance, options.titlePageIndex) +
-    (furniture?.evenAndOddHeaders || geometry.evenPageMargin
-      ? `|fp:${furniturePageNumberStart & 1}${hostNumber === undefined ? '' : hostNumber & 1}`
-      : '');
-  const geometryAt = (i: number) =>
-    geometryOnPage(geometry, (i ? undefined : hostNumber) ?? furniturePageNumberStart + i);
-  const flowStartY = options.flowStartY ?? 0;
-  const spaceBeforeCarry = options.spaceBeforeCarry ?? 0;
-  // Physical sheet position remains separate from displayed header/footer numbering.
-  const pageIndexStart = options.pageIndexStart ?? 0;
-  const insetsFor = createPageContentInsets({
-    ...(furniture ? { furniture } : {}),
-    pageHeight: geometry.height,
-    marginTop: geometry.margin.top,
-    marginBottom: geometry.margin.bottom,
-    headerDistance,
-    footerDistance,
-    pageIndexStart,
-    pageNumberStart: furniturePageNumberStart,
-    ...(options.continuedPageInsets ? { continuedPageInsets: options.continuedPageInsets } : {}),
-    ...(options.titlePageIndex ? { titlePageIndex: options.titlePageIndex } : {}),
-  });
   /**
    * What the body flow measures a page-field placeholder against.
    *
@@ -178,71 +136,9 @@ export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayo
   );
   const leadingBreakGroups = createLeadingBreakGroups(options, bodyPageFieldContext);
 
-  const columnRegionBottom = options.columnRegionBottom;
-  const columnRegionPage = options.columnRegionPage ?? 0;
-  const continuedInsets = options.continuedPageInsets;
-  // Local page 0 of a continued section IS the host sheet: its text wraps around the host's
-  // header and footer drawings (never this section's) and the floats earlier sections left.
-  const continuedZones =
-    continuedInsets && options.continuedPageFurniture
-      ? continuedPageZones(
-          options.continuedPageFurniture,
-          continuedInsets,
-          geometryAt(0).margin.left,
-          contentWidthForReflow,
-          {
-            omitHiddenFurniture: options.yieldHiddenFurnitureZones,
-            drawingLayout: options.inlineDrawingLayout,
-          }
-        )
-      : undefined;
-  const contextFor = layoutPassContextKey({
-    geometry,
-    flowStartY,
-    spaceBeforeCarry,
-    continuedInsets,
-    continuedZones: continuedZones ? exclusionLayoutToken(continuedZones) : '',
-    furnitureContext,
-    columns,
-    columnRegionBottom,
-    columnRegionPage,
-    sectionPageBorders: options.sectionPageBorders,
-    sectionMarkCollapses: options.sectionMarkCollapses,
-  });
-
-  const pages: PageRecord[] = [];
-  // Built HERE, above the unchanged-pass early return below, not beside the flow that uses it.
-  // `overflowShellAt` is handed to the notes pass by that return; a closure over a `const`
-  // declared after it would stay in its temporal dead zone, as the rest never runs there.
-  const sectionFurniture = createSectionPageFurniture({
-    ...(furniture ? { furniture } : {}),
-    geometry,
-    headerDistance,
-    footerDistance,
-    pageIndexStart,
-    pageNumberStart: furniturePageNumberStart,
-    hostPageNumber: hostNumber,
-    ...(options.titlePageIndex ? { titlePageIndex: options.titlePageIndex } : {}),
-    contentWidth: contentWidthForReflow,
-    insetsFor,
-    completedPages: pages,
-    ...(options.sectionPageBorders ? { pageBorders: options.sectionPageBorders } : {}),
-  });
-  const { pageBox, overflowShellAt, furnitureZonesFor, pageShell } = sectionFurniture;
-
-  const { furnitureHasWrap, furnitureHoldsTables, admission } = continuedWrapFlags(
-    retainedFurnitureWrap(furniture, options.yieldHiddenFurnitureZones, furnitureZonesFor),
-    continuedZones
-  );
-
-  // Prepass: everything needed to KEY a paragraph, before any of them is placed. Resuming
-  // means knowing where the first change is, and that cannot be discovered while walking.
+  // Memoized on node identity: a paragraph that the commit did not touch is the same object, and
+  // its properties, indents and key derive from the node, the available width and the producer.
   //
-  // Memoized on NODE IDENTITY: a paragraph the commit did not touch is the same object, and
-  // its properties, indents and key derive from nothing but the node, the available width
-  // and the producer. Recomputing the key — a serialization of the paragraph's subtree —
-  // for every paragraph on every pass made the prepass, not placement, the cost of an
-  // incremental layout: a one-character edit re-keyed the entire document.
   // Constant per pass. `withDrawingContext` folds it into EVERY per-block drawing token
   // and into the prepass epoch below, so key namespacing and memo validity can never
   // disagree about which context minted a key — including a caller that supplies tokens
@@ -317,12 +213,7 @@ export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayo
     // The RESOLVED VALUES this block's REF fields paint. The block's own subtree is identical
     // after a renumbering edit elsewhere, so only this token can invalidate its memo and key.
     const refToken = refTokenOf(block, refFields);
-    const frameMode =
-      unframed || options.disabledParagraphFrameIds?.has(block.id)
-        ? 'off'
-        : columns.count === 1
-          ? 'body'
-          : 'page';
+    const frameMode = unframed ? 'off' : columns.count === 1 ? 'body' : 'page';
     const memo = preparedBlocks.get(block);
     if (
       memo &&
@@ -537,7 +428,7 @@ export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayo
 
   const section: PassedSection = {
     features: yield* sectionFeatures(bodies, options, contentWidthForReflow),
-    wrapsFurniture: furnitureHasWrap || continuedZones !== undefined,
+    wrapsFurniture: hasFurnitureDrawingExclusions(options.furniture),
     prepared: blocks.prepared,
     boxes: paragraphBoxes,
     context: linesContext,
@@ -548,44 +439,5 @@ export function* sectionPass(bodies: readonly OoxmlElement[], options: BlockLayo
     columns,
   };
 
-  return {
-    section,
-    driver: {
-      displayMode,
-      showsMarkup,
-      tocChromeParagraphIds,
-      emptyTocPlaceholderIds,
-      emptyTocSuppressedResultIds,
-      tocIds,
-      producer,
-      contentWidth,
-      keptTables,
-      lineCounterStart,
-      geometryAt,
-      flowStartY,
-      spaceBeforeCarry,
-      pageIndexStart,
-      insetsFor,
-      leadingBreakGroups,
-      columnRegionPage,
-      continuedZones,
-      contextFor,
-      pages,
-      pageBox,
-      overflowShellAt,
-      pageShell,
-      furnitureZonesFor,
-      furnitureHasWrap,
-      furnitureHoldsTables,
-      admission,
-      hostedStory,
-      prepareBlock,
-      blocks,
-      publishRetainedKeys,
-      linesContext,
-      paragraphBoxes,
-      tableInputs,
-      blocksMemo,
-    },
-  };
+  return { section, prepareBlock, publishRetainedKeys };
 }

@@ -10,7 +10,6 @@ import {
   layoutSemanticDocumentSteps,
 } from '../../semantic-layout.ts';
 import { snapshotLayoutSession } from '../../layout-session-snapshot.ts';
-import { flowRoutes } from '../legacy-routes.ts';
 import { document, shown, type Wanted } from './document-stories.ts';
 import { pageOutline } from './page-outline.ts';
 import { storedPages } from './stored-pages.ts';
@@ -44,7 +43,6 @@ const RESTARTS: Readonly<Record<string, readonly number[]>> = {
 // Notes together with columns are stored in `columns-and-notes.test.ts`.
 for (const [name, wanted, seeds] of KINDS.filter(([kind]) => kind !== 'everything'))
   test(`${name}: fresh pages stand where they stood`, () => {
-    flowRoutes.clear();
     for (let seed = 1; seed <= seeds; seed += 1) {
       const { part, options } = document(seed, wanted);
       stored.expect(
@@ -53,7 +51,6 @@ for (const [name, wanted, seeds] of KINDS.filter(([kind]) => kind !== 'everythin
         RESTARTS[name]?.includes(seed) ? 'restart' : undefined
       );
     }
-    expect([...flowRoutes]).toEqual([['flow', seeds]]);
   });
 
 function edit(part: OoxmlPart, random: Random): OoxmlPart {

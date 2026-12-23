@@ -91,12 +91,6 @@ export function paragraphOrderMemo(
     : {};
 }
 
-/** Column layout and wrap probes decide whether an authored paragraph frame participates. */
-export function framePolicy(columns: number, disabled?: ReadonlySet<string>): string {
-  const mode = columns === 1 ? 'body' : 'columns';
-  return disabled?.size ? mode + JSON.stringify([...disabled].sort()) : mode;
-}
-
 export function prepassEpochs(
   options: BlockLayoutOptions,
   columns: number,
@@ -114,7 +108,7 @@ export function prepassEpochs(
   const projectionEpoch = bodyFlowProjectionEpoch(options);
   // A bare section mark's shading depends on the next section's break (`marksPageBreak`).
   const policy =
-    framePolicy(columns, options.disabledParagraphFrameIds) +
+    (columns === 1 ? 'body' : 'columns') +
     `|${options.paragraphLineUnitPt ?? '-'}|${options.sectionMarkCollapses === true ? 'c' : 'p'}`;
 
   return { framePolicy: policy, drawingEpoch, baseProjectionEpoch, projectionEpoch };

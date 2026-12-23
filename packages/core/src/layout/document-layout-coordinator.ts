@@ -94,7 +94,6 @@ export const SEMANTIC_LAYOUT_OPTION_ROLES = Object.freeze({
   emptyTocSuppressedResultParagraphIds: 'layout-internal',
   bodyBlockLimit: 'document-coordinator',
   pageAfterView: 'document-coordinator',
-  comparedDriver: 'layout-internal',
 } satisfies Readonly<Record<keyof SemanticLayoutOptions, SemanticLayoutOptionRole>>);
 
 type SemanticOptionsWithRole<Role extends SemanticLayoutOptionRole> = {
