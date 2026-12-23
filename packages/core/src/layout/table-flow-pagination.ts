@@ -509,18 +509,16 @@ export function* paginateTableInFlowSteps(
         : admitVMergeSpansAt(vMergePlan, bodyRowIndex, flow.cursorY, contentHeight(), continued));
     // Keep ordinary admission separate from the repeated border override, and
     // remeasure at the current Y after moving through wrapping exclusions.
-    baselineBodyHeight =
-      vMerge?.heightFloorPt ??
-      rowHeightOf(
-        row,
-        flow.cursorY,
-        fragmentRowContentDeps(structure, row, tableDeps, rows, false)
-      );
+    // Merged text that goes on is the least height of the row, whose own cells can be higher.
+    const floor = vMerge?.heightFloorPt;
+    baselineBodyHeight = Math.max(
+      floor ?? 0,
+      rowHeightOf(row, flow.cursorY, fragmentRowContentDeps(structure, row, tableDeps, rows, false))
+    );
     naturalHeight =
-      vMerge?.heightFloorPt ??
-      (repeatedPlan?.bodyRowId === bodyRows[bodyRowIndex]?.id
+      floor === undefined && repeatedPlan?.bodyRowId === bodyRows[bodyRowIndex]?.id
         ? repeatedPlan.bodyHeight
-        : baselineBodyHeight);
+        : baselineBodyHeight;
   };
 
   const pageStarts = tablePageStarts({

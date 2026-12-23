@@ -140,6 +140,24 @@ function edited(part: OoxmlPart, random: Random): OoxmlPart {
   return result.ok ? result.part : part;
 }
 
+test('a row that ends a merge breaks where only the rule above it does not fit the page', () => {
+  const text = (before: number, after: number, words: number): string =>
+    `<w:p><w:pPr><w:spacing w:before="${before}" w:after="${after}"/></w:pPr><w:r><w:t xml:space="preserve">${'words of text '.repeat(words)}</w:t></w:r></w:p>`;
+  const cell = (content: string, merge = ''): string =>
+    `<w:tc><w:tcPr><w:tcW w:w="2300" w:type="dxa"/>${merge}</w:tcPr>${content}</w:tc>`;
+  const row = (content: string): string =>
+    `<w:tr>${cell(content)}${cell('<w:p/>', '<w:vMerge/>')}</w:tr>`;
+  for (let before = 90; before <= 150; before += 1) {
+    const table =
+      '<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="4600"/><w:tblBorders><w:top w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2300"/><w:gridCol w:w="2300"/></w:tblGrid>' +
+      `<w:tr>${cell(text(0, 160, 3) + text(60, 160, 2))}${cell(text(60, 80, 0) + text(60, 0, 3), '<w:vMerge w:val="restart"/>')}</w:tr>` +
+      `${row(text(60, 80, 0) + text(before, 0, 18))}${row(text(0, 80, 0))}${row(text(60, 80, 3))}</w:tbl><w:p/>`;
+    const { part, options } = documentWithNotes('<w:p/>'.repeat(8) + table, 1, 12);
+    const layout = layoutSemanticDocument(part, 1, options);
+    expect({ before, wrong: wrongTexts(part, layout) }).toEqual({ before, wrong: [] });
+  }
+});
+
 for (const [name, mix] of Object.entries(MIXES))
   test(`any table shows all its text, also after edits: ${name}`, () => {
     let edits = 0;
