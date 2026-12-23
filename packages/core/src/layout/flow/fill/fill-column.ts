@@ -5,17 +5,39 @@
 // looks ahead, at most as far as a page is high. So the result follows from the token, the
 // blocks and the region, and the work from the column.
 
-import { adjustedBreakIndex, shortestOpeningLines } from '../../pagination-keeps.ts';
-import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
-import { LINE_FLAGS, type LineProfile, type ParagraphProfile } from '../../boxes/block-box.ts';
-import type { TableProfile } from '../../boxes/block-box.ts';
-import type { FlowPlace, FlowToken } from '../flow-token.ts';
-import type { FlowBlock, PageContent, PlacedBox, SectionFlow } from '../page-filler.ts';
-import { keepsWithNext, paragraphOf, type BlockReader } from './block-reader.ts';
-import { chainNeed, chainTailLines, openingAfter, type ChainSource } from './keep-chain.ts';
-import type { TableBeside } from './floats/table-beside.ts';
-import type { PositionedRun } from './floats/table-positioned.ts';
-import type { FlowRules } from './flow-rules.ts';
+import {
+  adjustedBreakIndex,
+  shortestOpeningLines,
+} from "../../pagination-keeps.ts";
+import { hasCompatibilityRule } from "../../compatibility/compatibility-rules.ts";
+import {
+  LINE_FLAGS,
+  type LineProfile,
+  type ParagraphProfile,
+} from "../../boxes/block-box.ts";
+import type { TableProfile } from "../../boxes/block-box.ts";
+import type { FlowPlace, FlowToken } from "../flow-token.ts";
+import type {
+  FlowBlock,
+  PageContent,
+  PlacedBox,
+  SectionFlow,
+} from "../page-filler.ts";
+import {
+  keepsWithNext,
+  paragraphOf,
+  type BlockReader,
+} from "./block-reader.ts";
+import {
+  chainNeed,
+  chainTailLines,
+  openingAfter,
+  type ChainSource,
+} from "./keep-chain.ts";
+import type { TableBeside } from "./floats/table-beside.ts";
+import type { PositionedRun } from "./floats/table-positioned.ts";
+import type { FlowRules } from "./flow-rules.ts";
+import { plainTextOf } from "./plain-text.ts";
 import {
   breaksAfter,
   holdsOnlyBreaks,
@@ -27,21 +49,35 @@ import {
   openingEnd,
   opensWithBreak,
   sharesBorders,
-} from './line-runs.ts';
-import type { ColumnFill, ColumnRegion, PageRoom } from './page-parts.ts';
-import { breaksBefore, collapses, dropsSpaceBelowTable, sectionMarkOf } from './section-mark.ts';
-import type { TablePlaced, TableRules } from './table-parts.ts';
+} from "./line-runs.ts";
+import type { ColumnFill, ColumnRegion, PageRoom } from "./page-parts.ts";
+import {
+  breaksBefore,
+  collapses,
+  dropsSpaceBelowTable,
+  sectionMarkOf,
+} from "./section-mark.ts";
+import type { TablePlaced, TableRules } from "./table-parts.ts";
 
-type Retreat = PageContent['retreats'][number];
-type Ended = Pick<ColumnFill, 'end' | 'why'>;
+type Retreat = PageContent["retreats"][number];
+type Ended = Pick<ColumnFill, "end" | "why">;
 
 /** The text run of one document: as `FillColumn`, over the reader of the page. */
 export const columnFiller =
   (rules: FlowRules, tables: TableRules | null = null) =>
-  (start: FlowToken, reader: BlockReader, region: ColumnRegion, room: PageRoom): ColumnFill =>
+  (
+    start: FlowToken,
+    reader: BlockReader,
+    region: ColumnRegion,
+    room: PageRoom,
+  ): ColumnFill =>
     new ColumnRun(rules, tables, reader, region, room).run(start);
 
-const token = (at: FlowPlace | null, spaceAfter = 0, opensSection = false): FlowToken => ({
+const token = (
+  at: FlowPlace | null,
+  spaceAfter = 0,
+  opensSection = false,
+): FlowToken => ({
   at,
   spaceAfter,
   opensSection,
@@ -51,14 +87,14 @@ const token = (at: FlowPlace | null, spaceAfter = 0, opensSection = false): Flow
 
 const startOf = ({ id, box: { profile } }: FlowBlock): FlowPlace => ({
   block: id,
-  offset: profile.kind === 'paragraph' ? (profile.lines.offsets[0] ?? 0) : 0,
+  offset: profile.kind === "paragraph" ? (profile.lines.offsets[0] ?? 0) : 0,
 });
 
 /** The room above the first line of a paragraph, and what opens it. */
-type Opening = Pick<PlacedBox, 'spaceBefore' | 'opensWith' | 'ruleRoom'>;
+type Opening = Pick<PlacedBox, "spaceBefore" | "opensWith" | "ruleRoom">;
 const NO_OPENING: Opening = { spaceBefore: 0, opensWith: null, ruleRoom: 0 };
 
-type HostRoom = NonNullable<FlowBlock['room']>;
+type HostRoom = NonNullable<FlowBlock["room"]>;
 const NO_ROOM: HostRoom = { top: 0, after: 0, bottom: 0 };
 
 /** Two heights that differ by less are the same height. */
@@ -74,7 +110,8 @@ function breaksInText(lines: LineProfile): boolean {
   return last >= 0 && !holdsOnlyBreaks(lines, 0, last + 1);
 }
 
-const rowsOf = ({ part }: TablePlaced): PlacedBox['rows'] | null => part?.rows ?? null;
+const rowsOf = ({ part }: TablePlaced): PlacedBox["rows"] | null =>
+  part?.rows ?? null;
 
 class ColumnRun {
   private readonly placed: PlacedBox[] = [];
@@ -102,7 +139,7 @@ class ColumnRun {
     private readonly tables: TableRules | null,
     private readonly reader: BlockReader,
     private readonly region: ColumnRegion,
-    private readonly room: PageRoom
+    private readonly room: PageRoom,
   ) {
     this.y = this.lowest = region.top;
     const { section, bottom, top } = region;
@@ -115,7 +152,11 @@ class ColumnRun {
       page: region.opensPage ? bottom - top : bottom,
       fitsColumn: this.flow.columns.length > 1,
       linesAhead: (block, left) =>
-        room.floats?.linesAhead(block, Math.max(0, this.bottom - left), region) ?? null,
+        room.floats?.linesAhead(
+          block,
+          Math.max(0, this.bottom - left),
+          region,
+        ) ?? null,
     };
   }
 
@@ -125,7 +166,9 @@ class ColumnRun {
     // Keeps and borders do not join over a section break.
     const { before } = this.reader;
     this.above = before?.section === this.region.section ? before : undefined;
-    const ended: Ended = start.at ? this.blocks(start.at) : { end: token(null), why: 'story' };
+    const ended: Ended = start.at
+      ? this.blocks(start.at)
+      : { end: token(null), why: "story" };
     const { placed, retreats, lowest } = this;
     this.room.notes?.textEnds(this.fitBottom, lowest);
     return { ...ended, placed, retreats, bottom: lowest };
@@ -143,30 +186,39 @@ class ColumnRun {
 
   /** Nothing stands above on the page, in this region or over it. */
   private get atPageTop(): boolean {
-    return this.region.opensPage && this.placed.every(({ rows }) => rows?.floatingWrap);
+    return (
+      this.region.opensPage &&
+      this.placed.every(({ rows }) => rows?.floatingWrap)
+    );
   }
 
   private blocks(first: FlowPlace): Ended {
     let from: FlowPlace | null = first;
     for (;;) {
+      if (!from) this.plainRun();
       const block = this.reader.peek(1);
       const { floats } = this.room;
       if (block?.section !== this.region.section) {
-        const refills = floats?.settle('', this.y, this.region) === 'refill';
-        if (!block) return { end: token(null, this.after), why: refills ? 'refill' : 'story' };
+        const refills = floats?.settle("", this.y, this.region) === "refill";
+        if (!block)
+          return {
+            end: token(null, this.after),
+            why: refills ? "refill" : "story",
+          };
         const end = token(startOf(block), this.after, true);
-        return { end, why: refills ? 'refill' : 'section' };
+        return { end, why: refills ? "refill" : "section" };
       }
       // On the first line of a page nothing can have moved it.
       if (!from && floats?.bars(block) && !this.pageIsEmpty) {
-        this.retreats.push('anchor');
-        return { end: token(startOf(block)), why: 'full' };
+        this.retreats.push("anchor");
+        return { end: token(startOf(block)), why: "full" };
       }
       this.reader.next();
-      const starts = !from || (!from.row && from.offset === startOf(block).offset);
+      const starts =
+        !from || (!from.row && from.offset === startOf(block).offset);
       const taken = starts && floats?.takes(block, this.y, this.region);
       if (taken) {
-        if (taken === 'cut') [this.after, this.opensSection] = [0, false];
+        if (taken === "cut") [this.after, this.opensSection] = [0, false];
         from = null;
         this.above = block;
         continue;
@@ -179,11 +231,55 @@ class ColumnRun {
       }
       const { profile } = block.box;
       const ended: Ended | undefined =
-        profile.kind === 'table'
+        profile.kind === "table"
           ? this.table(block, profile, from)
           : this.paragraphAnew(block, profile, from);
       if (ended) return ended;
       from = null;
+      this.above = block;
+    }
+  }
+
+  /**
+   * Places the paragraphs that no page rule asks about, below other text of the page and up to
+   * the first one that may not fit. It gives what {@link paragraph} gives for them.
+   */
+  private plainRun(): void {
+    const { reader, region, placed, rules } = this;
+    const { floats } = this.room;
+    if (
+      floats ||
+      this.opensSection ||
+      this.atPageTop ||
+      keepsWithNext(this.above)
+    )
+      return;
+    const { bottom } = this;
+    for (;;) {
+      const block = reader.peek(1);
+      const text =
+        block?.section === region.section ? plainTextOf(block) : null;
+      if (!block || !text) return;
+      const { before, after } = block.space;
+      const spaceBefore = Math.max(before, this.after) - this.after;
+      let y = this.y + spaceBefore;
+      for (const height of text.heights) y += height;
+      if (y + after > bottom) return;
+      placed.push({
+        ...NO_OPENING,
+        spaceBefore,
+        block: block.id,
+        from: text.from,
+        to: null,
+        closesWithRule: false,
+        column: region.column,
+        y: this.y,
+      });
+      this.fitBottom = y - text.hang;
+      this.chainBottom = bottom;
+      this.y = this.lowest = y + after;
+      this.after = rules.spacesAddUp ? 0 : after;
+      reader.next();
       this.above = block;
     }
   }
@@ -202,7 +298,8 @@ class ColumnRun {
       outOfFlow: true,
     });
     // The space before the next section's text joins the space after the mark.
-    if (!rules.emptyMark?.hidden) this.after = this.rules.spacesAddUp ? 0 : rules.spaceAfter;
+    if (!rules.emptyMark?.hidden)
+      this.after = this.rules.spacesAddUp ? 0 : rules.spaceAfter;
   }
 
   /**
@@ -213,7 +310,8 @@ class ColumnRun {
     const { emptyMark } = block.box.profile.rules;
     if (!emptyMark || emptyMark.paints) return false;
     const { columns, balances } = this.flow;
-    if (sectionMarkOf(block)) return !balances && this.region.column + 1 === columns.length;
+    if (sectionMarkOf(block))
+      return !balances && this.region.column + 1 === columns.length;
     const end = this.y + line;
     return (
       block.beforeRecordedBreak === true &&
@@ -225,11 +323,11 @@ class ColumnRun {
   }
 
   /** The column ends below the current block, which has `room` below its last line. */
-  private afterBlock(why: ColumnFill['why'], room = 0): Ended {
+  private afterBlock(why: ColumnFill["why"], room = 0): Ended {
     const block = this.reader.peek(1);
     // The empty mark of the section stays on the sheet that a page break before it ends.
     if (
-      why === 'page-break' &&
+      why === "page-break" &&
       this.flow.markJoinsBreak &&
       block?.section === this.region.section &&
       sectionMarkOf(block)
@@ -239,21 +337,29 @@ class ColumnRun {
       this.y += room;
       this.collapsedMark(block);
       const next = this.reader.peek(1);
-      const end = token(next ? startOf(next) : null, this.after, next !== undefined);
-      return { end, why: next ? 'section' : 'story' };
+      const end = token(
+        next ? startOf(next) : null,
+        this.after,
+        next !== undefined,
+      );
+      return { end, why: next ? "section" : "story" };
     }
     if (!block) return { end: token(null), why };
-    return { end: token(startOf(block), 0, block.section !== this.region.section), why };
+    return {
+      end: token(startOf(block), 0, block.section !== this.region.section),
+      why,
+    };
   }
 
   private table(
     block: FlowBlock,
     profile: TableProfile,
-    from: FlowPlace | null
+    from: FlowPlace | null,
   ): Ended | undefined {
-    if (!this.tables) throw new Error('The filler was made without table rules');
-    if (this.room.floats?.settle(block.id, this.y, this.region) === 'refill')
-      return { end: token(startOf(block)), why: 'refill' };
+    if (!this.tables)
+      throw new Error("The filler was made without table rules");
+    if (this.room.floats?.settle(block.id, this.y, this.region) === "refill")
+      return { end: token(startOf(block)), why: "refill" };
     const { floats, notes } = this.room;
     if (floats && !from?.row) this.y = floats.startOfTable(block, this.y);
     const mark = notes?.mark();
@@ -278,13 +384,20 @@ class ColumnRun {
     let table = fill();
     for (;;) {
       const answer =
-        floats?.anchorTable(block, this.y, table.y, this.region, rowsOf(table)) ?? 'stays';
-      if (answer === 'refill') return { end: token(from ?? startOf(block)), why: 'refill' };
-      if (answer === 'stays') break;
+        floats?.anchorTable(
+          block,
+          this.y,
+          table.y,
+          this.region,
+          rowsOf(table),
+        ) ?? "stays";
+      if (answer === "refill")
+        return { end: token(from ?? startOf(block)), why: "refill" };
+      if (answer === "stays") break;
       notes?.reset(mark);
       table = fill();
     }
-    if (table.moved) this.retreats.push('keep');
+    if (table.moved) this.retreats.push("keep");
     if (table.part)
       this.placed.push({
         ...table.part,
@@ -296,8 +409,8 @@ class ColumnRun {
     this.y = this.lowest = table.y;
     this.after = 0;
     this.opensSection = false;
-    if (table.end) return { end: token(table.end), why: 'full' };
-    return table.endsPage ? this.afterBlock('full') : undefined;
+    if (table.end) return { end: token(table.end), why: "full" };
+    return table.endsPage ? this.afterBlock("full") : undefined;
   }
 
   /**
@@ -309,10 +422,15 @@ class ColumnRun {
   private movesWhole(end: FlowPlace, limit: number, spent = 0): Ended {
     const { notes } = this.room;
     const { chainBottom } = this;
-    if (!notes || chainBottom === null || limit >= chainBottom || !keepsWithNext(this.above))
-      return { end: token(end, spent), why: 'full' };
+    if (
+      !notes ||
+      chainBottom === null ||
+      limit >= chainBottom ||
+      !keepsWithNext(this.above)
+    )
+      return { end: token(end, spent), why: "full" };
     notes.refillAbove(limit);
-    return { end: token(end), why: 'refill' };
+    return { end: token(end), why: "refill" };
   }
 
   /**
@@ -320,7 +438,12 @@ class ColumnRun {
    * lines that the paragraph keeps together, and the opening of a block that it keeps with. Only
    * the line when all that would not fit on a page.
    */
-  private leastBelow(profile: ParagraphProfile, from: number, line: number, y: number): number {
+  private leastBelow(
+    profile: ParagraphProfile,
+    from: number,
+    line: number,
+    y: number,
+  ): number {
     const { lines, rules } = profile;
     const count = lineCount(lines);
     let to = line + 1;
@@ -344,9 +467,15 @@ class ColumnRun {
       if (next?.rules.frame) continue;
       if (!block || !next || next.rules.breakBefore) break;
       const { before } = block.space;
-      total += this.rules.spacesAddUp ? after + before : Math.max(after, before);
+      total += this.rules.spacesAddUp
+        ? after + before
+        : Math.max(after, before);
       const end = openingEnd(next.lines, 0);
-      const least = shortestOpeningLines(lineCount(next.lines), end, next.rules);
+      const least = shortestOpeningLines(
+        lineCount(next.lines),
+        end,
+        next.rules,
+      );
       total += linesHeight(next.lines, 0, least);
       if (height + total >= this.chains.page) return bottom;
       if (least < lineCount(next.lines) || !next.rules.keepNext) break;
@@ -359,7 +488,7 @@ class ColumnRun {
   private paragraphAnew(
     block: FlowBlock,
     profile: ParagraphProfile,
-    from: FlowPlace | null
+    from: FlowPlace | null,
   ): Ended | undefined {
     const { y, lowest, fitBottom, chainBottom, after, opensSection } = this;
     const [placed, retreats] = [this.placed.length, this.retreats.length];
@@ -368,7 +497,14 @@ class ColumnRun {
       const ended = this.paragraph(block, profile, from);
       if (!this.breaksAnew) return ended;
       this.breaksAnew = false;
-      Object.assign(this, { y, lowest, fitBottom, chainBottom, after, opensSection });
+      Object.assign(this, {
+        y,
+        lowest,
+        fitBottom,
+        chainBottom,
+        after,
+        opensSection,
+      });
       this.placed.length = placed;
       this.retreats.length = retreats;
       this.room.notes?.reset(notes);
@@ -382,7 +518,7 @@ class ColumnRun {
   private paragraph(
     block: FlowBlock,
     profile: ParagraphProfile,
-    place: FlowPlace | null
+    place: FlowPlace | null,
   ): Ended | undefined {
     const { lines: clear, rules } = profile;
     // Without floats every page starts at a line of the box.
@@ -399,10 +535,12 @@ class ColumnRun {
     const partsWith = (y: number, lead: number, parted: boolean): boolean => {
       const extent = lead + (clear.heights[0] ?? 0);
       const place = { y, lead, extent, bottom: this.bottom, parted };
-      return this.room.floats?.leaveBehind(block, place, this.region) === 'refill';
+      return (
+        this.room.floats?.leaveBehind(block, place, this.region) === "refill"
+      );
     };
     if (opens && breaksBefore(block) && !this.pageIsEmpty) {
-      const why = partsWith(origin, 0, true) ? 'refill' : 'page-break';
+      const why = partsWith(origin, 0, true) ? "refill" : "page-break";
       return { end: token(startOf(block)), why };
     }
     if (lineCount(clear) === 0) return undefined;
@@ -431,7 +569,7 @@ class ColumnRun {
           ruleRoom: opening.ruleRoom,
           joined: this.spaceAbove(block),
         },
-        this.region
+        this.region,
       ) ?? null;
     const lines = beside?.lines ?? clear;
     /** The same for the keep rules. */
@@ -445,7 +583,9 @@ class ColumnRun {
 
     // A mark that takes no room shows no rules, so the box above it closes on its own.
     const next = this.reader.peekIn(this.region.section, 1);
-    const below = collapses(next, block, this.flow, this.rules) ? undefined : paragraphOf(next);
+    const below = collapses(next, block, this.flow, this.rules)
+      ? undefined
+      : paragraphOf(next);
     const closes = !sharesBorders(profile, below, this.rules);
     const closing = closes ? rules.borders.bottom : 0;
     const host = block.room ?? NO_ROOM;
@@ -458,16 +598,18 @@ class ColumnRun {
       const own = isLast ? closing + padding : 0;
       if (!notes?.cites) return lineFit(lines, line) + own;
       // Above notes the spacing below a line has to fit too, in every mode as its rules say.
-      const height = this.obeys('noteAreaHoldsLineSpacing')
+      const height = this.obeys("noteAreaHoldsLineSpacing")
         ? lines.heights[line]!
         : lineFit(lines, line);
-      const holdsAfter = isLast && (cites || this.obeys('noteAreaHoldsSpaceAfter'));
+      const holdsAfter =
+        isLast && (cites || this.obeys("noteAreaHoldsSpaceAfter"));
       return height + own + (holdsAfter ? block.space.after : 0);
     };
     const keepsFirstLine =
       opens &&
       !this.room.floats?.waits &&
-      (opensWithBreak(profile, this.rules) || this.loneBreakFits(profile, bottom - this.y));
+      (opensWithBreak(profile, this.rules) ||
+        this.loneBreakFits(profile, bottom - this.y));
 
     let crosses = opens && this.crossesBottom(block, lines.heights[0]!);
     if (opens) {
@@ -480,32 +622,49 @@ class ColumnRun {
       const own = this.withWidget(
         Math.max(
           first,
-          beside ? lead + rule + beside.openingExtent(top, count === 1 ? closing : 0) : 0
+          beside
+            ? lead + rule + beside.openingExtent(top, count === 1 ? closing : 0)
+            : 0,
         ),
         host,
         lead + rule,
-        lines
+        lines,
       );
       const need =
         rules.keepNext && !keepsWithNext(this.above)
           ? Math.max(
               own,
-              chainNeed(this.chains, { line: 0, lines: priced, y: this.y, lead, rule, bottom })
+              chainNeed(this.chains, {
+                line: 0,
+                lines: priced,
+                y: this.y,
+                lead,
+                rule,
+                bottom,
+              }),
             )
           : own;
-      const mayMove = this.y > 0 && !(this.region.arrivesMoved && this.placed.length === 0);
+      const mayMove =
+        this.y > 0 && !(this.region.arrivesMoved && this.placed.length === 0);
       const leaves = beside?.leaves(0, top, skip) ?? false;
       if (this.y + need <= bottom) crosses = false;
-      if ((this.y + need > bottom || leaves) && mayMove && !keepsFirstLine && !crosses) {
+      if (
+        (this.y + need > bottom || leaves) &&
+        mayMove &&
+        !keepsFirstLine &&
+        !crosses
+      ) {
         const kept = this.y + own <= bottom;
-        if (kept) this.retreats.push('keep');
+        if (kept) this.retreats.push("keep");
         const heads = rules.keepNext && !keepsWithNext(this.above);
-        if (partsWith(origin, lead + rule, heads)) return { end: token(placeAt(0)), why: 'refill' };
+        if (partsWith(origin, lead + rule, heads))
+          return { end: token(placeAt(0)), why: "refill" };
         return this.movesWhole(placeAt(0), bottom);
       }
       if (keepsFirstLine) opening = NO_OPENING;
     }
-    if (!keepsWithNext(this.above)) this.chainBottom = this.atPageTop ? null : bottom;
+    if (!keepsWithNext(this.above))
+      this.chainBottom = this.atPageTop ? null : bottom;
     carried = this.after;
     let top = this.y;
     let keptBelow: number | undefined;
@@ -515,7 +674,13 @@ class ColumnRun {
     this.after = 0;
 
     const tail =
-      count - chainTailLines(this.chains, { line: from, lines: priced, y: this.y, bottom });
+      count -
+      chainTailLines(this.chains, {
+        line: from,
+        lines: priced,
+        y: this.y,
+        bottom,
+      });
     const alone = this.atPageTop;
     /** A line that is too tall for any page stands on an empty one. */
     const forced = this.pageIsEmpty;
@@ -526,7 +691,8 @@ class ColumnRun {
     const put = (to: number): boolean => {
       const isEnd = to === count;
       this.lowest = ends[to - from - 1]!;
-      this.fitBottom = this.lowest - (lines.hangs?.[to - 1] ?? 0) + (isEnd ? closing : 0);
+      this.fitBottom =
+        this.lowest - (lines.hangs?.[to - 1] ?? 0) + (isEnd ? closing : 0);
       this.placed.push({
         ...opening,
         block: block.id,
@@ -537,55 +703,85 @@ class ColumnRun {
         y: top,
         ...(keptBelow === undefined ? {} : { keptBelow }),
         ...(crosses ? { outOfFlow: true as const } : {}),
-        ...(beside ? { beside: { lines, skips, broken: beside.broken, entry: beside.entry } } : {}),
+        ...(beside
+          ? {
+              beside: {
+                lines,
+                skips,
+                broken: beside.broken,
+                entry: beside.entry,
+              },
+            }
+          : {}),
       });
       const { floats } = this.room;
-      const answer = floats?.anchor(block, this.placed.at(-1)!, this.lowest, this.region);
-      this.breaksAnew = answer === 'again';
-      return this.breaksAnew || answer === 'refill';
+      const answer = floats?.anchor(
+        block,
+        this.placed.at(-1)!,
+        this.lowest,
+        this.region,
+      );
+      this.breaksAnew = answer === "again";
+      return this.breaksAnew || answer === "refill";
     };
-    const refill: Ended = { end: token(placeAt(from)), why: 'refill' };
+    const refill: Ended = { end: token(placeAt(from)), why: "refill" };
 
     /** The notes of the page before each line, for the lines that a keep rule takes back. */
     const marks: unknown[] = [];
-    const breakAt = (line: number, why: Retreat | undefined, limit = this.bottom): Ended => {
+    const breakAt = (
+      line: number,
+      why: Retreat | undefined,
+      limit = this.bottom,
+    ): Ended => {
       const at = adjustedBreakIndex(line, from, count, rules, alone);
-      const reason = why ?? (rules.keepLines && at === from ? 'keep' : 'widow');
+      const reason = why ?? (rules.keepLines && at === from ? "keep" : "widow");
       if (why || at < line) this.retreats.push(reason);
       if (at < marks.length + from) notes?.reset(marks[at - from]);
       // Its first line had its place here, so the space above it stays behind.
       if (opens && at === 0) {
         const top = origin + opening.spaceBefore + opening.ruleRoom;
-        if (partsWith(top, 0, false)) return { end: token(placeAt(0)), why: 'refill' };
+        if (partsWith(top, 0, false))
+          return { end: token(placeAt(0)), why: "refill" };
         return this.movesWhole(placeAt(0), limit, block.space.before);
       }
       if (at > from && put(at)) return refill;
-      return { end: token(placeAt(at)), why: 'full' };
+      return { end: token(placeAt(at)), why: "full" };
     };
     for (let line = from; line < count; line += 1) {
       const skip = beside?.skipBefore(line, this.y) ?? 0;
-      const over = this.y + (beside?.fitSkip(line, skip) ?? 0) + fit(line) > this.bottom;
+      const over =
+        this.y + (beside?.fitSkip(line, skip) ?? 0) + fit(line) > this.bottom;
       const stays = over && line === 0 && keepsFirstLine;
-      if (line === tail) return breakAt(line, 'keep');
-      const mayEnd = line > from || !forced || beside?.clearsElsewhere(line, this.y, skip) === true;
+      if (line === tail) return breakAt(line, "keep");
+      const mayEnd =
+        line > from ||
+        !forced ||
+        beside?.clearsElsewhere(line, this.y, skip) === true;
       if (over && !stays && !crosses && mayEnd) return breakAt(line, undefined);
       const leaves = beside?.leaves(line, this.y, skip) ?? false;
-      if (leaves && (line > from || !alone)) return breakAt(line, 'anchor');
+      if (leaves && (line > from || !alone)) return breakAt(line, "anchor");
       if (skips) skips[line] = skip;
       if (line === from) top += skip;
       this.y += skip;
       // A kept break line stands in the page, so that the break itself starts the next one.
       if (stays) {
         keptBelow = this.y;
-        top = this.y = Math.min(this.y, Math.max(0, bottom - lines.heights[line]!));
+        top = this.y = Math.min(
+          this.y,
+          Math.max(0, bottom - lines.heights[line]!),
+        );
       }
       if (notes) {
         marks.push(notes.mark());
-        const references = (beside?.notes ?? profile.notes).filter((note) => note.line === line);
+        const references = (beside?.notes ?? profile.notes).filter(
+          (note) => note.line === line,
+        );
         if (references.length > 0) {
           const bottom = this.y + this.heightHere(lines, line);
           const below = line === count - 1 ? closing + block.space.after : 0;
-          const hang = this.obeys('noteAreaHoldsLineSpacing') ? 0 : (lines.hangs?.[line] ?? 0);
+          const hang = this.obeys("noteAreaHoldsLineSpacing")
+            ? 0
+            : (lines.hangs?.[line] ?? 0);
           const place = {
             top: this.y,
             bottom: bottom + below,
@@ -593,9 +789,15 @@ class ColumnRun {
             opening: this.leastBelow({ ...profile, lines }, from, line, bottom),
             blockTop: top,
             movable: line > from || !forced,
-            isPair: line === 1 && opens && rules.widowControl && !rules.keepLines && count >= 4,
+            isPair:
+              line === 1 &&
+              opens &&
+              rules.widowControl &&
+              !rules.keepLines &&
+              count >= 4,
           };
-          if (notes.admit(references, place) === 'move') return breakAt(line, 'notes', this.y);
+          if (notes.admit(references, place) === "move")
+            return breakAt(line, "notes", this.y);
           cites ||= notes.cites;
         }
       }
@@ -605,11 +807,13 @@ class ColumnRun {
       if (leaves) this.y = Math.max(this.y, this.bottom);
       if (breaksAfter(lines, line)) {
         const column = (lines.flags[line]! & LINE_FLAGS.columnBreakAfter) !== 0;
-        const why = column ? 'column-break' : 'page-break';
+        const why = column ? "column-break" : "page-break";
         if (put(line + 1)) return refill;
-        if (line + 1 === count) return this.afterBlock(why, closing + block.space.after);
+        if (line + 1 === count)
+          return this.afterBlock(why, closing + block.space.after);
         // The space before waits for the text that the break starts.
-        const waits = opens && holdsOnlyBreaks(lines, 0, line + 1) ? carried : 0;
+        const waits =
+          opens && holdsOnlyBreaks(lines, 0, line + 1) ? carried : 0;
         return { end: token(placeAt(line + 1), waits), why };
       }
     }
@@ -618,13 +822,15 @@ class ColumnRun {
     this.y += block.space.after + host.bottom;
     this.lowest = this.y;
     this.y += host.after;
-    this.after = this.rules.spacesAddUp || breaksInText(clear) ? 0 : block.space.after;
+    this.after =
+      this.rules.spacesAddUp || breaksInText(clear) ? 0 : block.space.after;
     return undefined;
   }
 
   /** What the space before a block adds below the space after the block above. */
   private spaceAbove(block: FlowBlock): number {
-    if (dropsSpaceBelowTable(block, this.above, this.flow, this.rules)) return 0;
+    if (dropsSpaceBelowTable(block, this.above, this.flow, this.rules))
+      return 0;
     return Math.max(block.space.before, this.after) - this.after;
   }
 
@@ -633,30 +839,40 @@ class ColumnRun {
     block: FlowBlock,
     { rules }: ParagraphProfile,
     joins: boolean,
-    rule: number
+    rule: number,
   ): Opening {
-    const atTop = this.atPageTop && !this.room.floats?.coversTop(block, this.y, this.region);
+    const atTop =
+      this.atPageTop &&
+      !this.room.floats?.coversTop(block, this.y, this.region);
     const joined = this.spaceAbove(block);
     // A paragraph keeps its space before at a page top when it opens its section. With a page
     // break of its own it keeps it as the section's first block, or in older modes.
     const keeps =
       this.opensSection ||
-      (breaksBefore(block) && (block.opensSection || this.obeys('pageBreakBeforeKeepsSpace')));
+      (breaksBefore(block) &&
+        (block.opensSection || this.obeys("pageBreakBeforeKeepsSpace")));
     return {
       // The host's room stays where the document's own space drops.
       spaceBefore: (block.room?.top ?? 0) + (atTop && !keeps ? 0 : joined),
-      opensWith: rule > 0 ? (joins ? 'between' : 'top') : null,
+      opensWith: rule > 0 ? (joins ? "between" : "top") : null,
       ruleRoom: atTop && joins ? rule - rules.borders.betweenGap : rule,
     };
   }
 
   /** The text after a leading break opens the paragraph, where the break starts it. */
-  private openingAfterBreak(block: FlowBlock, { rules }: ParagraphProfile): Opening {
-    const keeps = !this.region.opensPage || this.obeys('leadingPageBreakTextKeepsSpaceBefore');
+  private openingAfterBreak(
+    block: FlowBlock,
+    { rules }: ParagraphProfile,
+  ): Opening {
+    const keeps =
+      !this.region.opensPage ||
+      this.obeys("leadingPageBreakTextKeepsSpaceBefore");
     const { top } = rules.borders;
     return {
-      spaceBefore: keeps ? Math.max(block.space.before, this.after) - this.after : 0,
-      opensWith: top > 0 ? 'top' : null,
+      spaceBefore: keeps
+        ? Math.max(block.space.before, this.after) - this.after
+        : 0,
+      opensWith: top > 0 ? "top" : null,
       ruleRoom: top,
     };
   }
@@ -665,7 +881,10 @@ class ColumnRun {
    * The padding of the host that the last line keeps on its page. Padding that no page can hold
    * is cut off, and a widget moves its paragraph as a whole instead.
    */
-  private closingPadding({ bottom, after }: HostRoom, lastLine: number): number {
+  private closingPadding(
+    { bottom, after }: HostRoom,
+    lastLine: number,
+  ): number {
     if (bottom <= 0 || after > 0) return 0;
     return lastLine + bottom <= this.chains.page ? bottom : 0;
   }
@@ -678,7 +897,7 @@ class ColumnRun {
     own: number,
     { bottom, after }: HostRoom,
     opening: number,
-    lines: LineProfile
+    lines: LineProfile,
   ): number {
     const reserved = after + bottom;
     if (reserved <= 0 || (after <= 0 && lineCount(lines) > 1)) return own;
@@ -691,7 +910,10 @@ class ColumnRun {
   }
 
   /** A paragraph of nothing but a page break takes its line where the line has room. */
-  private loneBreakFits({ lines, anchors }: ParagraphProfile, room: number): boolean {
+  private loneBreakFits(
+    { lines, anchors }: ParagraphProfile,
+    room: number,
+  ): boolean {
     return (
       anchors.length === 0 &&
       lineCount(lines) === 1 &&
@@ -703,6 +925,8 @@ class ColumnRun {
   /** A line that opens the page can lose some of its height there. */
   private heightHere(lines: LineProfile, line: number): number {
     const height = lines.heights[line]!;
-    return this.y === 0 && this.atPageTop ? height - (lines.topTrims?.[line] ?? 0) : height;
+    return this.y === 0 && this.atPageTop
+      ? height - (lines.topTrims?.[line] ?? 0)
+      : height;
   }
 }
