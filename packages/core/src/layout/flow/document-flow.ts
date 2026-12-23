@@ -55,6 +55,7 @@ import {
   type RecordSource,
 } from './view/page-records.ts';
 import { withFrames } from './view/frame-parts.ts';
+import { movedParagraph } from './view/moved-paragraph.ts';
 import { partLines } from './view/part-lines.ts';
 
 export interface DocumentSection extends PreparedSection {
@@ -737,16 +738,11 @@ class Source implements RecordSource {
   }
 
   /** Null for blocks without text of the story: the note area holds records of its own. */
-  fragment({
-    block,
-    placed,
-    index,
-    neighbours,
-    page,
-    opensPage,
-  }: PlacedPart): BlockFragmentRecord | null {
+  fragment(
+    { block, position, placed, index, neighbours, page, opensPage }: PlacedPart,
+    before?: BlockFragmentRecord | null
+  ): BlockFragmentRecord | null {
     if (isPlainBox(block.box)) return null;
-    const position = this.flow.positionOf(block.id);
     const { section, at: own } = this.version.within(position);
     const isFlat = this.version.collapses(position);
     const { profile } = block.box;
@@ -758,11 +754,15 @@ class Source implements RecordSource {
         fragmentIndex: index,
       });
     }
-    const { boxes, context, listItems } = section;
     const { regions } = this.entries[page]!.content;
     const column = regions.find((region) => region.section === block.section)!.columns[
       placed.column
     ]!;
+    if (before && !opensPage && !isFlat && !block.room) {
+      const moved = movedParagraph(before, placed, column.x);
+      if (moved) return moved;
+    }
+    const { boxes, context, listItems } = section;
     const first = section.prepared[own] as PreparedParagraph;
     const entry =
       placed.beside?.entry ??

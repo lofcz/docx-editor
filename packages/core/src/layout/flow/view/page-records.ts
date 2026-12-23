@@ -20,6 +20,8 @@ export interface PartNeighbours {
 
 export interface PlacedPart {
   readonly block: FlowBlock;
+  /** The place of the block in the story. */
+  readonly position: number;
   readonly placed: PlacedBox;
   /** The number of the part among the parts of its block. */
   readonly index: number;
@@ -31,8 +33,11 @@ export interface PlacedPart {
 
 export interface RecordSource {
   neighboursOf(position: number): PartNeighbours;
-  /** Null for a part that the page shows elsewhere, as endnotes in their area. */
-  fragment(part: PlacedPart): BlockFragmentRecord | null;
+  /**
+   * Null for a part that the page shows elsewhere, as endnotes in their area. `before` is the
+   * record of the same part at another height, when only that differs.
+   */
+  fragment(part: PlacedPart, before?: BlockFragmentRecord | null): BlockFragmentRecord | null;
   /** The record of a page with its fragments. */
   page(index: number, fragments: readonly BlockFragmentRecord[], content: PageContent): PageRecord;
 }
@@ -83,6 +88,12 @@ function sameShape(left: PlacedBox, right: PlacedBox): boolean {
 const startOf = ({ block, from }: PlacedBox): string =>
   `${block} ${from.offset}${from.row ? ` ${from.row.row}` : ''}`;
 
+/** The place of a block. Most blocks of a page stand right after the one before them. */
+function nextPosition(flow: StoryFlow, block: string, before: number | undefined): number {
+  if (before !== undefined && flow.blockAt(before + 1)?.id === block) return before + 1;
+  return flow.positionOf(block);
+}
+
 /** At most the height on the page differs. */
 const sameButHeight = (left: PlacedPart, right: PlacedPart): boolean =>
   left.block === right.block &&
@@ -95,6 +106,8 @@ export class PageRecords {
   private pages: readonly MadePage[] = [];
   /** The blocks of the last update. */
   private blocks: readonly FlowBlock[] = [];
+  /** The last update made the records of every page, so all of them are of one version. */
+  private wasWhole = false;
 
   /** Pages of the last update with the record they had. */
   kept = 0;
@@ -116,6 +129,8 @@ export class PageRecords {
     // A block outside the changed run is the same, and so are its neighbours beside that run.
     const run = changedRun(this.blocks, flow.blocks);
     const isWhole = count >= pages.length;
+    const ofOneVersion = this.wasWhole;
+    this.wasWhole = isWhole;
     // What stood in the last whole update can still stand behind a part of the pages.
     if (isWhole) this.blocks = flow.blocks;
     const reached = ({ placed }: PageContent): boolean =>
@@ -149,9 +164,13 @@ export class PageRecords {
       }
       const parts: MadePart[] = [];
       for (const [at, placed] of content.placed.entries()) {
-        const position = flow.positionOf(placed.block);
+        const position = nextPosition(flow, placed.block, parts[at - 1]?.part.position);
+        const block = flow.blockAt(position)!;
+        const same = old?.parts[at] ?? known.get(startOf(placed));
+        const isBesideRun = position >= run.from - 1 && position <= run.after;
         const part: PlacedPart = {
-          block: flow.blockAt(position)!,
+          block,
+          position,
           placed,
           // A block that goes on in the next column has more than one part on the page.
           index:
@@ -160,18 +179,20 @@ export class PageRecords {
               : content.placed[at - 1]!.block === placed.block
                 ? parts[at - 1]!.part.index + 1
                 : 0,
-          neighbours: source.neighboursOf(position),
+          neighbours:
+            ofOneVersion && !isBesideRun && same?.part.block === block
+              ? same.part.neighbours
+              : source.neighboursOf(position),
           page: index,
           opensPage: at === 0,
         };
-        const same = old?.parts[at] ?? known.get(startOf(placed));
         const moved = same !== undefined && sameButHeight(same.part, part);
         if (moved && same.part.placed.y === placed.y) {
           parts.push({ part, fragment: same.fragment });
           continue;
         }
         this.made += 1;
-        const fragment = source.fragment(part);
+        const fragment = source.fragment(part, moved && sameShell ? same.fragment : null);
         if (moved && sameShell && same.part.page === index && same.fragment && fragment)
           rememberMoved(same.fragment, fragment);
         if (same?.fragment?.kind === 'table' && fragment?.kind === 'table')
