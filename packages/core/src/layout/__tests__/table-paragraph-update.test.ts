@@ -87,6 +87,37 @@ function cellParagraphs({ pages }: SemanticLayout): string[] {
   return [...ids];
 }
 
+test('a letter in a cell that moves no line fills no page', () => {
+  let [keys, still] = [0, 0];
+  for (let seed = 1; seed <= 12; seed += 1) {
+    const random = randomFrom(seed + 40);
+    const xml = `<w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>Before</w:t></w:r></w:p>${table(random)}<w:p/></w:body></w:document>`;
+    let part = read(xml, '/word/document.xml');
+    const session = createLayoutSession();
+    const options = { measurer, geometry, numberingIndex, compatibilityMode: seed % 3 ? 15 : 12 };
+    const ids = cellParagraphs(layoutSemanticDocument(part, 1, { ...options, session }));
+    for (let revision = 2; revision < 20; revision += 1) {
+      const paragraphId = ids[random(ids.length)]!;
+      const offset = random(4);
+      const applied = applyTreeOp(
+        part,
+        random(3)
+          ? { op: 'insertText', paragraphId, offset, text: 'ab '[random(3)]! }
+          : { op: 'deleteText', paragraphId, start: offset, end: offset + 1 }
+      );
+      if (!applied.ok) continue;
+      part = applied.part;
+      keys += 1;
+      const { pages } = layoutSemanticDocument(part, revision, { ...options, session });
+      if (session.story!.flow.filled === 0) still += 1;
+      const fresh = layoutSemanticDocument(part, revision, options);
+      expect({ seed, revision, pages }).toEqual({ seed, revision, pages: fresh.pages });
+    }
+  }
+  if (process.env['LOG_KEYS']) console.log(still, 'of', keys, 'keys fill no page');
+  expect(still).toBeGreaterThan(keys / 3);
+}, 60_000);
+
 test('letters in the cells of any table give the pages of a fresh layout', () => {
   const recorder = cellParagraphUpdateTestRecorder();
   const cache = createParagraphLayoutCache<never>({ maxEntries: 2000 });

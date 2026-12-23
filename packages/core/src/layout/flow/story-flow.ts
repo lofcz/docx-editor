@@ -5,8 +5,17 @@
 
 import { changedRun } from '../block-run.ts';
 import { profileChange } from '../boxes/profile-change.ts';
+import { tableContentOf } from '../boxes/table-boxes.ts';
+import type { CellText } from '../boxes/table-memory.ts';
 import { BlockPlaces } from './block-places.ts';
-import type { BlockCursor, FillPage, FlowBlock, FlowFacts, PageContent } from './page-filler.ts';
+import type {
+  BlockCursor,
+  FillPage,
+  FlowBlock,
+  FlowFacts,
+  PageContent,
+  PlacedBox,
+} from './page-filler.ts';
 import type { PageEnvironment } from './page-filler.ts';
 import { sameData, type FlowPlace, type FlowToken, type TableRowPlace } from './flow-token.ts';
 import {
@@ -207,17 +216,48 @@ export function changedBlocks(
  * and breaks where it did. That is a plain key. What a page can read besides the profile keeps it
  * out: lines broken for another column or beside a float, and footnotes with their own text.
  */
-function asksTheSame(before: FlowBlock, after: FlowBlock, was: FlowFacts, now: FlowFacts): boolean {
-  if (before.box === after.box || before.id !== after.id) return false;
+function asksTheSame(before: FlowBlock, after: FlowBlock): boolean {
   const [old, own] = [before.box.profile, after.box.profile];
-  if (old.kind !== 'paragraph' || own.kind !== 'paragraph') return false;
-  const { columns } = now.section(after.section);
   return (
+    old.kind === 'paragraph' &&
+    own.kind === 'paragraph' &&
     profileChange(old, own) !== 'different' &&
     old.lines.offsets[0] === own.lines.offsets[0] &&
     own.notes.length === 0 &&
     own.anchors.length === 0 &&
-    own.rules.frame === null &&
+    own.rules.frame === null
+  );
+}
+
+/** The same for a table with other text in one cell, with what its parts are now. */
+function cellTextOf(before: FlowBlock, after: FlowBlock): CellText | null {
+  const [old, own] = [before.box.profile, after.box.profile];
+  if (old.kind !== 'table' || own.kind !== 'table') return null;
+  const { text } = tableContentOf(own).memory;
+  return text && text.before === tableContentOf(old).structure ? text : null;
+}
+
+/** The page with the new text of a cell, or null when it shows the row in another way. */
+function withCellText(
+  content: PageContent,
+  table: string,
+  { row, parts }: CellText
+): PageContent | null {
+  const placed: PlacedBox[] = [];
+  for (const part of content.placed) {
+    const { rows } = part;
+    const own = part.block === table && rows ? parts.get(rows) : undefined;
+    if (!own && part.block === table && rows?.rows.some(({ id }) => id === row)) return null;
+    placed.push(own ? { ...part, rows: own } : part);
+  }
+  return placed.every((part, at) => part === content.placed[at]) ? content : { ...content, placed };
+}
+
+/** Another box of the same block at the same place, between the same blocks. */
+function standsAlike(before: FlowBlock, after: FlowBlock, was: FlowFacts, now: FlowFacts): boolean {
+  if (before.box === after.box || before.id !== after.id) return false;
+  const { columns } = now.section(after.section);
+  return (
     before.section === after.section &&
     before.opensSection === after.opensSection &&
     before.closesSection === after.closesSection &&
@@ -286,21 +326,30 @@ export class StoryFlow {
     changes: readonly FlowChange[],
     before: readonly FlowBlock[],
     facts: FlowFacts
-  ): ((page: StoryPage, counts: PageCounts) => boolean) | undefined {
+  ): ((page: StoryPage, counts: PageCounts) => StoryPage | null) | undefined {
     const [change, another] = changes;
     if (!change || another || change.to - change.from !== 1) return undefined;
     const { story } = this.source;
     const [old, own] = [before[change.from]!, story.blocks[change.now ?? change.from]];
     if (!own || before.length !== story.blocks.length) return undefined;
-    if (!asksTheSame(old, own, facts, story.facts)) return undefined;
-    return ({ start, end, content }, counts) =>
-      content.placed.every(
-        ({ block, from, to, beside }) => !beside && (block !== own.id || (!to && isStart(from, old)))
-      ) &&
-      content.floats.length === 0 &&
-      start.floats.length === 0 &&
-      end.floats.length === 0 &&
-      !this.source.environmentAt(start, counts).standing;
+    if (!standsAlike(old, own, facts, story.facts)) return undefined;
+    const text = cellTextOf(old, own);
+    if (!text && !asksTheSame(old, own)) return undefined;
+    return (page, counts) => {
+      const { start, end, content } = page;
+      const stands =
+        content.placed.every(
+          ({ block, from, to, beside }) =>
+            !beside && (text !== null || block !== own.id || (!to && isStart(from, old)))
+        ) &&
+        content.floats.length === 0 &&
+        start.floats.length === 0 &&
+        end.floats.length === 0 &&
+        !this.source.environmentAt(start, counts).standing;
+      if (!stands || !text) return stands ? page : null;
+      const now = withCellText(content, own.id, text);
+      return now && (now === content ? page : { ...page, content: now });
+    };
   }
 
   get settled(): boolean {

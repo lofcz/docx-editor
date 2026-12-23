@@ -77,12 +77,13 @@ export class PageFlow<Content> {
 
   /**
    * Go on with another version of the story. `changes` are places in the version before. The
-   * cost is the pages that read the changed blocks. `holds`: a page that read them is still right.
+   * cost is the pages that read the changed blocks. `holds`: the page as it is now, where one that
+   * read them needs no filling.
    */
   follow(
     source: FlowSource<Content>,
     changes: readonly FlowChange[],
-    holds?: (page: PageEntry<Content>, counts: PageCounts) => boolean
+    holds?: (page: PageEntry<Content>, counts: PageCounts) => PageEntry<Content> | null
   ): void {
     const before = this.source;
     for (const change of changes) {
@@ -91,8 +92,9 @@ export class PageFlow<Content> {
         const entry = this.sequence.get(at)!;
         if (entry.kind === 'gap') continue;
         if (this.readsFrom(before, entry) > Math.max(change.from, change.to - 1)) break;
-        if (entry.dirty || holds?.(entry, countsAfter(this.sequence.before(at)))) continue;
-        this.put(at, { ...entry, dirty: true });
+        if (entry.dirty) continue;
+        const held = holds?.(entry, countsAfter(this.sequence.before(at)));
+        if (held !== entry) this.put(at, held ?? { ...entry, dirty: true });
       }
     }
     this.source = source;

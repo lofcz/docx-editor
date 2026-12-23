@@ -105,7 +105,7 @@ function contentOf(
     structure,
     memory:
       before?.structure && structure
-        ? memoryAfter(before.structure, before.memory, structure)
+        ? memoryAfter(before.structure, before.memory, structure, deps)
         : emptyMemory(),
     begin(part) {
       occurrence = part;

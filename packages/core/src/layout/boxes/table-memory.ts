@@ -4,9 +4,12 @@
 // has the same answer, and an edit in a cell leaves the answers that did not read its row.
 
 import { sameData, sameFlowPlace, type FlowPlace } from '../flow/flow-token.ts';
+import type { TableFragmentRecord } from '../semantic-records.ts';
 import type { SemanticTableStructure } from '../semantic-table.ts';
+import type { TableFlowDeps } from '../table-flow-deps.ts';
 import { leadingHeaderRows } from '../table-header-group-start.ts';
 import { changedRows } from '../table-page-restart.ts';
+import { partWithCellText } from '../table-paragraph-update.ts';
 import { TableRowBoxes } from './table-row-boxes.ts';
 import type { TableRun, TableRunRoom } from './table-run.ts';
 
@@ -20,7 +23,18 @@ interface KeptRun {
   readonly run: TableRun;
 }
 
+/** The parts of a table with other text in one cell, whose lines stand as before. */
+export interface CellText {
+  /** The rows with the old text, and the row that has the new one. */
+  readonly before: SemanticTableStructure;
+  readonly row: string;
+  /** Each part that shows the row, by the same part with the old text. */
+  readonly parts: ReadonlyMap<TableFragmentRecord, TableFragmentRecord>;
+}
+
 export interface TableMemory {
+  /** Set when nothing but the text of one cell differs from the table before. */
+  readonly text?: CellText;
   readonly rowBoxes: TableRowBoxes;
   /** The last page from each start, by the name of the start. */
   readonly runs: Map<string, KeptRun>;
@@ -32,7 +46,8 @@ export const emptyMemory = (): TableMemory => ({ rowBoxes: new TableRowBoxes(), 
 export function memoryAfter(
   before: SemanticTableStructure,
   { rowBoxes, runs }: TableMemory,
-  after: SemanticTableStructure
+  after: SemanticTableStructure,
+  deps: TableFlowDeps
 ): TableMemory {
   const changed = changedRows(before, after);
   if (!changed) return { rowBoxes, runs };
@@ -42,7 +57,25 @@ export function memoryAfter(
   const headers = Math.max(leadingHeaderRows(before).length, leadingHeaderRows(after).length);
   const stays = ({ first, run }: KeptRun): boolean =>
     run.through < changed.first || (first - 1 > changed.last && headers <= changed.first);
-  return { rowBoxes, runs: new Map([...runs].filter(([, kept]) => stays(kept))) };
+  const others = new Map([...runs].filter(([, kept]) => stays(kept)));
+  const [previous, row] = [before.rows[changed.first], after.rows[changed.last]];
+  if (changed.first !== changed.last || !previous || !row) return { rowBoxes, runs: others };
+  // The text of one cell. Where its lines stay, the pages stay too.
+  const parts = new Map<TableFragmentRecord, TableFragmentRecord>();
+  const same = new Map(runs);
+  for (const [name, kept] of runs) {
+    if (others.has(name)) continue;
+    const { fragment, next } = kept.run;
+    const part = fragment && partWithCellText(fragment, { structure: after, previous, row }, deps);
+    if (fragment && !part) return { rowBoxes, runs: others };
+    if (fragment && part && part !== fragment) parts.set(fragment, part);
+    const opens = next !== null && next !== 'table' && next.row.id === row.id;
+    const run = { ...kept.run, fragment: part, next: opens ? { ...next, row } : next };
+    same.set(name, { ...kept, run });
+  }
+  // No part shows the row, so nothing tells that its lines are as they were.
+  if (parts.size === 0) return { rowBoxes, runs: others };
+  return { rowBoxes, runs: same, text: { before, row: row.id, parts } };
 }
 
 const ROOM = [

@@ -25,11 +25,15 @@ import { registerEditedTableCellBreakKeys } from './table-cell-break-keys.ts';
 import { editableTableParagraph } from './table-ordinary-paragraph.ts';
 import { breakKeyOf, withLines } from './table-row-geometry-reuse.ts';
 
-/** A row on one of its pages. */
-export interface RowOnPage {
-  readonly page: PageRecord;
+/** A row in a part of its table. */
+interface RowInPart {
   readonly fragment: TableFragmentRecord;
   readonly index: number;
+}
+
+/** A row on one of its pages. */
+export interface RowOnPage extends RowInPart {
+  readonly page: PageRecord;
 }
 
 /** The rows around the edit, before and after it. */
@@ -61,15 +65,19 @@ function changedParagraph(previous: SemanticTableRow, row: SemanticTableRow): Ce
   return found;
 }
 
-interface Shown extends RowOnPage {
+type Shown<Place extends RowInPart> = Place & {
   /** The place of the paragraph in its cell on this page. */
   readonly at: number;
   readonly old: ParagraphFragmentRecord;
-}
+};
 
 /** The paragraph on the one page that shows all of it, or null. */
-function shownWhole(rows: readonly RowOnPage[], cell: number, id: string): Shown | null {
-  let shown: Shown | null = null;
+function shownWhole<Place extends RowInPart>(
+  rows: readonly Place[],
+  cell: number,
+  id: string
+): Shown<Place> | null {
+  let shown: Shown<Place> | null = null;
   for (const place of rows) {
     const blocks = place.fragment.rows[place.index]!.cells[cell]?.blocks ?? [];
     const at = blocks.findIndex((block) => block.kind === 'paragraph' && block.paragraphId === id);
@@ -164,18 +172,24 @@ export function cellParagraphUpdateTestRecorder(): { readonly updates: number; d
   };
 }
 
+/** The part of the table that shows the changed paragraph, before and after. */
+interface TextInPlace<Place extends RowInPart> {
+  readonly shown: Shown<Place>;
+  readonly replacement: TableFragmentRecord;
+  /** Names the broken lines of the paragraph with its old text. */
+  oldKeys(): ReadonlySet<string>;
+  readonly newKeys: ReadonlySet<string>;
+}
+
 /**
- * The pages with the new paragraph where the old one stood. `other-lines`: it has more or fewer
- * lines now. Null where the row or a pass has to decide.
+ * The new paragraph where the old one stood. `other-lines`: it has more or fewer lines now. Null
+ * where the row has to decide.
  */
-export function updateCellParagraph(
-  before: OoxmlElement,
-  after: OoxmlElement,
-  pages: readonly PageRecord[],
-  deps: TableFlowDeps,
+function textInPlace<Place extends RowInPart>(
   { structure, previous, row }: ChangedRow,
-  rows: readonly RowOnPage[]
-) {
+  rows: readonly Place[],
+  deps: TableFlowDeps
+): TextInPlace<Place> | 'other-lines' | null {
   const changed = changedParagraph(previous, row);
   const cell = changed && row.cells[changed.cell]!;
   if (
@@ -191,16 +205,15 @@ export function updateCellParagraph(
   if (!editableTableParagraph(was, true) || !editableTableParagraph(now, true)) return null;
   const shown = shownWhole(rows, changed.cell, now.id);
   if (!shown) return null;
-  const { page, fragment, index, at, old } = shown;
+  const { fragment, index, at, old } = shown;
   const oldRow = fragment.rows[index]!;
   // The lines of a repeated header row have names of their own on every page.
-  if (oldRow.isHeaderRepeat || page.anchoredDrawings?.length || !finalizedWithHeadroom(fragment))
-    return null;
+  if (oldRow.isHeaderRepeat || !finalizedWithHeadroom(fragment)) return null;
   const oldCell = oldRow.cells[changed.cell]!;
   const above = spaceAbove(cell, changed.block, oldCell.blocks[at - 1], deps);
   if (above === null) return null;
 
-  const [oldKeys, newKeys] = [new Set<string>(), new Set<string>()];
+  const newKeys = new Set<string>();
   const place = (of: SemanticTableRow, keys: Set<string>) =>
     placeParagraphOfCell(
       {
@@ -219,19 +232,63 @@ export function updateCellParagraph(
   if (placed && placed.lines.length !== old.lines.length) return 'other-lines';
   const next = placed && inPlaceOf(old, placed);
   if (!next) return null;
-  const oldKey = breakKeyOf(old, was);
-  if (oldKey !== undefined) oldKeys.add(oldKey);
-  else place(previous, oldKeys);
-  registerEditedTableCellBreakKeys(after, before, oldKeys, newKeys);
   if (observer) observer.updates += 1;
-
   const cells = oldRow.cells.slice();
   const blocks = oldCell.blocks.slice();
   blocks[at] = next;
   cells[changed.cell] = { ...oldCell, blocks };
   const tableRows = fragment.rows.slice();
   tableRows[index] = { ...oldRow, cells };
-  const replacement = withBudgetProof({ ...fragment, rows: tableRows }, true);
+  return {
+    shown,
+    replacement: withBudgetProof({ ...fragment, rows: tableRows }, true),
+    newKeys,
+    oldKeys: () => {
+      const oldKey = breakKeyOf(old, was);
+      if (oldKey !== undefined) return new Set([oldKey]);
+      const keys = new Set<string>();
+      place(previous, keys);
+      return keys;
+    },
+  };
+}
+
+/**
+ * One part of a table with the new text of a cell: the part itself when it does not show the row,
+ * and null when the text does not take the place of the old one.
+ */
+export function partWithCellText(
+  fragment: TableFragmentRecord,
+  change: ChangedRow,
+  deps: TableFlowDeps
+): TableFragmentRecord | null {
+  const { id } = change.row;
+  const rows = fragment.rows.flatMap((row, index) => (row.id === id ? [{ fragment, index }] : []));
+  if (rows.length === 0) return fragment;
+  const { isContinuation, hasContinuation } = fragment.rows[rows[0]!.index]!;
+  if (rows.length > 1 || isContinuation || hasContinuation) return null;
+  const text = textInPlace(change, rows, deps);
+  return text && text !== 'other-lines' ? text.replacement : null;
+}
+
+/**
+ * The pages with the new paragraph where the old one stood. `other-lines`: it has more or fewer
+ * lines now. Null where the row or a pass has to decide.
+ */
+export function updateCellParagraph(
+  before: OoxmlElement,
+  after: OoxmlElement,
+  pages: readonly PageRecord[],
+  deps: TableFlowDeps,
+  change: ChangedRow,
+  rows: readonly RowOnPage[]
+) {
+  const text = textInPlace(change, rows, deps);
+  if (!text || text === 'other-lines') return text;
+  const { shown, replacement } = text;
+  const { page, fragment } = shown;
+  if (page.anchoredDrawings?.length) return null;
+  registerEditedTableCellBreakKeys(after, before, text.oldKeys(), text.newKeys);
   return {
     pages: pages.map((of) =>
       of === page
@@ -240,6 +297,6 @@ export function updateCellParagraph(
     ),
     lineDelta: 0,
     replacements: new Map<BlockFragmentRecord, BlockFragmentRecord>([[fragment, replacement]]),
-    textStructure: structure,
+    textStructure: change.structure,
   };
 }
