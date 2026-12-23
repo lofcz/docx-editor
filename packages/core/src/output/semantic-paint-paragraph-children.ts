@@ -265,6 +265,11 @@ function copyAttributes(target: HTMLElement, source: HTMLElement): void {
 }
 
 function setRunText(node: Text, value: string): void {
+  // The space at the end of a full line is a run of its own. It leaves this run in the step that
+  // puts in the letter which fills the line, and it goes first, so the rest is one insertion.
+  const words = node.data.trimEnd().length;
+  if (words < node.data.length && !value.endsWith(' '))
+    node.deleteData(words, node.data.length - words);
   const before = node.data;
   if (before === value) return;
   let start = 0;
