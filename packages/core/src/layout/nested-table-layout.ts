@@ -52,9 +52,9 @@ export function nestedTableStructure(
  * A nested table inside a cell. Ordinary rows continue at row boundaries, and a row that does
  * not fit the band splits inside its cells as a top-level row does. Rows with vertical merges
  * continue the same way, also between the rows of a merge whose text fits its head row; a
- * taller merge moves to the next page from its head. Repeated headers keep the table whole
- * while a page can hold it; on a fresh band that cannot, the table splits like an ordinary
- * one. Returns null for an empty table or past the nesting ceiling.
+ * taller merge moves to the next page from its head. Header rows (`w:tblHeader`, ECMA-376 Part 1,
+ * 17.4.49) do not repeat inside a cell, and the table breaks as without them. Returns null for an
+ * empty table or past the nesting ceiling.
  *
  * `freshBand`: nothing precedes the table on this page, so moving it gains no room.
  * `originX`: the grid left a cell float resolved (`cell-float-tables.ts`), in place of the
@@ -83,8 +83,6 @@ export function emitNestedTable(
   const startRowIndex = continuation?.nextRowIndex ?? 0;
   const fragmentIndex = continuation?.fragmentIndex ?? 0;
   const bounded = Number.isFinite(maxBottom);
-  // A continuation exists only because the table already split, so it is never atomic.
-  const keepsWhole = !continuation && structure.rows.some((row) => row.isHeader);
   let probeLineId = 0;
   // Header and footer tables use the body rule. The same reader places
   // nested tables, which only reserve a closing grid border.
@@ -124,140 +122,127 @@ export function emitNestedTable(
   let y = top;
   let nextRowIndex = startRowIndex;
   let rowCursors: readonly CellPlaceCursor[] | undefined;
-  const layRows = (atomic: boolean): void => {
-    rawRows.length = 0;
-    sourceRows.length = 0;
-    occurrenceInsets.clear();
-    nestedDeferred.length = 0;
-    y = top;
-    nextRowIndex = startRowIndex;
-    rowCursors = undefined;
-    // Accepted spans are state; a second attempt starts from a fresh plan.
-    const vMergePlan = vMergePlanFor(
-      structure,
-      tableLeft,
-      depth,
-      nestedFlowDeps,
-      undefined,
-      (row) => row.id === structure.rows[startRowIndex]?.id
-    );
-    for (let rowIndex = startRowIndex; rowIndex < structure.rows.length; rowIndex++) {
-      const row = structure.rows[rowIndex]!;
-      const rowDeps =
-        rowIndex === startRowIndex
-          ? firstRowContentDeps(structure, row, nestedFlowDeps)
-          : nestedFlowDeps;
-      const rowProbeDeps =
-        rowIndex === startRowIndex ? firstRowContentDeps(structure, row, probeDeps) : probeDeps;
-      const continued = rowIndex === startRowIndex ? continuation?.rowCursors : undefined;
-      const splits = bounded && !atomic;
-      // As in a top-level table, a merge is planned only when the band holds all of its rows
-      // from its head. Otherwise its head sizes its own row and the table can break between
-      // the rows of the merge. A continued row was not planned on its first page either.
-      const vMerge = !splits
-        ? acceptVMergeSpansAt(vMergePlan, rowIndex, y)
-        : continued
-          ? undefined
-          : admitVMergeSpansAt(vMergePlan, rowIndex, y, maxBottom);
-      if (splits) {
-        const height = continued
-          ? Number.POSITIVE_INFINITY
-          : (vMerge?.heightFloorPt ??
-            measureRowHeight(
-              row,
-              structure.columnWidthsPt,
-              tableLeft,
-              depth,
-              rowProbeDeps,
-              structure.cellSpacingPt,
-              undefined,
-              y
-            ));
-        // A merge the band cannot hold breaks between its rows only when its text fits its
-        // head row. A taller text moves the merge to the next page from its head. A row that
-        // also heads an admitted merge, or that an earlier merge covers, keeps the split path.
-        const movesMerge =
-          !continued &&
-          !vMerge &&
-          (rawRows.length > 0 || !freshBand) &&
-          mergeOutgrowsHead(vMergePlan, row, rowIndex, (probe, detached) =>
-            measureRowHeight(
-              probe,
-              structure.columnWidthsPt,
-              tableLeft,
-              depth,
-              rowProbeDeps,
-              structure.cellSpacingPt,
-              detached,
-              y
-            )
-          );
-        if (movesMerge) break;
-        if (y + height > maxBottom + 0.001) {
-          // `w:cantSplit` moves the row once; a band that cannot gain room splits it anyway.
-          if (row.cantSplit && !continued && (rawRows.length > 0 || !freshBand)) break;
-          const deferredBefore = nestedDeferred.length;
-          const placed = layoutRowFragmentBounded(
+  const vMergePlan = vMergePlanFor(
+    structure,
+    tableLeft,
+    depth,
+    nestedFlowDeps,
+    undefined,
+    (row) => row.id === structure.rows[startRowIndex]?.id
+  );
+  for (let rowIndex = startRowIndex; rowIndex < structure.rows.length; rowIndex++) {
+    const row = structure.rows[rowIndex]!;
+    const rowDeps =
+      rowIndex === startRowIndex
+        ? firstRowContentDeps(structure, row, nestedFlowDeps)
+        : nestedFlowDeps;
+    const rowProbeDeps =
+      rowIndex === startRowIndex ? firstRowContentDeps(structure, row, probeDeps) : probeDeps;
+    const continued = rowIndex === startRowIndex ? continuation?.rowCursors : undefined;
+    // As in a top-level table, a merge is planned only when the band holds all of its rows
+    // from its head. Otherwise its head sizes its own row and the table can break between
+    // the rows of the merge. A continued row was not planned on its first page either.
+    const vMerge = !bounded
+      ? acceptVMergeSpansAt(vMergePlan, rowIndex, y)
+      : continued
+        ? undefined
+        : admitVMergeSpansAt(vMergePlan, rowIndex, y, maxBottom);
+    if (bounded) {
+      const height = continued
+        ? Number.POSITIVE_INFINITY
+        : (vMerge?.heightFloorPt ??
+          measureRowHeight(
             row,
             structure.columnWidthsPt,
             tableLeft,
-            y,
-            maxBottom,
-            false,
-            continued !== undefined,
             depth,
-            { ...rowDeps, rowAtPageStart: freshBand && rawRows.length === 0 },
-            continued ?? initialCellCursors(row),
+            rowProbeDeps,
             structure.cellSpacingPt,
-            vMerge
-          );
-          if (!placed.fitted || placed.bottom > maxBottom + 0.001) {
-            nestedDeferred.length = deferredBefore;
-            break;
-          }
-          const hasMore = placed.remainder !== null;
-          const record = hasMore ? splitHead(placed.record) : placed.record;
-          rawRows.push(record);
-          // A partial occurrence is its own source row, so finalize does not remeasure all of it.
-          sourceRows.push(continued || hasMore ? { ...row } : row);
-          if (rowDeps.cellContentInsets) occurrenceInsets.set(record, rowDeps.cellContentInsets);
-          y = placed.bottom;
-          if (hasMore) {
-            nextRowIndex = rowIndex;
-            rowCursors = placed.remainder!;
-            break;
-          }
-          nextRowIndex = rowIndex + 1;
-          continue;
-        }
-      }
-      // Anchors this row defers are taken back if its placement is discarded, so a retry
-      // cannot publish a drawing twice.
-      const deferredBefore = nestedDeferred.length;
-      const placed = layoutOnePassRow(
-        row,
-        structure,
-        tableLeft,
-        y,
-        depth,
-        rowDeps,
-        false,
-        vMerge,
-        () => {
+            undefined,
+            y
+          ));
+      // A merge the band cannot hold breaks between its rows only when its text fits its
+      // head row. A taller text moves the merge to the next page from its head. A row that
+      // also heads an admitted merge, or that an earlier merge covers, keeps the split path.
+      const movesMerge =
+        !continued &&
+        !vMerge &&
+        (rawRows.length > 0 || !freshBand) &&
+        mergeOutgrowsHead(vMergePlan, row, rowIndex, (probe, detached) =>
+          measureRowHeight(
+            probe,
+            structure.columnWidthsPt,
+            tableLeft,
+            depth,
+            rowProbeDeps,
+            structure.cellSpacingPt,
+            detached,
+            y
+          )
+        );
+      if (movesMerge) break;
+      if (y + height > maxBottom + 0.001) {
+        // `w:cantSplit` moves the row once; a band that cannot gain room splits it anyway.
+        if (row.cantSplit && !continued && (rawRows.length > 0 || !freshBand)) break;
+        const deferredBefore = nestedDeferred.length;
+        const placed = layoutRowFragmentBounded(
+          row,
+          structure.columnWidthsPt,
+          tableLeft,
+          y,
+          maxBottom,
+          false,
+          continued !== undefined,
+          depth,
+          { ...rowDeps, rowAtPageStart: freshBand && rawRows.length === 0 },
+          continued ?? initialCellCursors(row),
+          structure.cellSpacingPt,
+          vMerge
+        );
+        if (!placed.fitted || placed.bottom > maxBottom + 0.001) {
           nestedDeferred.length = deferredBefore;
-          vMergePlan?.withdrawAt(rowIndex);
-          return vMergePlan?.rowOptions(rowIndex);
+          break;
         }
-      );
-      rawRows.push(placed.record);
-      sourceRows.push(row);
-      if (rowDeps.cellContentInsets) occurrenceInsets.set(placed.record, rowDeps.cellContentInsets);
-      y = placed.bottom;
-      nextRowIndex = rowIndex + 1;
+        const hasMore = placed.remainder !== null;
+        const record = hasMore ? splitHead(placed.record) : placed.record;
+        rawRows.push(record);
+        // A partial occurrence is its own source row, so finalize does not remeasure all of it.
+        sourceRows.push(continued || hasMore ? { ...row } : row);
+        if (rowDeps.cellContentInsets) occurrenceInsets.set(record, rowDeps.cellContentInsets);
+        y = placed.bottom;
+        if (hasMore) {
+          nextRowIndex = rowIndex;
+          rowCursors = placed.remainder!;
+          break;
+        }
+        nextRowIndex = rowIndex + 1;
+        continue;
+      }
     }
-  };
-  layRows(keepsWhole);
-  if (keepsWhole && bounded && freshBand && y > maxBottom + 0.001) layRows(false);
+    // Anchors this row defers are taken back if its placement is discarded, so a retry
+    // cannot publish a drawing twice.
+    const deferredBefore = nestedDeferred.length;
+    const placed = layoutOnePassRow(
+      row,
+      structure,
+      tableLeft,
+      y,
+      depth,
+      rowDeps,
+      false,
+      vMerge,
+      () => {
+        nestedDeferred.length = deferredBefore;
+        vMergePlan?.withdrawAt(rowIndex);
+        return vMergePlan?.rowOptions(rowIndex);
+      }
+    );
+    rawRows.push(placed.record);
+    sourceRows.push(row);
+    if (rowDeps.cellContentInsets) occurrenceInsets.set(placed.record, rowDeps.cellContentInsets);
+    y = placed.bottom;
+    nextRowIndex = rowIndex + 1;
+  }
   if (rawRows.length === 0 || y > maxBottom + 0.001) return { fragment: null, bottom: top };
   // At the table's end and at a break alike, as the page holds it.
   y += fragmentClosingGapPt(structure.cellSpacingPt, sourceRows.at(-1), maxBottom - y);

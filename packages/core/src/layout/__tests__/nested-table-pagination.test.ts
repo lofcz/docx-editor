@@ -96,17 +96,44 @@ test('a nested row that cannot start here moves whole before its later rows cont
   ]);
 });
 
-test('nested repeated-header tables retain their atomic fallback', () => {
-  const inner = table(row(p('head'), '<w:tblHeader/>') + row(p('a')) + row(p('b')) + row(p('c')));
+// Word prints it so in its own PDF of ECMA-376, 1st edition, Part 4, pages 2466 and 2467 (3.13.6,
+// attribute sqlType): the inner table begins below the text of its cell and breaks at the end of
+// the page. There the header row of the outer table repeats, and that of the inner one does not.
+test('a nested table with a header row breaks where it stands, and only the outer header repeats', () => {
+  const inner = table(
+    row(p('head'), '<w:tblHeader/>') + ['a', 'b', 'c'].map((t) => row(p(t))).join('')
+  );
   const layout = layoutSemanticDocument(source(inner), 0, options);
-  expect(layout.pages[0]!.fragments.every((block) => block.kind !== 'table')).toBe(true);
-  expect(
-    linesOf(layout).filter((line) => line.spans.some((span) => span.text === 'head'))
-  ).toHaveLength(1);
+  expect(pageTexts(layout)).toEqual([
+    ['prefix 0', 'prefix 1', 'prefix 2', 'head', 'a', 'b'],
+    ['c', 'after'],
+  ]);
+
+  const outer = table(row(p('outer'), '<w:tblHeader/>') + row(p('text') + inner));
+  const xml = `<w:document xmlns:w="${W}"><w:body>${p('prefix 0')}${outer}</w:body></w:document>`;
+  const result = readOoxmlPart(xml, { name: '/word/document.xml', contentType: 'app/xml' });
+  if (!result.ok) throw new Error(result.reason);
+  const both = layoutSemanticDocument(result.part, 0, options);
+  // The lines of a copy are not among those of the text.
+  expect(pageTexts(both)).toEqual([
+    ['prefix 0', 'outer', 'text', 'head', 'a', 'b'],
+    ['c', ''],
+  ]);
+  const goesOn = both.pages[1]!.fragments[0]! as TableFragmentRecord;
+  expect(goesOn.rows.map(({ isHeaderRepeat, rowIndex }) => [isHeaderRepeat, rowIndex])).toEqual([
+    [true, 0],
+    [false, 1],
+  ]);
+  const nestedRows = nestedFragments(both).flatMap(({ rows }) => rows);
+  expect(nestedRows.map(({ isHeaderRepeat, rowIndex }) => [isHeaderRepeat, rowIndex])).toEqual(
+    [0, 1, 2, 3].map((index) => [false, index])
+  );
 });
 
 const texts = (layout: ReturnType<typeof layoutSemanticDocument>) =>
   linesOf(layout).map((line) => line.spans.map((span) => span.text).join(''));
+const pageTexts = (layout: ReturnType<typeof layoutSemanticDocument>) =>
+  layout.pages.map((page) => texts({ ...layout, pages: [page] }));
 const many = (prefix: string, count: number) =>
   Array.from({ length: count }, (_, i) => p(`${prefix}${i}`)).join('');
 const nestedFragments = (layout: ReturnType<typeof layoutSemanticDocument>) =>
