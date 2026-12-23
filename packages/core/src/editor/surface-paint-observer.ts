@@ -19,6 +19,12 @@ export interface SurfacePaintFrame {
    */
   readonly waitingPages?: ReadonlySet<number>;
   /**
+   * The pages behind the view are still to be laid out. Those of the earlier layout stand there, or
+   * none while the document opens, so content on its way from one to the other is on no page. A
+   * frame without this follows, also when it changes nothing in view.
+   */
+  readonly interim?: boolean;
+  /**
    * The CSS font-family that a run with this text gets on a page, also on one that is not built.
    * A host sets text of its own in it, where it stands for that run.
    */

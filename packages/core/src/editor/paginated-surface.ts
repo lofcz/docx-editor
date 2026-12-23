@@ -1285,11 +1285,11 @@ export function mountPaginatedSurface(
   let stopOpening = (): void => undefined;
   // The pages after the screen finish after the commit; see `surface-deferred-layout.ts`.
   const stablePositions = createStablePositions(session);
+  /** Pages behind the view are still to be laid out. */
+  const layoutInterim = (): boolean =>
+    deferredLayout.pending() || formatBatch.pending() || openingBlockLimit !== null;
   function updatePendingLayout() {
-    container.toggleAttribute(
-      'data-docx-layout-pending',
-      deferredLayout.pending() || formatBatch.pending() || openingBlockLimit !== null
-    );
+    container.toggleAttribute('data-docx-layout-pending', layoutInterim());
   }
   /** Where an undo or a redo puts the caret, while its layout is made. */
   let historyCaret: SemanticSelection['head'] | null = null;
@@ -3360,7 +3360,7 @@ export function mountPaginatedSurface(
     lastPaintMs = now() - paintBegan;
     options.onTiming?.('paint', lastPaintMs);
     paintObservers.afterPaint(
-      { pagesLayer, layout, part, scale, waitingPages, fontFamily },
+      { pagesLayer, layout, part, scale, waitingPages, interim: layoutInterim(), fontFamily },
       written
     );
     renderOverlay();

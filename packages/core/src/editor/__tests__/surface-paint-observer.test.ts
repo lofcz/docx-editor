@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { createDocxEditor } from '../docx-editor.ts';
 import { docx, p } from '../../automation/__tests__/support/protocol.ts';
 import { paragraphTextOf } from '../../store/store/tree-op-apply.ts';
+import { setDeferredLayoutForTest } from '../surface-deferred-layout.ts';
 import { destroyPaintObservers } from '../surface-paint-observer.ts';
 import { linesOf } from '../../layout/semantic-records.ts';
 
@@ -463,6 +464,34 @@ test('a frame names the face of a run as the painter does, before the sheet is b
     }
     expect(faces.get('Beta')).toContain('Georgia');
   } finally {
+    stop();
+    editor.destroy();
+    container.remove();
+  }
+});
+
+test('a frame says that the pages behind the view are still to be laid out, and one without it follows', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const text = Array.from({ length: 900 }, (_, at) => p(`Paragraph ${at}`)).join('');
+  const editor = createDocxEditor({ container, document: docx(text) });
+  const surface = editor.surface!;
+  const frames: (boolean | undefined)[] = [];
+  const seen = ({ interim }: { interim?: boolean }) => void frames.push(interim);
+  const stop = surface.observePaint({ afterPaint: seen, textPainted: seen });
+  const restore = setDeferredLayoutForTest(1, 0);
+  try {
+    const { paragraphId } = container.querySelector<HTMLElement>('[data-paragraph-id]')!.dataset;
+    const caret = { paragraphId: paragraphId!, offset: 0 };
+    surface.setSelection({ anchor: caret, head: caret });
+    frames.length = 0;
+    surface.splitParagraph();
+    surface.flushPendingInput();
+    expect(frames[0]).toBe(true);
+    for (let step = 0; step < 1000 && frames.at(-1); step++) await Bun.sleep(5);
+    expect(frames.at(-1)).toBe(false);
+  } finally {
+    restore();
     stop();
     editor.destroy();
     container.remove();
