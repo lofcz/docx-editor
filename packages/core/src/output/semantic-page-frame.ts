@@ -63,6 +63,21 @@ export function updatePageFrame(
   }
 }
 
+/** Marks a sheet that shows new text for a moment in front of a sheet that keeps its own. */
+const IN_FRONT = 'data-docx-in-front';
+
+/** Makes a painted sheet one that covers `back` and that nobody takes for the sheet of its page. */
+export function sheetInFront(element: HTMLElement, back: HTMLElement): HTMLElement {
+  delete element.dataset.pageIndex;
+  delete element.dataset.materialized;
+  element.setAttribute(IN_FRONT, '');
+  element.setAttribute('aria-hidden', 'true');
+  element.setAttribute('contenteditable', 'false');
+  // Sheets of mixed widths are centred after the paint.
+  element.style.left = back.style.left;
+  return element;
+}
+
 // With hundreds of overlapping w:tc (CT_Tc, ECMA-376 Part 1 §17.4.65)
 // paint boxes, composing the page with the rest of the editor can take
 // longer than laying out the edit. Count actual cells, never grid spans.

@@ -12,7 +12,10 @@ import { docx } from './paginated-surface-fixtures.ts';
 import { paragraphTextFromLayout } from '../../layout/semantic-interaction.ts';
 import { wholeTableCellSelection } from '../../layout/semantic-cell-selection.ts';
 import { tableColumnDividerResizeTargetFrom } from '../../layout/table-interaction-targets.ts';
-import type { TableFragmentRecord } from '../../layout/semantic-records.ts';
+import {
+  paragraphFragmentsOfBlocks,
+  type TableFragmentRecord,
+} from '../../layout/semantic-records.ts';
 import { setDeferredLayoutForTest } from '../surface-deferred-layout.ts';
 import { bodyBlockBands } from '../surface-history-reveal.ts';
 
@@ -260,6 +263,59 @@ test('a large paste paints no sheets where the view was once its caret has a pag
   const after = paints.filter(({ pages }) => pages === whole);
   expect(after[0]!.top).toBe(scroller.scrollTop);
   expect(Math.min(...after[0]!.built)).toBeGreaterThan(2);
+});
+
+test('a large paste leaves the next sheet as it is, and the undo finds it', async () => {
+  const { editor, scroller } = mount();
+  const surface = editor.surface!;
+  const layer = surface.hostElement().querySelector<HTMLElement>('.docx-pages')!;
+  const pages = surface.layout().pages;
+  // The caret at the end of a sheet, and the view on that end and the start of the next one.
+  const last = paragraphFragmentsOfBlocks(pages[1]!.fragments).at(-1)!;
+  const caret = { paragraphId: last.paragraphId, offset: last.range.end };
+  surface.setSelection({ anchor: caret, head: caret });
+  editor.focus();
+  scroller.scrollTop = Math.round(pages[2]!.box.y * scaleOf(editor)) - 200;
+  scroller.dispatchEvent(new Event('scroll'));
+  const sheets = (index: number) => [
+    ...layer.querySelectorAll<HTMLElement>(`[data-page-index="${index}"]`),
+  ];
+  const before = paragraphFragmentsOfBlocks(surface.layout().pages[2]!.fragments).length;
+  while (sheets(2)[0]?.querySelectorAll('.docx-paragraph-fragment').length !== before)
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  const top = scroller.scrollTop;
+  const sheet = sheets(2)[0]!;
+  const elements = [...sheet.querySelectorAll('*')];
+  // The first pass ends after the two sheets in view.
+  const restore = setDeferredLayoutForTest(3, 0);
+  const front = () => [...layer.querySelectorAll<HTMLElement>('[data-docx-in-front]')];
+  try {
+    const text = Array.from({ length: 900 }, (_, index) => `pasted ${index}`).join('\n');
+    expect(surface.pasteRich(text, null)).toBe(true);
+    // The new text shows at once, in front of the sheet that keeps its own.
+    expect(scroller.scrollTop).toBe(top);
+    expect(front()).toHaveLength(1);
+    expect(front()[0]!.textContent).toMatch(/^pasted \d/);
+    expect(front()[0]!.style.top).toBe(sheet.style.top);
+    expect(layer.lastElementChild).toBe(front()[0]!);
+    expect(sheets(2)).toEqual([sheet]);
+    expect([...sheet.querySelectorAll('*')]).toEqual(elements);
+    while (surface.hostElement().hasAttribute('data-docx-layout-pending'))
+      await new Promise((resolve) => setTimeout(resolve, 1));
+  } finally {
+    restore();
+  }
+  // The view is at the caret now, and only the old sheet is left, at rest.
+  expect(scroller.scrollTop).toBeGreaterThan(top + 5000);
+  expect(front()).toEqual([]);
+  expect(sheets(2)).toEqual([sheet]);
+  expect(sheet.hasAttribute('data-docx-rests')).toBe(true);
+  expect(editor.exec({ type: 'undo' }).ok).toBe(true);
+  expect(surface.layout().pages).toHaveLength(pages.length);
+  expect(sheets(2)).toEqual([sheet]);
+  expect(sheet.hasAttribute('data-docx-rests')).toBe(false);
+  expect(sheet.hasAttribute('data-docx-unfinished')).toBe(false);
+  expect([...sheet.querySelectorAll('*')]).toEqual(elements);
 });
 
 test('a redo whose caret has no page yet keeps it, and shows it when the page comes', async () => {

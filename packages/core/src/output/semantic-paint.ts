@@ -80,7 +80,12 @@ import {
 /* eslint-disable max-lines -- paint seam; note areas live in semantic-paint-notes.ts */
 
 import { TAB_LEADER_GLYPH } from '@docx-editor.dev/core/layout';
-import { markDenseTablePages, pageFrame, updatePageFrame } from './semantic-page-frame.ts';
+import {
+  markDenseTablePages,
+  pageFrame,
+  sheetInFront,
+  updatePageFrame,
+} from './semantic-page-frame.ts';
 import { adoptPaintedTextSheet } from './painted-text-sheet.ts';
 import { spanLanguage, styleForFontSlot } from '../layout/script-itemization.ts';
 import {
@@ -318,6 +323,11 @@ export interface PaintOptions {
    * painted with the others when something else than the text of the pages changed.
    */
   readonly waiting?: ReadonlySet<number>;
+  /**
+   * Those of the `waiting` sheets that are in view. What `inView` has of their new text shows on a
+   * sheet in front of each. It has no index and no host, and the next paint takes it away.
+   */
+  readonly behind?: ReadonlySet<number>;
   /** The same for sheets away from the view. One that cannot stay is dropped. */
   readonly resting?: ReadonlySet<number>;
   /** One more sheet, which takes on some of its blocks and stays unfinished until it has all. */
@@ -2096,7 +2106,10 @@ export function paintSemanticLayoutWithAuthorSlots(
     previous.activeHeaderFooterRId === resolved.activeHeaderFooterRId &&
     previous.activeHeaderFooterPageIndex === resolved.activeHeaderFooterPageIndex;
   const written =
-    sameFurniture && !chromeChanged && (!beforePaint || beforePaint.keepsText)
+    sameFurniture &&
+    !chromeChanged &&
+    !options.behind?.size &&
+    (!beforePaint || beforePaint.keepsText)
       ? paintTextOnly(container, layoutPages, drawn, resolved.scale, (view) => {
           const context: DrawingPaintHostContext = sheetContext(resolved, sheetPage(view));
           return (fragment, automaticText) =>
@@ -2266,6 +2279,15 @@ export function paintSemanticLayoutWithAuthorSlots(
     );
     return retainedPage(view, { materialized, element, ...painted }, page);
   });
+  const inFront = [...(options.behind ?? [])].flatMap((index) => {
+    const view = layoutPages.page(index);
+    const back = view && priorOf(view.id);
+    const band = options.inView?.get(index);
+    if (!band || !back || !left.has(back)) return [];
+    const record = partOfPage(sheetPage(view), (block) => isInBand(block, band));
+    const element = paintPage(document, view, record, resolved, true);
+    return [{ record, element: sheetInFront(element, back.element) }];
+  });
   const visible = pages.filter((entry) => entry.materialized);
   // For whoever reads the page: a built sheet with this mark does not show all of its blocks yet.
   for (const page of visible) {
@@ -2300,7 +2322,10 @@ export function paintSemanticLayoutWithAuthorSlots(
   if (urlRegistry && !urlRegistry.empty) {
     // Reconcile w:drawing (CT_Drawing, ECMA-376 Part 1 §17.3.3.9) resources
     // after paint can add the first image. Include pages pinned by selection.
-    const paintedLayout = { ...layout, pages: visible.map((entry) => entry.record) };
+    const paintedLayout = {
+      ...layout,
+      pages: [...visible, ...inFront].map((entry) => entry.record),
+    };
     urlRegistry.reconcile(
       collectUsedDrawingResourceKeys(paintedLayout),
       collectUsedDrawingElementKeys(paintedLayout)
@@ -2326,6 +2351,8 @@ export function paintSemanticLayoutWithAuthorSlots(
     }
     container.insertBefore(entry.element, cursor);
   }
+  // Last, so that they cover the sheets behind. The next paint removes what is no sheet of its own.
+  for (const { element } of inFront) container.append(element);
   applyHeaderFooterPaintChrome(visible, resolved, sameFurniture ? previous.visible : undefined);
   notifyUnsupportedElementsPaint(container);
   return null;

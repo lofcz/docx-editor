@@ -19,6 +19,7 @@
 // last rest, up to a bound. The browser still carries them along for each frame, so they are for a
 // reader who looks around: a typed letter lets them go, one after each frame.
 
+import type { SheetRecord } from '../layout/flow/layout-reader.ts';
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import { sheetWeight, type GrowingSheet } from '../output/semantic-paint-sheets.ts';
 import type { HostTimers } from './host-realm.ts';
@@ -36,6 +37,8 @@ export interface SheetSplit {
   readonly painted: ReadonlySet<number>;
   /** The sheets near the view that stay with what they showed. */
   readonly waiting: ReadonlySet<number>;
+  /** Those of them in view. The new text of such a sheet shows on another sheet in front of it. */
+  readonly behind: ReadonlySet<number>;
   /** The sheets away from the view that stay with what they showed. */
   readonly resting: ReadonlySet<number>;
   /** The sheet that takes on more blocks in this paint. */
@@ -57,6 +60,8 @@ interface SplitInput {
   readonly scrolled: ScrolledBy | null;
   /** Whether the last scroll went down. */
   readonly down: boolean;
+  /** The view goes to the caret as soon as the page of the caret is laid out. */
+  readonly leaves: boolean;
 }
 
 export interface WaitingSheets {
@@ -78,6 +83,12 @@ export interface WaitingSheets {
   /** Every sheet near the view is up to date again. */
   done(): void;
   destroy(): void;
+}
+
+/** Whether a page has none of the blocks that it had. */
+function isReplaced(was: SheetRecord, now: SheetRecord): boolean {
+  const ids = new Set(was.fragments.map(({ id }) => id));
+  return ids.size > 0 && !now.fragments.some(({ id }) => ids.has(id));
 }
 
 export function createWaitingSheets(deps: {
@@ -107,6 +118,8 @@ export function createWaitingSheets(deps: {
   let around = false;
   /** Ids of the sheets that show a part of their blocks. */
   const unfinished = new Set<string>();
+  /** Ids of the sheets that stand behind their new text until the view leaves. */
+  const hidden = new Set<string>();
   /** The reader scrolled since the last key, so stale sheets are brought up to date as well. */
   let readerMoved = false;
   /** Letters were typed since the reader scrolled, so the sheets that rest go. */
@@ -216,13 +229,14 @@ export function createWaitingSheets(deps: {
     around = false;
     lettingGo = false;
     unfinished.clear();
+    hidden.clear();
     recent.clear();
     stop();
   }
   return {
     any,
     partial: () => [...brought.keys()].some((index) => waiting.has(index)),
-    split({ before, built, now, near, inView, scrolled, down }) {
+    split({ before, built, now, near, inView, scrolled, down, leaves }) {
       const resting = restingOf({ before, built, now, near });
       around = false;
       const painted = new Set<number>();
@@ -231,6 +245,7 @@ export function createWaitingSheets(deps: {
       /** Sheets in view that show a part, and get more now. */
       const open: number[] = [];
       const seen = new Map<number, string>();
+      const behind = new Set<number>();
       const standing = new Set<string>();
       let view: ReadonlySet<number> | undefined;
       for (const index of near) {
@@ -246,7 +261,20 @@ export function createWaitingSheets(deps: {
           continue;
         }
         view ??= inView() ?? near;
-        if (view.has(index)) {
+        const inPlace = was !== undefined && was.index === index && was.top === page.top;
+        // A large paste gives the sheet after the caret other text altogether, and then the view
+        // leaves. The sheet keeps its text and what a host put there, for an undo or a look back.
+        if (
+          view.has(index) &&
+          leaves &&
+          stands &&
+          inPlace &&
+          !partly &&
+          (hidden.has(page.id) || isReplaced(was.record, page.record))
+        ) {
+          left.add(index);
+          behind.add(index);
+        } else if (view.has(index)) {
           painted.add(index);
           seen.set(index, page.id);
           if (partly) {
@@ -255,7 +283,7 @@ export function createWaitingSheets(deps: {
           }
         } else if (!stands) absent.push(index);
         // A sheet at another place is painted, so that no old one stands in the way.
-        else if (was!.index !== index || was!.top !== page.top) painted.add(index);
+        else if (!inPlace) painted.add(index);
         else {
           left.add(index);
           standing.add(page.id);
@@ -263,6 +291,8 @@ export function createWaitingSheets(deps: {
       }
       for (const id of unfinished) if (!standing.has(id)) unfinished.delete(id);
       const idOf = (index: number): string => now.page(index)!.id;
+      hidden.clear();
+      for (const index of behind) hidden.add(idOf(index));
       let next: number | undefined;
       if (step) {
         const due = [...left].filter((index) => readerMoved || unfinished.has(idOf(index)));
@@ -286,6 +316,7 @@ export function createWaitingSheets(deps: {
       return {
         painted,
         waiting: left,
+        behind,
         resting,
         ...(next === undefined ? {} : { growing: { index: next, weight } }),
       };

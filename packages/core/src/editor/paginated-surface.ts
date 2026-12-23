@@ -3103,6 +3103,7 @@ export function mountPaginatedSurface(
       },
       scrolled,
       down: scrolledDown,
+      leaves: viewLeaves(),
     });
     return bands ? { ...split, bands } : split;
   }
@@ -3280,6 +3281,7 @@ export function mountPaginatedSurface(
         ...(later?.resting.size ? { resting: later.resting } : {}),
         ...(later?.growing ? { growing: later.growing } : {}),
         ...(later?.bands ? { inView: later.bands } : {}),
+        ...(later?.behind.size ? { behind: later.behind } : {}),
         ariaHidden: false,
         drawingStrings,
         ...unsupportedElementPaintOptions(unsupportedProjection, session),
@@ -3472,8 +3474,12 @@ export function mountPaginatedSurface(
   /** The sheets that a paint is about: those on the screen, and the ones around them. */
   function sheetsNearView(anchoredTop?: number, caretPage?: number) {
     // The view goes to the caret once its page stands. Until then nobody gets to the sheets around.
-    const leaves = caretFollowPending && caretPageOpen();
-    return visiblePages(true, anchoredTop, caretPage, leaves ? 0 : undefined);
+    return visiblePages(true, anchoredTop, caretPage, viewLeaves() ? 0 : undefined);
+  }
+
+  /** Whether the view goes to the caret as soon as the page of the caret stands. */
+  function viewLeaves(): boolean {
+    return caretFollowPending && caretPageOpen();
   }
 
   function followCaretIntoView(force = false, mode: CaretFollowMode = 'caret'): void {
