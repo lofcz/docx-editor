@@ -1,0 +1,75 @@
+// A paragraph pushed the blocks below it down the page. They move, and nothing inside them changes.
+
+import { GlobalRegistrator } from '@happy-dom/global-registrator';
+if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
+
+import { expect, test } from 'bun:test';
+import { mountPaginatedSurface } from '../../editor/paginated-surface.ts';
+import { docx } from '../../editor/__tests__/paginated-surface-fixtures.ts';
+import type { PreserveParagraphRoots } from '../semantic-paint-paragraph-roots.ts';
+import { paintSemanticLayout, paintSemanticLayoutWithAuthorSlots } from '../semantic-paint.ts';
+
+const p = (text: string, props = '') =>
+  `<w:p><w:pPr>${props}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const table = (inside: string) =>
+  '<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/>' +
+  '</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr>' +
+  '<w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="4000"/></w:tblGrid>' +
+  `<w:tr><w:tc><w:tcPr/>${p('Vedle')}</w:tc><w:tc><w:tcPr/>${inside}${p('Pod')}</w:tc></w:tr></w:tbl>`;
+/** Without the last digits, where a sum rounds anew at every place. */
+const shown = (host: HTMLElement) =>
+  host.innerHTML.replace(/\d+\.\d+/g, (number) => String(Number(Number(number).toFixed(4))));
+const rules =
+  '<w:pBdr><w:top w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/></w:pBdr>' +
+  '<w:shd w:val="clear" w:fill="FFEEAA"/>';
+
+test('blocks below a split paragraph keep their elements and are not reported as changed', () => {
+  const mounted = mountPaginatedSurface(
+    document.createElement('div'),
+    docx(p('První odstavec') + p('S pravítky', rules) + table(table(p('Uvnitř'))) + p('Poslední')),
+    { scale: 1.1 }
+  );
+  if (!mounted.ok) throw new Error(mounted.reason);
+  const { surface } = mounted;
+  const at = { paragraphId: surface.session.paragraphIds()[0]!, offset: 5 };
+  surface.setSelection({ anchor: at, head: at });
+  const before = surface.layout();
+  surface.splitParagraph();
+  const split = surface.layout();
+  surface.splitParagraph();
+  const twice = surface.layout();
+  surface.destroy();
+
+  const host = document.createElement('div');
+  const paint = (layout: typeof before) => {
+    let changed: readonly string[] = [];
+    paintSemanticLayoutWithAuthorSlots(
+      host,
+      layout,
+      { scale: 1.1 },
+      undefined,
+      'attribute',
+      (_kept, preserve: PreserveParagraphRoots) =>
+        void preserve(
+          0,
+          (roots) => {
+            changed = [...roots].map((root) => root.textContent!);
+            return true;
+          },
+          (root) => root
+        )
+    );
+    return changed;
+  };
+  paint(before);
+  const below = [...host.querySelectorAll('.docx-paragraph-fragment, .docx-table-cell')].slice(1);
+  expect(below.length).toBe(11);
+  // The second split finds the records that the first move left behind.
+  for (const layout of [split, twice]) {
+    for (const text of paint(layout)) expect('První odstavec').toContain(text.trim());
+    const fresh = document.createElement('div');
+    paintSemanticLayout(fresh, layout, { scale: 1.1 });
+    expect(shown(host)).toBe(shown(fresh));
+    expect(below.every((element) => host.contains(element))).toBe(true);
+  }
+});

@@ -261,6 +261,45 @@ const NO_BLOCKS: ReadonlySet<string> = new Set(['blocks']);
 const NO_ROWS: ReadonlySet<string> = new Set(['rows']);
 
 /**
+ * Takes `after` as the record of a table that only moved, or answers null when the painted cells
+ * are not at hand. The inside of a table stands relative to it, so no element inside changes.
+ */
+export function planMovedTable(
+  element: HTMLElement,
+  before: TableFragmentRecord,
+  after: TableFragmentRecord
+): (() => void) | null {
+  const painted = tables.get(element);
+  if (painted?.fragment !== before || before.rows.length !== after.rows.length) return null;
+  const inside: (() => void)[] = [];
+  const rows = new Map<TableRowFragmentRecord, HTMLElement>();
+  for (const [at, next] of after.rows.entries()) {
+    const old = before.rows[at]!;
+    const row = painted.rows.get(old);
+    if (row?.children.length !== next.cells.length) return null;
+    rows.set(next, row);
+    for (const [index, cell] of next.cells.entries()) {
+      const owner = row.children[index] as HTMLElement;
+      const known = cells.get(owner);
+      if (known?.cell !== old.cells[index]) return null;
+      for (const [place, block] of cell.blocks.entries()) {
+        if (block.kind !== 'table') continue;
+        const from = known.cell.blocks[place];
+        const root = known.blocks[place];
+        const nested = root && from?.kind === 'table' && planMovedTable(root, from, block);
+        if (!nested) return null;
+        inside.push(nested);
+      }
+      inside.push(() => void cells.set(owner, { ...known, cell }));
+    }
+  }
+  return () => {
+    for (const take of inside) take();
+    tables.set(element, { fragment: after, rows });
+  };
+}
+
+/**
  * The writes that show `after` in a painted table where only the text of paragraphs differs, or
  * null, with nothing touched.
  */

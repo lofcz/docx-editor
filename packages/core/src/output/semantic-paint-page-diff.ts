@@ -97,7 +97,9 @@ export function changedPageParts(previous: PageRecord, next: PageRecord): Change
     }
     if (key === 'contentControls') {
       // A boundary names the pages of its control by index.
-      controls = a !== b || (previous.index !== next.index && !!previous.contentControls?.length);
+      controls =
+        (previous.index !== next.index && !!previous.contentControls?.length) ||
+        !samePageValue(a, b);
       continue;
     }
     if (sameOnSheet(previous, next, key as keyof SheetRecord) || samePageValue(a, b)) continue;

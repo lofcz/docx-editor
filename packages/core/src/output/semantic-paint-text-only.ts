@@ -10,20 +10,11 @@ import type { BlockFragmentRecord, PageRecord } from '../layout/semantic-records
 import { planPlainParagraphTextPatch } from './semantic-paint-paragraph-children.ts';
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
 import { retainPageTargets, retainedPaints, type RetainedPage } from './semantic-paint-retained.ts';
+import { changedPageParts } from './semantic-paint-page-diff.ts';
 import type { DrawnSheet } from './semantic-paint-sheets.ts';
 import { planTableTextPatch } from './semantic-paint-table-retention.ts';
 
 const NOTHING: ReadonlySet<string> = new Set();
-
-/** Every field of the page but its blocks is the same object. */
-function sameAroundBlocks(before: PageRecord, after: PageRecord): boolean {
-  if (before.fragments.length !== after.fragments.length) return false;
-  const keys = Object.keys(after) as (keyof PageRecord)[];
-  return (
-    keys.length === Object.keys(before).length &&
-    keys.every((key) => key === 'fragments' || before[key] === after[key])
-  );
-}
 
 /** The page with its changed paragraphs, and the writes that show them; null when it needs paint. */
 function planPage(
@@ -34,7 +25,15 @@ function planPage(
   writes: (() => void)[],
   changed: Set<string>
 ): ReadonlyMap<BlockFragmentRecord, HTMLElement> | null {
-  if (!prior.blocks || !sameAroundBlocks(before, after)) return null;
+  const parts = changedPageParts(before, after);
+  if (
+    !prior.blocks ||
+    !parts ||
+    parts.furniture ||
+    parts.controls ||
+    before.fragments.length !== after.fragments.length
+  )
+    return null;
   let blocks: Map<BlockFragmentRecord, HTMLElement> | undefined;
   for (let index = 0; index < after.fragments.length; index += 1) {
     const [old, next] = [before.fragments[index]!, after.fragments[index]!];

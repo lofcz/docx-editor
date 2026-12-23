@@ -24,65 +24,6 @@ const FRAGMENT_GEOMETRY: ReadonlySet<string> = new Set(['box', 'lines', 'shading
 const LINE_GEOMETRY: ReadonlySet<string> = new Set(['box', 'contentX', 'spans']);
 const BOX_ONLY: ReadonlySet<string> = new Set(['box']);
 
-function sameRelativeBox(
-  before: LayoutBox | undefined,
-  after: LayoutBox | undefined,
-  firstTop: number,
-  nextTop: number
-): boolean {
-  if (!before || !after) return before === after;
-  return (
-    before.x === after.x &&
-    before.y - firstTop === after.y - nextTop &&
-    before.width === after.width &&
-    before.height === after.height
-  );
-}
-
-/** A w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) whose rendered contents move together. */
-export function sameParagraphAtAnotherTop(
-  before: ParagraphFragmentRecord,
-  after: ParagraphFragmentRecord
-): boolean {
-  const firstTop = before.box.y;
-  const nextTop = after.box.y;
-  const moved = (a: LayoutBox | undefined, b: LayoutBox | undefined) =>
-    sameRelativeBox(a, b, firstTop, nextTop);
-  if (
-    firstTop === nextTop ||
-    !moved(before.box, after.box) ||
-    before.lines.length !== after.lines.length ||
-    !after.lines.length ||
-    before.borders ||
-    after.borders ||
-    before.bottomBorder ||
-    after.bottomBorder ||
-    before.marker?.picture ||
-    after.marker?.picture
-  )
-    return false;
-  const sameLines = before.lines.every((line, index) => {
-    const next = after.lines[index]!;
-    return (
-      line.contentX === next.contentX &&
-      moved(line.box, next.box) &&
-      line.spans.length === next.spans.length &&
-      line.spans.every((span, at) => {
-        const other = next.spans[at]!;
-        return moved(span.box, other.box) && sameRecordExcept(span, other, BOX_ONLY);
-      }) &&
-      sameRecordExcept(line, next, LINE_GEOMETRY)
-    );
-  });
-  return (
-    sameLines &&
-    moved(before.shadingBox, after.shadingBox) &&
-    moved(before.marker?.box, after.marker?.box) &&
-    (!before.marker || sameRecordExcept(before.marker, after.marker!, BOX_ONLY)) &&
-    sameRecordExcept(before, after, FRAGMENT_GEOMETRY)
-  );
-}
-
 /** What the paragraph painter derives beyond the records themselves. */
 export interface ParagraphReflowPaint {
   readonly scale: number;
