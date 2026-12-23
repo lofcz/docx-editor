@@ -267,8 +267,14 @@ test('a finished sheet rests away from the view, and a jump back finds it', asyn
   await jump(5);
   await built(4);
   const [body, paragraph] = [sheet(5), sheet(5).querySelector('.docx-paragraph-fragment')!];
+  /** The step after the frame that shows another sheet lets this one rest. */
+  const rests = async (index: number) => {
+    const isLeft = () => sheet(index).hasAttribute('data-docx-rests');
+    for (let step = 0; step < 200 && !isLeft(); step += 1) await pause(5);
+    expect(isLeft()).toBe(true);
+  };
   await jump(1);
-  expect(sheet(5).hasAttribute('data-docx-rests')).toBe(true);
+  await rests(5);
   // Keys, and controls that change their look, leave it alone. It is current once it is seen.
   const old = text(5);
   surface.splitParagraph();
@@ -282,6 +288,39 @@ test('a finished sheet rests away from the view, and a jump back finds it', asyn
   await jump(5);
   expect(sheet(5)).toBe(body);
   expect(paragraph.isConnected).toBe(sheet(5).contains(paragraph));
+});
+
+test('a jump back to a sheet that stands paints nothing before the frame', async () => {
+  let paints = 0;
+  const { goTo, sheet, built, wrong } = mount({ afterPaint: () => void (paints += 1) }, 170);
+  const settled = async () => {
+    for (let last = -1; last !== paints; await pause(60)) last = paints;
+  };
+  for (const index of [5, 1, 5, 1]) {
+    goTo(index);
+    await frame();
+    await built(index);
+    await settled();
+  }
+  expect(sheet(5).hasAttribute('data-docx-rests')).toBe(true);
+  const [body, before] = [sheet(5), paints];
+  const elements = [...body.querySelectorAll('*')];
+  goTo(5);
+  await frame();
+  expect(paints).toBe(before);
+  expect(sheet(5)).toBe(body);
+  expect(body.hasAttribute('data-docx-rests')).toBe(false);
+  expect(wrong()).toBe(null);
+  // The sheets around it follow after the frame. The one with the caret stays as it is.
+  await settled();
+  expect(paints).toBeGreaterThan(before);
+  expect(sheet(1).hasAttribute('data-docx-rests')).toBe(false);
+  await built(4);
+  expect([...body.querySelectorAll('*')]).toEqual(elements);
+  // Then the surface rests, too.
+  const last = paints;
+  await pause(100);
+  expect(paints).toBe(last);
 });
 
 test('typed letters let the resting sheets go, and an Enter alone does not', async () => {

@@ -14,7 +14,8 @@
 // reader who scrolls: a new sheet is built then, but a stale one stays.
 //
 // A finished sheet that the view leaves rests: it stays in the page, nobody paints it, and the
-// browser leaves out what is in it. A jump back finds it there. The sheets that were near the view
+// browser leaves out what is in it. A jump back finds it there and paints nothing: the sheets around
+// it follow in a step after the frame that shows it. The sheets that were near the view
 // last rest, up to a bound. The browser still carries them along for each frame, so they are for a
 // reader who looks around: a typed letter lets them go, one after each frame.
 
@@ -70,8 +71,8 @@ export interface WaitingSheets {
    * wait when it must.
    */
   left(pages: ReadonlySet<number>, builtMs: number): void;
-  /** The view moves over sheets that are built. */
-  scrolled(by: ScrolledBy): void;
+  /** The view moves over sheets that are built. `around`: those beside them are still to follow. */
+  scrolled(by: ScrolledBy, around?: boolean): void;
   /** The paint wrote a typed letter: the sheets that rest go. */
   typed(): void;
   /** Every sheet near the view is up to date again. */
@@ -102,6 +103,8 @@ export function createWaitingSheets(deps: {
   const recent = new Set<string>();
   /** A sheet near the view is not built at all. */
   let missing = false;
+  /** The view shows sheets that stood, and no paint has looked at those around them yet. */
+  let around = false;
   /** Ids of the sheets that show a part of their blocks. */
   const unfinished = new Set<string>();
   /** The reader scrolled since the last key, so stale sheets are brought up to date as well. */
@@ -127,8 +130,8 @@ export function createWaitingSheets(deps: {
   /** Goes on right after the next frame is drawn, while a sheet has to be built, or to go. */
   function goOn(): void {
     const toGo = lettingGo && waiting.size > owed.length;
-    if (!missing && unfinished.size === 0 && !(readerMoved && owed.length > 0) && !toGo)
-      return stop();
+    const toBuild = missing || unfinished.size > 0 || (readerMoved && owed.length > 0);
+    if (!around && !toBuild && !toGo) return stop();
     if (cancel) return;
     let timer: number | null = null;
     const frame = timers.requestAnimationFrame(() => {
@@ -144,6 +147,8 @@ export function createWaitingSheets(deps: {
     if (deps.inputPending()) return goOn();
     const began = deps.now();
     builtMs = 0;
+    // Also when the surface finds nothing to paint, or the steps would never end.
+    around = false;
     step = true;
     try {
       deps.paint();
@@ -152,8 +157,8 @@ export function createWaitingSheets(deps: {
     }
     // Every step also reads the view and places the selection. A slow computer gets longer steps,
     // so that it does not spend its time on that.
-    const around = deps.now() - began - builtMs;
-    const goal = Math.max(BUILD_MS, around) / Math.max(builtMs, 0.1);
+    const others = deps.now() - began - builtMs;
+    const goal = Math.max(BUILD_MS, others) / Math.max(builtMs, 0.1);
     // A step that ended its sheet did less than it was allowed.
     const more = growing !== null && unfinished.has(growing.id);
     const factor = Math.min(more ? 1.5 : 1, Math.max(0.5, goal));
@@ -208,6 +213,7 @@ export function createWaitingSheets(deps: {
     brought = new Map();
     owed = [];
     missing = false;
+    around = false;
     lettingGo = false;
     unfinished.clear();
     recent.clear();
@@ -218,6 +224,7 @@ export function createWaitingSheets(deps: {
     partial: () => [...brought.keys()].some((index) => waiting.has(index)),
     split({ before, built, now, near, inView, scrolled, down }) {
       const resting = restingOf({ before, built, now, near });
+      around = false;
       const painted = new Set<number>();
       const left = new Set<number>();
       const absent: number[] = [];
@@ -298,8 +305,9 @@ export function createWaitingSheets(deps: {
       // Only now is it known whether a sheet in view shows a part. A step goes on by itself.
       if (!step) goOn();
     },
-    scrolled(by) {
+    scrolled(by, isAround = false) {
       if (by === 'reader') readerScrolled();
+      around ||= isAround;
       goOn();
     },
     typed() {

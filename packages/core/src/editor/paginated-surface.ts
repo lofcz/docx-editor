@@ -50,6 +50,7 @@ import { createCaretComplexScriptResolver } from './surface-complex-script.ts';
 import { applySurfaceStrings, createEditablePages } from './surface-accessibility.ts';
 import { refreshWriteBlocked, registerRefreshComposition } from './refresh-write-guard.ts';
 import { queuedFlush } from './surface-queued-flush.ts';
+import { showStandingSheets } from './sheets-in-view.ts';
 import { createWaitingSheets, type ScrolledBy, type SheetSplit } from './surface-waiting-sheets.ts';
 import { waitingPagesOf } from '../output/semantic-paint-retained.ts';
 import type { SheetBand } from '../output/semantic-paint-sheets.ts';
@@ -3430,8 +3431,19 @@ export function mountPaginatedSurface(
         viewportSet = nextSet;
         return;
       }
+      if (nextSet && showsStandingSheets(nextSet, materializedExtent))
+        return waitingSheets.scrolled(scrolledBy(), true);
     }
     render(false, true);
+  }
+
+  /** The view comes to sheets that stand in the page, at the place where they are painted. */
+  function showsStandingSheets(near: ReadonlySet<number>, painted: SurfaceExtent): boolean {
+    // The story that is open for writing may have to be shown on another sheet.
+    if (hfScope?.getActive() || !equalSurfaceExtents(surfaceExtent(currentLayout, near), painted))
+      return false;
+    const inView = visiblePages(false, undefined, undefined, 0);
+    return !!inView && showStandingSheets(pagesLayer, currentLayout, inView);
   }
 
   const caretView = createCaretViewFollower({
