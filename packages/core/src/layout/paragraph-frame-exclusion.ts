@@ -73,16 +73,6 @@ function rememberCheckedList(blocks: readonly OoxmlElement[], framedAt: number):
   if (recentCheckedLists.length > RECENT_CHECKED_LISTS) recentCheckedLists.pop();
 }
 
-/** Run `read` with no recent block lists, so each check reads its whole list. @internal */
-export function withoutRecentBlockListsForTest<T>(read: () => T): T {
-  const saved = recentCheckedLists.splice(0);
-  try {
-    return read();
-  } finally {
-    recentCheckedLists.splice(0, recentCheckedLists.length, ...saved);
-  }
-}
-
 /**
  * The index of the first framed paragraph in `blocks`, or -1. Blocks that a recent list shares at
  * the same distance from the head or the tail keep the answer that list had, so only the blocks
@@ -178,15 +168,8 @@ export function addParagraphFrameExclusions(
         left,
         width,
       });
-      const anchorTop = page.fragments.find((fragment) =>
-        fragment.kind === 'paragraph'
-          ? fragment.paragraphId === frame.anchorId && !fragment.outOfFlow
-          : fragment.kind === 'table' && fragment.tableId === frame.anchorId
-      )?.box.y;
       zones ??= [...(existing.get(pageIndex) ?? [])];
-      zones.push(
-        frame.pageFramed && anchorTop !== undefined ? { ...zone, frameAnchorTop: anchorTop } : zone
-      );
+      zones.push(zone);
     }
     if (zones) {
       result ??= new Map(existing);

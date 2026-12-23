@@ -14,7 +14,6 @@ import {
   isNoteReferenceNode,
   isSeparatorNode,
   noteIdOf,
-  noteKindOf,
   noteRefKindOf,
   noteReferenceKindOf,
   NOTE_ATOM_CHAR,
@@ -63,11 +62,6 @@ export interface NoteMarkContext {
   /** Project separator markers as inline rules inside their authored stories. */
   readonly measureSeparatorMarkers?: true;
 }
-
-/** No citation or note story has an assigned mark. */
-export const EMPTY_NOTE_MARK_CONTEXT: NoteMarkContext = Object.freeze({
-  marks: Object.freeze(new Map()) as ReadonlyMap<string, string | null>,
-});
 
 /**
  * The key one note's mark is stored under — `footnote:N` / `endnote:N`.
@@ -218,11 +212,6 @@ export function isProjectableNoteAtom(node: OoxmlNode): boolean {
   );
 }
 
-/** Model text for a note atom (always one UTF-16 unit). */
-export function noteAtomModelText(): typeof NOTE_ATOM_CHAR {
-  return NOTE_ATOM_CHAR;
-}
-
 /** FNV-1a over 32 bits, in `Math.imul` arithmetic: no BigInt on a per-pass path. */
 function fnv1a32(value: string): string {
   let hash = 0x811c9dc5;
@@ -271,16 +260,6 @@ export function noteMarksCacheToken(context: NoteMarkContext | undefined): strin
   const token = `${context.marks.size}:${fnv1a32(serialized)}`;
   markTokens.set(context, token);
   return token;
-}
-
-/** Re-export for callers that already have a note node. */
-export function noteKindAndIdOf(
-  node: OoxmlNode
-): { readonly noteKind: NoteKind; readonly noteId: number } | null {
-  const noteKind = noteKindOf(node);
-  const noteId = noteIdOf(node);
-  if (!noteKind || noteId === null) return null;
-  return { noteKind, noteId };
 }
 
 /** The piece a projectable note atom paints over its one model unit, or null for none. */

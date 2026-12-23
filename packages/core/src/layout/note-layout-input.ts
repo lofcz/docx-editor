@@ -67,15 +67,6 @@ export interface NotesLayoutInput {
   readonly projectLinkForPart?: (
     ownerPartName: string
   ) => import('./field-pieces.ts').HyperlinkProjector | undefined;
-  /**
-   * Content token over the notes parts' relationship records, standing in for
-   * {@link projectLinkForPart}'s closure in the notes-pass memo. The projector reads
-   * relationship state the pinned part identity cannot see move: a replicated rels-only
-   * change lands without splicing the notes part, so only a content token catches it.
-   * Required whenever `projectLinkForPart` is supplied — without it the memo is disabled,
-   * the same fail-closed rule `drawingsForPart` follows through `drawingLayoutEpoch`.
-   */
-  readonly linkRelsEpoch?: string;
   /** Per-notes-part paragraph identity for projected links and metadata fields. */
   readonly projectionTokenForParagraphForPart?: (
     ownerPartName: string,

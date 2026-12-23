@@ -243,22 +243,6 @@ function leaveCell(
   return leaveTable(table, direction, targetX, order, orderIndex);
 }
 
-/**
- * Where Up (`-1`) or Down (`1`) goes when the caret leaves `paragraphId` through its first or
- * last line, or null when reading order already gives the answer (the caller's own order walk
- * then runs, with its merged-line rules).
- */
-export function tableVerticalTarget(
-  layout: SemanticLayout,
-  paragraphId: string,
-  direction: -1 | 1,
-  targetX: number,
-  order: readonly string[],
-  orderIndex: ReadonlyMap<string, number>
-): TableVerticalTarget | null {
-  return verticalTargetIn(tableIndex(layout), paragraphId, direction, targetX, order, orderIndex);
-}
-
 function verticalTargetIn(
   index: TableIndex,
   paragraphId: string,

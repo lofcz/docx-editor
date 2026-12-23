@@ -5,7 +5,6 @@ export {
   contentControlContextToken,
 } from './content-control-boundary-layout.ts';
 export type { ContentControlBoundaryWork } from './content-control-boundary-layout.ts';
-export { observeExclusionLayoutPassesForTest } from './exclusion-pass-observer.ts';
 export {
   createLayoutSession,
   type LayoutSession,

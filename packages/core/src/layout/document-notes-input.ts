@@ -171,9 +171,6 @@ export function createDocumentNotesInput(
     displayMode: options.displayMode,
     revisionAuthorFilter: options.revisionAuthorFilter,
     projectLinkForPart: options.linkProjectors.projectLinkForPart,
-    linkRelsEpoch: noteParts
-      .map((part) => (part ? options.linkProjectors.epochForPart(part.name) : ''))
-      .join('\0'),
     ...(options.projectFieldLink ? { projectFieldLink: options.projectFieldLink } : {}),
     showFieldCodes: options.showFieldCodes,
     projectionTokenForParagraphForPart: options.linkProjectors.tokenForParagraphForPart,

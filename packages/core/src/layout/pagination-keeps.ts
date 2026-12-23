@@ -28,9 +28,6 @@ import { framedTokenJoin } from './layout-cache.ts';
 import type { createKeepRangeIndex } from './pagination-keep-index.ts';
 import { extendedFlowKey, keepChainDigest } from './flow-key-intern.ts';
 
-/** Extra retries for line retreat; this does not limit keep-chain membership. */
-export const KEEP_BREAK_RETRY_ALLOWANCE = 8;
-
 /** Minimum lines left on each side of a page break under widow/orphan control. */
 const MIN_LINES_EITHER_SIDE = 2;
 
@@ -205,10 +202,6 @@ export interface KeepNextLookahead {
   /** Internal range index for one stable measurement context. */
   readonly rangeIndex?: ReturnType<typeof createKeepRangeIndex>;
   readonly chainEnd?: (start: number) => number;
-  /** Changes whenever line measurements or skipped section marks can change. */
-  readonly contextKey?: () => string;
-  /** A member whose lines depend on the current flow cursor even without page exclusions. */
-  readonly dynamicBlock?: (index: number) => boolean;
   /** Stop once even the smallest later ending exceeds both page admission heights. */
   readonly maxHeight?: number;
   /**
@@ -573,10 +566,7 @@ export function keepNextTailLines(
 export type KeepNextSource = Omit<
   KeepNextLookahead,
   'start' | 'carry' | 'headLead' | 'closingSpaceAfter'
-> & {
-  /** The current page's note area, asked at each decision ({@link KeepNoteClosing}). */
-  readonly noteClosing?: () => KeepNoteClosing | undefined;
-};
+>;
 
 /**
  * The most tables one `w:keepNext` chain (§17.3.1.15) reads through. A chain through several
@@ -800,22 +790,6 @@ export function sectionMarkFlowKeys(keys: string[], endsWithSectionMark: boolean
   if (!endsWithSectionMark || last < 1) return keys;
   const flow = [...keys];
   flow[last - 1] = `${keys[last - 1]}~sm~${keys[last]}`;
-  return flow;
-}
-
-/**
- * Flow keys for a pass where a later section opens the next sheet (`markJoinsBreakSheet`).
- *
- * Only the block before the closing mark and the mark itself read the flag: the break that
- * ends the first keeps the empty mark on its sheet. Folding it into those two keys, not the
- * pass context, lets a section that gains a successor resume from its checkpoints.
- */
-export function markJoinFlowKeys(keys: string[], joins: boolean): string[] {
-  if (!joins || keys.length === 0) return keys;
-  const flow = [...keys];
-  for (let at = Math.max(0, flow.length - 2); at < flow.length; at += 1) {
-    flow[at] = `${flow[at]}~mjb`;
-  }
   return flow;
 }
 

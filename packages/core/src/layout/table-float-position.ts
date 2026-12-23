@@ -345,52 +345,6 @@ export function positionedTableFlow(
   };
 }
 
-/** Paint tables whose logical anchor paragraph has reached the page being closed. */
-export function publishPositionedTablesOnPage(
-  positionedTables: readonly PositionedTableAnchor[],
-  outstandingIds: Set<string>,
-  pageFragments: BlockFragmentRecord[],
-  anchorSignals: PositionedTableAnchorSignal[],
-  placeTable: (
-    table: OoxmlElement,
-    column: number,
-    anchorY: number,
-    anchorFragmentIndex: number
-  ) => void
-): void {
-  const byParagraph = positionedTablesByAnchor(positionedTables);
-  let insertedFragments = 0;
-  for (const signal of anchorSignals) {
-    const positionedForAnchor = byParagraph.get(signal.anchorId);
-    if (!positionedForAnchor) continue;
-    const insertionIndex = signal.fragmentIndex + insertedFragments;
-    const publishedAt = pageFragments.length;
-    for (const positioned of positionedForAnchor) {
-      if (!outstandingIds.has(positioned.table.id)) continue;
-      const start = pageFragments.length;
-      placeTable(positioned.table, signal.column, signal.anchorY, insertionIndex);
-      for (let index = start; index < pageFragments.length; index++) {
-        const fragment = pageFragments[index]!;
-        if (fragment.kind === 'table')
-          pageFragments[index] = {
-            ...fragment,
-            floatingWrap: {
-              anchorId: signal.anchorId,
-              columnIndex: signal.column,
-              float: positioned.float,
-              sourceOrder: positioned.sourceIndex,
-            },
-          };
-      }
-      outstandingIds.delete(positioned.table.id);
-    }
-    const fragments = pageFragments.splice(publishedAt);
-    pageFragments.splice(insertionIndex, 0, ...fragments);
-    insertedFragments += fragments.length;
-  }
-  anchorSignals.length = 0;
-}
-
 /** True when a table paints on its anchor sheet without consuming body flow. */
 export function isOutOfFlowTableFragment(
   fragment: BlockFragmentRecord

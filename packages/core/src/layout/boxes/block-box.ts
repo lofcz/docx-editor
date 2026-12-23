@@ -13,7 +13,7 @@
 
 import type { PersistentSequence } from '../../store/story-index/persistent-sequence.ts';
 import type { FlowPlace } from '../flow/flow-token.ts';
-import type { ParagraphFragmentRecord, TableFragmentRecord } from '../semantic-records.ts';
+import type { TableFragmentRecord } from '../semantic-records.ts';
 
 /** A fact from outside the block, with the value that the box used. */
 export type BoxRead =
@@ -202,21 +202,6 @@ export interface BoxPart {
   readonly rows?: TableFragmentRecord;
 }
 
-/** The records of today, for the part of a block that one page shows. Built on demand. */
-export interface BoxContent {
-  readonly box: BlockBox;
-  fragment(part: BoxPart): ParagraphFragmentRecord | TableFragmentRecord;
-}
-
-export interface BoxStore {
-  /** The box of a block at a width. Reuses the last one when input and reads are the same. */
-  boxOf(input: BoxInput): BlockBox;
-  contentOf(box: BlockBox): BoxContent;
-  /** Drop contents far from the view. Profiles stay. */
-  releaseContents(keep: (block: string) => boolean): void;
-  readonly bytes: { readonly profiles: number; readonly contents: number };
-}
-
 /**
  * How a new box differs for pagination.
  * - `same`: every page keeps it.
@@ -226,24 +211,3 @@ export interface BoxStore {
  * - `different`: the pages that read the block are filled again.
  */
 export type ProfileChange = 'same' | 'offsets' | 'different';
-
-/** One block whose box was replaced, with what paint needs to patch it. */
-export interface BoxChange {
-  readonly story: string;
-  readonly block: string;
-  /** Null for a block that had no box before. */
-  readonly before: BlockBox | null;
-  readonly after: BlockBox;
-  readonly profile: ProfileChange;
-  /**
-   * Lines `[from, toBefore)` became `[from, toAfter)`; lines outside look the same and may
-   * only have moved. Absent: paint the whole block.
-   */
-  readonly lines?: { readonly from: number; readonly toBefore: number; readonly toAfter: number };
-  /** For a table: the cells with new boxes, and those boxes. A key in a cell is one line here. */
-  readonly cells?: readonly {
-    readonly row: string;
-    readonly cell: string;
-    readonly boxes: readonly BoxChange[];
-  }[];
-}

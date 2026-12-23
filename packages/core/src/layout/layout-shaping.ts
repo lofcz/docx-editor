@@ -303,12 +303,6 @@ function snapshotLayoutFontConfigurationInternal(
   return Object.freeze(snapshot) as LayoutFontConfiguration;
 }
 
-export function snapshotLayoutFontConfiguration(
-  configuration: LayoutFontConfiguration
-): LayoutFontConfiguration {
-  return snapshotLayoutFontConfigurationInternal(configuration, false);
-}
-
 function orderedByResolutionKey<Value>(
   values: readonly Value[],
   requestOf: (value: Value) => FontRequest

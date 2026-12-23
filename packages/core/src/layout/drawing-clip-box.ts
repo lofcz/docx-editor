@@ -1,23 +1,5 @@
 import type { LayoutBox } from './semantic-records.ts';
 
-export function clipBoxHorizontally(
-  box: LayoutBox,
-  contentLeft: number,
-  contentRight: number
-): LayoutBox {
-  const left = Math.max(box.x, contentLeft);
-  const right = Math.min(box.x + box.width, contentRight);
-  if (right <= left) {
-    return Object.freeze({ x: left, y: box.y, width: 0, height: box.height });
-  }
-  return Object.freeze({
-    x: left,
-    y: box.y,
-    width: right - left,
-    height: box.height,
-  });
-}
-
 /** A drawing's hit box: its paint box, or a separate copy when the paint box is empty. */
 export function hitBoundsOf(paintBounds: LayoutBox): LayoutBox {
   return paintBounds.width > 0 && paintBounds.height > 0

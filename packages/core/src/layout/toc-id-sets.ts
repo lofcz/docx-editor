@@ -61,16 +61,3 @@ export function tocIdsToken(ids: TocIdSets): string {
   return `${chrome}|${placeholder}|${suppressed}`;
 }
 
-/**
- * One paragraph's three raw TOC id-set memberships, as {@link tocFieldFlowKeys} folds them.
- *
- * Raw membership rather than the two booleans `breakBlock` derives from them, so the fold
- * stays correct if the derivation changes. `''` means no TOC touches this paragraph.
- */
-export function tocVerdictFor(paragraphId: string, ids: TocIdSets): string {
-  const chrome = ids.chrome?.has(paragraphId) ?? false;
-  const placeholder = ids.placeholder?.has(paragraphId) ?? false;
-  const suppressed = ids.suppressed?.has(paragraphId) ?? false;
-  if (!chrome && !placeholder && !suppressed) return '';
-  return `${chrome ? 1 : 0}${placeholder ? 1 : 0}${suppressed ? 1 : 0}`;
-}

@@ -632,18 +632,6 @@ function sameBoundaryList(
   return true;
 }
 
-/** Copy layout-level content-control metadata onto a pages/revision shell. */
-export function withContentControlMetadata(
-  layout: Pick<SemanticLayout, 'revision' | 'pages'>,
-  source: SemanticLayout
-): SemanticLayout {
-  return {
-    ...source,
-    revision: layout.revision,
-    pages: layout.pages,
-  };
-}
-
 /**
  * The control-carrying wrapper built for one raw page, kept on the page it wraps.
  *

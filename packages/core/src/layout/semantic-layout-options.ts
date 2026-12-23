@@ -1,6 +1,5 @@
 import type { DocumentProperties, OoxmlNode, OoxmlElement } from '@docx-editor.dev/core/store';
 import type { FieldResultsMode } from '../store/package/field-result-mode.ts';
-import type { ExclusionZone } from './drawing-exclusion.ts';
 import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
 import type { RefFieldContext } from './field-ref.ts';
 import type { FieldLinkProjector, HyperlinkProjector } from './field-projection.ts';
@@ -12,7 +11,6 @@ import type { PageFurniture } from './page-furniture-insets.ts';
 import type { PendingLine } from './paragraph-flow.ts';
 import type { RevisionAuthorFilter, RevisionDisplayMode } from './revision-projection.ts';
 import type { PageMarginSettings, SectionColumns } from './section-properties.ts';
-import type { SectionPageBorders } from './page-borders.ts';
 import type { PageGeometry, TextMeasurer } from './semantic-records.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 
@@ -107,13 +105,6 @@ export interface SemanticLayoutOptions {
   readonly sectionColumns?: SectionColumns;
   /** Active section line-grid pitch: line-unit margins and line snapping. Absent: no grid. */
   readonly paragraphLineUnitPt?: number;
-  /**
-   * This section's resolved `w:pgBorders`, for the frame each of its sheets publishes.
-   *
-   * Section-scoped, not document-scoped: `w:display="firstPage"` means the first page of THIS
-   * section, and multi-section layout hands each pass its own.
-   */
-  readonly sectionPageBorders?: SectionPageBorders;
   /**
    * Styles-part cascade table (docDefaults + `w:style` last-wins). Absent keeps direct
    * formatting only — the pre-cascade behaviour, used by unit tests that never open a
@@ -213,12 +204,6 @@ export interface SemanticLayoutOptions {
   readonly projectionTokenForTable?: (table: OoxmlNode) => string;
   /** @deprecated Prefer {@link drawingTokenForParagraph}. */
   readonly drawingLayoutToken?: string;
-  /** Internal: reflow pass index; negative values establish anchor pages before backward wrap. */
-  readonly drawingExclusionPass?: number;
-  /** Internal: converged exclusion zones — skips the reflow loop when set with zones. */
-  readonly drawingExclusionConverged?: boolean;
-  /** Internal: exclusion zones from the prior reflow pass, keyed by page index. */
-  readonly drawingExclusionZonesByPage?: ReadonlyMap<number, readonly ExclusionZone[]>;
   /** Canonical drawing traversal order within the owner story part. */
   readonly drawingSourceOrder?: ReadonlyMap<string, number>;
   /**

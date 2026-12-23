@@ -30,12 +30,6 @@ export interface DrawingAnchorFrameContext {
   readonly contentInsetBottom: number;
   readonly contentWidth: number;
   readonly verticalMarginFrame?: { readonly top: number; readonly height: number };
-  /**
-   * The sheet's margin box on the inline axis, where it is not the content box: a section that
-   * starts with `w:type="continuous"` (17.6.22) has its own `w:pgMar` (17.6.11) side margins,
-   * and the `margin` frame (ST_RelFromH, 20.4.3.4) stays on the margins of the shared sheet.
-   */
-  readonly horizontalMarginFrame?: { readonly left: number; readonly width: number };
   /** Sheet top in header story coordinates. Body stories use their content inset. */
   readonly topMarginFrameOrigin?: number;
   /**

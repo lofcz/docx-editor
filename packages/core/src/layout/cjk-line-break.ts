@@ -527,12 +527,3 @@ export function lineOpenDecisionAt(
   if (opportunity) return 'opens';
   return previous !== undefined && cjkBreakAllowedBetween(previous, first) ? 'opens' : 'continues';
 }
-
-/** `lineOpenDecisionAt` for callers that need only the yes/no. */
-export function wordOpensAt(
-  lastEmitted: string,
-  candidate: string,
-  afterIntraPieceCut: boolean
-): boolean {
-  return lineOpenDecisionAt(lastEmitted, candidate, afterIntraPieceCut) === 'opens';
-}

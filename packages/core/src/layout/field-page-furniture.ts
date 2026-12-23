@@ -290,16 +290,6 @@ function formatSectionPageNumber(value: number, format: string | undefined): str
     : formatPageNumber(value, format);
 }
 
-/**
- * Per-page source for {@link finalizePageFieldProjection}, attached before document-level
- * page count is known. `pageCount` (NUMPAGES) is filled at finalize from `layout.pages.length`.
- */
-export interface PageFieldSource {
-  readonly pageNumber: number;
-  readonly sectionPageCount: number;
-  readonly format?: string;
-}
-
 /** True when any allowlisted page field is present, or the story places by page parity. */
 export function storyNeedsPageFields(needs: StoryPageFieldNeeds): boolean {
   return (
@@ -331,47 +321,6 @@ export function fieldPageContextToken(
   // The sheet's parity, not the PAGE value's: a restart shows one value on sheets of both.
   if (needs.hasPageParity) parts.push(`o${(context.sheetNumber ?? context.pageNumber) & 1}`);
   return `|fld:${parts.join('/')}`;
-}
-
-/**
- * Attach section-local PAGE/SECTIONPAGES sources to remapped sheet pages.
- *
- * `displayedStart` is the 1-based PAGE value of the first page in `pages` (after
- * `w:pgNumType/@w:start` and cross-section continuation). NUMPAGES is filled later at
- * document finalize.
- *
- * Pages whose existing {@link PageFieldSource} already matches are returned by identity so
- * incremental layout can keep sheet records stable across no-op re-annotation.
- */
-export function withPageFieldSources(
-  pages: readonly PageRecord[],
-  displayedStart: number,
-  sectionPageCount: number,
-  format: string | undefined
-): PageRecord[] {
-  let changed = false;
-  const next = pages.map((page, index) => {
-    const pageNumber = displayedStart + index;
-    const existing = page.pageFieldSource;
-    if (
-      existing &&
-      existing.pageNumber === pageNumber &&
-      existing.sectionPageCount === sectionPageCount &&
-      existing.format === format
-    ) {
-      return page;
-    }
-    changed = true;
-    return {
-      ...page,
-      pageFieldSource: {
-        pageNumber,
-        sectionPageCount,
-        ...(format ? { format } : {}),
-      },
-    };
-  });
-  return changed ? next : (pages as PageRecord[]);
 }
 
 /** True when any span on this line carries a body page-field or PAGEREF marker. */
@@ -579,15 +528,6 @@ function buildPageRefTargetIndexUncached(pages: readonly PageRecord[]): PageRefT
     token += `${paragraphId}@${host.pageNumber}/${host.format ?? ''};`;
   }
   return { hosts, token };
-}
-
-/**
- * The PAGEREF reuse token of a finalized or raw page list — what the multi-section restore
- * compares before handing back previously finalized sheets, since a target can change pages
- * while the restored sheet's own record is identity-unchanged.
- */
-export function pageRefAssignmentToken(pages: readonly PageRecord[]): string {
-  return buildPageRefTargetIndex(pages)?.token ?? '';
 }
 
 /**

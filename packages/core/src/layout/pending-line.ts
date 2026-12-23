@@ -541,21 +541,6 @@ export function coalesceIdeographicSpans(line: PendingLine, joinsWords = false):
   for (const span of merged) line.spans.push(span);
 }
 
-/** Vertical extent of a pending line for flow/pagination budget checks (skip + box + optional tail). */
-export function pendingLineFlowExtent(
-  line: Pick<
-    PendingLine,
-    'height' | 'trailingSpacing' | 'exclusionSkipBefore' | 'anchorClearanceBefore'
-  >,
-  tail = 0
-): number {
-  return (
-    (line.anchorClearanceBefore ?? line.exclusionSkipBefore ?? 0) +
-    Math.max(0, line.height - line.trailingSpacing) +
-    tail
-  );
-}
-
 /** Keep the line breaker's clearance height when the page moves the line to a different band. */
 export function heightForWrap(line: Pick<PendingLine, 'height' | 'wrapHeight'>): number {
   return line.wrapHeight ?? line.height;

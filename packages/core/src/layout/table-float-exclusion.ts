@@ -6,7 +6,6 @@ import { paragraphBreaksBefore } from './paragraph-style.ts';
 import { lineBoxForWrap } from './pending-line.ts';
 import { tableTextFrame } from './framed-table-float.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
-import { framedTokenJoin } from './layout-cache.ts';
 import {
   WRAP_EDGE_TOUCH_PT,
   type ExclusionZone,
@@ -19,7 +18,6 @@ import {
   floatingTableZone,
   leavesNoPassage,
   raisedAboveText,
-  withTableAnchor,
 } from './table-wrap-zone.ts';
 import {
   positionedTablesByAnchor,
@@ -102,17 +100,12 @@ export function addFloatingTableExclusions(
         // The earlier lines a rising band crosses wrap beside it, in every column too.
         wrapsWhenRising: inBodyFlow && bandRisesAboveText(metadata.float),
       });
-      const anchor = page.fragments.find(
-        (fragment) => fragment.kind === 'paragraph' && fragment.paragraphId === metadata.anchorId
-      );
       if (!pageZones) {
         result ??= new Map(drawingZones);
         pageZones = [...(drawingZones.get(pageIndex) ?? [])];
         result.set(pageIndex, pageZones);
       }
-      pageZones.push(
-        zone.pageFramedBand && anchor?.kind === 'paragraph' ? withTableAnchor(zone, anchor) : zone
-      );
+      pageZones.push(zone);
     }
   }
   return result ?? drawingZones;
@@ -230,20 +223,6 @@ export function anchorFlow(
   );
   const positionedTablePolicy = anchorBreakPolicy(positionedTables, prepared);
   return { positionedTables, positionedTablePolicy };
-}
-
-/** Run before cross-block folds so keep-next chains carry anchor admission changes. */
-export function anchorFlowKeys(keys: string[], state: PositionedTableFlowPolicy): string[] {
-  if (!state.positionedTables.length) return keys;
-  const flowKeys = [...keys];
-  for (const anchor of state.positionedTables) {
-    flowKeys[anchor.sourceIndex] = framedTokenJoin([
-      keys[anchor.sourceIndex]!,
-      anchor.anchorId,
-      state.positionedTablePolicy.get(anchor.table.id) ? 'split' : 'whole',
-    ]);
-  }
-  return flowKeys;
 }
 
 /** Where the body flow stands when it reaches a positioned table. */
@@ -570,35 +549,6 @@ export function requiredAnchorBand(
   return height;
 }
 
-/** The page state an anchor's band reads, as getters: the layout pass mutates it in place. */
-export interface AnchorTableBandState {
-  readonly anchors: readonly PositionedTableAnchor[];
-  readonly pending: ReadonlySet<string>;
-  readonly width: () => number;
-  readonly deps: TableFlowDeps;
-  readonly frames: () => TableAnchorFrames;
-  readonly verticalFrames: (anchorY: number) => TableVerticalAnchorFrames;
-  readonly earlier: () => readonly BlockFragmentRecord[];
-  readonly signals: readonly PositionedTableAnchorSignal[];
-  readonly pushOf: (tableId: string) => number;
-}
-
-/** Room below `anchorY` that the tables waiting for `anchorId` need on the current page. */
-export function anchorTableBandOf(
-  state: AnchorTableBandState
-): (anchorId: string, anchorY: number, anchorExtent: number) => number {
-  return (anchorId, anchorY, anchorExtent) =>
-    requiredAnchorBand(state.anchors, state.pending, anchorId, state.width(), state.deps, {
-      anchorY,
-      anchorExtent,
-      frames: state.frames(),
-      verticalFrames: state.verticalFrames(anchorY),
-      earlier: state.earlier(),
-      signals: state.signals,
-      pushOf: state.pushOf,
-    });
-}
-
 /**
  * A w:keepNext group (CT_OnOff, ECMA-376 Part 1 §17.3.1.15) needs room below
  * the text-anchored table (w:tblpPr, CT_TblPPr, §17.4.57) that its first line
@@ -617,28 +567,6 @@ export function keptTableSkip(zones: readonly ExclusionZone[], lineTop: number, 
   )
     ? skip
     : 0;
-}
-
-/**
- * Whether the tables that wait for `paragraphId` stay on the page that a page break or
- * a keep group closes. A text-anchored table goes where the body flow reaches it, and the break moves only
- * the anchor paragraph. A table that does not fit is not split here: it follows its anchor.
- *
- * The tables stay only when each one is text-anchored and `fits` finds room for them below the
- * flow on that page (`requiredAnchorBand`). Otherwise they follow their anchor.
- */
-export function staysBeforeAnchorBreak(
-  anchors: readonly PositionedTableAnchor[],
-  pending: ReadonlySet<string>,
-  paragraphId: string,
-  fits: () => boolean
-): boolean {
-  const waiting = (positionedTablesByAnchor(anchors).get(paragraphId) ?? []).filter((anchor) =>
-    pending.has(anchor.table.id)
-  );
-  return (
-    waiting.length > 0 && waiting.every((anchor) => anchor.float.vertAnchor === 'text') && fits()
-  );
 }
 
 /**

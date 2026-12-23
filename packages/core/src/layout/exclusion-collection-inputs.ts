@@ -5,7 +5,6 @@
 // same column layout and source order, or a record's live zone would differ from the zone the
 // pass collects for it, and the passes would never reach a fixed point.
 
-import type { InlineDrawingLayoutContext } from './drawing-layout.ts';
 import type { ExclusionColumnLayout } from './drawing-exclusion.ts';
 import type { ResolvedSectionColumns } from './section-columns.ts';
 
@@ -22,14 +21,3 @@ export function exclusionColumnLayoutOf(
   });
 }
 
-/** A drawing's place in source order, read through its projection when it has one. */
-export function exclusionSourceOrderOf(options: {
-  readonly inlineDrawingLayout?: InlineDrawingLayoutContext;
-  readonly drawingSourceOrder?: ReadonlyMap<string, number>;
-}): (drawingNodeId: string) => number | undefined {
-  return (drawingNodeId) =>
-    options.drawingSourceOrder?.get(
-      options.inlineDrawingLayout?.projectionForAtom?.(drawingNodeId)?.drawingNodeId ??
-        drawingNodeId
-    );
-}

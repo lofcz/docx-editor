@@ -107,18 +107,6 @@ export function tableRowOccurrenceTargetFrom(
   };
 }
 
-/** Locate a row occurrence by ids and repeat provenance. */
-export function tableRowOccurrenceTargetOf(
-  layout: SemanticLayout,
-  storeRevision: number,
-  tableId: string,
-  rowId: string,
-  isHeaderRepeat: boolean
-): TableRowOccurrenceTarget | null {
-  const ref = findTableOccurrence(layout, tableId, rowId, isHeaderRepeat);
-  return ref ? tableRowOccurrenceTargetFrom(storeRevision, ref) : null;
-}
-
 /** Emit a column occurrence target from a row occurrence and cell record. */
 export function tableColumnOccurrenceTargetFrom(
   storeRevision: number,

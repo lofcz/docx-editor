@@ -472,35 +472,6 @@ export function projectPointsThroughXfrm(options: {
   return Object.freeze(mapped);
 }
 
-/** @deprecated Prefer {@link projectPointsThroughXfrm}. */
-export function transformLocalPoints(
-  points: readonly DrawingPoint[],
-  sourceWidth: number,
-  sourceHeight: number,
-  transform: DrawingTransform,
-  layoutWidth: number,
-  layoutHeight: number,
-  anchorX: number,
-  anchorY: number
-): readonly DrawingPoint[] {
-  const frame = sourceExtentFrame(transform, layoutWidth, layoutHeight);
-  void sourceWidth;
-  void sourceHeight;
-  return projectPointsThroughXfrm({
-    points,
-    sourceWidth: frame.width,
-    sourceHeight: frame.height,
-    offsetX: frame.offsetX,
-    offsetY: frame.offsetY,
-    crop: { left: 0, top: 0, right: 0, bottom: 0 },
-    transform,
-    layoutWidth,
-    layoutHeight,
-    anchorX,
-    anchorY,
-  });
-}
-
 function rectRing(x: number, y: number, width: number, height: number): readonly DrawingPoint[] {
   // A straight line's frame has one zero side and keeps its length on the other; only a frame
   // with no size at all (or a negative side) collapses to its corner.
@@ -652,30 +623,6 @@ export function clipPolygonToBox(
 function layoutBoxFromPoints(points: readonly DrawingPoint[]): LayoutBox {
   const bounds = boundsOfPoints(points);
   return Object.freeze({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
-}
-
-/** Even-odd point-in-polygon test for clip/hit (bounded). */
-export function pointInClipPolygon(point: DrawingPoint, polygon: readonly DrawingPoint[]): boolean {
-  if (polygon.length < 3) return false;
-  let inside = false;
-  const limit = Math.min(polygon.length, MAX_IMAGE_POLYGON_POINTS);
-  for (let index = 0, j = limit - 1; index < limit; j = index++) {
-    const pi = polygon[index]!;
-    const pj = polygon[j]!;
-    if (
-      !Number.isFinite(pi.x) ||
-      !Number.isFinite(pi.y) ||
-      !Number.isFinite(pj.x) ||
-      !Number.isFinite(pj.y)
-    ) {
-      continue;
-    }
-    const intersects =
-      pi.y > point.y !== pj.y > point.y &&
-      point.x < ((pj.x - pi.x) * (point.y - pi.y)) / (pj.y - pi.y + 0.000_000_001) + pi.x;
-    if (intersects) inside = !inside;
-  }
-  return inside;
 }
 
 export { pointInDrawingClip } from './drawing-wrap.ts';
@@ -874,13 +821,6 @@ export interface CssImageAffine {
   readonly d: number;
   readonly e: number;
   readonly f: number;
-}
-
-export function applyCssImageAffine(point: DrawingPoint, affine: CssImageAffine): DrawingPoint {
-  return Object.freeze({
-    x: finite(affine.a * point.x + affine.c * point.y + affine.e),
-    y: finite(affine.b * point.x + affine.d * point.y + affine.f),
-  });
 }
 
 /**

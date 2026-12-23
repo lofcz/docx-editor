@@ -5,14 +5,8 @@
 // `PageRoom`. All of them keep the promises in `../page-filler.ts`: in one page notes are only
 // added, room only shrinks, and a float that moves earlier lines makes the page fill once more.
 
-import type { CarriedFloat, CarriedNote, FlowPlace, FlowToken } from '../flow-token.ts';
-import type {
-  BlockCursor,
-  FlowBlock,
-  LinesBeside,
-  PageContent,
-  PlacedBox,
-} from '../page-filler.ts';
+import type { CarriedNote, FlowPlace, FlowToken } from '../flow-token.ts';
+import type { FlowBlock, LinesBeside, PageContent, PlacedBox } from '../page-filler.ts';
 import type { LineProfile, NoteReference } from '../../boxes/block-box.ts';
 import type { TableBeside } from './floats/table-beside.ts';
 import type { PositionedRun } from './floats/table-positioned.ts';
@@ -284,11 +278,3 @@ export interface PageRoom {
   /** Null where no float is anchored near. */
   readonly floats: FloatRoom | null;
 }
-
-/** Text down one column, from a token to the first place that does not fit. */
-export type FillColumn = (
-  start: FlowToken,
-  cursor: BlockCursor,
-  region: ColumnRegion,
-  room: PageRoom
-) => ColumnFill;

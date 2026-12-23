@@ -45,18 +45,6 @@ export function sectionPrepassInputsMatch<Previous extends SectionPrepassInputs>
   );
 }
 
-/** Numbering reaches tables through cell list tokens; other prepass inputs stay valid. */
-export function autofitPrepassInputsMatch(
-  previous: SectionPrepass | null | undefined,
-  inputs: SectionPrepassInputs,
-  nonListValid: boolean
-): boolean {
-  return (
-    nonListValid ||
-    sectionPrepassInputsMatch(previous, { ...inputs, numberingIndex: previous?.numberingIndex })
-  );
-}
-
 /**
  * A w:sectPr (CT_SectPr, ECMA-376 Part 1 §§17.6.17 and 17.6.18) delimits a section.
  * Keep the exact immutable block list when edits before it shift both bounds.

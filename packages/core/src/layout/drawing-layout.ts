@@ -12,7 +12,7 @@ import { revisionMarkupHidesDrawing } from './revision-markup-projection.ts';
 import { layoutTextArt, textArtPaintBounds, turnedTextboxBounds } from './drawing-text-art.ts';
 import type { DrawingTextArtRecord } from './drawing-text-art.ts';
 import { clipBoxToRegion, hitBoundsOf } from './drawing-clip-box.ts';
-export { clipBoxHorizontally, clipBoxToRegion } from './drawing-clip-box.ts';
+export { clipBoxToRegion } from './drawing-clip-box.ts';
 
 import type { DrawingImageEffects } from '../store/package/drawing-image-effects.ts';
 import {
@@ -210,11 +210,6 @@ function loweredDrawingLayout(
     lineHeight: baseline + below,
     baseline,
   });
-}
-
-/** @deprecated Prefer {@link inlineDrawingVerticalLayout}. */
-export function inlineDrawingTopY(baseline: number, measure: InlineDrawingMeasure): number {
-  return inlineDrawingVerticalLayout(baseline, measure.lineContribution, measure).extentTopY;
 }
 
 /**
@@ -576,8 +571,8 @@ function horizontalEdges(
 
   const pageLeft = -ctx.marginLeft;
   const pageRight = ctx.contentWidth + ctx.marginRight;
-  const contentLeft = ctx.horizontalMarginFrame?.left ?? 0;
-  const contentRight = contentLeft + (ctx.horizontalMarginFrame?.width ?? ctx.contentWidth);
+  const contentLeft = 0;
+  const contentRight = ctx.contentWidth;
   const columnLeft = ctx.columnBox.x;
   const columnRight = ctx.columnBox.x + ctx.columnBox.width;
 
@@ -928,26 +923,6 @@ export function resolveAnchoredDrawingPosition(
   });
 }
 
-export function clipAnchoredDrawingRecordToRegion(
-  drawing: AnchoredDrawingRecord,
-  region: LayoutBox
-): AnchoredDrawingRecord {
-  const extentBox = Object.freeze({
-    x: drawing.x,
-    y: drawing.y,
-    width: drawing.width,
-    height: drawing.height,
-  });
-  const paintBounds = clipBoxToRegion(extentBox, region);
-  const hitBounds = hitBoundsOf(paintBounds);
-  return Object.freeze({
-    ...drawing,
-    paintBounds,
-    hitBounds,
-    geometry: clipGeometryToRegion(drawing.geometry, region),
-  });
-}
-
 export function buildAnchoredDrawingRecord(options: {
   readonly input: InlineDrawingLayoutInput;
   readonly anchorParagraphId: string;
@@ -1023,28 +998,6 @@ export function buildAnchoredDrawingRecord(options: {
   });
 }
 
-/** Column content box for one column of a multi-column section. */
-export function columnBoxForSection(options: {
-  readonly contentWidth: number;
-  readonly paragraphY: number;
-  readonly paragraphHeight: number;
-  readonly columnCount: number;
-  readonly columnGapPt: number;
-  readonly columnIndex?: number;
-}): LayoutBox {
-  const count = Math.max(1, options.columnCount);
-  const gap = count > 1 ? options.columnGapPt : 0;
-  const columnWidth =
-    count > 1 ? (options.contentWidth - gap * (count - 1)) / count : options.contentWidth;
-  const index = Math.max(0, Math.min(count - 1, options.columnIndex ?? 0));
-  const x = index * (columnWidth + gap);
-  return Object.freeze({
-    x,
-    y: options.paragraphY,
-    width: columnWidth,
-    height: options.paragraphHeight,
-  });
-}
 export function shiftAnchoredDrawingRecords(
   drawings: AnchoredDrawingRecord[],
   paragraphId: string,

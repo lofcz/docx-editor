@@ -772,24 +772,6 @@ export function pointInDrawingClip(x: number, y: number, geometry: DrawingGeomet
   );
 }
 
-/** @deprecated Prefer {@link minkowskiExcludedIntervalsAtY}; kept for compatibility tests. */
-export function expandPolygonAnisotropic(
-  polygon: readonly DrawingPoint[],
-  wrapDistances: DrawingInsets,
-  effectInsets: DrawingInsets
-): readonly DrawingPoint[] {
-  const bounds = expandBoundsAnisotropic(
-    {
-      x: Math.min(...polygon.map((p) => p.x)),
-      y: Math.min(...polygon.map((p) => p.y)),
-      width: Math.max(...polygon.map((p) => p.x)) - Math.min(...polygon.map((p) => p.x)),
-      height: Math.max(...polygon.map((p) => p.y)) - Math.min(...polygon.map((p) => p.y)),
-    },
-    combinedInsets(wrapDistances, effectInsets)
-  );
-  return boundedRectanglePolygon(bounds);
-}
-
 /**
  * How far, in points, a polygon wrap (20.4.2.19 wrapTight, 20.4.2.18 wrapThrough) reaches below
  * its `contourFoot`: the bottom of a contour that meets the object's bottom edge, as the default

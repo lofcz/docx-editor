@@ -77,20 +77,6 @@ export const TABLE_WRAP_MIN_PASSAGE_PT = 18;
  */
 export const SQUARE_WRAP_MIN_PASSAGE_PT = 18;
 
-/**
- * A layout refusal. A body wrap reflow that does not settle raises it only inside a
- * column-balance trial (the band does not fit) or before the hidden-furniture retry; otherwise
- * it publishes its last pass, as a header or footer reflow does
- * (`unsettled-exclusion-layout.ts`). Wrapping page furniture that leaves body text no room
- * raises it too; only the hidden-furniture retry handles that case.
- */
-export class DrawingExclusionConvergenceError extends Error {
-  readonly name = 'DrawingExclusionConvergenceError';
-  constructor(message = 'drawing exclusion reflow did not converge') {
-    super(message);
-  }
-}
-
 export {
   MAX_TOP_AND_BOTTOM_CLEARANCE_ATTEMPTS,
   topAndBottomSkipBeforeLine,
@@ -146,14 +132,6 @@ export interface ExclusionZone {
    * leaves out that move, so it does not chase its anchor.
    */
   readonly reachesEarlierLines?: boolean;
-  /**
-   * A page-framed text frame's or floating table's anchor top on the zone's page, where the
-   * text after the float resumes. `cycleZones` uses it to keep the anchor off a page that the
-   * float leaves.
-   */
-  readonly frameAnchorTop?: number;
-  /** Bottom of the anchor paragraph when it fits above its page-framed table. */
-  readonly frameAnchorBottom?: number;
   /** A departing table moves its own anchor without displacing earlier paragraphs. */
   readonly anchorOnlyTail?: true;
   /**
@@ -856,16 +834,6 @@ export function exclusionLayoutToken(
   return regionBottomY === undefined ? token : `${token}\nbottom:${regionBottomY.toFixed(3)}`;
 }
 
-export function paintLayerRecords(
-  drawings: readonly AnchoredDrawingRecord[]
-): readonly { readonly layer: DrawingPaintLayer; readonly drawing: AnchoredDrawingRecord }[] {
-  return Object.freeze(
-    sortDrawingsForPaint(drawings).map((drawing) =>
-      Object.freeze({ layer: paintLayerOf(drawing), drawing })
-    )
-  );
-}
-
 export function collectExclusionZonesFromDrawings(
   drawings: readonly AnchoredDrawingRecord[],
   drawingLayout: import('./drawing-layout.ts').InlineDrawingLayoutContext,
@@ -928,21 +896,6 @@ type ExclusionZoneCollectionObserver = (
 
 let exclusionZoneCollectionObserver: ExclusionZoneCollectionObserver | null = null;
 
-/**
- * Install a scoped observer called once before each zone-map collection.
- * Test-only: inactive by default, and disposal restores the prior observer for safe nesting.
- * @internal
- */
-export function observeExclusionZoneCollectionsForTest(
-  observer: ExclusionZoneCollectionObserver
-): () => void {
-  const previous = exclusionZoneCollectionObserver;
-  exclusionZoneCollectionObserver = observer;
-  return () => {
-    if (exclusionZoneCollectionObserver === observer) exclusionZoneCollectionObserver = previous;
-  };
-}
-
 export function exclusionMapsEqual(
   left: ReadonlyMap<number, readonly ExclusionZone[]>,
   right: ReadonlyMap<number, readonly ExclusionZone[]>
@@ -953,15 +906,4 @@ export function exclusionMapsEqual(
     if (!other || exclusionLayoutToken(zones) !== exclusionLayoutToken(other)) return false;
   }
   return true;
-}
-
-/** Stable serialization of every page's exclusion zones — used for reflow cycle detection. */
-export function exclusionMapsToken(
-  zonesByPage: ReadonlyMap<number, readonly ExclusionZone[]>
-): string {
-  if (zonesByPage.size === 0) return '';
-  return [...zonesByPage.entries()]
-    .sort(([leftPage], [rightPage]) => leftPage - rightPage)
-    .map(([page, zones]) => `${page}:${exclusionLayoutToken(zones)}`)
-    .join('\n');
 }

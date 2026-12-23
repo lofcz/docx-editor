@@ -154,22 +154,6 @@ export function flowNeighbourBeside(
 }
 
 /**
- * {@link flowNeighbourStyle} as the flow keys read it: `null` never matches, and an
- * unnamed style is `''`, the same encoding as the block's own style.
- */
-export function flowNeighbourStyleAt(
-  prepared: readonly FlowNeighbour[],
-  index: number,
-  side: -1 | 1,
-  styles: StyleCascadeTable | undefined
-): string | null {
-  const paragraph = prepared[index]?.paragraph;
-  if (!paragraph) return null;
-  const style = flowNeighbourStyle(paragraph, side, prepared[index + side], styles);
-  return style === undefined ? null : (style ?? '');
-}
-
-/**
  * A cell paragraph's neighbours for contextual spacing, with a paragraph a hidden mark
  * removed from the flow standing in on its side.
  */
@@ -185,29 +169,3 @@ export function contextualCellNeighbours<
   } as T;
 }
 
-/**
- * The `w:contextualSpacing` inputs the flow keys fold, for one section's prepared blocks.
- *
- * A table answers `null` for its own style: it is not a paragraph. As a neighbour, it
- * answers through {@link flowNeighbourStyle}.
- */
-export function contextualFlowInputs(
-  prepared: readonly FlowNeighbour[],
-  styles: StyleCascadeTable | undefined
-): {
-  readonly contextualSpacingAt: (index: number) => boolean;
-  readonly styleIdAt: (index: number) => string | null;
-  readonly neighbourStyleAt: (index: number, side: -1 | 1) => string | null;
-} {
-  const contextual = prepared.map(
-    (entry) => entry.kind === 'paragraph' && !!entry.contextualSpacing
-  );
-  const styleIds = prepared.map((entry) =>
-    entry.kind === 'paragraph' ? (entry.styleId ?? '') : null
-  );
-  return {
-    contextualSpacingAt: (index) => contextual[index]!,
-    styleIdAt: (index) => styleIds[index] ?? null,
-    neighbourStyleAt: (index, side) => flowNeighbourStyleAt(prepared, index, side, styles),
-  };
-}

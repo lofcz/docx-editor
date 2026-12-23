@@ -91,27 +91,6 @@ function isMarkOnlySection(blocks: readonly OoxmlElement[], section: DocumentSec
 }
 
 /**
- * Whether a section's block at `at` is an empty section mark after the section's content.
- * Such a mark ignores its own `w:pageBreakBefore`: it ends the section on the sheet that
- * content reached, and the next section's break type alone decides where that section
- * starts. A mark that is its section's only block is that section's content, so its page
- * break still applies.
- */
-export function markIgnoresPageBreakBefore(
-  block: OoxmlElement,
-  at: number,
-  sectionBlockCount: number
-): boolean {
-  return (
-    at > 0 &&
-    at === sectionBlockCount - 1 &&
-    block.kind === 'paragraph' &&
-    paragraphSectionNode(block) !== undefined &&
-    holdsOnlyInertContent(block)
-  );
-}
-
-/**
  * For each section, whether the empty mark that ends it may stay on the sheet a page break
  * just closed, instead of opening a sheet of its own.
  *
@@ -216,18 +195,3 @@ export function markKeepsSpaceBefore(mark: OoxmlElement, table: OoxmlElement): b
   return false;
 }
 
-/**
- * The space after that the flow carries past an empty section mark that takes no room, for
- * the space before of the next section's first paragraph to collapse against (`w:spacing`,
- * `CT_Spacing`, ECMA-376 Part 1 §17.3.1.33).
- *
- * The mark is the paragraph directly before that paragraph, so its own space after is the one
- * that collapses: the next paragraph adds only the part of its space before that exceeds it.
- * The mark's space after itself takes no room, and the space after of the paragraph before
- * the mark stays in full. `own` and `previous` are the collapsing parts of the mark's space
- * after and of the space after before the mark. A hidden mark joins the next paragraph and
- * has no spacing of its own, so the earlier space after still collapses.
- */
-export function markCarriedAfter(mark: OoxmlElement, own: number, previous: number): number {
-  return paragraphMarkHidden(mark) ? previous : own;
-}

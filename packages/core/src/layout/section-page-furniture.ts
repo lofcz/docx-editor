@@ -32,14 +32,6 @@ export interface SectionPageFurnitureInputs {
   readonly pageIndexStart: number;
   /** Displayed number of local page zero. */
   readonly pageNumberStart?: number;
-  /**
-   * The displayed number of the sheet that a continued section joins. Local page 0 is that
-   * sheet, so it keeps the side of the host number, also when the section restarts numbering
-   * (`w:pgNumType/@w:start`, CT_PageNumber, ECMA-376 Part 1, 17.6.12).
-   */
-  readonly hostPageNumber?: number;
-  /** The section-local page that shows the `first` variant (`headerFooterVariantFor`). */
-  readonly titlePageIndex?: number;
   /** Content width the stories were laid out at. */
   readonly contentWidth: number;
   /** This section's per-page content insets, by section-local index. */
@@ -54,10 +46,6 @@ export interface SectionPageFurnitureInputs {
 }
 
 export interface SectionPageFurniture {
-  /** The sheet rectangle for section-local `index`, including the scroll-surface gutter. */
-  pageBox(index: number): LayoutBox;
-  /** The variant page `index` shows — the same resolution its content box was derived from. */
-  variantFor(index: number): HeaderFooterVariantName;
   /** The placed header or footer record for section-local `index` on `box`. */
   furnitureFor(
     kind: 'header' | 'footer',
@@ -67,7 +55,7 @@ export interface SectionPageFurniture {
   /** The content box and the borders of page `index`. */
   shellAt(index: number): SheetShell;
   /** The wrap zones the header and footer of section-local page `index` lay over its body. */
-  furnitureZonesFor(index: number, omitHidden?: boolean): readonly ExclusionZone[];
+  furnitureZonesFor(index: number): readonly ExclusionZone[];
 }
 
 /** Everything a placed header or footer story reads, and nothing from the pass that placed it. */
@@ -146,6 +134,7 @@ export function createSectionPageFurniture(
 ): SectionPageFurniture {
   const { furniture, geometry, headerDistance, footerDistance, pageIndexStart } = inputs;
 
+  /** The sheet rectangle for section-local `index`, including the scroll-surface gutter. */
   const pageBox = (index: number): LayoutBox => ({
     x: 0,
     y: index * (geometry.height + SHEET_GUTTER_PT),
@@ -160,13 +149,10 @@ export function createSectionPageFurniture(
    * borders of one page all take the same side.
    */
   const geometryAt = (index: number): PageGeometry =>
-    geometryOnPage(
-      geometry,
-      (index === 0 ? inputs.hostPageNumber : undefined) ?? firstPageNumber + index
-    );
+    geometryOnPage(geometry, firstPageNumber + index);
 
   const variantFor = (index: number): HeaderFooterVariantName =>
-    headerFooterVariantFor(furniture, firstPageNumber, index, inputs.titlePageIndex);
+    headerFooterVariantFor(furniture, firstPageNumber, index);
 
   const furnitureFor = (
     kind: 'header' | 'footer',
@@ -231,27 +217,23 @@ export function createSectionPageFurniture(
 
   /**
    * The wrap zones the header and footer of local page `index` lay over its body, resolved on
-   * the page being filled so newly minted pages wrap too. `omitHidden` leaves out hidden
-   * records (`refusalYieldsHiddenFurniture`).
+   * the page being filled so newly minted pages wrap too.
    */
-  const furnitureZonesFor = (index: number, omitHidden = false): readonly ExclusionZone[] => {
+  const furnitureZonesFor = (index: number): readonly ExclusionZone[] => {
     const box = pageBox(index);
     const insets = inputs.insetsFor(index);
-    return furnitureDrawingExclusionsForPage(
-      {
-        box,
-        contentBox: {
-          x: box.x + geometryAt(index).margin.left,
-          y: box.y + insets.top,
-          width: inputs.contentWidth,
-          height: insets.height,
-        },
-        header: furnitureFor('header', index, box),
-        footer: furnitureFor('footer', index, box),
+    return furnitureDrawingExclusionsForPage({
+      box,
+      contentBox: {
+        x: box.x + geometryAt(index).margin.left,
+        y: box.y + insets.top,
+        width: inputs.contentWidth,
+        height: insets.height,
       },
-      omitHidden
-    );
+      header: furnitureFor('header', index, box),
+      footer: furnitureFor('footer', index, box),
+    });
   };
 
-  return { pageBox, variantFor, furnitureFor, shellAt, furnitureZonesFor };
+  return { furnitureFor, shellAt, furnitureZonesFor };
 }

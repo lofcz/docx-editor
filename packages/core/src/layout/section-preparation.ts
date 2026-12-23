@@ -1,8 +1,6 @@
 import { withDrawingContext } from './layout-cache.ts';
 import type { BlockLayoutOptions } from './semantic-layout-options.ts';
 import { drainLayoutSteps } from './layout-steps.ts';
-import { drawingInputsUnchangedByTextEdit } from './drawing-text-only-change.ts';
-import type { SectionPrepass } from './section-prepass-types.ts';
 import {
   baseBodyProjectionEpoch,
   bodyFlowProjectionEpoch,
@@ -78,17 +76,6 @@ export function sameSectionParagraphOrder<
       );
     })
   );
-}
-
-/** A list edit can keep the lazy wrap ranks when paragraph order stays the same. */
-export function paragraphOrderMemo(
-  previous: SectionPrepass | null | undefined,
-  bodies: SectionPrepass['bodies']
-): SectionPrepass['paragraphDocumentOrder'] {
-  return previous &&
-    sameSectionParagraphOrder(previous.bodies, bodies, drawingInputsUnchangedByTextEdit)
-    ? previous.paragraphDocumentOrder
-    : {};
 }
 
 export function prepassEpochs(

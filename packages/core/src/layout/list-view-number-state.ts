@@ -51,11 +51,6 @@ export function carryViewNumber(from: ResolvedListItem, to: ResolvedListItem): v
   if (view) viewNumbers.set(to, view);
 }
 
-/** Whether `item` shows the numbers of the revision views rather than its own counter. */
-export function showsViewNumber(item: ResolvedListItem): boolean {
-  return viewNumbers.has(item);
-}
-
 /** The marker text of `view`: its sides in logical order. */
 export function viewNumberText(view: ViewNumber): string {
   return (view.removed?.text ?? '') + (view.added?.text ?? '');

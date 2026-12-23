@@ -188,7 +188,7 @@ import {
   type PendingLine,
 } from './pending-line.ts';
 export { coalesceIdeographicSpans, frozenLine, type PendingLine } from './pending-line.ts';
-export { pendingLineFlowExtent, pendingLineFlowExtentAtPlacement } from './pending-line.ts';
+export { pendingLineFlowExtentAtPlacement } from './pending-line.ts';
 
 export { indentTwips, MAX_PARAGRAPH_INDENT_TWIPS, paragraphIndent } from './paragraph-indent.ts';
 

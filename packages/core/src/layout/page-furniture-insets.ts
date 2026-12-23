@@ -74,23 +74,6 @@ export interface PageContentInsetInputs {
   readonly pageIndexStart: number;
   /** Displayed number of local page zero, before adding later pages. */
   readonly pageNumberStart?: number;
-  /**
-   * The content box local page 0 must flow against when this section CONTINUES the previous
-   * one's sheet, instead of opening one of its own.
-   *
-   * A `continuous` section's local page 0 is physically the previous section's last sheet: the
-   * orchestrator appends the fragments to that page and drops this section's shell, keeping the
-   * host's `contentBox`. So the variant this section would resolve for its own first page says
-   * nothing about the box the fragments land in — and when both sections carry `w:titlePg`, the
-   * host resolves `default` while this section resolves `first`, a taller box, and the flow
-   * packs content past the host sheet's content bottom into the bottom margin.
-   *
-   * Passing the host's own insets makes the shared sheet one box for both flows, whatever
-   * either section's variants say.
-   */
-  readonly continuedPageInsets?: PageContentInsets;
-  /** The section-local page that shows the `first` variant; see {@link headerFooterVariantFor}. */
-  readonly titlePageIndex?: number;
 }
 
 /**
@@ -99,17 +82,13 @@ export interface PageContentInsetInputs {
  * `w:titlePg` is a property of the SECTION, so its first page is the section's own first — the
  * local index. Alternating variants use displayed page numbering, including section restarts.
  * The physical document index remains separate for source-addressed header drawings.
- * `titlePageIndex` is 1 for a continued section that puts none of its content on its host
- * sheet: its first own sheet is then its first page.
  */
 export function headerFooterVariantFor(
   furniture: PageFurniture | undefined,
   pageNumberStart: number,
-  index: number,
-  titlePageIndex = 0
+  index: number
 ): HeaderFooterVariantName {
-  if (furniture && headerFooterVariantCanPaint(furniture, 'first') && index === titlePageIndex)
-    return 'first';
+  if (furniture && headerFooterVariantCanPaint(furniture, 'first') && index === 0) return 'first';
   if (
     furniture &&
     headerFooterVariantCanPaint(furniture, 'even') &&
@@ -145,13 +124,10 @@ export function createPageContentInsets(
       ? marginInset(margin)
       : Math.max(margin, story ? distance + furnitureStoryHeight(story, pageNumber, pageCount) : 0);
   return (index: number): PageContentInsets => {
-    // Local page 0 of a continued section is the host's sheet, not this section's first page.
-    if (index === 0 && inputs.continuedPageInsets) return inputs.continuedPageInsets;
     const variant = headerFooterVariantFor(
       furniture,
       inputs.pageNumberStart ?? inputs.pageIndexStart + 1,
-      index,
-      inputs.titlePageIndex
+      index
     );
     const pageNumber = (inputs.pageNumberStart ?? inputs.pageIndexStart + 1) + index;
     // A count-sized story whose PAGE field also moves its height is sized page by page.

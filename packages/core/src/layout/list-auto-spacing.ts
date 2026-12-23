@@ -4,7 +4,6 @@ import { flowNeighbourStyle } from './contextual-paragraph-spacing.ts';
 import { paragraphSpacing, type ParagraphSpacing } from './paragraph-style.ts';
 import { resolveParagraphLayoutInputs, type StyleCascadeTable } from './style-cascade.ts';
 import { styleSeparatorMembersOf } from './style-separator-group.ts';
-import { extendedFlowKey } from './flow-key-intern.ts';
 
 type SpacingBlock =
   | {
@@ -258,25 +257,3 @@ function contextualAfterAbove(
     : 0;
 }
 
-/**
- * Neighbor changes must invalidate placement before keep-next folds consume the keys.
- *
- * A paragraph under a contextual-spacing paragraph also folds its spacing: its space before
- * depends on the space after above, see {@link resolveListAutoSpacing}.
- */
-export function listAutoSpacingFlowKeys(keys: string[], blocks: readonly SpacingBlock[]): string[] {
-  let flow = keys;
-  blocks.forEach((block, index) => {
-    if (block.kind !== 'paragraph') return;
-    const above = blocks[index - 1];
-    const underContextual = above?.kind === 'paragraph' && above.contextualSpacing;
-    if (block.listItem === undefined && !underContextual) return;
-    if (flow === keys) flow = [...keys];
-    flow[index] = extendedFlowKey(
-      flow[index]!,
-      '~ls~',
-      `${block.spacing.before},${block.spacing.after}`
-    );
-  });
-  return flow;
-}

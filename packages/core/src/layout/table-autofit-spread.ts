@@ -1,6 +1,6 @@
 // How an autofit table with a preferred width on every column settles: from those preferred
 // widths, not from the grid the width resolver already scaled to the table's width.
-import type { SemanticTableCell, SemanticTableStructure } from './semantic-table.ts';
+import type { SemanticTableStructure } from './semantic-table.ts';
 import {
   contentSizedWidths,
   equalShareWidenedWidths,
@@ -8,27 +8,7 @@ import {
 } from './table-autofit-distribution.ts';
 import { columnsAroundCells, spacedCellWidths, spacingGapsPt } from './table-cell-spacing.ts';
 import type { AutofitColumnContent } from './table-autofit-column-content.ts';
-import { cellContentInsets } from './table-cell-geometry.ts';
 import { contentAlignedReachPt, leadingIndentPt } from './table-origin.ts';
-
-/**
- * The cell's horizontal insets after widening. A narrow table may share its grid lines or
- * keep legacy content alignment, and widening can end either; the larger insets of the two
- * geometries keep the word that widened the column whole in both.
- */
-export function widenedCellInsets(
-  cell: SemanticTableCell,
-  collapsed: boolean,
-  current: { readonly left: number; readonly right: number }
-) {
-  if (!cell.centeredSideRules && !cell.legacyContentAlignment) return current;
-  const { centeredSideRules: _centered, legacyContentAlignment: _legacy, ...plain } = cell;
-  const fullStroke = cellContentInsets(plain, collapsed);
-  return {
-    left: Math.max(current.left, fullStroke.left),
-    right: Math.max(current.right, fullStroke.right),
-  };
-}
 
 /**
  * How far a resolved column may stray from its scaled preferred width: one twip, the unit

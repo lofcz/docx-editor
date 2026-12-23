@@ -12,7 +12,6 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import type { ResolvedListItem } from './list-resolve.ts';
 import type { ParagraphKeeps } from './pagination-keeps.ts';
-import type { PreparedBlock } from './section-prepass-types.ts';
 import { resolveParagraphLayoutInputs, type StyleCascadeTable } from './style-cascade.ts';
 
 /** Upper bound for one reservation: a few pages. Larger answers are host bugs. */
@@ -208,24 +207,6 @@ export function paragraphReservation(
 }
 
 /**
- * The host room of the prepared paragraphs, for the height a keep-with-next chain needs. A
- * widget's own height counts as padding below the paragraph that reserves it, so what keeps
- * with the widget moves on together with it.
- */
-export function preparedInsetAt(
-  reservations: BlockReservations | undefined,
-  prepared: readonly PreparedBlock[]
-): (index: number) => { readonly top?: number; readonly bottom?: number } | undefined {
-  return (index) => {
-    const block = prepared[index];
-    if (block?.kind !== 'paragraph') return undefined;
-    const inset = reservations?.insetOf?.(block.paragraph.id);
-    const after = reservedAfterOf(reservations, block.paragraph.id);
-    return after > 0 ? { top: inset?.top, bottom: (inset?.bottom ?? 0) + after } : inset;
-  };
-}
-
-/**
  * The keeps of a paragraph in the live view. The paragraphs one widget covers stay on one page,
  * as `w:keepLines` and `w:keepNext` (CT_OnOff, ECMA-376 Part 1 §17.3.1.14 and §17.3.1.15) would
  * hold them: the widget is painted once, and a paragraph left behind would show its own text.
@@ -282,25 +263,6 @@ export function closingRoom(
 ): number {
   if (room.bottom <= 0 || room.after > 0) return 0;
   return (lastLine?.height ?? 0) + room.bottom <= pageHeight() ? room.bottom : 0;
-}
-
-/**
- * The extent a paragraph needs on the page to keep its host room with it. When the paragraph
- * and its widget fit an empty page but not the rest of this one, both move on, as Word moves
- * the line of an inline picture. Larger widgets stay, and their room clips at the page end.
- * Padding alone belongs to the last line (`closingRoom`), so more than one line can split.
- */
-export function neededWithRoom(
-  needed: number,
-  room: ParagraphRoom,
-  opening: number,
-  lines: readonly { readonly height: number }[],
-  pageHeight: () => number
-): number {
-  const reserved = room.after + room.bottom;
-  if (reserved <= 0 || (room.after <= 0 && lines.length > 1)) return needed;
-  const whole = opening + lines.reduce((sum, line) => sum + line.height, 0) + reserved;
-  return whole <= pageHeight() ? Math.max(needed, whole) : needed;
 }
 
 /**

@@ -55,9 +55,6 @@ export const MAX_NOTE_FRAGMENTS = 512;
 /** Default separator rule height when the document supplies no separator note. */
 export const DEFAULT_NOTE_SEPARATOR_HEIGHT_PT = 6;
 
-/** Legacy proportional separator width. @deprecated Rules use a 144pt width, capped by the content band. */
-export const DEFAULT_NOTE_SEPARATOR_WIDTH_RATIO = 1 / 3;
-
 /**
  * Why note layout stopped short and fell back.
  *

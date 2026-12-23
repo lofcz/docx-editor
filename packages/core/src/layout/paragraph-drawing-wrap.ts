@@ -462,22 +462,6 @@ export function createParagraphDrawingWrap(options: {
   };
 }
 
-/** Where and how a body paragraph breaks, past its entry. */
-export interface ParagraphBreakAt {
-  /** The model offset the break starts at, on a page after the paragraph's first. */
-  readonly startOffset?: number;
-  /** The paragraph top placement already chose, when it did. */
-  readonly placedParagraphStartY?: number;
-  /** The paragraph whose zones the break leaves out (`measure`'s break without them). */
-  readonly omittedAnchor?: string;
-  /**
-   * Whether placement keeps these lines and `measure` reads them. Only such a break may move
-   * the zones of the next paragraph's pictures; a lookahead break sees the zones an ordinary
-   * pass sees.
-   */
-  readonly placesLines?: boolean;
-}
-
 /** What a break needs to predict where the next paragraph's pictures land. */
 export interface FollowingBreak {
   /** The page the paragraph breaks on, in the coordinates the zones of that page use. */

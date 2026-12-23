@@ -39,7 +39,6 @@ import {
 } from './field-projection.ts';
 import { framedTokenJoin, type ParagraphLayoutCache } from './layout-cache.ts';
 import type { PendingLine } from './paragraph-flow.ts';
-import { pushDrawingRecordResourceTokens } from './drawing-resource-keys.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
 import type { RevisionDisplayMode } from './revision-projection.ts';
 import type { AnchoredDrawingRecord } from './drawing-layout.ts';
@@ -54,11 +53,7 @@ import { sortStoryDrawingsForPaint } from './drawing-overlap.ts';
 import { storyDrawingWrapZones } from './hf-cell-anchor-wrap.ts';
 import { flowBlocksInBox } from './semantic-table-layout.ts';
 import { noteUnsettledExclusionReflow } from './unsettled-exclusion-layout.ts';
-import {
-  forEachStoryDrawing,
-  forEachStoryParagraphFragment,
-  ownedTextboxStories,
-} from './semantic-record-queries.ts';
+import { forEachStoryParagraphFragment } from './semantic-record-queries.ts';
 import { withResolvedListItems, type ResolvedListItem } from './list-resolve.ts';
 import type { ListCounterSnapshot } from './list-counters.ts';
 import type { NumberingIndex } from './numbering-index.ts';
@@ -844,111 +839,3 @@ export function storyListMarkerToken(story: HeaderFooterStoryLayout): string {
   return token;
 }
 
-/**
- * Memoized per story object: a story layout is immutable, and `hfStoryMemo` keeps the
- * object identity stable across passes, so the walk would otherwise repeat per section per
- * layout pass on the keystroke path.
- */
-const storyDrawingResourceTokens = new WeakMap<HeaderFooterStoryLayout, string>();
-
-/**
- * Resource identity of every image a header/footer story paints.
- *
- * Part of the session context, because the rest of what identifies a story — `contentKey`
- * and `flowHeight` — describes the AUTHORED part, and neither moves when an image finishes
- * decoding: the extent is authored, so the story is exactly as tall with a pending picture
- * as with a ready one. Without this the unchanged-pass early exit finds every key equal and
- * returns the previous pages BY IDENTITY, furniture included, so a header or footer image
- * stays a "loading" placeholder for the rest of the session — nothing will invalidate it
- * again. Body drawings have no such gap; they ride the per-paragraph flow keys.
- *
- * Walks with {@link forEachStoryDrawing}, which descends into each anchored drawing's
- * text-box story: a picture inside a `wps:txbx` in a header settles on the same
- * asynchronous clock as a direct one, so its resource has to move this token too.
- *
- * CLIPPED drawings ride along (#467). This token is computed from the BASELINE story, and
- * `layoutTextboxStory` drops fragments below the box's content height — while a
- * `withPageContext` projection of the same story can wrap differently (PAGE digits) and
- * paint a drawing the baseline clipped out. Painted plus clipped is the story's full source
- * set, a superset of what any projection paints, so a settle always moves this token no
- * matter which projection shows the picture.
- */
-export function storyDrawingResourceToken(story: HeaderFooterStoryLayout): string {
-  const cached = storyDrawingResourceTokens.get(story);
-  if (cached !== undefined) return cached;
-  const tokens: string[] = [];
-  forEachStoryDrawing(story, (drawing) => {
-    pushDrawingRecordResourceTokens(drawing, tokens);
-    for (const owned of ownedTextboxStories(drawing)) {
-      const clipped = owned.story.clippedResourceToken;
-      if (clipped) tokens.push(`clip:${clipped}`);
-    }
-  });
-  // Empty for the overwhelmingly common story with no pictures, so the context string for a
-  // plain header is byte-for-byte what it was. Length-framed: resource keys embed
-  // relationship ids and part names read verbatim from the file, and the clip token is
-  // itself a framed list, so no separator — printable or NUL — stays unforgeable.
-  const token = tokens.length === 0 ? '' : `!${framedTokenJoin(tokens)}`;
-  storyDrawingResourceTokens.set(story, token);
-  return token;
-}
-
-/**
- * One framed furniture story entry — shared by `furnitureLayoutContext` here and the
- * multi-section `furnitureStoryEntries` fingerprint, so a rider token added to one reuse
- * key can never be forgotten by the other. `contentKey` describes the AUTHORED part, so the
- * drawing-resource and list-marker tokens ride along for everything a story resolves from
- * ANOTHER part; without them a reused section keeps a stale header.
- */
-export function framedStoryEntry(label: string, story: HeaderFooterStoryLayout): string {
-  return framedTokenJoin([
-    label,
-    String(story.flowHeight),
-    // Published pages carry the story's relationship id, so a rewrite that only renames it
-    // must not hand back pages showing the old one.
-    story.rId ?? '',
-    story.contentKey,
-    story.projectionEpoch ?? '',
-    storyDrawingResourceToken(story),
-    storyListMarkerToken(story),
-  ]);
-}
-
-/**
- * The furniture slice of a section's layout-session context: distances and flags, then each
- * variant's flow height, content key and drawing-resource token — everything a header or
- * footer edit can move that the body flow would not otherwise notice.
- */
-export function furnitureLayoutContext(
-  furniture:
-    | {
-        readonly titlePage?: boolean;
-        readonly evenAndOddHeaders?: boolean;
-        readonly headers: ReadonlyMap<string, HeaderFooterStoryLayout>;
-        readonly footers: ReadonlyMap<string, HeaderFooterStoryLayout>;
-      }
-    | undefined,
-  headerDistance: number,
-  footerDistance: number,
-  /** The section-local page that shows the `first` variant (`headerFooterVariantFor`). */
-  titlePageIndex = 0
-): string {
-  if (!furniture) return '';
-  // Length-framed fields, entries, and sections: the marker token embeds expanded
-  // `w:lvlText` and the resource token embeds relationship-derived identity, so any
-  // separator boundary the content can reproduce would let one variant's file-controlled
-  // text forge another variant's entry and reuse pages showing the stale variant.
-  const stories = (prefix: string, source: ReadonlyMap<string, HeaderFooterStoryLayout>) =>
-    framedTokenJoin(
-      [...source].map(([variant, story]) => framedStoryEntry(`${prefix}${variant}`, story)).sort()
-    );
-  return (
-    `|hf:${headerDistance},${footerDistance},${furniture.titlePage ? 1 + titlePageIndex : 0}${furniture.evenAndOddHeaders ? 1 : 0};` +
-    framedTokenJoin([
-      stories('h', furniture.headers),
-      stories('f', furniture.footers),
-      // The page count a pass sizes its stories under (`furniture-page-count.ts`).
-      String((furniture as { readonly pageCount?: number }).pageCount ?? ''),
-    ])
-  );
-}

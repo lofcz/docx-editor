@@ -79,30 +79,6 @@ export interface PendingParagraphFrame {
   readonly sourceIndex: number;
 }
 
-/** Frames and their next ordinary anchor share flow dependencies, including intervening tables. */
-export function paragraphFrameFlowKeys(
-  keys: string[],
-  blocks: readonly { readonly kind: string; readonly frame?: ParagraphFrame }[]
-): string[] {
-  let out = keys;
-  let start = -1;
-  for (let index = 0; index <= blocks.length; index++) {
-    const block = blocks[index];
-    if (block?.frame && start < 0) start = index;
-    if (start < 0 || (block && (block.frame || block.kind !== 'paragraph'))) continue;
-    const end = Math.min(index, keys.length - 1);
-    // Bound each member key even when a reconstructed page has thousands of frames.
-    const token = sha256FontBytes(
-      new TextEncoder().encode(framedTokenJoin(keys.slice(start, end + 1)))
-    );
-    if (out === keys) out = [...keys];
-    for (let member = start; member <= end; member++)
-      out[member] = framedTokenJoin([keys[member]!, token]);
-    start = -1;
-  }
-  return out;
-}
-
 /** Immutable prefix shared by every checkpoint; one node per pending paragraph. */
 export interface PendingParagraphFrames {
   readonly item: PendingParagraphFrame;

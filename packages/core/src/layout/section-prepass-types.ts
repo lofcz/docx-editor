@@ -2,7 +2,6 @@
 // producer, and the section-wide results kept on the session between passes.
 import type { OoxmlElement, OoxmlProperty } from '@docx-editor.dev/core/store';
 import type { BlockReservations } from './block-reservations.ts';
-import type { FlowKeyIntern } from './flow-key-intern.ts';
 import type { ResolvedListItem } from './list-resolve.ts';
 import type { NumberingIndex } from './numbering-index.ts';
 import type { ParagraphKeeps } from './pagination-keeps.ts';
@@ -16,7 +15,6 @@ import type {
 import type { ResolvedTabStops } from './paragraph-tabs.ts';
 import type { StyleCascadeTable } from './style-cascade.ts';
 import type { PositionedTableFlowPolicy } from './table-float-exclusion.ts';
-import type { TerminalTextTableGroup } from './terminal-table-anchor.ts';
 
 /** Prepass results by block node, valid while the width and producer both hold. */
 export type PreparedBlock =
@@ -95,7 +93,6 @@ export interface SectionPrepass {
   /** Bare marks immediately before a recorded text boundary. */
   readonly savedMarks: ReadonlySet<number>;
   readonly keepsNext: boolean[];
-  readonly markerTexts: (string | undefined)[];
   readonly tocToken: string;
   /**
    * The story-wide REF values token. Compared WHOLE, like {@link tocToken} and for the same
@@ -104,9 +101,4 @@ export interface SectionPrepass {
    */
   readonly refToken: string;
   readonly flowKeys: string[];
-  /** {@link flowKeys} before the keep-chain fold: a kept head's key without its chain. */
-  readonly keepBaseKeys: string[];
-  /** The extended flow keys by base key and suffix, which the next pass answers from. */
-  readonly flowKeyIntern: FlowKeyIntern;
-  readonly terminalTextTables: TerminalTextTableGroup | undefined;
 }

@@ -18,7 +18,6 @@
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import { neighbourBlockStyle, type TableEdgeFlow } from './contextual-paragraph-spacing.ts';
 import { rowEndMarkStyle } from './row-end-mark-style.ts';
-import { extendedFlowKey } from './flow-key-intern.ts';
 import type { SemanticTableCell, SemanticTableRow } from './semantic-table.ts';
 import { changedRun } from './block-run.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
@@ -111,25 +110,6 @@ export function tableTopLeads(
   const result = differs || leads.size !== carried!.leads.size ? leads : carried!.leads;
   leadsOf.set(prepared, { styles, leads: result });
   return result;
-}
-
-/**
- * Flow keys that carry each body table's lead style, so an edit that restyles the paragraph
- * before a table re-places the table whose first row reads it.
- */
-export function tableLeadFlowKeys(
-  keys: string[],
-  prepared: readonly PreparedBlock[],
-  styles: StyleCascadeTable | undefined
-): string[] {
-  let flow = keys;
-  prepared.forEach((entry, index) => {
-    if (entry.kind !== 'table' || flow[index] === undefined) return;
-    const style = leadOf(prepared[index - 1], styles);
-    if (flow === keys) flow = [...keys];
-    flow[index] = extendedFlowKey(flow[index]!, '~tl~', style === undefined ? '-' : `=${style}`);
-  });
-  return flow;
 }
 
 /** The flow dependencies {@link withNestedTableLead} reads and replaces. */

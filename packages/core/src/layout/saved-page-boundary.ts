@@ -1,8 +1,6 @@
 import { WML_NAMESPACE_URI } from '@docx-editor.dev/core/store';
-import { extendedFlowKey } from './flow-key-intern.ts';
 import { paragraphBreaksBefore } from './paragraph-style.ts';
 import { isInertMarker } from './section-mark-break.ts';
-import type { PositionedTableAnchor } from './table-float-position.ts';
 import type { PreparedBlock } from './section-prepass-types.ts';
 
 /**
@@ -64,30 +62,3 @@ export function savedBreakAfterMark(
   );
 }
 
-/** Changing the opening run can also move the preceding empty paragraph. */
-export function savedBreakFlowKeys(
-  keys: string[],
-  prepared: readonly PreparedBlock[],
-  positioned: readonly PositionedTableAnchor[]
-): { keys: string[]; savedMarks: ReadonlySet<number> } {
-  const savedMarks = new Set<number>();
-  for (let i = 0; i + 1 < prepared.length; i++) {
-    const mark = prepared[i]!;
-    const spaceBefore = () => (mark.kind === 'paragraph' ? mark.spacing.before : 0);
-    if (savedBreakAfterMark(mark, prepared[i + 1], spaceBefore)) savedMarks.add(i);
-  }
-  // A floating table does not open the next line. Its anchor must also keep
-  // its own fit rule, even if the anchor paragraph contains no runs.
-  if (savedMarks.size && positioned.length) {
-    const anchors = new Set(positioned.map((item) => item.anchorId));
-    for (const item of positioned) savedMarks.delete(item.sourceIndex - 1);
-    for (const index of savedMarks) {
-      const before = prepared[index]!;
-      if (before.kind === 'paragraph' && anchors.has(before.paragraph.id)) savedMarks.delete(index);
-    }
-  }
-  if (!savedMarks.size) return { keys, savedMarks };
-  const flow = [...keys];
-  for (const i of savedMarks) flow[i] = extendedFlowKey(keys[i]!, '~savedBreak', '');
-  return { keys: flow, savedMarks };
-}

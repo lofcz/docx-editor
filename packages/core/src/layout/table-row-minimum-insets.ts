@@ -40,22 +40,6 @@ function takesRowMinimum(row: SemanticTableRow): boolean {
   );
 }
 
-/**
- * Stamps `minimumContentInsets` on the cells of every row that {@link takesRowMinimum},
- * resolved as if no cell in the table continued a vertical merge. Other rows, and tables
- * that pair no minimum with a merge, are returned by identity.
- */
-export function withRowMinimumContentInsets(
-  contentRows: readonly SemanticTableRow[],
-  visualRows: readonly SemanticTableRow[],
-  tableBorders: TableBorderBox,
-  columns: number,
-  collapsed: boolean
-): readonly SemanticTableRow[] {
-  if (!rowMinimumContentInsetsApply(visualRows)) return contentRows;
-  return stampRowMinimumContentInsets(contentRows, visualRows, tableBorders, columns, collapsed);
-}
-
 /** Whether the table pairs a row minimum with a vertical merge, so minimums are stamped. */
 export function rowMinimumContentInsetsApply(visualRows: readonly SemanticTableRow[]): boolean {
   return (

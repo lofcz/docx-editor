@@ -394,10 +394,3 @@ export function positionedFrameBottom(
   }
   return bottom;
 }
-
-/** Whether `previous` is a positioned frame (not a drop cap) that the next paragraph anchors. */
-export function anchorsFrames(
-  previous: { readonly kind: string; readonly frame?: ParagraphFrame } | undefined
-): boolean {
-  return previous?.kind === 'paragraph' && !!previous.frame && !previous.frame.dropCapLines;
-}
