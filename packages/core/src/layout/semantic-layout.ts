@@ -124,7 +124,7 @@ function* layoutInModeSteps(
       forgetOpeningPageRefs(options.session);
       projected = relabelListMarkers(projected, optionsWithLists.listItems, options.measurer);
     }
-    const pass = publishLayoutPass(projected, part, controls, allBlocks, sections, blocks);
+    const pass = publishLayoutPass(projected, part, controls, allBlocks, sections, blocks, known);
     carryLayoutReadCaches(layout, pass.published, pass.retained, known);
     if (options.session) options.session.previous = pass.retained;
     return pass.published;

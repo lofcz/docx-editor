@@ -5,7 +5,7 @@
 // between two paragraphs of one style, is read where two blocks meet.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
-import { changedRun, type BlockRun } from './block-run.ts';
+import { changedRun, withRun, type BlockRun } from './block-run.ts';
 import type { LayoutSteps } from './layout-steps.ts';
 import { resolveListAutoSpacing } from './list-auto-spacing.ts';
 import { numberedParagraphsOfBlock } from './list-block-paragraphs.ts';
@@ -13,7 +13,7 @@ import type { ResolvedListItem } from './list-resolve.ts';
 import { savedBreakAfterMark } from './saved-page-boundary.ts';
 import { blockReservationToken } from './block-reservations.ts';
 import { sectionPrepassInputsMatch, type SectionPrepassInputs } from './section-prepass-inputs.ts';
-import type { PreparedBlock, SectionPrepass } from './section-prepass-types.ts';
+import type { PreparedBlock } from './section-prepass-types.ts';
 
 type ListItems = ReadonlyMap<string, ResolvedListItem> | undefined;
 
@@ -26,8 +26,6 @@ export interface SectionBlocks extends SectionPrepassInputs {
   readonly savedMarks: number;
   /** The run that differs from an earlier version of `prepared` (see {@link preparedRun}). */
   readonly change: { readonly from: readonly PreparedBlock[]; readonly run: BlockRun } | null;
-  /** What the old driver reads of the whole section. It goes with the driver. */
-  driven?: SectionPrepass;
 }
 
 /** The run in which the blocks differ from those that a reader took before. */
@@ -127,7 +125,7 @@ export function* sectionBlocks(
     made.push(source.prepare(bodies[at]!));
   }
   const old = known?.prepared ?? [];
-  const prepared = known ? [...old.slice(0, run.from), ...made, ...old.slice(run.before)] : made;
+  const prepared = known ? withRun(old, run.from, run.before, made) : made;
   // The block before the run has another neighbour, and so has the block after it.
   const marksOf = (blocks: readonly PreparedBlock[], end: number): number =>
     savedMarksIn(blocks, run.from - 1, end + 1, source);

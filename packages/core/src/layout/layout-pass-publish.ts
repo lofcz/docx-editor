@@ -23,13 +23,22 @@ const withPageMarks = (
     allBlocks
   );
 
+/** Readers get the list that they have when it holds the same pages. */
+const onKnownList = (layout: SemanticLayout, known: SemanticLayout | undefined): SemanticLayout =>
+  known !== undefined &&
+  known.pages !== layout.pages &&
+  known.pages.length === layout.pages.length &&
+  layout.pages.every((page, index) => page === known.pages[index])
+    ? { ...layout, pages: known.pages }
+    : layout;
+
 /**
  * Publish a finished pass: section vertical alignment, content-control boundaries, and
  * section-break marks.
  *
  * `published` is what consumers read. `retained` is what the layout session keeps for the
  * next pass. It holds top-aligned pages, because the next pass flows against them and reuses
- * them; the two are the same layout when no page moves.
+ * them; the two are the same layout when no page moves. `known` is what the pass before retained.
  */
 export function publishLayoutPass(
   layout: SemanticLayout,
@@ -37,14 +46,15 @@ export function publishLayoutPass(
   controls: PassControls,
   allBlocks: readonly OoxmlElement[],
   sections: readonly DocumentSection[],
-  blocks: readonly OoxmlElement[]
+  blocks: readonly OoxmlElement[],
+  known?: SemanticLayout
 ): { readonly published: SemanticLayout; readonly retained: SemanticLayout } {
   const publish = (pages: SemanticLayout): SemanticLayout =>
     withPageMarks(pages, part, controls, allBlocks);
   // Align the RETAINED pages, not the raw ones: the next pass hands back the retained pages,
   // so the per-page alignment memo must be keyed on them, or every page moves and repaints
   // again on a pass that changed nothing.
-  const retained = publish(layout);
+  const retained = onKnownList(publish(layout), known);
   const aligned = alignSectionPagesVertically(retained, sections, blocks);
   return { published: aligned === retained ? retained : publish(aligned), retained };
 }
