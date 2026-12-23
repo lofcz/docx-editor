@@ -4,7 +4,6 @@ import { readOoxmlPart, type OoxmlElement, type OoxmlNode } from '@docx-editor.d
 import type { OoxmlProperty } from '../store/store/tree-op-types.ts';
 import { isDangerousKey } from '../store/package/safe-record.ts';
 import { styleOutlineLevel } from '../store/package/style-outline.ts';
-import type { TemplateProperties } from './linked-template-style.ts';
 import { propertiesOf } from './paragraph-flow.ts';
 
 const STYLE_ID_MAX = 128;
@@ -191,23 +190,12 @@ function isBuiltInNormalTable(node: OoxmlElement, type: string, name: string | u
 }
 
 export function readStyleDefinition(
-  node: OoxmlElement,
-  normal?: TemplateProperties
+  node: OoxmlElement
 ): (StyleDefinition & { isDefault: boolean }) | null {
   const identity = readStyleIdentity(node, LAYOUT_NAME_CAP);
   if (!identity) return null;
   const { styleId, type, name, basedOn, next, isDefault } = identity;
-  // ECMA-376 Part 1, 17.7.4.9, w:name (CT_String) identifies the built-in
-  // style across localized ids. Preserve custom w:style definitions
-  // (CT_Style, 17.7.4.17) and all definitions absent from the template.
-  const linked =
-    normal &&
-    type === 'paragraph' &&
-    name?.toLowerCase() === 'normal' &&
-    !isDefaultFlag(attributeValue(node, 'customStyle'))
-      ? normal
-      : undefined;
-  if (linked || isBuiltInNormalTable(node, type, name)) {
+  if (isBuiltInNormalTable(node, type, name)) {
     return {
       styleId,
       name,
@@ -216,10 +204,10 @@ export function readStyleDefinition(
       next,
       outlineLevel: null,
       isDefault,
-      paragraphProperties: linked?.paragraphProperties ?? [],
-      runProperties: linked?.runProperties ?? [],
+      paragraphProperties: [],
+      runProperties: [],
       paragraphPropertiesNode: undefined,
-      tablePropertiesNode: linked ? undefined : builtInNormalTableProperties(),
+      tablePropertiesNode: builtInNormalTableProperties(),
       tableRowPropertiesNode: undefined,
       conditionalTableFormats: new Map(),
     };
