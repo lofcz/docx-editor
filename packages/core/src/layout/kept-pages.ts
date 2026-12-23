@@ -21,6 +21,7 @@ import {
   CONTROL,
   DRAWING,
   FIELD,
+  FORMAT_CHANGE,
   MOVE_NODE,
   MOVE_START,
   NESTED_PARAGRAPH,
@@ -228,6 +229,9 @@ export class KeptPages {
     const now = findNode(after, paragraphId);
     if (was?.kind !== 'paragraph' || now?.kind !== 'paragraph') return 'not-in-flow';
     if (propertiesOf(was) !== propertiesOf(now)) return 'properties';
+    // One recorded change can reach over several paragraphs. The text that goes can be all that it
+    // changed, and then no other paragraph shows a mark for it.
+    if (paragraphContentFlags(was) & FORMAT_CHANGE) return 'projected';
     if (markRemovedInMode(now, displayMode, authorFilter)) return 'projected';
     if (
       (paragraphContentFlags(was) | paragraphContentFlags(now)) & OWN_LAYOUT ||

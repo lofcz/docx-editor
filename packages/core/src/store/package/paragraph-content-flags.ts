@@ -14,6 +14,8 @@ export const BREAK = 512;
 export const SYMBOL = 1024;
 /** A reference to a footnote or an endnote. */
 export const NOTE = 2048;
+/** A recorded change of formatting: `w:rPrChange` or `w:pPrChange` (17.13.5.31, 17.13.5.29). */
+export const FORMAT_CHANGE = 4096;
 /** Every flag: the answer for a node that is not a paragraph, or a scan that gave up. */
 const ALL =
   FIELD |
@@ -27,7 +29,8 @@ const ALL =
   CONTROL |
   BREAK |
   SYMBOL |
-  NOTE;
+  NOTE |
+  FORMAT_CHANGE;
 export const PARAGRAPH_FLAG_NODE_LIMIT = 4096;
 
 // w:moveFrom, w:moveTo (CT_RunTrackChange, §§17.13.5.22, 17.13.5.25),
@@ -91,6 +94,8 @@ export function paragraphContentFlags(paragraph: OoxmlNode): number {
       found |= NOTE;
     // A w:sym (CT_Sym, §17.3.3.30) names a face apart from w:rFonts.
     else if (node.localName === 'sym') found |= SYMBOL;
+    else if (node.localName === 'rPrChange' || node.localName === 'pPrChange')
+      found |= FORMAT_CHANGE;
     // Include generic w:sdt wrappers (CT_SdtRun, §17.5.2.31 and
     // CT_SdtBlock, §17.5.2.29) in the negative test for controls.
     if (node.kind === 'contentControl' || node.localName === 'sdt') found |= CONTROL;

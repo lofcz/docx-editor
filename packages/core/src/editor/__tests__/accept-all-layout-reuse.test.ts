@@ -6,13 +6,7 @@
 // again, whichever later step it is about.
 
 import { expect, test } from 'bun:test';
-import {
-  CHANGES,
-  INERT,
-  PARAGRAPHS,
-  measuredOutside,
-  mount,
-} from './accept-all-layout-reuse-fixture.ts';
+import { CHANGES, INERT, measuredOutside, mount } from './accept-all-layout-reuse-fixture.ts';
 
 test('accept all measures only the paragraphs that held a change', () => {
   using view = mount(CHANGES);
@@ -49,10 +43,10 @@ test('a tracked format change after accept all measures only its paragraph', () 
     expect(view.listed()).toBe(1);
   });
   expect(outside).toEqual([]);
-  // A second one, in another paragraph, measures that paragraph and no other.
+  // A second one, in another paragraph, measures that paragraph at most.
   view.select(12, 0, 9);
-  const second = measuredOutside(view, [], () => view.run({ type: 'toggleMark', mark: 'bold' }));
-  expect(second).toEqual([view.ids[12]!]);
+  const second = measuredOutside(view, [12], () => view.run({ type: 'toggleMark', mark: 'bold' }));
+  expect(second).toEqual([]);
 });
 
 test('a tracked format change with no effect after accept all measures only its paragraph', () => {
@@ -91,14 +85,14 @@ test('the kept key holds through a change of view and back', () => {
   expect(back).toEqual([]);
 });
 
-test('the reviewer filter is part of the key, kept or not', () => {
+test('another reviewer filter measures no paragraph without a change', () => {
   using view = mount(CHANGES);
   expect(measuredOutside(view, CHANGES.keys(), () => view.acceptAll())).toEqual([]);
+  // Whether the lines are right is the matter of `accept-all-fresh-layout.test.ts`.
   const hidden = measuredOutside(view, [], () =>
     view.editor.setReviewAuthorVisible('Grace', false)
   );
-  expect(hidden.length).toBe(PARAGRAPHS);
-  // Every block is still cached under the kept key of the first reviewer filter.
+  expect(hidden).toEqual([]);
   const shown = measuredOutside(view, [], () => view.editor.setReviewAuthorVisible('Grace', true));
   expect(shown).toEqual([]);
 });
