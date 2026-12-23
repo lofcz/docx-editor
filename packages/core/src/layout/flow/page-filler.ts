@@ -29,6 +29,11 @@ export interface FlowBlock {
    * drops of it is the filler's decision.
    */
   readonly space: { readonly before: number; readonly after: number };
+  /**
+   * Room that the view keeps around the block for a widget of the host: above it, for the widget
+   * after its last line, and below both. It belongs to the view, not to the box.
+   */
+  readonly room?: { readonly top: number; readonly after: number; readonly bottom: number };
   readonly section: string;
   /** First and last block of its section: rules for section marks and closing tables ask. */
   readonly opensSection: boolean;
