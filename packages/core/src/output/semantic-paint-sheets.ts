@@ -5,6 +5,7 @@
 
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import type { PageView } from '../layout/flow/layout-reader.ts';
+import { lateLinesOf } from '../layout/late-lines.ts';
 import {
   paragraphFragmentsOfBlocks,
   type BlockFragmentRecord,
@@ -37,10 +38,13 @@ export interface GrowingSheet {
 /** About how many elements a block paints: its lines, and the runs in them. */
 function weightOf(block: BlockFragmentRecord): number {
   let weight = 1;
-  for (const { lines } of block.kind === 'paragraph'
+  for (const paragraph of block.kind === 'paragraph'
     ? [block]
-    : paragraphFragmentsOfBlocks([block], true))
-    for (const line of lines) weight += 1 + line.spans.length;
+    : paragraphFragmentsOfBlocks([block], true)) {
+    const late = lateLinesOf(paragraph)?.source;
+    if (late) weight += late.count + late.spans();
+    else for (const line of paragraph.lines) weight += 1 + line.spans.length;
+  }
   return weight;
 }
 

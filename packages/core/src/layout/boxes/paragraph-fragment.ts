@@ -6,6 +6,7 @@
 import type { InlineDrawingRecord } from '../drawing-layout.ts';
 import { atKeptBreakY } from '../body-flow-helpers.ts';
 import { insetLeftOf } from '../block-reservations.ts';
+import { bodyLineId } from '../body-line-id.ts';
 import { placeBodyLine, type PlacedBodyLine } from '../body-line-placement.ts';
 import { isContentControlPlaceholder } from '../content-control-placeholder.ts';
 import { emptyParagraphStyleFields } from '../empty-paragraph-style.ts';
@@ -88,16 +89,16 @@ const uncut = (drawing: InlineDrawingRecord): InlineDrawingRecord => drawing;
 
 /** What the lines of the part hold beside text. */
 function contentOf({ lines, from, to }: ParagraphPart) {
-  let [pictures, equations, pageFields] = [false, false, false];
+  let [pictures, objects, pageFields] = [false, false, false];
   for (let at = from; at < to; at += 1) {
     const { drawings, spans } = lines[at]!;
     pictures ||= drawings.length > 0;
-    for (const { equation, fieldAtom } of spans) {
-      equations ||= equation !== undefined;
+    for (const { equation, unsupported, inlineWidget, fieldAtom } of spans) {
+      objects ||= equation !== undefined || unsupported !== undefined || inlineWidget !== undefined;
       pageFields ||= fieldAtom?.pageField !== undefined || fieldAtom?.pageRef !== undefined;
     }
   }
-  return { pictures, equations, pageFields };
+  return { hasOnlyText: !pictures && !objects, pictures, pageFields };
 }
 
 export function paragraphFragment(
@@ -140,6 +141,12 @@ export function paragraphFragment(
     });
   const source: LineSource = {
     count: to - from,
+    spans() {
+      let count = 0;
+      for (let at = from; at < to; at += 1) count += lines[at]!.spans.length;
+      return count;
+    },
+    lastId: () => bodyLineId(paragraphId, lines[to - 1]!.start, to - 1),
     holdsPageField: content.pageFields,
     bottomFrom(top) {
       let y = top;
@@ -304,9 +311,9 @@ export function paragraphFragment(
   if (merged) return { ...frame, lines: placeholder ? [] : merged };
   const fragment = placeholder
     ? { ...frame, lines: [] }
-    : content.pictures || content.equations
-      ? { ...frame, lines: source.at(linesTop) }
-      : withLateLines(frame, source, linesTop);
+    : content.hasOnlyText
+      ? withLateLines(frame, source, linesTop)
+      : { ...frame, lines: source.at(linesTop) };
   rememberSingleOwner(fragment);
   return fragment;
 }

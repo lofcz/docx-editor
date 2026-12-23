@@ -5,12 +5,18 @@
 // each span at its place, are only read where the text is painted, hit or selected. So
 // `ParagraphFragmentRecord.lines` of such a fragment makes them at the first read and keeps them.
 // A paragraph with a picture or an equation is no such fragment: its page asks how far they paint.
+// Neither is one with a widget or unsupported content, nor several paragraphs that a view shows as
+// one. So such a fragment holds the text of its paragraph and nothing else.
 
 import type { LineRecord, ParagraphFragmentRecord } from './semantic-records.ts';
 
 /** The lines of a fragment, for any top. */
 export interface LineSource {
   readonly count: number;
+  /** How many spans the lines have together. */
+  spans(): number;
+  /** The id of the last line. */
+  lastId(): string;
   /** A line shows a page number or the page of a reference. */
   readonly holdsPageField: boolean;
   /** The bottom of the last line when the first one stands at `top`. */

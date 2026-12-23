@@ -5,6 +5,7 @@
 // there by the line that holds it, including a line in a table cell.
 
 import type { AnchoredDrawingRecord, InlineDrawingRecord } from './drawing-layout.ts';
+import { lateLinesOf } from './late-lines.ts';
 import type { PageRecord } from './semantic-records.ts';
 import { paragraphFragmentsOfBlocks } from './semantic-record-queries.ts';
 
@@ -27,6 +28,7 @@ export function textboxDrawingsOnPage(page: PageRecord): readonly TextboxDrawing
   };
   for (const drawing of page.anchoredDrawings ?? []) add(drawing);
   for (const fragment of paragraphFragmentsOfBlocks(page.fragments, true)) {
+    if (lateLinesOf(fragment)) continue; // They hold text and no drawing.
     for (const line of fragment.lines) {
       for (const drawing of line.drawings ?? []) add(drawing);
     }

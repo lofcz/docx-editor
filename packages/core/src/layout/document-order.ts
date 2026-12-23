@@ -7,6 +7,7 @@
 
 import { fragmentParagraphs, logicalLineSegments } from './line-segments.ts';
 import { pagesOf } from './flow/view/pages-of-layout.ts';
+import { lateLinesOf } from './late-lines.ts';
 import { paragraphLinesFor } from './paragraph-lines.ts';
 import { noteAreaSeparators } from './note-area-boxes.ts';
 import { paragraphFragmentsOf, paragraphFragmentsOfBlocks } from './semantic-records.ts';
@@ -52,7 +53,10 @@ function pageOrder(page: PageRecord): readonly string[] {
     // A single w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) needs only its id.
     // A synthetic unsupported block can have no line segments. Leave it and
     // merged paragraphs to the logical line walk.
-    if (!fragment.lines[0]?.spans[0]?.unsupported && fragmentParagraphs(fragment).length === 1) {
+    if (
+      lateLinesOf(fragment) ||
+      (!fragment.lines[0]?.spans[0]?.unsupported && fragmentParagraphs(fragment).length === 1)
+    ) {
       if (!seen.has(fragment.paragraphId)) {
         seen.add(fragment.paragraphId);
         order.push(fragment.paragraphId);
@@ -238,7 +242,8 @@ export function everyStoryOrder(layout: SemanticLayout): string[] {
   const order: string[] = [];
   const take = (blocks: readonly BlockFragmentRecord[]): void => {
     for (const fragment of paragraphFragmentsOfBlocks(blocks)) {
-      for (const line of fragment.lines) {
+      const isOwn = lateLinesOf(fragment) !== undefined;
+      for (const line of isOwn ? [] : fragment.lines) {
         for (const segment of logicalLineSegments(line)) {
           if (seen.has(segment.paragraphId)) continue;
           seen.add(segment.paragraphId);
@@ -247,7 +252,7 @@ export function everyStoryOrder(layout: SemanticLayout): string[] {
       }
       // A paragraph with no lines still has a position; without this it compares as before
       // every other one, which puts a selection anchored in it at the top of its story.
-      if (fragment.lines.length === 0 && !seen.has(fragment.paragraphId)) {
+      if ((isOwn || fragment.lines.length === 0) && !seen.has(fragment.paragraphId)) {
         seen.add(fragment.paragraphId);
         order.push(fragment.paragraphId);
       }

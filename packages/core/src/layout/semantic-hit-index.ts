@@ -1,6 +1,7 @@
 // The per-layout index behind hit testing (`semantic-hit-test.ts`):
 // last lines, and the cell each empty cell occurrence resolves into.
 
+import { lateLinesOf } from './late-lines.ts';
 import type {
   BlockFragmentRecord,
   SemanticLayout,
@@ -57,9 +58,12 @@ export function hitIndex(layout: SemanticLayout): LayoutHitIndex {
         // letting it write here leaves every earlier page's copy looking like it soft-wrapped
         // — and the end of that line becomes unreachable.
         if (!inHeaderRepeat) {
-          for (const line of block.lines) {
-            lastLineIdOfParagraph.set(line.range.paragraphId, line.id);
-          }
+          const late = lateLinesOf(block);
+          if (late) lastLineIdOfParagraph.set(block.paragraphId, late.source.lastId());
+          else
+            for (const line of block.lines) {
+              lastLineIdOfParagraph.set(line.range.paragraphId, line.id);
+            }
         }
         continue;
       }

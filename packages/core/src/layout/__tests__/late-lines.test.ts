@@ -5,11 +5,14 @@ import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { bodyLinePlacementTestRecorder } from '../body-line-placement.ts';
 import { layoutSemanticDocument, type PageGeometry } from '../index.ts';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
+import { documentOrder, everyStoryOrder } from '../document-order.ts';
 import { lateLinesOf, lineCountOf } from '../late-lines.ts';
 import { createSessionBreakCache } from '../layout-cache.ts';
 import { createLayoutSession } from '../layout-session.ts';
 import { paragraphContentBounds } from '../paragraph-content-bounds.ts';
-import type { ParagraphFragmentRecord, SemanticLayout } from '../semantic-records.ts';
+import { hitIndex } from '../semantic-hit-index.ts';
+import type { PageRecord, ParagraphFragmentRecord, SemanticLayout } from '../semantic-records.ts';
+import { sheetWeight } from '../../output/semantic-paint-sheets.ts';
 
 const GEOMETRY: PageGeometry = {
   width: 300,
@@ -70,6 +73,27 @@ test('a layout places no line, and a read places the lines of its paragraph', ()
   expect(recorder.placed).toBe(lines.length);
 });
 
+test('questions about the whole document place no line', () => {
+  recorder = bodyLinePlacementTestRecorder();
+  const layout = lay(load('Opening.'), 1);
+  const order = documentOrder(layout);
+  const everywhere = everyStoryOrder(layout);
+  const weights = layout.pages.map(sheetWeight);
+  const { lastLineIdOfParagraph } = hitIndex(layout);
+  expect(recorder.placed).toBe(0);
+  // The same questions about pages with their lines at hand.
+  const withLines = (page: PageRecord): PageRecord => ({
+    ...page,
+    fragments: page.fragments.map((fragment) => ({ ...fragment })),
+  });
+  const plain = { ...layout, pages: layout.pages.map(withLines) };
+  expect(order).toHaveLength(25);
+  expect(documentOrder(plain)).toEqual(order);
+  expect(everyStoryOrder(plain)).toEqual(everywhere);
+  expect(plain.pages.map(sheetWeight)).toEqual(weights);
+  expect(hitIndex(plain).lastLineIdOfParagraph).toEqual(lastLineIdOfParagraph);
+});
+
 test('what a page knows without the lines is what the lines say', () => {
   for (const fragment of textOf(lay(load('Opening.'), 1))) {
     const { source, top } = lateLinesOf(fragment)!;
@@ -77,6 +101,8 @@ test('what a page knows without the lines is what the lines say', () => {
     const { lines, box, spacing } = fragment;
     const last = lines[lines.length - 1]!;
     expect(source.count).toBe(lines.length);
+    expect(source.spans()).toBe(lines.reduce((sum, { spans }) => sum + spans.length, 0));
+    expect(source.lastId()).toBe(last.id);
     expect(lines[0]!.box.y).toBe(top);
     expect(source.bottomFrom(top)).toBe(last.box.y + last.box.height);
     expect(box.y + box.height).toBeCloseTo(last.box.y + last.box.height + spacing.after, 6);

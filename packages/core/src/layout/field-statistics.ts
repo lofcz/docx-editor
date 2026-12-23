@@ -6,6 +6,7 @@ import { withFieldResultsMode } from '../store/package/field-result-mode.ts';
 import type { OoxmlElement } from '../store/package/ooxml-tree.ts';
 import { textSegmenter } from '../store/package/text-segments.ts';
 import { piecesOfParagraph } from './field-projection.ts';
+import { lineCountOf } from './late-lines.ts';
 import type { RevisionDisplayMode } from './revision-projection.ts';
 import { paragraphFragmentsOf } from './semantic-record-queries.ts';
 import type { SemanticLayout } from './semantic-records.ts';
@@ -72,8 +73,7 @@ export function bodyStatistics(
       }
       // A colon separates words, including in an authored time pattern. ICU
       // versions disagree on this boundary. Normalize it before segmentation.
-      for (const word of segmenter.segment(text.replaceAll(':', ' ')))
-        if (word.isWordLike) words++;
+      for (const word of segmenter.segment(text.replaceAll(':', ' '))) if (word.isWordLike) words++;
     }
     return {
       WORDS: words,
@@ -101,7 +101,7 @@ export function bodyStatistics(
         if (lines === undefined) {
           lines = 0;
           for (const page of layout.pages)
-            for (const p of paragraphFragmentsOf(page)) lines += p.lines.length;
+            for (const p of paragraphFragmentsOf(page)) lines += lineCountOf(p);
         }
         return String(lines);
       default:
