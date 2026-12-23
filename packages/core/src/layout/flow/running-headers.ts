@@ -22,8 +22,8 @@ import type { ResolvedListItem } from '../list-resolve.ts';
 import type { PageFurniture } from '../page-furniture-insets.ts';
 import { walkStoryParagraphs } from '../story-paragraph-walk.ts';
 import type { StyleCascadeTable } from '../style-cascade.ts';
-import { isEndNoteRun } from './end-notes.ts';
 import type { FlowBlock, PlacedBox } from './page-filler.ts';
+import { isPlainBox } from './plain-block.ts';
 
 /** The story as the headers read it. */
 export interface RunningStory {
@@ -165,8 +165,8 @@ export class RunningHeaders {
     }
   }
 
-  private occurrencesOf({ box, section }: FlowBlock): readonly Occurrence[] {
-    if (isEndNoteRun(section)) return [];
+  private occurrencesOf({ box }: FlowBlock): readonly Occurrence[] {
+    if (isPlainBox(box)) return [];
     const content = box.input.content as OoxmlElement;
     if (content.kind === 'paragraph') return paragraphOccurrences(content, this.settings);
     return [...walkStoryParagraphs([content])].flatMap((paragraph) =>

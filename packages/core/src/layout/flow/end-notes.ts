@@ -6,14 +6,12 @@
 // every paragraph, and a long run goes on over the pages like text. A page that starts inside
 // the run keeps the room of the continuation separator at its top (`endNoteTop`).
 
-import { parseNoteScopeId } from '../../store/package/note-nodes.ts';
-import type {
-  BlockBox,
-  BlockRules,
-  LineProfile,
-  ParagraphProfile,
-  SpacingFacts,
-} from '../boxes/block-box.ts';
+import { formatNoteScopeId, parseNoteScopeId } from '../../store/package/note-nodes.ts';
+import type { ParagraphProfile } from '../boxes/block-box.ts';
+import type { NotesLayoutInput } from '../note-layout-input.ts';
+import { footnotePropsFor } from '../note-marks.ts';
+import type { PageRefHit } from '../note-ref-hit.ts';
+import { endnotePropsFor } from '../section-endnotes.ts';
 import { blocksWithNoteMarks, type NoteMarks } from '../note-mark-projection.ts';
 import type { NoteBox } from '../boxes/note-boxes.ts';
 import { paragraphKeeps } from '../pagination-keeps.ts';
@@ -25,6 +23,7 @@ import type {
 } from '../semantic-records.ts';
 import type { FlowPlace } from './flow-token.ts';
 import type { FlowBlock, PlacedBox, SectionFlow } from './page-filler.ts';
+import { plainBox, plainParagraph } from './plain-block.ts';
 import { separatorRecord, type NotesPage, type NoteStories } from './note-stories.ts';
 
 /** The notes that stand together at the end of a section or of the document. */
@@ -41,64 +40,52 @@ export const endNoteRunId = (after: string, placement: EndNoteRun['placement']):
   `${placement}-notes:${after}`;
 export const isEndNoteRun = (section: string): boolean => /^(sectEnd|docEnd)-notes:/.test(section);
 
+/**
+ * The runs of a document, those of sections first: every endnote, and the footnotes whose section
+ * puts them at an end too (`w:footnotePr/w:pos`, CT_FtnPos, 17.11.21). In a run, notes stand in
+ * the order of their references. `sections` are the flow sections that have pages, by the number
+ * of the section in the document.
+ */
+export function endNoteRuns(
+  hits: readonly PageRefHit[],
+  input: NotesLayoutInput,
+  sections: ReadonlyMap<number, string>
+): readonly EndNoteRun[] {
+  const last = [...sections.values()].at(-1);
+  if (last === undefined) return [];
+  const runs = new Map<string, EndNoteRun & { readonly scopes: string[] }>();
+  for (const { noteKind, noteId, sectionIndex } of hits) {
+    const { pos } =
+      noteKind === 'footnote'
+        ? footnotePropsFor(input, sectionIndex)
+        : endnotePropsFor(input, sectionIndex);
+    if (pos !== 'sectEnd' && pos !== 'docEnd') continue;
+    const after = pos === 'sectEnd' ? (sections.get(sectionIndex) ?? last) : last;
+    const id = endNoteRunId(after, pos);
+    let run = runs.get(id);
+    if (!run) runs.set(id, (run = { id, after, placement: pos, scopes: [] }));
+    const scope = formatNoteScopeId(noteKind, noteId);
+    if (!run.scopes.includes(scope)) run.scopes.push(scope);
+  }
+  const isLast = ({ placement }: EndNoteRun): number => (placement === 'docEnd' ? 1 : 0);
+  return [...runs.values()].sort((left, right) => isLast(left) - isLast(right));
+}
+
 const SEPARATOR = 'separator';
 const blockId = (run: string, scope: string, block: string): string => `${run}/${scope}/${block}`;
-
-const NO_SPACING: SpacingFacts = {
-  contextual: false,
-  style: null,
-  opensWith: undefined,
-  closesWith: undefined,
-  list: null,
-  endsInList: false,
-  inList: { before: 0, after: 0 },
-  automaticBefore: false,
-  floats: false,
-};
-const PLAIN_RULES: BlockRules = {
-  spaceBefore: 0,
-  spaceAfter: 0,
-  spacing: NO_SPACING,
-  keepNext: false,
-  keepLines: false,
-  widowControl: false,
-  breakBefore: false,
-  closesSection: null,
-  groupKey: '',
-  fillKey: '',
-  borders: { top: 0, between: 0, betweenGap: 0, bottom: 0 },
-};
-
-const paragraph = (
-  offsets: readonly number[],
-  heights: readonly number[],
-  rules: Partial<BlockRules>
-): ParagraphProfile => ({
-  kind: 'paragraph',
-  lines: {
-    offsets: Int32Array.from(offsets),
-    heights: Float64Array.from(heights),
-    hangs: null,
-    topTrims: null,
-    flags: new Uint8Array(heights.length),
-  } satisfies LineProfile,
-  rules: { ...PLAIN_RULES, ...rules },
-  notes: [],
-  anchors: [],
-});
 
 /** A table of a note stands on one page, as one line. */
 function profileOf(fragment: BlockFragmentRecord): ParagraphProfile {
   const { box } = fragment;
   if (fragment.kind !== 'paragraph' || fragment.lines.length === 0)
-    return paragraph([0, 1], [box.height], {});
+    return plainParagraph([0, 1], [box.height], {});
   const { lines, props } = fragment;
   // Borders and the space before belong to the lines beside them, and the space after does not.
   const bottom = box.y + box.height - fragment.spacing.after;
   const tops = lines.map((line, at) => (at === 0 ? box.y : line.box.y));
   const heights = tops.map((top, at) => (tops[at + 1] ?? bottom) - top);
   const offsets = [...lines.map(({ range }) => range.start), lines[lines.length - 1]!.range.end];
-  return paragraph(offsets, heights, paragraphKeeps(props));
+  return plainParagraph(offsets, heights, paragraphKeeps(props));
 }
 
 const blockOf = (fragment: BlockFragmentRecord): string =>
@@ -121,7 +108,7 @@ export class EndNotes {
     const separator = {
       id: `${id}/${SEPARATOR}`,
       // The first line of a note stands with the separator above it.
-      box: boxOf(this, paragraph([0, 1], [flowHeight], { keepNext: true }), page.width),
+      box: plainBox(this, plainParagraph([0, 1], [flowHeight], { keepNext: true }), page.width),
       space: { before: 0, after: 0 },
     };
     const notes = scopes.flatMap((scope) => {
@@ -157,7 +144,7 @@ export class EndNotes {
       const isLast = at === fragments.length - 1;
       return {
         id: blockId(run, note.scope, blockOf(fragment)),
-        box: boxOf(fragment, profileOf(fragment), width),
+        box: plainBox(fragment, profileOf(fragment), width),
         space: {
           before,
           after:
@@ -266,12 +253,6 @@ export class EndNotes {
 
 const startOf = (fragment: BlockFragmentRecord): number =>
   fragment.kind === 'paragraph' ? fragment.range.start : 0;
-
-const boxOf = (content: object, profile: ParagraphProfile, widthPt: number): BlockBox => ({
-  input: { block: '', content, widthPt, environment: 'note' },
-  profile,
-  reads: [],
-});
 
 /** A run shares the sheet of its section, in one column over the width of the text area. */
 export const endNoteSection = (width: number, left: number): SectionFlow => ({

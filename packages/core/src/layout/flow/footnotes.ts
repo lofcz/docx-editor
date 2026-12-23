@@ -7,24 +7,32 @@ import { hasCompatibilityRule } from '../compatibility/compatibility-rules.ts';
 import { noteAreaKeepsNoticeRoom, placeContinuationNotice } from '../note-continuation-notice.ts';
 import { blocksWithNoteMarks, type NoteMarks } from '../note-mark-projection.ts';
 import type { LayoutBox, NoteAreaRecord } from '../semantic-records.ts';
+import type { EndNoteRun } from './end-notes.ts';
 import type { PlacedNotes } from './page-filler.ts';
 import type { PageNotes } from './fill/note-room.ts';
 import { separatorRecord, type NotesPage, type NoteStories } from './note-stories.ts';
 
 export class Footnotes {
-  constructor(private readonly stories: NoteStories) {}
+  private readonly elsewhere: ReadonlySet<string>;
+
+  /** Notes of `runs` stand at the end of a section or of the document, and not on the page. */
+  constructor(
+    private readonly stories: NoteStories,
+    runs: readonly EndNoteRun[] = []
+  ) {
+    this.elsewhere = new Set(runs.flatMap(({ scopes }) => scopes));
+  }
 
   on(page: NotesPage): PageNotes {
     const { stories } = this;
     const { compatibilityMode } = stories.input;
-    const stands = this.positionIn(page.section);
-    const collected = stands === 'sectEnd' || stands === 'docEnd';
+    const { elsewhere } = this;
     const heightOf = (kind: PlacedNotes['separator']) =>
       stories.separator(kind, 'footnote', page).flowHeight;
     return {
       height: page.height,
       oneColumn: page.oneColumn,
-      beneathText: stands === 'beneathText',
+      beneathText: this.positionIn(page.section) === 'beneathText',
       separators: {
         separator: heightOf('separator'),
         continuationSeparator: heightOf('continuationSeparator'),
@@ -36,7 +44,7 @@ export class Footnotes {
       keepsNoticeRoom: noteAreaKeepsNoticeRoom(compatibilityMode),
       tallRowsStay: hasCompatibilityRule(compatibilityMode, 'tallRowStaysWhole'),
       footnote: ({ note }: NoteReference) =>
-        collected || !note.startsWith('footnote:') ? null : stories.boxOf(note, page),
+        elsewhere.has(note) || !note.startsWith('footnote:') ? null : stories.boxOf(note, page),
       carried({ scope }) {
         const box = stories.boxOf(scope, page);
         if (!box) throw new Error(`No note ${scope}`);

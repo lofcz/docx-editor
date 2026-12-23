@@ -21,18 +21,13 @@ import { paragraphSectionIndexOf } from '../../note-paragraph-section-index.ts';
 import { collectBodyNoteReferences } from '../../note-reference-visibility.ts';
 import type { PageFurniture } from '../../semantic-layout.ts';
 import type { NoteAreaRecord } from '../../semantic-records.ts';
-import {
-  EndNotes,
-  endNoteRunId,
-  endNoteSection,
-  isEndNoteRun,
-  type EndNoteRun,
-} from '../end-notes.ts';
+import { EndNotes, endNoteRuns, endNoteSection, isEndNoteRun } from '../end-notes.ts';
 import { flowBlocks } from '../fill/__tests__/box-source.ts';
 import { Footnotes } from '../footnotes.ts';
 import { NoteStories, type NotesPage } from '../note-stories.ts';
 import { PageEnvironments, type PageSection } from '../page-environment.ts';
 import type { FlowBlock, FlowFacts } from '../page-filler.ts';
+import { emptySection } from '../plain-block.ts';
 import { storyPages } from './story-pages.ts';
 import { randomFrom } from './toy-story.ts';
 
@@ -57,7 +52,8 @@ function furnitureStory(kind: 'hdr' | 'ftr', name: string, lines: number) {
   return layoutHeaderFooterStory(part, width, measurer, 'test');
 }
 
-function document(seed: number) {
+/** `atEnd`: footnotes stand at the end of sections or of the document, as the only notes. */
+function document(seed: number, { atEnd = false, emptyEnd = false } = {}) {
   const random = randomFrom(seed);
   const share = (percent: number): boolean => random(100) < percent;
   const evenAndOddHeaders = share(50);
@@ -91,7 +87,7 @@ function document(seed: number) {
     const count = 1 + random(14);
     for (let at = 0; at < count; at += 1) {
       const spacing = `<w:spacing w:before="${random(3) * 60}" w:after="${random(3) * 80}"/>`;
-      const kind = share(15) ? 'endnote' : 'footnote';
+      const kind = share(15) && !atEnd ? 'endnote' : 'footnote';
       const text = run('words of text '.repeat(1 + random(12)));
       paragraphs.push(`<w:pPr>${spacing}#</w:pPr>${text}${share(25) ? reference(kind) : ''}`);
       sectionOf.push(section);
@@ -100,6 +96,11 @@ function document(seed: number) {
       section === sections - 1 ? -1 : paragraphs.length - 1,
       `<w:sectPr>${type ? `<w:type w:val="${type}"/>` : ''}<w:pgSz w:w="6000" w:h="${5000 + random(3) * 200}"/><w:pgMar w:top="300" w:right="200" w:bottom="300" w:left="200" w:header="100" w:footer="100"/>${share(30) ? `<w:pgNumType w:start="${random(9)}"/>` : ''}${titlePage ? '<w:titlePg/>' : ''}</w:sectPr>`
     );
+  }
+  if (emptyEnd) {
+    // The last paragraph ends its section, so the section after it holds nothing.
+    marks.set(paragraphs.length - 1, marks.get(-1)!);
+    furniture.push(furniture[0]!);
   }
   const body = (withSections: boolean): OoxmlPart =>
     load(
@@ -114,7 +115,7 @@ function document(seed: number) {
           `/word/${kind}s.xml`
         );
   const placement = share(50) ? ('sectEnd' as const) : ('docEnd' as const);
-  const footnotes = resolveFootnoteProperties();
+  const footnotes = resolveFootnoteProperties(atEnd ? { pos: placement } : undefined);
   const endnotes = resolveEndnoteProperties(undefined, { pos: placement });
   const input: NotesLayoutInput = {
     footnotesPart: notesPart('footnote'),
@@ -127,7 +128,7 @@ function document(seed: number) {
     compatibilityMode: 15,
     producer: 'notes',
   };
-  return { body, furniture, evenAndOddHeaders, sectionOf, input, placement };
+  return { body, furniture, evenAndOddHeaders, sectionOf, input };
 }
 
 const round = (value: number): number => Math.round(value * 1000) / 1000;
@@ -169,7 +170,7 @@ function oldPages({ body, furniture, evenAndOddHeaders, input }: ReturnType<type
 }
 
 function newPages(built: ReturnType<typeof document>) {
-  const { body, furniture, evenAndOddHeaders, sectionOf, input, placement } = built;
+  const { body, furniture, evenAndOddHeaders, sectionOf, input } = built;
   const part = body(true);
   const session = createLayoutSession();
   const listed = enumerateDocumentSections(part);
@@ -185,7 +186,9 @@ function newPages(built: ReturnType<typeof document>) {
     comparedDriver: true,
   });
   const stories = new NoteStories(input, marks);
-  const [footnotes, endNotes] = [new Footnotes(stories), new EndNotes(stories)];
+  const listedRuns = endNoteRuns(hits, input, new Map(furniture.map((_, at) => [at, `s${at}`])));
+  const runs = new Map(listedRuns.map((own) => [own.id, own]));
+  const [footnotes, endNotes] = [new Footnotes(stories, listedRuns), new EndNotes(stories)];
   const pageOf = (section: number, height: number): NotesPage => ({
     height,
     width,
@@ -194,8 +197,12 @@ function newPages(built: ReturnType<typeof document>) {
   });
   const text = flowBlocks(session, rules);
   const blocks: FlowBlock[] = [];
-  const runs = new Map<string, EndNoteRun>();
   const last = furniture.length - 1;
+  const addRuns = (section: number): void => {
+    for (const own of listedRuns)
+      if (own.after === `s${section}`)
+        blocks.push(...endNotes.blocksOf(own, pageOf(section, 1000)));
+  };
   for (const [at, block] of text.entries()) {
     const section = sectionOf[at]!;
     const [opensSection, closesSection] = [
@@ -221,22 +228,11 @@ function newPages(built: ReturnType<typeof document>) {
       opensSection,
       closesSection,
     });
-    if (!closesSection || (placement === 'docEnd' && section !== last)) continue;
-    const scopes = hits
-      .filter(
-        ({ noteKind, sectionIndex }) =>
-          noteKind === 'endnote' && (placement === 'docEnd' || sectionIndex === section)
-      )
-      .map(({ noteId }) => `endnote:${noteId}`);
-    if (scopes.length === 0) continue;
-    const own = {
-      id: endNoteRunId(`s${section}`, placement),
-      after: `s${section}`,
-      placement,
-      scopes,
-    };
-    runs.set(own.id, own);
-    blocks.push(...endNotes.blocksOf(own, pageOf(section, 1000)));
+    if (closesSection) addRuns(section);
+  }
+  if (sectionOf.at(-1) !== last) {
+    blocks.push(emptySection(`s${last}`, width));
+    addRuns(last);
   }
   const settings = { evenAndOddHeaders, mirrorMargins: false };
   const sections = new Map(
@@ -308,29 +304,42 @@ function newPages(built: ReturnType<typeof document>) {
  * - 'opens': the old driver left a line on a page without any part of its footnote.
  * - 'after notes': the first paragraph of a section stands below the endnotes of the one before,
  *   and not below its text, so only the space after the notes joins with its space before.
+ * - 'number': a sheet of endnotes makes the next page an even one, and the old driver kept the
+ *   header and the room that it had as an odd one.
+ * - 'own sheet': the rest of a section's endnotes stood on the sheet of the empty section after it.
  */
-const DIFFERS: Readonly<Record<number, 'opens' | 'after notes'>> = {
-  4: 'opens',
-  5: 'opens',
-  6: 'after notes',
-  8: 'after notes',
-  14: 'opens',
-  29: 'after notes',
-  34: 'opens',
-  36: 'opens',
-  37: 'opens',
-  44: 'after notes',
-  45: 'opens',
-  46: 'opens',
-  50: 'after notes',
-  58: 'after notes',
-};
+type Reason = 'opens' | 'after notes' | 'number' | 'own sheet';
 
-test('random documents have the pages of the old driver', () => {
-  for (let seed = 1; seed <= 60; seed += 1) {
-    const built = document(seed);
-    const [pages, old] = [newPages(built), oldPages(built)];
-    if (seed in DIFFERS) expect({ seed, pages }).not.toEqual({ seed, pages: old });
-    else expect({ seed, pages }).toEqual({ seed, pages: old });
-  }
-}, 120_000);
+const every = (seeds: readonly number[], reason: Reason): Record<number, Reason> =>
+  Object.fromEntries(seeds.map((seed) => [seed, reason]));
+
+const OPENS = every([4, 5, 14, 34, 36, 37, 45, 46], 'opens');
+const AFTER_NOTES = every([6, 8, 29, 44, 50, 58], 'after notes');
+
+const KINDS: readonly (readonly [
+  string,
+  Parameters<typeof document>[1],
+  Readonly<Record<number, Reason>>,
+])[] = [
+  ['random documents', {}, { ...OPENS, ...AFTER_NOTES }],
+  [
+    'documents with footnotes at the end of sections or of the document',
+    { atEnd: true },
+    { ...AFTER_NOTES, ...every([2, 7, 9, 13, 27, 31, 35, 41, 54], 'after notes'), 55: 'number' },
+  ],
+  [
+    'documents that end with an empty section',
+    { emptyEnd: true },
+    { ...OPENS, ...AFTER_NOTES, 21: 'own sheet' },
+  ],
+];
+
+for (const [name, how, differs] of KINDS)
+  test(`${name} have the pages of the old driver`, () => {
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const built = document(seed, how);
+      const [pages, old] = [newPages(built), oldPages(built)];
+      if (seed in differs) expect({ seed, pages }).not.toEqual({ seed, pages: old });
+      else expect({ seed, pages }).toEqual({ seed, pages: old });
+    }
+  }, 120_000);
