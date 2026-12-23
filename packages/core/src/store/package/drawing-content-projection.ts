@@ -6,7 +6,7 @@ import type { VectorShapePoint } from './drawing-vector-point.ts';
 import { readChartSummary, type DrawingChartSummary } from './chart-summary.ts';
 import { readChartexSummary } from './chartex-summary.ts';
 import type { DiagramPartResolver } from './diagram-parts.ts';
-import { projectDiagram } from './diagram-projection.ts';
+import { projectLockedCanvas, projectDiagram } from './diagram-projection.ts';
 import { projectCanvas } from './drawing-canvas-projection.ts';
 import { drawingRenderers } from './drawing-renderers.ts';
 import { readGroupPicture, type GroupPictureProjection } from './drawing-group-picture.ts';
@@ -123,6 +123,7 @@ export function projectDrawingContent(
     // A chart paints through an installed renderer; without one it keeps its placeholder.
     const diagram =
       projectDiagram(anchor, extent, ctx) ??
+      projectLockedCanvas(anchor, extent, ctx) ??
       drawingRenderers().chart?.(anchor, extent, {
         resolveChartPart: ctx.resolveDiagramParts?.chart,
         resolveChartexPart: ctx.resolveDiagramParts?.chartex,

@@ -71,8 +71,12 @@ function child(parent: OoxmlElement | null | undefined, namespaceUri: string, lo
 }
 
 /** A nested group's `a:xfrm` mapped onto its parent's space. Null when unsupported. */
-function groupTransform(group: OoxmlElement, parent: FrameTransform): FrameTransform | null {
-  const xfrm = child(child(group, DSP, 'grpSpPr'), A, 'xfrm');
+function groupTransform(
+  group: OoxmlElement,
+  parent: FrameTransform,
+  namespaceUri: string = DSP
+): FrameTransform | null {
+  const xfrm = child(child(group, namespaceUri, 'grpSpPr'), A, 'xfrm');
   if (!xfrm) return parent;
   if (shapeRotationDegrees(xfrm) !== 0) return null;
   for (const flag of ['flipH', 'flipV']) {
@@ -140,7 +144,7 @@ function backgroundComponent(
 
 /** The theme font slot and colour a shape's `dsp:style/a:fontRef` names. */
 function textDefaults(sp: OoxmlElement, context: DiagramProjectionContext): DrawingTextDefaults {
-  const fontRef = child(child(sp, DSP, 'style'), A, 'fontRef');
+  const fontRef = child(child(sp, sp.namespaceUri, 'style'), A, 'fontRef');
   const slot = fontRef ? schemaAttributeValue(fontRef.attributes, 'idx') : undefined;
   const colorNode = fontRef?.children.find(isElement);
   return {
@@ -159,7 +163,7 @@ function textFrame(
   readonly rotation: number;
 } | null {
   const txXfrm = child(sp, DSP, 'txXfrm');
-  const shapeXfrm = child(child(sp, DSP, 'spPr'), A, 'xfrm');
+  const shapeXfrm = child(child(sp, sp.namespaceUri, 'spPr'), A, 'xfrm');
   const shapeRotation = shapeRotationDegrees(shapeXfrm);
   if (shapeRotation === null) return null;
   if (!txXfrm) return { offset: shape.offset, extent: shape.extent, rotation: shapeRotation };
@@ -181,6 +185,8 @@ function textFrame(
 }
 
 interface WalkOutput {
+  /** The namespace of the shapes: `dsp` in a diagram, `a` in a locked canvas. */
+  readonly namespaceUri: string;
   readonly components: VectorShapeComponent[];
   readonly texts: GroupTextboxProjection[];
   shapes: number;
@@ -196,18 +202,19 @@ function walkShapes(
   context: DiagramProjectionContext
 ): boolean {
   for (const node of parent.children) {
-    if (!isElement(node) || node.namespaceUri !== DSP) continue;
+    if (!isElement(node) || node.namespaceUri !== out.namespaceUri) continue;
     if (node.localName === 'grpSp') {
       if (depth >= MAX_DIAGRAM_GROUP_DEPTH) return false;
-      const nested = groupTransform(node, transform);
+      const nested = groupTransform(node, transform, out.namespaceUri);
       if (!nested) return false;
       if (!walkShapes(node, nested, depth + 1, out, pointBudget, partName, context)) return false;
       continue;
     }
-    if (node.localName !== 'sp') continue;
+    if (node.localName !== 'sp' && node.localName !== 'cxnSp') continue;
     out.shapes += 1;
     if (out.shapes > MAX_DIAGRAM_SHAPES) return false;
-    const nonVisual = child(child(node, DSP, 'nvSpPr'), DSP, 'cNvPr');
+    const properties = node.localName === 'sp' ? 'nvSpPr' : 'nvCxnSpPr';
+    const nonVisual = child(child(node, out.namespaceUri, properties), out.namespaceUri, 'cNvPr');
     if (nonVisual && !schemaFlagIsUnset(schemaAttributeValue(nonVisual.attributes, 'hidden')))
       continue;
     const shape = childTransform(node);
@@ -234,7 +241,7 @@ function walkShapes(
         )
       );
     }
-    const txBody = child(node, DSP, 'txBody');
+    const txBody = child(node, DSP, 'txBody') ?? child(child(node, A, 'txSp'), A, 'txBody');
     if (!txBody) continue;
     const frame = textFrame(node, shape);
     if (!frame) return false;
@@ -441,11 +448,18 @@ function projectDiagramParts(
   if (!spTree) return null;
   const root = groupTransform(spTree, IDENTITY);
   if (!root) return null;
-  const out: WalkOutput = { components: [], texts: [], shapes: 0 };
+  const out: WalkOutput = { namespaceUri: DSP, components: [], texts: [], shapes: 0 };
   const background = backgroundComponent(dataModel, extent, context);
   if (background) out.components.push(background);
   const pointBudget = { remaining: MAX_DIAGRAM_POINTS };
   if (!walkShapes(spTree, root, 0, out, pointBudget, drawingPartName, context)) return null;
+  return shapesOf(out, extent);
+}
+
+function shapesOf(
+  out: WalkOutput,
+  extent: Readonly<{ cx: number; cy: number }>
+): DiagramProjection | null {
   if (out.components.length === 0 && out.texts.length === 0) return null;
   const subpathsEmu: (readonly Readonly<{ x: number; y: number }>[])[] = [];
   for (const component of out.components) {
@@ -467,3 +481,35 @@ function projectDiagramParts(
     groupTextboxes: out.texts.length ? Object.freeze(out.texts) : null,
   });
 }
+
+const LOCKED_CANVAS = 'http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas';
+
+/**
+ * The shapes and text of a locked canvas (`lc:lockedCanvas`, CT_GvmlGroupShape, ECMA-376 Part 1,
+ * 20.3.2.1): `a:sp` shapes with a DrawingML text body in `a:txSp`, in groups. Null when the
+ * drawing holds none, or a shape is outside the supported subset.
+ */
+export function projectLockedCanvas(
+  anchor: OoxmlElement,
+  extent: Readonly<{ cx: number; cy: number }>,
+  context: DiagramProjectionContext
+): DiagramProjection | null {
+  const canvas = child(findGraphicData(anchor), LOCKED_CANVAS, 'lockedCanvas');
+  if (!canvas || extent.cx <= 0 || extent.cy <= 0) return null;
+  const theme = themeKey(context);
+  const memo = CANVASES.get(anchor);
+  if (memo?.cx === extent.cx && memo.cy === extent.cy && memo.theme === theme) return memo.result;
+  const root = groupTransform(canvas, IDENTITY, A);
+  const out: WalkOutput = { namespaceUri: A, components: [], texts: [], shapes: 0 };
+  const budget = { remaining: MAX_DIAGRAM_POINTS };
+  const isRead = !!root && walkShapes(canvas, root, 0, out, budget, canvas.id, context);
+  const result = isRead ? shapesOf(out, extent) : null;
+  CANVASES.set(anchor, { cx: extent.cx, cy: extent.cy, theme, result });
+  return result;
+}
+
+/** One result per canvas, size and theme, as for diagrams: layout keys text by its identity. */
+const CANVASES = new WeakMap<
+  OoxmlElement,
+  Readonly<{ cx: number; cy: number; theme: string; result: DiagramProjection | null }>
+>();
