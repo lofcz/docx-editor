@@ -2189,7 +2189,7 @@ export function mountPaginatedSurface(
     pinSelection = true,
     anchoredTop?: number,
     caretPage?: number,
-    beside?: number
+    reach?: number
   ): ReadonlySet<number> | undefined {
     const set = visiblePageSet(
       container,
@@ -2197,7 +2197,7 @@ export function mountPaginatedSurface(
       pinSelection ? paintedSelection() : null,
       scale,
       anchoredTop,
-      beside
+      reach
     );
     const selectionPage = pinSelection
       ? (caretPage ?? selectionSync.selectionPageIndex())

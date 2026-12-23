@@ -252,7 +252,8 @@ export function viewportPage(
   return centerY < page.top + page.height ? page.index + 1 : Math.min(page.index + 2, pages.count);
 }
 
-const overscanPages = 1;
+/** How far beside the view sheets are built, so that a scroll meets text. In heights of the view. */
+const REACH = 1;
 const retainedNeighbors = 2;
 const SINGLE_PAGE_SET: ReadonlySet<number> = new Set([0]);
 const TWO_PAGE_SET: ReadonlySet<number> = new Set([0, 1]);
@@ -264,21 +265,22 @@ export function visiblePageSet(
   selection: SemanticSelection | null,
   scale: number,
   anchoredTop?: number,
-  /** Sheets beside the ones on the screen. */
-  beside = overscanPages
+  /** How far above and below the view a sheet counts, in heights of the view. */
+  reach = REACH
 ): ReadonlySet<number> | undefined {
   const scroller = surfaceScroller(container);
   if (!scroller) return undefined;
-  // With overscanPages = 1, every sheet of a 1- or 2-page document is always built when visible.
-  // Avoid per-keystroke getBoundingClientRect / clientHeight layout reads on short documents.
+  // A document of one or two sheets is always built whole, and its keys read no view.
   if (layout.pages.length === 1) return SINGLE_PAGE_SET;
   if (layout.pages.length === 2) return TWO_PAGE_SET;
   const height = scroller.clientHeight ?? 0;
   if (height === 0) return undefined;
-  const viewport =
+  const view =
     anchoredTop === undefined
       ? viewportInLayout(container, scroller, scale, height)
       : { top: anchoredTop, height: height / scale };
+  const top = Math.max(0, view.top - reach * view.height);
+  const viewport = { top, height: view.top + (1 + reach) * view.height - top };
   const pinned: number[] = [];
   const collapsed =
     selection !== null &&
@@ -293,7 +295,7 @@ export function visiblePageSet(
     const caret = caretAt(layout, position);
     if (caret) pinned.push(caret.pageIndex);
   }
-  return pagesToMaterialize({ layout, viewport, overscanPages: beside, pinnedPages: pinned });
+  return pagesToMaterialize({ layout, viewport, overscanPages: 0, pinnedPages: pinned });
 }
 
 /**
@@ -406,13 +408,9 @@ export function canScrollWithoutMeasuringPages(
   built: ReadonlySet<number> | undefined
 ): boolean {
   const pages = pagesOf(layout);
-  // At either document edge, even a one-pixel viewport keeps the visible sheet,
-  // its overscan, and up to retainedNeighbors sheets that are already painted.
-  if (
-    pages.count === 0 ||
-    pages.count > 1 + overscanPages + retainedNeighbors ||
-    built?.size !== pages.count
-  )
+  // At either document edge, even a one-pixel viewport keeps the visible sheet
+  // and up to retainedNeighbors sheets that are already painted.
+  if (pages.count === 0 || pages.count > 1 + retainedNeighbors || built?.size !== pages.count)
     return false;
   const { width } = pages.page(0)!.record.box;
   return [...built].every((index) => {
