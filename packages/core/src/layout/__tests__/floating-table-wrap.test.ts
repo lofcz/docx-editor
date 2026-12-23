@@ -6,7 +6,7 @@ import {
   layoutSemanticDocument,
 } from '../semantic-layout.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
-import { squareWrapZone } from './float-over-table-harness.ts';
+import { layoutContext, load, squareAnchorAtLeft } from './anchored-drawing-test-fixtures.ts';
 import { isOutOfFlowTableFragment } from '../table-float-position.ts';
 import type { PendingLine } from '../paragraph-flow.ts';
 import type { ParagraphFragmentRecord, TableFragmentRecord } from '../semantic-records.ts';
@@ -310,37 +310,30 @@ test('text-relative vertical alignments float at the anchor top and supersede of
 
 test('tables whose cells wrap around earlier drawings retain safe row pagination', () => {
   const text = 'word '.repeat(10);
-  const source = part(
-    p('Lead', '<w:spacing w:line="2000" w:lineRule="exact"/>') +
+  const emu = (points: number) => `"${points * 12_700}"`;
+  // A picture of 60 by 100 pt at the left, below the line that anchors it.
+  const picture = squareAnchorAtLeft({ text: 'Lead' })
+    .replace(
+      '<w:body><w:p>',
+      '<w:body><w:p><w:pPr><w:spacing w:line="2000" w:lineRule="exact"/></w:pPr>'
+    )
+    .replace(
+      'relativeFrom="paragraph"><wp:posOffset>0',
+      `relativeFrom="paragraph"><wp:posOffset>${100 * 12_700}`
+    )
+    .replaceAll('cx="1828800"', `cx=${emu(60)}`)
+    .replaceAll('cy="914400"', `cy=${emu(100)}`);
+  const source = load(
+    picture.replace(
+      '</w:body>',
       table(80)
         .replace('<w:trHeight w:val="800" w:hRule="exact"/>', '')
-        .replace('>Cell<', `>${text}<`) +
-      p('Anchor')
+        .replace('>Cell<', `>${text}<`) + `${p('Anchor')}</w:body>`
+    )
   );
-  const body = source.root.children.find(
-    (node) => node.kind !== 'textValue' && node.localName === 'body'
-  )!;
-  if (body.kind === 'textValue') throw new Error('body');
-  const zone = squareWrapZone({
-    anchorParagraphId: body.children[0]!.id,
-    top: 100,
-    height: 100,
-    left: 0,
-    width: 60,
-    contentWidth: 200,
-  });
-  const config = {
-    ...options,
-    inlineDrawingLayout: {
-      ownerPartName: '/word/document.xml',
-      project: () => null,
-      resourceOf: () => {
-        throw new Error('no picture resources');
-      },
-    },
-    drawingExclusionPass: 0,
-    drawingExclusionZonesByPage: new Map([[0, [zone]]]),
-  };
+  // The page holds the picture and the first lines of the table beside it.
+  const geometry = { ...options.geometry, height: 220 };
+  const config = { ...options, geometry, inlineDrawingLayout: layoutContext(source) };
   const session = createLayoutSession();
   const cache = createParagraphLayoutCache<readonly PendingLine[]>();
   for (let revision = 0; revision < 2; revision++) {
