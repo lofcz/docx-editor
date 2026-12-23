@@ -81,9 +81,11 @@ describe('semantic table layout', () => {
       return lineMetrics(style, text);
     };
     const header = '<w:trPr><w:tblHeader/></w:trPr>';
-    const table = `<w:tbl>${tr(header + cell + cell)}${tr(cell + cell)}</w:tbl>`;
-    // A long run of these also puts a table where its first row does not fit the page.
-    const body = `${p('Above')}${table}${p('Below')}`.repeat(60);
+    const table = `<w:tbl>${tr(header + cell + cell)}${tr(tc(p('Text').repeat(3)) + cell)}</w:tbl>`;
+    // A long run of these also puts a header row where no line of the row below it fits.
+    const above = (i: number) =>
+      `<w:p><w:pPr><w:spacing w:before="${i * 40}"/></w:pPr><w:r><w:t>Above</w:t></w:r></w:p>`;
+    const body = Array.from({ length: 60 }, (_, i) => above(i) + table).join('');
     layoutSemanticDocument(loadPart(`${body}<w:sectPr/>`), 0, { measurer, styleCascade });
     expect([...families]).toEqual(['Inter']);
   });
