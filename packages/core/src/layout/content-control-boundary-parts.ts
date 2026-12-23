@@ -174,26 +174,27 @@ export function controlIndexOver(
   return { index: { version, lists, controls, inBody, holders }, change: { run, come } };
 }
 
+export const sameLayoutBox = (a: LayoutBox | undefined, b: LayoutBox | undefined): boolean =>
+  a === b ||
+  (a !== undefined &&
+    b !== undefined &&
+    a.x === b.x &&
+    a.y === b.y &&
+    a.width === b.width &&
+    a.height === b.height);
+
 /** Whether two fragment lists draw and hit-test the same, so a record can be reused. */
 export function sameGeometryFragments(
   left: readonly ContentControlGeometryFragment[],
   right: readonly ContentControlGeometryFragment[]
 ): boolean {
   if (left.length !== right.length) return false;
-  const sameBox = (a: LayoutBox | undefined, b: LayoutBox | undefined): boolean =>
-    a === b ||
-    (a !== undefined &&
-      b !== undefined &&
-      a.x === b.x &&
-      a.y === b.y &&
-      a.width === b.width &&
-      a.height === b.height);
   for (let index = 0; index < left.length; index += 1) {
     const a = left[index]!;
     const b = right[index]!;
     if (a === b) continue;
-    if (a.pageIndex !== b.pageIndex || !sameBox(a.box, b.box) || !sameBox(a.paintBox, b.paintBox))
-      return false;
+    if (a.pageIndex !== b.pageIndex) return false;
+    if (!sameLayoutBox(a.box, b.box) || !sameLayoutBox(a.paintBox, b.paintBox)) return false;
   }
   return true;
 }

@@ -5,6 +5,7 @@
 // an edit inside one of many controls of a phase reads that control and those around it.
 
 import { ChildFinder } from '../store/package/child-edits.ts';
+import { CONTROL, holdsNone } from '../store/package/paragraph-content-flags.ts';
 import { FieldResultsModeMemo } from '../store/package/field-result-mode.ts';
 import type {
   OoxmlElement,
@@ -162,7 +163,7 @@ function collectControlLists(part: OoxmlPart): readonly (readonly CollectedContr
     for (const child of nodes) {
       if (child.kind === 'textValue') continue;
       if (child.kind === 'paragraph') {
-        walkInline(child.children, child, depth, 0, lockStack);
+        if (!holdsNone(child, CONTROL)) walkInline(child.children, child, depth, 0, lockStack);
         continue;
       }
       if (child.kind === 'table') {

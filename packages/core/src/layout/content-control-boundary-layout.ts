@@ -39,6 +39,7 @@ import {
   boundaryParts,
   controlIndexOver,
   sameGeometryFragments,
+  sameLayoutBox,
   type ControlChange,
   type ControlIndex,
 } from './content-control-boundary-parts.ts';
@@ -292,6 +293,29 @@ function pageContribution(
   return contribution;
 }
 
+/** Both pages hold the same blocks and spans at the same places, as after a letter in a line. */
+function sameContribution(
+  left: PageGeometryContribution,
+  right: PageGeometryContribution
+): boolean {
+  if (left.blocks.length !== right.blocks.length || left.spans.length !== right.spans.length)
+    return false;
+  for (let at = 0; at < left.blocks.length; at += 1) {
+    const [old, now] = [left.blocks[at]!, right.blocks[at]!];
+    if (old.blockId !== now.blockId || old.pageIndex !== now.pageIndex) return false;
+    if (!sameLayoutBox(old.box, now.box) || !sameLayoutBox(old.paintBox, now.paintBox))
+      return false;
+  }
+  for (let at = 0; at < left.spans.length; at += 1) {
+    const [old, now] = [left.spans[at]!, right.spans[at]!];
+    if (old.paragraphId !== now.paragraphId || old.pageIndex !== now.pageIndex) return false;
+    if (old.start !== now.start || old.end !== now.end || old.line !== now.line) return false;
+    if (!sameLayoutBox(old.box, now.box) || !sameLayoutBox(old.paintBox, now.paintBox))
+      return false;
+  }
+  return true;
+}
+
 /** What stands on each page. Only the pages `anew` are not those of `last` at their place. */
 function contributionsOf(
   pages: readonly PageRecord[],
@@ -306,7 +330,15 @@ function contributionsOf(
   if (!last) return pages.map((_, at) => read(at));
   const found = last.pages.slice(0, pages.length);
   const fresh = new Set(anew);
-  for (const at of anew) found[at] = read(at);
+  for (const at of anew) {
+    const now = read(at);
+    const old = last.pages[at];
+    if (old && old !== now && sameContribution(old, now)) {
+      old.version = now.version;
+      pageGeometryContributions.set(pages[at]!, old);
+      found[at] = old;
+    } else found[at] = now;
+  }
   if (!change || change.come.size === 0 || fresh.size === pages.length) return found;
   // A new control can stand on blocks that the last layout showed already. The pages of a block
   // follow each other, so a block on a page read above goes on at most beside that page.

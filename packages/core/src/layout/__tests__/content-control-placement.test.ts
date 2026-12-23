@@ -290,3 +290,27 @@ test('a pass that goes on from an earlier version finds its controls in their pl
     expect(published(attachContentControlBoundaries({ ...layout, pages }, part))).toEqual(expected);
   }
 });
+
+test('a letter that moves no line leaves the list of controls as it is', () => {
+  const part = load(
+    Array.from({ length: 30 }, (_, at) =>
+      control(control(paragraph(run(`control ${at}`))) + paragraph(run('below')))
+    ).join('')
+  );
+  const session = createLayoutSession();
+  const lay = (of: OoxmlPart, revision: number) =>
+    layoutSemanticDocument(of, revision, { measurer, geometry, session });
+  const before = lay(part, 1);
+  const paragraphId = paragraphsOf(part)[21]!;
+  const typed = applyTreeOp(part, { op: 'insertText', paragraphId, offset: 3, text: 'x' });
+  if (!typed.ok) throw new Error(typed.reason);
+  const after = lay(typed.part, 2);
+  expect(after.contentControls).toBe(before.contentControls!);
+  expect(published(after)).toEqual(fromNothing(after, typed.part));
+  // The next edit goes on from it.
+  const split = applyTreeOp(typed.part, { op: 'splitParagraph', paragraphId, offset: 2 });
+  if (!split.ok) throw new Error(split.reason);
+  const last = lay(split.part, 3);
+  expect(last.contentControls).not.toBe(before.contentControls!);
+  expect(published(last)).toEqual(fromNothing(last, split.part));
+});

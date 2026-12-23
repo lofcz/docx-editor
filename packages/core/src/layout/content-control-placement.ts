@@ -7,7 +7,8 @@
 
 import { spliced, type BlockRun } from './block-run.ts';
 import type { ControlChange, ControlIndex } from './content-control-boundary-parts.ts';
-import type { CollectedControl } from './content-control-collection.ts';
+import { sameRefs, type CollectedControl } from './content-control-collection.ts';
+import { contentControlPropertiesOf } from './content-control-properties.ts';
 import type { ContentControlBoundaryRecord } from './semantic-records.ts';
 
 /** What one page holds of the blocks that controls stand on. */
@@ -193,7 +194,15 @@ export function placeControls<Page extends PageShare, Geometry>(
   };
   for (let at = run.from; at < run.before; at += 1) remember(at);
   const places = new Set<number>();
-  for (let at = run.from; at < run.after; at += 1) places.add(at);
+  /** The controls of the run with the record that they had. */
+  const stays = new Map<number, ContentControlBoundaryRecord>();
+  for (let at = run.from; at < run.after; at += 1) {
+    const control = controls[at]!;
+    const old = known.get(control.control.id);
+    if (old && !changed.controls.has(control.control.id) && sameControl(old.control, control))
+      stays.set(at, old.record);
+    else places.add(at);
+  }
   if (changed.pages.size > 0) {
     for (const id of changed.controls) {
       const at = holders.places.of(id);
@@ -202,6 +211,15 @@ export function placeControls<Page extends PageShare, Geometry>(
     // A header shows its controls on every page.
     for (let at = inBody; at < size; at += 1) places.add(at);
   }
+  // A letter that moves no line leaves every control as it was.
+  const { pages: before, contentControls, byPage: lists } = last;
+  if (
+    places.size === 0 &&
+    before.length === pages.length &&
+    run.before === run.after &&
+    [...stays].every(([at, record]) => contentControls[at] === record)
+  )
+    return { index, pages, contentControls, byPage: lists };
   const open = [...places].sort((left, right) => left - right);
   for (const at of open) if (!inRun(at)) remember(at < run.from ? at : at + run.before - run.after);
 
@@ -214,6 +232,7 @@ export function placeControls<Page extends PageShare, Geometry>(
   // Every place of the run gets its record below, and some other places another one.
   const none = new Array<ContentControlBoundaryRecord>(run.after - run.from);
   const records = spliced(last.contentControls, run.from, run.before, none);
+  for (const [at, record] of stays) records[at] = record;
   if (open.length > 0) {
     const near = new Set(changed.pages);
     const isNear = (at: number): boolean =>
@@ -240,6 +259,21 @@ export function placeControls<Page extends PageShare, Geometry>(
   const placed = { index, pages, contentControls: records };
   const byPage = relisted(placed, pages.length, last.byPage, listed, open, projector.onPage);
   return { ...placed, byPage };
+}
+
+/** The record of both follows from the pages alone: nothing that it says of the control differs. */
+function sameControl(left: CollectedControl, right: CollectedControl): boolean {
+  return (
+    left === right ||
+    (left.nestingDepth === right.nestingDepth &&
+      left.level === right.level &&
+      left.paragraphId === right.paragraphId &&
+      left.range?.start === right.range?.start &&
+      left.range?.end === right.range?.end &&
+      sameRefs(left.blockIds, right.blockIds) &&
+      sameRefs(left.lockStack, right.lockStack) &&
+      contentControlPropertiesOf(left.control) === contentControlPropertiesOf(right.control))
+  );
 }
 
 /** A control of the last placement and its record there. */
