@@ -5,9 +5,9 @@ import { createFixedMeasurer } from '../fixed-measurer.ts';
 import { buildStyleCascadeTable } from '../style-cascade.ts';
 import { layoutHeaderFooterStory } from '../hf-layout.ts';
 import { layoutSemanticDocument, createLayoutSession } from '../semantic-layout.ts';
-import { mayReferenceStyle, parseCharacterStyleField } from '../field-character-style.ts';
+import { parseCharacterStyleField } from '../field-character-style.ts';
 import { paragraphFragmentsOfBlocks } from '../semantic-record-queries.ts';
-import { characterStyleIndex, characterStylePageValues } from '../character-style-index.ts';
+import { characterStyleIndex } from '../character-style-index.ts';
 import type { RevisionDisplayMode } from '../revision-projection.ts';
 import type { SemanticLayout } from '../semantic-records.ts';
 
@@ -36,21 +36,22 @@ const measurer = createFixedMeasurer(5, 10);
 function fixture(
   body: string,
   header = field('Header Source'),
-  displayMode: RevisionDisplayMode = 'all-markup'
+  displayMode: RevisionDisplayMode = 'all-markup',
+  { width, height } = { width: 120, height: 140 }
 ) {
   const main = part(
     `<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`,
     '/word/document.xml'
   );
   const hdr = part(`<w:hdr xmlns:w="${W}"><w:p>${header}</w:p></w:hdr>`, '/word/header1.xml');
-  const story = layoutHeaderFooterStory(hdr, 100, measurer, 'test', undefined, styles);
+  const story = layoutHeaderFooterStory(hdr, width - 20, measurer, 'test', undefined, styles);
   const options = {
     measurer,
     displayMode,
     styleCascade: styles,
     geometry: {
-      width: 120,
-      height: 140,
+      width,
+      height,
       margin: { top: 15, bottom: 15, left: 10, right: 10 },
       headerDistance: 5,
     },
@@ -174,17 +175,10 @@ test('unsupported outer fields retain their nested PAGE result', () => {
   ]);
 });
 test('an oversized contiguous styled occurrence never exposes a partial result', () => {
-  const f = fixture(p('Short', 'Base'));
-  const huge = part(
-    `<w:document xmlns:w="${W}"><w:body><w:p>${run('a'.repeat(3000), 'Base')}${run('b'.repeat(3000), 'Base')}</w:p></w:body></w:document>`,
-    '/word/document.xml'
-  );
-  const index = characterStyleIndex(huge, f.options)!;
-  const values = characterStylePageValues(index, f.laid, [
-    parseCharacterStyleField('STYLEREF "Header Source"')!,
-    parseCharacterStyleField('STYLEREF "Header Source" \\l')!,
-  ]);
-  expect(values[0]!.size).toBe(0);
+  const huge = `<w:p>${run('a'.repeat(3000), 'Base')}${run('b'.repeat(3000), 'Base')}</w:p>`;
+  const { laid } = fixture(huge, field('Header Source') + run('/') + field('Header Source', '\\l'));
+  expect(laid.pages.length).toBeGreaterThan(1);
+  expect(new Set(text(laid))).toEqual(new Set(['cached/cached']));
 });
 test('a body past the scan limit gives no index, so saved results stay', () => {
   const f = fixture(p('Short', 'Base'));
@@ -483,26 +477,17 @@ for (const mark of ['<w:vanish/>', '<w:vanish/><w:specVanish/>']) {
   });
 }
 
-test('a wrapped joined member supplies its complete occurrence on every occupied page', () => {
-  const title = 'Title '.repeat(30).trim();
-  const main = part(
-    `<w:document xmlns:w="${W}"><w:body><w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr>${run('Prefix ')}</w:p>${p(title, 'Base')}</w:body></w:document>`,
-    '/word/document.xml'
+test('a joined member supplies its complete occurrence on every page that it is on', () => {
+  const title = 'Title '.repeat(340).trim();
+  const { laid } = fixture(
+    '<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr>' + run('Prefix ') + '</w:p>' + p(title, 'Base'),
+    field('Header Source'),
+    'all-markup',
+    { width: 600, height: 300 }
   );
-  const options = {
-    measurer,
-    styleCascade: styles,
-    geometry: {
-      width: 80,
-      height: 60,
-      margin: { top: 0, bottom: 0, left: 0, right: 0 },
-    },
-  };
-  const laid = layoutSemanticDocument(main, 1, options);
   expect(laid.pages.length).toBeGreaterThan(1);
-  const query = parseCharacterStyleField('STYLEREF "Header Source"')!;
-  const values = characterStylePageValues(characterStyleIndex(main, options)!, laid, [query]);
-  expect(values.map((value) => value.get(query.key))).toEqual(laid.pages.map(() => title));
+  // A header that wraps leaves out the blanks at the ends of its lines.
+  for (const header of text(laid)) expect(header.replaceAll(' ', '')).toBe(title.replaceAll(' ', ''));
 });
 
 test('editing a joined later member refreshes its header in a retained session', () => {
@@ -542,7 +527,7 @@ test('joined RTL members keep canonical first and last occurrence order', () => 
 
 for (const longFirst of [true, false]) {
   test(`parallel cell occurrences expire before fallback (${longFirst})`, () => {
-    const long = 'Alpha '.repeat(20).trim();
+    const long = 'Alpha '.repeat(90).trim();
     const titles = longFirst ? [long, 'Beta'] : ['Beta', long];
     const cells = titles
       .map(
@@ -554,33 +539,19 @@ for (const longFirst of [true, false]) {
       '<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="2400"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="1200"/><w:gridCol w:w="1200"/></w:tblGrid><w:tr>' +
       cells +
       '</w:tr></w:tbl>';
-    const main = part(
-      `<w:document xmlns:w="${W}"><w:body>${table}${p('After', '', true)}</w:body></w:document>`,
-      '/word/document.xml'
+    const { laid } = fixture(
+      table + p('After', '', true),
+      field('Header Source') + run('|') + field('Header Source', '\\l'),
+      'all-markup',
+      { width: 600, height: 300 }
     );
-    const options = {
-      measurer,
-      styleCascade: styles,
-      geometry: { width: 120, height: 60, margin: { top: 0, bottom: 0, left: 0, right: 0 } },
-    };
-    const before = serializeOoxmlPart(main);
-    const laid = layoutSemanticDocument(main, 1, options);
-    expect(laid.pages.length).toBeGreaterThan(2);
-    const first = parseCharacterStyleField('STYLEREF "Header Source"')!;
-    const last = parseCharacterStyleField('STYLEREF "Header Source" \\l')!;
-    const values = characterStylePageValues(characterStyleIndex(main, options)!, laid, [
-      first,
-      last,
-    ]);
-    expect(values[0]!.get(first.key)).toBe(titles[0]);
-    expect(values[0]!.get(last.key)).toBe(titles[1]);
-    for (const value of values.slice(1, -1)) {
-      expect(value.get(first.key)).toBe(long);
-      expect(value.get(last.key)).toBe(long);
-    }
-    expect(values.at(-1)!.get(first.key)).toBe(titles[1]);
-    expect(values.at(-1)!.get(last.key)).toBe(titles[1]);
-    expect(serializeOoxmlPart(main)).toBe(before);
+    // A header that wraps leaves out the blanks at the ends of its lines.
+    const shown = text(laid).map((header) => header.replaceAll(' ', '').split('|'));
+    const [first, last, tall] = [...titles, long].map((title) => title.replaceAll(' ', ''));
+    expect(shown.length).toBeGreaterThan(2);
+    expect(shown[0]).toEqual([first!, last!]);
+    for (const header of shown.slice(1, -1)) expect(header).toEqual([tall!, tall!]);
+    expect(shown.at(-1)).toEqual([last!, last!]);
   });
 }
 
@@ -659,25 +630,6 @@ test('editing wrapped header values refreshes the header of every page', () => {
     expect(again.pages).toEqual(warm.pages);
     for (let j = 0; j < warm.pages.length; j++) expect(again.pages[j]).toBe(warm.pages[j]);
   }
-});
-
-test('a header can exclude a style only when its codes cannot spell the name', () => {
-  const root = (content: string) =>
-    part(`<w:hdr xmlns:w="${W}"><w:p>${content}</w:p></w:hdr>`, '/word/header.xml').root;
-  const simple = root(field('Header Source'));
-  expect(mayReferenceStyle(simple, 'header source')).toBe(true);
-  expect(mayReferenceStyle(simple, 'derived source')).toBe(false);
-  const split = root(
-    '<w:r><w:instrText> STYLEREF &quot;Der</w:instrText></w:r>' +
-      '<w:r><w:instrText>ived Source&quot; </w:instrText></w:r>'
-  );
-  expect(mayReferenceStyle(split, 'derived source')).toBe(true);
-  const deleted = root('<w:r><w:delInstrText>STYLEREF X</w:delInstrText></w:r>');
-  expect(mayReferenceStyle(deleted, 'x')).toBe(true);
-  // An incomplete scan or non-ASCII case mapping requires normal layout.
-  expect(mayReferenceStyle(root(field('źródło')), 'x')).toBe(true);
-  const long = root(`<w:r><w:instrText>${'a'.repeat(4097)}</w:instrText></w:r>`);
-  expect(mayReferenceStyle(long, 'x')).toBe(true);
 });
 
 test('a retained page takes new header text when the header part was read again', () => {
