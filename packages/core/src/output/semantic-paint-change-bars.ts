@@ -129,6 +129,32 @@ interface StoryFrame {
   };
 }
 
+/**
+ * Adds the changes that All Markup shows inside a line. They draw a bar on the sheet, so a paint of
+ * the paragraph alone asks here too.
+ */
+export function collectLineRevisions(
+  line: ParagraphFragmentRecord['lines'][number],
+  revisions: RevisionAttribution[]
+): void {
+  if (line.changeSites) revisions.push(...line.changeSites);
+  for (const span of line.spans) {
+    if (span.revisions) revisions.push(...span.revisions);
+    // A run-property change is a revision with no wrapper: it lives in the run's own
+    // properties, and the rule draws for it as for any other change.
+    const format = formatRevisionOf(span.props);
+    if (format) revisions.push(format);
+  }
+  // Drawings too: a line whose ONLY change is an inserted or deleted picture carries no
+  // revision span — an inline atom is projected, not a span, and an anchored drawing
+  // paints from the page layer — and without these the margin said nothing had changed
+  // on it (#479).
+  for (const drawing of line.drawings ?? []) {
+    if (drawing.revisions) revisions.push(...drawing.revisions);
+  }
+  if (line.anchorRevisions) revisions.push(...line.anchorRevisions);
+}
+
 function collectParagraph(
   fragment: ParagraphFragmentRecord,
   frame: StoryFrame,
@@ -150,22 +176,7 @@ function collectParagraph(
       if (revisions.length > 0) pushLine(fragment, lines, index, frame, revisions, runs);
       continue;
     }
-    if (line.changeSites) revisions.push(...line.changeSites);
-    for (const span of line.spans) {
-      if (span.revisions) revisions.push(...span.revisions);
-      // A run-property change is a revision with no wrapper: it lives in the run's own
-      // properties, and the rule draws for it as for any other change.
-      const format = formatRevisionOf(span.props);
-      if (format) revisions.push(format);
-    }
-    // Drawings too: a line whose ONLY change is an inserted or deleted picture carries no
-    // revision span — an inline atom is projected, not a span, and an anchored drawing
-    // paints from the page layer — and without these the margin said nothing had changed
-    // on it (#479).
-    for (const drawing of line.drawings ?? []) {
-      if (drawing.revisions) revisions.push(...drawing.revisions);
-    }
-    if (line.anchorRevisions) revisions.push(...line.anchorRevisions);
+    collectLineRevisions(line, revisions);
     // The mark belongs to the LAST line, and it is a revision like any other. Reading only
     // the spans left a paragraph whose sole change was its own pilcrow — a split or a merge,
     // the most ordinary tracked edit there is — with a coloured ¶ and no rule in the margin.

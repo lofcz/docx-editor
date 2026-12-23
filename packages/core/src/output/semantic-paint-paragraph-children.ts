@@ -1,3 +1,5 @@
+import type { RevisionAttribution } from '../layout/revision-projection.ts';
+import { collectLineRevisions } from './semantic-paint-change-bars.ts';
 import { paragraphIsRtl } from '../layout/rtl-paragraph.ts';
 import type {
   LineRecord,
@@ -191,12 +193,13 @@ const NOTHING_EDITED: ReadonlySet<string> = new Set();
 
 /** Whether all that the lines show stands inside the paragraph, and none of it on the sheet. */
 function linesStandAlone(fragment: ParagraphFragmentRecord): boolean {
+  const revisions: RevisionAttribution[] = [];
+  for (const line of fragment.lines) collectLineRevisions(line, revisions);
+  if (revisions.length > 0) return false;
   return fragment.lines.every(
     (line) =>
       !line.drawings?.length &&
       !line.deletedRanges?.length &&
-      !line.anchorRevisions?.length &&
-      !line.changeSites?.length &&
       !line.characterFillBand &&
       line.spans.every(
         (span) =>
@@ -207,7 +210,6 @@ function linesStandAlone(fragment: ParagraphFragmentRecord): boolean {
           !span.inlineWidget &&
           !span.fieldAtom &&
           !span.tabLeader &&
-          !span.revisions?.length &&
           !span.changeSites?.length
       )
   );
