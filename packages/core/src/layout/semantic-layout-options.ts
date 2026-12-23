@@ -296,6 +296,8 @@ export interface SemanticLayoutOptions {
 export type BlockLayoutOptions = SemanticLayoutOptions & {
   readonly geometry: PageGeometry;
   readonly sectionColumns?: SectionColumns;
+  /** The section starts with the first block of the document. */
+  readonly opensDocument?: boolean;
   /** A continuous section follows, so an empty section-mark paragraph takes no flow height. */
   readonly sectionMarkCollapses?: boolean;
   /** Section page-number format used to measure body page-field placeholders. */

@@ -61,3 +61,13 @@ test('the opening line follows the table when a paragraph is added before it', (
   expect(rowHeights(layout(p('Before') + table + p('After'), session, 1))).toEqual([[2, 2]]);
   expect(rowHeights(layout(table + p('After'), session, 2))).toEqual([[12, 2]]);
 });
+
+test('a table that opens a later section is not the start of the document', () => {
+  const section = (type: string) => `<w:sectPr><w:type w:val="${type}"/></w:sectPr>`;
+  const later = (type: string, before: string, after = '') =>
+    layout(`${before}<w:p><w:pPr>${section('nextPage')}</w:pPr></w:p>${table}${after}${section(type)}`);
+  expect(rowHeights(later('nextPage', p('Before'), p('After')))).toEqual([[], [2, 2]]);
+  expect(rowHeights(later('continuous', p('Before'), p('After'))).flat()).toEqual([2, 2]);
+  // Both sections open with a table: only the first keeps the line.
+  expect(rowHeights(later('nextPage', table, p('After')))).toEqual([[12, 2], [2, 2]]);
+});

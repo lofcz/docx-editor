@@ -158,6 +158,7 @@ export function* storyLayout(input: StoryInput): LayoutSteps<SemanticLayout> {
       noteMarks: cited?.marks,
       pageBottomReserves: undefined,
       sectionColumns: properties.columns,
+      opensDocument: bodies[0] === blocks[0],
       paragraphLineUnitPt: sectionLineGridPt(section?.properties),
       ...(properties.pageBorders ? { sectionPageBorders: properties.pageBorders } : {}),
       ...(properties.pageNumbering?.fmt

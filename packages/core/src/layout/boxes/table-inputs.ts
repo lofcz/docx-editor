@@ -11,7 +11,7 @@ import type { ParagraphLinesContext } from './paragraph-lines.ts';
 
 /**
  * The inputs of a table without a place in the flow: no position, no floats, and no sink for
- * drawings. The old driver adds those of its pass.
+ * drawings.
  */
 export function tableInputsOf(
   { options, measurer, producer, styleCascade, displayMode, ...context }: ParagraphLinesContext,
@@ -20,7 +20,6 @@ export function tableInputsOf(
 ): TableFlowDeps {
   const { authorFilter, refFields, bodyPageFields, hostedStory } = context;
   const first = prepared[0];
-  const opensDocument = (options.pageIndexStart ?? 0) === 0 && (options.flowStartY ?? 0) === 0;
   return {
     paragraphLineUnitPt: options.paragraphLineUnitPt,
     measurer,
@@ -30,7 +29,7 @@ export function tableInputsOf(
     styleCascade,
     // The document's first paragraph keeps its end mark (`cellHidesEndMark`).
     documentFirstParagraphId:
-      opensDocument && first?.kind === 'table'
+      options.opensDocument && first?.kind === 'table'
         ? documentOpeningCellParagraph(first.table)
         : undefined,
     tableTopLeads: tableTopLeads(prepared, styleCascade, change),
