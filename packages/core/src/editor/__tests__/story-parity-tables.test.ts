@@ -17,6 +17,8 @@ import { describe, expect, test } from 'bun:test';
 import { zipSync, strToU8, unzipSync, strFromU8 } from 'fflate';
 import type { StoryScope } from '@docx-editor.dev/core/store';
 import { createDocxEditor, type DocxEditorInstance } from '../docx-editor.ts';
+import { onStack } from '../../layout/flow/view/page-place.ts';
+import { pagesOf } from '../../layout/flow/view/pages-of-layout.ts';
 import { cellSelectionRects, spansInCells } from '../../layout/semantic-cell-selection.ts';
 import { tableInteractionIndex } from '../../layout/semantic-table-interaction.ts';
 
@@ -169,8 +171,8 @@ describe('a cell selection in a header reports its own geometry and formatting',
       // The two origins must differ, or neither assertion below proves anything.
       expect(header.box.y).not.toBe(page.contentBox.y);
 
-      const table = tableInteractionIndex(layout).occurrences.find(
-        (each) => each.pageContentBox === header.box
+      const table = tableInteractionIndex(layout).occurrences.find((each) =>
+        Bun.deepEquals(each.pageContentBox, header.box)
       )?.table;
       expect(table, 'the header table is not in the index').toBeDefined();
       const cells = table!.rows[0]!.cells;
@@ -202,8 +204,10 @@ describe('a cell selection in a header reports its own geometry and formatting',
     const open = openInCell('body');
     try {
       const layout = open.editor.surface!.layout();
-      const table = tableInteractionIndex(layout).occurrences.find(
-        (each) => each.pageContentBox === layout.pages[0]!.contentBox
+      const view = pagesOf(layout).page(0)!;
+      const box = onStack(view, view.record.contentBox);
+      const table = tableInteractionIndex(layout).occurrences.find((each) =>
+        Bun.deepEquals(each.pageContentBox, box)
       )?.table;
       expect(table, 'the body table is not in the index').toBeDefined();
       const cells = table!.rows[0]!.cells;

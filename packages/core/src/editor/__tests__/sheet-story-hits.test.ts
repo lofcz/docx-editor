@@ -124,7 +124,10 @@ test('a centered sheet owns the visible area and excludes the gutter and clipped
   expect(at(first.box.y + first.box.height)).toBeNull();
   expect(look(x + offset - 0.01, y)).toBeNull();
   expect(look(x + width + offset, y)).toBeNull();
-  expect(look(x + offset, y)?.page).toBe(target);
+  expect(look(x + offset, y)?.page).toMatchObject({
+    index: target.index,
+    header: { partName: 'header.xml', box: { width: target.header.box.width, height: 24 } },
+  });
   expect(pagePointAt({ ...visible, pages: [] }, { x: 0, y: 0 }, () => 0)).toBeNull();
 });
 

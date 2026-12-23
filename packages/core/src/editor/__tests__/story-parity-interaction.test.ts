@@ -14,6 +14,8 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
 import { afterEach, describe, expect, test } from 'bun:test';
 import { strToU8, zipSync } from 'fflate';
+import { onStack } from '../../layout/flow/view/page-place.ts';
+import { pagesOf } from '../../layout/flow/view/pages-of-layout.ts';
 import {
   findTableInteractionAt,
   tableInteractionIndex,
@@ -135,11 +137,14 @@ describe('the table hover index covers every story', () => {
     // the header's offered no row or column handles at all.
     expect(occurrences.length, 'the header table was not indexed').toBeGreaterThan(1);
 
-    const origins = new Set(occurrences.map((occ) => occ.pageContentBox));
-    expect(origins.has(page.contentBox), 'the body table lost its origin').toBe(true);
+    const origins = occurrences.map((occ) => occ.pageContentBox);
+    const view = pagesOf(layout).page(0)!;
+    expect(origins, 'the body table lost its origin').toContainEqual(
+      onStack(view, view.record.contentBox)
+    );
     // The header's occurrence carries the HEADER's box. Recording it against the body's
     // content box would place every handle at the wrong point on the page.
-    expect(origins.has(header!.box), 'the header table was indexed at the body origin').toBe(true);
+    expect(origins, 'the header table was indexed at the body origin').toContainEqual(header!.box);
   });
 });
 
@@ -150,8 +155,8 @@ describe('the pointer resolves a header table where it actually is', () => {
     const page = layout.pages[0]!;
     const header = page.header!;
 
-    const occ = tableInteractionIndex(layout).occurrences.find(
-      (entry) => entry.pageContentBox === header.box
+    const occ = tableInteractionIndex(layout).occurrences.find((entry) =>
+      Bun.deepEquals(entry.pageContentBox, header.box)
     );
     expect(occ, 'the header table was not indexed').toBeDefined();
     const table = occ!.table;
@@ -312,8 +317,8 @@ function headerTableOf(editor: DocxEditorInstance) {
   expect(header, 'the fixture painted no header').toBeDefined();
   // The two origins must actually differ, or the comparisons below prove nothing.
   expect(header.box.y).not.toBe(page.contentBox.y);
-  const occ = tableInteractionIndex(layout).occurrences.find(
-    (each) => each.pageContentBox === header.box
+  const occ = tableInteractionIndex(layout).occurrences.find((each) =>
+    Bun.deepEquals(each.pageContentBox, header.box)
   );
   expect(occ, 'the header table is not in the index').toBeDefined();
   return { page, header, table: occ!.table };
