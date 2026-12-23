@@ -42,6 +42,7 @@ import { NoteStories } from './note-stories.ts';
 import { sameSection, type PageSection } from './page-environment.ts';
 import { PageNoteMarks } from './page-note-marks.ts';
 import { RunningHeaders } from './running-headers.ts';
+import { sameNotesInput } from './same-notes.ts';
 
 /**
  * Pages that are filled before the first report to a host that names no page of its view; each
@@ -66,31 +67,6 @@ export interface StoryInput {
   readonly options: SemanticLayoutOptions;
   readonly notes: NotesLayoutInput | undefined;
 }
-
-/** Short data that is read from the document for every version. */
-const NOTE_PROPERTIES: ReadonlySet<string> = new Set<keyof NotesLayoutInput>([
-  'listedSpecialFootnoteIds',
-  'footnotePropsBySection',
-  'endnotePropsBySection',
-  'documentFootnoteProps',
-  'documentEndnoteProps',
-  'lineGridPitchBySection',
-]);
-
-const sameInput = (left: NotesLayoutInput, right: NotesLayoutInput): boolean => {
-  const [before, after] = [Object.entries(left), right as unknown as Record<string, unknown>];
-  return (
-    before.length === Object.keys(right).length &&
-    before.every(
-      ([key, value]) =>
-        typeof value === 'function' ||
-        Object.is(value, after[key]) ||
-        // Two contexts with one token show every field alike (`RefFieldContext`).
-        (key === 'refFields' && left.refFields?.valuesToken === right.refFields?.valuesToken) ||
-        (NOTE_PROPERTIES.has(key) && JSON.stringify(value) === JSON.stringify(after[key]))
-    )
-  );
-};
 
 interface StoryNotes {
   /** References that stand on a page: those in folded content controls do not. */
@@ -304,7 +280,7 @@ function documentOf(
   if (cited && notes) {
     const hits = JSON.stringify([...cited.marks.marks]);
     const known = state.notes;
-    if (!known || known.hits !== hits || !sameInput(known.input, notes))
+    if (!known || known.hits !== hits || !sameNotesInput(known.input, notes))
       state.notes = { input: notes, hits, stories: new NoteStories(notes, cited.marks) };
   } else state.notes = null;
   return {

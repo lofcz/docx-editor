@@ -30,6 +30,8 @@ export interface FlowStory {
   readonly rooms?: readonly unknown[];
   /** The room of a page depends on the value of its number, and not only on odd or even. */
   readonly sizedByNumber?: boolean;
+  /** It depends on the text of the page as well, so the environment alone does not tell it. */
+  readonly sizedByText?: boolean;
 }
 
 export type StoryPage = PageEntry<PageContent>;

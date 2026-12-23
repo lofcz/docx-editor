@@ -250,11 +250,14 @@ export class PageEnvironments {
     return new PageEnvironments(sections, this.runs, this.facingPages, this.running);
   }
 
-  /** What the environments follow from. The same list gives each place the same environment. */
+  /**
+   * What the environments follow from beside the text of the pages (`headersSince`). The same
+   * list gives each place the same environment.
+   */
   get rooms(): readonly unknown[] {
     return [
       this.facingPages,
-      this.running,
+      this.running?.headers,
       ...this.sections.values(),
       ...[...this.runs].flatMap(([id, { after, top }]) => [id, after, top]),
     ];

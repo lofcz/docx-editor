@@ -154,6 +154,8 @@ export interface RefFieldContext {
    * moves when painted output or its owning paragraph changes.
    */
   readonly valuesToken: string;
+  /** The same over the paragraphs of the notes alone. */
+  readonly notesToken?: string;
   /** The paragraph's REF outputs folded for its block cache key; `''` when it holds none. */
   tokenForParagraph(paragraphId: string): string;
   /**
@@ -576,6 +578,7 @@ function buildRefFieldContext(
     }
   };
   scanStory(blocks);
+  const inText = fieldsByParagraph.size;
   // Note stories join AFTER the body, so the shared cap and the first-declaration rule
   // both prefer body content — the story a reference overwhelmingly lives in and targets.
   if (notes) {
@@ -586,6 +589,7 @@ function buildRefFieldContext(
       scanStory(story);
     }
   }
+  const inTextAndNotes = fieldsByParagraph.size;
   // Text-box stories join last, so body and note fields and bookmarks keep their priority.
   for (const story of extraStories ?? []) scanStory(story);
   const listNum = listNumValuesOf(listItems);
@@ -720,6 +724,8 @@ function buildRefFieldContext(
   >();
   const tokens = new Map<string, string>();
   const storyParts: string[] = [];
+  const noteParts: string[] = [];
+  let place = 0;
   for (const [paragraphId, fields] of fieldsByParagraph) {
     const pieces: string[] = [];
     for (const field of fields) {
@@ -791,6 +797,8 @@ function buildRefFieldContext(
     const token = pieces.join('\u0003');
     tokens.set(paragraphId, token);
     storyParts.push(paragraphId, token);
+    if (place >= inText && place < inTextAndNotes) noteParts.push(paragraphId, token);
+    place += 1;
   }
   // LISTNUM values come from the list walk; a renumbering edit repaints every later field.
   for (const [paragraphId, token] of listNum?.tokenByParagraph ?? []) {
@@ -800,6 +808,7 @@ function buildRefFieldContext(
 
   const context: RefFieldContext = {
     valuesToken: framedTokenJoin(storyParts),
+    notesToken: framedTokenJoin(noteParts),
     tokenForParagraph: (paragraphId) => tokens.get(paragraphId) ?? '',
     liveValueOf: (anchorId, spec) => {
       const entry = liveByAnchor.get(anchorId);

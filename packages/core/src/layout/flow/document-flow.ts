@@ -49,7 +49,7 @@ import type {
 } from './page-filler.ts';
 import type { PageNoteMarks } from './page-note-marks.ts';
 import type { RunningHeaders, RunningStory } from './running-headers.ts';
-import { sameList, StoryFlow, type FlowStory, type StoryPage } from './story-flow.ts';
+import { sameList, StoryFlow, type FlowStory, type PageHolds, type StoryPage } from './story-flow.ts';
 import {
   PageRecords,
   type PartNeighbours,
@@ -427,22 +427,30 @@ export class DocumentFlow {
       environmentOf: (section, counts, opens) => own.of(section, counts, opens),
       rooms: own.rooms,
       sizedByNumber: environments.sizedByNumber,
+      sizedByText: running !== null,
     });
-    if (environments.sizedByCount) {
-      const counted = (count: number | undefined): FlowStory =>
-        storyWith(count === undefined ? environments : environments.counted(count));
-      if (goesOn && !otherRooms && !running && this.flow instanceof PageCountFlow)
-        this.flow.follow(counted);
-      else this.flow = new PageCountFlow(counted, pageFiller(document.rules));
-    } else if (goesOn && before && this.flow instanceof StoryFlow) {
+    /** Whether a page keeps the room of its header, when only text of the document changed. */
+    const headersHold = (count?: number): PageHolds | undefined => {
+      if (!before) return undefined;
       const { from, before: was, after } = changedRun(before.blocks, version.blocks);
-      const holds = environments.headersSince(
-        before.environments,
+      const [old, now] = [before.environments, environments].map((own) =>
+        count === undefined ? own : own.counted(count)
+      ) as [PageEnvironments, PageEnvironments];
+      return now.headersSince(
+        old,
         before.blocks.slice(from, was),
         version.blocks.slice(from, after)
       );
-      this.flow.follow(storyWith(environments), otherRooms, holds);
-    } else this.flow = new StoryFlow(storyWith(environments), pageFiller(document.rules));
+    };
+    if (environments.sizedByCount) {
+      const counted = (count: number | undefined): FlowStory =>
+        storyWith(count === undefined ? environments : environments.counted(count));
+      if (goesOn && !otherRooms && this.flow instanceof PageCountFlow)
+        this.flow.follow(counted, headersHold);
+      else this.flow = new PageCountFlow(counted, pageFiller(document.rules));
+    } else if (goesOn && this.flow instanceof StoryFlow)
+      this.flow.follow(storyWith(environments), otherRooms, headersHold());
+    else this.flow = new StoryFlow(storyWith(environments), pageFiller(document.rules));
   }
 
   /** Fill one page. False when all pages stand. */

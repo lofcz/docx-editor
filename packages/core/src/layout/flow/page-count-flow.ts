@@ -7,14 +7,32 @@
 // one can both be right, and starting from the file makes the answer the same after every edit.
 
 import type { FillPage } from './page-filler.ts';
-import { StoryFlow, type FlowStory, type StoryPage } from './story-flow.ts';
+import {
+  sameList,
+  StoryFlow,
+  type FlowStory,
+  type PageHolds,
+  type StoryPage,
+} from './story-flow.ts';
 
 /** The story with the environments of a page count, or of the text that the file holds. */
 export type CountedStory = (pageCount: number | undefined) => FlowStory;
 
+/** For `StoryFlow.follow`, with the environments of a page count. */
+export type CountedHolds = (pageCount: number | undefined) => PageHolds | undefined;
+
+interface Counted {
+  readonly flow: StoryFlow;
+  readonly pageCount: number;
+  readonly rooms: FlowStory['rooms'];
+}
+
 export class PageCountFlow {
   private readonly saved: StoryFlow;
-  private counted: { readonly flow: StoryFlow; readonly pageCount: number } | null = null;
+  private counted: Counted | null = null;
+  private holds: CountedHolds = () => undefined;
+  /** The second flow has not seen the version before this one. */
+  private skipped = false;
   /** The pages of the current version were counted, and the second flow follows that count. */
   private isCounted = false;
 
@@ -25,9 +43,12 @@ export class PageCountFlow {
     this.saved = new StoryFlow(story(undefined), fillPage);
   }
 
-  follow(story: CountedStory): void {
+  /** The rooms of the headers in the file are those of the version before. */
+  follow(story: CountedStory, holds: CountedHolds = () => undefined): void {
     this.story = story;
-    this.saved.follow(story(undefined));
+    this.holds = holds;
+    this.saved.follow(story(undefined), false, holds(undefined));
+    this.skipped = !this.isCounted;
     this.isCounted = false;
   }
 
@@ -65,8 +86,16 @@ export class PageCountFlow {
       this.counted = null;
       return;
     }
-    const flow = this.counted?.flow ?? new StoryFlow(story, this.fillPage);
-    if (this.counted) flow.follow(story, true);
-    this.counted = { flow, pageCount };
+    this.counted = { flow: this.goOn(story, pageCount), pageCount, rooms: story.rooms };
+  }
+
+  private goOn(story: FlowStory, pageCount: number): StoryFlow {
+    const last = this.counted;
+    const sameRooms = !!last?.rooms && sameList(last.rooms, story.rooms);
+    // What a page has from its text was compared with the version before, at the same count.
+    if (!last || (story.sizedByText && (this.skipped || !sameRooms)))
+      return new StoryFlow(story, this.fillPage);
+    last.flow.follow(story, !sameRooms, this.holds(pageCount));
+    return last.flow;
   }
 }
