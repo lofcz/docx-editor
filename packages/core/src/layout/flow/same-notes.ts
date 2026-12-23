@@ -8,6 +8,9 @@ import type { NotesLayoutInput } from '../note-layout-input.ts';
 const namesParagraph = ({ namespaceUri, localName }: OoxmlElement['attributes'][number]): boolean =>
   namespaceUri === W14_NAMESPACE_URI && (localName === 'paraId' || localName === 'textId');
 
+const attributesOf = ({ attributes }: OoxmlElement): OoxmlElement['attributes'] =>
+  attributes.filter((attribute) => !namesParagraph(attribute));
+
 function sameButNames(left: OoxmlNode, right: OoxmlNode): boolean {
   if (left === right) return true;
   if (left.id !== right.id || left.kind !== right.kind) return false;
@@ -16,9 +19,8 @@ function sameButNames(left: OoxmlNode, right: OoxmlNode): boolean {
   if (left.localName !== right.localName || left.namespaceUri !== right.namespaceUri) return false;
   if (left.children.length !== right.children.length) return false;
   if (left.attributes !== right.attributes) {
-    const [own, other] = [left, right].map(({ attributes }) =>
-      attributes.filter((attribute) => !namesParagraph(attribute))
-    ) as [OoxmlElement['attributes'], OoxmlElement['attributes']];
+    const own = attributesOf(left);
+    const other = attributesOf(right);
     const same = own.every((attribute, at) => {
       const { namespaceUri, localName, value } = other[at] ?? {};
       return (
