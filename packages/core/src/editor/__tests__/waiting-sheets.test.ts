@@ -77,7 +77,7 @@ function mount(observer?: SurfacePaintObserver) {
     for (let step = 0; step < 200 && text(index) !== whole; step += 1) await pause(5);
     expect(text(index)).toBe(whole);
   };
-  return { editor, surface, goTo, first, sheet, text, fresh, built };
+  return { editor, surface, scroller, goTo, first, sheet, text, fresh, built };
 }
 
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
@@ -163,6 +163,37 @@ test('a scroll paints what is in view, and the next sheet grows after each frame
   expect(text(5)).toBe(fresh(5));
   await pause(2500);
   expect(text(6)).toBe(fresh(6));
+});
+
+test('a view that follows the caret wakes no waiting sheet, and a reader who scrolls does', async () => {
+  const { editor, surface, scroller, text, fresh, built } = mount();
+  await built(2);
+  // The last line that stands in view with room to the lower edge.
+  const scale = (editor.getZoom() * 96) / 72;
+  const page = surface.layout().pages[1]!;
+  const edge = (scroller.scrollTop + 500 - 24) / scale;
+  const inView = page.fragments.flatMap((block) =>
+    block.kind === 'paragraph' &&
+    page.contentBox.y + block.lines[0]!.box.y + block.lines[0]!.box.height <= edge
+      ? [block]
+      : []
+  );
+  const last = inView.at(-1)!;
+  const at = { paragraphId: last.paragraphId, offset: last.range.end };
+  surface.setSelection({ anchor: at, head: at });
+  const old = text(2);
+  for (let key = 0; key < 3; key += 1) {
+    const top = scroller.scrollTop;
+    surface.splitParagraph();
+    expect(scroller.scrollTop).toBeGreaterThan(top);
+    await pause(60);
+    expect(text(1)).toBe(fresh(1));
+    expect(text(2)).toBe(old);
+  }
+  expect(fresh(2)).not.toBe(old);
+  scroller.scrollTop += 5;
+  for (let step = 0; step < 100 && text(2) === old; step += 1) await pause(5);
+  expect(text(2)).toBe(fresh(2));
 });
 
 test('a paint that must repaint every sheet names none as waiting', async () => {

@@ -56,6 +56,8 @@ export interface CaretViewFollower {
    * where the view ends, and not first where it was.
    */
   beforePaint<T>(body: () => T): T;
+  /** Whether `top` is the scroll offset that the last follow set: then nobody scrolled since. */
+  placed(top: number): boolean;
 }
 
 export function createCaretViewFollower(deps: {
@@ -76,10 +78,14 @@ export function createCaretViewFollower(deps: {
   scheduleRematerialize(): void;
 }): CaretViewFollower {
   let lastCaretPageIndex: number | null = null;
+  let placedTop: number | null = null;
   let held = false;
   let early = false;
 
   return {
+    // The browser can round the offset to a whole pixel of the screen.
+    placed: (top) => placedTop !== null && Math.abs(top - placedTop) < 1,
+
     without(body) {
       const outer = held;
       held = true;
@@ -178,6 +184,7 @@ export function createCaretViewFollower(deps: {
       const next = Math.max(0, Math.min(target, maxScroll));
       if (Math.abs(next - scroller.scrollTop) < 0.5) return;
       scroller.scrollTop = next;
+      placedTop = next;
       deps.scheduleRematerialize();
       return geometry.pageIndex;
     },

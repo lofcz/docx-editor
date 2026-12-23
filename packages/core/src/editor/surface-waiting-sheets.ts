@@ -6,6 +6,9 @@
 // building it at once takes longer than a frame: it takes on a few blocks after each frame. What
 // comes into view is painted at once. To the surface a sheet that waits, or is not finished, counts
 // as one that is not built.
+//
+// The surface scrolls by itself when an Enter pushes the caret out of view. That is a key and not a
+// reader who scrolls: a new sheet is built then, but one that shows an earlier layout still waits.
 
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
 import type { GrowingSheet } from '../output/semantic-paint-sheets.ts';
@@ -32,6 +35,9 @@ export interface SheetSplit {
   readonly growing?: GrowingSheet;
 }
 
+/** The reader moves the view, or the surface does it to show the caret. */
+export type ScrolledBy = 'reader' | 'caret';
+
 export interface WaitingSheets {
   /** Whether a sheet near the view is not up to date, or not built yet. */
   any(): boolean;
@@ -44,16 +50,16 @@ export interface WaitingSheets {
     readonly near: ReadonlySet<number>;
     /** The sheets on the screen and those of the selection. Asked only when a sheet changed. */
     inView(): ReadonlySet<number> | undefined;
-    /** The view moved. Without a scroll the steps wait for a pause of the keys. */
-    readonly scrolled: boolean;
+    /** Who moved the view. Without a scroll the steps wait for a pause of the keys. */
+    readonly scrolled: ScrolledBy | null;
   }): SheetSplit;
   /**
    * What the paint after `split` really left, and how long it built. It paints a sheet that could
    * wait when it must.
    */
   left(pages: ReadonlySet<number>, builtMs: number): void;
-  /** The reader scrolls: the steps no longer wait for a pause. */
-  hurry(): void;
+  /** The view moves over sheets that are built: the steps no longer wait for a pause. */
+  scrolled(by: ScrolledBy): void;
   /** Every sheet near the view is up to date again. */
   done(): void;
   destroy(): void;
@@ -74,6 +80,11 @@ export function createWaitingSheets(deps: {
   let waiting = NONE;
   /** A sheet near the view is not built at all. */
   let missing = false;
+  /** Ids of the sheets that were not built before and show a part of their blocks. */
+  const unfinished = new Set<string>();
+  let growingId = '';
+  /** Whether the step that comes next leaves alone the sheets that show an earlier layout. */
+  let onlyNew = false;
   let cancel: (() => void) | null = null;
   let soon = false;
   /** Set while the paint of a step runs. */
@@ -85,6 +96,8 @@ export function createWaitingSheets(deps: {
   let down = true;
 
   const any = (): boolean => missing || waiting.size > 0;
+  /** A sheet near the view is not built, or not finished. */
+  const grows = (): boolean => missing || unfinished.size > 0;
   const stop = (): void => {
     cancel?.();
     cancel = null;
@@ -93,7 +106,7 @@ export function createWaitingSheets(deps: {
   function run(): void {
     stop();
     if (!any()) return;
-    if (deps.inputPending()) return pause();
+    if (deps.inputPending()) return onlyNew ? afterFrame() : pause();
     const began = deps.now();
     builtMs = 0;
     step = true;
@@ -111,10 +124,12 @@ export function createWaitingSheets(deps: {
     const factor = Math.min(more ? 1.5 : 1, Math.max(0.5, goal));
     weight = Math.min(WEIGHT.most, Math.max(WEIGHT.least, weight * factor));
     growing = null;
-    if (any()) afterFrame();
+    if (onlyNew ? grows() : any()) afterFrame();
+    else if (any()) pause();
   }
   function pause(): void {
     stop();
+    onlyNew = false;
     const timer = timers.setTimeout(run, PAUSE_MS);
     cancel = () => timers.clearTimeout(timer);
   }
@@ -141,9 +156,22 @@ export function createWaitingSheets(deps: {
     };
     return [...sheets].sort((left, right) => away(left) - away(right))[0];
   }
+  /** The steps after a scroll. Those that a reader asked for already are not taken back. */
+  function follow(by: ScrolledBy): void {
+    if (by === 'reader') {
+      onlyNew = false;
+      if (any()) afterFrame();
+    } else if (!soon) {
+      if (grows()) {
+        onlyNew = true;
+        afterFrame();
+      } else if (any() && cancel === null) pause();
+    }
+  }
   function done(): void {
     waiting = NONE;
     missing = false;
+    unfinished.clear();
     stop();
   }
   return {
@@ -176,15 +204,20 @@ export function createWaitingSheets(deps: {
         if (top !== firstInView) down = top > firstInView;
         firstInView = top;
       }
-      const next = step && view ? nextOf([...left, ...absent], view) : undefined;
+      const standing = new Set([...left].map((index) => now.page(index)!.id));
+      for (const id of unfinished) if (!standing.has(id)) unfinished.delete(id);
+      const old = [...left].filter((index) => !onlyNew || unfinished.has(now.page(index)!.id));
+      const next = step && view ? nextOf([...old, ...absent], view) : undefined;
       if (next !== undefined) left.delete(next);
       growing = next ?? null;
+      growingId = next === undefined ? '' : now.page(next)!.id;
       waiting = left;
       missing = absent.some((index) => index !== next);
       if (!step) {
         if (!any()) stop();
-        else if (scrolled) afterFrame();
-        else pause();
+        else if (scrolled) follow(scrolled);
+        // A sheet that a scroll of the caret made new goes on growing between the keys.
+        else if (!(soon && onlyNew && grows())) pause();
       }
       return {
         painted,
@@ -195,11 +228,14 @@ export function createWaitingSheets(deps: {
     left(pages, ms) {
       waiting = pages;
       builtMs = ms;
+      if (growing !== null) {
+        // Only a sheet that is new to the page takes more than one step.
+        if (pages.has(growing)) unfinished.add(growingId);
+        else unfinished.delete(growingId);
+      }
       if (!any()) stop();
     },
-    hurry() {
-      if (any()) afterFrame();
-    },
+    scrolled: follow,
     done,
     destroy: done,
   };

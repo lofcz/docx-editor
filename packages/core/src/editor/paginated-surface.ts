@@ -51,7 +51,11 @@ import { createCaretComplexScriptResolver } from './surface-complex-script.ts';
 import { applySurfaceStrings, createEditablePages } from './surface-accessibility.ts';
 import { refreshWriteBlocked, registerRefreshComposition } from './refresh-write-guard.ts';
 import { queuedFlush } from './surface-queued-flush.ts';
-import { createWaitingSheets, type SheetSplit } from './surface-waiting-sheets.ts';
+import {
+  createWaitingSheets,
+  type ScrolledBy,
+  type SheetSplit,
+} from './surface-waiting-sheets.ts';
 import { waitingPagesOf } from '../output/semantic-paint-retained.ts';
 import { refreshMeasuredFaces } from '../layout/measured-face-refresh-port.ts';
 import { backspaceBoundary } from '../layout/grapheme.ts';
@@ -3065,9 +3069,14 @@ export function mountPaginatedSurface(
     }),
     now,
   });
+  /** Who moved the view to where it stands: the surface itself, to show the caret, or the reader. */
+  function scrolledBy(): ScrolledBy {
+    const top = surfaceScroller(container)?.scrollTop;
+    return top !== undefined && caretView.placed(top) ? 'caret' : 'reader';
+  }
   /** The sheets that a paint leaves for later, or null when it paints all of them. */
   function sheetsForLater(
-    scrolled: boolean,
+    scrolled: ScrolledBy | null,
     anchoredTop?: number,
     caretPage?: number
   ): SheetSplit | null {
@@ -3231,7 +3240,11 @@ export function mountPaginatedSurface(
         ? caretView.follow(true, 'caret', materializedSet)
         : undefined;
     viewportSet = visiblePages(true, disclosureScroll?.top, caretPage);
-    const later = sheetsForLater(viewportOnly, disclosureScroll?.top, caretPage);
+    const later = sheetsForLater(
+      viewportOnly ? scrolledBy() : null,
+      disclosureScroll?.top,
+      caretPage
+    );
     if (!later) waitingSheets.done();
     const painted = later?.painted ?? viewportSet;
     materializedSet =
@@ -3404,7 +3417,7 @@ export function mountPaginatedSurface(
         if (!waitingSheets.any()) return;
         const seen = visiblePages(true, undefined, undefined, 0);
         if (seen && [...seen].every((index) => materializedSet?.has(index)))
-          return waitingSheets.hurry();
+          return waitingSheets.scrolled(scrolledBy());
       }
       const built = retainAdjacentPages(currentLayout, nextSet, materializedSet);
       if (
