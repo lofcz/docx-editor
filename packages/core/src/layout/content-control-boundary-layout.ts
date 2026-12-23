@@ -136,6 +136,7 @@ const pageGeometryContributions = new WeakMap<PageRecord, PageGeometryContributi
 
 /** Whether a page shows one of the blocks, in its text, its header or its footer. */
 function showsAny(page: PageRecord, ids: ReadonlySet<string>): boolean {
+  if (ids.size === 0) return false;
   const inTable = (table: TableFragmentRecord): boolean => {
     if (ids.has(table.tableId)) return true;
     const { paragraphIds, nestedTableIds } = tableFragmentFacts(table);
@@ -145,10 +146,9 @@ function showsAny(page: PageRecord, ids: ReadonlySet<string>): boolean {
   const shows = (fragment: BlockFragmentRecord): boolean =>
     fragment.kind === 'table' ? inTable(fragment) : ids.has(fragment.paragraphId);
   return (
-    ids.size > 0 &&
-    (page.fragments.some(shows) ||
-      page.header?.fragments.some(shows) === true ||
-      page.footer?.fragments.some(shows) === true)
+    page.fragments.some(shows) ||
+    page.header?.fragments.some(shows) === true ||
+    page.footer?.fragments.some(shows) === true
   );
 }
 
@@ -161,10 +161,11 @@ function pageContribution(
 ): PageGeometryContribution {
   const cached = pageGeometryContributions.get(page);
   if (cached?.version === index.version) return cached;
-  if (cached && change && cached.version === last?.version && !showsAny(page, change.ids)) {
+  if (cached && change && cached.version === last?.version && !showsAny(page, change.come)) {
     cached.version = index.version;
     return cached;
   }
+  const { blocks: blockIds, paragraphs: paragraphIds } = index.holders;
   const blocks: PlacedBlockBox[] = [];
   const spans: PlacedSpanBox[] = [];
   let lineOrdinal = page.index * PAGE_LINE_ORDINAL_SPAN;
@@ -180,7 +181,7 @@ function pageContribution(
       : { x: box.x + offsetX, y: box.y + offsetY, width: box.width, height: box.height };
   const visit = (pageIndex: number, fragment: BlockFragmentRecord): void => {
     if (fragment.kind === 'paragraph') {
-      if (index.blockIds.has(fragment.paragraphId)) {
+      if (blockIds.has(fragment.paragraphId)) {
         work && (work.geometryEntries += 1);
         const box = shift(paragraphContentBounds(fragment));
         blocks.push({
@@ -190,7 +191,7 @@ function pageContribution(
           ...paragraphPaintField(fragment, box, offsetX, offsetY),
         });
       }
-      const needSpans = index.paragraphIds.has(fragment.paragraphId);
+      const needSpans = paragraphIds.has(fragment.paragraphId);
       for (const line of fragment.lines) {
         const lineKey = lineOrdinal;
         // Clamped inside the page's key band: a hostile page with a million zero-height
@@ -249,7 +250,7 @@ function pageContribution(
       }
       return;
     }
-    if (index.blockIds.has(fragment.tableId)) {
+    if (blockIds.has(fragment.tableId)) {
       work && (work.geometryEntries += 1);
       const box = shift(fragment.box);
       blocks.push({
@@ -260,7 +261,7 @@ function pageContribution(
       });
     }
     // Nothing inside is needed: count its lines as the walk below would, one clamp per line.
-    const lines = linesOfUnneededTable(fragment, index.blockIds, index.paragraphIds);
+    const lines = linesOfUnneededTable(fragment, blockIds, paragraphIds);
     if (lines !== null) {
       const cap = page.index * PAGE_LINE_ORDINAL_SPAN + PAGE_LINE_ORDINAL_SPAN - 1;
       lineOrdinal = Math.min(lineOrdinal + lines, cap);
@@ -289,6 +290,51 @@ function pageContribution(
   };
   pageGeometryContributions.set(page, contribution);
   return contribution;
+}
+
+/** What stands on each page. A page that `last` had at the same place is not read again. */
+function contributionsOf(
+  pages: readonly PageRecord[],
+  index: ControlIndex,
+  last: Placement | undefined,
+  change: ControlChange | null,
+  work: ContentControlBoundaryWork | undefined
+): readonly PageGeometryContribution[] {
+  const read = (at: number): PageGeometryContribution =>
+    pageContribution(pages[at]!, index, last?.index, change, work);
+  const found = new Array<PageGeometryContribution>(pages.length);
+  const fresh = new Set<number>();
+  for (let at = 0; at < pages.length; at += 1) {
+    const page = pages[at]!;
+    if (last && (page === last.given[at] || page === last.shown[at])) found[at] = last.pages[at]!;
+    else {
+      fresh.add(at);
+      found[at] = read(at);
+    }
+  }
+  if (!change || change.come.size === 0 || fresh.size === pages.length) return found;
+  // A new control can stand on blocks that the last layout showed already. The pages of a block
+  // follow each other, so a block on a page read above goes on at most beside that page.
+  const missing = new Set(change.come);
+  const beside: number[] = [];
+  for (const at of fresh) {
+    const { blocks, spans } = found[at]!;
+    for (const { blockId } of blocks) missing.delete(blockId);
+    for (const { paragraphId } of spans) missing.delete(paragraphId);
+    beside.push(at);
+  }
+  if (missing.size > 0) {
+    for (let at = 0; at < pages.length; at += 1) if (!fresh.has(at)) found[at] = read(at);
+    return found;
+  }
+  for (const from of beside)
+    for (const step of [-1, 1])
+      for (let at = from + step; at >= 0 && at < pages.length && !fresh.has(at); at += step) {
+        if (!showsAny(pages[at]!, change.come)) break;
+        fresh.add(at);
+        found[at] = read(at);
+      }
+  return found;
 }
 
 function placedGeometryOf(contributions: readonly PageGeometryContribution[]): PlacedGeometryIndex {
@@ -478,7 +524,12 @@ function boundaryRecordOf(
   return { ...boundaryRecord(collected, fragments), firstFragmentIndex: 0 };
 }
 
-type Placement = ControlPlacement<PageGeometryContribution>;
+interface Placement extends ControlPlacement<PageGeometryContribution> {
+  /** The pages that the bounds were read from, before any got a list of controls. */
+  readonly given: readonly PageRecord[];
+  /** The same pages with their lists. */
+  readonly shown: readonly PageRecord[];
+}
 
 /**
  * The last placement of a story, by its first and its last block: an edit changes one of them
@@ -596,9 +647,8 @@ export function attachContentControlBoundaries(
   // Avoid both otherwise-unconditional full walks: collecting controls from the tree and
   // indexing every placed fragment/span across every page.
   if (token === '') {
-    const pagesHaveControls = layout.pages.some(
-      (page) => page.contentControls !== undefined && page.contentControls.length > 0
-    );
+    let pagesHaveControls = false;
+    for (const { contentControls: own } of layout.pages) if (own?.length) pagesHaveControls = true;
     if (!pagesHaveControls) return withoutContentControls(layout);
     const pages = layout.pages.map((page) =>
       page.contentControls !== undefined && page.contentControls.length > 0
@@ -611,9 +661,7 @@ export function attachContentControlBoundaries(
   const known = lastPlacementOf(part);
   const last = known?.index;
   const { index, change } = controlIndexOver(parts, last);
-  const contributions = layout.pages.map((page) =>
-    pageContribution(page, index, last, change, work)
-  );
+  const contributions = contributionsOf(layout.pages, index, known, change, work);
   const placement = placeControls(index, contributions, known, change, {
     geometryOf: placedGeometryOf,
     recordOf: (control, geometry) => boundaryRecordOf(control, geometry, work),
@@ -621,54 +669,52 @@ export function attachContentControlBoundaries(
     ...(work ? { onPage: () => void (work.pageFragments += 1) } : {}),
   });
   const { contentControls, byPage } = placement;
-  rememberPlacement(part, placement, layout);
 
-  if (
-    layout.controlContextToken === token &&
-    sameBoundaryList(layout.contentControls, contentControls) &&
-    layout.pages.every((page) =>
-      sameBoundaryList(page.contentControls, byPage.get(page.index) ?? [])
-    )
-  ) {
-    return layout;
+  const given: PageRecord[] = [];
+  const shown: PageRecord[] = [];
+  let samePages = true;
+  for (let at = 0; at < layout.pages.length; at += 1) {
+    const page = layout.pages[at]!;
+    // A page that a layout already published comes back as the page it was made from.
+    const bare = known && page === known.shown[at] ? known.given[at]! : page;
+    given.push(bare);
+    const stays = known && bare === known.given[at] && byPage[at] === known.byPage[at];
+    const now = stays ? known.shown[at]! : withControls(page, bare, byPage[at] ?? []);
+    if (now !== page) samePages = false;
+    shown.push(now);
   }
-
-  let pagesChanged = false;
-  const mapped = layout.pages.map((page) => {
-    const pageControls = byPage.get(page.index) ?? [];
-    if (sameBoundaryList(page.contentControls, pageControls)) return page;
-    if (pageControls.length === 0 && !page.contentControls) return page;
-    pagesChanged = true;
-    // The SAME wrapper as last time, when the page underneath it and the controls on it are
-    // both unchanged. Pagination reuses a page it did not touch, but hands it back without
-    // the control list, so this stage re-wraps it on every pass — and a new wrapper every
-    // keystroke defeats every consumer keyed on page identity, from the per-page layout
-    // indexes to paint's sheet reuse. On a contract with controls on a hundred pages, those
-    // hundred sheets were rebuilt for an edit that touched none of them.
-    const cached = wrappedPages.get(page);
-    if (cached && sameBoundaryList(cached.controls, pageControls)) return cached.wrapped;
-    const wrapped = { ...page, contentControls: pageControls };
-    const geometry = pageGeometryContributions.get(page);
-    if (geometry) pageGeometryContributions.set(wrapped, geometry);
-    wrappedPages.set(page, { controls: pageControls, wrapped });
-    return wrapped;
-  });
-  const pages = pagesChanged ? mapped : layout.pages;
+  const pages = samePages ? layout.pages : shown;
+  rememberPlacement(part, { ...placement, given, shown }, layout);
 
   if (
-    pages === layout.pages &&
+    samePages &&
     layout.controlContextToken === token &&
     sameBoundaryList(layout.contentControls, contentControls)
-  ) {
+  )
     return layout;
-  }
 
-  return {
-    ...layout,
-    pages,
-    contentControls,
-    controlContextToken: token,
-  };
+  return { ...layout, pages, contentControls, controlContextToken: token };
+}
+
+/**
+ * `page` with the controls on it. `bare` is the page it was made from.
+ *
+ * Pagination hands a page that it did not touch back without the list, so the page made for it
+ * last time is kept: the layout indexes of a page and the sheets of paint go by the page object.
+ */
+function withControls(
+  page: PageRecord,
+  bare: PageRecord,
+  controls: readonly ContentControlBoundaryRecord[]
+): PageRecord {
+  if (sameBoundaryList(page.contentControls, controls)) return page;
+  const cached = wrappedPages.get(bare);
+  if (cached && sameBoundaryList(cached.controls, controls)) return cached.wrapped;
+  const wrapped = { ...bare, contentControls: controls };
+  const geometry = pageGeometryContributions.get(bare);
+  if (geometry) pageGeometryContributions.set(wrapped, geometry);
+  wrappedPages.set(bare, { controls, wrapped });
+  return wrapped;
 }
 
 /**

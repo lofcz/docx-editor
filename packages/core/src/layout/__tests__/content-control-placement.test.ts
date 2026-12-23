@@ -10,6 +10,7 @@ import {
   layoutSemanticDocument,
   type ContentControlBoundaryWork,
 } from '../semantic-layout.ts';
+import { contentControlRecordsInPart } from '../content-control-boundary-layout.ts';
 import { createParagraphLayoutCache } from '../layout-cache.ts';
 import { pagesOf } from '../flow/view/pages-of-layout.ts';
 import type { PageGeometry, SemanticLayout } from '../semantic-records.ts';
@@ -94,6 +95,7 @@ function edited(part: OoxmlPart, random: Random): OoxmlPart {
   const ids = paragraphsOf(part);
   const at = random(ids.length);
   const [id, next] = [ids[at]!, ids[at + 1]];
+  const controls = contentControlRecordsInPart(part).map((record) => record.id);
   const ops: Parameters<typeof applyTreeOp>[1][] = [
     {
       op: 'insertText',
@@ -103,6 +105,9 @@ function edited(part: OoxmlPart, random: Random): OoxmlPart {
     },
     { op: 'splitParagraph', paragraphId: id, offset: 0 },
     { op: 'joinParagraphs', firstId: id, secondId: next ?? id },
+    // A control around text that stands already, and one that leaves its text where it is.
+    { op: 'insertContentControl', paragraphId: id, start: 0, end: 4, type: 'plainText' },
+    { op: 'removeContentControl', controlId: controls[random(controls.length)] ?? id },
   ];
   const result = applyTreeOp(part, ops[random(ops.length)]!);
   return result.ok ? result.part : part;
@@ -207,4 +212,51 @@ test('the page tree of the readers changes where the published pages do', () => 
   expect(after.changesFrom(before)).toEqual([
     { from: at, to: at + 1, nextFrom: at, nextTo: at + 1 },
   ]);
+});
+
+test('a control around a paragraph that stands already gets all pages of it', () => {
+  const part = load(
+    paragraph(run('above')) +
+      paragraph(run('a long text that goes on over some pages '.repeat(40))) +
+      control(paragraph(run('below'))) +
+      paragraph(run('more words '.repeat(60)))
+  );
+  const layout = layoutSemanticDocument(part, 1, { measurer, geometry });
+  const long = paragraphsOf(part)[1]!;
+  const own = pagesOf(layout).indexesNaming(long);
+  expect(own.length).toBeGreaterThan(2);
+  // The same paragraph object, now in a control: nothing moves on the pages.
+  const shell = load(control(paragraph(run('x'))));
+  const put = (node: OoxmlNode, from: string, to: OoxmlNode): OoxmlNode => {
+    if (node.id === from) return to;
+    if (node.kind === 'textValue') return node;
+    return { ...node, children: node.children.map((child) => put(child, from, to)) } as OoxmlNode;
+  };
+  const node = (of: OoxmlPart, id: string): OoxmlNode => {
+    let found: OoxmlNode | undefined;
+    const visit = (at: OoxmlNode): void => {
+      if (at.id === id) found = at;
+      else if (at.kind !== 'textValue') at.children.forEach(visit);
+    };
+    visit(of.root);
+    return found!;
+  };
+  const around = node(shell, contentControlRecordsInPart(shell)[0]!.id);
+  const held = put(
+    { ...around, id: 'around' } as OoxmlNode,
+    paragraphsOf(shell)[0]!,
+    node(part, long)
+  );
+  const wrapped = { ...part, root: put(part.root, long, held) } as OoxmlPart;
+  for (const fresh of [[], [own[1]!], [own[own.length - 1]!]]) {
+    const before = bare(layout);
+    attachContentControlBoundaries(before, part);
+    const pages = before.pages.map((page, at) => (fresh.includes(at) ? { ...page } : page));
+    const now = { ...before, pages };
+    const placed = attachContentControlBoundaries(now, wrapped);
+    expect(placed.contentControls![0]!.fragments).toHaveLength(own.length);
+    expect(published(placed)).toEqual(fromNothing(layout, wrapped));
+    // And out of it again.
+    expect(published(attachContentControlBoundaries(now, part))).toEqual(fromNothing(layout, part));
+  }
 });

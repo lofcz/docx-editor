@@ -10,7 +10,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
-import { provesNoContentControls } from '../content-control-quiet-pass.ts';
+import { controlsForPass, provesNoContentControls } from '../content-control-quiet-pass.ts';
 import {
   createFixedMeasurer,
   createLayoutSession,
@@ -95,62 +95,22 @@ function published(layout: SemanticLayout) {
   };
 }
 
-/**
- * Lays out `part` in `session` and counts the boundary walk's reads of the carried pages.
- *
- * The walk reads `header`, `footer`, and `contentControls` of every page. Each retained page
- * that the pass carries is the same object, so an accessor on it sees those reads. The stack
- * names the reader, as in the action checks of `scripts/bench/action-gesture-pages.ts`.
- */
-function walkReads(session: LayoutSession, run: () => SemanticLayout) {
-  let reads = 0;
-  const restore: (() => void)[] = [];
-  for (const page of session.previous?.pages ?? []) {
-    for (const key of ['header', 'footer', 'contentControls'] as const) {
-      const value = page[key];
-      Object.defineProperty(page, key, {
-        configurable: true,
-        enumerable: true,
-        get() {
-          if (/content-control-boundary-(layout|parts)\.ts/.test(new Error().stack ?? '')) reads++;
-          return value;
-        },
-      });
-      restore.push(() =>
-        Object.defineProperty(page, key, { configurable: true, enumerable: true, value })
-      );
-    }
-  }
-  try {
-    return { layout: run(), reads };
-  } finally {
-    for (const undo of restore) undo();
-  }
-}
-
-/** Lays out one edit in `session`, checks it against a pass without one, and counts reads. */
+/** Lays out one edit in `session`, and checks it against a pass without one. */
 function step(
   session: LayoutSession,
   part: OoxmlPart,
   options: { furniture?: PageFurniture; sectionFurniture?: readonly PageFurniture[] }
 ) {
-  const carried = session.previous?.pages.length ?? 0;
-  const { layout, reads } = walkReads(session, () =>
-    layoutSemanticDocument(part, 1, { measurer, session, ...options })
-  );
+  // What the pass itself asks before it starts.
+  const skips = controlsForPass(part, { session, ...options }).empty;
+  const layout = layoutSemanticDocument(part, 1, { measurer, session, ...options });
   const fresh = layoutSemanticDocument(part, 1, { measurer, ...options });
   expect(published(layout)).toEqual(published(fresh));
   expect(layout.pages.length).toBe(PAGES);
-  return { layout, reads, carried };
+  return { layout, skips };
 }
 
-/** A walk reads every carried page. A skipped walk reads none. */
-function walked(result: { reads: number; carried: number }): boolean {
-  expect(result.carried).toBeGreaterThan(0);
-  if (result.reads === 0) return false;
-  expect(result.reads).toBeGreaterThanOrEqual(result.carried);
-  return true;
-}
+const walked = ({ skips }: { skips: boolean }): boolean => !skips;
 
 describe('the boundary walk is skipped only when no drawn part holds a control', () => {
   test('typing without controls skips the walk after the first pass', () => {

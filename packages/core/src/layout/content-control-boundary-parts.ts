@@ -37,16 +37,12 @@ import { collectedControlIndexOf, type CollectedControl } from './content-contro
  * editor commands and offers no row or column handles.
  */
 export function boundaryParts(layout: SemanticLayout, part: OoxmlPart): readonly OoxmlPart[] {
-  const parts: OoxmlPart[] = [part];
-  const seen = new Set<OoxmlPart>([part]);
-  for (const page of layout.pages) {
-    for (const story of [page.header, page.footer]) {
-      if (!story?.part || seen.has(story.part)) continue;
-      seen.add(story.part);
-      parts.push(story.part);
-    }
+  const parts = new Set<OoxmlPart>([part]);
+  for (const { header, footer } of layout.pages) {
+    if (header?.part) parts.add(header.part);
+    if (footer?.part) parts.add(footer.part);
   }
-  return parts;
+  return [...parts];
 }
 
 /** The controls of every story part that a layout draws, and the blocks they stand on. */
@@ -57,36 +53,51 @@ export interface ControlIndex {
   readonly controls: readonly CollectedControl[];
   /** How many of the controls are the body's. The others stand on every page of their story. */
   readonly inBody: number;
-  /** Blocks of block controls, and paragraphs that hold inline controls. */
-  readonly blockIds: ReadonlySet<string>;
-  readonly paragraphIds: ReadonlySet<string>;
+  readonly holders: Holders;
+}
+
+/**
+ * The list that holds each block of a block control, and each paragraph with inline controls.
+ * An edit moves them on in place, so only the newest index (`version`) can ask.
+ */
+export interface Holders {
+  readonly blocks: Map<string, readonly CollectedControl[]>;
+  readonly paragraphs: Map<string, readonly CollectedControl[]>;
+  version: number;
 }
 
 /** What differs between two indexes. */
 export interface ControlChange {
   /** The run of lists, as places in the controls of each index. */
   readonly run: BlockRun;
-  /** Blocks and paragraphs that only one of the two asks for. */
-  readonly ids: ReadonlySet<string>;
+  /** Blocks and paragraphs that only the later one asks for. */
+  readonly come: ReadonlySet<string>;
 }
 
-interface Ids {
-  readonly blocks: Set<string>;
-  readonly paragraphs: Set<string>;
+function addTo(holders: Holders, list: readonly CollectedControl[]): void {
+  for (const { blockIds, paragraphId } of list) {
+    for (const id of blockIds) holders.blocks.set(id, list);
+    if (paragraphId !== undefined) holders.paragraphs.set(paragraphId, list);
+  }
 }
 
-function idsOf(
-  lists: readonly (readonly CollectedControl[])[],
-  from: number,
-  to: number,
-  into: Ids = { blocks: new Set(), paragraphs: new Set() }
-): Ids {
-  for (let at = from; at < to; at += 1)
-    for (const { blockIds, paragraphId } of lists[at]!) {
-      for (const id of blockIds) into.blocks.add(id);
-      if (paragraphId !== undefined) into.paragraphs.add(paragraphId);
-    }
-  return into;
+/** `holders` without the blocks of `list`, which are also put into `gone`. */
+function takeFrom(
+  holders: Holders,
+  list: readonly CollectedControl[],
+  gone: { readonly blocks: Set<string>; readonly paragraphs: Set<string> }
+): void {
+  for (const { blockIds, paragraphId } of list) {
+    for (const id of blockIds) if (holders.blocks.delete(id)) gone.blocks.add(id);
+    if (paragraphId !== undefined && holders.paragraphs.delete(paragraphId))
+      gone.paragraphs.add(paragraphId);
+  }
+}
+
+function holdersOf(lists: readonly (readonly CollectedControl[])[], version: number): Holders {
+  const holders: Holders = { blocks: new Map(), paragraphs: new Map(), version };
+  for (const list of lists) addTo(holders, list);
+  return holders;
 }
 
 const countOf = (lists: readonly (readonly CollectedControl[])[], end: number): number => {
@@ -94,24 +105,6 @@ const countOf = (lists: readonly (readonly CollectedControl[])[], end: number): 
   for (let at = 0; at < end; at += 1) count += lists[at]!.length;
   return count;
 };
-
-/** `before` without the ids that only the earlier lists held, and with those of the later ones. */
-function movedOn(
-  before: ReadonlySet<string>,
-  old: ReadonlySet<string>,
-  now: ReadonlySet<string>,
-  changed: Set<string>
-): ReadonlySet<string> {
-  const gone = [...old].filter((id) => !now.has(id));
-  const come = [...now].filter((id) => !old.has(id));
-  if (gone.length === 0 && come.length === 0) return before;
-  const next = new Set(before);
-  for (const id of gone) next.delete(id);
-  for (const id of come) next.add(id);
-  for (const id of gone) changed.add(id);
-  for (const id of come) changed.add(id);
-  return next;
-}
 
 let lastVersion = 0;
 
@@ -133,21 +126,30 @@ export function controlIndexOver(
   const controls = own.length === 1 ? own[0]!.controls : own.flatMap((part) => part.controls);
   const version = (lastVersion += 1);
   if (!last) {
-    const { blocks, paragraphs } = idsOf(lists, 0, lists.length);
-    const index = { version, lists, controls, inBody, blockIds: blocks, paragraphIds: paragraphs };
+    const index = { version, lists, controls, inBody, holders: holdersOf(lists, version) };
     return { index, change: null };
   }
-  const [old, now] = [idsOf(last.lists, from, before), idsOf(lists, from, after)];
-  const ids = new Set<string>();
-  const blockIds = movedOn(last.blockIds, old.blocks, now.blocks, ids);
-  const paragraphIds = movedOn(last.paragraphIds, old.paragraphs, now.paragraphs, ids);
+  let { holders } = last;
+  // An undo can go on from an index that a later one was made from.
+  if (holders.version !== last.version) holders = holdersOf(last.lists, last.version);
+  const gone = { blocks: new Set<string>(), paragraphs: new Set<string>() };
+  for (let at = from; at < before; at += 1) takeFrom(holders, last.lists[at]!, gone);
+  const come = new Set<string>();
+  for (let at = from; at < after; at += 1) {
+    addTo(holders, lists[at]!);
+    for (const { blockIds, paragraphId } of lists[at]!) {
+      for (const id of blockIds) if (!gone.blocks.has(id)) come.add(id);
+      if (paragraphId !== undefined && !gone.paragraphs.has(paragraphId)) come.add(paragraphId);
+    }
+  }
+  holders.version = version;
   const first = countOf(lists, from);
   const rest = countOf(lists, lists.length) - countOf(lists, after);
   return {
-    index: { version, lists, controls, inBody, blockIds, paragraphIds },
+    index: { version, lists, controls, inBody, holders },
     change: {
       run: { from: first, before: last.controls.length - rest, after: controls.length - rest },
-      ids,
+      come,
     },
   };
 }

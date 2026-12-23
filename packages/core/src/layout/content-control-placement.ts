@@ -16,7 +16,8 @@ interface PageShare {
   readonly spans: readonly { readonly paragraphId: string }[];
 }
 
-type RecordsByPage = ReadonlyMap<number, readonly ContentControlBoundaryRecord[]>;
+/** The records with a part on each page. A page without any can have no list. */
+type RecordsByPage = readonly (readonly ContentControlBoundaryRecord[] | undefined)[];
 
 export interface ControlPlacement<Page extends PageShare = PageShare> {
   readonly index: ControlIndex;
@@ -38,30 +39,43 @@ export interface ControlProjector<Page extends PageShare, Geometry> {
 const holdsNothing = ({ blocks, spans }: PageShare): boolean =>
   blocks.length === 0 && spans.length === 0;
 
-/** The pages that hold other blocks than before, and the blocks they hold or held. */
+/** The pages that hold other blocks than before, and the controls that a change of them reaches. */
 interface PageChange {
   readonly pages: ReadonlySet<number>;
-  readonly ids: ReadonlySet<string>;
+  readonly controls: ReadonlySet<string>;
 }
 
-function pageChange(before: readonly PageShare[], after: readonly PageShare[]): PageChange {
+function pageChange(
+  { holders }: ControlIndex,
+  last: ControlPlacement | undefined,
+  after: readonly PageShare[]
+): PageChange {
+  const before = last?.pages ?? [];
   const pages = new Set<number>();
+  const controls = new Set<string>();
   const ids = new Set<string>();
   for (let at = 0; at < Math.max(before.length, after.length); at += 1) {
     const [old, now] = [before[at], after[at]];
     // A change outside every control often makes a page anew that holds nothing of one.
     if (old === now || ((!old || holdsNothing(old)) && (!now || holdsNothing(now)))) continue;
     pages.add(at);
-    for (const share of [old, now]) {
-      for (const { blockId } of share?.blocks ?? []) ids.add(blockId);
-      for (const { paragraphId } of share?.spans ?? []) ids.add(paragraphId);
-    }
+    for (const { id } of last?.byPage[at] ?? []) controls.add(id);
+    for (const { blockId } of now?.blocks ?? []) ids.add(blockId);
+    for (const { paragraphId } of now?.spans ?? []) ids.add(paragraphId);
   }
-  return { pages, ids };
+  const lists = new Set<readonly CollectedControl[]>();
+  for (const id of ids)
+    for (const held of [holders.blocks.get(id), holders.paragraphs.get(id)])
+      if (held) lists.add(held);
+  for (const list of lists)
+    for (const { control, paragraphId, blockIds } of list) {
+      if (controls.has(control.id)) continue;
+      let stands = paragraphId !== undefined && ids.has(paragraphId);
+      for (let at = 0; !stands && at < blockIds.length; at += 1) stands = ids.has(blockIds[at]!);
+      if (stands) controls.add(control.id);
+    }
+  return { pages, controls };
 }
-
-const standsOn = ({ paragraphId, blockIds }: CollectedControl, ids: ReadonlySet<string>): boolean =>
-  (paragraphId !== undefined && ids.has(paragraphId)) || blockIds.some((id) => ids.has(id));
 
 /** Records of a control on several pages, each with the fragment of its page. */
 const perPage = new WeakMap<
@@ -83,28 +97,34 @@ function pageRecordsOf(
   return own;
 }
 
+/** The lists of `pages`, or of every page when they are not named. The others are those of `last`. */
 function recordsByPage(
   records: readonly ContentControlBoundaryRecord[],
+  count: number,
+  last: RecordsByPage,
+  pages: ReadonlySet<number> | null,
   onPage: (() => void) | undefined
 ): RecordsByPage {
-  const byPage = new Map<number, ContentControlBoundaryRecord[]>();
+  const byPage: (ContentControlBoundaryRecord[] | undefined)[] = [];
+  const kept = byPage as (readonly ContentControlBoundaryRecord[] | undefined)[];
+  for (let at = 0; at < count; at += 1)
+    kept.push(pages === null || pages.has(at) ? undefined : last[at]);
+  if (pages?.size === 0) return byPage;
   for (const record of records) {
     const { fragments } = record;
-    // A control on one page shares its record with that page.
-    const own = fragments.length === 1 ? [record] : pageRecordsOf(record);
-    for (const [at, { pageIndex }] of fragments.entries()) {
+    for (let at = 0; at < fragments.length; at += 1) {
+      const { pageIndex } = fragments[at]!;
+      if (pages !== null && !pages.has(pageIndex)) continue;
       onPage?.();
-      const list = byPage.get(pageIndex);
-      if (list) list.push(own[at]!);
-      else byPage.set(pageIndex, [own[at]!]);
+      // A control on one page shares its record with that page.
+      const own = fragments.length === 1 ? record : pageRecordsOf(record)[at]!;
+      const list = byPage[pageIndex];
+      if (list) list.push(own);
+      else byPage[pageIndex] = [own];
     }
   }
   return byPage;
 }
-
-/** The control of `last` at a place of the later index, when it lies outside the changed run. */
-const placeBefore = (at: number, { from, before, after }: BlockRun): number =>
-  at < from ? at : at >= after ? at - after + before : -1;
 
 /**
  * The placement of the controls on `pages`. `change` is the difference between the index of
@@ -118,54 +138,69 @@ export function placeControls<Page extends PageShare, Geometry>(
   projector: ControlProjector<Page, Geometry>
 ): ControlPlacement<Page> {
   const { controls, inBody } = index;
-  const changed = pageChange(last?.pages ?? [], pages);
+  const changed = pageChange(index, last, pages);
   if (last && change === null && changed.pages.size === 0 && last.pages.length === pages.length)
     return last;
 
   const size = controls.length;
   const none: BlockRun = { from: size, before: size, after: size };
   const run = !last ? { from: 0, before: 0, after: size } : (change?.run ?? none);
+  const moved = run.before - run.after;
+  const known = new Map<string, Known>();
+  const remember = (at: number): void => {
+    const control = last!.index.controls[at]!;
+    known.set(control.control.id, { control, record: last!.contentControls[at]! });
+  };
+  for (let at = run.from; at < run.before; at += 1) remember(at);
   const records = new Array<ContentControlBoundaryRecord>(size);
   const open: number[] = [];
   for (let at = 0; at < size; at += 1) {
-    const before = placeBefore(at, run);
-    // A header shows its controls on every page.
-    const stays =
-      last !== undefined &&
-      before >= 0 &&
-      (changed.pages.size === 0 || (at < inBody && !standsOn(controls[at]!, changed.ids)));
-    if (stays) records[at] = last.contentControls[before]!;
-    else open.push(at);
-  }
-
-  if (open.length > 0) {
-    const known = new Map<string, Known>();
-    if (last) {
-      const remember = (at: number): void => {
-        const control = last.index.controls[at]!;
-        known.set(control.control.id, { control, record: last.contentControls[at]! });
-      };
-      for (let at = run.from; at < run.before; at += 1) remember(at);
-      for (const at of open) {
-        const before = placeBefore(at, run);
-        if (before >= 0) remember(before);
+    if (at >= run.from && at < run.after) open.push(at);
+    else {
+      const before = at < run.from ? at : at + moved;
+      // A header shows its controls on every page.
+      const stays =
+        changed.pages.size === 0 ||
+        (at < inBody && !changed.controls.has(controls[at]!.control.id));
+      if (stays) records[at] = last!.contentControls[before]!;
+      else {
+        open.push(at);
+        remember(before);
       }
     }
+  }
+
+  // The pages with another list than before.
+  const listed = last ? new Set<number>() : null;
+  const list = ({ fragments }: ContentControlBoundaryRecord): void => {
+    for (const { pageIndex } of fragments) listed?.add(pageIndex);
+  };
+  for (let at = run.from; at < run.before; at += 1) list(last!.contentControls[at]!);
+  if (open.length > 0) {
     const near = new Set(changed.pages);
     const isNear = (at: number): boolean =>
       at < inBody &&
       addPages(near, controls[at]!, known.get(controls[at]!.control.id), pages, change);
-    const geometry = projector.geometryOf(
-      open.every(isNear) ? pages.filter((_, at) => near.has(at)) : pages
-    );
+    let read = pages;
+    if (open.every(isNear)) {
+      const some: Page[] = [];
+      for (const at of [...near].sort((left, right) => left - right))
+        if (at < pages.length) some.push(pages[at]!);
+      read = some;
+    }
+    const geometry = projector.geometryOf(read);
     for (const at of open) {
       const record = projector.recordOf(controls[at]!, geometry);
       const old = known.get(controls[at]!.control.id)?.record;
-      records[at] = old && projector.same(old, record) ? old : record;
+      const stays = old !== undefined && projector.same(old, record);
+      records[at] = stays ? old : record;
+      if (stays && !(at >= run.from && at < run.after)) continue;
+      if (old) list(old);
+      list(records[at]!);
     }
   }
 
-  const byPage = recordsByPage(records, projector.onPage);
+  const byPage = recordsByPage(records, pages.length, last?.byPage ?? [], listed, projector.onPage);
   return { index, pages, contentControls: records, byPage };
 }
 
@@ -194,7 +229,7 @@ function addPages(
   if (paragraphId !== before.paragraphId) return false;
   if (paragraphId === undefined) {
     const own = new Set(before.blockIds);
-    return control.blockIds.every((id) => own.has(id) || change?.ids.has(id) === true);
+    return control.blockIds.every((id) => own.has(id) || change?.come.has(id) === true);
   }
   // Another range of the same paragraph can reach a page that did not change. The pages of a
   // paragraph follow each other.

@@ -242,9 +242,12 @@ export function tableFormattingMembers(fragment: TableFragmentRecord): ReadonlyS
   return ids;
 }
 
-function intersects(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+/** The names in a set, or those that a map has something for. */
+type Names = Pick<ReadonlyMap<string, unknown>, 'size' | 'has' | 'keys'>;
+
+function intersects(left: Names, right: Names): boolean {
   const [small, large] = left.size <= right.size ? [left, right] : [right, left];
-  for (const id of small) if (large.has(id)) return true;
+  for (const id of small.keys()) if (large.has(id)) return true;
   return false;
 }
 
@@ -255,8 +258,8 @@ function intersects(left: ReadonlySet<string>, right: ReadonlySet<string>): bool
  */
 export function linesOfUnneededTable(
   fragment: TableFragmentRecord,
-  neededBlockIds: ReadonlySet<string>,
-  neededParagraphIds: ReadonlySet<string>
+  neededBlockIds: Names,
+  neededParagraphIds: Names
 ): number | null {
   if (observer?.skipOff) return null;
   const facts = tableFragmentFacts(fragment);
