@@ -44,6 +44,7 @@ import {
 } from '@docx-editor.dev/core/layout';
 import { cellSelectionGrid, directParagraphsInCells } from '../layout/semantic-cell-selection.ts';
 import { cellRectangleClearOps, firstCellOf, type CellLanding } from './cell-rectangle-clear.ts';
+import { showsPrompt } from './layout-control-facts.ts';
 export type { CellLanding } from './cell-rectangle-clear.ts';
 import { paragraphLinesFor } from '../layout/paragraph-lines.ts';
 import { retractedLengthOf, retractedRangesOf } from '../store/store/tree-op-retraction.ts';
@@ -356,7 +357,7 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
     reach: number | undefined
   ): AtomicControlDeletion | { readonly kind: 'plan'; readonly plan?: PlannedDeletion } | null {
     const layout = deps.layout();
-    if (!layout.contentControls?.some((control) => control.placeholder)) return null;
+    if (!showsPrompt(layout)) return null;
     const selection = deps.selection();
     const tracked = deps.trackedAuthorOrNone() !== undefined;
     // A pure read: `partOfNodeId`, never `partFor`, which would retain a story store.
@@ -412,7 +413,7 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
   function selectionOverPromptsNow(): SemanticSelection | null {
     deps.flushPendingInputAndLayout();
     if (deps.cellSelection()) return null;
-    if (!deps.layout().contentControls?.some((control) => control.placeholder)) return null;
+    if (!showsPrompt(deps.layout())) return null;
     const selection = deps.selection();
     const { from, to } = orderedRange();
     if (from.paragraphId === to.paragraphId && from.offset === to.offset) return null;
@@ -423,7 +424,7 @@ export function createSurfaceRangeEditOps(deps: SurfaceRangeEditDeps): SurfaceRa
   /** Whether the selection is exactly one prompt: a word deletion then leaves it as it is. */
   function promptIsSelected(): boolean {
     deps.flushPendingInputAndLayout();
-    if (!deps.layout().contentControls?.some((control) => control.placeholder)) return false;
+    if (!showsPrompt(deps.layout())) return false;
     const selection = deps.selection();
     const part = partOfNodeId(session, selection.head.paragraphId) ?? session.part();
     return promptSelected(part, selection) !== null;

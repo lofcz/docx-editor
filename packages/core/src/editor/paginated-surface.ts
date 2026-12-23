@@ -4,6 +4,7 @@ import { KeptPages } from '../layout/kept-pages.ts';
 import { layoutOfTextChange, type KeptPagesHost } from './surface-kept-pages.ts';
 import { createPaintTurn } from './surface-paint-turn.ts';
 import { followLayout, pagesOf } from '../layout/flow/view/pages-of-layout.ts';
+import { checkboxControlsIn } from './layout-control-facts.ts';
 import { contentTopOf, onStack } from '../layout/flow/view/page-place.ts';
 import {
   SurfaceInlineWidgetMetrics,
@@ -2417,9 +2418,7 @@ export function mountPaginatedSurface(
     const activeIds = active && !tocControlIds.has(active.id) ? new Set([active.id]) : undefined;
     const hoverIds = hoveredTocControlId ? new Set([hoveredTocControlId]) : undefined;
     const checkedIds = new Set(
-      contentControlsInLayout(currentLayout)
-        .filter((control) => control.controlType === 'checkbox' && checkboxChecked(control.id))
-        .map((control) => control.id)
+      checkboxControlsIn(currentLayout).filter((id) => checkboxChecked(id))
     );
     const additionalBoundaries = tocBoundaries
       .filter((entry) => entry.additional)
