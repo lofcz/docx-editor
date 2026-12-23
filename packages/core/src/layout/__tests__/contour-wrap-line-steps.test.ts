@@ -33,13 +33,21 @@ function anchor(options: {
   readonly width?: number;
   readonly left?: number;
   readonly polygon?: string;
+  /** The room that the picture's effects take on each side (`wp:effectExtent`). */
+  readonly effect?: number;
 }): string {
   const xml = squareAnchorAtLeft({ text: '' });
+  const effect = emu(options.effect ?? 0);
   return xml
     .slice(xml.indexOf('<w:r>'), xml.indexOf('</wp:anchor>') + '</wp:anchor>'.length)
     .concat('</w:drawing></w:r>')
     .replaceAll('1828800', emu(options.width ?? 500))
     .replaceAll('914400', emu(options.height))
+    .replace(
+      /<wp:extent [^>]*\/>/,
+      (extent) =>
+        `${extent}<wp:effectExtent l="${effect}" t="${effect}" r="${effect}" b="${effect}"/>`
+    )
     .replace(
       '<wp:positionH relativeFrom="column"><wp:posOffset>0',
       `<wp:positionH relativeFrom="column"><wp:posOffset>${emu(options.left ?? 0)}`
@@ -112,6 +120,18 @@ describe('lines blocked by a contour wrap', () => {
     expectTops(textAbove('square'), [0, 33]);
     expectTops(textAbove('tight'), [0, 3 * LINE]);
     expectTops(textAbove('through'), [0, 3 * LINE]);
+  });
+
+  test('the effects of a picture move the edge of a square wrap, not that of a contour', () => {
+    // The picture ends just above the third line. Its effects reach into that line.
+    const markBeside = (mode: Mode, effect: number) =>
+      render(`<w:p>${anchor({ mode, y: 3, height: 22, effect })}</w:p>${text('DATE:')}`);
+    expect(2 * LINE).toBeGreaterThan(25);
+    expect(2 * LINE).toBeLessThan(27);
+    expectTops(markBeside('square', 0), [25, 25 + LINE]);
+    expectTops(markBeside('square', 2), [27, 27 + LINE]);
+    for (const mode of ['tight', 'through'] as const)
+      for (const effect of [0, 2]) expectTops(markBeside(mode, effect), [2 * LINE, 3 * LINE]);
   });
 
   test('no glyph goes into a passage narrower than the glyph beside a contour', () => {

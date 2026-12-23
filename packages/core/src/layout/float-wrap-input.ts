@@ -61,10 +61,13 @@ export function wrapExclusionInputForProjection(options: {
         : turnedWrapBox(box, turn, wrap.distancesEmu)
   );
   const layoutTurn = options.projection.layoutTurn;
+  // A contour in the file is where the text stops. Only the box of a square or a full-width wrap
+  // grows by the effect extent (CT_WrapSquare and CT_WrapTopBottom hold one, CT_WrapTight none).
+  const contour = (mode === 'tight' || mode === 'through') && wrap.polygon.length >= 3;
   const input = wrapExclusionFromProjection({
     mode,
     contentBounds,
-    geometry: options.geometry,
+    geometry: contour ? { ...options.geometry, effectInsets: NO_EFFECT } : options.geometry,
     wrapDistancesEmu: wrap.distancesEmu,
     polygonEmu: wrap.polygon,
     // A turned float's polygon is drawn on its unturned extent and turns with it. Only a
@@ -88,6 +91,7 @@ export function wrapExclusionInputForProjection(options: {
     : input;
 }
 
+const NO_EFFECT = Object.freeze({ top: 0, right: 0, bottom: 0, left: 0 });
 const IDENTITY_TRANSFORM = Object.freeze({
   rotationDegrees: 0,
   flipHorizontal: false,
