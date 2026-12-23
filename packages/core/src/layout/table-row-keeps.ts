@@ -53,6 +53,7 @@ import {
   measureRowHeight,
   type TableFlowDeps,
 } from './semantic-table-layout.ts';
+import { breakCacheOver } from './paragraph-cache-peek.ts';
 import { probeRowFragmentProgress } from './table-row-progress-probe.ts';
 import { rowMinimumOpeningPt } from './table-row-minimum-fit.ts';
 import { rowBreaksPageBefore } from './table-row-page-break.ts';
@@ -380,6 +381,28 @@ export interface KeptRowMeasure {
   readonly horizon?: ReadHorizon;
 }
 
+type BreakCache = NonNullable<TableFlowDeps['cache']>;
+
+/** The lines that probes broke, by row. Text above a table asks for the same row at each edit. */
+const probed = new WeakMap<
+  SemanticTableRow,
+  { readonly cache: BreakCache; readonly breaks: BreakCache }
+>();
+
+/**
+ * Where the probes of `row` keep their lines. A placed row keeps its height and not its lines, so
+ * the cache drops those. Its keys name every input of the lines, so they hold for later passes.
+ */
+function probeBreaksOf(
+  row: SemanticTableRow,
+  cache: BreakCache | undefined
+): BreakCache | undefined {
+  if (!cache) return undefined;
+  let own = probed.get(row);
+  if (own?.cache !== cache) probed.set(row, (own = { cache, breaks: breakCacheOver(cache) }));
+  return own.breaks;
+}
+
 /**
  * The {@link KeptRowSource} of one table's body rows.
  *
@@ -415,7 +438,7 @@ export function tableKeptRowSource(measure: KeptRowMeasure): KeptRowSource {
       probeDeps,
       initialCellCursors(row),
       structure.cellSpacingPt,
-      { requireEveryCell: true }
+      { requireEveryCell: true, breaks: probeBreaksOf(row, deps.cache) }
     );
   };
   const source: KeptRowSource = {
