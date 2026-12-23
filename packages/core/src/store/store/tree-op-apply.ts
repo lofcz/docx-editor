@@ -3119,7 +3119,7 @@ function applyJoin(
   const both = { from: pair.index, to: pair.index + 2 };
   const joined = spliceChildren(part, parent.id, both, [merged], defer);
   if (joined.ok && merged.kind === 'paragraph')
-    carryParagraphScans(part, joined.part, parent, [first, second], [merged]);
+    carryParagraphScans(part, joined.part, [first, second], [merged]);
   let result = fromEdit(joined, effect);
   for (const control of temporaryControls) {
     result = finishContentEdit(result, control, options);

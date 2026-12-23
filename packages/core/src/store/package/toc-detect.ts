@@ -2,7 +2,7 @@
 // §17.16.18, with `w:instrText`, §17.16.23) and simple fields (`w:fldSimple`, §17.16.19)
 // whose instruction is `TOC` (§17.16.5.68).
 
-import { changedChildren } from './child-edits.ts';
+import { childSplices } from './child-edits.ts';
 import { isContentControl, isContentControlContent } from './content-control-walk.ts';
 import {
   fldCharType,
@@ -11,6 +11,7 @@ import {
   isFldSimpleNode,
   isInstrTextNode,
 } from './field-nodes.ts';
+import { fieldsStayInside } from './field-reach.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from './ooxml-tree.ts';
 import { MAX_INLINE_CONTAINER_DEPTH, nextInlineContainerDepth } from './ooxml-shared.ts';
 import { FIELD, paragraphContentFlags } from './paragraph-content-flags.ts';
@@ -353,40 +354,61 @@ function rememberDetection(container: OoxmlElement, tocs: readonly DetectedToc[]
     lastDetections.delete(lastDetections.keys().next().value!);
 }
 
+/** Whether a table of contents of `container` is open where its child `at` stands. */
+function standsInToc(
+  container: OoxmlElement,
+  children: readonly OoxmlNode[],
+  at: number,
+  tocs: readonly DetectedToc[]
+): boolean {
+  let above = at - 1;
+  while (above >= 0 && children[above]!.kind !== 'paragraph') above -= 1;
+  const id = children[above]?.id;
+  return (
+    id !== undefined &&
+    tocs.some(
+      (toc) =>
+        toc.containerId === container.id &&
+        toc.endParagraphId !== id &&
+        (toc.beginParagraphId === id || toc.resultParagraphIds.includes(id))
+    )
+  );
+}
+
+/** A child that neither starts nor ends a table of contents, nor holds a whole one. */
+function holdsNoToc(child: OoxmlNode, depth: number): boolean {
+  if (child.kind === 'paragraph') return fieldsStayInside(child);
+  return !isContentControl(child) || tocsInControl(child, depth).length === 0;
+}
+
 /**
- * The previous answer for a container whose edit cannot have changed it: every child that
- * changed is a paragraph without a field character or instruction, before and after, or a
- * control with the same tables inside. Plain text only joins an open field's result by
- * paragraph id, and the id stays.
+ * The previous answer for a container whose edit cannot have changed it. The fields of every
+ * paragraph that came, went or changed stay inside it. A control that changed holds the same
+ * tables. A table of contents lists its paragraphs by id, so inside one a paragraph can change,
+ * but none can come or go.
  */
 function carriedTocs(container: OoxmlElement, depth: number): readonly DetectedToc[] | undefined {
   const last = lastDetections.get(container.id);
   const previous = last?.children.deref();
-  const changed =
-    last && previous && changedChildren(previous, container.children, container.children.length);
-  if (!last || !previous || !changed) return undefined;
-  for (const index of changed) {
-    const child = container.children[index]!;
-    const before = previous[index]!;
-    // `detectTocsInContainer` only walks paragraphs and content controls; an edit inside a
-    // table or other non-paragraph, non-SDT child cannot change body TOC detection.
-    if (
-      child.kind !== 'paragraph' &&
-      !isContentControl(child) &&
-      before.kind !== 'paragraph' &&
-      !isContentControl(before)
-    ) {
-      continue;
-    }
-    if (child.id === before.id && isContentControl(child) && isContentControl(before)) {
-      const tocs = tocsInControl(child, depth);
-      const old = tocsInControl(before, depth);
-      if (tocs.length === old.length && tocs.every((toc, at) => toc === old[at])) continue;
-      return undefined;
-    }
-    if (child.kind !== 'paragraph' || before.kind !== 'paragraph' || child.id !== before.id)
-      return undefined;
-    if (holdsFieldBoundary(child) || holdsFieldBoundary(before)) return undefined;
+  if (!last || !previous) return undefined;
+  const { children } = container;
+  for (const { from, to, nextFrom, nextTo } of childSplices(previous, children)) {
+    const [old, now] = [previous.slice(from, to), children.slice(nextFrom, nextTo)];
+    const sameIds =
+      old.length === now.length &&
+      old.every(({ id, kind }, at) => id === now[at]!.id && kind === now[at]!.kind);
+    const keeps = sameIds
+      ? now.every((child, at) => {
+          const before = old[at]!;
+          if (!isContentControl(child) || !isContentControl(before))
+            return holdsNoToc(before, depth) && holdsNoToc(child, depth);
+          const tocs = tocsInControl(child, depth);
+          const were = tocsInControl(before, depth);
+          return tocs.length === were.length && tocs.every((toc, index) => toc === were[index]);
+        })
+      : [...old, ...now].every((child) => holdsNoToc(child, depth)) &&
+        !standsInToc(container, previous, from, last.tocs);
+    if (!keeps) return undefined;
   }
   rememberDetection(container, last.tocs);
   return last.tocs;
@@ -394,25 +416,6 @@ function carriedTocs(container: OoxmlElement, depth: number): readonly DetectedT
 
 /** Memoized per immutable part identity for repeated reads within one revision. */
 const detectBodyTocsCache = new WeakMap<OoxmlPart, readonly DetectedToc[]>();
-
-/**
- * Splitting or joining a plain w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) directly in
- * w:body (CT_Body, §17.2.2) leaves every sibling w:sdt (CT_SdtBlock,
- * §17.5.2.29) intact. A bare TOC (§17.16.5.68) can gain a result
- * paragraph even if neither half has a w:fldChar (CT_FldChar, §17.16.18).
- */
-export function carryTocsAcrossBodyEdit(
-  body: OoxmlElement,
-  next: OoxmlElement,
-  /** The paragraphs that went and those that came. */
-  changed: readonly OoxmlElement[]
-): void {
-  const tocs = detectedTocsByContainer.get(body);
-  if (!tocs || tocs.some((toc) => !toc.contentControlId) || changed.some(holdsFieldBoundary))
-    return;
-  detectedTocsByContainer.set(next, tocs);
-  rememberDetection(next, tocs);
-}
 
 /** Discover refreshable body TOCs without evaluating any field instruction. */
 export function detectBodyTocs(part: OoxmlPart): readonly DetectedToc[] {
