@@ -223,11 +223,27 @@ function read(xml: string, name: string): OoxmlPart {
 }
 
 let revision = 0;
+/**
+ * Pages after an edit keep the text below it, so a height on them can be a sum over other blocks
+ * than on a fresh page and differ in the last digits. The engine takes heights within 1e-6 pt for
+ * the same (`flow/view/same-content.ts`).
+ */
+const rounded = <Values extends object>(values: Values): Values =>
+  Object.fromEntries(
+    Object.entries(values).map(([key, value]) => [
+      key,
+      typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value,
+    ])
+  ) as Values;
 const pages = (part: OoxmlPart, options: Parameters<typeof layoutSemanticDocument>[2]) =>
   layoutSemanticDocument(part, ++revision, options).pages.map((page) =>
     page.fragments.map((fragment) =>
       fragment.kind === 'paragraph'
-        ? { id: fragment.paragraphId, box: fragment.box, spacing: fragment.spacing }
+        ? {
+            id: fragment.paragraphId,
+            box: rounded(fragment.box),
+            spacing: rounded(fragment.spacing),
+          }
         : { kind: fragment.kind }
     )
   );
