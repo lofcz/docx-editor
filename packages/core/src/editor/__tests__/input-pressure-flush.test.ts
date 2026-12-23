@@ -77,7 +77,8 @@ function withPressureAndExpensiveLayout(
   const restoreClock = stubClock(10);
   const { surface, container } = mount(paragraph('tail'));
   document.body.append(container);
-  return Promise.resolve(run(surface, container)).finally(() => {
+  // In an async function, so a body that throws at once cleans up too.
+  return (async () => run(surface, container))().finally(() => {
     surface.destroy();
     container.remove();
     restoreClock();
@@ -133,7 +134,7 @@ describe('commit-tail layout deferral under input pressure', () => {
       for (const run of now) run(0);
     };
     try {
-      await withPressureAndExpensiveLayout((surface, container) => {
+      await withPressureAndExpensiveLayout(async (surface, container) => {
         putCaret(surface, 2);
         const shown = () =>
           new Set(
@@ -146,14 +147,57 @@ describe('commit-tail layout deferral under input pressure', () => {
         expect(shown()).toBe(before);
         draw();
         expect(shown()).toBe(before + 1);
-        // A letter waits in the typing buffer first, and its layout and paint do not wait again.
+        // A letter lands right after its event, and its layout is put off the same way.
         keystroke(container, 'z');
+        await Promise.resolve();
+        expect(surface.session.bodyText()).toContain('z');
         expect(paintedText(container)).not.toContain('z');
         draw();
         expect(paintedText(container)).toContain('z');
       });
     } finally {
       window.requestAnimationFrame = request;
+    }
+  });
+
+  test('a letter is in the page right after its event, and the letters behind it once per frame', async () => {
+    const request = window.requestAnimationFrame;
+    const later = window.setTimeout;
+    let waiting: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (run) => waiting.push(run);
+    // The browser gives no timer a turn before it has drawn.
+    window.setTimeout = (() => 0) as unknown as typeof window.setTimeout;
+    const draw = (): void => {
+      const now = waiting;
+      waiting = [];
+      for (const run of now) run(0);
+    };
+    const { surface, container } = mount(paragraph('tail'));
+    document.body.append(container);
+    try {
+      putCaret(surface, 0);
+      /** One key in a task of its own. */
+      const key = async (letter: string) => {
+        keystroke(container, letter);
+        await Promise.resolve();
+      };
+      await key('1');
+      expect(paintedText(container)).toContain('1tail');
+      const revision = surface.session.packageRevision();
+      await key('2');
+      await key('3');
+      expect(surface.session.packageRevision()).toBe(revision);
+      draw();
+      expect(paintedText(container)).toContain('123tail');
+      expect(surface.session.packageRevision()).toBe(revision + 1);
+      draw();
+      await key('4');
+      expect(paintedText(container)).toContain('1234tail');
+    } finally {
+      window.requestAnimationFrame = request;
+      window.setTimeout = later;
+      surface.destroy();
+      container.remove();
     }
   });
 

@@ -10,6 +10,12 @@ import type { HostTimers } from './host-realm.ts';
 export interface FrameTurn {
   /** Runs `run` once, before the next frame is drawn. Answers how to call it off. */
   soon(run: () => void): () => void;
+  /**
+   * Runs `run` once, right after the event that is being handled, so the next frame needs only to
+   * be drawn. While what the last call did is not drawn yet, it waits for that frame: a held key
+   * or a fast burst then lands once per frame.
+   */
+  afterEvent(run: () => void): () => void;
   /** The next frame is about to be drawn: what is put off now would miss it. */
   drawing(): boolean;
 }
@@ -21,26 +27,45 @@ export function createFrameTurn(
   >
 ): FrameTurn {
   let drawing = false;
-  return {
-    soon(run) {
-      const cancel = (): void => {
-        timers.clearTimeout(timer);
-        timers.cancelAnimationFrame(frame);
-      };
-      const timer = timers.setTimeout(() => {
-        cancel();
+  let undrawn = false;
+  function soon(run: () => void): () => void {
+    const cancel = (): void => {
+      timers.clearTimeout(timer);
+      timers.cancelAnimationFrame(frame);
+    };
+    const timer = timers.setTimeout(() => {
+      cancel();
+      run();
+    }, 0);
+    const frame = timers.requestAnimationFrame(() => {
+      cancel();
+      drawing = true;
+      try {
         run();
-      }, 0);
-      const frame = timers.requestAnimationFrame(() => {
-        cancel();
-        drawing = true;
-        try {
-          run();
-        } finally {
-          drawing = false;
-        }
+      } finally {
+        drawing = false;
+      }
+    });
+    return cancel;
+  }
+  return {
+    soon,
+    afterEvent(run) {
+      if (undrawn) return soon(run);
+      let live = true;
+      queueMicrotask(() => {
+        if (!live) return;
+        live = false;
+        // In a hidden tab no frame comes, and the calls keep to the timer of `soon`.
+        undrawn = true;
+        timers.requestAnimationFrame(() => {
+          undrawn = false;
+        });
+        run();
       });
-      return cancel;
+      return () => {
+        live = false;
+      };
     },
     drawing: () => drawing,
   };

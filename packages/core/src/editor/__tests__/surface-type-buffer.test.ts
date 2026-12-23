@@ -9,7 +9,7 @@ function harness(overrides: Partial<TypeBufferDeps> = {}) {
   let next = 0;
   const state = { remote: false, reading: false, revision: 0, landed: 0 };
   const buffer = createTypeBuffer({
-    soon: (run) => {
+    afterEvent: (run) => {
       const id = (next += 1);
       tasks.set(id, run);
       return () => void tasks.delete(id);

@@ -4,10 +4,10 @@
  * A keystroke burst used to pay one commit + one synchronous layout PER CHARACTER, so a
  * backlog of N queued keys blocked the main thread for N × flush. The DOM input pathway now
  * appends plain `insertText` data here and lands the whole buffer through ONE `type()` call:
- * one transaction, one tracked `w:ins`, one undo step, one layout flush. The flush task is a
- * plain `setTimeout(0)`: queued input events outrank timers, so every key already waiting
- * appends before the timer fires, and an isolated keystroke still lands within the same
- * event-loop turn.
+ * one transaction, one tracked `w:ins`, one layout flush. A letter lands right after its event,
+ * so the next frame shows it. While that frame is not drawn yet, the keys behind it append and
+ * land together before the frame after it: a burst costs one commit per frame. The typing run
+ * joins these commits into one undo step (`typing-history.ts`).
  *
  * The buffer holds TEXT ONLY, no position: `type()` resolves the model selection at flush
  * time, and every other way the selection or document can move flushes the buffer first
@@ -22,8 +22,8 @@
 import type { FrameTurn } from './surface-frame-turn.ts';
 
 export interface TypeBufferDeps {
-  /** Runs the flush task before the next frame, once the waiting keys have appended. */
-  readonly soon: FrameTurn['soon'];
+  /** Runs the flush task: right after the key, or with the keys that wait for the next frame. */
+  readonly afterEvent: FrameTurn['afterEvent'];
   /** Wraps the flush task, as every surface task is wrapped (the field results scope). */
   readonly task: (run: () => void) => () => void;
   /** One land at a time, shared with the composed lane. */
@@ -94,7 +94,7 @@ export function createTypeBuffer(deps: TypeBufferDeps): TypeBuffer {
   /** Land the buffer in its own task, once the input events already queued have appended. */
   function arm(): void {
     if (callOff) return;
-    callOff = deps.soon(
+    callOff = deps.afterEvent(
       deps.task(() => {
         callOff = null;
         flush();

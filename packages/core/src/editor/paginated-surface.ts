@@ -1890,7 +1890,7 @@ export function mountPaginatedSurface(
   let landComposedText = (): void => {};
   const landing = landingGuard();
   const typeBuffer = createTypeBuffer({
-    soon: frameTurn.soon,
+    afterEvent: frameTurn.afterEvent,
     task: fieldScope.wrap,
     landing,
     landComposed: () => landComposedText(),
