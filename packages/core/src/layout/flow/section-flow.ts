@@ -13,6 +13,7 @@ import { spaceBeside } from '../boxes/neighbour-spacing.ts';
 import { fillGroupJoins } from '../cell-border-groups.ts';
 import type { ResolvedListItem } from '../list-resolve.ts';
 import type { PageGeometry } from '../page-geometry.ts';
+import { preparedRun, type SectionBlocks } from '../section-blocks.ts';
 import type { PreparedBlock } from '../section-prepass-types.ts';
 import type { PageRecord } from '../semantic-records.ts';
 import type { TableFlowDeps } from '../table-flow-deps.ts';
@@ -31,6 +32,8 @@ import { PageRecords, type PlacedPart, type RecordSource } from './view/page-rec
 /** What the driver knows of the section in one pass. */
 export interface SectionPass {
   readonly prepared: readonly PreparedBlock[];
+  /** The same blocks, with the run that changed since the last pass. */
+  readonly blocks: SectionBlocks;
   readonly boxes: ParagraphBoxes;
   readonly context: ParagraphLinesContext;
   readonly listItems: ReadonlyMap<string, ResolvedListItem> | undefined;
@@ -113,25 +116,14 @@ export class SectionFlow {
     pass: SectionPass,
     last: { readonly pass: SectionPass; readonly blocks: readonly FlowBlock[] } | null
   ): readonly FlowBlock[] {
-    const { prepared, boxes, context, listItems, rules, heightOf } = pass;
+    const { prepared, blocks, boxes, context, rules, heightOf } = pass;
     const was = last?.pass.prepared ?? [];
     const known = last?.blocks ?? [];
-    const stays = (before: number, at: number): boolean => {
-      const [old, entry] = [was[before], prepared[at]];
-      if (!old || old !== entry) return false;
-      if (entry.kind !== 'paragraph' || last!.pass.listItems === listItems) return true;
-      const { id } = entry.paragraph;
-      return last!.pass.listItems?.get(id) === listItems?.get(id);
-    };
-    const least = Math.min(was.length, prepared.length);
-    let from = 0;
-    while (from < least && stays(from, from)) from += 1;
+    const { from, before, after: next } = preparedRun(was, blocks);
+    const end = was.length - before;
     const viewStays =
       last?.pass.context.options.blockReservations === context.options.blockReservations;
-    if (viewStays && from === was.length && from === prepared.length) return known;
-    let end = 0;
-    while (end < least - from && stays(was.length - 1 - end, prepared.length - 1 - end)) end += 1;
-    const next = prepared.length - end;
+    if (last && viewStays && from === before && from === next) return known;
     const earlier = new Map(known.slice(from, was.length - end).map(({ id, box }) => [id, box]));
     const made: BlockBox[] = [];
     for (const entry of prepared.slice(from, next)) {

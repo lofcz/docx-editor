@@ -94,7 +94,7 @@ export function* drivenSection(
     keptTables,
     flowKeyIntern: previous?.flowKeyIntern,
   });
-  const { driven: _driven, savedMarks: _marks, ...inputs } = blocks;
+  const { driven: _driven, savedMarks: _marks, change: _change, ...inputs } = blocks;
   const orderSource = (inputsEqual && unframed) || rowInputsEqual ? previous : null;
   const prepass: SectionPrepass = {
     ...inputs,

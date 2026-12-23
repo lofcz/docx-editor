@@ -568,7 +568,7 @@
     {
       "files": ["packages/core/src/layout/semantic-layout.ts"],
       "rules": {
-        "max-lines": ["error", { "max": 2920, "skipBlankLines": false, "skipComments": false }]
+        "max-lines": ["error", { "max": 2450, "skipBlankLines": false, "skipComments": false }]
       }
     },
     // The benchmark and scenario tools are command-line programs: their report is console output.

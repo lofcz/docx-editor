@@ -17,8 +17,9 @@ import { legacyFeatureOf, type RoutedSection } from './section-route.ts';
 
 type FlowedSection = Omit<BlockLayoutResult, 'overflowShellAt'>;
 
-interface DrivenSection extends Omit<SectionPass, 'rules' | 'page' | 'drawings'> {
+export interface DrivenSection extends Omit<SectionPass, 'rules' | 'page' | 'drawings'> {
   readonly routed: RoutedSection;
+
   shellOf(page: number): PageShell;
   clipOf(page: number): LayoutBox;
   readonly columns: ResolvedSectionColumns;

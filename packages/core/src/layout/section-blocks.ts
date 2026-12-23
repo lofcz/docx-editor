@@ -5,7 +5,7 @@
 // between two paragraphs of one style, is read where two blocks meet.
 
 import type { OoxmlElement } from '@docx-editor.dev/core/store';
-import { changedRun } from './block-run.ts';
+import { changedRun, type BlockRun } from './block-run.ts';
 import type { LayoutSteps } from './layout-steps.ts';
 import { resolveListAutoSpacing } from './list-auto-spacing.ts';
 import { numberedParagraphsOfBlock } from './list-block-paragraphs.ts';
@@ -24,9 +24,18 @@ export interface SectionBlocks extends SectionPrepassInputs {
   readonly prepared: readonly PreparedBlock[];
   /** Bare marks in front of text that a recorded page break opens (`saved-page-boundary.ts`). */
   readonly savedMarks: number;
+  /** The run that differs from an earlier version of `prepared` (see {@link preparedRun}). */
+  readonly change: { readonly from: readonly PreparedBlock[]; readonly run: BlockRun } | null;
   /** What the old driver reads of the whole section. It goes with the driver. */
   driven?: SectionPrepass;
 }
+
+/** The run in which the blocks differ from those that a reader took before. */
+export const preparedRun = (
+  before: readonly PreparedBlock[],
+  { change, prepared }: SectionBlocks
+): BlockRun =>
+  before !== prepared && change?.from === before ? change.run : changedRun(before, prepared);
 
 /** What a pass prepares the blocks of its section from. */
 export interface SectionSource {
@@ -101,7 +110,14 @@ export function* sectionBlocks(
   if (nothing && listItems === known.listItems && sectionPrepassInputsMatch(known, inputs))
     return known;
   if (nothing)
-    return { ...inputs, bodies, listItems, prepared: known.prepared, savedMarks: known.savedMarks };
+    return {
+      ...inputs,
+      bodies,
+      listItems,
+      prepared: known.prepared,
+      savedMarks: known.savedMarks,
+      change: null,
+    };
 
   yield* source.open(bodies.slice(run.from, run.after));
   const made: PreparedBlock[] = [];
@@ -116,5 +132,6 @@ export function* sectionBlocks(
     savedMarksIn(blocks, run.from - 1, end + 1, source);
   const savedMarks =
     (known ? known.savedMarks - marksOf(old, run.before) : 0) + marksOf(prepared, run.after);
-  return { ...inputs, bodies, listItems, prepared, savedMarks };
+  const change = known ? { from: old, run } : null;
+  return { ...inputs, bodies, listItems, prepared, savedMarks, change };
 }
