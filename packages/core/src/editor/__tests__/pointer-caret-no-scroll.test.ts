@@ -431,8 +431,10 @@ describe('a shift-extended keyboard move brings its head into view', () => {
     const destination = caretAt(surface.layout(), head)!.pageIndex;
     expect(destination).toBeGreaterThan(2);
     expect(scroller.scrollTop).toBeGreaterThan(0);
-    // A page away from the view is not in the document at all.
-    expect(pages.querySelector('[data-page-index="0"]')).toBeNull();
+    // The sheet that the view left stays, and the browser leaves out what is in it. One that nobody
+    // saw is not in the document at all.
+    expect(pages.querySelector('[data-page-index="0"]')?.hasAttribute('data-docx-rests')).toBe(true);
+    expect(pages.querySelector('[data-page-index="1"]')).toBeNull();
     expect(
       pages.querySelector<HTMLElement>(`[data-page-index="${destination}"]`)?.dataset.materialized
     ).toBe('true');
