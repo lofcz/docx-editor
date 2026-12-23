@@ -42,7 +42,10 @@ export interface CarriedFloat {
 export interface FlowToken {
   /** Null when the story's blocks are placed and only carried content is left. */
   readonly at: FlowPlace | null;
-  /** Space after the last paragraph that still joins the space before the next one. */
+  /**
+   * Space after the last paragraph that still joins the space before the next one. A section
+   * break does not reset it, also when the next section opens a new sheet.
+   */
   readonly spaceAfter: number;
   /** The next paragraph opens its section, so it keeps its space before at the page top. */
   readonly opensSection: boolean;
