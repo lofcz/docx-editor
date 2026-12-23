@@ -423,12 +423,16 @@ export function documentFontResolutionRequest(
  * `failed` lists the faces that a source declared but did not supply: failed loads, and refused
  * or dropped sources. No other weight or style of the family stands in for such a face, or for a
  * face behind it in CSS font matching; see `unavailableFontFaces`.
+ *
+ * `installed` tells the families that the platform draws itself. Such a family keeps its own face:
+ * measurement then reads it through the browser, as paint does. It is asked only about a family
+ * whose fallback has a face to give, because a browser reads the installed fonts to answer.
  */
 export function applyDocumentFontSubstitutions(
   configuration: FontConfiguration,
   plan: DocumentFontSubstitutionPlan,
-  fallbackFamilies: ReadonlyMap<string, string> = plan.fallbacks,
-  failed: Iterable<unknown> = []
+  failed: Iterable<unknown> = [],
+  installed: (family: string) => boolean = () => false
 ): FontConfiguration {
   const sources = new Map(
     configuration.sources.map((source) => [fontRequestKey(source.request), source.request])
@@ -470,7 +474,7 @@ export function applyDocumentFontSubstitutions(
   for (const family of plan.families) {
     const key = family.trim().toLowerCase();
     const alternate = plan.alternates.get(key);
-    const classFallback = fallbackFamilies.get(key);
+    const planned = plan.fallbacks.get(key);
     const base = displayBase(key);
     // A localized East Asian name (`メイリオ`) is its English family (`Meiryo`), so a face the
     // host supplies under that name comes before any other candidate.
@@ -510,22 +514,22 @@ export function applyDocumentFontSubstitutions(
             : undefined;
         if (servingName === undefined) {
           // Explicit names take precedence over the base family and class fallback.
-          const fallback = related ? base : classFallback;
+          const fallback = related ? base : planned;
           for (const candidate of [english, alternate, fallback]) {
             if (!candidate || candidate.trim().toLowerCase() === key) continue;
+            const isFallback = candidate === fallback;
             const supplied =
-              candidate === fallback && related
-                ? related
-                : supply({ family: candidate, weight, style });
-            if (supplied) {
-              // A fallback face states how closely it keeps the family's widths.
-              push(
-                candidate === fallback && !supplied.match
-                  ? { ...supplied, ...fallbackMatchField(family, supplied.to.family) }
-                  : supplied
-              );
-              break;
-            }
+              isFallback && related ? related : supply({ family: candidate, weight, style });
+            if (!supplied) continue;
+            const keepsOwnFace = isFallback && !related && installed(key);
+            if (keepsOwnFace && candidate !== english && candidate !== alternate) continue;
+            // A fallback face states how closely it keeps the family's widths.
+            push(
+              isFallback && !keepsOwnFace && !supplied.match
+                ? { ...supplied, ...fallbackMatchField(family, supplied.to.family) }
+                : supplied
+            );
+            break;
           }
           continue;
         }
@@ -548,14 +552,14 @@ export function applyDocumentFontSubstitutions(
           continue;
         }
         if (
-          classFallback &&
+          planned &&
           ((generic === 'text' && plan.preferDocumentDefault?.has(key)) ||
             (generic === 'symbol' && plan.latinSymbols?.has(key)))
         ) {
-          const request = { family: classFallback, weight, style };
+          const request = { family: planned, weight, style };
           const mapped = hostSubstitutions.get(fontRequestKey(request));
           const supplied = supply(request);
-          if (supplied && !(mapped && genericStandInKind(mapped))) {
+          if (supplied && !(mapped && genericStandInKind(mapped)) && !installed(key)) {
             push({ ...supplied, ...fallbackMatchField(family, supplied.to.family) });
             continue;
           }
@@ -666,18 +670,4 @@ export function synthesizedServedFaces(
     if (from.weight !== to.weight || from.style !== to.style) faces.add(fontRequestKey(from));
   }
   return faces;
-}
-
-/**
- * The plan's fallbacks without the families the platform has installed. A family the host
- * supplies no bytes for, but the platform draws itself, keeps its own face: measurement then
- * reads it through the browser, as paint does. Only a family that is missing falls back.
- */
-export function fallbacksForMissingFamilies(
-  fallbacks: ReadonlyMap<string, string>,
-  installed: (family: string) => boolean
-): ReadonlyMap<string, string> {
-  const out = new Map<string, string>();
-  for (const [family, target] of fallbacks) if (!installed(family)) out.set(family, target);
-  return out;
 }

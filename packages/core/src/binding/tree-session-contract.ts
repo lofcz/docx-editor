@@ -233,6 +233,11 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
    */
   documentFonts(): readonly string[];
   /**
+   * The families of {@link documentFonts} without the styles that no text and no paragraph mark
+   * uses: what a font resolver is asked for.
+   */
+  textFonts(): readonly string[];
+  /**
    * Font families the document's RENDERED text resolves to, over the story roots only:
    * direct run `w:rFonts` of text-bearing runs plus the style chains those runs,
    * paragraphs and tables actually reference — never a declaration in an unused style.

@@ -620,6 +620,8 @@ interface StyleIndex {
   readonly defaultParagraph: string | null;
   readonly defaultCharacter: string | null;
   readonly defaultTable: string | null;
+  /** The style that a style is based on, or null. */
+  basedOn(styleId: string): string | null;
   /** The chain a style reference resolves through. Cycle-safe, capped at {@link CHAIN_CAP}. */
   chain(styleId: string | null): StyleChain;
   /** A `w:rStyle` chain: {@link chain} without the default character style's own entry. */
@@ -637,6 +639,7 @@ const EMPTY_STYLE_INDEX: StyleIndex = {
   defaultParagraph: null,
   defaultCharacter: null,
   defaultTable: null,
+  basedOn: () => null,
   chain: () => EMPTY_CHAIN,
   characterChain: () => EMPTY_CHAIN,
 };
@@ -803,6 +806,7 @@ function buildStyleIndex(stylesRoot: OoxmlElement, themeFonts: DocumentThemeFont
     defaultParagraph,
     defaultCharacter,
     defaultTable,
+    basedOn: (styleId) => entries.get(styleId)?.basedOn ?? null,
     chain,
     characterChain,
   };
@@ -969,6 +973,49 @@ export function collectRenderedFontFamilyCandidates(
   return collectCandidates(storyRoots, stylesRoot, themeFonts, true, projectedGlyphIds);
 }
 
+/** What the text and the paragraph marks of one story use. */
+function profilesIn(
+  root: OoxmlElement,
+  themeFonts: DocumentThemeFonts,
+  projectedGlyphIds?: ReadonlySet<string>
+): Iterable<RunProfile> {
+  const summary = createSummary();
+  // The root element is never a run or a styled block; its children carry the memo.
+  for (const child of root.children as readonly OoxmlNode[]) {
+    if (!isElement(child)) continue;
+    mergeSummary(
+      summary,
+      projectedGlyphIds && projectedGlyphIds.size > 0
+        ? walkSummary(child, themeFonts, projectedGlyphIds)
+        : summaryOf(child, themeFonts, 0)
+    );
+  }
+  return summary.profiles.values();
+}
+
+/**
+ * The styles (`w:style`, `CT_Style`, ECMA-376 Part 1, 17.7.4.17) that the text and the paragraph
+ * marks of the stories take their properties from, with the styles that these are based on.
+ */
+export function stylesOfText(
+  storyRoots: readonly OoxmlElement[],
+  stylesRoot: OoxmlElement | null,
+  themeFonts: DocumentThemeFonts
+): ReadonlySet<string> {
+  const index = styleIndexOf(stylesRoot, themeFonts);
+  const used = new Set<string>();
+  const add = (reference: string | null): void => {
+    for (let id = reference; id !== null && !used.has(id); id = index.basedOn(id)) used.add(id);
+  };
+  for (const root of storyRoots)
+    for (const { runStyle, paragraphStyle, tableStyle } of profilesIn(root, themeFonts)) {
+      add(runStyle ?? index.defaultCharacter);
+      add(paragraphStyle ?? index.defaultParagraph);
+      if (tableStyle !== undefined && tableStyle !== false) add(tableStyle ?? index.defaultTable);
+    }
+  return used;
+}
+
 function collectCandidates(
   storyRoots: readonly OoxmlElement[],
   stylesRoot: OoxmlElement | null,
@@ -980,18 +1027,7 @@ function collectCandidates(
   const directByFold = new Map<string, string>();
   const inheritedByFold = new Map<string, string>();
   for (const root of storyRoots) {
-    const rootSummary = createSummary();
-    // The root element is never a run or a styled block; its children carry the memo.
-    for (const child of root.children as readonly OoxmlNode[]) {
-      if (!isElement(child)) continue;
-      mergeSummary(
-        rootSummary,
-        projectedGlyphIds && projectedGlyphIds.size > 0
-          ? walkSummary(child, themeFonts, projectedGlyphIds)
-          : summaryOf(child, themeFonts, 0)
-      );
-    }
-    for (const profile of rootSummary.profiles.values()) {
+    for (const profile of profilesIn(root, themeFonts, projectedGlyphIds)) {
       if (profile.mark && !broad) continue;
       // A run that reached the story root with no table around it is outside any table.
       const placed =

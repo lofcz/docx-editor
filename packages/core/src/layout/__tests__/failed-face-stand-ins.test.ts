@@ -45,7 +45,6 @@ function standIns(
   const configuration = applyDocumentFontSubstitutions(
     composeFontConfiguration({ sources, substitutions }),
     plan(family),
-    undefined,
     failed
   );
   return {

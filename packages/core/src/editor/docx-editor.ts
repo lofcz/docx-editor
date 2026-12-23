@@ -224,7 +224,6 @@ import {
   documentFontResolutionRequest,
   admittedDocumentSubstitutions,
   applyDocumentFontSubstitutions,
-  fallbacksForMissingFamilies,
 } from '../layout/document-font-substitution.ts';
 import {
   failedFontFaces,
@@ -1167,9 +1166,7 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
       // to probe with (headless), nothing counts as installed.
       const canProbe =
         !!container && tryCreateBrowserCanvasContext(container.ownerDocument) !== null;
-      const fallbacks = canProbe
-        ? fallbacksForMissingFamilies(documentFonts.fallbacks, probeLocalFont)
-        : documentFonts.fallbacks;
+      const installedFamily = canProbe ? probeLocalFont : undefined;
       const onOriginFailure = ({ cause }: { cause: unknown }) =>
         reportOnce(toEditorFontError(cause));
       const answer = await answerFontRequest(
@@ -1211,9 +1208,9 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
         explicit: hostExplicit,
         embedded: { fonts: embedded, maxFontBytes },
         request: { ...request, families: documentFonts.families },
-        installed: canProbe ? probeLocalFont : undefined,
+        installed: installedFamily,
         compose: (all) =>
-          applyDocumentFontSubstitutions(all, documentFonts, fallbacks, failedFaces),
+          applyDocumentFontSubstitutions(all, documentFonts, failedFaces, installedFamily),
       });
       if (stale()) return;
       const explicit = shared.explicit;

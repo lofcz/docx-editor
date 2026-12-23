@@ -4,7 +4,7 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 import { expect, test } from 'bun:test';
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import { openTreeSessionView } from '../../binding/tree-session.ts';
-import { rowFactsTestRecorder } from '../../layout/table-row-facts.ts';
+import { rowBoxesTestRecorder } from '../../layout/boxes/table-row-boxes.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
 import { declaredFontFamilies, firstOpeningLimit } from '../resolver-glyph-font-families.ts';
 import {
@@ -138,13 +138,13 @@ function mount(progressiveOpen: boolean, prefix = cover) {
   return mounted.surface;
 }
 
-test('the cover takes input before any row probe and yields the same complete pages', () => {
-  const reads = rowFactsTestRecorder();
+test('the cover takes input before any row is laid out and yields the same complete pages', () => {
+  const laidOut = rowBoxesTestRecorder();
   try {
     const sliced = mount(true);
     try {
       expect(progressiveOpenPending(sliced)).toBe(true);
-      expect(reads.ordinary).toBe(0);
+      expect(laidOut.rows).toBe(0);
       expect(
         sliced
           .layout()
@@ -154,13 +154,13 @@ test('the cover takes input before any row probe and yields the same complete pa
       putCaret(sliced, 8);
       sliced.type('!');
       expect(sliced.session.bodyText()).toContain('Contract!');
-      expect(reads.ordinary).toBe(0);
+      expect(laidOut.rows).toBe(0);
       expect(continueProgressiveOpen(sliced, 0)).toBe(false);
       sliced.undo();
       expect(sliced.session.bodyText()).not.toContain('Contract!');
       sliced.redo();
       expect(completeProgressiveOpen(sliced)).toBe(true);
-      expect(reads.ordinary).toBeGreaterThan(0);
+      expect(laidOut.rows).toBeGreaterThan(0);
       const full = mount(false);
       try {
         putCaret(full, 8);
@@ -175,6 +175,6 @@ test('the cover takes input before any row probe and yields the same complete pa
       sliced.destroy();
     }
   } finally {
-    reads.dispose();
+    laidOut.dispose();
   }
 }, 30_000);

@@ -192,7 +192,7 @@ describe('declared families of a body prefix', () => {
     expect(declaredFontFamilies(opened)).toContain('Late Face');
     // Past the first blocks, the whole document: one request carries every later family.
     expect(declaredFontFamilies(opened, PROGRESSIVE_OPEN_FIRST_BLOCKS + 1)).toContain('Late Face');
-    expect(declaredFontFamilies(opened, 10_000)).toEqual(opened.documentFonts());
+    expect(declaredFontFamilies(opened, 10_000)).toEqual(opened.textFonts());
     // The read of a prefix leaves the whole document's list as it was.
     expect(opened.documentFonts()).toContain('Late Face');
   });

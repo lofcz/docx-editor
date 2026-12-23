@@ -18,12 +18,13 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { EditorFontError } from '../../contracts/editor.ts';
 import { sha256FontBytes } from '../../layout/index.ts';
 import { createDocxEditor, type DocxEditorInstance } from '../docx-editor.ts';
 import { MAX_RESOLVER_FAMILIES, type FontResolutionRequest } from '../font-composition.ts';
 import { composeFontOrigins, defineFontResolver } from '../font-resolver.ts';
-import { docx } from './paginated-surface-fixtures.ts';
+import { docx, formatDefaultsDocx } from './paginated-surface-fixtures.ts';
 
 const regularBytes = new Uint8Array(
   readFileSync(new URL('../../layout/__tests__/fixtures/fonts/DejaVuSans.ttf', import.meta.url))
@@ -71,6 +72,39 @@ describe('on-demand font resolution', () => {
     expect(seen[0]!.families).toContain('Garamond');
     expect(seen[0]!.families).toContain('Consolas');
     expect(seen[0]!.defaultFamily).toBe('Calibri');
+    editor.destroy();
+  });
+
+  test('a style asks for its face when a paragraph gets it, not before', async () => {
+    const seen: string[][] = [];
+    const style = (id: string, font: string, base = '') =>
+      `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${id}"/>${base}` +
+      `<w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}"/></w:rPr></w:style>`;
+    const files = unzipSync(
+      formatDefaultsDocx(
+        '<w:p><w:pPr><w:pStyle w:val="Lead"/></w:pPr><w:r><w:t>one</w:t></w:r></w:p>'
+      )
+    );
+    const styles = strFromU8(files['word/styles.xml']!).replace(
+      '</w:styles>',
+      style('Base', 'Garamond') +
+        style('Lead', 'Lato', '<w:basedOn w:val="Base"/>') +
+        `${style('Code', 'Consolas')}</w:styles>`
+    );
+    const editor = createDocxEditor({
+      container: document.createElement('div'),
+      document: zipSync({ ...files, 'word/styles.xml': strToU8(styles) }),
+      fonts: (request) => {
+        seen.push([...request.families]);
+        return undefined;
+      },
+    });
+    await fontsSettled(editor);
+    expect(seen.flat()).toEqual(expect.arrayContaining(['Lato', 'Garamond']));
+    expect(seen.flat()).not.toContain('Consolas');
+    editor.exec({ type: 'setParagraphStyle', styleId: 'Code' });
+    await fontsSettled(editor);
+    expect(seen.at(-1)).toContain('Consolas');
     editor.destroy();
   });
 

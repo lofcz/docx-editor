@@ -15,7 +15,7 @@ import { createEastAsianLanguageFontScanner } from '../layout/east-asian-font-fa
 import { styleBuildScopeOf } from '../layout/style-build-scope.ts';
 import type { DocumentThemeFonts } from '../binding/document-theme.ts';
 import type { TreeDocxSessionView } from '../binding/tree-session-contract.ts';
-import { collectDocumentFonts, collectSymbolFontFamilies } from '../binding/document-catalog.ts';
+import { collectSymbolFontFamilies, collectTextFonts } from '../binding/document-catalog.ts';
 import { PROGRESSIVE_OPEN_FIRST_BLOCKS } from './surface-progressive-open.ts';
 import {
   continueStoryMarkerFaces,
@@ -358,26 +358,21 @@ function bodySliceRoots(
 }
 
 /**
- * The families that `w:rFonts` (`CT_Fonts`, ECMA-376 Part 1 §17.3.2.26) declares: in the whole
- * document, as `documentFonts()` lists them, or with a `bodyLimit` of at most the first blocks a
- * large open mounts, in those blocks of `w:body` (`CT_Body`, §17.2.2), the styles part, and every
- * other story. So a family that only a later page names never holds back the first page.
+ * The families that `w:rFonts` (`CT_Fonts`, ECMA-376 Part 1 §17.3.2.26) declares for text: in the
+ * whole document, as `textFonts()` lists them, or with a `bodyLimit` of at most the first blocks a
+ * large open mounts, in those blocks of `w:body` (`CT_Body`, §17.2.2), the styles that they use,
+ * and every other story. So a family that only a later page names never holds back the first page.
  *
- * A larger limit reads the whole document: the first opening slice then asks for every later
- * declared family at once. Each answer composes and shapes the faces again, so one request per
- * slice that names a new family would make the opening slower in total.
+ * A larger limit takes the families that later runs name themselves too: the first opening slice
+ * then asks for all of them at once. Each answer composes and shapes the faces again, so one
+ * request per slice that names a new family would make the opening slower in total.
  */
 export function declaredFontFamilies(
   session: TreeDocxSessionView,
   bodyLimit?: number
 ): readonly string[] {
-  if (
-    bodyLimit === undefined ||
-    bodyLimit > firstOpeningLimit(session) ||
-    bodyLimit >= bodyBlocksOf(session).length
-  ) {
-    return session.documentFonts();
-  }
+  if (bodyLimit === undefined || bodyLimit >= bodyBlocksOf(session).length)
+    return session.textFonts();
   // A body id of its own: the catalog keeps one composition per container id, and the whole
   // body's composition must survive for the read after the opening.
   const roots = bodySliceRoots(session, bodyBlocksOf(session).slice(0, bodyLimit), true).map(
@@ -391,9 +386,9 @@ export function declaredFontFamilies(
           } as OoxmlElement)
         : root
   );
-  const styles = session.stylesRoot();
-  if (styles) roots.splice(1, 0, styles);
-  return collectDocumentFonts(roots, session.documentThemeFonts());
+  const declared =
+    bodyLimit > firstOpeningLimit(session) ? session.storyParts().map(({ root }) => root) : roots;
+  return collectTextFonts(declared, session.stylesRoot(), session.documentThemeFonts(), roots);
 }
 
 // Typing can replace the part root before the first font read. Keep one

@@ -485,12 +485,7 @@ export async function acquireDocumentExportShaping(
           ...((resolved as { readonly failures?: readonly unknown[] } | undefined)?.failures ?? []),
           ...originFailures.map((failure) => failure.cause),
         ];
-        const configuration = applyDocumentFontSubstitutions(
-          composed,
-          documentFonts,
-          documentFonts.fallbacks,
-          failed
-        );
+        const configuration = applyDocumentFontSubstitutions(composed, documentFonts, failed);
         const standIns = new Set(
           hostChainedDocumentFallbacks(composed, configuration, documentFonts)
         );

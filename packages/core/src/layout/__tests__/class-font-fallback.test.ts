@@ -14,7 +14,6 @@ import {
   admittedDocumentSubstitutions,
   applyDocumentFontSubstitutions,
   documentFontSubstitutionPlan,
-  fallbacksForMissingFamilies,
 } from '../document-font-substitution.ts';
 import { composeFontConfiguration } from '../font-composition.ts';
 import { standInFontResolver } from '../font-fallback-resolvers.ts';
@@ -251,11 +250,24 @@ test('a family the platform has installed keeps its own face', () => {
   const document = documentWith('Georgia');
   const plan = documentFontSubstitutionPlan(document, ['Georgia']);
   expect(plan.fallbacks.get('georgia')).toBe('Times New Roman');
-  const fallbacks = fallbacksForMissingFamilies(plan.fallbacks, (family) => family === 'georgia');
-  const fonts = applyDocumentFontSubstitutions(hostFonts(), plan, fallbacks);
+  const installed = (family: string) => family === 'georgia';
+  const fonts = applyDocumentFontSubstitutions(hostFonts(), plan, [], installed);
   expect(fonts.substitutions?.some((substitution) => substitution.from.family === 'Georgia')).toBe(
     false
   );
+});
+
+test('the platform is asked only for a family whose fallback has a face to give', () => {
+  const plan = documentFontSubstitutionPlan(documentWith('Georgia'), ['Georgia', 'Calibri']);
+  const askedWith = (fonts: ReturnType<typeof hostFonts>) => {
+    const asked = new Set<string>();
+    applyDocumentFontSubstitutions(fonts, plan, [], (family) => (asked.add(family), false));
+    return [...asked];
+  };
+  // The host serves Calibri itself, and Georgia falls back to a face that it serves.
+  expect(askedWith(hostFonts())).toEqual(['georgia']);
+  const others = composeFontConfiguration({ sources: [source('Example', 400, 'normal')] });
+  expect(askedWith(others)).toEqual([]);
 });
 
 test('Garamond falls back to the serif face and keeps its own line box there', () => {
@@ -603,9 +615,7 @@ test('display fallback respects an unavailable face and requires a complete suff
   const resolve = (family: string) => {
     const from = { family, weight: 400, style: 'normal' as const };
     const plan = documentFontSubstitutionPlan(documentWith(family), [family]);
-    const replacements = applyDocumentFontSubstitutions(fonts, plan, plan.fallbacks, [
-      from,
-    ]).substitutions;
+    const replacements = applyDocumentFontSubstitutions(fonts, plan, [from]).substitutions;
     expect(
       replacements?.some(
         (s) => s.from.family === family && s.from.weight === 400 && s.from.style === 'normal'

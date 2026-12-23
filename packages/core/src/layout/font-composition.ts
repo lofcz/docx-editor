@@ -73,8 +73,9 @@ export interface FontConfigurationBase extends FontConfigurationFragment {
 /**
  * What the document turned out to need, handed to an on-demand resolver.
  *
- * The families are the ones the file actually names — already name-validated and capped,
- * so a resolver may treat them as a list to look up, never as URLs or paths to build.
+ * The families are the ones the file actually names for its text — already name-validated and
+ * capped; a style that no text uses adds none — so a resolver may treat them as a list to look
+ * up, never as URLs or paths to build.
  */
 export interface FontResolutionRequest {
   /**

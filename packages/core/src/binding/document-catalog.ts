@@ -12,9 +12,14 @@ import { isFontFamilyName } from '../store/package/font-family-name.ts';
 import { composeFontSubtrees, elementTreeKey } from '../store/package/subtree-memo-policy.ts';
 import type { OoxmlElement, OoxmlNode } from '../store/package/ooxml-tree.ts';
 import { WML_NAMESPACE_URI } from '../store/package/ooxml-shared.ts';
+import { stylesOfText } from '../store/package/rendered-fonts.ts';
 import { runIsDirectlyHidden } from '../store/package/run-hidden.ts';
 import { paragraphContentFlags, SYMBOL } from '../store/package/paragraph-content-flags.ts';
-import { themeFontFamilyOf, type ThemeSchemeFaces } from '../store/package/theme-font-scheme.ts';
+import {
+  themeFontFamilyOf,
+  type DocumentThemeFonts,
+  type ThemeSchemeFaces,
+} from '../store/package/theme-font-scheme.ts';
 import { symbolFontFamily } from '../store/package/run-defaults.ts';
 import { symbolGlyphOf } from '../store/package/symbol-glyph.ts';
 
@@ -47,6 +52,44 @@ export function collectDocumentFonts(
   roots: readonly OoxmlElement[],
   themeFonts?: ThemeSchemeFaces
 ): readonly string[] {
+  const fonts = fontsDeclaredIn(roots, themeFonts);
+  // The same list as last time is the same array, so a picker that compares by identity does
+  // not render again after a keystroke that named no new font.
+  if (lastFonts.length === fonts.length && lastFonts.every((family, i) => family === fonts[i]))
+    return lastFonts;
+  lastFonts = fonts;
+  return fonts;
+}
+let lastFonts: readonly string[] = [];
+
+/**
+ * The families that the text of a document needs: those of {@link collectDocumentFonts} without
+ * the styles (`w:style`, `CT_Style`, ECMA-376 Part 1, 17.7.4.17) that no text and no paragraph
+ * mark in `readRoots` uses. A template can define dozens of styles, each with a face to load.
+ */
+export function collectTextFonts(
+  storyRoots: readonly OoxmlElement[],
+  stylesRoot: OoxmlElement | null,
+  themeFonts: DocumentThemeFonts,
+  readRoots = storyRoots
+): readonly string[] {
+  if (!stylesRoot) return fontsDeclaredIn(storyRoots, themeFonts);
+  const used = stylesOfText(readRoots, stylesRoot, themeFonts);
+  const isUnused = (node: OoxmlNode): boolean =>
+    isElement(node) &&
+    node.localName === 'style' &&
+    !used.has(attributeValue(node, 'styleId') ?? '');
+  const styles = {
+    ...stylesRoot,
+    children: stylesRoot.children.filter((node) => !isUnused(node)),
+  } as OoxmlElement;
+  return fontsDeclaredIn([...storyRoots.slice(0, 1), styles, ...storyRoots.slice(1)], themeFonts);
+}
+
+function fontsDeclaredIn(
+  roots: readonly OoxmlElement[],
+  themeFonts: ThemeSchemeFaces | undefined
+): readonly string[] {
   const byFold = new Map<string, string>();
   // Composed from per-subtree memos: every keystroke publishes a new root whose children
   // are all shared but one, and re-walking the whole document per commit made the font
@@ -65,14 +108,8 @@ export function collectDocumentFonts(
   }
   const fonts = [...byFold.values()];
   fonts.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  // The same list as last time is the same array, so a picker that compares by identity does
-  // not render again after a keystroke that named no new font.
-  if (lastFonts.length === fonts.length && lastFonts.every((family, i) => family === fonts[i]))
-    return lastFonts;
-  lastFonts = fonts;
   return fonts;
 }
-let lastFonts: readonly string[] = [];
 
 interface SubtreeFontsMemo {
   readonly major: string | null;

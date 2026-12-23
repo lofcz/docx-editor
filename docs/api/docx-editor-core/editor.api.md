@@ -7426,6 +7426,7 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
     subscribe(onChange: (change: TreeModelChange) => void): () => void;
     sweepCustomNodePayloads(namespaces: readonly string[]): CustomNodeSweepOutcome;
     symbolFontFamilies(): readonly string[];
+    textFonts(): readonly string[];
     trackingSettings(): DocumentTrackingSettings;
     undo(): SelectionMark | null;
 }

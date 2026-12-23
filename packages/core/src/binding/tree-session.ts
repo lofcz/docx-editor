@@ -76,6 +76,7 @@ import {
   collectDocumentFonts,
   collectDocumentStyles,
   collectSymbolFontFamilies,
+  collectTextFonts,
   documentRendersText,
   type DocumentStyleEntry,
 } from './document-catalog.ts';
@@ -415,6 +416,8 @@ export function openSession<Extension extends object>(
   };
 
   let fontsCache: { readonly revision: number; readonly fonts: readonly string[] } | null = null;
+  let textFontsCache: { readonly revision: number; readonly fonts: readonly string[] } | null =
+    null;
   let renderedFontsCache: {
     revision: number;
     readonly styles: OoxmlElement | null;
@@ -739,6 +742,21 @@ export function openSession<Extension extends object>(
           ),
         };
         return fontsCache.fonts;
+      },
+
+      textFonts() {
+        // Typing in a run gives no paragraph another style and no run another font.
+        const revision = packageStore.runRevision;
+        if (textFontsCache?.revision !== revision)
+          textFontsCache = {
+            revision,
+            fonts: collectTextFonts(
+              storyCatalogRoots(),
+              resolveStylesRoot(),
+              collectDocumentThemeFonts(resolveThemeRoot(), resolveSettingsRoot())
+            ),
+          };
+        return textFontsCache.fonts;
       },
 
       symbolFontFamilies() {
