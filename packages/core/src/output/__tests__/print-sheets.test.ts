@@ -6,13 +6,20 @@ import {
   projectDrawing,
 } from '../../store/package/drawing-projection.ts';
 import { readOoxmlPart, WML_NAMESPACE_URI } from '../../store/package/ooxml-tree.ts';
+import type { ImageResourceState } from '../../store/package/image-resources.ts';
 import { paintPrintSheets } from '../print-sheets.ts';
+import { paintSemanticLayoutWithAuthorSlots } from '../semantic-paint.ts';
 
 const OWNER = '/word/document.xml';
 const PAGES = 9;
 
+const READY: ImageResourceState = mockReadyImageResource({
+  bytes: new Uint8Array([1]),
+  partName: '/logo.png',
+});
+
 /** One picture on every page, as a letterhead has it. */
-function layout() {
+function layout(resource = READY) {
   const drawing = (index: number) =>
     '<w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/>' +
     `<wp:docPr id="${index + 1}" name="Logo ${index}"/>` +
@@ -36,7 +43,6 @@ function layout() {
     { name: OWNER, contentType: 'application/xml' }
   );
   if (!parsed.ok) throw new Error(parsed.reason);
-  const resource = mockReadyImageResource({ bytes: new Uint8Array([1]), partName: '/logo.png' });
   return layoutSemanticDocument(parsed.part, 1, {
     measurer: createFixedMeasurer(6, 14),
     inlineDrawingLayout: {
@@ -86,5 +92,32 @@ test('a long document is built page by page, unseen, with one address per pictur
   expect(revoked).toEqual([]);
   sheets.dispose();
   expect(revoked).toEqual(created);
+  root.remove();
+});
+
+test('what cannot be drawn keeps its room on paper, in the print view as on the sheets', async () => {
+  const pages = layout({ kind: 'missing', relationshipId: 'rId1' });
+  const painted = (paper: boolean) => {
+    const root = document.createElement('div');
+    paintSemanticLayoutWithAuthorSlots(root, pages, { scale: 1, paper }, undefined, 'text');
+    return root;
+  };
+  const cards = (root: HTMLElement) =>
+    root.querySelectorAll('.docx-drawing-placeholder-label').length;
+  const boxes = (root: HTMLElement) =>
+    [...root.querySelectorAll<HTMLElement>('.docx-drawing-placeholder')].map(
+      (box) => `${box.style.width} ${box.style.height}`
+    );
+  const screen = painted(false);
+  const view = painted(true);
+  expect(cards(screen)).toBe(PAGES);
+  expect(cards(view)).toBe(0);
+  expect(boxes(view)).toEqual(boxes(screen));
+  const root = document.createElement('div');
+  document.body.append(root);
+  const sheets = await paintPrintSheets(root, pages);
+  expect(cards(root)).toBe(0);
+  expect(root.querySelectorAll('.docx-page')).toHaveLength(PAGES);
+  sheets.dispose();
   root.remove();
 });

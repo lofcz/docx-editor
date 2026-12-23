@@ -342,10 +342,12 @@ test('pages that are prepared in idle time leave a writer alone, and a reader en
 });
 
 test('a document that rests after an edit is prepared without anybody asking', async () => {
-  const { surface, pages } = open(BOOK);
+  const { surface, pages } = open(
+    Array.from({ length: 200 }, (_, index) => paragraph(`Paragraph ${index}`)).join('')
+  );
   pages.setProjection(capitals);
   const ahead = pages.layout();
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await new Promise((resolve) => setTimeout(resolve, 30));
   surface.type('Later ');
   expect(textOf(await ahead)[0]).toStartWith('LATER PARAGRAPH 0|');
 });

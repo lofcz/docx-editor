@@ -107,6 +107,8 @@ export interface DrawingPaintContext {
   ) => HTMLElement;
   /** Paint drawings without their node binding, inside a story no command may reach. */
   readonly unbound?: boolean;
+  /** Pages as they print: what cannot be drawn keeps its room, and no card stands in for it. */
+  readonly paper?: boolean;
   /** Resolved author colouring, so a tracked drawing's cue follows the span scheme. */
   readonly revisionStyles?: RevisionStyleContext;
 }
@@ -323,6 +325,10 @@ function paintPlaceholderCard(
   outer.className = 'docx-drawing docx-drawing-placeholder';
   if (!ctx.unbound) outer.dataset.drawingNodeId = drawing.drawingNodeId;
   positionedBox(outer, drawing.paintBounds, ctx.scale, origin);
+  if (ctx.paper) {
+    applyAccessibility(outer, drawing, false);
+    return outer;
+  }
 
   const card = document.createElement('div');
   card.className = 'docx-drawing-placeholder-card';

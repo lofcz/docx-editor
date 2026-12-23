@@ -470,6 +470,7 @@ function resolvedDrawingPaint(ctx: ResolvedPaintContext): DrawingPaintContext {
     ...(ctx.paintInstance ? { paintInstance: ctx.paintInstance } : {}),
     ...(ctx.revisionStyles ? { revisionStyles: ctx.revisionStyles } : {}),
     ...(ctx.unbound ? { unbound: true } : {}),
+    ...(ctx.paper ? { paper: true } : {}),
     paintStoryFragment: (
       document: Document,
       fragment: ParagraphFragmentRecord | TableFragmentRecord,

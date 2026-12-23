@@ -35,7 +35,6 @@ html, body { margin: 0; padding: 0; background: #fff; }
 .docx-drawing-image { position: absolute; max-width: none; max-height: none; image-orientation: from-image; }
 .docx-drawing--revision-deletion { opacity: 0.6; }
 .docx-tab { display: inline-block; min-width: 2em; white-space: pre; }
-.docx-drawing-placeholder-card { display: none; }
 [data-docx-form-checkbox] { position: relative; -webkit-text-fill-color: transparent; }
 [data-docx-form-checkbox]::before { content: ''; position: absolute; top: 50%; left: 50%; box-sizing: border-box;
   width: 1em; height: 1em; transform: translate(-50%, -50%); border: 0.0625em solid currentcolor; z-index: 1; }

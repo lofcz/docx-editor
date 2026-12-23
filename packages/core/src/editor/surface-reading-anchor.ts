@@ -25,7 +25,7 @@ interface AnchorLine {
   readonly gap: number;
 }
 
-/** The lines the reader was looking at, first in view first. */
+/** The lines the reader was looking at, first in view first, or the nearest one above the view. */
 export interface ReadingAnchor {
   /** One line per paragraph in view, at most {@link MAX_ANCHOR_LINES}: the change can remove some. */
   readonly lines: readonly AnchorLine[];
@@ -43,9 +43,28 @@ function lineTop(layout: SemanticLayout, position: SemanticPosition): number | n
   return caret && page ? page.top + caret.y : null;
 }
 
+/** The last body line above `height`: the nearest one to a view on the blank rest of a page. */
+function lineAbove(layout: SemanticLayout, height: number): AnchorLine | null {
+  const pages = pagesOf(layout);
+  for (let at = pages.pageAtHeight(height)?.index ?? pages.count - 1; at >= 0; at -= 1) {
+    let nearest: AnchorLine | null = null;
+    for (const fragment of paragraphFragmentsOf(pages.page(at)!.record)) {
+      if (fragment.outOfFlow) continue;
+      for (const line of fragment.lines) {
+        const position = { paragraphId: fragment.paragraphId, offset: line.range.start };
+        const top = lineTop(layout, position);
+        if (top === null || top > height) continue;
+        if (!nearest || top - height > nearest.gap) nearest = { position, gap: top - height };
+      }
+    }
+    if (nearest) return nearest;
+  }
+  return null;
+}
+
 /**
- * The first body line in view, or null when there is nothing to keep: no scroller, a viewport at
- * the document start (a reader there stays at the start), or no line in view.
+ * The body lines in view, or the nearest one above when the view shows none. Null when there is
+ * nothing to keep: no scroller, or a viewport at the document start (a reader there stays there).
  */
 export function captureReadingAnchor(
   container: HTMLElement,
@@ -79,6 +98,10 @@ export function captureReadingAnchor(
       lines.push({ position, gap: resolved - viewport.top });
       if (lines.length >= MAX_ANCHOR_LINES) break;
     }
+  }
+  if (lines.length === 0) {
+    const above = lineAbove(layout, viewport.top);
+    if (above) lines.push(above);
   }
   return lines.length > 0 ? { lines, scrollTop: scroller.scrollTop } : null;
 }

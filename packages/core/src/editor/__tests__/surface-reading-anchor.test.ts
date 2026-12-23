@@ -12,7 +12,11 @@ import {
   type PageGeometry,
   type SemanticLayout,
 } from '../../layout/index.ts';
-import { captureReadingAnchor, createReadingAnchorKeeper } from '../surface-reading-anchor.ts';
+import {
+  captureReadingAnchor,
+  createReadingAnchorKeeper,
+  scrollToReadingAnchor,
+} from '../surface-reading-anchor.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 // Content height 80pt at 14pt per line: about five lines per page.
@@ -190,6 +194,18 @@ describe('reading anchor across a peer change', () => {
     expect(keeper.restore(before, scale)).toBe(false);
     keeper.note(false);
     expect(keeper.restore(before, scale)).toBe(false);
+  });
+
+  test('a view on the blank rest of a page is held by the last line above it', () => {
+    // One line on the first page, and the view below it, where the page has nothing more.
+    const short = layoutOf(['Target']);
+    const top = topOf(short, 'Target') + 30;
+    const { scroller, container } = viewport(top * scale, 2000, 20);
+    const anchor = captureReadingAnchor(container, short, scale)!;
+    expect(anchor.lines).toHaveLength(1);
+    const longer = layoutOf([...many('Lead', 8), 'Target']);
+    expect(scrollToReadingAnchor(container, longer, scale, anchor)).toBe(true);
+    expect(scroller.scrollTop / scale).toBeCloseTo(topOf(longer, 'Target') + 30, 5);
   });
 
   test('a reader at the document start has no anchor, and a removed line keeps the clamp', () => {
