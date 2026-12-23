@@ -9,6 +9,7 @@
 
 import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
 import { ownMarkReferences } from '../../boxes/own-mark-references.ts';
+import { isCarriedHeadRow } from '../../table-carried-head-row.ts';
 import { tableContentOf, type TableContent } from '../../boxes/table-boxes.ts';
 import { keepRun, keptRun } from '../../boxes/table-memory.ts';
 import {
@@ -102,13 +103,17 @@ function wholeAt(content: TableContent, { x, y, bottom }: TableRoom): TableRun |
   return moved;
 }
 
-/** Only the height of the table decides whether a page holds it, once it has held it. */
+/**
+ * Only the height of the table decides whether a page holds it, once it has held it. The text of
+ * a vertical merge (`w:vMerge`) also asks how much room its rows have down to the page end.
+ */
 function staysWhole({ structure, deps }: TableContent): boolean {
   const { styleCascade, compatibilityMode } = deps;
   const last = structure?.rows.at(-1);
   return (
     last !== undefined &&
     !structure!.float &&
+    !structure!.rows.some(({ cells }) => cells.some(({ vMergeContinue }) => vMergeContinue)) &&
     !rowKeepsWithNext(last, styleCascade) &&
     !structure!.rows.some((_, at) => rowStartsPage(structure!, at, styleCascade, compatibilityMode))
   );
@@ -148,6 +153,9 @@ function filled(
     for (;;) {
       const tighter = limitOfNotes(run.fragment, content, room, limit, rules);
       if (!tighter) break;
+      // A row that was asked to leave has left, so the same answer twice would never end.
+      if (tighter.bottom >= limit.bottom && tighter.endsBefore === limit.endsBefore)
+        throw new Error(`The notes of table ${block} ask twice for row ${tighter.endsBefore}`);
       limit = tighter;
       room.notes.reset(mark);
       ({ run, pages } = runOf(content, name, from, { ...room, ...limit, ...frames, x, column }));
@@ -216,7 +224,8 @@ function limitOfNotes(
     const above = rows[at - 1];
     const movable = opensPart ? pageHoldsContent : !!above && !recordKeepsWithNext(above);
     const place = { blockTop: opensPart ? box.y : row.box.y, movable };
-    opensPart = false;
+    // Text of a merge from the page before stands in a row of no height, with the row below it.
+    opensPart &&= isCarriedHeadRow(row);
     for (const { references, place: at } of noteReferencesOfRow(row, {
       ...place,
       pageHeight: pageBottom,
