@@ -133,7 +133,11 @@ test('a pasted list keeps its levels while the peer edits the same list', async 
   bob.surface!.splitParagraph();
   resume();
   pastedLevels(converged());
-  expect(markersOf(alice).map((marker) => marker.split('|')[0])).toContain('1)');
+  // The first pasted item joins the text of "2.", which keeps its number. The other one shows
+  // its own bullet.
+  const markers = markersOf(alice).map((marker) => marker.split('|')[0]);
+  expect(markers.filter((marker) => marker === '➢')).toHaveLength(1);
+  expect(markers).not.toContain('1)');
 
   alice.surface!.undo();
   expect(converged()).not.toContain('%1)');

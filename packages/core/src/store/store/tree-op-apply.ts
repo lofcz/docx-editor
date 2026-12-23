@@ -3144,7 +3144,7 @@ function applyJoin(
  * Formatting is the other way round, and stays as it was: the survivor keeps its own
  * properties, which is the standard rule when you join into a paragraph.
  */
-function withSectionMarkOf(
+export function withSectionMarkOf(
   first: OoxmlNode & { readonly children: readonly OoxmlNode[] },
   second: OoxmlParagraphNode,
   nextId: () => string

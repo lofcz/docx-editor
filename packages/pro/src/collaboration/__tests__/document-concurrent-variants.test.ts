@@ -360,11 +360,11 @@ describe('concurrent variant edits converge', () => {
         expect(text.split('Alpha').length).toBe(2);
         expect(text.split('bravo').length).toBe(2);
         // The host text stays first, both first pasted paragraphs follow it in one order, and
-        // the head paragraph keeps one of the two pasted formats.
+        // the head paragraph keeps its own properties: it has none.
         expect(['AlphaAlice oneBob one', 'AlphaBob oneAlice one']).toContain(
           paragraphs[0]!.split('|')[1]!
         );
-        if (formatted) expect(paragraphs[0]!.split('|')[0]).toBe('pPr,jc');
+        if (formatted) expect(paragraphs[0]!.split('|')[0]).toBe('');
       }
       // Both peers can still edit and replicate after the merge.
       harness.apply(alice, [

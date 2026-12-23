@@ -507,20 +507,23 @@ describe('rich paste', () => {
     expect(caption).toContain('w:jc w:val="center"');
   });
 
-  test('a heading pasted within text remains a heading paragraph', () => {
-    const target = mount(paragraph('host'));
-    putCaret(target.surface, 2);
-    target.surface.pasteRich(
-      'Pasted heading',
-      '<html xmlns:w="urn:schemas-microsoft-com:office:word"><body>' +
-        '<h2>Pasted heading</h2></body></html>'
-    );
-    const markup = serializeOoxmlPart(target.surface.session.part());
-    const heading = markup.split('</w:p>').find((entry) => entry.includes('Pasted heading'));
-    expect(heading).toContain('<w:pStyle w:val="Heading2"/>');
-    const pastedRun = heading!.split('</w:r>').find((entry) => entry.includes('Pasted heading'));
-    expect(pastedRun).not.toContain('w:sz w:val="52"');
-    expect(pastedRun).not.toContain('<w:b/>');
-    expect(target.surface.session.bodyText()).toContain('Pasted heading');
+  test('a heading pasted before text remains a heading, and within text it joins the text', () => {
+    for (const offset of [0, 2]) {
+      const target = mount(paragraph('host'));
+      putCaret(target.surface, offset);
+      target.surface.pasteRich(
+        'Pasted heading',
+        '<html xmlns:w="urn:schemas-microsoft-com:office:word"><body>' +
+          '<h2>Pasted heading</h2></body></html>'
+      );
+      const markup = serializeOoxmlPart(target.surface.session.part());
+      const pasted = markup.split('</w:p>').find((entry) => entry.includes('Pasted heading'));
+      if (offset === 0) expect(pasted).toContain('<w:pStyle w:val="Heading2"/>');
+      else expect(pasted).not.toContain('<w:pStyle');
+      const pastedRun = pasted!.split('</w:r>').find((entry) => entry.includes('Pasted heading'));
+      expect(pastedRun).not.toContain('w:sz w:val="52"');
+      expect(pastedRun).not.toContain('<w:b/>');
+      expect(target.surface.session.bodyText()).toContain('Pasted heading');
+    }
   });
 });

@@ -768,7 +768,7 @@ describe('clipboard fragment round trip', () => {
     expect(stylesOut).toContain('<w:b/>');
   });
 
-  test('mid-paragraph paste assigns paragraph marks to the right paragraphs', () => {
+  test('mid-paragraph paste leaves both halves of the host their paragraph properties', () => {
     const fragment = buildPackage(
       '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>ONE</w:t></w:r></w:p>' +
         '<w:p><w:r><w:t>TWO</w:t></w:r></w:p>'
@@ -805,12 +805,12 @@ describe('clipboard fragment round trip', () => {
       walk(paragraph);
       return text;
     };
-    // Leading merged paragraph: host head + fragment first content, fragment's mark.
+    // Leading merged paragraph: host head + fragment first content, the HOST's properties.
     expect(textOf(leading)).toBe('headONE');
-    expect(serializeOoxmlPart({ ...part, root: leading } as unknown as OoxmlPart)).toContain(
-      'w:val="center"'
-    );
-    // Trailing merged paragraph: fragment last content + host tail, HOST's mark.
+    const leadingXml = serializeOoxmlPart({ ...part, root: leading } as unknown as OoxmlPart);
+    expect(leadingXml).toContain('w:val="right"');
+    expect(leadingXml).not.toContain('w:val="center"');
+    // Trailing merged paragraph: fragment last content + host tail, the HOST's properties.
     expect(textOf(trailing)).toBe('TWOtail');
     expect(serializeOoxmlPart({ ...part, root: trailing } as unknown as OoxmlPart)).toContain(
       'w:val="right"'

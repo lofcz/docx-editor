@@ -52,7 +52,7 @@ export function validOwnParagraphFields(op: PageBreakOp): boolean {
 }
 
 /** A paragraph with its own list numbering: `w:numPr` with a `w:numId` other than 0 (§17.9.18). */
-function isNumbered(paragraph: OoxmlNode): boolean {
+export function isNumbered(paragraph: OoxmlNode): boolean {
   const pPr = paragraphPropertiesNodeOf(paragraph);
   const numPr = pPr?.children.find(
     (child) => child.kind !== 'textValue' && child.localName === 'numPr'

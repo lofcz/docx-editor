@@ -4,10 +4,13 @@ import { freshenCopiedRunOrigins } from './run-origin-clipboard.ts';
 //
 // The op carries BLOCKS ONLY, staying JSON-safe like every TreeDocOp; the resource merge
 // travels through the package-edit path in the same transaction (clipboard-fragment-merge).
-// The paragraph-mark rule at the seam: a merged edge paragraph takes the properties of
-// the mark that ENDS it — the fragment's first-paragraph mark on the leading merge, the
-// host's original mark on the trailing merge. A single-paragraph fragment whose source
-// mark was not covered splices inline and leaves host properties untouched.
+// The rule at the seam: the paragraph at the caret keeps its properties (list, level, style),
+// and pasted text joins it as text. The host's text before the caret keeps them, and so does
+// the text after it. Where the host has no text, the pasted edge paragraph keeps its own: the
+// first one at the start of the host, the last one at its end (`keepsHead`, `ownsTail`).
+// The paragraph MARK is a different matter. The head ends at the fragment's first mark, the
+// tail at the host's original mark, so the revisions and the section break of each mark go
+// there. A single-paragraph fragment whose source mark was not covered splices inline.
 
 import type {
   OoxmlElement,
@@ -27,6 +30,7 @@ import { usedParaIds, w14PrefixInScopeAt, withFreshParaIds } from '../package/pa
 import { actorScopedSeed } from '../package/actor-scoped-ids.ts';
 import {
   cloneWithNewIds,
+  namedChild,
   paragraphPropertiesNodeOf,
   parentOf,
   TEXT_DEPS,
@@ -38,7 +42,8 @@ import {
   splitsSurrogate,
 } from './tree-op-segments.ts';
 import { rejectContentEdit } from './tree-op-validate-controls.ts';
-import { applyTreeOp } from './tree-op-apply.ts';
+import { applyTreeOp, withSectionMarkOf } from './tree-op-apply.ts';
+import { isNumbered } from './tree-op-page-break-paragraph.ts';
 import { equationsOfAtom, isOmmlDisplay } from '../package/omml-display.ts';
 import type { TreeOpEffect, TreeOpRejection, TreeOpResult } from './tree-op-types.ts';
 import { recordSetNamespaceBinding } from '../package/canonical-primitive-capture.ts';
@@ -48,9 +53,9 @@ import { recordSetNamespaceBinding } from '../package/canonical-primitive-captur
  *
  * Blocks only — resources (styles, numbering, media, rels, note parts) merge through
  * the package-edit path in the same transaction, and the whole commit is promoted to
- * a package undo unit. A merged edge paragraph takes the properties of the paragraph
- * mark that ends it: the fragment's first mark leading, the host's original mark
- * trailing. Nodes receive fresh ids at apply.
+ * a package undo unit. The host's text keeps the properties of its paragraph on both sides
+ * of the position, and a pasted edge paragraph joins it as text. At an edge without host
+ * text the pasted paragraph keeps its own properties. Nodes receive fresh ids at apply.
  * @public
  */
 export interface InsertFragmentOp {
@@ -235,6 +240,48 @@ function rebuiltParagraph(
   return pPr ? [pPr, ...inline] : inline;
 }
 
+/** The `children` for `paragraph`, with the revisions and the section break of another's mark. */
+function withMarkOf(
+  paragraph: OoxmlParagraphNode,
+  children: readonly OoxmlNode[],
+  mark: OoxmlParagraphNode,
+  nextId: () => string
+): readonly OoxmlNode[] {
+  const rebuilt = { ...paragraph, children } as unknown as OoxmlParagraphNode;
+  return withSectionMarkOf(rebuilt, mark, nextId).children;
+}
+
+/** A paragraph with a list or a style of its own. */
+function hasOwnKind(paragraph: OoxmlElement): boolean {
+  return (
+    isNumbered(paragraph) ||
+    namedChild(paragraphPropertiesNodeOf(paragraph), 'pStyle') !== undefined
+  );
+}
+
+/**
+ * Whether the head keeps the host's properties when the paragraph `first` joins it. It does
+ * when it holds text. An empty list item (`w:numPr`, §17.3.1.19) keeps them too, because its
+ * number waits for text, unless `first` brings a list or a style of its own.
+ */
+function keepsHead(host: OoxmlParagraphNode, offset: number, first: OoxmlElement): boolean {
+  return offset > 0 || (paragraphLength(host) === 0 && isNumbered(host) && !hasOwnKind(first));
+}
+
+/**
+ * Whether the last pasted paragraph keeps its own properties in the tail. It does when the
+ * tail holds no host text, and the host's properties do not belong to it: they stay with the
+ * head, or the host was an empty list item. A suggested paste leaves them, because the tail
+ * ends at the host's own mark and a rejection must find that mark as it was.
+ */
+function ownsTail(host: OoxmlParagraphNode, offset: number, blocks: readonly OoxmlNode[]): boolean {
+  if (offset < paragraphLength(host) || (offset === 0 && !isNumbered(host))) return false;
+  return !blocks.some(
+    (block) =>
+      block.kind === 'paragraph' && block.children.some((child) => child.kind === 'revisionInsert')
+  );
+}
+
 /** The length of one paragraph in `part`, or null when the id names no paragraph. */
 function paragraphLengthIn(part: OoxmlPart, paragraphId: string): number | null {
   const node = findNode(part, paragraphId);
@@ -366,8 +413,8 @@ export function applyInsertFragment(
   const middle: OoxmlNode[] = [...blocks];
   const created: string[] = [tailId];
 
-  // Leading merge: the merged paragraph ends at the fragment's first mark, so it takes the
-  // fragment's paragraph properties and keeps the host's leading text.
+  // Leading merge: the fragment's first inline content follows the host's leading text. The
+  // merged paragraph ends at the fragment's first mark, so that mark's revisions go with it.
   if (first.kind === 'paragraph') {
     middle.shift();
     const head = findNode(current, host.id);
@@ -377,21 +424,20 @@ export function applyInsertFragment(
       ? (withParentBindings(sourcePPr, first as OoxmlElement) as OoxmlElement)
       : undefined;
     const headInline = inlineChildrenOf(head);
-    const replaced = replaceChildren(
-      current,
-      head.id,
-      rebuiltParagraph(fragmentPPr, [
-        ...headInline,
-        ...besideText(inlineChildrenOf(first as OoxmlElement), headInline),
-      ]),
-      { ...options, deferValidation: true }
-    );
+    const pasted = besideText(inlineChildrenOf(first as OoxmlElement), headInline);
+    const merged = keepsHead(host, op.offset, first)
+      ? withMarkOf(head, [...head.children, ...pasted], first, nextId)
+      : rebuiltParagraph(fragmentPPr, [...headInline, ...pasted]);
+    const replaced = replaceChildren(current, head.id, merged, {
+      ...options,
+      deferValidation: true,
+    });
     if (!replaced.ok) return { ok: false, reason: 'tree-invariant' };
     current = replaced.part;
   }
 
-  // Trailing merge: the merged paragraph ends at the HOST's original mark (now on the
-  // tail), so the host properties stay and the fragment's last inline content leads it.
+  // Trailing merge: the fragment's last inline content leads the host's trailing text. The
+  // merged paragraph ends at the HOST's original mark (now on the tail), so that mark stays.
   if (
     middle.length > 0 &&
     last.kind === 'paragraph' &&
@@ -401,17 +447,17 @@ export function applyInsertFragment(
     middle.pop();
     const tail = findNode(current, tailId);
     if (!tail || tail.kind !== 'paragraph') return { ok: false, reason: 'tree-invariant' };
-    const tailPPr = paragraphPropertiesNodeOf(tail);
     const tailInline = inlineChildrenOf(tail);
-    const replaced = replaceChildren(
-      current,
-      tail.id,
-      rebuiltParagraph(tailPPr, [
-        ...besideText(inlineChildrenOf(last as OoxmlElement), tailInline),
-        ...tailInline,
-      ]),
-      { ...options, deferValidation: true }
-    );
+    const inline = [...besideText(inlineChildrenOf(last), tailInline), ...tailInline];
+    const lastPPr = paragraphPropertiesNodeOf(last);
+    const ownPPr = lastPPr && (withParentBindings(lastPPr, last) as OoxmlElement);
+    const merged = ownsTail(host, op.offset, blocks)
+      ? withMarkOf(tail, rebuiltParagraph(ownPPr, inline), tail, nextId)
+      : rebuiltParagraph(paragraphPropertiesNodeOf(tail), inline);
+    const replaced = replaceChildren(current, tail.id, merged, {
+      ...options,
+      deferValidation: true,
+    });
     if (!replaced.ok) return { ok: false, reason: 'tree-invariant' };
     current = replaced.part;
   }
