@@ -151,7 +151,7 @@ function detectTocsInContainer(
 ): readonly DetectedToc[] {
   const cached = detectedTocsByContainer.get(container);
   if (cached) return cached;
-  const carried = carriedTocs(container);
+  const carried = carriedTocs(container, depth);
   if (carried) {
     detectedTocsByContainer.set(container, carried);
     return carried;
@@ -294,11 +294,7 @@ function detectTocsInContainer(
       if (stack.length > 0 || holdsFieldBoundary(child)) processParagraph(child);
       continue;
     }
-    if (!isContentControl(child) || depth >= TOC_MAX_FIELD_NESTING) continue;
-    for (const content of child.children) {
-      if (!isContentControlContent(content)) continue;
-      completed.push(...detectTocsInContainer(content, child.id, depth + 1));
-    }
+    if (isContentControl(child)) completed.push(...tocsInControl(child, depth));
   }
 
   const controlCounts = new Map<string, number>();
@@ -331,6 +327,12 @@ function detectTocsInContainer(
   return immutable;
 }
 
+function tocsInControl(control: OoxmlElement, depth: number): readonly DetectedToc[] {
+  if (depth >= TOC_MAX_FIELD_NESTING) return EMPTY_TOCS;
+  const contents = control.children.filter(isContentControlContent);
+  return contents.flatMap((content) => detectTocsInContainer(content, control.id, depth + 1));
+}
+
 /** A container's last detection per id: an edit makes a new container that keeps its id. */
 const lastDetections = new Map<
   string,
@@ -347,10 +349,11 @@ function rememberDetection(container: OoxmlElement, tocs: readonly DetectedToc[]
 
 /**
  * The previous answer for a container whose edit cannot have changed it: every child that
- * changed is a paragraph without a field character or instruction, before and after. Plain
- * text only joins an open field's result by paragraph id, and the id stays.
+ * changed is a paragraph without a field character or instruction, before and after, or a
+ * control with the same tables inside. Plain text only joins an open field's result by
+ * paragraph id, and the id stays.
  */
-function carriedTocs(container: OoxmlElement): readonly DetectedToc[] | undefined {
+function carriedTocs(container: OoxmlElement, depth: number): readonly DetectedToc[] | undefined {
   const last = lastDetections.get(container.id);
   const previous = last?.children.deref();
   const changed =
@@ -368,6 +371,12 @@ function carriedTocs(container: OoxmlElement): readonly DetectedToc[] | undefine
       !isContentControl(before)
     ) {
       continue;
+    }
+    if (child.id === before.id && isContentControl(child) && isContentControl(before)) {
+      const tocs = tocsInControl(child, depth);
+      const old = tocsInControl(before, depth);
+      if (tocs.length === old.length && tocs.every((toc, at) => toc === old[at])) continue;
+      return undefined;
     }
     if (child.kind !== 'paragraph' || before.kind !== 'paragraph' || child.id !== before.id)
       return undefined;

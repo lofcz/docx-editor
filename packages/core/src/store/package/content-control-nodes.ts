@@ -746,18 +746,20 @@ function entriesAcrossPath(
     if (after?.kind !== 'contentControl' || after.id !== before.id) return null;
     rebuilt.set(before, after);
   }
-  if (rebuilt.size === 0) return entries;
-  const next = freezeContentControlEntries(
-    entries.map((entry) =>
-      rebuilt.has(entry.node) || entry.ancestors.some((control) => rebuilt.has(control))
-        ? {
-            node: rebuilt.get(entry.node) ?? entry.node,
-            depth: entry.depth,
-            ancestors: entry.ancestors.map((control) => rebuilt.get(control) ?? control),
-          }
-        : entry
-    )
-  );
+  // Entries stand in document order: the outermost control on the path, then all inside it.
+  const first = entries.findIndex(({ node }) => rebuilt.has(node));
+  if (first < 0) return entries;
+  const next = entries.slice();
+  const outer = entries[first]!.depth;
+  for (let at = first; at < next.length && (at === first || next[at]!.depth > outer); at += 1) {
+    const { node, depth, ancestors } = next[at]!;
+    next[at] = Object.freeze({
+      node: rebuilt.get(node) ?? node,
+      depth,
+      ancestors: Object.freeze(ancestors.map((control) => rebuilt.get(control) ?? control)),
+    });
+  }
+  Object.freeze(next);
   // The edit is inside the content of these controls. Their properties are the same nodes.
   const summary = controlSummaries.get(entries);
   if (summary) controlSummaries.set(next, summary);

@@ -1,3 +1,4 @@
+import { ChildCounter } from '../package/child-edits.ts';
 import { isContentRevisionKind, WML_NAMESPACE_URI } from '../package/ooxml-shared.ts';
 import type { OoxmlElement, OoxmlNode } from '../package/ooxml-tree.ts';
 import { keepsSubtreeMemo } from '../package/subtree-memo-policy.ts';
@@ -33,6 +34,11 @@ export function isPotentialRevisionElement(node: OoxmlNode): boolean {
 
 const candidates = new WeakMap<OoxmlElement, boolean>();
 
+/** A long list near the top keeps its count, so an edit reads the children that it changed. */
+const COUNTED_CHILDREN = 64;
+const COUNTED_LEVELS = 8;
+const candidateChildren = new ChildCounter((child) => mayHaveRevisionSite(child, COUNTED_LEVELS));
+
 /** A neighboring edit retains the exact negative answer for each unchanged subtree. */
 export function mayHaveRevisionSite(node: OoxmlNode, depth = 0): boolean {
   if (node.kind === 'textValue') return false;
@@ -42,16 +48,11 @@ export function mayHaveRevisionSite(node: OoxmlNode, depth = 0): boolean {
   if (cached !== undefined) return cached;
   // Let the ordinary classifier decide deeply nested content. It owns all positive answers.
   if (depth >= 64) return true;
-  let result = isPotentialRevisionElement(node);
-  if (!result) {
-    const nextDepth = depth + 1;
-    for (let i = 0; i < children.length; i += 1) {
-      if (mayHaveRevisionSite(children[i]!, nextDepth)) {
-        result = true;
-        break;
-      }
-    }
-  }
+  const result =
+    isPotentialRevisionElement(node) ||
+    (depth < COUNTED_LEVELS && children.length >= COUNTED_CHILDREN
+      ? candidateChildren.count(children) > 0
+      : children.some((child) => mayHaveRevisionSite(child, depth + 1)));
   if (keepsSubtreeMemo(node)) candidates.set(node, result);
   return result;
 }

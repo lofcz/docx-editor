@@ -4,6 +4,7 @@
 // `snapshot()` path — which is why each carries its own note about what a naive version cost.
 
 import { paragraphTextOf } from '@docx-editor.dev/core/store';
+import { ChildCounter } from '../store/package/child-edits.ts';
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '../store/package/ooxml-tree.ts';
 import { keepsSubtreeMemo } from '../store/package/subtree-memo-policy.ts';
 import { allParagraphs } from './story-paragraphs.ts';
@@ -41,6 +42,16 @@ const MAX_ANCHOR_WALK_DEPTH = 64;
  */
 const commentAnchorPresenceCache = new WeakMap<OoxmlElement, boolean>();
 
+const isOrHoldsAnchor = (child: OoxmlNode, depth: number): boolean =>
+  child.kind === 'commentRangeStart' ||
+  child.kind === 'commentReference' ||
+  (child.kind !== 'textValue' && storyCarriesCommentAnchor(child, depth));
+
+/** A long list near the top keeps its count, so an edit reads the children that it changed. */
+const COUNTED_CHILDREN = 64;
+const COUNTED_LEVELS = 8;
+const anchored = new ChildCounter((child) => isOrHoldsAnchor(child, COUNTED_LEVELS));
+
 /**
  * Whether the story contains a comment anchor (`w:commentRangeStart` / `w:commentReference`),
  * from STORE vocabulary alone.
@@ -53,18 +64,11 @@ export function storyCarriesCommentAnchor(node: OoxmlElement, depth = 0): boolea
   if (depth > MAX_ANCHOR_WALK_DEPTH) return false;
   const cached = commentAnchorPresenceCache.get(node);
   if (cached !== undefined) return cached;
-  let present = false;
-  for (const child of node.children as readonly OoxmlNode[]) {
-    if (child.kind === 'textValue') continue;
-    if (
-      child.kind === 'commentRangeStart' ||
-      child.kind === 'commentReference' ||
-      storyCarriesCommentAnchor(child, depth + 1)
-    ) {
-      present = true;
-      break;
-    }
-  }
+  const children: readonly OoxmlNode[] = node.children;
+  const present =
+    depth < COUNTED_LEVELS && children.length >= COUNTED_CHILDREN
+      ? anchored.count(children) > 0
+      : children.some((child) => isOrHoldsAnchor(child, depth + 1));
   if (keepsSubtreeMemo(node)) commentAnchorPresenceCache.set(node, present);
   return present;
 }

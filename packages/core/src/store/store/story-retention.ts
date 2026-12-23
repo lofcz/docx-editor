@@ -46,6 +46,8 @@ export function retainedStoryPartNames(
   for (const name of names) {
     if (live.parts.has(name)) retained.add(name);
   }
+  // Mostly every open story is in the package, and the history has nothing to add.
+  if (retained.size === names.length) return retained;
   for (const pointer of undoOrder) retainPointerStoryParts(pointer, names, retained);
   for (const pointer of redoOrder) retainPointerStoryParts(pointer, names, retained);
   return retained;

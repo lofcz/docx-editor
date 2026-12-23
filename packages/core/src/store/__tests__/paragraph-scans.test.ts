@@ -3,14 +3,17 @@
 
 import { expect, test } from 'bun:test';
 import { collectSymbolFontFamilies } from '../../binding/document-catalog.ts';
+import { storyCarriesCommentAnchor } from '../../binding/story-text-reads.ts';
+import { contentControlsIn } from '../package/content-control-nodes.ts';
 import { collectNoteReferences } from '../package/note-references.ts';
 import { readOoxmlPart, type OoxmlElement, type OoxmlPart } from '../package/ooxml-tree.ts';
 import { mintParaId, mintSplitParaId, usedParaIds } from '../package/para-id.ts';
 import { collectRenderedFontFamilies } from '../package/rendered-fonts.ts';
 import { detectBodyTocs } from '../package/toc-detect.ts';
 import { carriedFieldDepth } from '../store/cross-paragraph-field.ts';
+import { mayHaveRevisionSite } from '../store/revision-site-candidates.ts';
 import { applyTreeOp } from '../store/tree-ops.ts';
-import { storyParagraphs, bodyStoryRoot } from '../index.ts';
+import { bodyStoryRoot, storyParagraphs } from '../index.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
@@ -29,7 +32,7 @@ const face = (name: string, text: string) =>
 const field = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
 
 function block(): string {
-  switch (random(12)) {
+  switch (random(16)) {
     case 0:
       return paragraph(face('Lora', 'one') + '<w:r><w:footnoteReference w:id="2"/></w:r>');
     case 1:
@@ -42,6 +45,12 @@ function block(): string {
       return `<w:sdt><w:sdtContent>${paragraph(face('Inter', 'inside'))}</w:sdtContent></w:sdt>`;
     case 5:
       return `<w:tbl><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>${paragraph(face('Oswald', 'cell'))}</w:tc></w:tr></w:tbl>`;
+    case 6: {
+      const inner = `<w:sdt><w:sdtContent>${paragraph(face('Inter', 'deep'))}</w:sdtContent></w:sdt>`;
+      return `<w:sdt><w:sdtPr><w:lock w:val="sdtLocked"/></w:sdtPr><w:sdtContent>${paragraph(face('Lora', 'a'))}${inner}${paragraph(face('Lora', 'b'))}</w:sdtContent></w:sdt>`;
+    }
+    case 7:
+      return `<w:sdt><w:sdtContent>${paragraph(`${field('begin')}<w:r><w:instrText> TOC \\o "1-3" </w:instrText></w:r>${field('separate')}`)}${paragraph(face('Inter', 'row'))}${paragraph(field('end'))}</w:sdtContent></w:sdt>`;
     default:
       return paragraph(face(random(2) ? 'Inter' : 'Lora', 'text'));
   }
@@ -60,6 +69,9 @@ test('edits of paragraphs carry the scans of a part exactly', () => {
       notes: collectNoteReferences(of),
       depths: storyParagraphs(bodyStoryRoot(of)!).map(({ id }) => carriedFieldDepth(of, id)),
       tocs: detectBodyTocs(of),
+      controls: contentControlsIn(of.root),
+      commented: storyCarriesCommentAnchor(of.root),
+      revised: mayHaveRevisionSite(of.root),
       symbols: collectSymbolFontFamilies([of.root]),
       fonts: collectRenderedFontFamilies([of.root], null, theme as never),
     });
@@ -72,7 +84,14 @@ test('edits of paragraphs carry the scans of a part exactly', () => {
         { op: 'joinParagraphs', firstId: ids[at]!, secondId: ids[at + 1]! },
         { op: 'insertText', paragraphId: ids[at]!, offset: 0, text: 'x' },
       ] as const;
-      const edited = applyTreeOp(part, edits[random(3)]!);
+      const marked = {
+        op: 'insertText',
+        paragraphId: ids[at]!,
+        offset: 0,
+        text: 'new',
+        revision: { author: 'A', date: '2026-01-01T00:00:00Z' },
+      } as const;
+      const edited = applyTreeOp(part, step === 30 ? marked : edits[random(3)]!);
       if (!edited.ok) continue;
       part = edited.part;
       const cold: OoxmlPart = {
@@ -80,6 +99,7 @@ test('edits of paragraphs carry the scans of a part exactly', () => {
         root: JSON.parse(JSON.stringify(part.root)) as OoxmlElement,
       };
       expect(answers(part)).toEqual(answers(cold));
+      if (step === 30) expect(mayHaveRevisionSite(part.root)).toBe(true);
       // A seed that some paragraph has already must find the same free value.
       for (const id of [...usedParaIds(cold.root)].slice(0, 3))
         expect(mintSplitParaId(id, part.root)).toBe(mintParaId(id, usedParaIds(cold.root)));
