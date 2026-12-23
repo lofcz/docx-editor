@@ -49,7 +49,8 @@ export function tallRowRunsPastPage(
 
 export interface TableRowRuleInput {
   readonly structure: SemanticTableStructure;
-  readonly row: SemanticTableRow;
+  /** The row as the page places it now. */
+  readonly row: () => SemanticTableRow;
   readonly headerRows: readonly SemanticTableRow[];
   readonly headerGroupHeight: number;
   readonly deps: TableFlowDeps;
@@ -102,7 +103,7 @@ export interface TableRowRules {
 }
 
 export function tableRowRules(input: TableRowRuleInput): TableRowRules {
-  const { structure, row, deps } = input;
+  const { structure, deps } = input;
   // `w:cantSplit` keeps a row whole only when a page can hold it. The full band counts,
   // because a note reserve yields to a kept row. A wrapping float still reduces that band.
   // A taller row starts on a fresh page and then splits like an ordinary row.
@@ -113,7 +114,7 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
   const keepsWholeAt = (top: number): boolean =>
     input.cantSplit ||
     verticalTextKeepsRowWhole(
-      row,
+      input.row(),
       input.bottom() - top,
       (cell) =>
         deps.cellContentInsets?.get(cell.id) ??
@@ -125,11 +126,11 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
   const overflowsBelowRepeat = (top = input.top()): boolean =>
     input.repeatKeepsWholeRow &&
     pageHoldsRow() &&
-    (row.height.rule === 'exact' || keepsWholeAt(top));
+    (input.row().height.rule === 'exact' || keepsWholeAt(top));
   const progressesAt = (top: number): boolean =>
     probeBodyRowStart(
       structure,
-      row,
+      input.row(),
       input.left(),
       top,
       input.bottom(),
@@ -146,7 +147,7 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
     input.repeatKeepsWholeRow &&
     input.naturalHeight() > input.bottom() - top + 0.001 &&
     input.vMerge() === undefined &&
-    row.height.rule !== 'exact' &&
+    input.row().height.rule !== 'exact' &&
     !keepsWholeAt(top) &&
     !progressesAt(top);
   // A plan refuses a body row that does not fit below the repeat. A row that overflows
@@ -156,7 +157,7 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
     const plan = prepareRepeatedHeaderBorderPlan(
       structure,
       input.headerRows,
-      row,
+      input.row(),
       input.left(),
       input.top(),
       input.bottom(),
@@ -185,7 +186,13 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
       !continued &&
       !clearingFloat &&
       input.laterLayout &&
-      !rowMinimumFits(row, input.rowDeps(), structure.cellSpacingPt, input.freshBand(), remaining)
+      !rowMinimumFits(
+        input.row(),
+        input.rowDeps(),
+        structure.cellSpacingPt,
+        input.freshBand(),
+        remaining
+      )
     )
       return false;
     // The unsplit commit path consumes a complete row regardless of `fitted`: an empty row's
@@ -194,7 +201,8 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
     if (!continued && input.naturalHeight() <= remaining + 0.001) return true;
     if (
       !continued &&
-      (row.height.rule === 'exact' || (!clearingFloat && keepsWholeAt(bodyTop) && pageHoldsRow()))
+      (input.row().height.rule === 'exact' ||
+        (!clearingFloat && keepsWholeAt(bodyTop) && pageHoldsRow()))
     ) {
       // Before mode 15 the repeat stays, and the row runs past the margin below it.
       return !clearingFloat && overflowsBelowRepeat(bodyTop);
@@ -208,7 +216,7 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
     const [left, top, rowDeps] = [input.left(), input.top(), input.rowDeps()];
     const probe: RowStartProbe = (breaks) =>
       probeRowFragmentProgress(
-        row,
+        input.row(),
         structure.columnWidthsPt,
         left,
         top,
@@ -221,7 +229,7 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
         { requireEveryCell: true, ...(breaks ? { breaks } : {}) }
       );
     return input.boxes && !input.isContinuation()
-      ? input.boxes.startsIn(row, left, bottom - top, rowDeps, probe)
+      ? input.boxes.startsIn(input.row(), left, bottom - top, rowDeps, probe)
       : probe();
   };
   const movesWhole = (closingEdge: number): boolean => {
@@ -230,10 +238,10 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
     const height = input.naturalHeight();
     return (
       height <= bottom + 0.001 &&
-      top + height + closingEdge + ruleRoomPt(row, deps, input.rowDeps) > bottom + 0.001 &&
+      top + height + closingEdge + ruleRoomPt(input.row(), deps, input.rowDeps) > bottom + 0.001 &&
       top > input.bandTop() &&
       (keepsWholeAt(top) ||
-        row.height.rule === 'exact' ||
+        input.row().height.rule === 'exact' ||
         !startsAbove(bottom - closingEdge))
     );
   };
@@ -250,7 +258,7 @@ export function tableRowRules(input: TableRowRuleInput): TableRowRules {
     if (height + closingEdge <= remaining + 0.001) return true;
     return (
       pinned ||
-      row.height.rule === 'exact' ||
+      input.row().height.rule === 'exact' ||
       input.cantSplit ||
       input.vMerge() !== undefined ||
       input.top() <= input.bandTop() ||

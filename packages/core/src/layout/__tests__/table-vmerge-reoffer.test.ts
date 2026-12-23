@@ -109,13 +109,16 @@ test('a head row that starts on a page sizes its merges as one that moved there'
   expect(moved.rows.map((row) => row.box.height)).toEqual(first.rows.map((row) => row.box.height));
 });
 
-test('a longer merge that does not fit the next page either stays declined', () => {
+test('a longer merge that does not fit the next page either sizes its head row, and loses no line', () => {
   // Fourteen lines need 196pt, more than the 170pt body.
-  const moved = tablesOf(load(PREAMBLE + tableXml(EXACT_HEAD, 14)))[1]![0]!;
-  // The head sizes its own exact row, which shows one line, and the shorter merge is sized.
-  expect(moved.rows[0]!.box.height).toBe(LINE);
-  expect(linesIn(moved.rows[0]!, 1)).toHaveLength(1);
-  expect(moved.rows[1]!.box.height).toBe(LINE);
+  const [, moved, last] = tablesOf(load(PREAMBLE + tableXml(EXACT_HEAD, 14)));
+  // The last row of the merge can grow, so the exact row that starts it does not clip its text.
+  expect(moved![0]!.rows.map((row) => row.box.height)).toEqual([12 * LINE]);
+  expect(linesIn(moved![0]!.rows[0]!, 1)).toHaveLength(12);
+  const { rows } = last![0]!;
+  expect(linesIn(rows[0]!, 1)).toHaveLength(2);
+  // The rows below keep their own height, also the one that ends the shorter merge.
+  expect(rows.map((row) => row.box.height)).toEqual([2 * LINE, LINE, LINE]);
 });
 
 const apply = (part: OoxmlPart, op: TreeDocOp) => {

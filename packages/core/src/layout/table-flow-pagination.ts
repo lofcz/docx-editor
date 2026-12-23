@@ -50,6 +50,7 @@ import {
   leadingHeaderRows,
 } from './table-header-group-start.ts';
 import { createMergedTextCarry, deferMergedTextPastHeadRow } from './table-vmerge-boundary.ts';
+import { rowForMergedText } from './table-vmerge-exact-head.ts';
 import { overheightError } from './table-pagination-error.ts';
 import {
   createVMergeFragmentCarry,
@@ -482,20 +483,30 @@ export function* paginateTableInFlowSteps(
     (row) => fragmentFirstRows.has(row.id)
   );
   let vMerge: RowVMergeLayoutOptions | undefined;
+  /** The text of the merges in the row goes on beside the later rows by a cursor. */
+  let carriesMerges = false;
   let naturalHeight = 0;
   let baselineBodyHeight = 0;
-  /** `continued`: the row placed a fragment already, so its merge decisions stay. */
+  /**
+   * `continued`: the row placed a fragment already, so its merge decisions stay. `holdsText`: the
+   * row holds the text of the merges that start in it, so none of them sizes the rows.
+   */
   const admitSpans = (
     bodyRowIndex: number,
-    probeRow?: SemanticTableRow,
-    continued = false
+    row: SemanticTableRow,
+    continued: boolean,
+    holdsText: boolean
   ): void => {
-    const row = probeRow ?? bodyRows[bodyRowIndex]!;
     if (rows.length === 0) fragmentFirstRows.add(row.id);
     else fragmentFirstRows.delete(row.id);
+    const carried = fragmentCarry.current?.optionsAt(bodyRowIndex, flow.cursorY, contentHeight());
+    carriesMerges = carried !== undefined;
+    if (holdsText) vMergePlan?.withdrawAt(bodyRowIndex);
     vMerge =
-      fragmentCarry.current?.optionsAt(bodyRowIndex, flow.cursorY, contentHeight()) ??
-      admitVMergeSpansAt(vMergePlan, bodyRowIndex, flow.cursorY, contentHeight(), continued);
+      carried ??
+      (holdsText
+        ? undefined
+        : admitVMergeSpansAt(vMergePlan, bodyRowIndex, flow.cursorY, contentHeight(), continued));
     // Keep ordinary admission separate from the repeated border override, and
     // remeasure at the current Y after moving through wrapping exclusions.
     baselineBodyHeight =
@@ -532,12 +543,25 @@ export function* paginateTableInFlowSteps(
     const resumed = bodyRowIndex === resume?.bodyRowIndex;
     if (bodyRowIndex > 0 && bodyRowIndex % TABLE_ROWS_PER_STEP === 0) yield;
     closingReserve = closingReservePt(structure.cellSpacingPt, authoredRow, pageBottom());
-    const row = fragmentCarry.current.rowAt(
+    const offered = fragmentCarry.current.rowAt(
       bodyRowIndex,
       carry.rowAt(bodyRowIndex, authoredRow),
       flow.cursorY,
       contentHeight()
     );
+    /** The row as this page places it (`table-vmerge-exact-head.ts`). */
+    let row = offered;
+    /** Offers the row to the page where it stands now, and the merges that start in it. */
+    const admitRow = (continued = false): void => {
+      if (!continued) row = offered;
+      admitSpans(bodyRowIndex, row, continued, row !== offered);
+      if (continued || carriesMerges) return;
+      row = rowForMergedText(offered, {
+        ...{ plan: vMergePlan, rows: bodyRows, index: bodyRowIndex, taken: vMerge },
+        ...{ structure, left: tableLeft, deps: tableDeps },
+      });
+      if (row !== offered) admitSpans(bodyRowIndex, row, false, true);
+    };
     if (initialHeaderGroupDegraded && bodyRowIndex >= headerRows.length) repeatsEnabled = true;
     const cantSplit =
       row.cantSplit ||
@@ -555,7 +579,7 @@ export function* paginateTableInFlowSteps(
       // A table pushed before its first row starts where that row now does.
       if (rows.length === 0) fragmentTop = flow.cursorY;
     }
-    admitSpans(bodyRowIndex, row);
+    admitRow();
     let terminalDeps: TableFlowDeps | undefined;
     const continued = resumed ? resume.cursors : undefined;
     let cursors: readonly CellPlaceCursor[] = continued ?? initialCellCursors(row);
@@ -574,7 +598,7 @@ export function* paginateTableInFlowSteps(
       );
     const rules = tableRowRules({
       structure,
-      row,
+      row: () => row,
       headerRows,
       headerGroupHeight,
       deps: tableDeps,
@@ -620,8 +644,7 @@ export function* paginateTableInFlowSteps(
         continued
       );
       // Only a fragment without rows opens below a band: an open fragment never gets a gap.
-      if (rows.length === 0 && !resumed && clearance.clear(clearance.pending))
-        admitSpans(bodyRowIndex, row);
+      if (rows.length === 0 && !resumed && clearance.clear(clearance.pending)) admitRow();
     }
 
     const terminalAt = (): TerminalRowAt => ({
@@ -735,7 +758,7 @@ export function* paginateTableInFlowSteps(
       if (isContinuation) fragmentCarry.current.continuedAt(bodyRowIndex, flow.cursorY);
       else {
         movedToFreshPage = true;
-        admitSpans(bodyRowIndex, row);
+        admitRow();
       }
     } else if (
       startsPage ||
@@ -761,7 +784,7 @@ export function* paginateTableInFlowSteps(
       yield* breakForContinuation(admitsRepeatedHeaders, startsPage);
       movedToFreshPage = true;
       // A merge that did not fit the band it was offered in may fit this fresh page.
-      admitSpans(bodyRowIndex, row);
+      admitRow();
     }
 
     for (;;) {
@@ -779,7 +802,7 @@ export function* paginateTableInFlowSteps(
         }
         yield* breakForContinuation(admitsRepeatedHeaders);
         movedToFreshPage = true;
-        admitSpans(bodyRowIndex, row, isContinuation);
+        admitRow(isContinuation);
         continue;
       }
 
@@ -860,7 +883,7 @@ export function* paginateTableInFlowSteps(
           // Re-offered like every other break that retries this row: a merge starting on a
           // `w:cantSplit` row that did not fit the band it was offered in may fit the fresh
           // page it just moved to, which is the whole point of deciding where a row lands.
-          admitSpans(bodyRowIndex, row);
+          admitRow();
           continue;
         }
         // A fresh page whose band is shrunk by a footnote reserve still owns the full
@@ -930,7 +953,7 @@ export function* paginateTableInFlowSteps(
       if (!placed.fitted && flow.cursorY > 0 && !movedToFreshPage) {
         yield* breakForContinuation(admitsRepeatedHeaders);
         movedToFreshPage = true;
-        admitSpans(bodyRowIndex, row, isContinuation);
+        admitRow(isContinuation);
         continue;
       }
 
@@ -946,7 +969,7 @@ export function* paginateTableInFlowSteps(
       ) {
         yield* breakForContinuation(admitsRepeatedHeaders);
         movedToFreshPage = true;
-        admitSpans(bodyRowIndex, row, isContinuation);
+        admitRow(isContinuation);
         continue;
       }
 
