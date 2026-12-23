@@ -24,7 +24,7 @@ function mount(bytes = docx(p('Teh cat sat.') + p('A dog barkd loud.'))) {
 }
 
 describe('highlight sets with a kind', () => {
-  test('mark the covered text spans with aria-invalid and a description', () => {
+  test('without the highlight API, the nearest element reports the issue and its description', () => {
     const { editor, host, invalid } = mount();
     const [teh] = editor.findMatches('Teh');
     const result = editor.setHighlights(
@@ -33,8 +33,8 @@ describe('highlight sets with a kind', () => {
       { kind: 'spelling' }
     );
     expect(result).toEqual({ applied: 1, unavailable: 0 });
-    // The painter writes one span per word, so only the misspelled word reports.
-    expect(invalid()).toEqual([{ text: 'Teh ', value: 'spelling' }]);
+    // The words of a line share one span.
+    expect(invalid()).toEqual([{ text: 'Teh cat sat.', value: 'spelling' }]);
     const span = host.querySelector<HTMLElement>('[aria-invalid]')!;
     const description = host.ownerDocument.getElementById(span.getAttribute('aria-describedby')!);
     expect(description?.textContent).toBe('Possible spelling mistake');
@@ -49,15 +49,9 @@ describe('highlight sets with a kind', () => {
   test('a span under spelling and grammar marks reports spelling', () => {
     const { editor, invalid } = mount();
     editor.setHighlights('grammar', editor.findMatches('dog barkd'), { kind: 'grammar' });
-    expect(invalid()).toEqual([
-      { text: 'dog ', value: 'grammar' },
-      { text: 'barkd ', value: 'grammar' },
-    ]);
+    expect(invalid()).toEqual([{ text: 'A dog barkd loud.', value: 'grammar' }]);
     editor.setHighlights('spelling', editor.findMatches('barkd'), { kind: 'spelling' });
-    expect(invalid()).toEqual([
-      { text: 'dog ', value: 'grammar' },
-      { text: 'barkd ', value: 'spelling' },
-    ]);
+    expect(invalid()).toEqual([{ text: 'A dog barkd loud.', value: 'spelling' }]);
   });
 
   test('sets without a kind add no meaning, and kind is validated', () => {
@@ -81,7 +75,7 @@ describe('highlight sets with a kind', () => {
     expect(invalid()).toEqual([]);
   });
 
-  test('joins a shared CSS highlight where the browser has the API', () => {
+  test('the shared CSS highlight reports the marked words, and no other word of their line', () => {
     // happy-dom has no CSS Custom Highlight API: stand one in on the window.
     const view = window as unknown as { CSS: CSSNamespace; Highlight?: unknown };
     type CSSNamespace = { supports(property: string, value?: string): boolean };
@@ -101,17 +95,26 @@ describe('highlight sets with a kind', () => {
       else delete (window as { CSS?: unknown }).CSS;
       delete view.Highlight;
     });
-    const { editor } = mount();
+    const { editor, host, invalid } = mount();
     editor.setHighlights('spelling', editor.findMatches('Teh'), { kind: 'spelling' });
     editor.setHighlights('grammar', editor.findMatches('barkd'), { kind: 'grammar' });
+    // A span with a mark on some of its words is not invalid as a whole.
+    expect(invalid()).toEqual([]);
+    // The stylesheet draws the highlights on these spans.
+    expect(host.querySelectorAll('[data-docx-proofing]')).toHaveLength(2);
     const spelling = registry.get('docx-spelling-error')!;
     expect(spelling.type).toBe('spelling-error');
     expect([...spelling].map((range) => range.toString())).toEqual(['Teh']);
     const grammar = registry.get('docx-grammar-error')!;
     expect(grammar.type).toBe('grammar-error');
     expect([...grammar].map((range) => range.toString())).toEqual(['barkd']);
+    // A mark on all words of a span is a mark on the span.
+    editor.setHighlights('grammar', editor.findMatches('A dog barkd loud.'), { kind: 'grammar' });
+    expect(invalid()).toEqual([{ text: 'A dog barkd loud.', value: 'grammar' }]);
     editor.clearHighlights();
     expect(spelling.size + grammar.size).toBe(0);
+    expect(invalid()).toEqual([]);
+    expect(host.querySelectorAll('[data-docx-proofing]')).toHaveLength(0);
   });
 
   test('announces the issue count once it settles', async () => {

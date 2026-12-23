@@ -1,12 +1,14 @@
 // What a proofing highlight set means, for assistive technology.
 //
 // Marks are painted on an overlay, so a screen reader cannot tell that a word is misspelled.
-// For a set with a `kind`, the painted text spans that a mark covers carry `aria-invalid`
-// (`spelling` or `grammar`) and, for a range with a `description`, `aria-describedby` to an
-// off-screen element the editor owns. Where the browser has the CSS Custom Highlight API, the
-// covered text also joins a `spelling-error` or `grammar-error` highlight: the browser exposes
-// that type to assistive technology and paints it with the core stylesheet's tokens. A polite
-// live region says how many issues each kind has once the count settles.
+// Where the browser has the CSS Custom Highlight API, the covered text of a set with a `kind`
+// joins a `spelling-error` or `grammar-error` highlight: the browser exposes that type to
+// assistive technology, for exactly this text, and paints it with the core stylesheet's tokens.
+// The painted text span carries `aria-invalid` (`spelling` or `grammar`) when a mark covers all
+// of its words. The words of a line share a span, so a mark on some of them says nothing about
+// the span; only without the API it does, as the nearest element there is. For a range with a
+// `description` the span has `aria-describedby` to an off-screen element the editor owns. A
+// polite live region says how many issues each kind has once the count settles.
 //
 // Painted spans are pictures of the tree: the page painter can replace them on any render. A
 // paint whose marks, layout and pages are the last ones, and whose marked spans are all still in
@@ -31,6 +33,9 @@ export interface AccessibleSet {
   readonly kind: HighlightKind;
   readonly marks: readonly AccessibleMark[];
 }
+
+/** On each span with a mark. The core stylesheet looks for the shared highlights only there. */
+const PROOFING_ATTRIBUTE = 'data-docx-proofing';
 
 /** Names of the shared CSS highlights. The core stylesheet styles `::highlight()` by them. */
 export const PROOFING_HIGHLIGHT_NAMES: Readonly<Record<HighlightKind, string>> = Object.freeze({
@@ -110,6 +115,13 @@ function spanRange(span: HTMLElement, start: number, from: number, to: number): 
   return null;
 }
 
+/** Whether a mark covers every word of a span. The spaces around them can stay outside. */
+function coversWords(span: HTMLElement, start: number, mark: AccessibleMark): boolean {
+  const text = span.textContent ?? '';
+  const first = start + text.length - text.trimStart().length;
+  return mark.start <= first && mark.end >= start + text.trimEnd().length;
+}
+
 /** A selector value for an attribute, quoted. Node ids come from the engine, never the file. */
 function quoted(value: string): string {
   return `"${value.replace(/[\\"]/g, '\\$&').replace(/[\n\r\f]/g, ' ')}"`;
@@ -140,8 +152,16 @@ function setsKey(sets: readonly AccessibleSet[]): string {
 let editorCount = 0;
 
 interface SpanState {
-  invalid: HighlightKind;
+  invalid: HighlightKind | null;
   descriptions: string[];
+}
+
+/** Take the meaning off a span again. `before`: the `aria-describedby` that it had. */
+function unmark(span: HTMLElement, before: string | null): void {
+  span.removeAttribute(PROOFING_ATTRIBUTE);
+  span.removeAttribute('aria-invalid');
+  if (before === null) span.removeAttribute('aria-describedby');
+  else span.setAttribute('aria-describedby', before);
 }
 
 /** The accessibility half of the highlight painter that one editor owns. */
@@ -196,11 +216,7 @@ export function createHighlightAccessibility(deps: {
   function release(): void {
     for (const { highlight, range } of owned) highlight.delete(range);
     owned = [];
-    for (const [span, before] of marked) {
-      span.removeAttribute('aria-invalid');
-      if (before === null) span.removeAttribute('aria-describedby');
-      else span.setAttribute('aria-describedby', before);
-    }
+    for (const [span, before] of marked) unmark(span, before);
     marked = new Map();
   }
 
@@ -263,9 +279,7 @@ export function createHighlightAccessibility(deps: {
               const start = Number(span.dataset.start);
               const end = Number(span.dataset.end);
               if (!(start < mark.end && mark.start < end)) continue;
-              const state = states.get(span) ?? { invalid: set.kind, descriptions: [] };
-              // One value per span: spelling outranks grammar, as the narrower claim.
-              if (set.kind === 'spelling') state.invalid = 'spelling';
+              const state = states.get(span) ?? { invalid: null, descriptions: [] };
               if (mark.description && !state.descriptions.includes(mark.description)) {
                 state.descriptions.push(mark.description);
               }
@@ -277,6 +291,9 @@ export function createHighlightAccessibility(deps: {
                 highlight.add(range);
                 owned.push({ highlight, range });
               }
+              // One value per span: spelling outranks grammar, as the narrower claim.
+              if ((!range || coversWords(span, start, mark)) && state.invalid !== 'spelling')
+                state.invalid = set.kind;
             }
           }
         }
@@ -286,7 +303,9 @@ export function createHighlightAccessibility(deps: {
           ? previous.get(span)!
           : span.getAttribute('aria-describedby');
         marked.set(span, before);
-        span.setAttribute('aria-invalid', state.invalid);
+        span.setAttribute(PROOFING_ATTRIBUTE, '');
+        if (state.invalid) span.setAttribute('aria-invalid', state.invalid);
+        else span.removeAttribute('aria-invalid');
         const ids = state.descriptions
           .map((text) => descriptionId(span.ownerDocument, text))
           .filter((id): id is string => id !== null);
@@ -295,10 +314,7 @@ export function createHighlightAccessibility(deps: {
         else span.removeAttribute('aria-describedby');
       }
       for (const [span, before] of previous) {
-        if (marked.has(span)) continue;
-        span.removeAttribute('aria-invalid');
-        if (before === null) span.removeAttribute('aria-describedby');
-        else span.setAttribute('aria-describedby', before);
+        if (!marked.has(span)) unmark(span, before);
       }
       for (const [text, element] of descriptions) {
         if (used.has(text)) continue;

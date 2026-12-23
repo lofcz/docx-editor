@@ -396,9 +396,9 @@ If your dictionary changes, call `source.invalidate()`, then `refresh()` in Reac
 
 Marks are painted over the page, so assistive technology does not see them by default. Pass `kind: 'spelling'` or `kind: 'grammar'` in the options of a proofing set:
 
-- The painted text that a mark covers gets `aria-invalid` with that value.
-- A range with a `description` links it to the covered text with `aria-describedby`.
-- If the browser supports the CSS Custom Highlight API, the covered text joins a `spelling-error` or `grammar-error` highlight. The browser reports that type to assistive technology and draws a wavy underline in `--doc-proofing-spelling-color` or `--doc-proofing-grammar-color`.
+- If the browser supports the CSS Custom Highlight API, the covered text joins a `spelling-error` or `grammar-error` highlight. The browser reports that type to assistive technology for exactly the covered text and draws a wavy underline in `--doc-proofing-spelling-color` or `--doc-proofing-grammar-color`.
+- A painted run of text gets `aria-invalid` with that value when a mark covers all of its words. A run can hold several words of a line. In a browser without the API, a run that is covered in part gets it too.
+- A range with a `description` links it to that run with `aria-describedby`.
 - A polite live region reads the number of issues of each kind after the count stops changing.
 
 To move through the issues from the keyboard, run the `navigateHighlight` command. It selects the next or previous mark of a set in reading order and wraps at the end. With the word selected, the reader opens the context menu with Shift+F10 or the menu key, and the suggestion rows show.

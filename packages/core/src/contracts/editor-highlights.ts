@@ -57,9 +57,11 @@ export interface HighlightOptions {
   readonly priority?: number;
   /**
    * What the marks mean, for assistive technology. `'spelling'` and `'grammar'` mark proofing
-   * issues: the covered text reports `aria-invalid` with that value, browsers with the CSS
-   * Custom Highlight API also paint the set as a `spelling-error` or `grammar-error`
-   * highlight, and the editor announces a change of the issue count in a polite live region.
+   * issues: browsers with the CSS Custom Highlight API report and paint exactly the covered
+   * text as a `spelling-error` or `grammar-error` highlight, a painted run of text that is
+   * covered as a whole has `aria-invalid` with that value (without the API also a run that is
+   * covered in part), and the editor announces a change of the issue count in a polite live
+   * region.
    * Omit it for marks without a proofing meaning, such as search results. Default: none.
    */
   readonly kind?: HighlightKind;

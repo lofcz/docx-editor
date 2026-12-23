@@ -8701,17 +8701,16 @@ p.docx-review__refused {
  * exposes that type to assistive technology; this rule draws the usual wavy underline. The
  * overlay marks above still paint the set's own color and classes in every browser.
  * Limit both rules to the spans marked by highlight-accessibility and their text layers.
- * Spelling and grammar can overlap, so either aria-invalid value admits both highlights.
  * Keep the descendant selector outside :where(). Browsers can then reject it when
- * none of the ancestors has aria-invalid, without walking the tree for every box. */
-.docx-editor :where([aria-invalid][data-start])::highlight(docx-spelling-error),
-.docx-editor :where([aria-invalid][data-start]) *::highlight(docx-spelling-error) {
+ * none of the ancestors has the attribute, without walking the tree for every box. */
+.docx-editor :where([data-docx-proofing][data-start])::highlight(docx-spelling-error),
+.docx-editor :where([data-docx-proofing][data-start]) *::highlight(docx-spelling-error) {
   text-decoration: underline wavy var(--doc-proofing-spelling-color);
   text-decoration-skip-ink: none;
 }
 
-.docx-editor :where([aria-invalid][data-start])::highlight(docx-grammar-error),
-.docx-editor :where([aria-invalid][data-start]) *::highlight(docx-grammar-error) {
+.docx-editor :where([data-docx-proofing][data-start])::highlight(docx-grammar-error),
+.docx-editor :where([data-docx-proofing][data-start]) *::highlight(docx-grammar-error) {
   text-decoration: underline wavy var(--doc-proofing-grammar-color);
   text-decoration-skip-ink: none;
 }
