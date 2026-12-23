@@ -587,13 +587,25 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     });
   }
 
+  let hostUiPressed = false;
   // Native pointer mode binds no engine handlers; touch bypasses them even in engine mode.
   // Capture here so a caret that lands on the last mirrored offset is still a gesture.
+  const onPointerDown = (event: PointerEvent): void => {
+    hostUiPressed = isInHostUi(event.target as Node | null);
+    noteUserSelectionGesture(event);
+  };
   const onFocusIn = (event: FocusEvent): void => {
-    if (!isInHostUi(event.target as Node | null)) selectionActivated = true;
+    const pressed = hostUiPressed;
+    hostUiPressed = false;
+    if (isInHostUi(event.target as Node | null)) return;
+    selectionActivated = true;
+    // A press on host UI that takes no focus itself focuses the pages, and the browser puts no
+    // selection there. The caret is painted, but keys go nowhere until a later paint mirrors it.
+    const anchor = hostDocument().getSelection()?.anchorNode ?? null;
+    if (pressed && (!pagesLayer.contains(anchor) || isInHostUi(anchor))) mirrorToDom();
   };
   pagesLayer.addEventListener('focusin', onFocusIn);
-  pagesLayer.addEventListener('pointerdown', noteUserSelectionGesture, true);
+  pagesLayer.addEventListener('pointerdown', onPointerDown, true);
   pagesLayer.addEventListener('selectstart', noteUserSelectionGesture, true);
   // The composing text stays visible in a run painted to a clipped advance.
   const preview = createCompositionPreview(pagesLayer);
@@ -991,7 +1003,7 @@ export function createSurfaceSelectionSync(deps: SurfaceSelectionSyncDeps): Surf
     destroy() {
       pagesLayer.removeEventListener('focusin', onFocusIn);
       recoverPruned?.stop?.();
-      pagesLayer.removeEventListener('pointerdown', noteUserSelectionGesture, true);
+      pagesLayer.removeEventListener('pointerdown', onPointerDown, true);
       pagesLayer.removeEventListener('selectstart', noteUserSelectionGesture, true);
       pagesLayer.removeEventListener('input', trackComposition);
       drawingComposition?.remove();

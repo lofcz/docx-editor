@@ -12,6 +12,7 @@ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
 import { afterEach, describe, expect, test } from 'bun:test';
 import { zipSync, strToU8 } from 'fflate';
 import { domSelectionInHostUi, isInHostUi } from '../surface-host-ui.ts';
+import { semanticSelectionFromDom } from '../dom-selection.ts';
 import { mountPaginatedSurface } from '../paginated-surface.ts';
 import { createDocxEditor } from '../docx-editor.ts';
 import { decodePort, PNG_1X1 } from './image-decode-harness.ts';
@@ -144,6 +145,38 @@ describe('host UI selections stay outside the document selection', () => {
       }
     });
   }
+
+  // The title of a card painted in the page: a press on it focuses the pages, and the browser
+  // sets no selection because the title cannot be selected.
+  test('a press on host UI that takes no focus leaves the pages ready for typing', () => {
+    const { surface, container, pages, ui, field } = mounted();
+    try {
+      const first = surface.session.paragraphIds()[0]!;
+      const caret = { paragraphId: first, offset: 2 };
+      surface.setSelection({ anchor: caret, head: caret });
+      const dom = document.getSelection()!;
+      const press = (target: HTMLElement, focused: HTMLElement) => {
+        focused.blur();
+        dom.removeAllRanges();
+        target.dispatchEvent(
+          new PointerEvent('pointerdown', { button: 0, isPrimary: true, bubbles: true })
+        );
+        focused.focus();
+      };
+      const title = document.createElement('div');
+      ui.append(title);
+      press(title, pages);
+      expect(document.activeElement === pages).toBe(true);
+      expect(semanticSelectionFromDom(pages, dom)).toEqual({ anchor: caret, head: caret });
+      // A control of the host takes the focus itself and keeps its own selection.
+      press(field, field);
+      expect(document.activeElement === field).toBe(true);
+      expect(dom.rangeCount === 0 || !pages.contains(dom.anchorNode)).toBe(true);
+    } finally {
+      surface.destroy();
+      container.remove();
+    }
+  });
 
   test('history restores canonical positions without claiming a host projection selection', () => {
     const { surface, container, field } = mounted();
