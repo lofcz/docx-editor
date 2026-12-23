@@ -1,0 +1,157 @@
+// What a chain of paragraphs that keep with the next one needs (`w:keepNext`, CT_OnOff,
+// ECMA-376 Part 1, 17.3.1.15), priced from the profiles ahead.
+//
+// The chain is read until it is taller than the room and than a whole page. Past that point no
+// block can change the answer, so a chain through a whole document costs one page of reads.
+
+import { hasCompatibilityRule } from '../../compatibility/compatibility-rules.ts';
+import { shortestOpeningLines } from '../../pagination-keeps.ts';
+import { paragraphOf, type BlockReader } from './block-reader.ts';
+import type { FlowRules } from './flow-rules.ts';
+import type { TableRules } from './table-parts.ts';
+import { breaksAfter, lineCount, linesFit, linesHeight, openingEnd } from './line-runs.ts';
+
+/** Lines on each side of a page break under `w:widowControl` (17.3.1.44). */
+const WIDOW_LINES = 2;
+
+/** A chain is read through this many tables whose rows all keep. */
+const MAX_TABLES = 8;
+
+/** The story that chains are read in. */
+export interface ChainSource {
+  readonly reader: BlockReader;
+  readonly section: string;
+  readonly rules: FlowRules;
+  readonly tables: TableRules | null;
+  /** The height of a page's text. */
+  readonly page: number;
+}
+
+interface Price {
+  /** Up to the shortest opening of the paragraph that the chain is kept with. */
+  readonly height: number;
+  /** The last member that fits whole in the room and may split, in places ahead, or -1. */
+  readonly splits: number;
+}
+
+/** The chain that the block at place `first` opens from its line `line` on, in the room left. */
+function priced(
+  source: ChainSource,
+  first: number,
+  line: number,
+  lead: number,
+  room: number,
+  tallest: number,
+  tablesRead = 0
+): Price | null {
+  const { reader, section, rules } = source;
+  let total = 0;
+  let after = 0;
+  let splits = -1;
+  let fits = true;
+  for (let at = first; ; at += 1) {
+    const block = reader.peekIn(section, at);
+    if (!block) return null;
+    const { space, box } = block;
+    if (box.profile.kind === 'table') {
+      // A table has no space before; the member above keeps its space after.
+      const table = at > first ? source.tables?.openingOf(box.profile, source.page) : null;
+      if (!table) return null;
+      if (table.breaksPage) return { height: total - after, splits };
+      const through = table.throughHeight;
+      const following =
+        through === undefined || tablesRead >= MAX_TABLES
+          ? undefined
+          : openingAfter(source, at + 1, room - total - through, tablesRead + 1);
+      const goesOn = typeof following === 'number';
+      return { height: total + (goesOn ? through! + following : table.height), splits };
+    }
+    const { rules: own, lines } = box.profile;
+    // A forced new page drops the space after the paragraph above it.
+    if (at > first && own.breakBefore) return { height: total - after, splits };
+    if (at === first) total += lead;
+    else if (rules.spacesAddUp) total += space.before;
+    else total += Math.max(space.before, after) - after;
+    const from = at === first ? line : 0;
+    const end = openingEnd(lines, from);
+    const count = lineCount(lines) - from;
+    const breaks = end > from && breaksAfter(lines, end - 1);
+    const opening = shortestOpeningLines(count, end - from, own);
+    const shortest = total + linesFit(lines, from, from + opening);
+    // The last block of a story keeps with nothing.
+    if (!own.keepNext || !reader.peekIn(section, at + 1)) return { height: shortest, splits };
+    const whole = total + linesFit(lines, from, end);
+    // A member that may split carries its last line to the page of the next one.
+    if (!breaks && opening < count && whole > room) return { height: shortest, splits };
+    // An authored break holds the opening before it, and ends the chain.
+    if (breaks) return { height: whole, splits };
+    if (whole > room) fits = false;
+    else if (fits && opening < count) splits = at;
+    total += linesHeight(lines, from, end) + space.after;
+    after = space.after;
+    if (total - after > tallest) return { height: Infinity, splits };
+  }
+}
+
+/**
+ * The height that the block at place `at` needs to open below a table, with its own chain.
+ * Undefined after the section's end, 0 when it starts a page, null without a price.
+ */
+export function openingAfter(
+  source: ChainSource,
+  at: number,
+  room: number,
+  tablesRead = MAX_TABLES
+): number | null | undefined {
+  const block = source.reader.peekIn(source.section, at);
+  if (!block) return undefined;
+  if (paragraphOf(block)?.rules.breakBefore) return 0;
+  return priced(source, at, 0, block.space.before, room, Infinity, tablesRead)?.height ?? null;
+}
+
+/** Where the current block stands. */
+export interface ChainStart {
+  /** The first line that earlier pages do not hold. */
+  readonly line: number;
+  /** Where the block above ends. */
+  readonly y: number;
+  /** The space before the block beside the one above, and the room of its opening rule. */
+  readonly lead: number;
+  readonly rule: number;
+  readonly bottom: number;
+}
+
+/**
+ * The height that the chain of the current block needs from `y` on, or 0 when the block goes by
+ * its own fit. A chain that does not fit moves to the next page as a whole. In compatibility
+ * mode 15 it stays when a member that fits here may split: that member then gives its last lines
+ * to the next page (`chainTailLines`).
+ */
+export function chainNeed(source: ChainSource, start: ChainStart): number {
+  const { y, lead, rule, bottom, line } = start;
+  const room = bottom - y - rule;
+  const chain = priced(source, 0, line, lead, room, Math.max(room, source.page - rule + lead));
+  if (!chain) return 0;
+  const need = chain.height + rule;
+  if (y + need <= bottom) return need;
+  const { compatibilityMode } = source.rules;
+  const givesLines = hasCompatibilityRule(compatibilityMode, 'keepNextGivesTailLines');
+  return givesLines && chain.splits >= 0 ? 0 : need;
+}
+
+/**
+ * Compatibility mode 15: the lines that the current block gives to the next page although they
+ * fit here, so that the chain after it holds. 0 when it keeps them.
+ */
+export function chainTailLines(
+  source: ChainSource,
+  { line, y, bottom }: Pick<ChainStart, 'line' | 'y' | 'bottom'>
+): number {
+  if (!hasCompatibilityRule(source.rules.compatibilityMode, 'keepNextGivesTailLines')) return 0;
+  const { keepNext, widowControl } = paragraphOf(source.reader.peek(0))!.rules;
+  if (!keepNext) return 0;
+  const room = bottom - y;
+  const chain = priced(source, 0, line, 0, room, Math.max(room, source.page));
+  if (!chain || chain.height <= room || chain.splits !== 0) return 0;
+  return widowControl ? WIDOW_LINES : 1;
+}
