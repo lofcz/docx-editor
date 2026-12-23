@@ -29,6 +29,7 @@ function mountInViewport(): {
   surface: PaginatedSurface;
   host: HTMLElement;
   scroller: HTMLElement;
+  builtPages(): ReadonlySet<number>;
 } {
   const scroller = document.createElement('div');
   scroller.className = 'docx-editor__scroll-container';
@@ -39,34 +40,33 @@ function mountInViewport(): {
   const result = mountPaginatedSurface(host, docx(BODY), { scale: 1 });
   if (!result.ok) throw new Error(result.reason);
   const surface = result.surface;
+  let waiting: ReadonlySet<number> | undefined;
+  surface.observePaint({ afterPaint: ({ waitingPages }) => void (waiting = waitingPages) });
   cleanups.push(() => {
     surface.destroy();
     scroller.remove();
   });
-  return { surface, host, scroller };
+  /** The pages the surface built, from their elements. One that waits away from the view shows no marks. */
+  const builtPages = (): ReadonlySet<number> =>
+    new Set(
+      [...host.querySelectorAll<HTMLElement>('.docx-page[data-materialized="true"]')]
+        .map((page) => Number(page.dataset.pageIndex))
+        .filter((index) => !waiting?.has(index))
+    );
+  return { surface, host, scroller, builtPages };
 }
-
-/** The pages the surface built, from their elements. One that rests away from the view shows no marks. */
-const builtPages = (host: HTMLElement): ReadonlySet<number> =>
-  new Set(
-    [
-      ...host.querySelectorAll<HTMLElement>(
-        '.docx-page[data-materialized="true"]:not([data-docx-rests])'
-      ),
-    ].map((page) => Number(page.dataset.pageIndex))
-  );
 
 const marks = (host: HTMLElement) => [
   ...host.querySelectorAll<HTMLElement>('.docx-selection-mark-rect'),
 ];
 
 test('select all paints paragraph marks only on the materialized pages', async () => {
-  const { surface, host, scroller } = mountInViewport();
+  const { surface, host, scroller, builtPages } = mountInViewport();
   surface.selectAll();
   const layout = surface.layout();
   const pageCount = layout.pages.length;
   expect(pageCount).toBeGreaterThan(4);
-  const materialized = builtPages(host);
+  const materialized = builtPages();
   expect(materialized.size).toBeLessThan(pageCount);
   // Every paragraph mark but the last one is selected: one rectangle each on all pages.
   const order = documentOrder(layout);
@@ -83,14 +83,14 @@ test('select all paints paragraph marks only on the materialized pages', async (
   scroller.dispatchEvent(new Event('scroll'));
   // The page before it is built in steps, one after each frame, and has its marks when it is whole.
   const expectedMarks = (): number => {
-    const built = builtPages(host);
+    const built = builtPages();
     return everyPage.filter((rect) => built.has(rect.pageIndex)).length;
   };
   for (let step = 0; step < 400; step += 1) {
     await new Promise((resolve) => setTimeout(resolve, 5));
-    if (builtPages(host).has(pageCount - 1) && marks(host).length === expectedMarks()) break;
+    if (builtPages().has(pageCount - 1) && marks(host).length === expectedMarks()) break;
   }
-  expect(builtPages(host).has(pageCount - 1)).toBe(true);
+  expect(builtPages().has(pageCount - 1)).toBe(true);
   expect(marks(host).length).toBe(expectedMarks());
   expect(marks(host).length).toBeGreaterThan(0);
 });

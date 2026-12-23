@@ -116,9 +116,9 @@ const NONE: ReadonlySet<number> = new Set();
 
 const RESTS = 'data-docx-rests';
 
-/** The browser leaves out what is in a sheet that rests (`content-visibility` in the engine sheet). */
-export function letSheetRest({ element }: RetainedPage, rests: boolean): void {
-  if (element.hasAttribute(RESTS) !== rests) element.toggleAttribute(RESTS);
+/** Whether the browser leaves out what is in a sheet (`content-visibility` in the engine sheet). */
+export function leaveSheetOut({ element }: RetainedPage, out: boolean): void {
+  if (element.hasAttribute(RESTS) !== out) element.toggleAttribute(RESTS);
 }
 
 /** The sheets that the last paint really left for a later one. It can paint one that could wait. */

@@ -25,6 +25,8 @@ export interface DrawnSheet {
   readonly waits: boolean;
   /** The same for a sheet away from the view. It is dropped when it cannot stay. */
   readonly rests: boolean;
+  /** The browser leaves out what is in the sheet. */
+  readonly leftOut: boolean;
   /** How much a sheet out of view takes on in this paint, in the measure of `weightOf`. */
   readonly grows?: number;
 }
@@ -110,7 +112,8 @@ export function sheetsToDraw(
   materialize: ReadonlySet<number> | undefined,
   waiting: ReadonlySet<number> = NONE,
   growing?: GrowingSheet,
-  resting: ReadonlySet<number> = NONE
+  resting: ReadonlySet<number> = NONE,
+  leftOut: ReadonlySet<number> = NONE
 ): readonly DrawnSheet[] {
   const all = materialize
     ? new Set<number>()
@@ -132,6 +135,7 @@ export function sheetsToDraw(
         growing?.index === index,
       waits: waiting.has(index),
       rests: resting.has(index),
+      leftOut: leftOut.has(index),
       ...(growing?.index === index ? { grows: growing.weight } : {}),
     }));
 }

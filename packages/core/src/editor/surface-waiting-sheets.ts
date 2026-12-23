@@ -13,15 +13,18 @@
 // The surface scrolls by itself when an Enter pushes the caret out of view. That is a key and not a
 // reader who scrolls: what comes into view is built then, and the sheets beside it are left.
 //
-// A finished sheet that the view leaves rests: it stays in the page, nobody paints it, and the
-// browser leaves out what is in it. A jump back finds it there and paints nothing: the sheets around
-// it follow in a step after the frame that shows it. The sheets that were near the view
-// last rest, up to a bound.
+// A finished sheet that the view leaves rests: it stays in the page, and nobody paints it. A jump
+// back finds it there and paints nothing: the sheets around it follow in a step after the frame
+// that shows it. The sheets that were near the view last rest, up to a bound.
 //
 // While the writer rests, the sheets that are missing under that bound are built in the same steps,
 // the nearest first, and stale ones are brought up to date. Then a first jump finds its sheet as
 // well. A key ends that until the next rest. A sheet that shows its page as it was before the last
 // change stays so: an undo finds it whole.
+//
+// For each key the browser goes through everything that it has painted. So the paint of a key makes
+// it leave out what is in the resting sheets, and it has to paint such a sheet anew when the reader
+// goes there. That happens once: after the first scroll the others are shown, one after each frame.
 
 import type { PageView, SheetRecord } from '../layout/flow/layout-reader.ts';
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
@@ -51,6 +54,8 @@ export interface SheetSplit {
   readonly behind: ReadonlySet<number>;
   /** The sheets away from the view that stay with what they showed. */
   readonly resting: ReadonlySet<number>;
+  /** Those of them that the browser leaves out. */
+  readonly leftOut: ReadonlySet<number>;
   /** The sheet that takes on more blocks in this paint. */
   readonly growing?: GrowingSheet;
 }
@@ -112,6 +117,8 @@ export function createWaitingSheets(deps: {
   inputPending(): boolean;
   /** What the sheet at an index shows after the last paint, when it is finished. */
   shown(index: number): SheetRecord | undefined;
+  /** Makes the browser paint a sheet that it leaves out. */
+  show(index: number): void;
   /** Paints one step. */
   paint(): void;
 }): WaitingSheets {
@@ -139,6 +146,10 @@ export function createWaitingSheets(deps: {
   let restBuilds = false;
   /** Ids of the unfinished sheets away from the view: the rest finishes them. */
   let away: ReadonlySet<string> = new Set();
+  /** Ids of the resting sheets that the browser leaves out. */
+  const leftOut = new Set<string>();
+  /** The pages of those that show them as they are, the nearest first. */
+  let toShow: readonly PageView[] = [];
   /** The writer rests, so the next step also builds what nobody waits for. */
   let atRest = false;
   /** The document as it was laid out last, and before its last change. */
@@ -162,8 +173,7 @@ export function createWaitingSheets(deps: {
    * scrolls to one that is missing or stale. After a key nobody looks beside the view: that can rest.
    */
   function goOn(): void {
-    const isOpen = [...unfinished].some((id) => !away.has(id));
-    if (around || isOpen || (readerMoved && (missing || owed.length > 0))) return afterFrame();
+    if (viewNeedsMore() || (readerMoved && toShow.length > 0)) return afterFrame();
     stop();
     atRest = false;
     if (!restBuilds) return;
@@ -172,6 +182,10 @@ export function createWaitingSheets(deps: {
       atRest = restBuilds;
       if (atRest) afterFrame();
     });
+  }
+  function viewNeedsMore(): boolean {
+    const isOpen = [...unfinished].some((id) => !away.has(id));
+    return around || isOpen || (readerMoved && (missing || owed.length > 0));
   }
   function afterFrame(): void {
     if (cancel) return;
@@ -187,6 +201,13 @@ export function createWaitingSheets(deps: {
   function run(): void {
     cancel = null;
     if (deps.inputPending()) return goOn();
+    const [nearest, ...others] = toShow;
+    if (nearest && readerMoved && !viewNeedsMore()) {
+      deps.show(nearest.index);
+      leftOut.delete(nearest.id);
+      toShow = others;
+      return goOn();
+    }
     const began = deps.now();
     builtMs = 0;
     // Also when the surface finds nothing to paint, or the steps would never end.
@@ -200,8 +221,8 @@ export function createWaitingSheets(deps: {
     }
     // Every step also reads the view and places the selection. A slow computer gets longer steps,
     // so that it does not spend its time on that.
-    const others = deps.now() - began - builtMs;
-    const goal = Math.max(BUILD_MS, others) / Math.max(builtMs, 0.1);
+    const besides = deps.now() - began - builtMs;
+    const goal = Math.max(BUILD_MS, besides) / Math.max(builtMs, 0.1);
     // A step that ended its sheet did less than it was allowed.
     const more = growing !== null && unfinished.has(growing.id);
     const factor = Math.min(more ? 1.5 : 1, Math.max(0.5, goal));
@@ -284,6 +305,8 @@ export function createWaitingSheets(deps: {
     unfinished.clear();
     hidden.clear();
     recent.clear();
+    leftOut.clear();
+    toShow = [];
     // A step that ends here has found that no sheet can wait. The next paint starts anew.
     restBuilds = goesOn && !step;
     goOn();
@@ -374,6 +397,18 @@ export function createWaitingSheets(deps: {
         left.delete(next);
         resting.delete(next);
       }
+      // Neither a step nor a reader who scrolls: the document changed, and more keys can follow.
+      const writes = !step && scrolled !== 'reader';
+      const out = [...resting]
+        .map((index) => now.page(index)!)
+        .filter(({ id }) => writes || leftOut.has(id));
+      leftOut.clear();
+      for (const { id } of out) leftOut.add(id);
+      const fromView = ({ index }: PageView): number =>
+        Math.min(...[...near].map((other) => Math.abs(index - other)));
+      toShow = out
+        .filter(({ index, record }) => deps.shown(index) === record)
+        .sort((left, right) => fromView(left) - fromView(right));
       away = new Set([...begun, ...(next !== undefined && next === far ? [far] : [])].map(idOf));
       growing = next === undefined ? null : { index: next, id: idOf(next) };
       waiting = new Set([...left, ...resting]);
@@ -388,6 +423,7 @@ export function createWaitingSheets(deps: {
         waiting: left,
         behind,
         resting,
+        leftOut: new Set(out.map(({ index }) => index)),
         ...(next === undefined ? {} : { growing: { index: next, weight } }),
       };
     },

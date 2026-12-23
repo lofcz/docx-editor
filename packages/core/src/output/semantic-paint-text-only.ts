@@ -11,7 +11,7 @@ import { planParagraphPatch, type RepaintParagraph } from './semantic-paint-para
 import { sameRecordExcept } from './semantic-paint-record-equality.ts';
 import {
   finished,
-  letSheetRest,
+  leaveSheetOut,
   retainedPage,
   retainPageTargets,
   retainedPaints,
@@ -111,7 +111,7 @@ export function paintTextOnly(
     replaced.set(prior, retainPageTargets(prior, retainedPage(view, { ...prior, blocks })));
   }
   for (const write of writes) write();
-  drawn.forEach(({ rests }, at) => letSheetRest(retained.pages[at]!, rests));
+  drawn.forEach(({ leftOut }, at) => leaveSheetOut(retained.pages[at]!, leftOut));
   const now = (page: RetainedPage): RetainedPage => replaced.get(page) ?? page;
   const pages = retained.pages.map(now);
   retainedPaints.set(container, {

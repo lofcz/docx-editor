@@ -2,7 +2,7 @@ import { measureMinimumFont, paragraphPaintFactor } from './browser-font-size.ts
 import {
   blocksAside,
   finished,
-  letSheetRest,
+  leaveSheetOut,
   movedPageBodies,
   retainedPage,
   retainPageTargets,
@@ -330,6 +330,8 @@ export interface PaintOptions {
   readonly behind?: ReadonlySet<number>;
   /** The same for sheets away from the view. One that cannot stay is dropped. */
   readonly resting?: ReadonlySet<number>;
+  /** Those of the `resting` sheets whose content the browser leaves out. */
+  readonly leftOut?: ReadonlySet<number>;
   /** One more sheet, which takes on some of its blocks and stays unfinished until it has all. */
   readonly growing?: GrowingSheet;
   /**
@@ -2088,9 +2090,12 @@ export function paintSemanticLayoutWithAuthorSlots(
     options.materialize,
     options.waiting,
     options.growing,
-    options.resting
+    options.resting,
+    options.leftOut
   ).map((sheet) =>
-    sheet.rests && !leftOf(sheet) ? { ...sheet, materialized: false, rests: false } : sheet
+    sheet.rests && !leftOf(sheet)
+      ? { ...sheet, materialized: false, rests: false, leftOut: false }
+      : sheet
   );
   const chromeChanged = drawn.some((sheet) => {
     const prior = priorOf(sheet.view.id);
@@ -2295,7 +2300,7 @@ export function paintSemanticLayoutWithAuthorSlots(
       page.element.toggleAttribute(UNFINISHED);
     if (!left.has(page)) chromeKeys.set(page.element, chromeKey);
   }
-  drawn.forEach(({ rests }, at) => letSheetRest(pages[at]!, rests));
+  drawn.forEach(({ leftOut }, at) => leaveSheetOut(pages[at]!, leftOut));
   const kept = new Set<HTMLElement>(pages.map((entry) => entry.element));
   retainedPaints.set(container, {
     visible,

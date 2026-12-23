@@ -156,8 +156,9 @@ test('the rest builds the sheets of a lesson, and a first jump paints nothing be
   expect(count).toBe(7);
   await complete(sheet, count);
   for (let index = 0; index < count; index += 1) expect(text(index)).toBe(fresh(index));
-  for (const index of [4, 5, 6]) expect(sheet(index).hasAttribute('data-docx-rests')).toBe(true);
-  expect(sheet(1).hasAttribute('data-docx-rests')).toBe(false);
+  // Nobody has typed: the browser paints all of them.
+  for (let index = 0; index < count; index += 1)
+    expect(sheet(index).hasAttribute('data-docx-rests')).toBe(false);
   // Then the surface rests, too.
   const before = paints;
   await pause(400);
@@ -165,7 +166,6 @@ test('the rest builds the sheets of a lesson, and a first jump paints nothing be
   goTo(6);
   await frame();
   expect(paints).toBe(before);
-  expect(sheet(6).hasAttribute('data-docx-rests')).toBe(false);
   expect(wrong()).toBe(null);
 });
 
@@ -350,18 +350,13 @@ test('a finished sheet rests away from the view, and a jump back finds it', asyn
   await jump(5);
   await built(4);
   const [body, paragraph] = [sheet(5), sheet(5).querySelector('.docx-paragraph-fragment')!];
-  /** The step after the frame that shows another sheet lets this one rest. */
-  const rests = async (index: number) => {
-    const isLeft = () => sheet(index).hasAttribute('data-docx-rests');
-    for (let step = 0; step < 200 && !isLeft(); step += 1) await pause(5);
-    expect(isLeft()).toBe(true);
-  };
   await jump(1);
-  await rests(5);
   // Keys, and controls that change their look, leave it alone. It is current once it is seen.
   const old = text(5);
+  expect(sheet(5).hasAttribute('data-docx-rests')).toBe(false);
   surface.splitParagraph();
   surface.type('new');
+  expect(sheet(5).hasAttribute('data-docx-rests')).toBe(true);
   expect(text(1)).toBe(fresh(1));
   expect(fresh(5)).not.toBe(old);
   expect(text(5)).toBe(old);
@@ -375,7 +370,10 @@ test('a finished sheet rests away from the view, and a jump back finds it', asyn
 
 test('a jump back to a sheet that stands paints nothing before the frame', async () => {
   let paints = 0;
-  const { goTo, sheet, built, wrong } = mount({ afterPaint: () => void (paints += 1) }, 170);
+  const { surface, goTo, sheet, built, wrong } = mount(
+    { afterPaint: () => void (paints += 1) },
+    170
+  );
   const settled = async () => {
     for (let last = -1; last !== paints; await pause(60)) last = paints;
   };
@@ -385,6 +383,9 @@ test('a jump back to a sheet that stands paints nothing before the frame', async
     await built(index);
     await settled();
   }
+  // Also right after a key, which makes the browser leave the sheet out.
+  surface.type('a');
+  await settled();
   expect(sheet(5).hasAttribute('data-docx-rests')).toBe(true);
   const [body, before] = [sheet(5), paints];
   const elements = [...body.querySelectorAll('*')];
@@ -406,14 +407,14 @@ test('a jump back to a sheet that stands paints nothing before the frame', async
   expect(paints).toBe(last);
 });
 
-test('typed letters leave the resting sheets in the page', async () => {
+test('the browser leaves the resting sheets out from a letter to the next scroll', async () => {
   const frames: (ReadonlySet<number> | undefined)[] = [];
   const host: SurfacePaintObserver = {
     leavesWaitingPages: true,
     beforePaint() {},
     afterPaint: ({ waitingPages }) => void frames.push(waitingPages),
   };
-  const { surface, sheet, text, fresh } = mount(host, 170);
+  const { surface, goTo, sheet, text, fresh } = mount(host, 170);
   await complete(sheet, 7);
   // A host hears that they are out of its hands.
   expect([4, 5, 6].every((index) => frames.at(-1)?.has(index))).toBe(true);
@@ -421,11 +422,18 @@ test('typed letters leave the resting sheets in the page', async () => {
   for (const letter of 'abc') {
     surface.type(letter);
     await frame();
+    for (const index of [4, 5, 6]) expect(sheet(index).hasAttribute('data-docx-rests')).toBe(true);
   }
-  await pause(400);
+  // A pause of the writer changes nothing.
+  await pause(600);
   expect(text(1)).toBe(fresh(1));
+  for (const index of [4, 5, 6]) expect(sheet(index).hasAttribute('data-docx-rests')).toBe(true);
+  // The reader who goes to one of them finds the others painted next time.
+  goTo(6);
+  for (let step = 0; step < 200 && sheet(4).hasAttribute('data-docx-rests'); step += 1)
+    await pause(5);
   for (const [at, index] of [4, 5, 6].entries()) {
-    expect(sheet(index).hasAttribute('data-docx-rests')).toBe(true);
+    expect(sheet(index).hasAttribute('data-docx-rests')).toBe(false);
     expect(sheet(index).querySelector('.docx-paragraph-fragment')).toBe(elements[at]!);
   }
 });

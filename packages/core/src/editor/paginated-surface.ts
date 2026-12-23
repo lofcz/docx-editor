@@ -50,7 +50,7 @@ import { createCaretComplexScriptResolver } from './surface-complex-script.ts';
 import { applySurfaceStrings, createEditablePages } from './surface-accessibility.ts';
 import { refreshWriteBlocked, registerRefreshComposition } from './refresh-write-guard.ts';
 import { queuedFlush } from './surface-queued-flush.ts';
-import { shownRecord, showStandingSheets } from './sheets-in-view.ts';
+import { shownRecord, showSheet, showStandingSheets } from './sheets-in-view.ts';
 import { createWaitingSheets, type ScrolledBy, type SheetSplit } from './surface-waiting-sheets.ts';
 import { waitingPagesOf } from '../output/semantic-paint-retained.ts';
 import type { SheetBand } from '../output/semantic-paint-sheets.ts';
@@ -3060,6 +3060,7 @@ export function mountPaginatedSurface(
     rest: writerRest,
     inputPending: () => hasPendingBrowserInput(false),
     shown: (index) => shownRecord(pagesLayer, index),
+    show: (index) => showSheet(pagesLayer, index),
     paint: fieldScope.wrap(() => {
       if (!destroyed) followViewport(true);
     }),
@@ -3286,7 +3287,7 @@ export function mountPaginatedSurface(
         ...paintedFaces(),
         materialize: materializedSet,
         ...(later?.waiting.size ? { waiting: later.waiting } : {}),
-        ...(later?.resting.size ? { resting: later.resting } : {}),
+        ...(later?.resting.size ? { resting: later.resting, leftOut: later.leftOut } : {}),
         ...(later?.growing ? { growing: later.growing } : {}),
         ...(later?.bands ? { inView: later.bands } : {}),
         ...(later?.behind.size ? { behind: later.behind } : {}),
