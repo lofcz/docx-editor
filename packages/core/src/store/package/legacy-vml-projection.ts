@@ -771,7 +771,8 @@ function readProjection(
     ...(members && members.groupPictures.length > 1
       ? { groupPictureLayers: Object.freeze(members.groupPictures.slice(1)) }
       : {}),
-    textboxStory: chrome && textboxStory ? { ...textboxStory, chromeByVector: true } : textboxStory,
+    textboxStory:
+      chrome && textboxStory ? { ...textboxStory, chromeByVector: true as const } : textboxStory,
     // The graphic covers the whole drawing, outline reach included.
     ...(textArt ? { textArt } : {}),
     ...(members?.groupTextArts ? { groupTextArts: members.groupTextArts } : {}),
