@@ -5,6 +5,7 @@
 // the one after it with `mso-next-textbox`. The boxes can stand anywhere in a part.
 
 import type { DrawingProjection } from './drawing-projection.ts';
+import type { OoxmlElement } from './ooxml-tree.ts';
 
 /** The name of a text box among those of its part, and of the box where its text goes on. */
 export interface TextboxLink {
@@ -25,6 +26,11 @@ export const drawingTextboxLink = (id: string, seq: number): TextboxLink => ({
   next: `${id}#${seq + 1}`,
 });
 
+const holdsRuns = ({ children }: OoxmlElement): boolean =>
+  children.some(
+    (child) => child.kind !== 'textValue' && (child.kind === 'run' || holdsRuns(child))
+  );
+
 /**
  * Give every box of a chain the story of its first box. `projections` are those of one part, and
  * `index` names the same objects. Nothing changes in a part without linked boxes.
@@ -34,14 +40,18 @@ export function linkTextboxes(
   index?: Map<string, DrawingProjection>
 ): void {
   const byName = new Map<string, DrawingProjection>();
-  const targets = new Set<string>();
   for (const projection of projections) {
     const link = projection.textboxStory?.link;
-    if (!link) continue;
-    if (!byName.has(link.name)) byName.set(link.name, projection);
-    if (link.next !== undefined) targets.add(link.next);
+    if (link && !byName.has(link.name)) byName.set(link.name, projection);
   }
   if (byName.size < 2) return;
+  /** The box after one. A box with text of its own shows that, whoever names it. */
+  const after = (box: DrawingProjection): string | undefined => {
+    const next = box.textboxStory!.link!.next;
+    const target = next === undefined ? undefined : byName.get(next);
+    return target && target !== box && !holdsRuns(target.textboxStory!.content) ? next : undefined;
+  };
+  const targets = new Set([...byName.values()].map(after));
   const linked = new Map<DrawingProjection, DrawingProjection>();
   for (const [name, first] of byName) {
     if (targets.has(name)) continue;
@@ -52,7 +62,7 @@ export function linkTextboxes(
       if (!box) break;
       seen.add(at);
       chain.push(box);
-      at = box.textboxStory!.link!.next;
+      at = after(box);
     }
     if (chain.length < 2) continue;
     const { content, contentNodeId } = first.textboxStory!;

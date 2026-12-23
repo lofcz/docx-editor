@@ -34,9 +34,9 @@ function drawingBox(at: number, width: number, height: number): string {
   );
 }
 
-const legacyBox = (at: number, last: boolean) =>
+const legacyBox = (at: number, last: boolean, story = at === 0 ? STORY : '', next = at + 1) =>
   `<w:p><w:r><w:pict><v:rect id="Box_${at}" stroked="f" style="position:absolute;margin-left:${at * 150}pt;margin-top:0;width:120pt;height:42pt">` +
-  `<v:textbox inset="0,0,0,0"${last ? '' : ` style="mso-next-textbox:#Box_${at + 1}"`}><w:txbxContent>${at === 0 ? STORY : ''}</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>`;
+  `<v:textbox inset="0,0,0,0"${last ? '' : ` style="mso-next-textbox:#Box_${next}"`}><w:txbxContent>${story}</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>`;
 
 const documentOf = (body: string) =>
   load(
@@ -104,6 +104,18 @@ test('VML boxes go on by the name of the next one', () => {
   const shown = layOut(legacyBox(0, false) + legacyBox(1, false) + legacyBox(2, true));
   expect(shown.map((words) => words.length > 0)).toEqual([true, true, true]);
   expect(shown.flat()).toEqual(WORDS.slice(0, shown.flat().length));
+});
+
+test('a box with text of its own keeps it, also when another or itself is named', () => {
+  const own = paragraph(['mine']);
+  const named = layOut(legacyBox(0, false) + legacyBox(1, false, own) + legacyBox(2, true));
+  // The second box goes on in the third one, which has nothing left to show.
+  expect(named[1]).toEqual(['mine']);
+  expect(named[2]).toEqual([]);
+  expect(layOut(legacyBox(0, false, own, 0) + legacyBox(1, false, own, 1))).toEqual([
+    ['mine'],
+    ['mine'],
+  ]);
 });
 
 test('an edit in the first box moves the text of the others', () => {
