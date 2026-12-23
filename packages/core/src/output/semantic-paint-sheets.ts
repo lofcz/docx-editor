@@ -62,18 +62,37 @@ export function sheetWeight(record: PageView['record']): number {
 
 const parts = new WeakMap<PageRecord, PageRecord>();
 
-/** The page with its first blocks: those it `shows` and the next ones up to a weight. */
-export function grownPage(page: PageRecord, shows: number, weight: number): PageRecord {
-  let count = Math.min(shows, page.fragments.length);
+/** What of a sheet is in view, in the heights of its text area. */
+export interface SheetBand {
+  readonly top: number;
+  readonly bottom: number;
+}
+
+export function isInBand({ box }: BlockFragmentRecord, { top, bottom }: SheetBand): boolean {
+  return box.y < bottom && box.y + box.height > top;
+}
+
+/** The page with the blocks that it `shows`, and the next others up to a weight. */
+export function partOfPage(
+  page: PageRecord,
+  shows: (block: BlockFragmentRecord) => boolean,
+  weight = 0
+): PageRecord {
   let taken = 0;
-  while (count < page.fragments.length && (taken === 0 || taken < weight)) {
-    taken += weightOf(page.fragments[count]!);
-    count += 1;
-  }
-  if (count === page.fragments.length) return page;
+  const fragments = page.fragments.filter((block) => {
+    if (shows(block)) return true;
+    if (weight === 0 || taken >= weight) return false;
+    taken += weightOf(block);
+    return true;
+  });
+  if (fragments.length === page.fragments.length) return page;
   const last = parts.get(page);
-  if (last?.fragments.length === count) return last;
-  const part = { ...page, fragments: page.fragments.slice(0, count) };
+  if (
+    last?.fragments.length === fragments.length &&
+    fragments.every((block, at) => block === last.fragments[at])
+  )
+    return last;
+  const part = { ...page, fragments };
   parts.set(page, part);
   return part;
 }

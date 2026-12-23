@@ -122,11 +122,13 @@ import { paintPageChangeBars, type ChangeBarsMode } from './semantic-paint-chang
 import { applyHeaderFooterPaintChrome } from './semantic-paint-hf-chrome.ts';
 import { sheetPage } from '../layout/flow/view/page-place.ts';
 import {
-  grownPage,
+  isInBand,
+  partOfPage,
   sheetContext,
   sheetsToDraw,
   type DrawnSheet,
   type GrowingSheet,
+  type SheetBand,
 } from './semantic-paint-sheets.ts';
 import { paragraphSetKey } from './paragraph-set-key.ts';
 import { paintTextOnly } from './semantic-paint-text-only.ts';
@@ -318,6 +320,11 @@ export interface PaintOptions {
   readonly resting?: ReadonlySet<number>;
   /** One more sheet, which takes on some of its blocks and stays unfinished until it has all. */
   readonly growing?: GrowingSheet;
+  /**
+   * What is in view of a sheet, by index. The sheet shows the blocks there and those that stand in
+   * the page already. It stays unfinished until `growing` gives it the others.
+   */
+  readonly inView?: ReadonlyMap<number, SheetBand>;
   /**
    * Family-alias lookup for fonts the host registered on behalf of THIS document (see
    * {@link PaintContext.fontAlias}). Painted runs emit the alias ahead of the declared
@@ -2096,22 +2103,32 @@ export function paintSemanticLayoutWithAuthorSlots(
   const left = new Map(
     drawn.flatMap((sheet) => (leftOf(sheet) ? [[leftOf(sheet)!, sheet.view.index]] : []))
   );
-  /** What this paint shows of a sheet. */
-  const shownOf = ({ view, grows }: DrawnSheet): PageRecord => {
-    const page = sheetPage(view);
-    if (grows === undefined) return page;
-    const prior = parametersUnchanged ? priorOf(view.id) : undefined;
-    if (!prior?.materialized) return grownPage(page, 0, grows);
-    // One that was finished before only changed. A host can have elements there, so it goes at once.
-    return finished(prior) ? page : grownPage(page, prior.record.fragments.length, grows);
-  };
-  const filled = drawn.flatMap((sheet) =>
-    sheet.materialized && !leftOf(sheet) ? shownOf(sheet) : []
-  );
   // A sheet that waits gives no block away: it is compared with what it shows later.
   const sources = parametersUnchanged
     ? (previous!.visible ?? previous!.pages).filter((page) => !left.has(page))
     : [];
+  let blocksInPage: ReadonlySet<string> | undefined;
+  /** Whether a block stands on one of the sheets, so that showing it costs next to nothing. */
+  const stands = ({ id }: BlockFragmentRecord): boolean => {
+    blocksInPage ??= new Set(
+      sources.flatMap((page) => (page.materialized ? page.record.fragments.map((it) => it.id) : []))
+    );
+    return blocksInPage.has(id);
+  };
+  /** What this paint shows of a sheet. */
+  const shownOf = ({ view, grows }: DrawnSheet): PageRecord => {
+    const page = sheetPage(view);
+    const band = options.inView?.get(view.index);
+    const prior = parametersUnchanged ? priorOf(view.id) : undefined;
+    const whole = prior?.materialized === true && finished(prior);
+    // One that was finished before only changed. A host can have elements there, so it goes at once.
+    if (band ? whole && prior.view.record === view.record : whole || grows === undefined)
+      return page;
+    return partOfPage(page, (block) => (!!band && isInBand(block, band)) || stands(block), grows);
+  };
+  const filled = drawn.flatMap((sheet) =>
+    sheet.materialized && !leftOf(sheet) ? shownOf(sheet) : []
+  );
   const movedRows = createMovedTableRows(sources, filled);
   // A host can keep the roots it borrowed on pages it accepts. It returns every other loan
   // here, so the passes below own all the other elements.

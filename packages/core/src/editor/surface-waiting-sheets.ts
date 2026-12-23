@@ -6,8 +6,9 @@
 // date before it comes into view. No key and no clock paints it.
 //
 // Building a sheet takes longer than a frame. One that comes near the view takes on a few blocks
-// after each frame. What is in view is always painted at once and whole. To the surface a sheet that
-// is stale, or not finished, counts as one that is not built.
+// after each frame. Of a sheet that comes into view, what is in view is painted at once, and the rest
+// follows in the same steps. To the surface a sheet that is stale, or not finished, counts as one
+// that is not built, unless it is in view.
 //
 // The surface scrolls by itself when an Enter pushes the caret out of view. That is a key and not a
 // reader who scrolls: a new sheet is built then, but a stale one stays.
@@ -60,6 +61,8 @@ interface SplitInput {
 export interface WaitingSheets {
   /** Whether a sheet near the view is stale, or not built yet. */
   any(): boolean;
+  /** Whether a sheet in view shows only a part of its blocks. */
+  partial(): boolean;
   /** Which of the sheets `near` the view the next paint can leave for later. */
   split(input: SplitInput): SheetSplit;
   /**
@@ -91,6 +94,8 @@ export function createWaitingSheets(deps: {
   /** Sheets that stand in the page and are stale, not finished or resting, by index. */
   let waiting = NONE;
   let nearby = NONE;
+  /** The sheets in view that the last paint had to bring up to date: their ids by index. */
+  let brought: ReadonlyMap<number, string> = new Map();
   /** Those of them that are near the view. */
   let owed: readonly number[] = [];
   /** Ids of the sheets that were near the view, the latest last. */
@@ -200,6 +205,7 @@ export function createWaitingSheets(deps: {
   }
   function done(): void {
     waiting = NONE;
+    brought = new Map();
     owed = [];
     missing = false;
     lettingGo = false;
@@ -209,11 +215,15 @@ export function createWaitingSheets(deps: {
   }
   return {
     any,
+    partial: () => [...brought.keys()].some((index) => waiting.has(index)),
     split({ before, built, now, near, inView, scrolled, down }) {
       const resting = restingOf({ before, built, now, near });
       const painted = new Set<number>();
       const left = new Set<number>();
       const absent: number[] = [];
+      /** Sheets in view that show a part, and get more now. */
+      const open: number[] = [];
+      const seen = new Map<number, string>();
       const standing = new Set<string>();
       let view: ReadonlySet<number> | undefined;
       for (const index of near) {
@@ -223,13 +233,20 @@ export function createWaitingSheets(deps: {
         const was = before.pageById(page.id);
         const current = was !== undefined && built.has(was.index);
         const stands = current || (was !== undefined && waiting.has(was.index));
-        if (current && was.record === page.record) {
+        const partly = unfinished.has(page.id);
+        if (current && was.record === page.record && !partly) {
           painted.add(index);
           continue;
         }
         view ??= inView() ?? near;
-        if (view.has(index)) painted.add(index);
-        else if (!stands) absent.push(index);
+        if (view.has(index)) {
+          painted.add(index);
+          seen.set(index, page.id);
+          if (partly) {
+            open.push(index);
+            standing.add(page.id);
+          }
+        } else if (!stands) absent.push(index);
         // A sheet at another place is painted, so that no old one stands in the way.
         else if (was!.index !== index || was!.top !== page.top) painted.add(index);
         else {
@@ -246,12 +263,13 @@ export function createWaitingSheets(deps: {
         const order = [...due, ...absent].sort((left, right) =>
           down ? right - left : left - right
         );
-        next = order[0];
+        next = open[0] ?? order[0];
       }
       if (next !== undefined) left.delete(next);
       growing = next === undefined ? null : { index: next, id: idOf(next) };
       waiting = new Set([...left, ...resting]);
       nearby = near;
+      brought = seen;
       owed = [...left];
       missing = absent.some((index) => index !== next);
       if (!step) {
@@ -270,6 +288,10 @@ export function createWaitingSheets(deps: {
       waiting = pages;
       owed = [...pages].filter((index) => nearby.has(index));
       builtMs = ms;
+      for (const [index, id] of brought) {
+        if (pages.has(index)) unfinished.add(id);
+        else unfinished.delete(id);
+      }
       if (!growing) return;
       if (pages.has(growing.index)) unfinished.add(growing.id);
       else unfinished.delete(growing.id);

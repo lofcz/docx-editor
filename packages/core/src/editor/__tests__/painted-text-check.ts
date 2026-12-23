@@ -22,7 +22,7 @@ const isStored = (span: LineRecord['spans'][number]): boolean =>
   !span.equation &&
   span.text.length === span.range.end - span.range.start;
 
-const linesOf = (page: PageRecord): LineRecord[] =>
+const linesOf = (page: Pick<PageRecord, 'fragments' | 'footnotes' | 'endnotes'>): LineRecord[] =>
   [
     ...paragraphFragmentsOfBlocks(page.fragments, true),
     ...[page.footnotes, page.endnotes].flatMap((area) =>
@@ -60,12 +60,9 @@ export function checkPaintedText(
     const at = Number(sheet.dataset.pageIndex);
     const page = layout.pages[at];
     if (!page) return { difference: `page ${at} is painted and not in the layout`, lines };
-    // A sheet out of view can be built in steps, or wait for a pause of the keys. In view, never.
-    if (waiting?.has(at)) {
-      if (inView(sheet)) return { difference: `page ${at} is in view and not finished`, lines };
-      continue;
-    }
-    for (const line of linesOf(page)) {
+    // A sheet can be built in steps, or wait for the reader. What is in view of it is right.
+    const fragments = waiting?.has(at) ? inView(sheet, page) : page.fragments;
+    for (const line of linesOf({ ...page, fragments })) {
       const wanted = line.spans.filter(isStored);
       const where = `page ${at}, line ${line.id}`;
       for (const { text, range } of wanted) {
@@ -85,12 +82,17 @@ export function checkPaintedText(
   return { difference: null, lines };
 }
 
-/** Whether a part of the sheet stands on the screen, by the places that the surface wrote. */
-function inView(sheet: HTMLElement): boolean {
+/** The blocks of a page on the screen, by the places that the surface wrote. */
+function inView(sheet: HTMLElement, page: PageRecord): PageRecord['fragments'] {
   const scroller = sheet.closest<HTMLElement>('.docx-editor__scroll-container');
-  if (!scroller) return true;
-  const top = parseFloat(sheet.style.top) - scroller.scrollTop;
-  return top < scroller.clientHeight && top + parseFloat(sheet.style.height) > 0;
+  if (!scroller) return page.fragments;
+  const scale = parseFloat(sheet.style.height) / page.box.height;
+  const top =
+    parseFloat(sheet.style.top) + (page.contentBox.y - page.box.y) * scale - scroller.scrollTop;
+  return page.fragments.filter(
+    ({ box }) =>
+      top + box.y * scale < scroller.clientHeight && top + (box.y + box.height) * scale > 0
+  );
 }
 
 /** Whether `text` can be read in `shown` in order, with other characters between. */

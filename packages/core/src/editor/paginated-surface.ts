@@ -52,6 +52,7 @@ import { refreshWriteBlocked, registerRefreshComposition } from './refresh-write
 import { queuedFlush } from './surface-queued-flush.ts';
 import { createWaitingSheets, type ScrolledBy, type SheetSplit } from './surface-waiting-sheets.ts';
 import { waitingPagesOf } from '../output/semantic-paint-retained.ts';
+import type { SheetBand } from '../output/semantic-paint-sheets.ts';
 import { refreshMeasuredFaces } from '../layout/measured-face-refresh-port.ts';
 import { backspaceBoundary } from '../layout/grapheme.ts';
 import { UNEXPLAINED_WRITE_REFUSAL, writeBlockReason } from './refresh-write-guard.ts';
@@ -361,6 +362,7 @@ import {
   createFurnitureSource,
   createSurfaceStyleDeps,
   applyPageOffsets,
+  bandsInView,
   equalPageSets,
   equalSurfaceExtents,
   fillsFirstView,
@@ -3056,7 +3058,7 @@ export function mountPaginatedSurface(
     scrolled: ScrolledBy | null,
     anchoredTop?: number,
     caretPage?: number
-  ): SheetSplit | null {
+  ): (SheetSplit & { readonly bands?: ReadonlyMap<number, SheetBand> }) | null {
     if (
       !viewportSet ||
       !materializedSet ||
@@ -3068,15 +3070,23 @@ export function mountPaginatedSurface(
       !paintObservers.sheetsCanWait()
     )
       return null;
-    return waitingSheets.split({
+    let bands: ReadonlyMap<number, SheetBand> | undefined;
+    const split = waitingSheets.split({
       before: pagesOf(paintedLayout),
       built: materializedSet,
       now: pagesOf(currentLayout),
       near: viewportSet,
-      inView: () => visiblePages(true, anchoredTop, caretPage, 0),
+      inView: () => {
+        const pages = visiblePages(true, anchoredTop, caretPage, 0);
+        const { anchor, head } = paintedSelection();
+        if (pages)
+          bands = bandsInView(container, currentLayout, pages, scale, [anchor, head], anchoredTop);
+        return pages;
+      },
       scrolled,
       down: scrolledDown,
     });
+    return bands ? { ...split, bands } : split;
   }
   /** An edit may move the caret within the same page without going through `setSelection`. */
   let caretFollowPending = false;
@@ -3253,6 +3263,7 @@ export function mountPaginatedSurface(
         ...(later?.waiting.size ? { waiting: later.waiting } : {}),
         ...(later?.resting.size ? { resting: later.resting } : {}),
         ...(later?.growing ? { growing: later.growing } : {}),
+        ...(later?.bands ? { inView: later.bands } : {}),
         ariaHidden: false,
         drawingStrings,
         ...unsupportedElementPaintOptions(unsupportedProjection, session),
@@ -3285,7 +3296,9 @@ export function mountPaginatedSurface(
       const left = waitingPagesOf(pagesLayer);
       waitingSheets.left(left, builtMs);
       if (written) waitingSheets.typed();
-      if (left.size > 0) waitingPages = left;
+      // A host puts its elements on a sheet in view also while that shows a part.
+      const away = [...left].filter((index) => !later.painted.has(index));
+      if (away.length > 0) waitingPages = new Set(away);
       const { waiting, growing } = later;
       const asked = growing ? [...waiting, growing.index] : [...waiting];
       const finished = asked.filter((index) => !left.has(index));
@@ -3385,13 +3398,15 @@ export function mountPaginatedSurface(
       return;
     const nextSet = sheetsNearView();
     if (!step && currentLayout === paintedLayout && materializedExtent && !fontMinimumChanged()) {
-      if (equalPageSets(nextSet, viewportSet)) {
+      const partial = waitingSheets.partial();
+      if (!partial && equalPageSets(nextSet, viewportSet)) {
         if (!waitingSheets.any()) return;
         const seen = visiblePages(true, undefined, undefined, 0);
         if (seen && [...seen].every((index) => materializedSet?.has(index)))
           return waitingSheets.scrolled(scrolledBy());
       }
       if (
+        !partial &&
         nextSet &&
         [...nextSet].every((index) => materializedSet?.has(index)) &&
         equalSurfaceExtents(surfaceExtent(currentLayout, nextSet), materializedExtent)
@@ -3853,7 +3868,8 @@ export function mountPaginatedSurface(
     if (!keepDesiredX) column.x = null;
     // Build both endpoints before writing a native range. Without this,
     // a virtualized page can leave the old DOM selection in place.
-    const paints = commitPaintOwed || !bodySelection.pagesBuilt(materializedSet);
+    const paints =
+      commitPaintOwed || waitingSheets.partial() || !bodySelection.pagesBuilt(materializedSet);
     if (paints) {
       selectionSync.noteModelMoved();
       if (commitPaintOwed && follow === 'caret') caretFollowPending = true;

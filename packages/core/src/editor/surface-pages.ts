@@ -10,12 +10,15 @@ import {
   type CreateDocumentFurnitureSourceOptions,
   type CreateDocumentNotesInputOptions,
   type SemanticLayout,
+  type SemanticPosition,
   type SemanticSelection,
 } from '@docx-editor.dev/core/layout';
 import type { HeadlessDocumentView } from '@docx-editor.dev/core/store';
 import type { PageView, SheetRecord } from '../layout/flow/layout-reader.ts';
 import type { LayoutPages } from '../layout/flow/view/layout-pages.ts';
+import { contentTopOf } from '../layout/flow/view/page-place.ts';
 import { pagesOf } from '../layout/flow/view/pages-of-layout.ts';
+import type { SheetBand } from '../output/semantic-paint-sheets.ts';
 import { retainedPaints } from '../output/semantic-paint-retained.ts';
 import { hostWindowOf } from './host-realm.ts';
 
@@ -296,6 +299,45 @@ export function visiblePageSet(
     if (caret) pinned.push(caret.pageIndex);
   }
   return pagesToMaterialize({ layout, viewport, overscanPages: 0, pinnedPages: pinned });
+}
+
+/** What is painted above and below the view at once, so that a scroll meets text. In its heights. */
+const MARGIN = 1 / 4;
+
+/**
+ * What each of the `pages` has in view, in the heights of its text area. The places `ends` of a
+ * selection count as in view on a sheet that is on the screen: the browser holds them by their
+ * elements.
+ */
+export function bandsInView(
+  container: HTMLElement,
+  layout: SemanticLayout,
+  pages: ReadonlySet<number>,
+  scale: number,
+  ends: readonly SemanticPosition[],
+  anchoredTop?: number
+): ReadonlyMap<number, SheetBand> {
+  const bands = new Map<number, SheetBand>();
+  const scroller = surfaceScroller(container);
+  if (!scroller || !(scroller.clientHeight > 0)) return bands;
+  const view = viewportInLayout(container, scroller, scale);
+  const top = anchoredTop ?? view.top;
+  const margin = MARGIN * view.height;
+  const carets = ends.map((end) => caretAt(layout, end));
+  for (const index of pages) {
+    const page = pagesOf(layout).page(index);
+    if (!page || page.top >= top + view.height || page.top + page.height <= top) continue;
+    const onPage = carets.filter((caret) => caret?.pageIndex === index);
+    const start = contentTopOf(page);
+    bands.set(index, {
+      top: Math.min(top - margin - start, ...onPage.map((caret) => caret!.y)),
+      bottom: Math.max(
+        top + view.height + margin - start,
+        ...onPage.map((caret) => caret!.y + caret!.height)
+      ),
+    });
+  }
+  return bands;
 }
 
 /**

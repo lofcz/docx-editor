@@ -8,6 +8,7 @@ import { createDocxEditor } from '../docx-editor.ts';
 import { paintSemanticLayout } from '../../output/semantic-paint.ts';
 import type { SurfacePaintObserver } from '../surface-paint-observer.ts';
 import { docx } from './paginated-surface-fixtures.ts';
+import { checkPaintedText } from './painted-text-check.ts';
 
 /** Paragraph 35 stands in a content control on the second sheet. */
 const body = (length: number): string =>
@@ -66,7 +67,7 @@ function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
   const sheet = (index: number) =>
     container.querySelector<HTMLElement>(`.docx-page[data-page-index="${index}"]`)!;
   const text = (index: number) =>
-    sheet(index).querySelector('.docx-page-content')?.textContent ?? '';
+    sheet(index)?.querySelector('.docx-page-content')?.textContent ?? '';
   const fresh = (index: number) => {
     const host = document.createElement('div');
     paintSemanticLayout(host, surface.layout(), { scale: 1 });
@@ -78,7 +79,9 @@ function mount(observer?: SurfacePaintObserver, paragraphs = 200) {
     for (let step = 0; step < 200 && text(index) !== whole; step += 1) await pause(5);
     expect(text(index)).toBe(whole);
   };
-  return { editor, surface, scroller, goTo, first, sheet, text, fresh, built };
+  /** What is wrong about the text in view, or on a finished sheet. */
+  const wrong = () => checkPaintedText(surface, container).difference;
+  return { editor, surface, scroller, goTo, first, sheet, text, fresh, built, wrong };
 }
 
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
@@ -108,14 +111,15 @@ test('an Enter leaves the sheet out of view until the reader scrolls', async () 
 });
 
 test('a scroll and the caret bring a waiting sheet up to date at once', async () => {
-  const { surface, goTo, first, text, fresh, built } = mount();
+  const { surface, goTo, first, text, fresh, built, wrong } = mount();
   await built(2);
   surface.splitParagraph();
   expect(text(2)).not.toBe(fresh(2));
   goTo(2);
   await frame();
   await frame();
-  expect(text(2)).toBe(fresh(2));
+  expect(wrong()).toBe(null);
+  await built(2);
   goTo(1);
   await built(2);
   surface.setSelection({ anchor: first(1), head: first(1) });
@@ -127,7 +131,7 @@ test('a scroll and the caret bring a waiting sheet up to date at once', async ()
 
 test('a scroll paints what is in view, and the next sheet grows after each frame', async () => {
   const frames: (ReadonlySet<number> | undefined)[] = [];
-  const { surface, goTo, sheet, text, fresh, built } = mount({
+  const { surface, goTo, sheet, text, fresh, built, wrong } = mount({
     leavesWaitingPages: true,
     beforePaint() {},
     afterPaint: ({ waitingPages }) => void frames.push(waitingPages),
@@ -137,14 +141,17 @@ test('a scroll paints what is in view, and the next sheet grows after each frame
   await frame();
   const seen: string[] = [];
   const whole = fresh(4)!;
-  // The sheet in view is whole at once.
-  expect(text(3)).toBe(fresh(3));
+  // What is in view stands at once. The rest of its sheet follows, like the sheets beside it.
+  expect(wrong()).toBe(null);
+  expect(sheet(3).hasAttribute('data-docx-unfinished')).toBe(true);
+  expect(fresh(3)).toContain(text(3));
   for (let step = 0; step < 200 && text(4) !== whole; step += 1) {
     seen.push(text(4));
     if (text(4)) expect(sheet(4).hasAttribute('data-docx-unfinished')).toBe(true);
     await frame();
-    expect(text(3)).toBe(fresh(3));
+    expect(wrong()).toBe(null);
   }
+  expect(text(3)).toBe(fresh(3));
   expect(text(4)).toBe(whole);
   expect(sheet(4).hasAttribute('data-docx-unfinished')).toBe(false);
   const parts = [...new Set(seen)].filter(Boolean);
@@ -164,7 +171,8 @@ test('a scroll paints what is in view, and the next sheet grows after each frame
   const caret = { paragraphId: inside.paragraphId, offset: 1 };
   surface.setSelection({ anchor: caret, head: caret });
   surface.splitParagraph();
-  expect(text(5)).toBe(fresh(5));
+  expect(wrong()).toBe(null);
+  await built(5);
   await built(6);
 });
 
@@ -200,15 +208,16 @@ test('a view that follows the caret wakes no waiting sheet, and a reader who scr
 });
 
 test('a finished sheet rests away from the view, and a jump back finds it', async () => {
-  const { surface, goTo, sheet, text, fresh, built } = mount(undefined, 170);
+  const { surface, goTo, sheet, text, fresh, built, wrong } = mount(undefined, 170);
   expect(surface.layout().pages).toHaveLength(7);
   const jump = async (index: number) => {
     goTo(index);
     await frame();
     await frame();
-    // What is in view is whole and never left out by the browser.
-    expect(text(index)).toBe(fresh(index));
+    // What is in view is right and never left out by the browser.
+    expect(wrong()).toBe(null);
     expect(sheet(index).hasAttribute('data-docx-rests')).toBe(false);
+    await built(index);
   };
   await jump(5);
   await built(4);
@@ -231,7 +240,7 @@ test('a finished sheet rests away from the view, and a jump back finds it', asyn
 });
 
 test('typed letters let the resting sheets go, and an Enter alone does not', async () => {
-  const { surface, goTo, sheet, text, fresh } = mount(undefined, 170);
+  const { surface, goTo, sheet, text, fresh, built } = mount(undefined, 170);
   const count = surface.layout().pages.length;
   const resting = () => {
     const all = Array.from({ length: count }, (_, index) => sheet(index));
@@ -239,8 +248,7 @@ test('typed letters let the resting sheets go, and an Enter alone does not', asy
   };
   for (const index of [6, 4, 1]) {
     goTo(index);
-    await frame();
-    await frame();
+    await built(index);
   }
   const before = resting();
   expect(before).toBeGreaterThan(1);
@@ -254,13 +262,11 @@ test('typed letters let the resting sheets go, and an Enter alone does not', asy
   expect(resting()).toBe(0);
   expect(text(1)).toBe(fresh(1));
   goTo(6);
-  await frame();
-  await frame();
-  expect(text(6)).toBe(fresh(6));
+  await built(6);
 });
 
 test('a long document keeps the sheets that were seen last, up to a bound', async () => {
-  const { surface, goTo, sheet } = mount(undefined, 1500);
+  const { surface, goTo, sheet, built } = mount(undefined, 1500);
   const count = surface.layout().pages.length;
   expect(count).toBeGreaterThan(50);
   const standing = () =>
@@ -269,9 +275,8 @@ test('a long document keeps the sheets that were seen last, up to a bound', asyn
     );
   for (const index of [5, 45, 10, 40, 15, 35, 20, 30]) {
     goTo(index);
-    await frame();
-    await frame();
-    await pause(60);
+    await built(index);
+    await built(index + 1);
   }
   const kept = standing();
   expect(kept.length).toBeGreaterThan(8);

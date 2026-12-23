@@ -57,7 +57,8 @@ export function retainedPage(
 }
 
 /** Whether a sheet shows its whole page. A sheet that is painted in steps does not yet. */
-export const finished = ({ view, record }: RetainedPage): boolean => record === sheetPage(view);
+export const finished = ({ view, record }: RetainedPage): boolean =>
+  record.fragments === view.record.fragments;
 
 interface RetainedPaint {
   readonly scale: number;
