@@ -11,6 +11,7 @@ import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { applyTreeOp } from '../../store/store/tree-ops.ts';
 import { layoutSemanticDocument, type PageGeometry } from '../index.ts';
 import { createSessionBreakCache } from '../layout-cache.ts';
+import { createLayoutSession } from '../layout-session.ts';
 import { buildNumberingIndex } from '../numbering-index.ts';
 import { editedParagraphTestRecorder } from '../paragraph-edit-reuse.ts';
 import type { TextMeasurer } from '../semantic-records.ts';
@@ -79,7 +80,8 @@ describe('edited long paragraphs in a wider context', () => {
     );
     const paragraphId = storyBlocks(part)[0]!.id;
     const cache = createSessionBreakCache<never>();
-    layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache });
+    const session = createLayoutSession();
+    layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache, session });
     const log = editedParagraphTestRecorder();
     try {
       const kept: number[] = [];
@@ -94,7 +96,7 @@ describe('edited long paragraphs in a wider context', () => {
         part = edit.part;
         const before = log.kept;
         expect(
-          layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache }).pages
+          layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache, session }).pages
         ).toEqual(layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY }).pages);
         kept.push(log.kept - before);
       }
@@ -126,13 +128,14 @@ describe('edited long paragraphs in a wider context', () => {
       );
     const options = { measurer, geometry: GEOMETRY, numberingIndex };
     const cache = createSessionBreakCache<never>();
+    const session = createLayoutSession();
     const log = editedParagraphTestRecorder();
     try {
       let tail = '';
       for (const firstNumbered of [true, true, false, false, true]) {
         tail += 'q';
         const part = page(firstNumbered, tail);
-        expect(layoutSemanticDocument(part, 0, { ...options, cache }).pages).toEqual(
+        expect(layoutSemanticDocument(part, 0, { ...options, cache, session }).pages).toEqual(
           layoutSemanticDocument(part, 0, options).pages
         );
       }
@@ -156,6 +159,7 @@ describe('edited long paragraphs in a wider context', () => {
     const large = styles(26);
     const page = (tail: string) => documentOf(paragraph(LONG + tail, '<w:pStyle w:val="Body"/>'));
     const cache = createSessionBreakCache<never>();
+    const session = createLayoutSession();
     const log = editedParagraphTestRecorder();
     try {
       let tail = '';
@@ -163,7 +167,7 @@ describe('edited long paragraphs in a wider context', () => {
         tail += 'q';
         const part = page(tail);
         const options = { measurer, geometry: GEOMETRY, styleCascade };
-        expect(layoutSemanticDocument(part, 0, { ...options, cache }).pages).toEqual(
+        expect(layoutSemanticDocument(part, 0, { ...options, cache, session }).pages).toEqual(
           layoutSemanticDocument(part, 0, options).pages
         );
       }
@@ -176,6 +180,7 @@ describe('edited long paragraphs in a wider context', () => {
   test('a measurer with whole-span caret advances matches a fresh layout', () => {
     const options = { measurer: wholeSpanMeasurer, geometry: GEOMETRY };
     const cache = createSessionBreakCache<never>();
+    const session = createLayoutSession();
     const log = editedParagraphTestRecorder();
     try {
       let text = LONG;
@@ -192,7 +197,7 @@ describe('edited long paragraphs in a wider context', () => {
             text.slice(split) +
             '</w:t></w:r></w:p>'
         );
-        expect(layoutSemanticDocument(part, 0, { ...options, cache }).pages).toEqual(
+        expect(layoutSemanticDocument(part, 0, { ...options, cache, session }).pages).toEqual(
           layoutSemanticDocument(part, 0, options).pages
         );
       }

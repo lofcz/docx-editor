@@ -3,9 +3,11 @@
 // A w:p (CT_P, ECMA-376 Part 1 §17.3.1.22) breaks into lines one after another,
 // each from where the last one ended. For simple text, an edit to its runs
 // (w:r, CT_R, §17.3.2.25) or their text (w:t, CT_Text, §17.3.3.31) cannot move
-// a line that closed two full lines before the first changed character. Keep
-// those lines of the previous revision, and break only the rest from the start
-// of the first line that is not kept.
+// a line when the word after it ended before the first changed character. Keep
+// those lines of the previous revision, and break the rest from the start of the
+// first line that is not kept. Below the edit, a line that starts where a line of
+// the same text started goes on in the same way, so the break ends there and the
+// old lines follow, with their offsets moved.
 //
 // Some text selects rules for the whole paragraph. One East Asian character,
 // for example, can move a line far before it. So this applies only when every
@@ -19,7 +21,10 @@ import { weakRefOf, type WeakRefOf } from '../store/package/weak-ref.ts';
 import { modelTextOfRunChild } from './field-run-text.ts';
 import { paragraphHyphenation } from './hyphenation/automatic-hyphen-break.ts';
 import type { ParagraphKeyMemoEntry, ParagraphLayoutCache } from './layout-cache.ts';
-import { lineHangingPunctuationAdvance } from './line-hanging-punctuation.ts';
+import {
+  copyLineHangingPunctuation,
+  lineHangingPunctuationAdvance,
+} from './line-hanging-punctuation.ts';
 import type { ParagraphBreakRequest } from './paragraph-break-request.ts';
 import { readOnlyBreakCache } from './paragraph-cache-peek.ts';
 import { frozenLine, type PendingLine } from './pending-line.ts';
@@ -65,9 +70,10 @@ const indexes = new WeakMap<object, EditIndex>();
 // One entry for each paragraph and layout context that was broken recently:
 // 256 entries and the edited paragraph. A miss only costs a full break.
 const MAX_REVISIONS = 257;
-// Lines that close before the edit and are not kept. Two lines keep every
-// look past a line end (the next word, a hanging space or mark) in old text.
-const UNKEPT_LINES = 2;
+// A line ends where the next word does not fit, and the last word of a paragraph can
+// have rules of its own. So the text after a kept line has a whole word and the start of
+// another one before the edit.
+const WORD_AND_NEXT = /[^ ] +[^ ]/;
 // A shorter paragraph breaks fast enough in full.
 const MIN_KEPT_LINES = 8;
 
@@ -374,6 +380,13 @@ function commonPrefix(a: string, b: string): number {
   return i;
 }
 
+function commonSuffix(a: string, b: string): number {
+  const end = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < end && a.charCodeAt(a.length - 1 - i) === b.charCodeAt(b.length - 1 - i)) i++;
+  return i;
+}
+
 /**
  * The model offset of the first difference between two revisions of one
  * paragraph, or Infinity when all its children match. Everything before
@@ -410,6 +423,49 @@ function firstDifference(before: OoxmlElement, after: OoxmlElement): number {
   return before.children.length === after.children.length ? Number.POSITIVE_INFINITY : offset;
 }
 
+function paragraphLength(paragraph: OoxmlElement): number {
+  let length = 0;
+  for (const child of paragraph.children)
+    if (child.kind !== 'paragraphProperties') length += modelLength(child);
+  return length;
+}
+
+const paragraphPropertiesOf = (paragraph: OoxmlElement): OoxmlNode | undefined =>
+  paragraph.children.find((child) => child.kind === 'paragraphProperties');
+
+const runPropertiesOf = (run: OoxmlElement): OoxmlNode | undefined =>
+  run.children[0]?.kind === 'runProperties' ? run.children[0] : undefined;
+
+/** How much model text at the end of two revisions of one paragraph is the same. */
+function sameEnd(before: OoxmlElement, after: OoxmlElement): number {
+  let length = 0;
+  for (let i = 1; i <= Math.min(before.children.length, after.children.length); i++) {
+    const a = before.children[before.children.length - i]!;
+    const b = after.children[after.children.length - i]!;
+    if (a.kind === 'paragraphProperties' || b.kind === 'paragraphProperties') return length;
+    if (sameNode(a, b)) {
+      length += modelLength(a);
+      continue;
+    }
+    if (a.kind !== 'run' || b.kind !== 'run') return length;
+    const [old, now] = [runPropertiesOf(a), runPropertiesOf(b)];
+    if (old !== now && !(old && now && sameNode(old, now))) return length;
+    for (let c = 1; c <= Math.min(a.children.length, b.children.length); c++) {
+      const x = a.children[a.children.length - c]!;
+      const y = b.children[b.children.length - c]!;
+      if (x === old || y === now) return length;
+      if (sameNode(x, y)) {
+        length += modelLength(x);
+        continue;
+      }
+      const [p, q] = [textOf(x), textOf(y)];
+      return p === undefined || q === undefined ? length : length + commonSuffix(p, q);
+    }
+    return length;
+  }
+  return length;
+}
+
 /** The model offset where the first tracked change starts, or Infinity. */
 function firstRevision(paragraph: OoxmlElement): number {
   let offset = 0;
@@ -443,17 +499,39 @@ function plainLineEnd(line: PendingLine): boolean {
   );
 }
 
+/** The text of a line before the model offset `end`. */
+function lineTextBefore({ spans }: PendingLine, end: number): string {
+  let text = '';
+  for (const { range, text: own } of spans) {
+    if (range.end <= end) text += own;
+    // A projected text has other lengths than its model range.
+    else if (range.start < end && own.length === range.end - range.start)
+      text += own.slice(0, end - range.start);
+  }
+  return text;
+}
+
+/** A line that shows only text, the same in every view of the changes. */
+function plainLine(line: PendingLine): boolean {
+  return (
+    Object.isFrozen(line) &&
+    line.drawings.length === 0 &&
+    !line.deletedRanges?.length &&
+    !line.changeSites?.length &&
+    !line.anchorRevisions?.length
+  );
+}
+
 /**
  * How many leading lines of `lines` (the break of `before`) the break of
- * `after` keeps, and their end offset, or undefined to break in full.
+ * `after` keeps, or undefined to break in full.
  */
 function keptLines(
   lines: readonly PendingLine[],
   after: OoxmlElement,
   edit: number,
-  least = MIN_KEPT_LINES
+  least: number
 ): number | undefined {
-  if (lines.length < least + UNKEPT_LINES + 1) return;
   // The line that holds the first changed character, or the last line.
   let low = 0;
   let high = lines.length - 1;
@@ -462,30 +540,71 @@ function keptLines(
     if (lines[mid]!.start <= edit) low = mid;
     else high = mid - 1;
   }
-  let kept = low - UNKEPT_LINES;
+  let kept = low;
   // Each kept line ends where the next one starts, at an ordinary wrap.
-  while (kept >= least) {
+  for (let text = ''; kept >= least && kept > 0; kept--) {
     const last = lines[kept - 1]!;
     const next = lines[kept]!;
-    if (last.end === next.start && last.end < edit && plainLineEnd(last)) break;
-    kept--;
+    text = lineTextBefore(next, edit) + text;
+    if (WORD_AND_NEXT.test(text) && last.end === next.start && plainLineEnd(last)) break;
   }
   if (kept < least) return;
   // A kept line holds no tracked change: a view or author filter can show
   // it another way. Both revisions are the same before the edit.
-  if (lines[kept]!.start > firstRevision(after)) return;
+  if (kept > 0 && lines[kept]!.start > firstRevision(after)) return;
   for (let i = 0; i < kept; i++) {
     const line = lines[i]!;
-    if (
-      !Object.isFrozen(line) ||
-      (i > 0 && lines[i - 1]!.end !== line.start) ||
-      line.deletedRanges?.length ||
-      line.changeSites?.length ||
-      line.anchorRevisions?.length
-    )
-      return;
+    if (!plainLine(line) || (i > 0 && lines[i - 1]!.end !== line.start)) return;
   }
   return kept;
+}
+
+/** The lines of the old break that the text below the edit can go on with. */
+interface LinesBelow {
+  /** How far their offsets move. */
+  readonly by: number;
+  /** The place in the old break, by the start of the line in the new text. */
+  readonly at: ReadonlyMap<number, number>;
+}
+
+function linesBelow(
+  lines: readonly PendingLine[],
+  before: OoxmlElement,
+  after: OoxmlElement,
+  edit: number
+): LinesBelow | null {
+  if (!Number.isFinite(edit)) return null;
+  if (Number.isFinite(firstRevision(before)) || Number.isFinite(firstRevision(after))) return null;
+  const [old, now] = [paragraphLength(before), paragraphLength(after)];
+  const same = Math.min(sameEnd(before, after), Math.min(old, now) - edit);
+  const by = now - old;
+  const at = new Map<number, number>();
+  for (let index = lines.length - 1; index > 0; index--) {
+    const line = lines[index]!;
+    const above = lines[index - 1]!;
+    if (line.start < old - same || !plainLine(line) || line.firstLineOffset) break;
+    if (above.end === line.start && plainLineEnd(above)) at.set(line.start + by, index);
+  }
+  return at.size > 0 ? { by, at } : null;
+}
+
+/** An old line at its place in the new text. */
+function movedLine(line: PendingLine, by: number): PendingLine {
+  if (by === 0) return line;
+  return copyLineHangingPunctuation(
+    line,
+    Object.freeze({
+      ...line,
+      start: line.start + by,
+      end: line.end + by,
+      spans: line.spans.map((span) =>
+        Object.freeze({
+          ...span,
+          range: { ...span.range, start: span.range.start + by, end: span.range.end + by },
+        })
+      ),
+    })
+  );
 }
 
 function eligible(paragraph: OoxmlNode): paragraph is OoxmlElement {
@@ -584,7 +703,7 @@ export function rememberEditedParagraph(
   lines: readonly PendingLine[]
 ): void {
   const index = indexes.get(cache);
-  if (!index || lines.length < MIN_KEPT_LINES + UNKEPT_LINES + 1) return;
+  if (!index || lines.length < MIN_KEPT_LINES + 2) return;
   const tag = eligibleTag(index, key, request);
   if (!tag) return;
   // A full break after a change to the content, for example an edit before
@@ -601,26 +720,45 @@ export function rememberEditedParagraph(
   remember(index, revisionOf(index, tag, request, key, lines), paragraph, edited);
 }
 
-/** The lines of the break before that the edit at `edit` keeps, and new ones after them. */
+/** The lines of the break before that the edit at `edit` keeps, and new ones between them. */
 function linesFromEdit(
+  before: OoxmlElement,
   lines: readonly PendingLine[],
   request: Request,
   edit: number,
   breakTail: (request: Request) => readonly PendingLine[],
   least: number
 ): readonly PendingLine[] | undefined {
-  const kept = keptLines(lines, request.paragraph as OoxmlElement, edit, least);
-  if (kept === undefined) return;
-  const startOffset = lines[kept]!.start;
-  const tail = breakTail({ ...request, flow: { ...request.flow, startOffset } });
+  const after = request.paragraph as OoxmlElement;
+  const above = keptLines(lines, after, edit, least);
+  const below = linesBelow(lines, before, after, edit);
+  if (!above && !below) return;
+  const kept = above ?? 0;
+  const startOffset = kept > 0 ? lines[kept]!.start : 0;
+  const stopsAfter = (line: PendingLine): boolean =>
+    below !== null && below.at.has(line.end) && plainLineEnd(line);
+  const broken = breakTail({
+    ...request,
+    flow: {
+      ...request.flow,
+      ...(kept > 0 ? { startOffset } : {}),
+      ...(below ? { stopsAfter } : {}),
+    },
+  });
+  const last = broken.at(-1);
   // The tail must start where the kept lines end, and its first line is no
   // first line of the paragraph.
-  if (tail.length === 0 || tail[0]!.start !== startOffset || tail[0]!.firstLineOffset) return;
+  if (!last || broken[0]!.start !== startOffset || (kept > 0 && broken[0]!.firstLineOffset)) return;
+  const from = stopsAfter(last) ? below!.at.get(last.end)! : lines.length;
   if (observed) {
-    observed.kept += kept;
-    observed.broken += tail.length;
+    observed.kept += kept + lines.length - from;
+    observed.broken += broken.length;
   }
-  return [...lines.slice(0, kept), ...tail.map(frozenLine)];
+  return [
+    ...lines.slice(0, kept),
+    ...broken.map(frozenLine),
+    ...lines.slice(from).map((line) => movedLine(line, below!.by)),
+  ];
 }
 
 /**
@@ -636,7 +774,9 @@ export function linesAfterEdit(
 ): readonly PendingLine[] | undefined {
   const after = request.paragraph;
   if (!eligible(before) || !eligible(after) || !breaksLineByLine(request)) return;
-  return linesFromEdit(lines, request, firstDifference(before, after), breakTail, 1);
+  const [old, now] = [paragraphPropertiesOf(before), paragraphPropertiesOf(after)];
+  if (old !== now && !(old && now && sameNode(old, now))) return;
+  return linesFromEdit(before, lines, request, firstDifference(before, after), breakTail, 1);
 }
 
 /**
@@ -662,7 +802,7 @@ export function editedParagraphLines(
   if (!lines || index.breaks.get(lines) !== previous) return;
   const after = request.paragraph as OoxmlElement;
   const edit = firstDifference(before, after);
-  const result = linesFromEdit(lines, request, edit, breakTail, MIN_KEPT_LINES);
+  const result = linesFromEdit(before, lines, request, edit, breakTail, MIN_KEPT_LINES);
   if (!result) return;
   // An unchanged copy of the paragraph (a new node with the same content)
   // differs nowhere before its end, and takes no edited slot.

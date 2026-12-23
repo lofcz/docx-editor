@@ -5,12 +5,13 @@
 // tabs (w:tab, CT_Empty, §17.3.3.32), breaks (w:br, CT_Br, §17.3.3.1),
 // alignment (w:jc, CT_Jc, §17.3.1.13), indents (w:ind, CT_Ind, §17.3.1.12)
 // and many scripts. After each edit, Undo and Redo, the layout must equal a
-// fresh layout without a cache.
+// fresh layout without a cache or a session.
 
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlPart } from '@docx-editor.dev/core/store';
 import { layoutSemanticDocument, type PageGeometry } from '../index.ts';
 import { createSessionBreakCache } from '../layout-cache.ts';
+import { createLayoutSession } from '../layout-session.ts';
 import { editedParagraphTestRecorder } from '../paragraph-edit-reuse.ts';
 import type { TextMeasurer } from '../semantic-records.ts';
 
@@ -224,16 +225,17 @@ describe('edited long paragraphs', () => {
           short('after')
       );
     const cache = createSessionBreakCache<never>();
+    const session = createLayoutSession();
     const first = page('');
-    expect(layoutSemanticDocument(first, 0, { measurer, geometry: GEOMETRY, cache }).pages).toEqual(
-      layoutSemanticDocument(first, 0, { measurer, geometry: GEOMETRY }).pages
-    );
+    expect(
+      layoutSemanticDocument(first, 0, { measurer, geometry: GEOMETRY, cache, session }).pages
+    ).toEqual(layoutSemanticDocument(first, 0, { measurer, geometry: GEOMETRY }).pages);
     const log = editedParagraphTestRecorder();
     try {
       for (const state of ['q', 'qq', 'q', '']) {
         const part = page(state);
         expect(
-          layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache }).pages
+          layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache, session }).pages
         ).toEqual(layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY }).pages);
       }
       // The paragraph has about 140 lines. Each edit breaks only the last few.
@@ -244,20 +246,48 @@ describe('edited long paragraphs', () => {
     }
   });
 
-  test('an edit near the start breaks the whole paragraph', () => {
+  test('an edit near the start breaks the lines up to the first that starts as before', () => {
     const text = 'word '.repeat(600);
     const page = (head: string) => load(paragraphXml([{ props: '', text: head + text }], ''));
     const cache = createSessionBreakCache<never>();
-    layoutSemanticDocument(page(''), 0, { measurer, geometry: GEOMETRY, cache });
+    const session = createLayoutSession();
+    layoutSemanticDocument(page(''), 0, { measurer, geometry: GEOMETRY, cache, session });
     const log = editedParagraphTestRecorder();
     try {
       const part = page('q');
       expect(
-        layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache }).pages
+        layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache, session }).pages
       ).toEqual(layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY }).pages);
-      expect(log.kept).toBe(0);
+      expect(log.kept).toBeGreaterThan(30);
+      expect(log.broken).toBeLessThan(5);
     } finally {
       log.dispose();
+    }
+  });
+
+  test('a key breaks its own line in a paragraph of three lines', () => {
+    const words = 'one two three four five six seven eight nine ten '.repeat(5).trimEnd();
+    const page = (text: string) => load(short(text) + short('after'));
+    const cache = createSessionBreakCache<never>();
+    const session = createLayoutSession();
+    const options = { measurer, geometry: GEOMETRY };
+    const first = layoutSemanticDocument(page(words), 0, { ...options, cache, session });
+    const [fragment] = first.pages[0]!.fragments;
+    if (fragment?.kind !== 'paragraph') throw new Error('no paragraph');
+    expect(fragment.lines.length).toBeGreaterThan(2);
+    const [, second, third] = fragment.lines;
+    for (const at of [words.length, second!.range.start + 12, third!.range.start + 9]) {
+      const log = editedParagraphTestRecorder();
+      try {
+        const part = page(words.slice(0, at) + 'i' + words.slice(at));
+        expect(layoutSemanticDocument(part, 0, { ...options, cache, session }).pages).toEqual(
+          layoutSemanticDocument(part, 0, options).pages
+        );
+        expect({ at, broken: log.broken }).toEqual({ at, broken: 1 });
+        layoutSemanticDocument(page(words), 0, { ...options, cache, session });
+      } finally {
+        log.dispose();
+      }
     }
   });
 
@@ -274,10 +304,16 @@ describe('edited long paragraphs', () => {
           short('opening') + paragraphXml(paragraph, paragraphProps) + short('closing') + columns;
         const history: Run[][] = [runs];
         const cache = createSessionBreakCache<never>();
+        const session = createLayoutSession();
         const check = (state: readonly Run[], label: string) => {
           const part = load(body(state));
           const fresh = layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY }).pages;
-          const cached = layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache });
+          const cached = layoutSemanticDocument(part, 0, {
+            measurer,
+            geometry: GEOMETRY,
+            cache,
+            session,
+          });
           expect(cached.pages, `seed ${seed} ${label}`).toEqual(fresh);
         };
         check(runs, 'open');
@@ -310,10 +346,11 @@ describe('edited long paragraphs', () => {
           short('after')
       );
     const cache = createSessionBreakCache<never>();
+    const session = createLayoutSession();
     for (const tail of ['', 'q', 'qq', 'q']) {
       const part = page(tail);
       expect(
-        layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache }).pages
+        layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY, cache, session }).pages
       ).toEqual(layoutSemanticDocument(part, 0, { measurer, geometry: GEOMETRY }).pages);
     }
   });

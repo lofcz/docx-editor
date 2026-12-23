@@ -1,6 +1,7 @@
 // Options for `breakParagraph`. Re-exported from `paragraph-flow.ts`.
 
 import type { DocumentProperties, OoxmlProperty } from '@docx-editor.dev/core/store';
+import type { PendingLine } from './pending-line.ts';
 import type { AdvanceShiftPlan } from './advance-field-flow.ts';
 import type { CellAnchorScope } from './cell-anchor-layout.ts';
 import type { CjkParagraphTypography } from './cjk-typography.ts';
@@ -102,6 +103,11 @@ export interface ParagraphFlowOptions {
   readonly firstLineAfterLeadingBreaks?: boolean;
   /** Re-break only the unplaced suffix when an unequal-width column follows. */
   readonly startOffset?: number;
+  /**
+   * Whether the break may end after a line, which is closed: the caller has the lines of the
+   * text after it (`paragraph-edit-reuse.ts`).
+   */
+  readonly stopsAfter?: (line: PendingLine) => boolean;
   /** Text column bounds in indentLeft coordinates. Margin-relative positional tabs use these
    * bounds; absent, they use the paragraph column, which differs when indents are present. */
   readonly marginExtent?: { readonly left: number; readonly right: number };

@@ -917,6 +917,8 @@ export function breakParagraph(
     sameParagraphAnchorStarts.length === 0 &&
     !flow?.pageExclusionZones?.length &&
     seamNaturalWidths.size === 0;
+  const stopsAfter = flow?.stopsAfter;
+  let asked = 0; // The closed lines that `stopsAfter` has seen.
   for (let pieceIndex = 0; pieceIndex < pieces.length; pieceIndex += 1) {
     const piece = pieces[pieceIndex]!;
     if (piece.breakKind === 'column') {
@@ -1128,6 +1130,10 @@ export function breakParagraph(
     const boundaries = cjkBreaks?.boundaries(piece) ?? wordBoundaries(piece.text, !layoutOwned);
     const plainEnd = plainFlow && boundaries.length > 3 ? plainWordsEnd(piece) : 0;
     for (let boundaryIndex = 0; boundaryIndex < boundaries.length; boundaryIndex += 1) {
+      if (stopsAfter && lines.length > asked) {
+        asked = lines.length;
+        if (stopsAfter(lines[asked - 1]!)) return lines;
+      }
       if (consumed > 0 && consumed < plainEnd && segmentRight === 0) {
         const words = placePlainWords(
           {

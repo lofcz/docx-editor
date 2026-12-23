@@ -554,7 +554,7 @@
     {
       "files": ["packages/core/src/layout/paragraph-flow.ts"],
       "rules": {
-        "max-lines": ["error", { "max": 1720, "skipBlankLines": false, "skipComments": false }]
+        "max-lines": ["error", { "max": 1740, "skipBlankLines": false, "skipComments": false }]
       }
     },
     {

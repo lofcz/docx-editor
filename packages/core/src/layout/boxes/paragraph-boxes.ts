@@ -12,6 +12,7 @@ import { blockReservationToken } from '../block-reservations.ts';
 import { anchoredDrawingAtomsInParagraph } from '../drawing-atom-walk.ts';
 import type { ParagraphLayoutCache } from '../layout-cache.ts';
 import { readOnlyBreakCache } from '../paragraph-cache-peek.ts';
+import { storePendingLines } from '../paragraph-break-cache-store.ts';
 import { breakPreparedParagraph } from '../paragraph-break-request.ts';
 import { linesAfterEdit } from '../paragraph-edit-reuse.ts';
 import { frozenLine, type PendingLine } from '../pending-line.ts';
@@ -65,6 +66,8 @@ const HELD_LINES = 32;
 export class ParagraphBoxes {
   private readonly boxes = new WeakMap<OoxmlElement, ParagraphBox>();
   private readonly lines = new Map<ParagraphBox, readonly PendingLine[]>();
+  /** The last box of each paragraph whose lines are at hand, for its next text. */
+  private readonly last = new Map<string, ParagraphBox>();
   private current: ParagraphBoxInputs | null = null;
 
   /** A pass begins. Boxes from another environment are made again when somebody asks. */
@@ -79,7 +82,8 @@ export class ParagraphBoxes {
 
   /**
    * The box of a prepared paragraph, or of `content` in its place: the same paragraph with other
-   * text. `before` is a box of that paragraph, whose lines above the edit stay.
+   * text. `before` is a box of that paragraph, whose lines around the edit stay; without it, the
+   * last box is.
    */
   boxOf(found: PreparedParagraph, content?: OoxmlElement, before?: ParagraphBox): ParagraphBox {
     const { context } = this.inputs;
@@ -98,7 +102,7 @@ export class ParagraphBoxes {
 
     const { options, styleCascade } = context;
     const drawings = options.inlineDrawingLayout;
-    const lines = this.breakLines(entry, before);
+    const lines = this.breakLines(entry, before ?? this.lastBox(input, reads));
     const box: ParagraphBox = {
       input,
       reads,
@@ -115,6 +119,16 @@ export class ParagraphBoxes {
     this.boxes.set(paragraph, box);
     this.hold(box, lines);
     return box;
+  }
+
+  /** The last box of a paragraph, if only the text can differ. */
+  private lastBox(input: BoxInput, reads: readonly BoxRead[]): ParagraphBox | undefined {
+    const box = this.last.get(input.block);
+    return box?.input.widthPt === input.widthPt &&
+      box.input.environment === input.environment &&
+      sameReads(box.reads, reads)
+      ? box
+      : undefined;
   }
 
   /** The lines of a box that {@link boxOf} gave for `entry`. */
@@ -145,23 +159,30 @@ export class ParagraphBoxes {
     if (cached) return cached;
     const request = paragraphLinesRequest(context, entry);
     const above = before && this.lines.get(before);
-    // The lines of a paragraph as it was prepared stay in the cache, for a later pass and for
-    // other paragraphs with the same content.
-    if (!above && entry.key !== NO_KEY)
-      return breakPreparedParagraph({ ...request, cache, cacheKey: entry.key });
     const breakRequest = (from: typeof request): readonly PendingLine[] =>
       breakPreparedParagraph({ ...from, cache: undefined, cacheKey: null });
-    return (
-      (above &&
-        linesAfterEdit(before.input.content as OoxmlElement, above, request, breakRequest)) ??
-      breakRequest(request).map(frozenLine)
-    );
+    const edited =
+      above && linesAfterEdit(before.input.content as OoxmlElement, above, request, breakRequest);
+    // The lines of a paragraph as it was prepared stay in the cache, for a later pass and for
+    // other paragraphs with the same content.
+    if (edited) {
+      if (entry.key !== NO_KEY) cache?.set(entry.key, edited);
+      return edited;
+    }
+    const lines = breakRequest(request);
+    return cache && entry.key !== NO_KEY
+      ? storePendingLines(cache, entry.key, lines)
+      : lines.map(frozenLine);
   }
 
   private hold(box: ParagraphBox, lines: readonly PendingLine[]): void {
     this.lines.delete(box);
     this.lines.set(box, lines);
-    if (this.lines.size > HELD_LINES) this.lines.delete(this.lines.keys().next().value!);
+    this.last.set(box.input.block, box);
+    if (this.lines.size <= HELD_LINES) return;
+    const oldest = this.lines.keys().next().value!;
+    this.lines.delete(oldest);
+    if (this.last.get(oldest.input.block) === oldest) this.last.delete(oldest.input.block);
   }
 
   /** The environment of the section, and the room that the view keeps around this paragraph. */
