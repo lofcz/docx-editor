@@ -343,6 +343,8 @@ import {
 import { adoptKeySelection, createSurfaceBeforeInput } from './surface-before-input.ts';
 import { createClipboardHandlers, createKeyDownHandler } from './surface-input.ts';
 import { createSurfaceClipboardOps, type SurfaceClipboardDeps } from './surface-clipboard-ops.ts';
+import { createLinkedPictures } from './surface-linked-pictures.ts';
+import { roomAt } from './image-insert-extent.ts';
 import { createFragmentMove } from './surface-fragment-move.ts';
 import { followedCellSelectionIn } from './surface-cell-selection-follow.ts';
 import { createTableKeyRefusalFeedback } from './surface-table-key-refusal.ts';
@@ -4711,6 +4713,11 @@ export function mountPaginatedSurface(
 
   // Clipboard glue over the payload builder and the paste router. Also above the surface
   // object: `insertPlainText` is handed to `createSurfaceBeforeInput` by reference.
+  // Peers would not get a picture that arrives outside a transaction, so a shared session has none.
+  const linkedPictures =
+    options.resolvePicture && !collaborationSession
+      ? createLinkedPictures({ session, decodePort, resolve: options.resolvePicture })
+      : null;
   const clipboardDeps: SurfaceClipboardDeps = {
     session,
     localStyles: bodySelection.localStyles,
@@ -4736,6 +4743,11 @@ export function mountPaginatedSurface(
     openingCopy: () =>
       showFieldCodes ? null : bodySelection.openingCopy(layoutSession, deferredLayout.pending()),
     pendingPaste: formatBatch.paste,
+    projectionSources: ({ paragraphId, offset }) => ({
+      room: roomAt(surface, paragraphId, offset),
+      linkedPictures: linkedPictures !== null,
+    }),
+    loadLinkedPictures: (sources) => linkedPictures?.load(sources),
     restoreWholeCut(text, html) {
       flushPendingInputAndLayout();
       if (bodySelection.sameCopy(text, html)) return true;
@@ -5971,6 +5983,7 @@ export function mountPaginatedSurface(
       destroyed = true;
       unregisterExportSeed();
       proofing?.destroy();
+      linkedPictures?.destroy();
       formatPainter.dropWaitingPaint();
       stopOpening();
       forgetOpeningPageRefs(layoutSession);

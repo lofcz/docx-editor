@@ -23,6 +23,7 @@ export function configSurfaceOptions(
   | 'tableInteractionLabel'
   | 'tableControlRefusal'
   | 'imageDecodePort'
+  | 'resolvePicture'
   | 'lockedControlNavigation'
   | 'fieldDate'
 > &
@@ -39,6 +40,7 @@ export function configSurfaceOptions(
       ? { tableInteractionLabel: config.tableInteractionLabel }
       : {}),
     ...(config.imageDecodePort ? { imageDecodePort: config.imageDecodePort } : {}),
+    ...(config.resolvePicture ? { resolvePicture: config.resolvePicture } : {}),
     ...(config.lockedControlNavigation === 'atomic' ? { lockedControlNavigation: 'atomic' } : {}),
     ...(config.fieldDate ? { fieldDate: copyValidFieldDate(config.fieldDate)! } : {}),
   };

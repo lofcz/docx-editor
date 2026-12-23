@@ -37,7 +37,11 @@ export function tableRowsOf(table: Element): Element[] {
   });
 }
 
-export function htmlSpanOf(cell: Element, attribute: 'colspan' | 'rowspan', max: number): number {
+export function htmlSpanOf(
+  cell: Element,
+  attribute: 'colspan' | 'rowspan' | 'span',
+  max: number
+): number {
   const raw = cell.getAttribute(attribute);
   if (raw === null || !/^\d{1,4}$/.test(raw.trim())) return 1;
   return clamp(Number.parseInt(raw, 10), 1, max);
@@ -50,8 +54,10 @@ export function htmlSpanOf(cell: Element, attribute: 'colspan' | 'rowspan', max:
  *  emit dxa. `twips` is only the GRID basis for column ratios. */
 export function tablePreferredWidth(
   table: Element,
-  fallbackTwips: number
-): { readonly xml: string; readonly twips: number } {
+  fallbackTwips: number,
+  /** A web page states the width of its own window, which can pass the paper. */
+  withinRoom: boolean
+): { readonly xml: string; readonly twips: number; readonly stated: boolean } {
   const rawWidth = (
     parseInlineStyle(table).get('width') ??
     table.getAttribute('width') ??
@@ -60,14 +66,14 @@ export function tablePreferredWidth(
   const percent = /^(\d{1,3}(?:\.\d+)?)%$/.exec(rawWidth);
   if (percent) {
     const pct = clamp(Math.round(Number.parseFloat(percent[1]!) * 50), 50, 5000);
-    return { xml: `<w:tblW w:w="${pct}" w:type="pct"/>`, twips: fallbackTwips };
+    return { xml: `<w:tblW w:w="${pct}" w:type="pct"/>`, twips: fallbackTwips, stated: true };
   }
   const points = widthPointsOf(table);
   if (points === null) {
-    return { xml: '<w:tblW w:w="0" w:type="auto"/>', twips: fallbackTwips };
+    return { xml: '<w:tblW w:w="0" w:type="auto"/>', twips: fallbackTwips, stated: false };
   }
-  const twips = clamp(Math.round(points * 20), 1, MAX_TABLE_TWIPS);
-  return { xml: `<w:tblW w:w="${twips}" w:type="dxa"/>`, twips };
+  const twips = clamp(Math.round(points * 20), 1, withinRoom ? fallbackTwips : MAX_TABLE_TWIPS);
+  return { xml: `<w:tblW w:w="${twips}" w:type="dxa"/>`, twips, stated: true };
 }
 
 /** Map HTML table alignment to OOXML table justification. `text-align` is NOT a
@@ -106,6 +112,28 @@ export function tablePositionXml(table: Element): string {
   return `<w:tblpPr${attributes}/>`;
 }
 
+/** The width of each column as `<col width span>` states it, in twips; null where none does. */
+export function statedColumnWidths(table: Element, columns: number): (number | null)[] {
+  const widths: (number | null)[] = [];
+  for (const group of Array.from(table.children)) {
+    const cols =
+      tagOf(group) === 'colgroup'
+        ? Array.from(group.children).filter((child) => tagOf(child) === 'col')
+        : tagOf(group) === 'col'
+          ? [group]
+          : [];
+    for (const col of cols) {
+      const points = widthPointsOf(col);
+      const twips = points === null ? null : clamp(Math.round(points * 20), 1, MAX_TABLE_TWIPS);
+      for (let span = htmlSpanOf(col, 'span', 63); span > 0; span -= 1) {
+        if (widths.length >= columns) return widths;
+        widths.push(twips);
+      }
+    }
+  }
+  return widths;
+}
+
 /**
  * Infer a fixed table grid from the row with the most explicit cell-width coverage.
  * Desktop clipboards write matching `width` CSS and attributes, including on colspan cells.
@@ -113,11 +141,13 @@ export function tablePositionXml(table: Element): string {
 export function tableColumnWidths(
   rows: readonly Element[],
   columns: number,
-  totalTwips: number
+  totalTwips: number,
+  /** The widths that the table's `<col>` elements state, in twips. */
+  stated: readonly (number | null)[] = []
 ): readonly number[] {
   const equal = Math.max(1, Math.floor(totalTwips / columns));
-  let bestScore = -1;
-  let best = Array.from({ length: columns }, () => equal);
+  let bestScore = stated.filter((width) => width !== null).length || -1;
+  let best = Array.from({ length: columns }, (_, column) => stated[column] ?? equal);
   // Track rowspan carry-over the way the cell placement walk does, so a row's widths
   // land in the grid columns its cells actually occupy.
   type Carry = { remaining: number; readonly span: number };

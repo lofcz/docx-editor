@@ -1038,6 +1038,41 @@ export class TreePackageStore {
     this.pushUndoPointer({ kind: 'package', before, after }, pointerGroup(historyGroup, before));
   }
 
+  /**
+   * Complete every state of the history with content that belongs to an edit already in it, such
+   * as a pasted picture whose bytes arrive later (`tree-package-pending-pictures.ts`). No undo
+   * step comes from it. `complete` is pure and answers the same package when nothing is missing.
+   * @internal
+   */
+  completeHistory(complete: (pkg: OoxmlPackage) => OoxmlPackage): TreeModelChange | null {
+    const known = new Map<OoxmlPackage, OoxmlPackage>();
+    const once = (pkg: OoxmlPackage): OoxmlPackage => {
+      let completed = known.get(pkg);
+      if (completed === undefined) known.set(pkg, (completed = complete(pkg)));
+      return completed;
+    };
+    const before = this.currentPackage();
+    this.body.completeHistory(once);
+    for (const store of this.stories.values()) store.completeHistory(once);
+    this.pkg = once(this.pkg);
+    for (const order of [this.undoOrder, this.redoOrder]) {
+      order.forEach((pointer, at) => {
+        if (pointer.kind !== 'package') return;
+        const [first, last] = [once(pointer.before), once(pointer.after)];
+        if (first === pointer.before && last === pointer.after) return;
+        order[at] = { ...pointer, before: first, after: last };
+      });
+    }
+    if (this.currentPackage() === before) return null;
+    this.packageRev += 1;
+    return this.publishSynthetic(
+      ORIGIN_IDS.mutationHuman,
+      'flow-structural',
+      { kind: 'body', partName: this.body.part.name },
+      []
+    );
+  }
+
   /** Install a full package snapshot (public seam for post-fetch cleanup). */
   installPackageSnapshot(snapshot: OoxmlPackage): void {
     this.installPackageSnapshotInternal(snapshot);

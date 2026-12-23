@@ -4,6 +4,7 @@ import { shareUndoHistoryPosition } from '../store/store/undo-history-position.t
 import { replaceWholePackage } from '../store/store/tree-package-replace.ts';
 import { applyPackageUpdate } from '../store/store/tree-package-update.ts';
 import { applyDrawingFrameOps } from '../store/store/tree-package-diagram-frame.ts';
+import { fillPendingPicture } from '../store/store/tree-package-pending-pictures.ts';
 import { chartLanesFor } from '../store/store/tree-package-charts.ts';
 import { embeddedObjectLanesFor } from '../store/store/tree-package-embedded-objects.ts';
 import { createSessionPackageWriter } from './session-package-writer.ts';
@@ -1226,6 +1227,9 @@ export function openSession<Extension extends object>(
       replaceImage(scope, drawingNodeId, bytes, mime, decodePort, options) {
         return packageStore.replaceImage(scope, drawingNodeId, bytes, mime, decodePort, options);
       },
+
+      fillPendingPicture: (source, bytes, mime) =>
+        fillPendingPicture(packageStore, source, bytes, mime),
 
       deleteImage(scope, drawingNodeId) {
         return packageStore.deleteImage(scope, drawingNodeId);

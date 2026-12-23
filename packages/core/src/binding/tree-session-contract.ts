@@ -571,6 +571,17 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
     options: import('../store/store/tree-package-images.ts').ReplaceImageOptions
   ): Promise<import('../store/store/tree-package-images.ts').ImageIntentResult>;
 
+  /**
+   * Put the picture of a web address where a paste left a placeholder for it, in every state of
+   * the history: the paste stays one undo step. False when nothing waits for it, and during a
+   * composition.
+   */
+  fillPendingPicture(
+    source: string,
+    bytes: Uint8Array,
+    mime: import('../store/package/image-resources.ts').SupportedImageMime
+  ): boolean;
+
   /** Delete a picture drawing and collect orphaned media in one package undo unit. */
   deleteImage(
     scope: StoryScope,

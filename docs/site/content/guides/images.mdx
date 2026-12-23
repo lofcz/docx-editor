@@ -62,6 +62,29 @@ Pass `{ signal: controller.signal }` as the second argument to cancel an image c
 - PDF export of EMF and WMF needs the drawing module. For more information, see [Advanced drawing rendering](/docs/2.x/pro/drawing).
 - To use your own image decoder, pass an `ImageDecodePort` through the `imageDecodePort` prop on `DocxEditor` or the adapter's root component.
 
+## Paste pictures with text
+
+A formatted paste keeps its pictures:
+
+- A picture inside the clipboard's HTML lands with its size and alternative text. A picture wider than its cell, column, or page scales down to fit.
+- A word processor's HTML only names its pictures. The editor reads their bytes from the `text/rtf` of the same clipboard.
+- A web page and Google Docs name their pictures by address. The editor never loads an address by itself. Pass `resolvePicture` when you create the editor, and the text lands at once with a gray placeholder for each picture. Your function loads the bytes, and each picture replaces its placeholder. One undo takes back the whole paste with its pictures.
+
+```ts
+import { createDocxEditor } from '@docx-editor.dev/core/editor';
+
+const editor = createDocxEditor({
+  container,
+  document: bytes,
+  async resolvePicture(source, signal) {
+    const response = await fetch('/api/picture?url=' + encodeURIComponent(source), { signal });
+    return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+  },
+});
+```
+
+Most sites do not let another page read their pictures, so load them through your server. The editor accepts PNG, JPEG, GIF, BMP, and WebP bytes, and keeps the placeholder for anything else. It asks only for the pictures of a paste, never for an address in a file that it opens. Without `resolvePicture`, and in a collaboration session, the paste leaves these pictures out.
+
 ## Drop an image
 
 Drag a PNG, JPEG, GIF, or TIFF file onto text in either adapter. The drop caret shows the insertion position. The drop caret follows the pointer without changing your selection. Dropping inserts at that position, including inside table cells.

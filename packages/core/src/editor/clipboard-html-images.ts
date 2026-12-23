@@ -3,10 +3,14 @@
 // size-capped BEFORE any allocation and the bytes are magic-byte sniffed.
 
 import { sniffImageMime, validateRasterHeader } from '../store/package/image-resources.ts';
+import { extentWithin, pendingPictureBytes } from '../store/package/pending-picture.ts';
+import { escapeXmlAttribute } from '../store/package/sinks.ts';
 import { clipboardDecodeBase64 } from './clipboard-html-base64.ts';
 import { isFileSource, type ClipboardPictures } from './clipboard-rtf-pictures.ts';
+import { xmlSafeText } from './clipboard-html-xml.ts';
 import { imageDimensionPx, parseInlineStyle } from './clipboard-html-styles.ts';
 
+const EMU_PER_POINT = 12_700;
 const PIC_NS = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
 
 const DATA_IMAGE_RE =
@@ -34,6 +38,9 @@ export interface HtmlImageProjectionState {
   /** What all pictures together may still take: the fragment they travel in is bounded. */
   mediaBytesLeft: number;
   readonly pictures: ClipboardPictures | null;
+  /** Whether the host loads pictures by their address, and the addresses found. */
+  readonly linkedPictures: boolean;
+  readonly linkedSources: Set<string>;
   readonly desktopHtml: boolean;
   imageCount: number;
   docPrId: number;
@@ -54,33 +61,30 @@ function sourceBytes(
   return isFileSource(src) ? (p.pictures?.bytesOf(element, p.mediaBytesLeft) ?? null) : null;
 }
 
-/** Project an image that the clipboard carries into a media part + rel + inline `w:drawing` run. */
+/** The address of a picture that the host can load, or null. */
+function linkedSource(src: string, p: HtmlImageProjectionState): string | null {
+  if (!p.linkedPictures || !/^https?:\/\//i.test(src)) return null;
+  try {
+    return new URL(src).href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Project an image into a media part + rel + inline `w:drawing` run: the bytes that the
+ * clipboard carries, or a placeholder for an address that the host loads. `room` is the space
+ * where the picture lands, in points.
+ */
 export function projectHtmlImage(
   element: Element,
   runs: string[],
   p: HtmlImageProjectionState,
-  allocateImageRel: (target: string) => string
+  allocateImageRel: (target: string) => string,
+  room: { readonly widthPt: number; readonly heightPt: number }
 ): void {
   const src = element.getAttribute('src');
   if (src === null || src.length > p.maxImageBytes * 2) return;
-  // A repeated src reuses its media part: one decode, one part, one rel per use.
-  const cachedPart = p.mediaBySrc.get(src);
-  const cachedBytes = cachedPart === undefined ? undefined : p.media.get(cachedPart);
-  const bytes = cachedBytes ?? sourceBytes(element, src, p);
-  if (bytes === null || bytes === undefined) return;
-  if (cachedBytes === undefined && bytes.length > p.mediaBytesLeft) return;
-  const sniffed = sniffImageMime(bytes);
-  const extension = IMAGE_EXTENSIONS.get(sniffed);
-  if (extension === undefined) return;
-  const header =
-    sniffed === 'image/png' ||
-    sniffed === 'image/jpeg' ||
-    sniffed === 'image/gif' ||
-    sniffed === 'image/bmp' ||
-    sniffed === 'image/webp'
-      ? validateRasterHeader(bytes, sniffed)
-      : null;
-
   const style = parseInlineStyle(element);
   // The attributes of a word processor's `<img>` count points or pixels, by the system it runs
   // on. The shape beside the picture states points.
@@ -91,6 +95,41 @@ export function projectHtmlImage(
   let heightPx = shape?.heightPt
     ? shape.heightPt / 0.75
     : imageDimensionPx(element, style, 'height', p.desktopHtml);
+  const [maxCx, maxCy] = [room.widthPt * EMU_PER_POINT, room.heightPt * EMU_PER_POINT];
+  const source = linkedSource(src, p);
+  const stated =
+    widthPx === null
+      ? heightPx === null
+        ? 'none'
+        : 'height'
+      : heightPx === null
+        ? 'width'
+        : 'both';
+  // A repeated src reuses its media part: one decode, one part, one rel per use.
+  const mediaKey = source === null ? src : `${stated} ${maxCx} ${maxCy} ${source}`;
+  const cachedPart = p.mediaBySrc.get(mediaKey);
+  const cachedBytes = cachedPart === undefined ? undefined : p.media.get(cachedPart);
+  const bytes =
+    cachedBytes ??
+    (source === null
+      ? sourceBytes(element, src, p)
+      : pendingPictureBytes({ source, stated, maxCx, maxCy }));
+  if (bytes === null || bytes === undefined) return;
+  if (cachedBytes === undefined && bytes.length > p.mediaBytesLeft) return;
+  const sniffed = sniffImageMime(bytes);
+  const extension = IMAGE_EXTENSIONS.get(sniffed);
+  if (extension === undefined) return;
+  const header =
+    source !== null
+      ? null
+      : sniffed === 'image/png' ||
+          sniffed === 'image/jpeg' ||
+          sniffed === 'image/gif' ||
+          sniffed === 'image/bmp' ||
+          sniffed === 'image/webp'
+        ? validateRasterHeader(bytes, sniffed)
+        : null;
+
   // A sniffed image whose header does not parse keeps its declared CSS extents,
   // completing a missing axis at the 3:2 fallback ratio.
   if (header !== null) {
@@ -108,8 +147,13 @@ export function projectHtmlImage(
     widthPx = (heightPx * 3) / 2;
   }
   // Unknown extent falls back to 300x200pt.
-  const cx = widthPx === null ? 3_810_000 : clamp(Math.round(widthPx * 9525), 9525, 30_000_000);
-  const cy = heightPx === null ? 2_540_000 : clamp(Math.round(heightPx * 9525), 9525, 30_000_000);
+  // A picture wider than its place would lose its edge there.
+  const { cx, cy } = extentWithin(
+    widthPx === null ? 3_810_000 : clamp(Math.round(widthPx * 9525), 9525, 30_000_000),
+    heightPx === null ? 2_540_000 : clamp(Math.round(heightPx * 9525), 9525, 30_000_000),
+    maxCx,
+    maxCy
+  );
 
   let partName = cachedBytes === undefined ? undefined : cachedPart;
   if (partName === undefined) {
@@ -117,14 +161,16 @@ export function projectHtmlImage(
     partName = `word/media/image${p.imageCount}.${extension}`;
     p.media.set(partName, bytes);
     p.mediaBytesLeft -= bytes.length;
-    p.mediaBySrc.set(src, partName);
+    if (source !== null) p.linkedSources.add(source);
+    p.mediaBySrc.set(mediaKey, partName);
     if (!p.mediaExtensions.has(extension)) p.mediaExtensions.set(extension, sniffed);
   }
   const relId = allocateImageRel(partName.replace('word/', ''));
   p.docPrId += 1;
+  const alt = escapeXmlAttribute(xmlSafeText((element.getAttribute('alt') ?? '').slice(0, 2048)));
   runs.push(
     '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">' +
-      `<wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${p.docPrId}" name=""/>` +
+      `<wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${p.docPrId}" name=""${alt.length > 0 ? ` descr="${alt}"` : ''}/>` +
       `<wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="${PIC_NS}"><pic:pic>` +
       '<pic:nvPicPr><pic:cNvPr id="0" name="" descr=""/><pic:cNvPicPr/></pic:nvPicPr>' +
       `<pic:blipFill><a:blip r:embed="${relId}"/>` +

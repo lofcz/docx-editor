@@ -14,6 +14,25 @@ type ParaProps = HtmlParaProps;
 
 export type ListState = { readonly numId: string; readonly level: number };
 
+/** The room for content where a paste lands, in points. */
+export interface PasteRoom {
+  readonly widthPt: number;
+  readonly heightPt: number;
+}
+
+/** A page of US Letter with one-inch margins. */
+export const LETTER_ROOM: PasteRoom = { widthPt: 468, heightPt: 648 };
+
+/** What a paste brings beside its HTML. */
+export interface HtmlProjectionSources {
+  /** The `text/rtf` of a word processor, for the pictures that its HTML only names. */
+  readonly rtf?: string;
+  /** Pictures named by a web address land as placeholders, because the host loads them. */
+  readonly linkedPictures?: boolean;
+  /** The room where the paste lands. Without it, a page of US Letter with one-inch margins. */
+  readonly room?: PasteRoom;
+}
+
 export interface FlowContext {
   readonly run: RunProps;
   readonly para: ParaProps;
@@ -23,6 +42,8 @@ export interface FlowContext {
   /** Set while projecting a note definition body: the note the blocks belong to. */
   readonly noteBody?: { readonly kind: ClipboardNoteKind; readonly id: number };
   readonly rels?: RelEntry[];
+  /** The width of the table cell that holds the content, in points. */
+  readonly cellWidthPt?: number;
   /** The `<ins>` / `<del>` revisions open around this content, outermost first. */
   readonly revisions?: readonly HtmlRevision[];
   /** The formatting revision open around this content (`mso-prop-change`). */
@@ -45,6 +66,10 @@ export interface Projection {
   mediaBytesLeft: number;
   /** The pictures the clipboard holds beside the HTML, or null. */
   readonly pictures: ClipboardPictures | null;
+  readonly linkedPictures: boolean;
+  readonly linkedSources: Set<string>;
+  /** The room at the place of the paste, in points. */
+  readonly room: PasteRoom;
   readonly desktopHtml: boolean;
   lastMarkCovered: boolean;
   /** Mark revisions an `<o:p>` recorded for the paragraph being walked. */

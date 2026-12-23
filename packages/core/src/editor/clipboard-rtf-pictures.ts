@@ -80,11 +80,12 @@ export function rtfPictures(rtf: string): readonly RtfPicture[] {
   return pictures;
 }
 
-function hexDigit(code: number): number {
-  if (code >= 48 && code <= 57) return code - 48;
-  const lower = code | 0x20;
-  return lower >= 97 && lower <= 102 ? lower - 87 : -1;
-}
+const NO_DIGIT = 0xff;
+/** The value of each hexadecimal digit by its character code. Line breaks stand between them. */
+const HEX_DIGIT = Uint8Array.from({ length: 128 }, (_, code) => {
+  const value = Number.parseInt(String.fromCharCode(code), 16);
+  return Number.isNaN(value) ? NO_DIGIT : value;
+});
 
 /** The bytes of one picture, or null when they pass `maxBytes`. */
 export function rtfPictureBytes(
@@ -92,25 +93,20 @@ export function rtfPictureBytes(
   picture: RtfPicture,
   maxBytes: number
 ): Uint8Array | null {
-  let digits = 0;
-  for (let at = picture.start; at < picture.end; at += 1) {
-    if (hexDigit(rtf.charCodeAt(at)) >= 0) digits += 1;
-  }
-  const length = digits >> 1;
-  if (length === 0 || length > maxBytes) return null;
-  const bytes = new Uint8Array(length);
+  const bytes = new Uint8Array(Math.min((picture.end - picture.start) >> 1, maxBytes));
   let filled = 0;
-  let high = -1;
-  for (let at = picture.start; at < picture.end && filled < length; at += 1) {
-    const digit = hexDigit(rtf.charCodeAt(at));
-    if (digit < 0) continue;
-    if (high < 0) high = digit;
+  let high = NO_DIGIT;
+  for (let at = picture.start; at < picture.end; at += 1) {
+    const digit = HEX_DIGIT[rtf.charCodeAt(at)] ?? NO_DIGIT;
+    if (digit === NO_DIGIT) continue;
+    if (high === NO_DIGIT) high = digit;
     else {
+      if (filled === maxBytes) return null;
       bytes[filled++] = (high << 4) | digit;
-      high = -1;
+      high = NO_DIGIT;
     }
   }
-  return bytes;
+  return filled === 0 ? null : bytes.slice(0, filled);
 }
 
 const VML_SHAPE = /<v:shape\b[^>]*>/gi;

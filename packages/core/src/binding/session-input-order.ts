@@ -59,6 +59,7 @@ export function orderSessionInput(session: TreeDocxSessionView): void {
     'sweepCustomNodePayloads',
     'insertImage',
     'replaceImage',
+    'fillPendingPicture',
     'deleteImage',
     'deleteImageTracked',
     'applyImageProperties',

@@ -8,6 +8,7 @@ import { unzipSync } from 'fflate';
 import { hasCompoundFileSignature } from './compound-file.ts';
 import { normalizePartName, normalizeZipItemName, partNameKey } from './opc-names.ts';
 import {
+  storeInBlocks,
   writeZipEntriesSteps,
   type ZipEntryCompressor,
   type ZipEntryContent,
@@ -218,6 +219,20 @@ const FIXED_ENTRY_MTIME = new Date(Date.UTC(1980, 0, 2, 12));
  *  never be smuggled into a ZIP entry (write-side path-traversal guard). */
 export function writeZip(entries: ReadonlyMap<string, Uint8Array>): Uint8Array {
   const steps = writeZipSteps(entries);
+  for (;;) {
+    const next = steps.next();
+    if (next.done) return next.value;
+  }
+}
+
+/**
+ * {@link writeZip} without compression, for a package that is read back in the same task and
+ * never stored. The archive has the same layout and passes the same reader.
+ *
+ * @internal
+ */
+export function writeTransientZip(entries: ReadonlyMap<string, Uint8Array>): Uint8Array {
+  const steps = writeZipSteps(entries, storeInBlocks);
   for (;;) {
     const next = steps.next();
     if (next.done) return next.value;

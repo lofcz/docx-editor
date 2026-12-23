@@ -73,6 +73,30 @@ function writeSharedFields(view: DataView, at: number, entry: WrittenEntry, time
   view.setUint16(at + 22, entry.name.length, true);
 }
 
+const MAX_STORED_BLOCK = 0xffff;
+
+/**
+ * A deflate stream that holds `data` as it is, in stored blocks (RFC 1951, 3.2.4). It is for an
+ * archive that is read back at once: compressing it would be work for nobody.
+ */
+export function* storeInBlocks(data: Uint8Array): Generator<void, Uint8Array> {
+  const blocks = Math.max(1, Math.ceil(data.length / MAX_STORED_BLOCK));
+  const out = new Uint8Array(data.length + blocks * 5);
+  let at = 0;
+  for (let block = 0; block < blocks; block += 1) {
+    const from = block * MAX_STORED_BLOCK;
+    const length = Math.min(MAX_STORED_BLOCK, data.length - from);
+    out[at] = block === blocks - 1 ? 1 : 0;
+    out[at + 1] = length & 0xff;
+    out[at + 2] = length >> 8;
+    out[at + 3] = ~length & 0xff;
+    out[at + 4] = (~length >> 8) & 0xff;
+    out.set(data.subarray(from, from + length), at + 5);
+    at += length + 5;
+  }
+  return out;
+}
+
 /** The content of an entry: bytes to deflate, or data that is compressed already. */
 export type ZipEntryContent = Uint8Array | DeflatedEntry;
 

@@ -5,6 +5,7 @@ import {
   cellCssPropertiesXml,
   htmlSpanOf,
   tableBordersXml,
+  statedColumnWidths,
   tableColumnWidths,
   tableJustification,
   tablePositionXml,
@@ -15,10 +16,8 @@ import {
 } from './clipboard-html-table-styles.ts';
 import { tableSide } from './clipboard-table-direction.ts';
 import { parseInlineStyle, tagOf } from './clipboard-html-styles.ts';
-import { openInlineContext } from './clipboard-html-inline-context.ts';
+import { inheritedContext } from './clipboard-html-inline-context.ts';
 import type { FlowContext, Projection } from './clipboard-html-projection.ts';
-
-const TABLE_TOTAL_TWIPS = 9360; // 6.5 inches, the default content width.
 
 type RowSpanCarry = { remaining: number; readonly span: number };
 
@@ -110,12 +109,19 @@ export function projectHtmlTable(
   }
   columns = Math.min(Math.max(columns, 1), 63);
 
-  const preferredWidth = tablePreferredWidth(table, TABLE_TOTAL_TWIPS);
-  const totalWidth = preferredWidth.twips;
+  const roomTwips = Math.round((ctx.cellWidthPt ?? p.room.widthPt) * 20);
+  const preferredWidth = tablePreferredWidth(table, roomTwips, !p.desktopHtml);
+  const statedWidths = statedColumnWidths(table, columns);
+  const statedTotal = statedWidths.reduce<number>((sum, width) => sum + (width ?? 0), 0);
+  // A table without a width of its own is as wide as its columns say.
+  const totalWidth =
+    preferredWidth.stated || statedWidths.length < columns || statedWidths.includes(null)
+      ? preferredWidth.twips
+      : Math.min(statedTotal, roomTwips);
   // Width inference walks at most as many rows as the remaining budget could emit,
   // so a row flood cannot spin an uncharged O(rows x columns) pass.
   const budgetedRows = rows.length > p.nodesLeft ? rows.slice(0, Math.max(1, p.nodesLeft)) : rows;
-  const columnWidths = tableColumnWidths(budgetedRows, columns, totalWidth);
+  const columnWidths = tableColumnWidths(budgetedRows, columns, totalWidth, statedWidths);
   const direction = parseInlineStyle(table).get('direction') ?? table.getAttribute('dir');
   const rtl = direction?.trim().toLowerCase() === 'rtl';
   const borders = tableBordersXml(table, rtl);
@@ -242,7 +248,9 @@ function projectCell(
     list: null,
     ...(ctx.noteBody ? { noteBody: ctx.noteBody } : {}),
     ...(ctx.rels ? { rels: ctx.rels } : {}),
-    ...openInlineContext(ctx),
+    ...inheritedContext(ctx),
+    // The default cell margins, 0.075 inches at each side.
+    cellWidthPt: Math.max(1, width / 20 - 10.8),
   };
   const blocks: string[] = [];
   projectFlow(Array.from(cell.childNodes), depth + 2, cellCtx, p, blocks, true);

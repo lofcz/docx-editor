@@ -2501,6 +2501,7 @@ export interface DocxEditorConfig {
     modules?: readonly EditorModule[];
     // (undocumented)
     onFontError?: (error: EditorFontError) => void;
+    resolvePicture?: (source: string, signal: AbortSignal) => Promise<Uint8Array | null>;
     reviewDisplayMode?: ReviewDisplayMode;
     revisionMarkup?: RevisionMarkupOptions;
     revisionStyles?: RevisionStyles;
@@ -4682,6 +4683,7 @@ export interface PaginatedSurfaceOptions {
     readonly paragraphAppearance?: ParagraphAppearanceContribution;
     readonly pointer?: 'engine' | 'native';
     readonly producer?: string;
+    readonly resolvePicture?: (source: string, signal: AbortSignal) => Promise<Uint8Array | null>;
     readonly reviewModel?: ReviewModuleContribution;
     readonly revisionDisplayMode?: ReviewDisplayMode;
     // (undocumented)
@@ -7374,6 +7376,7 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
     ensureListDefinition(kind: ListKind, geometry?: ListDefinitionGeometry): string | null;
     ensureNumberingLevel(numId: string, level: number, kind: ListKind): boolean;
     ensureRestartedListInstance(numId: string, level: number, startAt: number, onlyLevel?: boolean): string | null;
+    fillPendingPicture(source: string, bytes: Uint8Array, mime: SupportedImageMime): boolean;
     findText(query: string, options?: DocumentSearchOptions_2): DocumentSearchResult;
     findText(queries: readonly string[], options?: DocumentSearchOptions_2): readonly DocumentSearchResult[];
     hasReviewContent(): boolean;

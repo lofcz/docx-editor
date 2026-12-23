@@ -55,6 +55,7 @@ import {
   cellBlockCoverage,
   type CopyFlavours,
 } from './clipboard-copy-payload.ts';
+import type { HtmlProjectionSources } from './clipboard-html-projection.ts';
 import { routePaste } from './clipboard-paste-router.ts';
 import { leadingControlAt, leadingEdgePasteOps } from './clipboard-leading-edge-paste.ts';
 import type { createTypedDirectionOps } from './surface-typed-direction.ts';
@@ -132,6 +133,10 @@ export interface SurfaceClipboardDeps {
   /** Model endpoints suffice for plain text. The plan settles any missing lines it needs. */
   openingCopy?(): Parameters<typeof buildCopyFlavours>[0] | null;
   pendingPaste?(text: string, html: string | null, replay: () => void): boolean;
+  /** The room at the landing position, and whether the host loads pictures by address. */
+  projectionSources?(at: SemanticPosition): Pick<HtmlProjectionSources, 'room' | 'linkedPictures'>;
+  /** Load the pictures that a paste named by address. */
+  loadLinkedPictures?(sources: readonly string[]): void;
   restoreWholeCut?(text: string, html: string | null): boolean | null;
   localStyles?(text: string, html: string, bytes: Uint8Array): void;
   replacementRange?(): { from: SemanticPosition; to: SemanticPosition };
@@ -932,8 +937,17 @@ export function createSurfaceClipboardOps(
           return pasteFragmentBytes(fragmentBytes, lastMarkCovered, rows, ownCopy);
         },
         insertPlainText,
+        linkedPictures: deps.loadLinkedPictures,
       },
-      { html, text, forcePlain, ...(rtf === undefined ? {} : { rtf }) }
+      {
+        html,
+        text,
+        forcePlain,
+        sources: () => ({
+          ...(rtf === undefined ? {} : { rtf }),
+          ...deps.projectionSources?.(deps.orderedRange().from),
+        }),
+      }
     );
     if (lane === 'unsupported-content') {
       // Read again only on refusal: a chart refuses with the sentence hosts translate.

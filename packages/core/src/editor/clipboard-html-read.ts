@@ -4,14 +4,14 @@
 // It never attaches parsed nodes, executes markup, or fetches remote resources.
 // Hyperlinks pass `sanitizeHref`, and images accept only bounded bytes of the clipboard.
 // XML emission escapes all file-derived text and attributes.
-import { escapeXmlAttribute } from '../store/package/sinks.ts';
 import { MAX_FRAGMENT_DECODED_BYTES } from '../store/store/tree-package-fragment.ts';
 import { projectHtmlImage } from './clipboard-html-images.ts';
 import {
   blockContextInInline,
+  bookmarked,
   hyperlinkStartTag,
   inlineContextOf,
-  openInlineContext,
+  inheritedContext,
   piecesInContext,
 } from './clipboard-html-inline-context.ts';
 import {
@@ -19,7 +19,6 @@ import {
   semanticHtmlListStart,
   desktopListDefinitionsFromStyleText,
 } from './clipboard-html-numbering.ts';
-import { clipboardBookmarkName } from './clipboard-html-links.ts';
 import { clipboardPictures } from './clipboard-rtf-pictures.ts';
 import { createGestureMemo } from './clipboard-html-memo.ts';
 import {
@@ -64,7 +63,13 @@ import {
   type HtmlRunProps,
 } from './clipboard-html-styles.ts';
 import { isEquationPiece, prepareDesktopEquations } from './clipboard-html-equations.ts';
-import type { FlowContext, ListState, Projection } from './clipboard-html-projection.ts';
+import {
+  LETTER_ROOM,
+  type FlowContext,
+  type HtmlProjectionSources,
+  type ListState,
+  type Projection,
+} from './clipboard-html-projection.ts';
 import {
   paragraphMarkRevisionXml,
   wrapInRevisions,
@@ -89,12 +94,6 @@ import {
   wrapsBlocks,
 } from './clipboard-html-desktop-structure.ts';
 
-/** What the clipboard holds beside the HTML. */
-export interface HtmlProjectionSources {
-  /** The `text/rtf` of a word processor, for the pictures that its HTML only names. */
-  readonly rtf?: string;
-}
-
 export interface HtmlProjectionLimits extends HtmlProjectionSources {
   /** UTF-8 size cap applied BEFORE parse. Default 4 MiB. */
   readonly maxHtmlBytes?: number;
@@ -113,7 +112,9 @@ export type HtmlProjectionResult =
       readonly fragmentBytes: Uint8Array;
       /** True when the final projected paragraph carries a mapped built-in style. */
       readonly lastMarkCovered: boolean;
-      /** How many `data:` images the projection accepted into the fragment. */
+      /** The web addresses of the pictures that landed as placeholders, each once. */
+      readonly linkedSources: readonly string[];
+      /** How many images the projection accepted into the fragment. */
       readonly imageCount: number;
       /** True when the node budget dropped content (body tail or starved note
        *  bodies), so callers can prefer a lossier lane over silent loss. */
@@ -125,7 +126,7 @@ const DEFAULT_MAX_HTML_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_NODES = 100_000;
 const DEFAULT_MAX_DEPTH = 64;
 const DEFAULT_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
-/** All pictures of one paste. A larger fragment is refused whole, and the text would land plain. */
+/** All pictures of a paste. A larger fragment is refused whole, and the text would land plain. */
 const MAX_MEDIA_BYTES = MAX_FRAGMENT_DECODED_BYTES * 0.75;
 
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -149,17 +150,6 @@ function allocateRel(
 
 function allocateLink(p: Projection, ctx: FlowContext, target: string): string {
   return allocateRel(p, `${R_NS}/hyperlink`, target, true, ctx.rels ?? p.rels);
-}
-
-/** The content with the bookmark that an `<a name>` or `<a id>` sets around it. */
-function bookmarked(anchor: Element, content: string, p: Projection): string {
-  const name = clipboardBookmarkName(anchor.getAttribute('name') || anchor.getAttribute('id'));
-  if (name === null) return content;
-  const id = String(p.nextBookmarkId++);
-  return (
-    `<w:bookmarkStart w:id="${id}" w:name="${escapeXmlAttribute(name)}"/>` +
-    `${content}<w:bookmarkEnd w:id="${id}"/>`
-  );
 }
 
 // --- Walk
@@ -251,9 +241,8 @@ function collectInline(
   }
   const tabContent = htmlTabRunContents(style.get('mso-tab-count'));
   if (tabContent.length > 0) {
-    // Every synthesized tab past the first charges the walk budget: the repeat
-    // count is clipboard-supplied, and one charged span must not amplify into
-    // 64x output across a span flood.
+    // Every synthesized tab past the first charges the walk budget: the repeat count is
+    // clipboard-supplied, and one charged span must not amplify into 64x output.
     p.nodesLeft -= tabContent.split('<w:tab/>').length - 2;
     if (p.nodesLeft <= 0) {
       p.truncated = true;
@@ -277,8 +266,12 @@ function collectInline(
     return;
   }
   if (tag === 'img') {
-    projectHtmlImage(node, runs, p, (target) =>
-      allocateRel(p, `${R_NS}/image`, target, false, ctx.rels ?? p.rels)
+    projectHtmlImage(
+      node,
+      runs,
+      p,
+      (target) => allocateRel(p, `${R_NS}/image`, target, false, ctx.rels ?? p.rels),
+      { ...p.room, ...(ctx.cellWidthPt === undefined ? {} : { widthPt: ctx.cellWidthPt }) }
     );
     return;
   }
@@ -408,7 +401,7 @@ function paragraphContextOf(
     list: ctx.list,
     ...(ctx.noteBody ? { noteBody: ctx.noteBody } : {}),
     ...(ctx.rels ? { rels: ctx.rels } : {}),
-    ...openInlineContext(ctx),
+    ...inheritedContext(ctx),
   };
 }
 
@@ -831,6 +824,9 @@ function projectBlocks(html: string, limits: HtmlProjectionLimits): ProjectedBlo
     maxDepth: limits.maxDepth ?? DEFAULT_MAX_DEPTH,
     maxImageBytes: limits.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES,
     mediaBytesLeft: MAX_MEDIA_BYTES,
+    linkedPictures: limits.linkedPictures === true,
+    linkedSources: new Set(),
+    room: limits.room ?? LETTER_ROOM,
     pictures: limits.rtf === undefined ? null : clipboardPictures(html, limits.rtf, body),
     desktopHtml: isDesktopClipboardHtml(html),
     truncated: false,
@@ -960,7 +956,7 @@ function projectBlocks(html: string, limits: HtmlProjectionLimits): ProjectedBlo
 const projectionMemo = createGestureMemo<ProjectedBlocks>();
 
 function projectBlocksMemoized(html: string, limits: HtmlProjectionLimits): ProjectedBlocks {
-  const limitsKey = `${limits.maxHtmlBytes ?? ''}:${limits.maxNodes ?? ''}:${limits.maxDepth ?? ''}:${limits.maxImageBytes ?? ''}:${limits.rtf?.length ?? ''}`;
+  const limitsKey = `${limits.maxHtmlBytes ?? ''}:${limits.maxNodes ?? ''}:${limits.maxDepth ?? ''}:${limits.maxImageBytes ?? ''}:${limits.rtf?.length ?? ''}:${limits.linkedPictures ?? ''}:${limits.room?.widthPt ?? ''}:${limits.room?.heightPt ?? ''}`;
   return projectionMemo(html, limitsKey, () => projectBlocks(html, limits));
 }
 
@@ -975,6 +971,7 @@ export function projectExternalHtml(
     ok: true,
     fragmentBytes: assembleFragment(projected.projection, projected.blocks),
     lastMarkCovered: projected.projection.lastMarkCovered,
+    linkedSources: [...projected.projection.linkedSources],
     imageCount: projected.projection.imageCount,
     truncated: projected.projection.truncated,
   };

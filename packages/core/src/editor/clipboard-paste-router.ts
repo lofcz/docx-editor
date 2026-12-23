@@ -10,6 +10,7 @@ import { fragmentContainsClipboardObject } from './clipboard-object-selection.ts
 // A drop from another application routes through here when it carries `text/html`.
 
 import { fragmentFromHtml, type FragmentRows } from './clipboard-fragment-codec.ts';
+import type { HtmlProjectionSources } from './clipboard-html-projection.ts';
 import { projectExternalHtml } from './clipboard-html-read.ts';
 
 export interface PasteRouteTarget {
@@ -28,13 +29,15 @@ export interface PasteRouteTarget {
     ownCopy?: boolean
   ): boolean | 'unsupported-content' | 'refused';
   insertPlainText(text: string): void;
+  /** Projected HTML landed with placeholders for the pictures at these addresses. */
+  readonly linkedPictures?: (sources: readonly string[]) => void;
 }
 
 export interface PasteRouteInput {
   readonly html: string | null;
   readonly text: string;
-  /** The `text/rtf` of the paste, when the HTML shows pictures it does not carry. */
-  readonly rtf?: string;
+  /** What the paste brings beside its HTML, for the projection of external HTML. */
+  readonly sources?: () => HtmlProjectionSources;
   /** Cmd+Shift+V or the pasteWithoutFormatting command: plain lane, no questions. */
   readonly forcePlain: boolean;
 }
@@ -71,7 +74,7 @@ export function routePaste(target: PasteRouteTarget, input: PasteRouteInput): Pa
     if (result) return 'fragment';
   }
 
-  const projected = projectExternalHtml(html, input.rtf === undefined ? {} : { rtf: input.rtf });
+  const projected = projectExternalHtml(html, input.sources?.() ?? {});
   if (projected.ok && projected.truncated && input.text.length > 0) return plain();
   if (projected.ok) {
     const result = target.pasteFragment(
@@ -82,7 +85,10 @@ export function routePaste(target: PasteRouteTarget, input: PasteRouteInput): Pa
     );
     if (result === 'unsupported-content') return 'unsupported-content';
     if (result === 'refused') return 'none';
-    if (result) return 'external-html';
+    if (result) {
+      if (projected.linkedSources.length > 0) target.linkedPictures?.(projected.linkedSources);
+      return 'external-html';
+    }
   }
 
   return plain();

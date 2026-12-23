@@ -7,7 +7,7 @@
 import { escapeXmlAttribute, sanitizeHref } from '../store/package/sinks.ts';
 import { clipboardBookmarkName, isClipboardHyperlink } from './clipboard-html-links.ts';
 import { clipboardNoteReference } from './clipboard-html-notes.ts';
-import type { FlowContext } from './clipboard-html-projection.ts';
+import type { FlowContext, Projection } from './clipboard-html-projection.ts';
 import {
   htmlRevisionOf,
   wrapInRevisions,
@@ -76,6 +76,21 @@ export function hyperlinkStartTag(
   return `<w:hyperlink r:id="${allocateLink(sanitized.href)}">`;
 }
 
+/** The content with the bookmark that an `<a name>` or `<a id>` sets around it. */
+export function bookmarked(
+  anchor: Element,
+  content: string,
+  p: Pick<Projection, 'nextBookmarkId'>
+): string {
+  const name = clipboardBookmarkName(anchor.getAttribute('name') || anchor.getAttribute('id'));
+  if (name === null) return content;
+  const id = String(p.nextBookmarkId++);
+  return (
+    `<w:bookmarkStart w:id="${id}" w:name="${escapeXmlAttribute(name)}"/>` +
+    `${content}<w:bookmarkEnd w:id="${id}"/>`
+  );
+}
+
 /** Link the pieces of one paragraph. A hyperlink inside keeps its own target. */
 function linkPieces(
   startTag: string,
@@ -118,10 +133,11 @@ export function blockContextInInline(
   return around.length === 0 ? inside : { ...inside, around };
 }
 
-/** The part of the context that inline elements around blocks give to every block inside. */
-export function openInlineContext(ctx: FlowContext): Partial<FlowContext> {
-  const { revisions, runChange, originalRunStyle, around } = ctx;
+/** The part of the context that goes on in every block inside, whatever the block itself sets. */
+export function inheritedContext(ctx: FlowContext): Partial<FlowContext> {
+  const { revisions, runChange, originalRunStyle, around, cellWidthPt } = ctx;
   return {
+    ...(cellWidthPt === undefined ? {} : { cellWidthPt }),
     ...(revisions === undefined ? {} : { revisions }),
     ...(runChange === undefined ? {} : { runChange }),
     ...(originalRunStyle === undefined ? {} : { originalRunStyle }),

@@ -1,5 +1,6 @@
 import { escapeXmlAttribute } from '../store/package/sinks.ts';
-import { strToU8, writeZip } from '../store/package/zip.ts';
+import { strToU8, writeTransientZip, writeZip } from '../store/package/zip.ts';
+import { MAX_FRAGMENT_DECODED_BYTES } from '../store/store/tree-package-fragment.ts';
 import { numberingPartXml, type HtmlListAllocation } from './clipboard-html-numbering.ts';
 import { clipboardNotesPartXml, type ClipboardNoteKind } from './clipboard-html-notes.ts';
 
@@ -100,7 +101,11 @@ export function writeHtmlFragmentPackage(input: HtmlFragmentPackageInput): Uint8
     '[Content_Types].xml',
     strToU8(`${XML_DECL}<Types xmlns="${CT_XMLNS}">${defaults}${overrides}</Types>`)
   );
-  return writeZip(entries);
+  // The paste reads the package back in the same task. Only one that would pass the size limit of
+  // a fragment is worth compressing.
+  let size = 0;
+  for (const bytes of entries.values()) size += bytes.length;
+  return size < MAX_FRAGMENT_DECODED_BYTES * 0.95 ? writeTransientZip(entries) : writeZip(entries);
 }
 
 export interface ProjectedHtmlPackageInput {

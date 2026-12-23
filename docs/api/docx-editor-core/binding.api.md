@@ -262,6 +262,7 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
     ensureListDefinition(kind: ListKind, geometry?: ListDefinitionGeometry): string | null;
     ensureNumberingLevel(numId: string, level: number, kind: ListKind): boolean;
     ensureRestartedListInstance(numId: string, level: number, startAt: number, onlyLevel?: boolean): string | null;
+    fillPendingPicture(source: string, bytes: Uint8Array, mime: SupportedImageMime): boolean;
     findText(query: string, options?: DocumentSearchOptions): DocumentSearchResult;
     findText(queries: readonly string[], options?: DocumentSearchOptions): readonly DocumentSearchResult[];
     hasReviewContent(): boolean;

@@ -316,6 +316,24 @@ export class TreeDocumentStore {
   }
 
   /**
+   * Complete every state of the history with content that belongs to an edit already in it
+   * (`TreePackageStore.completeHistory`). Each entry keeps its place, its group and its marks.
+   * @internal
+   */
+  completeHistory(complete: (pkg: OoxmlPackage) => OoxmlPackage): void {
+    const current = complete(this.current);
+    if (current !== this.current) this.rev += 1;
+    this.current = current;
+    const entryOf = (entry: HistoryEntry): HistoryEntry => {
+      const pkg = complete(entry.pkg);
+      return pkg === entry.pkg ? entry : { ...entry, pkg };
+    };
+    for (const stack of [this.undoStack, this.redoStack]) {
+      stack.forEach((entry, at) => (stack[at] = entryOf(entry)));
+    }
+  }
+
+  /**
    * Replace the current part without recording history, but advance the revision so
    * revision-keyed projections cannot survive a package snapshot install.
    */

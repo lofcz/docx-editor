@@ -234,6 +234,14 @@ export interface DocxEditorConfig {
    * for the instance.
    */
   lockedControlNavigation?: LockedControlNavigation;
+  /**
+   * Load a picture that pasted web content names by address. The engine never fetches: with this
+   * option, such a picture lands at once as a gray placeholder in its size, and the bytes take its
+   * place when they arrive, inside the same undo step. The editor asks only for the pictures of a
+   * paste, never for an address in a file that it opens. Answer null when there is no picture to
+   * have. Without the option, and in a collaboration session, the paste leaves these pictures out.
+   */
+  resolvePicture?: (source: string, signal: AbortSignal) => Promise<Uint8Array | null>;
   /** Override raster decode for insert/replace image commands; defaults to browser/headless. */
   imageDecodePort?: import('../store/package/image-resources.ts').ImageDecodePort;
   /**
