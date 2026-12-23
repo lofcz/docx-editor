@@ -55,20 +55,28 @@ const sameRoom = (left: FlowBlock['room'], right: FlowBlock['room']): boolean =>
   left === right ||
   (left?.top === right?.top && left?.after === right?.after && left?.bottom === right?.bottom);
 
+/** What follows from the lines of a block. */
+type Measured = Pick<FlowBlock, 'box' | 'space' | 'room'>;
+
 /**
  * A block that is new in the story. Its lines are broken when a page asks for it: after a large
  * paste or at an opening, the pages in view stand before the paragraphs below them are measured.
  */
 class LaterBlock implements FlowBlock {
-  private made: Pick<FlowBlock, 'box' | 'space'> | null = null;
+  private made: Measured | null = null;
 
   constructor(
     readonly id: string,
     readonly section: string,
     readonly opensSection: boolean,
     readonly closesSection: boolean,
-    private make: (() => Pick<FlowBlock, 'box' | 'space'>) | null
+    private make: (() => Measured) | null
   ) {}
+
+  /** Whether nobody asked for its box yet. */
+  static waits(block: FlowBlock | undefined): boolean {
+    return block instanceof LaterBlock && block.made === null;
+  }
 
   /** Its box, when somebody asked for it. */
   static boxAtHand(block: FlowBlock | undefined): BlockBox | undefined {
@@ -83,7 +91,11 @@ class LaterBlock implements FlowBlock {
     return this.done().space;
   }
 
-  private done(): Pick<FlowBlock, 'box' | 'space'> {
+  get room(): FlowBlock['room'] {
+    return this.done().room;
+  }
+
+  private done(): Measured {
     if (!this.made) {
       this.made = this.make!();
       // It holds the version that the block came with.
@@ -161,10 +173,13 @@ export class FlowBlocks {
     }
 
     const earlier = new Map(known.slice(run.from, run.before).map((block) => [block.id, block]));
-    const made: BlockBox[] = [];
-    /** The box of a block in the run. */
-    const madeAt = (at: number): BlockBox =>
-      (made[at - run.from] ??= this.boxOf(section, prepared[at]!, earlier));
+    const made = new Map<number, BlockBox>();
+    /** The box of a block that this version makes. */
+    const madeAt = (at: number): BlockBox => {
+      let box = made.get(at);
+      if (!box) made.set(at, (box = this.boxOf(section, prepared[at]!, earlier)));
+      return box;
+    };
     const count = prepared.length;
     const moved = run.after - run.before;
     const oldAt = (at: number): FlowBlock | undefined => {
@@ -172,8 +187,10 @@ export class FlowBlocks {
       // In the run a block can be the one that it was: a list item with another number.
       return at < run.after ? earlier.get(idOf(prepared[at]!)) : known[at - moved];
     };
-    const boxAt = (at: number): BlockBox | undefined =>
-      at >= run.from && at < run.after ? madeAt(at) : oldAt(at)?.box;
+    const boxAt = (at: number): BlockBox | undefined => {
+      const old = oldAt(at);
+      return (at >= run.from && at < run.after) || LaterBlock.waits(old) ? madeAt(at) : old?.box;
+    };
     const spaceAt = (at: number, box: BlockBox): FlowBlock['space'] =>
       spaceBeside(boxAt(at - 1)?.profile.rules, box.profile.rules, boxAt(at + 1)?.profile.rules, {
         spacesAddUp: options.spacesAddUp,
@@ -183,14 +200,17 @@ export class FlowBlocks {
     const later = (at: number): FlowBlock =>
       new LaterBlock(idOf(prepared[at]!), this.id, at === 0, at === count - 1, () => {
         const box = boxAt(at)!;
-        return { box, space: spaceAt(at, box) };
+        const room = this.roomOf(section, prepared[at]!, box, options.pageHeight);
+        return { box, space: spaceAt(at, box), ...(room ? { room } : {}) };
       });
-    const isNew = (at: number): boolean =>
-      at >= run.from &&
-      at < run.after &&
-      !earlier.has(idOf(prepared[at]!)) &&
-      !reservations &&
-      !savedBreakAfterMark(prepared[at]!, prepared[at + 1], () => 0);
+    /** A new block waits, and one that nobody asked for goes on waiting. */
+    const canWait = (at: number): boolean => {
+      const old = oldAt(at);
+      return (
+        (!old || LaterBlock.waits(old)) &&
+        !savedBreakAfterMark(prepared[at]!, prepared[at + 1], () => 0)
+      );
+    };
     const make = (at: number, old: FlowBlock | undefined): FlowBlock => {
       const box = boxAt(at)!;
       const space = spaceAt(at, box);
@@ -223,7 +243,7 @@ export class FlowBlocks {
     const to = all ? count : Math.min(count, run.after + 1);
     const anew: FlowBlock[] = [];
     for (let at = from; at < to; at += 1) {
-      if (isNew(at)) {
+      if (canWait(at)) {
         anew.push(later(at));
         continue;
       }
