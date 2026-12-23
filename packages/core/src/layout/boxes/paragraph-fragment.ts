@@ -19,7 +19,7 @@ import type { ResolvedListItem } from '../list-resolve.ts';
 import { mergeBoundariesOf, remapMergedLines } from '../merged-paragraph-ranges.ts';
 import { groupOpeningEdge, paragraphFragmentBorders } from '../paragraph-fragment-borders.ts';
 import { paragraphBoxOutdent } from '../paragraph-indent.ts';
-import type { PendingLine } from '../pending-line.ts';
+import { holdsOnlyPageBreak, type PendingLine } from '../pending-line.ts';
 import { resolvedParagraphMarkChangeSites } from '../revision-formatting-projection.ts';
 import { markRevisionFields, visibleParagraphMarkRevisionsOf } from '../revision-projection.ts';
 import { paragraphIsRtl } from '../rtl-paragraph.ts';
@@ -76,7 +76,12 @@ const standsBeforeText = ({ from, to, lines, placed }: ParagraphPart): boolean =
   from === 0 &&
   placed.opensWith === null &&
   (to < lines.length || placed.keptBelow !== undefined) &&
-  lines.slice(0, to).every((line) => line.spans.length === 0 && line.drawings.length === 0);
+  lines
+    .slice(0, to)
+    .every(
+      (line) =>
+        holdsOnlyPageBreak(line) || (line.spans.length === 0 && line.drawings.length === 0)
+    );
 
 export function paragraphFragment(
   part: ParagraphPart,
@@ -148,7 +153,8 @@ export function paragraphFragment(
     indentLeft: indent.left,
     available: entry.available,
     outdent: paragraphBoxOutdent(indent, rtl),
-    drawn: !standsBeforeText(part),
+    // In a group the break stands inside the box of the paragraph above.
+    drawn: place.continuesAbove || !standsBeforeText(part),
   });
 
   const { revisions, formatRevision } = visibleParagraphMarkRevisionsOf(
