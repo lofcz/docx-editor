@@ -10,6 +10,7 @@
 
 import type { SemanticLayout, SemanticSelection } from '@docx-editor.dev/core/layout';
 import type { TableInteractionLabelKey } from '@docx-editor.dev/core/contracts/editor';
+import { layoutFrame } from '../layout/layout-frame.ts';
 import { caretAt } from '../layout/semantic-interaction.ts';
 import {
   tableContextAt,
@@ -86,6 +87,8 @@ export interface SurfaceTableSelectHandleHost {
 
 export interface SurfaceTableSelectHandle {
   update(): void;
+  /** {@link update}, but only when the caret's table, its place or its commands can differ. */
+  follow(): void;
   destroy(): void;
 }
 
@@ -139,6 +142,8 @@ export function createSurfaceTableSelectHandle(
   let hovered: Target | null = null;
   let hideTimer: number | null = null;
   let shownTableId: string | null = null;
+  let shownPage: number | null = null;
+  let followed: readonly unknown[] = [];
   // Positioned tables move by their anchor properties, which the editor does not edit yet.
   let shownFloating = false;
   // Sheet top-left corner of the shown table fragment: a drag carries this corner.
@@ -259,7 +264,35 @@ export function createSurfaceTableSelectHandle(
     return tableId === undefined || pageIndex === undefined ? null : { tableId, pageIndex };
   }
 
+  /** What the shown handles come from. While it stands, another text of the caret's paragraph
+   * moves none of them. */
+  function standing(): readonly unknown[] {
+    const { layout, selection, editingMode, author } = host.read();
+    const { head } = selection;
+    return [
+      layoutFrame(layout),
+      host.session().structureRevision(),
+      head.paragraphId,
+      editingMode,
+      author,
+      host.scale(),
+      shownPage === null ? null : host.pageOffsetX(shownPage),
+      // A row can go on over a page, and then the caret decides which part has the handles.
+      shownPage === null ? null : caretAt(layout, head)?.pageIndex,
+    ];
+  }
+
+  function follow(): void {
+    const now = standing();
+    if (now.length !== followed.length || now.some((value, at) => value !== followed[at])) update();
+  }
+
   function update(): void {
+    placeHandles();
+    followed = standing();
+  }
+
+  function placeHandles(): void {
     rowHandle.update();
     columnHandle.update();
     const { layout, selection, editingMode } = host.read();
@@ -288,6 +321,7 @@ export function createSurfaceTableSelectHandle(
         ? hoveredFound
         : outermostTableOnPage(layout, target.tableId, target.pageIndex);
     if (menu.isOpen() && found?.table.tableId !== shownTableId) menu.close(false);
+    shownPage = target?.pageIndex ?? null;
     if (!target || !found || host.controlRefusal?.(found.table.tableId) != null) {
       shownTableId = null;
       shownCorner = null;
@@ -386,6 +420,7 @@ export function createSurfaceTableSelectHandle(
 
   return {
     update,
+    follow,
     destroy() {
       clearHideTimer();
       menu.destroy();

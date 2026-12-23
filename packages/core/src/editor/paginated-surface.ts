@@ -2988,7 +2988,30 @@ export function mountPaginatedSurface(
   const applyEditableChrome = (): void =>
     applyPagesEditableChrome(pagesLayer, hostEditable && editingMode !== 'view');
 
+  /** The state of the published read in progress: its parts ask for it one after the other. */
+  let stateOfRead: {
+    readonly state: PaginatedSurfaceState;
+    readonly layout: SemanticLayout;
+  } | null = null;
+
   function currentState(): PaginatedSurfaceState {
+    if (publishedReads === 0) return readState();
+    const known = stateOfRead?.state;
+    if (
+      known &&
+      stateOfRead!.layout === currentLayout &&
+      known.selection === selection &&
+      known.cellSelection === cellSelection &&
+      known.lastRejection === lastRejection &&
+      known.revision === session.packageRevision()
+    )
+      return known;
+    const state = readState();
+    stateOfRead = { state, layout: currentLayout };
+    return state;
+  }
+
+  function readState(): PaginatedSurfaceState {
     return {
       revision: session.packageRevision(),
       pageCount: formatBatch.pageCount() ?? currentLayout.pages.length,
@@ -4256,7 +4279,7 @@ export function mountPaginatedSurface(
     applyTocHoverChrome();
     textFormInteraction?.update();
     updateTableInteractionForSelection();
-    tableSelectHandle?.update();
+    tableSelectHandle?.follow();
     const retainedSelection = selectionPins.current();
     const rects = bodySelection.overlay(
       currentLayout,
@@ -4773,11 +4796,13 @@ export function mountPaginatedSurface(
       // A background pass counts as pending too: pages after the screen still show the previous
       // layout, so a read over them (Select All, then Bold) describes the text before the edit.
       if (notify === 'always' && layoutPending()) publishedReadWhilePending = true;
+      if (publishedReads === 0) stateOfRead = null;
       publishedReads += 1;
       try {
         return read();
       } finally {
         publishedReads -= 1;
+        if (publishedReads === 0) stateOfRead = null;
       }
     },
     takeSettledPublishedRead() {
