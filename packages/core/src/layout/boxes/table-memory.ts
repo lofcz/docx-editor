@@ -38,8 +38,8 @@ export function memoryAfter(
   if (!changed) return { rowBoxes, runs };
   if (before.rows.length > after.rows.length)
     rowBoxes.keepOnly(new Set(after.rows.map(({ id }) => id)));
-  // The header rows repeat on every page.
-  const headers = leadingHeaderRows(after).length;
+  // The header rows repeat on every page, those of the table before on the pages kept from it.
+  const headers = Math.max(leadingHeaderRows(before).length, leadingHeaderRows(after).length);
   const stays = ({ first, run }: KeptRun): boolean =>
     run.through < changed.first || (first - 1 > changed.last && headers <= changed.first);
   return { rowBoxes, runs: new Map([...runs].filter(([, kept]) => stays(kept))) };
