@@ -16,7 +16,7 @@
 // `laggingIn`.
 
 import type { OoxmlElement, OoxmlNode, OoxmlPart } from '@docx-editor.dev/core/store';
-import { findNode } from '../store/package/ooxml-edit.ts';
+import { findNode, findNodeInEarlier } from '../store/package/ooxml-edit.ts';
 import {
   CONTROL,
   DRAWING,
@@ -223,7 +223,7 @@ export class KeptPages {
       options.contentControlCollapse?.token !== collapse?.token
     )
       return 'view';
-    const was = findNode(before, paragraphId);
+    const was = findNodeInEarlier(after, before, paragraphId);
     const now = findNode(after, paragraphId);
     if (was?.kind !== 'paragraph' || now?.kind !== 'paragraph') return 'not-in-flow';
     if (propertiesOf(was) !== propertiesOf(now)) return 'properties';
@@ -355,7 +355,7 @@ export class KeptPages {
     pages: readonly number[],
     { section, prepass }: FoundBlock
   ): KeptBlock | KeptPagesRefusal {
-    const was = findNode(before, prepared.id);
+    const was = findNodeInEarlier(after, before, prepared.id);
     const now = findNode(after, prepared.id);
     if (was?.kind !== 'table' || now?.kind !== 'table' || !section.tables) return 'not-in-flow';
     if (was !== (this.contents.get(prepared.id)?.node ?? prepared)) return 'projected';
