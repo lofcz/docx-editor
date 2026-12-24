@@ -52,7 +52,19 @@ function placeholderKindOf(kind: string): DrawingPlaceholderKind {
     : 'graphic';
 }
 
+/** The token of labels that cannot change any more. Each paint asks for it. */
+const tokens = new WeakMap<DrawingPaintStrings, string>();
+
 export function drawingPaintStringsCacheToken(strings: DrawingPaintStrings): string {
+  let token = tokens.get(strings);
+  if (token === undefined) {
+    token = tokenOf(strings);
+    if (Object.isFrozen(strings)) tokens.set(strings, token);
+  }
+  return token;
+}
+
+function tokenOf(strings: DrawingPaintStrings): string {
   return [
     strings.missingResource,
     strings.externalResource,
