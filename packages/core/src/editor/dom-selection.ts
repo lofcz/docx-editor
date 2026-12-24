@@ -830,6 +830,44 @@ function pointOnCaretLine(root: Element, position: SemanticPosition, caret: Care
     return point;
 }
 
+/** Whether the browser's selection already shows `selection` on the preferred sheet and line. */
+function domShowsSelection(
+  root: Element,
+  selection: SemanticSelection,
+  domSelection: Selection,
+  preferredPageIndex: number | undefined,
+  preferredLineId: string | undefined
+): boolean {
+  const current = semanticSelectionFromDom(root, domSelection);
+  // Already correct: re-setting it would collapse an in-progress drag and fight the user.
+  // Same model offsets on a DIFFERENT sheet are not correct — a repeating header paints
+  // those offsets on every page, and leaving the native range on page 0 is the bug. An end
+  // inside a field result maps to the atom's edge but shows less than the atom: not correct.
+  // An endpoint outside every painted line is a position between blocks, which the browser
+  // moves to the nearest text on its own later. It only maps to the model position by child
+  // index, so it is not correct: after an edit removed the paragraph it sat in, keeping it let
+  // the browser move the caret to the previous paragraph.
+  if (
+    !current ||
+    !selectionsEqual(current, selection) ||
+    domSelectionEndsInFieldAtom(root, domSelection) ||
+    !endpointInLine(domSelection.anchorNode) ||
+    !endpointInLine(domSelection.focusNode)
+  )
+    return false;
+  const currentPage = pageIndexOfNode(domSelection.anchorNode, root);
+  const focusElement =
+    domSelection.focusNode?.nodeType === Node.ELEMENT_NODE
+      ? (domSelection.focusNode as Element)
+      : domSelection.focusNode?.parentElement;
+  const currentLine = (focusElement?.closest('[data-line-id]') as HTMLElement | null)?.dataset
+    .lineId;
+  return (
+    (preferredPageIndex === undefined || currentPage === preferredPageIndex) &&
+    (preferredLineId === undefined || currentLine === preferredLineId)
+  );
+}
+
 export function applySelectionToDom(
   root: Element,
   selection: SemanticSelection,
@@ -845,6 +883,11 @@ export function applySelectionToDom(
     options?.preferredPageIndex ?? pageIndexOfNode(domSelection.anchorNode, root);
   const collapsed = selectionsEqual(selection, { anchor: selection.head, head: selection.head });
   const preferredLineId = collapsed ? options?.preferredLineId : undefined;
+  const shows = () =>
+    domShowsSelection(root, selection, domSelection, preferredPageIndex, preferredLineId);
+  // Typed text takes the browser's caret along. Then its place need not be looked for.
+  const asked = collapsed && domSelection.isCollapsed;
+  if (asked && shows()) return true;
   const caret = collapsed && preferredLineId === undefined ? options?.paintedCaret : undefined;
   let anchor =
     (caret && pointOnCaretLine(root, selection.anchor, caret)) ??
@@ -873,35 +916,7 @@ export function applySelectionToDom(
   ) {
     return true;
   }
-  const current = semanticSelectionFromDom(root, domSelection);
-  // Already correct: re-setting it would collapse an in-progress drag and fight the user.
-  // Same model offsets on a DIFFERENT sheet are not correct — a repeating header paints
-  // those offsets on every page, and leaving the native range on page 0 is the bug. An end
-  // inside a field result maps to the atom's edge but shows less than the atom: not correct.
-  // An endpoint outside every painted line is a position between blocks, which the browser
-  // moves to the nearest text on its own later. It only maps to the model position by child
-  // index, so it is not correct: after an edit removed the paragraph it sat in, keeping it let
-  // the browser move the caret to the previous paragraph.
-  if (
-    current &&
-    selectionsEqual(current, selection) &&
-    !domSelectionEndsInFieldAtom(root, domSelection) &&
-    endpointInLine(domSelection.anchorNode) &&
-    endpointInLine(domSelection.focusNode)
-  ) {
-    const currentPage = pageIndexOfNode(domSelection.anchorNode, root);
-    const focusElement =
-      domSelection.focusNode?.nodeType === Node.ELEMENT_NODE
-        ? (domSelection.focusNode as Element)
-        : domSelection.focusNode?.parentElement;
-    const currentLine = (focusElement?.closest('[data-line-id]') as HTMLElement | null)?.dataset
-      .lineId;
-    if (
-      (preferredPageIndex === undefined || currentPage === preferredPageIndex) &&
-      (preferredLineId === undefined || currentLine === preferredLineId)
-    )
-      return true;
-  }
+  if (!asked && shows()) return true;
   try {
     // `setBaseAndExtent` keeps the anchor/head ORDER, which is what shift-arrow extends
     // from; collapsing and extending would lose the direction.
