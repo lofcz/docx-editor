@@ -73,6 +73,21 @@ export interface RewriteMaps {
   readonly vmlShapeIds?: ReadonlyMap<string, string>;
 }
 
+/** `children` through `rewrite`: the same list when it gives every child back, so a tree with
+ *  little to rewrite builds little. */
+function rewrittenList(
+  children: readonly OoxmlNode[],
+  rewrite: (child: OoxmlNode) => OoxmlNode
+): readonly OoxmlNode[] {
+  let changed: OoxmlNode[] | null = null;
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index]!;
+    const next = rewrite(child);
+    if (next !== child) (changed ??= children.slice())[index] = next;
+  }
+  return changed ?? children;
+}
+
 const EMPTY_MAP: ReadonlyMap<string, string> = new Map();
 
 export function rewriteIdentifiers(node: OoxmlNode, maps: RewriteMaps): OoxmlNode {
@@ -180,10 +195,8 @@ export function rewriteIdentifiers(node: OoxmlNode, maps: RewriteMaps): OoxmlNod
     }
 
     const parentForChildren = current.localName;
-    const children = next.children.map((child) => walk(child, parentForChildren));
-    const changed =
-      next !== current || children.some((child, index) => child !== next.children[index]);
-    return changed ? ({ ...next, children } as OoxmlNode) : current;
+    const children = rewrittenList(next.children, (child) => walk(child, parentForChildren));
+    return children === next.children ? next : ({ ...next, children } as OoxmlNode);
   };
   return walk(node, '');
 }

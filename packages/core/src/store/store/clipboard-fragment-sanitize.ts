@@ -167,7 +167,10 @@ function dangerousComplexFieldRunIds(blocks: readonly OoxmlNode[]): Set<string> 
 }
 
 /** One tree rewrite: drop the marked run ids, strip structural elements, splice simple fields. */
-function rewrite(node: OoxmlNode, dropIds: ReadonlySet<string>): OoxmlNode | 'drop' | OoxmlNode[] {
+function rewrite(
+  node: OoxmlNode,
+  dropIds: ReadonlySet<string>
+): OoxmlNode | 'drop' | readonly OoxmlNode[] {
   if (node.kind === 'textValue') return node;
 
   if (node.namespaceUri === WML_NAMESPACE_URI) {
@@ -188,27 +191,28 @@ function rewrite(node: OoxmlNode, dropIds: ReadonlySet<string>): OoxmlNode | 'dr
   }
 
   const children = rewriteChildren(node.children, dropIds);
-  if (
-    children.length === node.children.length &&
-    children.every((child, index) => child === node.children[index])
-  ) {
-    return node;
-  }
-  return withChildren(node, children);
+  return children === node.children ? node : withChildren(node, children);
 }
 
+/** The children after the rewrite: the same list when nothing in them changes, as in most pastes. */
 function rewriteChildren(
   children: readonly OoxmlNode[],
   dropIds: ReadonlySet<string>
-): OoxmlNode[] {
-  const out: OoxmlNode[] = [];
-  for (const child of children) {
+): readonly OoxmlNode[] {
+  let out: OoxmlNode[] | null = null;
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index]!;
     const result = rewrite(child, dropIds);
+    if (result === child) {
+      out?.push(child);
+      continue;
+    }
+    out ??= children.slice(0, index);
     if (result === 'drop') continue;
-    if (Array.isArray(result)) out.push(...result);
-    else out.push(result);
+    if (Array.isArray(result)) for (const node of result as readonly OoxmlNode[]) out.push(node);
+    else out.push(result as OoxmlNode);
   }
-  return out;
+  return out ?? children;
 }
 
 /**
@@ -217,5 +221,5 @@ function rewriteChildren(
  */
 export function sanitizeFragmentBlocks(blocks: readonly OoxmlNode[]): OoxmlNode[] {
   const dropIds = dangerousComplexFieldRunIds(blocks);
-  return rewriteChildren(blocks, dropIds);
+  return [...rewriteChildren(blocks, dropIds)];
 }
