@@ -8682,6 +8682,13 @@ p.docx-review__refused {
   mix-blend-mode: screen;
 }
 
+/* A layer without marks shows nothing, but the browser would still blend it with the whole document
+ * for every frame: for each letter, and for each blink of the caret. */
+.docx-comment-overlay:empty,
+.docx-text-highlight-overlay:empty {
+  display: none;
+}
+
 .docx-text-highlight {
   position: absolute;
   pointer-events: none;
