@@ -464,7 +464,11 @@ import {
   createBandItemLookup,
   reviewBands,
 } from './surface-review-band-class.ts';
-import { createCaretViewFollower, type CaretFollowMode } from './surface-caret-follow.ts';
+import {
+  createCaretViewFollower,
+  type CaretFollowMode,
+  type SeenBand,
+} from './surface-caret-follow.ts';
 import { createInPlaceReplacement } from './surface-replace-in-place.ts';
 import {
   contentChildrenOf,
@@ -3251,6 +3255,8 @@ export function mountPaginatedSurface(
       scale,
       session.packageRevision()
     );
+    // Read before the paint writes to the page: after it, the browser would lay the page out for this.
+    const seen = caretFollowPending && !disclosureScroll ? seenBand() : undefined;
     const caretPage =
       caretFollowPending && !disclosureScroll && currentLayout !== paintedLayout && materializedSet
         ? caretView.follow(true, 'caret', materializedSet)
@@ -3345,6 +3351,7 @@ export function mountPaginatedSurface(
     const { width, height } = materializedExtent;
     const widthCss = `${width * scale}px`;
     const heightCss = `${height * scale}px`;
+    const keptSize = container.style.width === widthCss && container.style.height === heightCss;
     if (pagesLayer.style.width !== widthCss) pagesLayer.style.width = widthCss;
     if (pagesLayer.style.height !== heightCss) pagesLayer.style.height = heightCss;
     if (container.style.width !== widthCss) container.style.width = widthCss;
@@ -3376,9 +3383,12 @@ export function mountPaginatedSurface(
     restoreTocFocus?.();
     // After a peer's change the caret page is recorded, but the view does not move: layout moved
     // the caret, not the reader. Only this reader's own edits and caret moves bring it into view.
+    // Text written into standing elements of pages that kept their size moves nothing.
+    const viewStands = written && keptSize && caretPage === undefined;
     followCaretIntoView(
       caretFollowPending,
-      !caretFollowPending && peerChangeOnly ? 'none' : 'caret'
+      !caretFollowPending && peerChangeOnly ? 'none' : 'caret',
+      viewStands ? seen : undefined
     );
     // SPENT either way. Kept alive through a suppressed pass it would only wait for the next
     // repaint — the reader's own wheel scroll — and yank the view to a caret they had just
@@ -3490,10 +3500,23 @@ export function mountPaginatedSurface(
     return caretFollowPending && caretPageOpen();
   }
 
-  function followCaretIntoView(force = false, mode: CaretFollowMode = 'caret'): void {
+  /** What the scroller shows of the surface, or undefined without a scroller of some height. */
+  function seenBand(): SeenBand | undefined {
+    const scroller = surfaceScroller(container);
+    const height = scroller?.clientHeight ?? 0;
+    if (!scroller || height <= 0) return undefined;
+    const top = scroller.scrollTop - surfaceTopInScroller(container, scroller);
+    return { top, bottom: top + height };
+  }
+
+  function followCaretIntoView(
+    force = false,
+    mode: CaretFollowMode = 'caret',
+    seen?: SeenBand
+  ): void {
     // A caret that no page holds yet is followed by the paint that brings its page.
     if (force && mode === 'caret' && caretPageOpen()) caretFollowPending = true;
-    caretView.follow(force, mode);
+    caretView.follow(force, mode, undefined, seen);
   }
 
   /** Reveal the caret of an open header, footer, or note; false when none is open. */

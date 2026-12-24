@@ -27,6 +27,12 @@ export type CaretFollowMode = 'caret' | 'head' | 'none';
 /** Distance kept between the caret and the viewport edge it is pulled away from, in px. */
 const EDGE_PADDING_PX = 24;
 
+/** What the reader sees of the surface, in px from its top edge. */
+export interface SeenBand {
+  readonly top: number;
+  readonly bottom: number;
+}
+
 export interface CaretViewFollower {
   /**
    * Bring the selection's moving end into view, and record the page it is on.
@@ -34,11 +40,16 @@ export interface CaretViewFollower {
    * `force` is a deliberate move (a selection write, an edit). Without it — the ordinary
    * repaint — only a caret that layout moved to ANOTHER page is followed, so a scroll never
    * snaps the reader back to a caret that has not moved.
+   *
+   * `seen` is the view when the caller knows that it stands since it was read. A caret inside it
+   * needs no scroll, and then nothing is measured: after a paint the browser would have to lay out
+   * the page for that, before the frame does it anyway.
    */
   follow(
     force: boolean,
     mode: CaretFollowMode,
-    builtBeforePaint?: ReadonlySet<number>
+    builtBeforePaint?: ReadonlySet<number>,
+    seen?: SeenBand
   ): number | undefined;
   /**
    * Run `body` with every follow inside it declined — the record still happens, the scroll
@@ -106,7 +117,7 @@ export function createCaretViewFollower(deps: {
       }
     },
 
-    follow(force, requested, builtBeforePaint) {
+    follow(force, requested, builtBeforePaint, seen) {
       const mode = held && !(early && builtBeforePaint) ? 'none' : requested;
       if (deps.storyScopeOpen()) return;
       const layout = deps.layout();
@@ -155,6 +166,12 @@ export function createCaretViewFollower(deps: {
 
       const pages = pagesOf(layout);
       const page = pages.page(geometry.pageIndex);
+      if (page && seen) {
+        const caretTop = (contentTopOf(page) + geometry.y) * deps.scale();
+        const caretBottom = caretTop + geometry.height * deps.scale();
+        if (caretTop >= seen.top + EDGE_PADDING_PX && caretBottom <= seen.bottom - EDGE_PADDING_PX)
+          return;
+      }
       const scroller = deps.scroller();
       if (!page || !scroller || scroller.clientHeight <= 0) return;
 
