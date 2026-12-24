@@ -88,6 +88,11 @@ export interface LayoutSchedulerOptions {
    */
   readonly schedule?: (run: () => void) => () => void;
   /**
+   * Whether the code that commits now flushes or calls `arm` itself. Then `notify` schedules
+   * nothing: a turn that the flush calls off again costs a timer and a frame for every key.
+   */
+  readonly flushFollows?: () => boolean;
+  /**
    * Run a layout in slices instead of in one call (task 9.5).
    *
    * Optional: without it `run` is used and completes in one turn, which is right for a
@@ -123,6 +128,8 @@ export interface LayoutScheduler {
   invalidateAll(revision: number, reason?: string): void;
   /** Run any pending work now, synchronously. Returns whether a layout was published. */
   flush(): boolean;
+  /** Schedule the pending work, if there is any and nothing is scheduled. */
+  arm(): void;
   /** The scope that would be used if `flush` ran now, or null when nothing is pending. */
   pending(): LayoutScope | null;
   /** Drop pending work without publishing — for teardown. */
@@ -161,7 +168,7 @@ function emptyScope(revision: number): {
  * and are laid out together rather than once per commit.
  */
 export function createLayoutScheduler(options: LayoutSchedulerOptions): LayoutScheduler {
-  const { run, currentRevision, publish, schedule } = options;
+  const { run, currentRevision, publish, schedule, flushFollows } = options;
   let accumulator: ReturnType<typeof emptyScope> | null = null;
   let cancelScheduled: (() => void) | null = null;
   let inFlight: CooperativeRun | null = null;
@@ -315,7 +322,7 @@ export function createLayoutScheduler(options: LayoutSchedulerOptions): LayoutSc
       if (change.impact === 'flow-structural' || change.impact === 'global') {
         state.structural = true;
       }
-      arm();
+      if (!flushFollows?.()) arm();
     },
 
     invalidateAll(revision, reason) {
@@ -331,6 +338,9 @@ export function createLayoutScheduler(options: LayoutSchedulerOptions): LayoutSc
     },
 
     flush,
+    arm() {
+      if (accumulator) arm();
+    },
     pending: () => (accumulator ? freeze(accumulator) : null),
 
     cancel() {

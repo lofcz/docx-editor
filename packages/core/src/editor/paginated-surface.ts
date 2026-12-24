@@ -2098,6 +2098,7 @@ export function mountPaginatedSurface(
     // hidden tab where animation frames stop. Otherwise the caret and
     // the painted header can remain one revision behind the document.
     schedule: (run) => frameTurn.soon(fieldScope.wrap(run)),
+    flushFollows: () => commitRunDepth > 0,
     publish: (layout) => publishLayout(layout),
   });
   function publishLayout(layout: SemanticLayout): void {
@@ -3866,6 +3867,7 @@ export function mountPaginatedSurface(
           // Report the commit's own error, not the paint's.
         }
       }
+      scheduler.arm();
       throw error;
     }
     commitRunDepth -= 1;
@@ -3876,6 +3878,7 @@ export function mountPaginatedSurface(
     const publishError = errorOf(() =>
       publishAfterCommit(rejected !== null, options?.composed?.publish === false)
     );
+    scheduler.arm();
     // The first host error is the one the caller hears.
     const error = editError ?? publishError;
     if (error) throw error.value;
@@ -6186,6 +6189,7 @@ export function mountPaginatedSurface(
     } finally {
       historyCaret = null;
       commitRunDepth -= 1;
+      scheduler.arm();
     }
     const shared = !!collaborationSession;
     const order = bodySelection.order(mark);

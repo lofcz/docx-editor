@@ -373,3 +373,37 @@ describe('a global relayout runs cooperatively and cancels cleanly (task 9.5)', 
     expect(h.runs).toHaveLength(1);
   });
 });
+
+describe('a commit that flushes itself schedules nothing', () => {
+  test('its notice waits for the flush, and `arm` schedules what the flush left', () => {
+    let committing = true;
+    const queue: (() => void)[] = [];
+    const published: SemanticLayout[] = [];
+    const scheduler = createLayoutScheduler({
+      run: (scope) => layoutAt(scope.revision),
+      currentRevision: () => 1,
+      publish: (layout) => published.push(layout),
+      schedule: (fn) => {
+        queue.push(fn);
+        return () => void queue.splice(queue.indexOf(fn), 1);
+      },
+      flushFollows: () => committing,
+    });
+    scheduler.notify(change({ dirty: ['p1'] }));
+    expect(queue).toHaveLength(0);
+    expect(scheduler.flush()).toBe(true);
+    scheduler.arm();
+    expect(queue).toHaveLength(0);
+    // The commit puts its layout off: a turn has to come for it.
+    scheduler.notify(change({ dirty: ['p1'] }));
+    scheduler.arm();
+    scheduler.arm();
+    expect(queue).toHaveLength(1);
+    queue[0]!();
+    expect(published).toHaveLength(2);
+    // A change from elsewhere has nobody who flushes.
+    committing = false;
+    scheduler.notify(change({ dirty: ['p1'] }));
+    expect(queue.length).toBeGreaterThan(0);
+  });
+});
