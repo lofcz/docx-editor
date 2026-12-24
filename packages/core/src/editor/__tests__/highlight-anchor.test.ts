@@ -154,7 +154,8 @@ describe('highlightAnchor', () => {
     const { editor, bands } = mount(anchorDocx());
     expect(editor.highlightAnchor({ paraId: TARGET_ID }, { animation: false })).toBe(true);
     expect(editor.scrollToAnchor({ paraId: TARGET_ID })).toBe(true);
-    await tick();
+    // The band comes with the rest of the sheet, in a step after the frame that shows the text.
+    for (let step = 0; step < 100 && bands().length === 0; step += 1) await tick();
     expect(bands()).toHaveLength(1);
   });
 

@@ -495,7 +495,8 @@ test('a fit frame pending in the old window never cancels the new window frames'
   slot
     .querySelector('.docx-pages')!
     .dispatchEvent(new view.PointerEvent('pointerenter', { bubbles: false }));
-  scroller.scrollTop = 6000;
+  // The line of the sixth page: what is in view is painted in this frame, the rest after it.
+  scroller.scrollTop = 5400;
   scroller.dispatchEvent(new view.Event('scroll'));
   for (const [id, run] of [...away]) {
     away.delete(id);

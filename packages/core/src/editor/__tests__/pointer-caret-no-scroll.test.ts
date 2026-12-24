@@ -483,10 +483,17 @@ describe('a shift-extended keyboard move brings its head into view', () => {
 
       // The next control is in the header, which is laid out on EVERY page: travelling to it
       // resolved the page-1 copy and threw the reader to the top of the document.
-      surface.contentControls.navigate('next');
+      const bodyId = surface.state().selection.head.paragraphId;
       surface.contentControls.navigate('next');
 
+      expect(surface.state().selection.head.paragraphId).not.toBe(bodyId);
       expect(scroller.scrollTop).toBe(farPage.box.y);
+
+      // It is the last one, so the next is the control in the body again, and that is shown.
+      surface.contentControls.navigate('next');
+
+      expect(surface.state().selection.head.paragraphId).toBe(bodyId);
+      expectStartOfSelectionVisible(surface, scroller);
     });
   }
 
