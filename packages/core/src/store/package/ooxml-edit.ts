@@ -293,16 +293,16 @@ export function createMarkContainerIdAllocator(part: OoxmlPart): () => string {
 
 function allocatorIn(part: OoxmlPart, family: string): () => string {
   const index = nodeIndexFor(part.root);
-  const minted = new Set<string>();
+  // The counter only rises, so this allocator never gives the same id twice, and the check is
+  // only against the ids that the part holds.
   let counter = index.mintState.frontier;
   return () => {
     counter = Math.max(counter, index.mintState.frontier);
     let id = `${part.name}#${family}:${counter}`;
-    while (indexedNode(index, id) || minted.has(id)) {
+    while (indexedNode(index, id)) {
       counter += 1;
       id = `${part.name}#${family}:${counter}`;
     }
-    minted.add(id);
     counter += 1;
     // Published back, so the next allocator — this op's successor in the same transaction,
     // or the next transaction entirely — starts past everything ever taken.
