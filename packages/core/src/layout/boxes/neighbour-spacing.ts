@@ -26,7 +26,43 @@ interface SpacedParagraph {
   readonly listItem?: { readonly numId: string };
 }
 
+/** What a paragraph's own spacing follows from, when no other paragraph has a part in it. */
+interface PlainSpacing {
+  readonly contextualSpacing: boolean;
+  readonly styleId: string | null;
+  readonly lineUnitPt: number | undefined;
+  readonly fixedAutoSpacing: boolean;
+  readonly own: OwnSpacing;
+}
+/** Body paragraphs with the same formatting share their properties (`paragraph-style-base.ts`). */
+const plainSpacings = new WeakMap<readonly OoxmlProperty[], PlainSpacing>();
+
 export function paragraphOwnSpacing(
+  block: SpacedParagraph,
+  lineUnitPt: number | undefined,
+  styles: StyleCascadeTable | undefined
+): OwnSpacing {
+  const { paragraph, props, contextualSpacing, styleId, listItem } = block;
+  if (
+    listItem ||
+    (paragraph && (styleSeparatorMembersOf(paragraph) || hiddenMarkNeighboursOf(paragraph)))
+  )
+    return ownSpacingOf(block, lineUnitPt, styles);
+  const fixedAutoSpacing = styles?.fixedParagraphSpacing === true;
+  const known = plainSpacings.get(props);
+  if (
+    known?.contextualSpacing === contextualSpacing &&
+    known.styleId === styleId &&
+    known.lineUnitPt === lineUnitPt &&
+    known.fixedAutoSpacing === fixedAutoSpacing
+  )
+    return known.own;
+  const own = ownSpacingOf(block, lineUnitPt, styles);
+  plainSpacings.set(props, { contextualSpacing, styleId, lineUnitPt, fixedAutoSpacing, own });
+  return own;
+}
+
+function ownSpacingOf(
   { paragraph, props, contextualSpacing, styleId, listItem }: SpacedParagraph,
   lineUnitPt: number | undefined,
   styles: StyleCascadeTable | undefined
