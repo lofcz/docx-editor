@@ -644,7 +644,7 @@ class DrawingRoom implements FloatRoom {
     if (raised === broken) return lines;
     return {
       ...lines,
-      heights: Float64Array.from(raised, ({ height }) => height),
+      heights: raised.map(({ height }) => height),
       needs: Float64Array.from(raised, ({ height, need = height }) => need),
     };
   }

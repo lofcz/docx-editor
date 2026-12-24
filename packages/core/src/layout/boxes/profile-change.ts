@@ -30,7 +30,7 @@ export function profileChange(
 }
 
 /** The flags of lines without a break: nothing, or that the line is empty. */
-const breaksNowhere = (flags: Uint8Array): boolean =>
+const breaksNowhere = (flags: readonly number[]): boolean =>
   flags.every((flag) => flag === 0 || flag === LINE_FLAGS.empty);
 
 function paragraphChange(

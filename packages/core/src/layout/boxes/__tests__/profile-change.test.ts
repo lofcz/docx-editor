@@ -28,11 +28,11 @@ const paragraph = (
 ): ParagraphProfile => ({
   kind: 'paragraph',
   lines: {
-    offsets: Int32Array.from(offsets),
-    heights: Float64Array.from({ length: offsets.length - 1 }, () => height),
+    offsets,
+    heights: offsets.slice(1).map(() => height),
     hangs: null,
     topTrims: null,
-    flags: new Uint8Array(offsets.length - 1),
+    flags: offsets.slice(1).map(() => 0),
   },
   rules: RULES,
   notes: [],
@@ -57,7 +57,7 @@ describe('profile change', () => {
     expect(profileChange(before, paragraph([0, 40, 80], { rules: { ...RULES, spacing } }))).toBe(
       'different'
     );
-    const hanging = { ...before.lines, hangs: Float64Array.of(2, 2) };
+    const hanging = { ...before.lines, hangs: [2, 2] };
     expect(profileChange(before, { ...before, lines: hanging })).toBe('different');
   });
 

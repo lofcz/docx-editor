@@ -51,10 +51,10 @@ function flagsOf(line: PendingLine): number {
 
 /** The values of a column that is zero in almost every paragraph, or null when all are zero. */
 function sparse(lines: readonly PendingLine[], of: (line: PendingLine) => number) {
-  let values: Float64Array | null = null;
+  let values: number[] | null = null;
   for (let at = 0; at < lines.length; at += 1) {
     const value = of(lines[at]!);
-    if (value !== 0) (values ??= new Float64Array(lines.length))[at] = value;
+    if (value !== 0) (values ??= lines.map(() => 0))[at] = value;
   }
   return values;
 }
@@ -63,17 +63,15 @@ export function lineProfile(
   lines: readonly PendingLine[],
   { entry, styleCascade }: Pick<ParagraphFormat, 'entry' | 'styleCascade'>
 ): LineProfile {
-  const count = lines.length;
-  const offsets = new Int32Array(count + 1);
-  const heights = new Float64Array(count);
-  const flags = new Uint8Array(count);
-  for (let at = 0; at < count; at += 1) {
-    const line = lines[at]!;
-    offsets[at] = line.start;
-    heights[at] = line.height;
-    flags[at] = flagsOf(line);
+  const offsets: number[] = [];
+  const heights: number[] = [];
+  const flags: number[] = [];
+  for (const line of lines) {
+    offsets.push(line.start);
+    heights.push(line.height);
+    flags.push(flagsOf(line));
   }
-  offsets[count] = lines[count - 1]?.end ?? 0;
+  offsets.push(lines[lines.length - 1]?.end ?? 0);
   return {
     offsets,
     heights,
@@ -149,10 +147,12 @@ export const paragraphProfile = (
   kind: 'paragraph',
   lines: lineProfile(lines, format),
   rules: rulesOf(lines, format),
-  notes: withOwnMarks(
-    notesOf(lines),
-    format.ownMarks,
-    lines.map(({ start }) => start)
-  ),
+  notes: format.ownMarks
+    ? withOwnMarks(
+        notesOf(lines),
+        format.ownMarks,
+        lines.map(({ start }) => start)
+      )
+    : notesOf(lines),
   anchors: format.anchors,
 });

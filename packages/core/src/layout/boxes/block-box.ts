@@ -35,23 +35,26 @@ export interface BoxInput {
   readonly environment: string;
 }
 
-/** What pagination asks of a run of lines. Positions are model offsets. */
+/**
+ * What pagination asks of a run of lines. Positions are model offsets. The columns are lists: a
+ * paragraph has a few lines, and a typed array of that size takes longer to make than to fill.
+ */
 export interface LineProfile {
   /** The first model offset of each line, then the end of the last. */
-  readonly offsets: Int32Array;
-  readonly heights: Float64Array;
+  readonly offsets: readonly number[];
+  readonly heights: readonly number[];
   /**
    * The part of each height that may hang below the page's text area when the line is the last
    * one there (`trailingSpacing`). Null when no line has any.
    */
-  readonly hangs: Float64Array | null;
+  readonly hangs: readonly number[] | null;
   /**
    * What each line loses when it opens a page (`suppress-top-spacing.ts`). It depends on the
    * line's baseline, so it is a value per line. Null when no line loses any.
    */
-  readonly topTrims: Float64Array | null;
+  readonly topTrims: readonly number[] | null;
   /** Bits of {@link LINE_FLAGS}; zero for almost every line. */
-  readonly flags: Uint8Array;
+  readonly flags: readonly number[];
 }
 export const LINE_FLAGS = Object.freeze({
   pageBreakAfter: 1,

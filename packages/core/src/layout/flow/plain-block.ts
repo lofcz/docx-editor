@@ -45,11 +45,11 @@ export const plainParagraph = (
 ): ParagraphProfile => ({
   kind: 'paragraph',
   lines: {
-    offsets: Int32Array.from(offsets),
-    heights: Float64Array.from(heights),
+    offsets,
+    heights,
     hangs: null,
     topTrims: null,
-    flags: new Uint8Array(heights.length),
+    flags: heights.map(() => 0),
   } satisfies LineProfile,
   rules: { ...PLAIN_RULES, ...rules },
   notes: [],

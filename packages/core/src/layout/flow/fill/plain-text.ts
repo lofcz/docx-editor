@@ -11,7 +11,7 @@ import type { FlowBlock } from '../page-filler.ts';
 
 export interface PlainText {
   readonly from: FlowPlace;
-  readonly heights: Float64Array;
+  readonly heights: readonly number[];
   /** The spacing below the last line, which may cross the bottom margin. */
   readonly hang: number;
 }
