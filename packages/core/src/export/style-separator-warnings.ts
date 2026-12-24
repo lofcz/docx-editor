@@ -61,11 +61,18 @@ export function unsupportedStyleSeparator(view: HeadlessDocumentView, part: Ooxm
     dependencies.set(view, deps);
   }
   const styles = deps.styleCascade();
-  const supported = new Set<string>();
-  if (part === view.part())
-    for (const block of storyBlocks(part, undefined, undefined, styles, deps.numberingIndex()))
-      for (const member of styleSeparatorMembersOf(block)?.slice(0, -1) ?? [])
-        supported.add(member.paragraph.id);
+  // Hardly any document has a hidden mark, and the blocks of the whole story cost far more to read.
+  let members: Set<string> | undefined;
+  const supported = (id: string): boolean => {
+    if (!members) {
+      members = new Set();
+      if (part === view.part())
+        for (const block of storyBlocks(part, undefined, undefined, styles, deps.numberingIndex()))
+          for (const member of styleSeparatorMembersOf(block)?.slice(0, -1) ?? [])
+            members.add(member.paragraph.id);
+    }
+    return members.has(id);
+  };
 
   let visited = 0;
   let clipped = false;
@@ -91,7 +98,7 @@ export function unsupportedStyleSeparator(view: HeadlessDocumentView, part: Ooxm
         visited += cached.visited;
         for (let i = 0; i < cached.ids.length; i += 1) {
           const id = cached.ids[i]!;
-          if (!supported.has(id)) return true;
+          if (!supported(id)) return true;
           out.push(id);
         }
         return false;
@@ -109,7 +116,7 @@ export function unsupportedStyleSeparator(view: HeadlessDocumentView, part: Ooxm
       (hiddenStyleSeparatorMark(node, styles, false) || directHiddenMark(node)) &&
       paragraphOffsetIndex(node).length > 0
     ) {
-      if (!supported.has(node.id)) return true;
+      if (!supported(node.id)) return true;
       out.push(node.id);
     }
     for (let i = 0; i < node.children.length; i += 1) {
