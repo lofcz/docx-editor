@@ -2,13 +2,10 @@
 // a body paragraph's break reads from the region it lands in.
 
 import type { ParagraphIndent } from './semantic-records.ts';
-import type { OoxmlElement } from '@docx-editor.dev/core/store';
 import type { BodyAnchorFrameBase } from './body-flow-helpers.ts';
 import type { ExclusionZone } from './drawing-exclusion.ts';
-import type { ParagraphFlowOptions, TocParagraphFlowOptions } from './paragraph-flow-options.ts';
+import type { ParagraphFlowOptions } from './paragraph-flow-options.ts';
 import type { SemanticLayoutOptions } from './semantic-layout-options.ts';
-import { styleSeparatorRanges } from './style-separator-group.ts';
-import { tocLinkRangesOf } from './toc-link-formatting.ts';
 
 /**
  * Whether an empty paragraph gets no line: one that only bounds a table of contents (TOC, ECMA-376
@@ -32,24 +29,6 @@ export function hidesEmptyLine(
     options.tocFieldChromeParagraphIds?.has(paragraphId) === true ||
     options.emptyTocSuppressedResultParagraphIds?.has(paragraphId) === true
   );
-}
-
-/** The flow options a body paragraph takes straight from the layout options. */
-export function bodyParagraphOptionFlow(
-  paragraph: OoxmlElement,
-  options: SemanticLayoutOptions
-): Partial<ParagraphFlowOptions> & Pick<TocParagraphFlowOptions, 'tocLinkStyleRanges'> {
-  return {
-    columnBreaksEndColumns: true,
-    suppressEmptyPlaceholderLine: hidesEmptyLine(paragraph.id, options) || undefined,
-    projectLink: options.projectLink,
-    projectFieldLink: options.projectFieldLink,
-    showFieldCodes: options.showFieldCodes,
-    fieldCodeRanges: styleSeparatorRanges(paragraph, options.fieldCodeRanges),
-    tocLinkStyleRanges: tocLinkRangesOf(paragraph, options.tocLinkStyleRanges),
-    documentProperties: options.documentProperties,
-    noteMarks: options.noteMarks,
-  };
 }
 
 /**
@@ -79,17 +58,6 @@ export function bodyParagraphPlacementFlow(placement: {
       : {}),
     ...(placement.suppressChrome ? { suppressEmptyPlaceholderLine: true } : {}),
   };
-}
-
-/**
- * The flow options that differ for a paragraph in a text frame. Line placement clips an ordinary
- * paragraph's inline pictures to the sheet later, while a frame keeps the flow clip. A frame
- * also lays a manual page break out as absent, so the frame stays on its page.
- */
-export function framedParagraphFlow(
-  framed: boolean
-): { readonly deferInlineDrawingHorizontalClip: true } | { readonly pageBreaksIgnored: true } {
-  return framed ? { pageBreaksIgnored: true } : { deferInlineDrawingHorizontalClip: true };
 }
 
 /**

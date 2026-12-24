@@ -170,6 +170,8 @@ export function createListFirstLineMetrics(
   readonly firstLineMarkerAscent?: number;
   readonly firstLineMarkerDescent?: number;
   readonly firstLineMarkerEffectRoom?: number;
+  readonly firstLineMarkerCenter?: number;
+  readonly listMarkerRoom?: number;
   readonly firstLineAfterLeadingBreaks?: true;
 } {
   return (entry) => {
