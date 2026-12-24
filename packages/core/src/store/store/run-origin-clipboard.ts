@@ -18,6 +18,31 @@ import {
 import { PackageEditRefusal } from './package-edit-refusal.ts';
 
 /**
+ * Whether no node of `blocks` holds provenance and no binding of theirs has to become one.
+ * That is so for a paste from outside and for most copies. Text beyond a budget is refused here
+ * as in the full reading.
+ */
+function withoutProvenance(
+  blocks: readonly OoxmlNode[],
+  maxNodes: number,
+  maxDepth: number
+): boolean {
+  let total = 0;
+  let any = false;
+  const visit = (node: OoxmlNode, depth: number): void => {
+    if (++total > maxNodes || depth > maxDepth)
+      throw new PackageEditRefusal(
+        'Copied provenance exceeds fragment limits.',
+        'fragment-resource-budget'
+      );
+    any ||= hasOriginMetadata(node);
+    if (node.kind !== 'textValue') for (const child of node.children) visit(child, depth + 1);
+  };
+  for (const block of blocks) visit(block, 0);
+  return !any && blocks.every((block) => materializeTrackedSourceBindings(block) === block);
+}
+
+/**
  * Give copied blocks independent text-review provenance without changing their source.
  * Partial ordinary copies carry no pending scope. Complete copies retain independent pending
  * scopes and the completed proofs those scopes need. This does not mint node, paragraph,
@@ -41,6 +66,7 @@ export function freshenCopiedRunOrigins(
     );
   maxNodes = Math.min(maxNodes, 500_000);
   maxDepth = Math.min(maxDepth, 64);
+  if (withoutProvenance(blocks, maxNodes, maxDepth)) return blocks;
   const groups: OoxmlNode[][] = [];
   const preparedBlocks: OoxmlNode[] = [];
   const parents = new Map<OoxmlNode, OoxmlNode>();

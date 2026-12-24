@@ -20,7 +20,13 @@ export const originNamespaces = (node: OoxmlNode | undefined): readonly string[]
   !node || node.kind === 'textValue'
     ? []
     : [...new Set(node.attributes.map((attr) => attr.namespaceUri).filter(isRunOriginNamespace))];
-export const hasOriginMetadata = (node: OoxmlNode) => originNamespaces(node).length !== 0;
+/** Asked for each node of a paste, a split and a join, so it builds nothing. */
+export const hasOriginMetadata = (node: OoxmlNode): boolean => {
+  if (node.kind === 'textValue') return false;
+  for (const attribute of node.attributes)
+    if (isRunOriginNamespace(attribute.namespaceUri)) return true;
+  return false;
+};
 
 /** Paragraph-mark revisions use generic nodes, but retain the same native source-scope proof. */
 export const isOriginRevisionNode = (node: OoxmlNode): boolean =>
