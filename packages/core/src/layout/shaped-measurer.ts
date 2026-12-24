@@ -240,6 +240,8 @@ export function createShapedMeasurer(
     own: Float64Array | null | undefined;
     /** The drawn size of the style over the size it is shaped at (`layoutRunSizeFactorOf`). */
     sizeFactor: number | undefined;
+    /** The line box of text that the face draws alone. Every word of the style shares it. */
+    textBox: { readonly height: number; readonly baseline: number } | undefined;
   }
   const entriesByStyle = new WeakMap<ResolvedRunStyle, StyleEntry>();
   // Sampled once: a shaper's runs keep their environment's face for its whole life.
@@ -286,6 +288,7 @@ export function createShapedMeasurer(
         byText: undefined,
         own: undefined,
         sizeFactor: undefined,
+        textBox: undefined,
       };
       entriesByStyle.set(style, entry);
     }
@@ -628,7 +631,7 @@ export function createShapedMeasurer(
       const { font } = entry;
       const own = ownAdvancesOf(entry, style);
       const byText = own ? widthsFor(entry, font!, style) : undefined;
-      const unknown = new Map<string, number[]>();
+      let unknown: Map<string, number[]> | undefined;
       let from = start;
       for (let at = 0; at < ends.length; at += 1) {
         const end = ends[at]!;
@@ -637,6 +640,7 @@ export function createShapedMeasurer(
           const part = text.slice(from, end);
           advance = byText?.get(part);
           if (advance === undefined) {
+            unknown ??= new Map();
             const places = unknown.get(part);
             if (places) places.push(at);
             else unknown.set(part, [at]);
@@ -645,7 +649,7 @@ export function createShapedMeasurer(
         if (advance !== undefined) widths[at] = drawnWidth(entry, advance, end - from, style);
         from = end;
       }
-      if (unknown.size === 0) return widths;
+      if (!unknown) return widths;
       const texts = [...unknown.keys()];
       if (byText && texts.length > 1) {
         try {
@@ -768,10 +772,14 @@ export function createShapedMeasurer(
       // still sets the line box, as the face table does when the face is unavailable, so the
       // twin of an empty check box keeps the baseline of the face it stands for.
       if (usesPrimaryFace(font, text, style)) {
+        if (entry.textBox) return entry.textBox;
         const metrics = faceLineMetrics(font, style, entry);
         const baseline = Math.max(0, metrics.baseline);
         const descent = Math.max(0, metrics.height - metrics.baseline);
-        return baseline + descent > 0 ? { height: baseline + descent, baseline } : metrics;
+        const height = baseline + descent;
+        return (entry.textBox = Object.freeze(
+          height > 0 ? { height, baseline } : { height: metrics.height, baseline: metrics.baseline }
+        ));
       }
       try {
         // Width and paint can select a fallback face. The same face must set the
