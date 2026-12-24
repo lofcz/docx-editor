@@ -24,6 +24,7 @@ import { textboxFallbackExportPackageSteps } from './textbox-fallback-export.ts'
 import { retiredParagraphExportPackage } from './retired-paragraph.ts';
 import { shapeFormatExportPackage } from './shape-format-export.ts';
 import { readOoxmlPartSteps } from './ooxml-part-steps.ts';
+import { sharedPart, sharePart } from './shared-part-read.ts';
 import { transitionalRelationshipType } from './strict-identifiers.ts';
 import { resolvePackageLimits } from './package-limits.ts';
 import {
@@ -757,11 +758,14 @@ export function* readOoxmlPackageSteps(
       if (keepsBytes(normalized.partName, decoded.reason)) continue;
       return { ok: false, reason: decoded.reason, detail: partName };
     }
-    const read = yield* readOoxmlPartSteps(
-      decoded.xml,
-      { name: normalized.partName, contentType },
-      budgets.xml
-    );
+    const metadata = { name: normalized.partName, contentType };
+    const shared = sharedPart(decoded.xml, metadata, budgets.xml);
+    if (shared) {
+      parts.set(normalized.partName, shared);
+      continue;
+    }
+    const read = yield* readOoxmlPartSteps(decoded.xml, metadata, budgets.xml);
+    sharePart(decoded.xml, read, budgets.xml);
     if (!read.ok) {
       if (keepsBytes(normalized.partName, read.reason)) continue;
       return { ok: false, reason: read.reason, detail: partName };
