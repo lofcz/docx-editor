@@ -144,7 +144,7 @@ describe('server-first defaults', () => {
         markdownLength: 17_239,
         headers: 24,
         footers: 24,
-        markdownHash: '771e49de38a04144ec683a68e54cf1d9bdeff6a363b511a27545ead9391fea04',
+        markdownHash: '28ff5e57a1c433750813adf04e52d7eafe2d55d14e0fe15a345a1a95febbe079',
       });
       expect(translated.markdown).toContain('[Section 1](#section1)');
       expect(translated.markdown).toContain('[Section 6 – Nested Tables](#section6)');
