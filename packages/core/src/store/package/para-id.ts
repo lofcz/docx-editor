@@ -341,12 +341,15 @@ export function withFreshParaIds(
       ] as typeof element.attributes;
     }
   }
-  const children = element.children.map((child) =>
-    withFreshParaIds(child, used, seedBase, counter, hostPrefix, shadowed)
-  );
-  const childrenChanged = children.some((child, index) => child !== element.children[index]);
-  if (attributes === element.attributes && !childrenChanged) return node;
-  return { ...element, attributes, children } as OoxmlNode;
+  // Runs hold no paragraph in most text, so the list is copied when a child changes, not before.
+  let children: OoxmlNode[] | null = null;
+  for (let index = 0; index < element.children.length; index += 1) {
+    const child = element.children[index]!;
+    const next = withFreshParaIds(child, used, seedBase, counter, hostPrefix, shadowed);
+    if (next !== child) (children ??= element.children.slice())[index] = next;
+  }
+  if (attributes === element.attributes && !children) return node;
+  return { ...element, attributes, children: children ?? element.children } as OoxmlNode;
 }
 
 function isWmlParagraphElement(node: OoxmlNode): node is OoxmlElement {
