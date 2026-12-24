@@ -81,7 +81,7 @@ export function createSelectionRangeRead(surface: () => PaginatedSurface | null)
     cached = deepFreezeValue({
       anchor: { blockId: selection.anchor.paragraphId, offset: selection.anchor.offset },
       head: { blockId: selection.head.paragraphId, offset: selection.head.offset },
-      scope: structuredClone(scope),
+      scope: scope === BODY ? BODY : structuredClone(scope),
     });
     return cached;
   }

@@ -3213,6 +3213,9 @@ export function mountPaginatedSurface(
     }
   }
 
+  /** The size that the overlay sheets have. Only a paint sets it. */
+  let sheetsSize = '';
+
   /** Paint the pages and what lies over them, unless they are held or have no viewport. */
   function paintPages(
     notifyChange: boolean,
@@ -3357,7 +3360,10 @@ export function mountPaginatedSurface(
     if (pagesLayer.style.height !== heightCss) pagesLayer.style.height = heightCss;
     if (container.style.width !== widthCss) container.style.width = widthCss;
     if (container.style.height !== heightCss) container.style.height = heightCss;
-    sizeOverlaySheets(sheets, widthCss, heightCss);
+    if (sheetsSize !== `${widthCss} ${heightCss}`) {
+      sizeOverlaySheets(sheets, widthCss, heightCss);
+      sheetsSize = `${widthCss} ${heightCss}`;
+    }
     // A peer's change keeps the reader's line, and it does not scroll to this reader's caret.
     const peerChangeOnly = readingAnchor.restore(layout, scale);
     disclosureScroll?.restore();

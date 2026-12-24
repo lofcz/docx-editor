@@ -453,7 +453,10 @@ export function semanticSelectionFromDom(
     order < 0 ? 'end' : order > 0 ? 'start' : null
   );
   const anchor = positionFromDomPoint(anchorNode, anchorOffset, root, anchorEdge);
-  const head = positionFromDomPoint(focusNode, focusOffset, root, headEdge);
+  const head =
+    anchorNode === focusNode && anchorOffset === focusOffset
+      ? anchor
+      : positionFromDomPoint(focusNode, focusOffset, root, headEdge);
   // ONE resolvable end is still an answer. A drag that starts in the body and ends in the
   // header, or the reverse, has an end the model can address; collapsing to it costs the
   // user a range they could not have edited anyway, whereas returning nothing left the model

@@ -207,6 +207,7 @@ export function createSurfaceCaret(
   // The pages' own window: an opener's timers are throttled while the opener is hidden.
   const timers = hostTimers(() => pagesLayer);
   let steadyTimer: number | null = null;
+  let movedAt = 0;
   let observedDocument: Document | null = null;
   let visibilityObserver: IntersectionObserver | null = null;
   /** The geometry last painted, so a repaint in place is told from a real move. */
@@ -323,12 +324,21 @@ export function createSurfaceCaret(
 
   /** Hold the caret solid while it is moving, then let the blink resume. */
   function markMoving(): void {
-    element.classList.add(STEADY_CLASS);
-    if (steadyTimer !== null) timers.clearTimeout(steadyTimer);
+    movedAt = Date.now();
+    if (steadyTimer === null) {
+      element.classList.add(STEADY_CLASS);
+      rest(STEADY_MS);
+    }
+  }
+
+  /** One timer for a run of keys: it runs on for as long as the last move is not old enough. */
+  function rest(ms: number): void {
     steadyTimer = timers.setTimeout(() => {
       steadyTimer = null;
-      element.classList.remove(STEADY_CLASS);
-    }, STEADY_MS);
+      const left = movedAt + STEADY_MS - Date.now();
+      if (left > 0 && left <= STEADY_MS) rest(left);
+      else element.classList.remove(STEADY_CLASS);
+    }, ms);
   }
 
   /**
