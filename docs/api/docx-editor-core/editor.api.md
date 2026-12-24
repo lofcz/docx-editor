@@ -4188,7 +4188,7 @@ export type OpenPaginatedResult = {
 };
 
 // @public
-export function openPaperPages(surface: PaginatedSurface): PaperPages;
+export function openPaperPages(surface: PaginatedSurface, options?: PaperPagesOptions): PaperPages;
 
 // @public
 export function opensBrowserContextMenu(event: MouseEvent): boolean;
@@ -4485,6 +4485,7 @@ export interface PaginatedSurface extends SurfaceBlockReservations, SurfaceConte
     navigate(command: NavigationCommand, extend?: boolean): void;
     readonly navigation: SurfaceNavigation;
     noteDisplayMark(scopeId: string): string | null;
+    noteEditPlace(place: EditPlace): void;
     notePreviewText(scopeId: string): string | null;
     notePropertiesState(): NotePropertiesStateSnapshot | null;
     observePaint(observer: SurfacePaintObserver): () => void;
@@ -4665,6 +4666,7 @@ export interface PaginatedSurfaceOptions {
     readonly onHostMoved?: (document: Document) => void;
     readonly onHyperlinkPopover?: (activation: HyperlinkActivation) => void;
     readonly onInputRefusal?: (reason: string) => void;
+    readonly onPageFault?: (fault: PageFault) => boolean | void;
     readonly onRejection?: (reason: string) => void;
     readonly onRequestBookmark?: () => boolean;
     // (undocumented)
@@ -4718,6 +4720,7 @@ export interface PaginatedSurfaceState {
     readonly contentControls: ContentControlSurfaceState;
     readonly contextTocId: string | null;
     readonly formatPainter: FormatPainterSurfaceState;
+    readonly hasAllPages: boolean;
     // (undocumented)
     readonly lastRejection: string | null;
     // (undocumented)
@@ -4795,6 +4798,18 @@ export interface PaperMarkup {
 }
 
 // @public
+export interface PaperMarkupPart extends PaperMarkup {
+    readonly count: number;
+    readonly from: number;
+    readonly pages: number;
+}
+
+// @public
+export function paperMarkupParts(pages: PaperPages, reference: (id: string) => string, input: PaperPrintOptions & {
+    readonly pagesPerPart: number;
+}): AsyncGenerator<PaperMarkupPart, void, undefined>;
+
+// @public
 export interface PaperPages {
     current(): SemanticLayout | null;
     dispose(): void;
@@ -4805,17 +4820,20 @@ export interface PaperPages {
     }): Promise<SemanticLayout>;
     setProjection(projection: PaperProjection | null): void;
     // @internal
-    settled(urgent: boolean): Promise<PaperLayout>;
-    sheetsIn(target: Document, signal?: AbortSignal): Promise<PrintSheets>;
+    settled(urgent: boolean, reader?: PaperReader): Promise<PaperLayout>;
+    sheetsIn(target: Document, signal?: AbortSignal, range?: PaperRange): Promise<PrintSheets>;
     subscribe(onChange: () => void): () => void;
 }
 
 // @public
+export interface PaperPagesOptions {
+    readonly blockInsets?: (pkg: OoxmlPackage) => ReadonlyMap<string, BlockInset>;
+}
+
+// @public
 export interface PaperPlace {
-    // (undocumented)
     readonly page: number;
-    // (undocumented)
-    readonly pages: number;
+    readonly pages: number | null;
 }
 
 // @public (undocumented)
@@ -4828,6 +4846,14 @@ export interface PaperPrintOptions {
 
 // @public
 export type PaperProjection = (pkg: OoxmlPackage) => OoxmlPackage;
+
+// @public
+export interface PaperRange {
+    // (undocumented)
+    readonly count: number;
+    // (undocumented)
+    readonly from: number;
+}
 
 // @public
 export interface PaperResource {
@@ -5320,6 +5346,9 @@ export function readSplitCellCounts(columns: string, rows: string, limits: Split
 
 // @internal
 export function readToolbarRow(bar: HTMLElement, memory: ToolbarRowMemory, itemKey: (groupId: string, itemId: string) => string): ToolbarRowReading;
+
+// @internal
+export function refreshAtRest(editor: Editor, refresh: () => void): () => void;
 
 // @public
 export interface RefreshChange {
@@ -6547,7 +6576,7 @@ export type SupportedImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'ima
 // @public
 export interface SurfaceBlockReservations {
     setBlockInsets(insets: ReadonlyMap<string, BlockInset>): void;
-    setBlockReservations(reservations: ReadonlyMap<string, number>): void;
+    setBlockReservations(reservations: ReadonlyMap<string, number>, groups?: readonly (readonly string[])[]): void;
 }
 
 // @public
@@ -6609,6 +6638,8 @@ export interface SurfaceExtent {
     readonly height: number;
     // (undocumented)
     readonly pageOffsetX: ReadonlyMap<number, number>;
+    // (undocumented)
+    readonly placement: SheetPlacement;
     // (undocumented)
     readonly width: number;
 }
@@ -6768,6 +6799,7 @@ export interface SurfaceOverlayFrame {
     readonly pageOffsetX?: ReadonlyMap<number, number>;
     // (undocumented)
     readonly pages?: ReadonlySet<number>;
+    readonly reservations?: BlockReservations;
     // (undocumented)
     readonly revision: number;
     // (undocumented)
@@ -6779,6 +6811,8 @@ export type SurfaceOverlayPainter = (frame: SurfaceOverlayFrame) => void;
 
 // @public
 export interface SurfacePaintFrame {
+    readonly fontFamily: (style: ResolvedRunStyle, text: string) => string | null;
+    readonly interim?: boolean;
     // (undocumented)
     readonly layout: SemanticLayout;
     // (undocumented)
@@ -6787,16 +6821,20 @@ export interface SurfacePaintFrame {
     readonly part: OoxmlPart;
     // (undocumented)
     readonly scale: number;
+    readonly waitingPages?: ReadonlySet<number>;
 }
 
 // @public
 export interface SurfacePaintObserver {
     // (undocumented)
     afterPaint(frame: SurfacePaintFrame): void;
+    beforeLayout?(): void;
     beforePaint?(retainedPages?: ReadonlySet<number>,
     preserveParagraphRoots?: PreserveParagraphRoots): void;
     destroyed?(): void;
+    readonly leavesWaitingPages?: boolean;
     readonly replayCurrentFrame?: boolean;
+    textPainted?(frame: SurfacePaintFrame, paragraphIds: ReadonlySet<string>): void;
 }
 
 // @public
@@ -7416,6 +7454,7 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
     reviewItems(): readonly ReviewItem[];
     revision(): number;
     revisionFor(scope: StoryScope): number | null;
+    runRevision(): number;
     save(prepared?: PreparedSave): Uint8Array;
     saveSteps(prepared?: PreparedSave): Generator<void, Uint8Array>;
     setCommentResolved(commentId: string, resolved: boolean, options?: PackageWriteOptions): boolean;
@@ -7427,6 +7466,7 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
     settingsRoot(): OoxmlElement | null;
     storyParts(): readonly OoxmlPart[];
     storyText(scope: StoryScope): string | null;
+    structureRevision(): number;
     stylesRoot(): OoxmlElement | null;
     // (undocumented)
     subscribe(onChange: (change: TreeModelChange) => void): () => void;

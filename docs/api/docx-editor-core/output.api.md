@@ -206,11 +206,12 @@ export interface PageChangeBars {
 // @internal
 export function paintedGapBetween(span: PlacedSpan, next: PlacedSpan): number;
 
-// @public
+// @public (undocumented)
 export interface PaintOptions {
     readonly activeHeaderFooterPageIndex?: number;
     readonly activeHeaderFooterRId?: string;
     readonly ariaHidden?: boolean;
+    readonly behind?: ReadonlySet<number>;
     readonly breakMarkStrings?: BreakMarkStrings;
     readonly changeBars?: ChangeBarsMode;
     readonly changeBarsToggle?: boolean;
@@ -232,13 +233,17 @@ export interface PaintOptions {
     readonly facingPages?: boolean;
     readonly fieldShading?: FieldShadingMode;
     readonly fontAlias?: (family: string) => string | undefined;
+    readonly growing?: GrowingSheet;
     // (undocumented)
     readonly imageUrlPort?: PaintImageUrlPort;
     // (undocumented)
     readonly includePartial?: boolean;
+    readonly inView?: ReadonlyMap<number, SheetBand>;
+    readonly leftOut?: ReadonlySet<number>;
     readonly materialize?: ReadonlySet<number>;
     readonly paper?: boolean;
     readonly readOnlyParagraphIds?: ReadonlySet<string>;
+    readonly resting?: ReadonlySet<number>;
     // (undocumented)
     readonly revisionKindColors?: boolean;
     // (undocumented)
@@ -253,6 +258,7 @@ export interface PaintOptions {
     readonly unsupportedOwnerPartName?: (nodeId: string) => string;
     // (undocumented)
     readonly unsupportedSource?: (nodeId: string, ownerPartName?: string) => OoxmlElement | null;
+    readonly waiting?: ReadonlySet<number>;
 }
 
 // @public

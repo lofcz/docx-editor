@@ -302,6 +302,7 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
     reviewItems(): readonly ReviewItem[];
     revision(): number;
     revisionFor(scope: StoryScope): number | null;
+    runRevision(): number;
     save(prepared?: PreparedSave): Uint8Array;
     saveSteps(prepared?: PreparedSave): Generator<void, Uint8Array>;
     setCommentResolved(commentId: string, resolved: boolean, options?: PackageWriteOptions): boolean;
@@ -313,6 +314,7 @@ export interface TreeDocxSessionView extends HeadlessDocumentView {
     settingsRoot(): OoxmlElement | null;
     storyParts(): readonly OoxmlPart[];
     storyText(scope: StoryScope): string | null;
+    structureRevision(): number;
     stylesRoot(): OoxmlElement | null;
     // (undocumented)
     subscribe(onChange: (change: TreeModelChange) => void): () => void;

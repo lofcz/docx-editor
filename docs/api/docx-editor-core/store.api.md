@@ -2923,23 +2923,33 @@ export interface LegacyTextArtContext {
 
 // @internal
 export interface LegacyTextArtProjection {
+    readonly align?: 'left' | 'right' | 'stretch';
     // (undocumented)
     readonly bold: boolean;
     // (undocumented)
     readonly fillAlpha: number;
     readonly fillHex: string | null;
     // (undocumented)
+    readonly flip?: Readonly<{
+        x: boolean;
+        y: boolean;
+    }>;
+    // (undocumented)
     readonly fontFamily: string;
+    readonly fontSizePt?: number;
+    readonly gradient?: GradientFillSpec;
+    readonly guides?: readonly TextArtGuide[];
     // (undocumented)
     readonly italic: boolean;
     readonly renderData?: unknown;
     readonly rotationDegrees: number;
     // (undocumented)
+    readonly shadow?: ShapeShadow;
+    // (undocumented)
     readonly strokeAlpha: number;
     readonly strokeHex: string | null;
     // (undocumented)
     readonly strokeWidthPt: number;
-    // (undocumented)
     readonly text: string;
     readonly trim?: true;
 }
@@ -3286,7 +3296,9 @@ export interface MetafileReplay {
 export function mintedParagraphIdentityAttributes(prefix: string, value: string): readonly OoxmlAttribute[];
 
 // @public
-export function mintParaId(seed: string, used: ReadonlySet<string>): string;
+export function mintParaId(seed: string, used: {
+    has(id: string): boolean;
+}): string;
 
 // @public
 export interface ModelChangeSummary {
@@ -4530,15 +4542,15 @@ export class PrefixAllocator {
 }
 
 // @public
+export interface PreparedSave {
+    readonly textboxHeights: readonly LaidOutVmlTextboxHeight[];
+}
+
+// @public
 export function prepareTrackedRunOrigins(part: OoxmlPart, paragraphId: string, ranges: readonly {
     readonly end: number;
     readonly start: number;
 }[]): TrackedRunOriginPreparation;
-
-// @public
-export interface PreparedSave {
-    readonly textboxHeights: readonly LaidOutVmlTextboxHeight[];
-}
 
 // @public
 export type PreservedImageMime = 'image/tiff' | 'image/x-emf' | 'image/x-wmf';
@@ -5675,6 +5687,7 @@ export function textboxStoriesInPart(part: OoxmlPart): readonly TextboxStoryRoot
 // @internal
 export interface TextboxStoryProjection {
     readonly autofit: 'none' | 'shape' | 'normal';
+    readonly chain?: TextboxChain;
     readonly chromeByVector?: true;
     readonly content: OoxmlElement;
     readonly contentNodeId: string;
@@ -5690,6 +5703,7 @@ export interface TextboxStoryProjection {
     }>;
     readonly legacyFrame?: TextboxLegacyFrame;
     readonly linesFromBottom?: true;
+    readonly link?: TextboxLink;
     readonly noWrap?: true;
     readonly shadow?: LegacyTextboxShadow;
     readonly strokeCap?: 'round' | 'square';
@@ -5698,8 +5712,10 @@ export interface TextboxStoryProjection {
     readonly strokeHex: string | null;
     readonly strokeInset?: true;
     readonly strokeWidthEmu: number;
+    readonly textHex?: string;
     readonly unpaintedStrokeWidthEmu?: number;
     readonly verticalAnchor: 'top' | 'center' | 'bottom';
+    readonly warp?: readonly TextArtGuide[];
 }
 
 // @public
@@ -6402,6 +6418,8 @@ export class TreeDocumentStore {
     get canUndo(): boolean;
     checkpoint(): TreeDocumentCheckpoint;
     closeHistoryGroup(): void;
+    // @internal
+    completeHistory(complete: (pkg: OoxmlPackage) => OoxmlPackage): void;
     // (undocumented)
     get compositionActive(): boolean;
     // @internal
@@ -6428,6 +6446,8 @@ export class TreeDocumentStore {
     transact(build: (ctx: TreeTransactionContext) => void, options?: TreeTransactOptions): TreeTransactResult;
     // (undocumented)
     undo(): TreeModelChange | null;
+    // @internal
+    undoTarget(): OoxmlPackage | null;
 }
 
 // @public
@@ -6455,6 +6475,8 @@ export interface TreeModelChange {
     readonly dependencyKeys: readonly string[];
     // (undocumented)
     readonly dirty: readonly string[];
+    // @internal
+    readonly document?: DocumentChange$1;
     // (undocumented)
     readonly fromRevision: number;
     readonly impact: ImpactClass;
@@ -6689,6 +6711,10 @@ export class TreePackageStore {
     get canRedo(): boolean;
     // (undocumented)
     get canUndo(): boolean;
+    // @internal (undocumented)
+    readonly changes: DocumentChanges;
+    // @internal
+    completeHistory(complete: (pkg: OoxmlPackage) => OoxmlPackage): TreeModelChange | null;
     compositionSessionOpen(): boolean;
     currentPackage(): OoxmlPackage;
     deleteImage(scope: StoryScope, drawingNodeId: string): ImageIntentResult;
@@ -6719,11 +6745,13 @@ export class TreePackageStore {
     replacePackageShell(pkg: OoxmlPackage): void;
     resolveStory(scope: StoryScope): StoryResolveResult;
     revisionFor(scope: StoryScope): number | null;
+    get runRevision(): number;
     // (undocumented)
     selectionForRedo(): SelectionMark | null;
     // (undocumented)
     selectionForUndo(): SelectionMark | null;
     setDrawingMetadataWithHyperlink(scope: StoryScope, drawingNodeId: string, title: string, description: string, hyperlink: string | null): ImageIntentResult;
+    get structureRevision(): number;
     // (undocumented)
     subscribe(listener: (change: TreeModelChange) => void): () => void;
     transact(scope: StoryScope, build: (ctx: TreeTransactionContext) => void, options?: Omit<TreeTransactOptions, 'story' | 'minimumImpact'>): PackageTransactResult;

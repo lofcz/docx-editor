@@ -140,8 +140,10 @@ export interface BlockInset {
 
 // @public
 export interface BlockReservations {
+    coversInCell?(paragraphId: string): boolean;
     readonly epoch: string;
     extraAfter(paragraphId: string): number;
+    groupPlaceOf?(paragraphId: string): 'inner' | 'last' | undefined;
     insetOf?(nodeId: string): BlockInset | undefined;
 }
 
@@ -1961,12 +1963,6 @@ export interface HeaderFooterStoryRecord {
     readonly fragments: readonly BlockFragmentRecord[];
     // (undocumented)
     readonly kind: 'header' | 'footer';
-    readonly pageFieldProjector?: (context: {
-        readonly format?: string;
-        readonly pageCount: number;
-        readonly pageNumber: number;
-        readonly sectionPageCount?: number;
-    }) => HeaderFooterStoryRecord;
     readonly part?: OoxmlPart;
     // (undocumented)
     readonly partName: string;
@@ -2190,7 +2186,7 @@ export function isGeometryTrustedCaretOffset(run: ShapedRun, utf16Offset: number
 // @public
 export function isHarfBuzzInitialized(): boolean;
 
-// @public
+// @public (undocumented)
 export function isIntlSegmenterAvailable(): boolean;
 
 // @public
@@ -2371,29 +2367,16 @@ export function layoutSemanticDocument(part: OoxmlPart, revision: number, option
 
 // @public
 export interface LayoutSession {
-    balanceLimit: number | null;
-    // (undocumented)
-    checkpoints: FlowCheckpoint[];
-    context: string;
-    endCursorY: number;
-    endLineCounter: number;
-    endsOpenPage: boolean;
-    // (undocumented)
-    endSpaceAfter: number;
-    // (undocumented)
-    keys: string[];
-    multi: MultiSectionLayoutState | null;
-    notePageBottomReserves: ReadonlyMap<number, number> | null;
-    notes: unknown;
-    parityDependent: boolean;
-    prepass: unknown;
+    // @internal
+    boxes?: ParagraphBoxes | null;
+    // @internal
+    prepass: SectionBlocks | null;
     // @internal
     previous: SemanticLayout | null;
-    producer?: string;
-    startLineCounter: number;
-    startPageParity: number;
     // (undocumented)
     stats: LayoutSessionStats;
+    // @internal
+    story?: StoryState | null;
 }
 
 // @public
@@ -2484,6 +2467,7 @@ export function lineEndOffset(layout: SemanticLayout, line: LineRecord): number;
 // @public
 export interface LineMarkerDrop {
     readonly markerDrop?: number;
+    readonly markerShift?: number;
 }
 
 // @public
@@ -2508,6 +2492,8 @@ export interface LineRecord extends LineEffectRoom, LineMarkerDrop {
     readonly id: string;
     readonly leading: number;
     readonly manualBreakAfter?: true;
+    // @internal
+    readonly overFloat?: true;
     // (undocumented)
     readonly range: SourceRange;
     // (undocumented)
@@ -2780,7 +2766,7 @@ export interface NoteDisplayMark {
 export function noteDisplayMarkMap(marks: readonly NoteDisplayMark[]): ReadonlyMap<number, string | null>;
 
 // @public
-export type NoteLayoutFallbackReason = 'note-count-limit' | 'note-fragment-limit' | 'note-reflow-exhausted' | 'note-height-cap'
+export type NoteLayoutFallbackReason = 'note-count-limit' | 'note-fragment-limit' | 'note-reflow-exhausted'
 /** Authored separator/continuationSeparator taller than the content column. */
 | 'note-separator-height-cap' | 'note-continuation-notice-height-cap' | 'missing-note-body' | 'dangling-note-reference';
 
@@ -2789,9 +2775,11 @@ export function noteLineIdPrefix(noteKind: NoteKind$1, noteId: number): string;
 
 // @public
 export interface NoteMarkContext {
+    readonly activeMark?: string | null;
     readonly activeNoteKey?: string;
     readonly marks: ReadonlyMap<string, string | null>;
     readonly measureSeparatorMarkers?: true;
+    readonly repeats?: ReadonlyMap<string, string | null>;
     readonly reservedMarkText?: string;
 }
 
@@ -2821,6 +2809,7 @@ export interface NoteSeparatorLayout {
     readonly ruleBox?: LayoutBox;
     readonly ruleColor?: string | null;
     readonly ruleStyle?: NoteSeparatorRuleStyle;
+    readonly spaceAfter?: number;
     readonly synthetic: boolean;
 }
 
@@ -2853,7 +2842,6 @@ export interface NotesLayoutInput {
     // (undocumented)
     readonly footnotesPart: OoxmlPart | null;
     readonly lineGridPitchBySection?: readonly (number | undefined)[];
-    readonly linkRelsEpoch?: string;
     // @internal
     readonly listedSpecialFootnoteIds?: readonly number[];
     // (undocumented)
@@ -3303,7 +3291,7 @@ export interface ParagraphFragmentRecord {
 }
 
 // @public
-export function paragraphFragmentsOf(page: PageRecord, includeHeaderRepeats?: boolean): ParagraphFragmentRecord[];
+export function paragraphFragmentsOf(page: Pick<PageRecord, 'fragments'>, includeHeaderRepeats?: boolean): ParagraphFragmentRecord[];
 
 // @public (undocumented)
 export function paragraphFragmentsOfBlocks(blocks: readonly BlockFragmentRecord[], includeHeaderRepeats?: boolean): ParagraphFragmentRecord[];
@@ -3579,6 +3567,7 @@ textBox?: boolean): SemanticTableStructure | null;
 export interface RefFieldContext {
     autonumValueOf?(anchorId: string): string | null;
     liveValueOf(anchorId: string, spec: RefFieldSpec): string | null;
+    readonly notesToken?: string;
     pageRefProjectionOf?(anchorId: string, spec: RefFieldSpec): PageRefFieldProjection | null;
     tokenForParagraph(paragraphId: string): string;
     readonly valuesToken: string;
@@ -4418,9 +4407,6 @@ export interface SemanticLayoutOptions {
     readonly defaultTabStopPt?: number;
     readonly displayMode?: RevisionDisplayMode;
     readonly documentProperties?: DocumentProperties;
-    readonly drawingExclusionConverged?: boolean;
-    readonly drawingExclusionPass?: number;
-    readonly drawingExclusionZonesByPage?: ReadonlyMap<number, readonly ExclusionZone[]>;
     readonly drawingLayoutEpoch?: string;
     // @deprecated (undocumented)
     readonly drawingLayoutToken?: string;
@@ -4445,6 +4431,9 @@ export interface SemanticLayoutOptions {
     readonly noteMarks?: NoteMarkContext;
     readonly notes?: NotesLayoutInput;
     readonly numberingIndex?: NumberingIndex;
+    readonly onPageFault?: (fault: PageFault) => boolean | void;
+    // @internal
+    readonly pageAfterView?: () => number | undefined;
     readonly pageMarginSettings?: Pick<PageMarginSettings, 'mirrorMargins' | 'gutterAtTop'>;
     readonly paragraphLineUnitPt?: number;
     readonly producer?: string;
@@ -4457,7 +4446,6 @@ export interface SemanticLayoutOptions {
     readonly revisionAuthorFilter?: RevisionAuthorFilter;
     readonly sectionColumns?: SectionColumns;
     readonly sectionFurniture?: readonly (PageFurniture | undefined)[];
-    readonly sectionPageBorders?: SectionPageBorders;
     readonly session?: LayoutSession;
     // @internal
     readonly showFieldCodes?: boolean;
@@ -4539,6 +4527,7 @@ export interface SemanticSelection {
 // @public
 export interface SemanticSpanVisit {
     readonly absoluteBox: LayoutBox;
+    readonly automaticText?: string;
     // (undocumented)
     readonly line: LineRecord;
     // (undocumented)
@@ -5074,7 +5063,7 @@ export function standInFontResolver(read: FallbackFaceReader): FallbackFontResol
 export function standInLineBox(canonical: string, target: string): FallbackLineBox | undefined;
 
 // @public
-export function storyBlocks(part: OoxmlPart, displayMode?: RevisionDisplayMode, authorFilter?: RevisionAuthorFilter, styles?: StyleCascadeTable, numberingIndex?: NumberingIndex): OoxmlElement[];
+export function storyBlocks(part: OoxmlPart, displayMode?: RevisionDisplayMode, revisionFilter?: RevisionAuthorFilter, styles?: StyleCascadeTable, numberingIndex?: NumberingIndex): OoxmlElement[];
 
 // @public
 export interface StoryDrawingContext extends StoryParagraphFragmentContext {
@@ -5211,11 +5200,13 @@ export interface StyleSpanRecord extends SpanPaintMetrics {
     readonly equation?: EquationSpanRecord;
     readonly fieldAtom?: FieldAtomMarker;
     readonly fontSlot?: FontSlot;
+    readonly guided?: GuidedText;
     readonly inlineWidget?: InlineWidgetSpanRecord;
     readonly lineEndWhitespace?: true;
     readonly link?: SpanLinkRecord;
     readonly noteNav?: {
         readonly direction: 'to-note' | 'to-body';
+        readonly reference?: string;
         readonly scopeId: string;
     };
     readonly noteSeparator?: 'separator' | 'continuationSeparator';
@@ -5626,6 +5617,7 @@ export interface TextboxStoryLayout {
     readonly fillHex: string | null;
     readonly flowHeight: number;
     readonly fragments: readonly BlockFragmentRecord[];
+    readonly linkedStoryId?: string;
     readonly outline?: TextboxOutlineProjection;
     readonly overflowVisible?: true;
     readonly shadow?: Readonly<{
@@ -5640,6 +5632,8 @@ export interface TextboxStoryLayout {
     readonly strokeDashPt?: readonly number[];
     readonly strokeHex: string | null;
     readonly strokeWidthPt: number;
+    readonly textHex?: string;
+    readonly warp?: TextboxWarp;
 }
 
 // @public

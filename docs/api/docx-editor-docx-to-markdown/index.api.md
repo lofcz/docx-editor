@@ -197,7 +197,7 @@ export type DrawingVerticalReferenceFrame = 'bottomMargin' | 'insideMargin' | 'l
 
 // @public
 export interface ExportContentWarning {
-    readonly code: 'legacy-textbox' | 'legacy-drawing' | 'scan-limit' | 'unsupported-style-separator' | 'hyphenation-patterns-unavailable';
+    readonly code: 'legacy-textbox' | 'legacy-drawing' | 'scan-limit' | 'unsupported-style-separator' | 'hyphenation-patterns-unavailable' | 'page-fault';
     readonly partName: string;
 }
 
@@ -936,9 +936,16 @@ export function openDocumentForExport(source: ExportDocumentSource, options?: Op
 
 // @public
 export interface OpenDocumentForExportOptions {
+    // @internal
+    readonly blockInsets?: (pkg: OoxmlPackage) => ReadonlyMap<string, BlockInset>;
     readonly convertPreservedImage?: PreservedImageConverter;
     readonly defaultLanguage?: string;
     readonly displayMode?: ReviewDisplayMode;
+    // @internal
+    readonly early?: {
+        readonly show: (layout: SemanticLayout) => void;
+        readonly through: () => number | undefined;
+    };
     readonly fieldDate?: Date;
     readonly imageDecodePort?: ImageDecodePort;
     readonly measurer?: TextMeasurer;
@@ -949,6 +956,8 @@ export interface OpenDocumentForExportOptions {
     readonly resourceTimeoutMs?: number;
     readonly reuseAcrossRevisions?: boolean;
     readonly revisionAuthorSlots?: Readonly<Record<string, number>>;
+    // @internal
+    readonly revisionFilter?: RevisionAuthorFilter;
     readonly revisionMarkup?: RevisionMarkupOptions;
     readonly signal?: AbortSignal;
     // @internal
@@ -1357,6 +1366,7 @@ export interface TextboxStoryLayout {
     readonly fillHex: string | null;
     readonly flowHeight: number;
     readonly fragments: readonly BlockFragmentRecord[];
+    readonly linkedStoryId?: string;
     readonly outline?: TextboxOutlineProjection;
     readonly overflowVisible?: true;
     readonly shadow?: Readonly<{
@@ -1371,6 +1381,8 @@ export interface TextboxStoryLayout {
     readonly strokeDashPt?: readonly number[];
     readonly strokeHex: string | null;
     readonly strokeWidthPt: number;
+    readonly textHex?: string;
+    readonly warp?: TextboxWarp;
 }
 
 // @public

@@ -1925,7 +1925,7 @@ export interface DiagnosticBase {
 export function diagnosticCauses(): readonly string[];
 
 // @public
-export type DiagnosticCode = DocumentOpenDiagnosticCode | DocumentSaveDiagnosticCode | EditDiagnosticCode | ReviewDiagnosticCode | FontDiagnosticCode | HistoryDiagnosticCode | CustomNodeDiagnosticCode | PerformanceDiagnosticCode | HyphenationDiagnosticCode | CollaborationDiagnosticCode;
+export type DiagnosticCode = DocumentOpenDiagnosticCode | DocumentSaveDiagnosticCode | EditDiagnosticCode | ReviewDiagnosticCode | FontDiagnosticCode | HistoryDiagnosticCode | CustomNodeDiagnosticCode | PerformanceDiagnosticCode | HyphenationDiagnosticCode | LayoutDiagnosticCode | CollaborationDiagnosticCode;
 
 // @public
 export function diagnosticCodeOfRefusal(reason: string, execCode?: ExecErrorCode): EditDiagnosticCode;
@@ -2950,7 +2950,7 @@ export type EditorCommandShape<T> = {
 };
 
 // @public
-export type EditorDiagnostic = DocumentOpenDiagnostic | EditRejectedDiagnostic | ReviewSkippedDiagnostic | FontFailedDiagnostic | HistoryDiagnosticEvent | CustomNodeDiagnosticEvent | HyphenationDiagnosticEvent | CollaborationStatusDiagnostic | CollaborationParticipantsDiagnostic | PerformanceDiagnostic | DocumentSaveDiagnostic | SessionDiagnostic;
+export type EditorDiagnostic = DocumentOpenDiagnostic | EditRejectedDiagnostic | ReviewSkippedDiagnostic | FontFailedDiagnostic | HistoryDiagnosticEvent | CustomNodeDiagnosticEvent | HyphenationDiagnosticEvent | LayoutDiagnosticEvent | CollaborationStatusDiagnostic | CollaborationParticipantsDiagnostic | PerformanceDiagnostic | DocumentSaveDiagnostic | SessionDiagnostic;
 
 // @public
 export type EditorDiagnosticKind = EditorDiagnostic['kind'];
@@ -3406,6 +3406,7 @@ export interface EditorSnapshot {
     readonly openFailure?: DocumentOpenFailure | null;
     // (undocumented)
     readonly page: {
+        readonly complete?: boolean;
         readonly current: number;
         readonly total: number;
     };
@@ -4294,6 +4295,22 @@ export function isChromePrintShortcut(event: KeyboardEvent): boolean;
 
 // @public
 export function isFontResolver(value: unknown): value is MarkedFontResolver;
+
+// @public
+export type LayoutDiagnosticCode = 'layout.page-fault';
+
+// @public
+export interface LayoutDiagnosticEvent extends DiagnosticBase {
+    readonly block: 'paragraph' | 'table' | 'carried';
+    readonly cause: string;
+    // (undocumented)
+    readonly code: LayoutDiagnosticCode;
+    // (undocumented)
+    readonly errorName?: DiagnosticErrorName;
+    // (undocumented)
+    readonly kind: 'layout';
+    readonly remedy: 'floats-move-nothing' | 'text-alone' | 'page-cut-short' | 'block-passed-over';
+}
 
 // @public
 export interface ListMarkerFormat {
@@ -5734,7 +5751,7 @@ export type SupportedImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'ima
 // @public
 export interface SurfaceBlockReservations {
     setBlockInsets(insets: ReadonlyMap<string, BlockInset>): void;
-    setBlockReservations(reservations: ReadonlyMap<string, number>): void;
+    setBlockReservations(reservations: ReadonlyMap<string, number>, groups?: readonly (readonly string[])[]): void;
 }
 
 // @public
