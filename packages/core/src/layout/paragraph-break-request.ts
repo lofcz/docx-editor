@@ -248,6 +248,7 @@ function compatibilityFlowRules(mode: number | undefined): ReturnType<typeof flo
 function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly PendingLine[] {
   const { formatting, styleCascade } = request;
   const justified = paragraphAlignment(formatting.props) === 'both';
+  const rules = compatibilityFlowRules(request.compatibilityMode);
   return breakParagraph(
     request.paragraph,
     request.paragraphId,
@@ -262,6 +263,8 @@ function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly P
     styleCascade
       ? (inherited, direct) => cascadeRunProperties(inherited, direct, styleCascade)
       : undefined,
+    // One copy, and then plain keys: a spread behind other keys, also of nothing, is a call of its
+    // own, and this runs for each paragraph.
     {
       ...request.flow,
       paragraphRtl: paragraphIsRtl(formatting.props),
@@ -271,8 +274,14 @@ function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly P
         styleCascade?.typography
       ),
       hyphenation: paragraphHyphenation(styleCascade, formatting.props),
-      ...compatibilityFlowRules(request.compatibilityMode),
-      ...(centersLineRuns(formatting.props) ? { centersLineRuns: true } : {}),
+      leftTabsPastMargin: rules.leftTabsPastMargin,
+      alignedTabsPastIndent: rules.alignedTabsPastIndent,
+      edgeStopKeepsTrailingTabs: rules.edgeStopKeepsTrailingTabs,
+      customStopPastMarginOpensLine: rules.customStopPastMarginOpensLine,
+      inlineObjectsBesideFloats: rules.inlineObjectsBesideFloats,
+      largestWrapTieLeft: rules.largestWrapTieLeft,
+      koreanHangingLineFills: rules.koreanHangingLineFills,
+      centersLineRuns: centersLineRuns(formatting.props) || request.flow.centersLineRuns,
       cjkPunctuationFit: justified,
       justified,
       lineSpacing:
@@ -288,9 +297,10 @@ function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly P
         request.flow?.cellAnchorScope?.inTableCell
       ),
       equationCacheToken: request.producer,
-      ...(styleCascade ? { themeFonts: styleCascade.themeFonts } : {}),
+      themeFonts: styleCascade?.themeFonts,
       markRunProperties: formatting.markRunProperties,
-      ...(styleCascade?.pageBreakMarkOnNextPage ? { pageBreakMarkOnNextPage: true } : {}),
+      pageBreakMarkOnNextPage:
+        styleCascade?.pageBreakMarkOnNextPage || request.flow.pageBreakMarkOnNextPage,
     }
   );
 }

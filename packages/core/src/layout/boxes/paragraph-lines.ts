@@ -54,6 +54,7 @@ export function paragraphLinesRequest(
 ): Omit<ParagraphBreakRequest, 'cache' | 'cacheKey'> {
   const { options, authorFilter, refFields } = context;
   const { paragraph, indent, available } = entry;
+  const { contentLeft, contentRight } = bodyContentBounds(indent, available, columnWidth);
   return {
     bodyLineUnit: options.paragraphLineUnitPt ?? null,
     compatibilityMode: options.compatibilityMode,
@@ -73,13 +74,14 @@ export function paragraphLinesRequest(
       ...bodyParagraphOptionFlow(paragraph, options),
       // Body flow: an empty-cache page field paints a placeholder finalize substitutes per page.
       bodyPageFields: context.bodyPageFields,
-      ...(refFields ? { refFields } : {}),
+      refFields,
       displayMode: context.displayMode,
-      ...(authorFilter ? { revisionAuthorFilter: authorFilter } : {}),
+      revisionAuthorFilter: authorFilter,
       ...inlineDrawingFlow(options.inlineDrawingLayout, context.hostedStory),
       ...framedParagraphFlow(entry.frame !== undefined),
-      ...bodyContentBounds(indent, available, columnWidth),
-      ...(place ? bodyParagraphPlacementFlow(place) : {}),
+      contentLeft,
+      contentRight,
+      ...(place ? bodyParagraphPlacementFlow(place) : undefined),
     },
   };
 }

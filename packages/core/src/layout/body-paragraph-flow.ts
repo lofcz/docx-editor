@@ -41,14 +41,14 @@ export function bodyParagraphOptionFlow(
 ): Partial<ParagraphFlowOptions> & Pick<TocParagraphFlowOptions, 'tocLinkStyleRanges'> {
   return {
     columnBreaksEndColumns: true,
-    ...(hidesEmptyLine(paragraph.id, options) ? { suppressEmptyPlaceholderLine: true } : {}),
-    ...(options.projectLink ? { projectLink: options.projectLink } : {}),
-    ...(options.projectFieldLink ? { projectFieldLink: options.projectFieldLink } : {}),
+    suppressEmptyPlaceholderLine: hidesEmptyLine(paragraph.id, options) || undefined,
+    projectLink: options.projectLink,
+    projectFieldLink: options.projectFieldLink,
     showFieldCodes: options.showFieldCodes,
     fieldCodeRanges: styleSeparatorRanges(paragraph, options.fieldCodeRanges),
     tocLinkStyleRanges: tocLinkRangesOf(paragraph, options.tocLinkStyleRanges),
-    ...(options.documentProperties ? { documentProperties: options.documentProperties } : {}),
-    ...(options.noteMarks ? { noteMarks: options.noteMarks } : {}),
+    documentProperties: options.documentProperties,
+    noteMarks: options.noteMarks,
   };
 }
 
