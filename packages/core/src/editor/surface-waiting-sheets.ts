@@ -15,7 +15,8 @@
 //
 // A finished sheet that the view leaves rests: it stays in the page, and nobody paints it. A jump
 // back finds it there and paints nothing: the sheets around it follow in a step after the frame
-// that shows it. The sheets that were near the view last rest, up to a bound.
+// that shows it. The sheets that were near the view last rest, up to a bound. Those that a scroll
+// leaves no room for go in the step after its frame.
 //
 // While the writer rests, the sheets that are missing under that bound are built in the same steps,
 // the nearest first, and stale ones are brought up to date. Then a first jump finds its sheet as
@@ -136,6 +137,8 @@ export function createWaitingSheets(deps: {
   let missing = false;
   /** The view shows sheets that stood, and no paint has looked at those around them yet. */
   let around = false;
+  /** More sheets stay than there is room for. The next step takes the surplus away. */
+  let crowded = false;
   /** Ids of the sheets that show a part of their blocks. */
   const unfinished = new Set<string>();
   /** Ids of the sheets that stand behind their new text until the view leaves. */
@@ -163,7 +166,7 @@ export function createWaitingSheets(deps: {
   let weight = WEIGHT.first;
   let builtMs = 0;
 
-  const any = (): boolean => missing || owed.length > 0 || (step && restBuilds);
+  const any = (): boolean => missing || crowded || owed.length > 0 || (step && restBuilds);
   const stop = (): void => {
     cancel?.();
     cancel = null;
@@ -185,7 +188,7 @@ export function createWaitingSheets(deps: {
   }
   function viewNeedsMore(): boolean {
     const isOpen = [...unfinished].some((id) => !away.has(id));
-    return around || isOpen || (readerMoved && (missing || owed.length > 0));
+    return around || crowded || isOpen || (readerMoved && (missing || owed.length > 0));
   }
   function afterFrame(): void {
     if (cancel) return;
@@ -236,7 +239,8 @@ export function createWaitingSheets(deps: {
     built,
     now,
     near,
-  }: Pick<SplitInput, 'before' | 'built' | 'now' | 'near'>): {
+    scrolled,
+  }: Pick<SplitInput, 'before' | 'built' | 'now' | 'near' | 'scrolled'>): {
     readonly resting: Set<number>;
     /** Those that show a part, the latest first: the view left them, or the rest has begun them. */
     readonly begun: readonly number[];
@@ -248,6 +252,9 @@ export function createWaitingSheets(deps: {
     const begun: number[] = [];
     let room = KEPT_WEIGHT;
     let width = 0;
+    // The reader waits for the sheet that comes into view, not for others to go.
+    const canExceed = scrolled !== null && !step;
+    crowded = false;
     // The first paint, and each one that leaves nothing for later, builds sheets without a word here.
     for (const index of built) {
       const id = before.page(index)?.id;
@@ -269,7 +276,7 @@ export function createWaitingSheets(deps: {
       const weighs = page ? sheetWeight(page.record) : 0;
       if (
         stands &&
-        weighs <= room &&
+        (weighs <= room || canExceed) &&
         was.index === page?.index &&
         was.top === page.top &&
         // A sheet in landscape must not widen the page around portrait ones.
@@ -277,6 +284,7 @@ export function createWaitingSheets(deps: {
       ) {
         if (unfinished.has(id)) begun.push(page.index);
         else resting.add(page.index);
+        crowded ||= weighs > room;
         room -= weighs;
       } else recent.delete(id);
     }
@@ -299,6 +307,7 @@ export function createWaitingSheets(deps: {
     owed = [];
     missing = false;
     around = false;
+    crowded = false;
     away = new Set();
     laidOut = null;
     earlier = null;
@@ -315,7 +324,7 @@ export function createWaitingSheets(deps: {
     any,
     partial: () => [...brought.keys()].some((index) => waiting.has(index)),
     split({ before, built, now, near, inView, scrolled, down, leaves, settled }) {
-      const { resting, begun, room, width } = restingOf({ before, built, now, near });
+      const { resting, begun, room, width } = restingOf({ before, built, now, near, scrolled });
       around = false;
       const painted = new Set<number>();
       const left = new Set<number>();

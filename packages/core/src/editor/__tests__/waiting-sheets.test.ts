@@ -474,6 +474,41 @@ test('a long document keeps the sheets that were seen last, up to a bound', asyn
   for (const index of [5, 45]) expect(kept).not.toContain(index);
 });
 
+test('a jump takes no sheet away before its frame, and the bound holds after it', async () => {
+  let sheets: (index: number) => HTMLElement | null = () => null;
+  const standing = () =>
+    Array.from({ length: 45 }, (_, index) => index).filter(
+      (index) => sheets(index)?.dataset.materialized === 'true'
+    );
+  const frames: number[][] = [];
+  const { goTo, sheet, built, wrong } = mount(
+    { leavesWaitingPages: true, beforePaint() {}, afterPaint: () => void frames.push(standing()) },
+    1500
+  );
+  sheets = sheet;
+  for (const index of [5, 40, 10]) {
+    goTo(index);
+    await built(index);
+    await built(index + 1);
+  }
+  const settled = async () => {
+    for (let last = -1; last !== frames.length; await pause(450)) last = frames.length;
+  };
+  await settled();
+  const before = standing();
+  expect(before.length).toBeGreaterThan(8);
+  expect(before).not.toContain(30);
+  frames.length = 0;
+  goTo(30);
+  for (let step = 0; step < 200 && frames.length === 0; step += 1) await pause(1);
+  expect(frames[0]).toEqual([...before, 30].sort((left, right) => left - right));
+  expect(wrong()).toBe(null);
+  await built(30);
+  await settled();
+  expect(standing().length).toBeLessThanOrEqual(13);
+  expect(standing()).toContain(30);
+}, 60_000);
+
 test('a paint that must repaint every sheet names none as waiting', async () => {
   const frames: (ReadonlySet<number> | undefined)[] = [];
   const kept: number[][] = [];
