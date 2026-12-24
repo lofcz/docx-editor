@@ -18,7 +18,7 @@ export type PreparedBlock =
       readonly kind: 'paragraph';
       readonly frame?: ParagraphFrame;
       readonly paragraph: OoxmlElement;
-      readonly props: OoxmlProperty[];
+      readonly props: readonly OoxmlProperty[];
       readonly indent: { left: number; right: number; hanging: number; firstLine: number };
       readonly available: number;
       readonly alignment: Alignment;

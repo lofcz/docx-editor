@@ -5,6 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readOoxmlPart, type OoxmlElement } from '@docx-editor.dev/core/store';
 import { createFixedMeasurer } from '../fixed-measurer.ts';
+import { prepareParagraphBreakInputs } from '../paragraph-break-request.ts';
 import { paragraphMarkStyles } from '../paragraph-mark-styles.ts';
 import {
   cascadeBodyParagraph,
@@ -75,6 +76,25 @@ describe('paragraph style levels shared by body paragraphs', () => {
     const rebuilt = resolveParagraphLayoutInputs(a!, 400, styles());
     expect(rebuilt.inheritedRunProperties).not.toBe(first.inheritedRunProperties);
     expect(rebuilt.inheritedRunProperties).toEqual(first.inheritedRunProperties);
+  });
+
+  test('paragraphs with the same own formatting share all that follows from it', () => {
+    const table = styles();
+    const own = (jc: string) =>
+      `<w:p><w:pPr><w:pStyle w:val="Boxed"/><w:jc w:val="${jc}"/>` +
+      `<w:rPr><w:sz w:val="30"/></w:rPr></w:pPr></w:p>`;
+    const [a, b, other] = paragraphs(own('center') + own('center') + own('right')).map(
+      (paragraph) => resolveParagraphLayoutInputs(paragraph, 400, table)
+    );
+    expect(b!.props).toBe(a!.props);
+    expect(b!.markRunProperties).toBe(a!.markRunProperties);
+    expect(other!.props).not.toBe(a!.props);
+    expect([a!.alignment, other!.alignment]).toEqual(['center', 'right']);
+    const none = { listToken: undefined, hostedListToken: '', refToken: '' };
+    const inputs = prepareParagraphBreakInputs(a!, 36, none);
+    expect(prepareParagraphBreakInputs(b!, 36, none)).toBe(inputs);
+    expect(prepareParagraphBreakInputs(b!, 72, none)).not.toEqual(inputs);
+    expect(prepareParagraphBreakInputs(b!, 36, { ...none, refToken: 'r' })).not.toEqual(inputs);
   });
 
   test('direct tabs, borders and mark properties fold over the shared levels', () => {

@@ -27,7 +27,6 @@ import { cascadeCompatibility } from './compatibility/cascade-compatibility.ts';
 import {
   canonicalOoxmlFingerprint,
   displayMathAlignment,
-  twipsToPoints,
   type OoxmlElement,
   type OoxmlNode,
 } from '@docx-editor.dev/core/store';
@@ -38,16 +37,11 @@ import { rowEndMarkToken } from './row-end-mark-style.ts';
 import { defaultsTypography, type CjkTypographySettings } from './cjk-typography.ts';
 import { typographyUnderCompatibility } from './typography-compatibility.ts';
 import {
-  indentTwips,
-  paragraphAlignment,
-  paragraphIndent,
   propertiesOf,
   type Alignment,
 } from './paragraph-flow.ts';
 import {
   cascadedParagraphBorders,
-  paragraphContextualSpacing,
-  paragraphLineSpacing,
   paragraphSpacing,
   type ParagraphBorderEdge,
   type ParagraphBorders,
@@ -55,7 +49,6 @@ import {
   type ParagraphSpacing,
   cascadeLineSpacingFlags,
 } from './paragraph-style.ts';
-import { paragraphShading } from './ooxml-shading.ts';
 import { cascadedTabStops, tabStopsFingerprint, type ResolvedTabStops } from './paragraph-tabs.ts';
 import { withNumberingTabRule } from './numbering-tab-rule.ts';
 import {
@@ -72,6 +65,7 @@ import {
   applyParagraphAppearanceDefaults,
 } from './paragraph-appearance.ts';
 import { characterStyleRunProperties, styleChain, styleIdFromProps } from './style-chain.ts';
+import { paragraphPropertyFacts } from './paragraph-property-facts.ts';
 import { resolveParagraphOutlineLevel } from './paragraph-outline-level.ts';
 import { tableStyleStatesTypography } from './table-style-compatibility.ts';
 import { autoHyphenationFromSettings, type AutoHyphenationSettings } from './auto-hyphenation.ts';
@@ -727,8 +721,14 @@ export function cascadeRunProperties(
 
 /** Everything the line breaker needs about one paragraph, already cascaded and converted. */
 export interface ParagraphLayoutInputs {
-  readonly props: OoxmlProperty[];
-  readonly indent: { left: number; right: number; hanging: number; firstLine: number };
+  /** Paragraphs with the same formatting can share this list: never change it. */
+  readonly props: readonly OoxmlProperty[];
+  readonly indent: {
+    readonly left: number;
+    readonly right: number;
+    readonly hanging: number;
+    readonly firstLine: number;
+  };
   readonly available: number;
   readonly alignment: Alignment;
   readonly spacing: ParagraphSpacing;
@@ -804,7 +804,7 @@ export function resolveParagraphLayoutInputs(
     cascaded?.paragraphPropertyNodes ??
     [numberingPPr, pPr].filter((node): node is OoxmlElement => node !== undefined);
   const props = cascaded
-    ? [...cascaded.paragraphProperties]
+    ? cascaded.paragraphProperties
     : [...propertiesOf(numberingPPr), ...propertiesOf(pPr)];
   // Content vs mark: with a styles table, `cascaded.runProperties` is content-only and
   // `markRunProperties` carries direct `w:pPr/w:rPr`. Without styles, there is no style
@@ -817,45 +817,15 @@ export function resolveParagraphLayoutInputs(
   const markRunProperties =
     cascaded?.markRunProperties ??
     propertiesOf(findRunProperties(pPr && isElement(pPr) ? pPr : undefined));
-  const baseIndent = paragraphIndent(props);
-  let hanging = 0;
-  let firstLine = 0;
-  if (listItem) {
-    hanging = listItem.indent.hanging;
-    firstLine = listItem.indent.firstLine;
-  } else {
-    for (const property of props) {
-      if (property.localName !== 'ind') continue;
-      // Both go through the clamp `w:left`/`w:right` already use. `w:ind` is
-      // attacker-controlled, and these two were the only indent attributes reaching
-      // geometry unbounded — `w:hanging="999999999"` resolved to 50,000,000pt.
-      const h = indentTwips(property.attributes?.hanging);
-      const f = indentTwips(property.attributes?.firstLine);
-      // `w:hanging` and `w:firstLine` are mutually exclusive spellings of one offset.
-      // Either stated attribute replaces both; otherwise an inherited hanging may survive
-      // firstLine="0" and shift body text into the margin. An ind with neither keeps the offset.
-      if (
-        property.attributes?.hanging !== undefined ||
-        property.attributes?.firstLine !== undefined
-      ) {
-        // `w:hanging` is `ST_TwipsMeasure`, unsigned: a negative one is not a measurement.
-        hanging = h !== null ? Math.max(0, twipsToPoints(h)) : 0;
-        // `w:firstLine` is DECLARED unsigned, but the layout model keeps one SIGNED first-line
-        // indent and the numbering reader already reads it that way (`numbering-index.ts`).
-        // Flattening a negative to zero here rendered a body paragraph flush where it should
-        // render a hanging, and made the two readers disagree about the same attribute.
-        firstLine = f !== null ? twipsToPoints(f) : 0;
-      }
-    }
-  }
+  const said = paragraphPropertyFacts(props);
   const indent = listItem
     ? {
         left: listItem.indent.left,
         right: listItem.indent.right,
-        hanging,
-        firstLine,
+        hanging: listItem.indent.hanging,
+        firstLine: listItem.indent.firstLine,
       }
-    : { left: baseIndent.left, right: baseIndent.right, hanging, firstLine };
+    : said.indent;
   const separatorMembers = styleSeparatorMembersOf(paragraph);
   const lastMember = separatorMembers?.at(-1)?.paragraph;
   const lastInputs = lastMember
@@ -878,7 +848,7 @@ export function resolveParagraphLayoutInputs(
     props,
     indent,
     available: Math.max(1, contentWidth - indent.left - indent.right),
-    alignment: displayMathAlignment(paragraph) ?? paragraphAlignment(props),
+    alignment: displayMathAlignment(paragraph) ?? said.alignment,
     spacing: {
       ...paragraphSpacing(props, {
         inList: listItem !== undefined,
@@ -890,7 +860,7 @@ export function resolveParagraphLayoutInputs(
     },
     lineSpacing: withLineGrid(
       {
-        ...paragraphLineSpacing(props),
+        ...said.lineSpacing,
         ...cascadeLineSpacingFlags(styleCascade),
       },
       props,
@@ -898,12 +868,12 @@ export function resolveParagraphLayoutInputs(
       inTableCell,
       styleCascade?.adjustLineHeightInTable === true
     ),
-    contextualSpacing: paragraphContextualSpacing(props),
+    contextualSpacing: said.contextualSpacing,
     styleId,
     outlineLevel,
     bottomBorder: borders.bottom,
     borders,
-    shading: paragraphShading(props),
+    shading: said.shading,
     inheritedRunProperties,
     markRunProperties: lastInputs?.markRunProperties ?? markRunProperties,
     tabStops,

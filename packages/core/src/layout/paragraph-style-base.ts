@@ -3,6 +3,7 @@ import type { OoxmlProperty } from '../store/store/tree-op-types.ts';
 import { inheritedNumberingProperties, numberingTier } from './numbering-level-tier.ts';
 import { withNumberingTabRule } from './numbering-tab-rule.ts';
 import { propertiesOf } from './paragraph-flow.ts';
+import { propertiesToken } from './property-token.ts';
 import { paragraphMarkRunProperties } from './paragraph-mark-run.ts';
 import { cascadedParagraphBorders, type ParagraphBorders } from './paragraph-style.ts';
 import { cascadedTabStops, tabStopsFingerprint, type ResolvedTabStops } from './paragraph-tabs.ts';
@@ -47,6 +48,17 @@ export interface ParagraphStyleBase {
    * (`CT_Tabs`, §17.3.1.38).
    */
   readonly tabs: () => { readonly stops: ResolvedTabStops; readonly token: string };
+  /**
+   * `inherited` with the paragraph's own properties behind it. Paragraphs of the style with the
+   * same own properties share the list, so what a list says is read once
+   * (`paragraph-property-facts.ts`).
+   */
+  readonly withOwn: (
+    inherited: readonly OoxmlProperty[],
+    own: readonly OoxmlProperty[]
+  ) => readonly OoxmlProperty[];
+  /** The mark's properties with the mark's own ones on top, shared in the same way. */
+  readonly markWithOwn: (own: readonly OoxmlProperty[]) => readonly OoxmlProperty[];
   /** Borders folded over `paragraphPropertyNodes`, for a `w:pPr` with no `w:pBdr` (CT_PBdr, §17.3.1.24). */
   readonly borders: () => ParagraphBorders;
 }
@@ -60,6 +72,31 @@ const bases = new WeakMap<StyleCascadeTable, Map<string | null, ParagraphStyleBa
 function lazy<T>(compute: () => T): () => T {
   let value: { readonly value: T } | undefined;
   return () => (value ??= { value: compute() }).value;
+}
+
+/** Different sets of own properties that a style remembers. A document has a handful. */
+const MAX_OWN_LISTS = 256;
+
+/** One list for equal `own` properties on top of the same `below`. */
+function sharedLists(
+  join: (
+    below: readonly OoxmlProperty[],
+    own: readonly OoxmlProperty[]
+  ) => readonly OoxmlProperty[]
+) {
+  const lists = new Map<
+    string,
+    { readonly below: readonly OoxmlProperty[]; readonly list: readonly OoxmlProperty[] }
+  >();
+  return (below: readonly OoxmlProperty[], own: readonly OoxmlProperty[]) => {
+    const token = propertiesToken(own);
+    const known = lists.get(token);
+    if (known?.below === below) return known.list;
+    if (lists.size >= MAX_OWN_LISTS) lists.clear();
+    const list = join(below, own);
+    lists.set(token, { below, list });
+    return list;
+  };
 }
 
 /** Shared style levels for a paragraph without a table style or numbering level. */
@@ -93,8 +130,15 @@ export function paragraphStyleBase(
     ...table.docDefaultsParagraph,
     ...chain.flatMap((style) => style.paragraphProperties),
   ];
+  const ownMark = sharedLists((below, own) =>
+    paragraphMarkRunProperties(table, below, own, (props) =>
+      applyLigatureCompatibility(props, table.disableOptionalLigatures)
+    )
+  );
   const base: ParagraphStyleBase = {
     chain,
+    withOwn: sharedLists((below, own) => [...below, ...own]),
+    markWithOwn: (own) => ownMark(combinedRunProperties, own),
     inheritedParagraphProperties,
     inheritedForNumbering: inheritedNumberingProperties(chain, inheritedParagraphProperties),
     paragraphPropertyNodes,
@@ -173,7 +217,7 @@ export function cascadeBodyParagraph(
     findRunProperties(directPPr && isElement(directPPr) ? directPPr : undefined)
   );
   const cascaded: CascadedParagraphFormatting = {
-    paragraphProperties: directProps.length === 0 ? inherited : [...inherited, ...directProps],
+    paragraphProperties: directProps.length === 0 ? inherited : base.withOwn(inherited, directProps),
     inheritedParagraphProperties: inherited,
     paragraphPropertyNodes: directPPr
       ? [...base.paragraphPropertyNodes, directPPr]
@@ -182,9 +226,7 @@ export function cascadeBodyParagraph(
     markRunProperties:
       markProps.length === 0
         ? base.markRunProperties
-        : paragraphMarkRunProperties(table, base.combinedRunProperties, markProps, (props) =>
-            applyLigatureCompatibility(props, table.disableOptionalLigatures)
-          ),
+        : base.markWithOwn(markProps),
     styleId: base.chain.at(-1)?.styleId ?? styleId ?? null,
   };
   return { cascaded, base };

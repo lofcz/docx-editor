@@ -7,7 +7,7 @@ import { paragraphIsRtl } from './rtl-paragraph.ts';
 import type { OoxmlNode, OoxmlProperty } from '@docx-editor.dev/core/store';
 import { withSectionMarkTail } from './section-mark-tail.ts';
 import type { FieldPageContext } from './field-projection.ts';
-import type { ParagraphLayoutCache } from './layout-cache.ts';
+import { rememberLayoutProperties, type ParagraphLayoutCache } from './layout-cache.ts';
 import { breakParagraph, type ParagraphFlowOptions, type PendingLine } from './paragraph-flow.ts';
 import type { TocParagraphFlowOptions } from './paragraph-flow-options.ts';
 import {
@@ -51,7 +51,48 @@ export function prepareParagraphBreakInputs(
   inputs: ParagraphLayoutInputs,
   defaultTabStopPt: number | undefined,
   dependencies: ParagraphBreakDependencies
-): { readonly tabStops: ResolvedTabStops; readonly properties: readonly OoxmlProperty[] } {
+): BreakInputs {
+  const { listToken, hostedListToken, refToken } = dependencies;
+  if (inputs.listItem || listToken !== undefined || hostedListToken || refToken)
+    return breakInputsOf(inputs, defaultTabStopPt, dependencies);
+  // Paragraphs with the same formatting have the same lists (`paragraph-style-base.ts`), so they
+  // share the answer, and the part of their keys that it gives.
+  const { indent } = inputs;
+  const from = [
+    inputs.inheritedRunProperties,
+    inputs.markRunProperties,
+    inputs.tabStops,
+    inputs.lineSpacing.gridPitch,
+    defaultTabStopPt,
+    indent.left,
+    indent.right,
+    indent.hanging,
+    indent.firstLine,
+  ];
+  const known = sharedBreakInputs.get(inputs.props);
+  if (known?.from.every((value, at) => value === from[at])) return known.inputs;
+  const value = breakInputsOf(inputs, defaultTabStopPt, dependencies);
+  rememberLayoutProperties(value.properties);
+  sharedBreakInputs.set(inputs.props, { from, inputs: value });
+  return value;
+}
+
+interface BreakInputs {
+  readonly tabStops: ResolvedTabStops;
+  readonly properties: readonly OoxmlProperty[];
+}
+
+/** By the list of the paragraph's properties: its last answer, and all that it was made from. */
+const sharedBreakInputs = new WeakMap<
+  readonly OoxmlProperty[],
+  { readonly from: readonly unknown[]; readonly inputs: BreakInputs }
+>();
+
+function breakInputsOf(
+  inputs: ParagraphLayoutInputs,
+  defaultTabStopPt: number | undefined,
+  dependencies: ParagraphBreakDependencies
+): BreakInputs {
   let tabStops = withDefaultTabInterval(inputs.tabStops, defaultTabStopPt);
   // A `num` stop in a paragraph with no list number is an ordinary left stop.
   if (!inputs.listItem && tabStops.stops.some((stop) => stop.numberingOnly)) {

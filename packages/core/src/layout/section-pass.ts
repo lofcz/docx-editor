@@ -23,7 +23,7 @@ import {
   withDrawingContext,
 } from './layout-cache.ts';
 import { DEFAULT_REVISION_DISPLAY_MODE } from './revision-projection.ts';
-import { paragraphKeeps } from './pagination-keeps.ts';
+import { paragraphPropertyFacts } from './paragraph-property-facts.ts';
 import { prepareParagraphBreakInputs } from './paragraph-break-request.ts';
 import { resolveParagraphLayoutInputs } from './style-cascade.ts';
 import { paragraphBorderGroupKey, paragraphFillGroupKey } from './cell-border-groups.ts';
@@ -350,7 +350,11 @@ export function* sectionPass(
         inheritedRunProperties,
         markRunProperties,
         tabStops,
-        keeps: blockSpace.groupedKeeps(options.blockReservations, block.id, paragraphKeeps(props)),
+        keeps: blockSpace.groupedKeeps(
+          options.blockReservations,
+          block.id,
+          paragraphPropertyFacts(props).keeps
+        ),
         ...(listItem ? { listItem } : {}),
         key: keyFor({
           paragraph: block,
