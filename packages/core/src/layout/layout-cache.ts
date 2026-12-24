@@ -114,23 +114,32 @@ export interface ParagraphLayoutCache<T> {
  * cache key. XML text cannot carry U+0000, so no file-derived value can forge a boundary.
  */
 function propertiesToken(properties: readonly OoxmlProperty[]): string {
-  // Join once, without an entry pair and an intermediate string for every attribute.
-  // Large tables rebuild these tokens even when the paragraph break stays cached.
-  const parts: string[] = [];
-  for (let index = 0; index < properties.length; index += 1) {
-    const property = properties[index]!;
-    if (index > 0) parts.push('\0;');
-    parts.push(property.localName, '(\0');
-    if (property.attributes) {
-      let separator = '';
-      for (const name of Object.keys(property.attributes).sort()) {
-        parts.push(separator, name, '=', property.attributes[name]!);
-        separator = '\0,';
-      }
+  // Join once. Large tables rebuild these tokens even when the paragraph break stays cached.
+  const parts = new Array<string>(properties.length);
+  for (let index = 0; index < properties.length; index += 1)
+    parts[index] = propertyToken(properties[index]!);
+  return parts.join('\0;');
+}
+
+/**
+ * The part of one property. Paragraphs share the properties of their styles and their runs, and
+ * a property never changes, so its text is made once and goes with it.
+ */
+const propertyTokens = new WeakMap<OoxmlProperty, string>();
+
+function propertyToken(property: OoxmlProperty): string {
+  let token = propertyTokens.get(property);
+  if (token === undefined) {
+    token = `${property.localName}(\0`;
+    let separator = '';
+    for (const name of Object.keys(property.attributes ?? {}).sort()) {
+      token += `${separator}${name}=${property.attributes![name]!}`;
+      separator = '\0,';
     }
-    parts.push('\0)');
+    token += '\0)';
+    propertyTokens.set(property, token);
   }
-  return parts.join('');
+  return token;
 }
 
 const immutablePropertyNames = new WeakMap<readonly OoxmlProperty[], string>();
