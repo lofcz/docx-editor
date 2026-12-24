@@ -22,7 +22,11 @@ import {
   type StyleCascadeTable,
 } from './style-cascade.ts';
 import { resolveCjkTypography } from './cjk-typography.ts';
-import { hasCompatibilityRule } from './compatibility/compatibility-rules.ts';
+import {
+  compatibilityModeClass,
+  hasCompatibilityRule,
+  type CompatibilityModeClass,
+} from './compatibility/compatibility-rules.ts';
 import { holdsOnlyColumnBreak } from './body-flow-helpers.ts';
 import { resolveSpaceShrinkRule } from './space-shrink-rule.ts';
 import { paragraphHyphenation } from './hyphenation/automatic-hyphen-break.ts';
@@ -219,6 +223,28 @@ export function breakPreparedParagraph(request: ParagraphBreakRequest): readonly
     : lines;
 }
 
+/** What the mode of the document decides about every line, as flow options. */
+function flowRulesOf(mode: number | undefined) {
+  return Object.freeze({
+    leftTabsPastMargin: hasCompatibilityRule(mode, 'leftTabStopsPastMargin'),
+    alignedTabsPastIndent: hasCompatibilityRule(mode, 'alignedTabStopsPastIndent'),
+    edgeStopKeepsTrailingTabs: hasCompatibilityRule(mode, 'edgeStopKeepsTrailingTabs'),
+    customStopPastMarginOpensLine: hasCompatibilityRule(mode, 'customStopPastMarginOpensLine'),
+    inlineObjectsBesideFloats: hasCompatibilityRule(mode, 'inlineObjectStaysBesideFloat'),
+    largestWrapTieLeft: hasCompatibilityRule(mode, 'largestWrapTieLeft'),
+    koreanHangingLineFills: hasCompatibilityRule(mode, 'koreanHangingLineFills'),
+  });
+}
+
+/** One answer for each class of modes: the rules read nothing else. */
+const flowRules = new Map<CompatibilityModeClass, ReturnType<typeof flowRulesOf>>();
+function compatibilityFlowRules(mode: number | undefined): ReturnType<typeof flowRulesOf> {
+  const kind = compatibilityModeClass(mode);
+  let rules = flowRules.get(kind);
+  if (!rules) flowRules.set(kind, (rules = flowRulesOf(mode)));
+  return rules;
+}
+
 function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly PendingLine[] {
   const { formatting, styleCascade } = request;
   const justified = paragraphAlignment(formatting.props) === 'both';
@@ -245,28 +271,7 @@ function breakPreparedParagraphLines(request: ParagraphBreakRequest): readonly P
         styleCascade?.typography
       ),
       hyphenation: paragraphHyphenation(styleCascade, formatting.props),
-      leftTabsPastMargin: hasCompatibilityRule(request.compatibilityMode, 'leftTabStopsPastMargin'),
-      alignedTabsPastIndent: hasCompatibilityRule(
-        request.compatibilityMode,
-        'alignedTabStopsPastIndent'
-      ),
-      edgeStopKeepsTrailingTabs: hasCompatibilityRule(
-        request.compatibilityMode,
-        'edgeStopKeepsTrailingTabs'
-      ),
-      customStopPastMarginOpensLine: hasCompatibilityRule(
-        request.compatibilityMode,
-        'customStopPastMarginOpensLine'
-      ),
-      inlineObjectsBesideFloats: hasCompatibilityRule(
-        request.compatibilityMode,
-        'inlineObjectStaysBesideFloat'
-      ),
-      largestWrapTieLeft: hasCompatibilityRule(request.compatibilityMode, 'largestWrapTieLeft'),
-      koreanHangingLineFills: hasCompatibilityRule(
-        request.compatibilityMode,
-        'koreanHangingLineFills'
-      ),
+      ...compatibilityFlowRules(request.compatibilityMode),
       ...(centersLineRuns(formatting.props) ? { centersLineRuns: true } : {}),
       cjkPunctuationFit: justified,
       justified,
