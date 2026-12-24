@@ -7,7 +7,7 @@
 import type { PendingLine } from './pending-line.ts';
 import { styleForFontSlot } from './script-itemization.ts';
 import type { TextMeasurer } from './semantic-records.ts';
-import { withoutLineEndWhitespace } from './trailing-spaces.ts';
+import { lineEndWhitespaceStart } from './trailing-spaces.ts';
 
 /** Publish `lineEndBlankPt` on the last span of `line` with visible text, and on no other. */
 export function publishLineEndBlank(
@@ -16,14 +16,15 @@ export function publishLineEndBlank(
 ): void {
   const spans = line.spans;
   let last = spans.length - 1;
+  let visible = 0;
   for (; last >= 0; last -= 1) {
     const span = spans[last]!;
     if (span.lineEndWhitespace || span.box.width <= 0.001) continue;
-    if (withoutLineEndWhitespace(span.text).length > 0) break;
+    visible = lineEndWhitespaceStart(span.text);
+    if (visible > 0) break;
   }
   for (let index = 0; index < spans.length; index++) {
     const span = spans[index]!;
-    const visible = index === last ? withoutLineEndWhitespace(span.text).length : span.text.length;
     const blank =
       index === last && visible < span.text.length
         ? Math.min(

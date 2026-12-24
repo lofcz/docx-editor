@@ -591,15 +591,14 @@ export function frozenLine(line: PendingLine): PendingLine {
     Object.freeze(drawing.hitBounds);
     Object.freeze(drawing);
   }
-  for (const passage of line.wrapPassages ?? []) Object.freeze(passage);
-  for (const own of [
-    line.wrapSegment,
-    line.wrapPassages,
-    line.deletedRanges,
-    line.anchorRevisions,
-    line.changeSites,
-  ])
-    if (own) Object.freeze(own);
+  if (line.wrapPassages) {
+    for (const passage of line.wrapPassages) Object.freeze(passage);
+    Object.freeze(line.wrapPassages);
+  }
+  if (line.wrapSegment) Object.freeze(line.wrapSegment);
+  if (line.deletedRanges) Object.freeze(line.deletedRanges);
+  if (line.anchorRevisions) Object.freeze(line.anchorRevisions);
+  if (line.changeSites) Object.freeze(line.changeSites);
   return Object.freeze(line) as PendingLine;
 }
 

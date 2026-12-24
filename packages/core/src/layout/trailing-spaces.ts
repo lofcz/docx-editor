@@ -20,6 +20,12 @@ export function withoutTrailingSpaces(text: string): string {
  * One backward scan, linear in the run.
  */
 export function withoutLineEndWhitespace(text: string): string {
+  const end = lineEndWhitespaceStart(text);
+  return end === text.length ? text : text.slice(0, end);
+}
+
+/** Where the whitespace of {@link withoutLineEndWhitespace} starts, or the length without any. */
+export function lineEndWhitespaceStart(text: string): number {
   let start = text.length;
   while (start > 0) {
     const unit = text.charCodeAt(start - 1);
@@ -27,7 +33,7 @@ export function withoutLineEndWhitespace(text: string): string {
     start -= 1;
   }
   const firstSpace = text.indexOf(' ', start);
-  return firstSpace < 0 ? text : text.slice(0, firstSpace);
+  return firstSpace < 0 ? text.length : firstSpace;
 }
 
 /**
