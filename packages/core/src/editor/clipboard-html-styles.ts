@@ -448,15 +448,27 @@ const UNDERLINE_VALUES = new Map<string, HtmlUnderlineVal>(
 // context, table properties); the per-element memo makes that one parse. Keyed
 // weakly on the detached parse's elements, so nothing outlives the document.
 const inlineStyleCache = new WeakMap<Element, ReadonlyMap<string, string>>();
+// Word and Google Docs write the same few style texts on every paragraph and run, so one text is
+// read once for each pasted document. The entry goes with that document.
+const styleTextCache = new WeakMap<Document, Map<string, ReadonlyMap<string, string>>>();
 
 /** Inline style declarations as a Map, so hostile property names never become object keys. */
 export function parseInlineStyle(element: Element): ReadonlyMap<string, string> {
   const cached = inlineStyleCache.get(element);
   if (cached !== undefined) return cached;
-  const out = new Map<string, string>();
-  inlineStyleCache.set(element, out);
   const raw = element.getAttribute('style');
-  if (!raw || raw.length > 8192) return out;
+  const readable = raw && raw.length <= 8192 ? raw : '';
+  let texts = styleTextCache.get(element.ownerDocument);
+  if (!texts) styleTextCache.set(element.ownerDocument, (texts = new Map()));
+  let style = texts.get(readable);
+  if (!style) texts.set(readable, (style = parseStyleText(readable)));
+  inlineStyleCache.set(element, style);
+  return style;
+}
+
+/** The declarations of one `style` text, in their final order. */
+function parseStyleText(raw: string): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
   for (const declaration of raw.split(';')) {
     const colon = declaration.indexOf(':');
     if (colon <= 0) continue;
