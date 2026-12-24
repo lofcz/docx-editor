@@ -60,24 +60,35 @@ export function nodeSignature(node: OoxmlNode): string {
   if (node.namespaceUri === WML_NAMESPACE_URI && node.localName.startsWith('rsid')) {
     return '';
   }
-  const attrs = node.attributes
-    .filter(
-      (attribute) =>
-        !attribute.localName.startsWith('rsid') &&
-        !(
-          attribute.namespaceUri === W14_NAMESPACE_URI &&
-          (attribute.localName === 'paraId' || attribute.localName === 'textId')
-        )
-    )
-    .map((attribute) => `${attribute.namespaceUri}|${attribute.localName}=${attribute.value}`)
-    .sort()
-    .join(',');
-  const children = node.children.map(nodeSignature).join('');
+  const named: string[] = [];
+  for (const { namespaceUri, localName, value } of node.attributes) {
+    if (localName.startsWith('rsid')) continue;
+    if (namespaceUri === W14_NAMESPACE_URI && (localName === 'paraId' || localName === 'textId')) {
+      continue;
+    }
+    named.push(`${namespaceUri}|${localName}=${value}`);
+  }
+  const attrs = named.length > 1 ? named.sort().join(',') : (named[0] ?? '');
+  let children = '';
+  for (const child of node.children) children += nodeSignature(child);
   return `E(${node.namespaceUri}:${node.localName}[${attrs}]{${children}})`;
 }
 
+// A style definition is immutable, so its signature belongs to it and goes with it. The document's
+// own definitions are compared again on every paste.
+const styleSignatures = new WeakMap<OoxmlElement, string>();
+
 /** Signature of a style definition, ignoring its own id (compared across documents). */
 export function styleSignature(style: OoxmlElement): string {
+  let signature = styleSignatures.get(style);
+  if (signature === undefined) {
+    signature = readStyleSignature(style);
+    styleSignatures.set(style, signature);
+  }
+  return signature;
+}
+
+function readStyleSignature(style: OoxmlElement): string {
   const attrs = style.attributes
     .filter((attribute) => attribute.localName !== 'styleId')
     .map((attribute) => `${attribute.localName}=${attribute.value}`)
